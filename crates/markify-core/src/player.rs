@@ -390,6 +390,7 @@ impl Worker {
             Command::Stop => {
                 self.backend.stop();
                 self.queue.clear();
+                self.undo.clear();
                 self.update(|s| {
                     s.track = None;
                     s.playing = false;
@@ -398,6 +399,7 @@ impl Worker {
                     s.upcoming.clear();
                     s.manual = 0;
                     s.editable = 0;
+                    s.can_undo = false;
                 });
             }
             Command::Shutdown => {}
@@ -545,7 +547,8 @@ impl Backend for SimBackend {
 /// Whether an undo snapshot belongs where the queue is now: the same song
 /// in the same context
 fn same_spot(a: &Queue, b: &Queue) -> bool {
-    a.current().map(|t| &t.uri) == b.current().map(|t| &t.uri) && a.context_uri == b.context_uri
+    // Nothing playing is no spot: an edit made then can't come back later
+    a.current().is_some() && a.current().map(|t| &t.uri) == b.current().map(|t| &t.uri) && a.context_uri == b.context_uri
 }
 
 #[cfg(test)]
@@ -636,6 +639,26 @@ mod tests {
         assert!(!player.state().can_undo);
         player.send(Command::Volume(1.5));
         wait_for(&player, |s| s.volume == 1.0);
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn nothing_playing_has_nothing_to_undo() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        // Queued with nothing loaded, played, and let run out
+        player.send(Command::PlayNext(vec![track(1, 200)]));
+        player.send(Command::PlayQueued(0));
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        let s = wait_for(&player, |s| s.track.is_none() && !s.playing);
+        assert!(!s.can_undo, "nothing == nothing isn't an edit to undo");
+        // Stop drops the edits too
+        player.send(Command::PlayContext { context_uri: None, tracks: vec![track(2, 60_000)], index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:2"));
+        player.send(Command::AddToQueue(vec![track(3, 1000)]));
+        wait_for(&player, |s| s.can_undo);
+        player.send(Command::Stop);
+        let s = wait_for(&player, |s| s.track.is_none());
+        assert!(!s.can_undo);
         player.send(Command::Shutdown);
     }
 

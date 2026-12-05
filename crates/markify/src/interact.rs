@@ -30,6 +30,12 @@ pub(crate) fn editable_rows(picked: Vec<usize>, editable: usize) -> Vec<usize> {
     picked.into_iter().filter(|&i| i < editable).collect()
 }
 
+/// Queueing from nothing starts the songs just placed: ⌥↩ puts them at
+/// the front, ⇧↩ only when nothing was queued before them
+pub(crate) fn starts_with_placed(placement: Placement, manual: usize) -> bool {
+    placement == Placement::Next || manual == 0
+}
+
 /// How long a start from nothing counts as under way without the player
 /// saying so
 const STARTING: Duration = Duration::from_secs(3);
@@ -200,20 +206,34 @@ impl MarkifyApp {
         let ready = matches!(self.playback, crate::session::Playback::Ready);
         let start = queue_start(self.now.track.is_some(), starting, ready);
         if placement != Placement::Now && start != QueueStart::Queue {
-            self.flash_queue(&tracks, cx);
-            self.send(match placement {
-                Placement::Next => Command::PlayNext(tracks),
-                _ => Command::AddToQueue(tracks),
-            });
             if start == QueueStart::AskSetUp {
+                self.flash_queue(&tracks, cx);
+                self.send(match placement {
+                    Placement::Next => Command::PlayNext(tracks),
+                    _ => Command::AddToQueue(tracks),
+                });
                 // Queued, but nothing can play yet: the same prompt as ↩
                 self.can_play(cx);
                 return;
             }
+            // What starts: these songs, or (added behind songs already
+            // queued) the first of those
+            let placed_first = starts_with_placed(placement, self.now.manual);
+            let playing = if placed_first { what.clone() } else { self.now.upcoming.first().map(|t| format!("“{}”", t.name)).unwrap_or_default() };
+            // Only the songs that stay queued light up (not the one starting)
+            let stays = if placed_first { &tracks[1..] } else { &tracks[..] };
+            if !stays.is_empty() {
+                self.flash_queue(stays, cx);
+            }
+            self.send(match placement {
+                Placement::Next => Command::PlayNext(tracks),
+                _ => Command::AddToQueue(tracks),
+            });
             self.send(Command::PlayQueued(0));
             self.starting = Some(std::time::Instant::now());
             // No undo: it can't bring "nothing playing" back
-            self.show_toast(format!("Playing {what}"), false, cx);
+            let text = if placed_first { format!("Playing {playing}") } else { format!("Playing {playing} · added {what} to the queue") };
+            self.show_toast(text, false, cx);
             return;
         }
         match placement {
@@ -760,6 +780,14 @@ mod queue_start_tests {
         let s = wait_for(&player, |s| s.upcoming.len() == 3);
         assert_eq!(s.editable, 2, "2 and 3 are ahead; 0 is the wrap back to the start");
         player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn what_starts_when_queueing_from_nothing() {
+        use super::{starts_with_placed, Placement};
+        assert!(starts_with_placed(Placement::Next, 3), "⌥↩ goes ahead of songs already queued");
+        assert!(starts_with_placed(Placement::Last, 0));
+        assert!(!starts_with_placed(Placement::Last, 2), "⇧↩ behind queued songs: the first of those plays");
     }
 
     #[test]

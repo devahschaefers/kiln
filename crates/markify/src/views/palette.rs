@@ -392,7 +392,9 @@ impl MarkifyApp {
                 many => format!("{} songs", many.len()),
             };
             let mut items = Vec::new();
-            if let (Some(i), [_]) = (self.queue_sel.cursor, picked.as_slice()) {
+            // The picked row itself (the cursor can sit on a row ⌘-click took out)
+            if let ([i], [_]) = (self.queue_sel.indices().as_slice(), picked.as_slice()) {
+                let i = *i;
                 items.push((None, item("icons/play-fill.svg", format!("Play now: {what}"), "↩", Rc::new(move |this, _, cx| this.play_upcoming(i, cx)))));
             }
             items.push((Some(Placement::Next), item("icons/list-start.svg", format!("Move to the top: {what}"), "⌥↩", Rc::new(|this, _, cx| {
