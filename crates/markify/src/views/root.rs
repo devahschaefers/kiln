@@ -68,6 +68,15 @@ impl Render for MarkifyApp {
                 .into_any_element()
         };
         let bar = self.render_bar(cx);
+        // The wash follows the page, crossfading; a loading page keeps the
+        // last one until the new page knows its color
+        if !matches!(self.page, Page::Loading) || self.lyrics_open {
+            let target = self.page_tint.filter(|_| !self.lyrics_open);
+            if self.wash.set(target) {
+                self.pump_fades(cx);
+            }
+        }
+        let wash = self.wash.layers();
 
         let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
         // Over lyrics the toast floats over the window, above the bar
@@ -85,9 +94,9 @@ impl Render for MarkifyApp {
             .text_color(c(STRONG))
             // The cover's wash: a light across the top of the whole window,
             // behind the sidebar too, scrolling away with the page
-            .when_some(self.page_tint.filter(|_| !self.lyrics_open), |d, t| {
+            .children({
                 let y = self.scroll.offset().y.min(px(0.));
-                d.child(div().absolute().left_0().right_0().top(y).h(px(WASH_H)).bg(t.header_fade()))
+                wash.into_iter().map(move |(t, o)| div().absolute().left_0().right_0().top(y).h(px(WASH_H)).opacity(o).bg(t.header_fade()))
             })
             .child(main)
             .child(bar)
@@ -294,6 +303,12 @@ impl MarkifyApp {
             None => (hearth::art::Cover::Missing, None),
         };
         let tint = color.map(hearth::art::art_tint);
+        // The bar's ground crossfades with the song (while a new cover's
+        // color is still on its way, the old ground stays)
+        if !(track.is_some() && tint.is_none()) && self.bar_wash.set(tint) {
+            self.pump_fades(cx);
+        }
+        let bar_layers = self.bar_wash.layers();
         let duration = track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
         let position = now.position_ms() as u64;
         let has_track = track.is_some();
@@ -540,7 +555,8 @@ impl MarkifyApp {
             .items_center()
             .gap(px(24.))
             .bg(c(BG))
-            .when_some(tint, |d, t| d.bg(t.bar_fade()))
+            .relative()
+            .children(bar_layers.into_iter().map(|(t, o)| div().absolute().inset_0().opacity(o).bg(t.bar_fade())))
             .child(left)
             .child(center)
             .child(right)

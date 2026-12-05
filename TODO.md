@@ -8,7 +8,7 @@ Features and ideas. Milestones live in PLAN.md.
 - ~~Library: a sort (Recently added, Recently played, A–Z, Artist), a list/grid toggle, and a local filter on `/` (P1-11).~~ Done (sort per tab, grid/list, `/` filter).
 - ~~Dragging a multi-selection: a stacked ghost of up to three covers with a count badge (P0-5); it drags the right songs already, with a text label.~~ Done: a stack of up to three covers, the count on its corner, "First song and n more".
 - ~~⌘K with nothing typed: open on context ("Play next: <selected thing>"), then recent destinations, then commands (P2-6).~~ Done (selection or page, then Recent, then commands).
-- Crossfade the wash (about 400 ms) when the page or song changes (review "wow" list).
+- ~~Crossfade the wash (about 400 ms) when the page or song changes (review "wow" list).~~ Done: page and bar, eased, frames only while fading; a loading page keeps the old wash.
 - The idle bar resumes the last played *song*; resume its *context* once the source says where a recent song was played from.
 - ~~Sidebar alignment: nav icons in a 26 pt box so nav labels and playlist names share one x (P2-1).~~ Done.
 - ~~Header rhythm: meta line's baseline on the art's bottom edge (P2-2).~~ Done.
