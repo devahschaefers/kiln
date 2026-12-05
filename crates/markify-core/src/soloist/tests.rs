@@ -5,9 +5,10 @@ use super::backend::{Endpoint, SoloistBackend, SoloistOptions};
 use super::mock::MockSoloist;
 use super::process::{Health, ProcessConfig, Supervisor};
 use super::protocol::Status;
-use super::tracker::{MOVED_AWAY, NOT_PAIRED, TAKEN_OVER};
+use super::tracker::{MOVED_AWAY, NOT_PAIRED, RESTARTED, TAKEN_OVER};
 use crate::model::{AlbumRef, Art, Track};
 use crate::player::{BackendEvent, Command, Player, PlayerState};
+use crate::queue::Repeat;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,7 +33,11 @@ struct Rig {
 }
 
 fn rig(logged_in: bool, silent: bool) -> Rig {
-    let mock = MockSoloist::start(logged_in);
+    rig_on(MockSoloist::start(logged_in), silent)
+}
+
+/// The player on a mock set up beforehand
+fn rig_on(mock: MockSoloist, silent: bool) -> Rig {
     let events = Arc::new(Mutex::new(Vec::new()));
     let log = events.clone();
     let port = mock.port;
@@ -187,7 +192,7 @@ fn reconnects_and_resumes_after_a_drop() {
     let r = rig(true, true);
     r.mock.set_duration("spotify:track:t0", 60_000);
     r.play(vec![track(0, 60_000)]);
-    r.wait("playing", |s, _| s.playing);
+    r.wait("playing", |s, m| s.playing && m.now_playing().1 == Status::Playing);
     let before = r.count("get_auth_state");
     r.mock.kick();
     r.wait("a new connection", |_, m| m.commands().iter().filter(|c| *c == "get_auth_state").count() > before);
@@ -264,4 +269,127 @@ fn an_expired_soloist_is_explained() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(sup.health(), Health::Stopped, "the backend stopped Soloist when it went away");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+impl Rig {
+    fn errors(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                BackendEvent::Error(m) => Some(m.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+// Regressions found by the verifier (2026-12-05)
+
+/// B1: a load sent before Soloist's first answer waited for it instead of
+/// saying "not signed in" (which stayed on screen while the track played)
+#[test]
+fn a_load_before_soloists_first_answer_waits_for_it() {
+    let mock = MockSoloist::start(true);
+    mock.answer_after(Duration::from_millis(400));
+    let r = rig_on(mock, true);
+    r.mock.set_duration("spotify:track:t0", 60_000);
+    r.play(vec![track(0, 60_000)]);
+    let s = r.wait("playing", |s, m| s.playing && !s.loading && m.now_playing().1 == Status::Playing);
+    assert_eq!(s.error, None);
+    assert!(r.errors().is_empty(), "{:?}", r.errors());
+    assert_eq!(r.count("play"), 1);
+}
+
+/// B2: repeat one plays the same track again and again through Soloist's
+/// queue, and the player keeps up
+#[test]
+fn repeat_one_keeps_playing_the_track() {
+    let r = rig(true, true);
+    r.mock.set_duration("spotify:track:t0", 1_000);
+    r.player.send(Command::Repeat(Repeat::One));
+    r.play(vec![track(0, 1_000), track(1, 1_000)]);
+    r.wait("three plays of t0", |_, m| m.starts().len() >= 3);
+    let s = r.wait("playing t0", |s, m| {
+        s.playing && !s.loading && s.is_current("spotify:track:t0") && m.now_playing().1 == Status::Playing
+    });
+    assert!(s.error.is_none(), "{s:?}");
+    assert!(r.mock.starts().iter().all(|u| u == "spotify:track:t0"), "{:?}", r.mock.starts());
+    assert_eq!(r.count("play"), 1, "the repeats came from Soloist's queue: {:?}", r.mock.commands());
+    assert!(r.errors().is_empty(), "{:?}", r.errors());
+}
+
+/// B3: the same track twice in a row, then the next one
+#[test]
+fn the_same_track_twice_in_a_row() {
+    let r = rig(true, true);
+    r.mock.set_duration("spotify:track:t0", 1_000);
+    r.mock.set_duration("spotify:track:t1", 1_000);
+    r.play(vec![track(0, 1_000), track(0, 1_000), track(1, 1_000)]);
+    r.wait("the end", |s, m| s.track.is_none() && !s.playing && m.starts().len() >= 3);
+    assert_eq!(r.mock.starts(), ["spotify:track:t0", "spotify:track:t0", "spotify:track:t1"]);
+    assert!(r.errors().is_empty(), "{:?}", r.errors());
+}
+
+/// B4: Previous at the start of the first track restarts it, and doesn't
+/// queue the next track a second time
+#[test]
+fn previous_at_the_start_restarts_without_queueing_twice() {
+    let r = rig(true, true);
+    for i in 0..3 {
+        r.mock.set_duration(&format!("spotify:track:t{i}"), 1_500);
+    }
+    r.play((0..3).map(|i| track(i, 1_500)).collect());
+    // 1.5 s tracks: the next one is queued in Soloist right away
+    r.wait("t1 queued", |s, _| s.playing && r.count("add_to_queue") == 1);
+    std::thread::sleep(Duration::from_millis(400));
+    r.player.send(Command::Previous);
+    r.wait("restarted", |_, m| {
+        m.messages().iter().any(|v| v["command"] == "seek" && v["position_ms"] == 0) && m.now_playing().2 < 300.
+    });
+    r.wait("the end", |s, m| s.track.is_none() && !s.playing && m.starts().len() >= 3);
+    assert_eq!(r.mock.starts(), ["spotify:track:t0", "spotify:track:t1", "spotify:track:t2"]);
+    assert_eq!(r.count("add_to_queue"), 2, "{:?}", r.mock.commands());
+}
+
+/// B4: replaying the row that's playing starts it over
+#[test]
+fn replaying_the_current_track_starts_it_over() {
+    let r = rig(true, true);
+    r.mock.set_duration("spotify:track:t0", 60_000);
+    r.play(vec![track(0, 60_000)]);
+    r.wait("playing", |s, m| s.playing && m.now_playing().2 > 1_000.);
+    r.play(vec![track(0, 60_000)]);
+    r.wait("from the top", |s, m| s.playing && m.now_playing().2 < 500. && s.position_ms() < 500);
+    assert_eq!(r.mock.starts().len(), 1, "restarted in place: {:?}", r.mock.commands());
+}
+
+/// After Soloist restarts (a crash), Markify doesn't take playback back:
+/// it says so and waits for Play
+#[test]
+fn a_restarted_soloist_isnt_taken_over_again() {
+    let r = rig(true, true);
+    r.mock.set_duration("spotify:track:t0", 60_000);
+    r.play(vec![track(0, 60_000)]);
+    r.wait("playing", |s, m| s.playing && m.now_playing().1 == Status::Playing);
+    let plays = r.count("play");
+    r.mock.restart();
+    r.wait("told", |s, _| s.error.as_deref() == Some(RESTARTED) && !s.playing);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(r.count("play"), plays, "{:?}", r.mock.commands());
+    assert_eq!(r.mock.now_playing().0, None);
+    // Play picks it up again
+    r.player.send(Command::Play);
+    r.wait("playing again", |s, m| s.playing && m.now_playing().0.as_deref() == Some("spotify:track:t0"));
+}
+
+/// Silent runs: a volume change from another app is put back to 0
+#[test]
+fn silent_puts_an_outside_volume_change_back() {
+    let r = rig(true, true);
+    r.play(vec![track(0, 60_000)]);
+    r.wait("playing", |s, m| s.playing && m.now_playing().1 == Status::Playing);
+    r.mock.volume_from_elsewhere(60);
+    r.wait("back to 0", |_, m| m.volume() == 0);
 }

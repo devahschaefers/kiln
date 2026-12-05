@@ -8,7 +8,7 @@
 
 use super::process::{Health, ProcessConfig, Supervisor};
 use super::protocol::Cmd;
-use super::tracker::{now, Tracker, NOT_PAIRED};
+use super::tracker::{now, Tracker};
 use crate::live_player::{EventTap, Output};
 use crate::model::Track;
 use crate::player::{Backend, BackendEvent, EventSink};
@@ -102,19 +102,17 @@ impl Shared {
         value
     }
 
-    /// "Not paired" is only true once connected. Before that, Soloist is
-    /// either stuck (say why) or still starting (say nothing: the tracker
-    /// starts the track when the connection comes up).
-    fn explain(&self, events: Vec<BackendEvent>) -> Vec<BackendEvent> {
+    /// The tracker holds a load until Soloist says whether it's signed in.
+    /// While Soloist can't start at all (no key, expired), say why instead
+    /// of waiting quietly.
+    fn explain(&self, mut events: Vec<BackendEvent>) -> Vec<BackendEvent> {
+        let held = self.tracker.lock().unwrap_or_else(|e| e.into_inner()).held();
+        if held && !self.connected() && self.stuck() {
+            if let Some(problem) = self.health_problem() {
+                events.push(BackendEvent::Error(problem));
+            }
+        }
         events
-            .into_iter()
-            .filter_map(|e| match e {
-                BackendEvent::Error(m) if m == NOT_PAIRED && !self.connected() => {
-                    self.health_problem().filter(|_| self.stuck()).map(BackendEvent::Error)
-                }
-                e => Some(e),
-            })
-            .collect()
     }
 
     fn stuck(&self) -> bool {
@@ -130,6 +128,9 @@ pub struct SoloistBackend {
 impl SoloistBackend {
     pub fn new(options: SoloistOptions, sink: EventSink) -> SoloistBackend {
         let mut tracker = Tracker::new();
+        if options.silent {
+            tracker.hold_volume_at_zero();
+        }
         tracker.set_volume(if options.silent { 0.0 } else { options.volume });
         let (supervisor, port) = match options.endpoint {
             Endpoint::Supervised(s) => (Some(s), None),
@@ -200,7 +201,7 @@ fn run_link(shared: Arc<Shared>, fixed_port: Option<u16>) {
             }
         });
         *shared.out.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        shared.tracker.lock().unwrap_or_else(|e| e.into_inner()).disconnected();
+        shared.tracker.lock().unwrap_or_else(|e| e.into_inner()).disconnected(now());
         if let Err(e) = result {
             log::info!("[soloist] link: {e:#}");
         }

@@ -38,11 +38,15 @@ struct State {
     log: Vec<(String, Value)>,
     /// Waiting to go to each client
     outbox: Vec<Vec<String>>,
+    /// Every playback start, in order (a repeat of the same track counts)
+    starts: Vec<String>,
 }
 
 pub struct MockSoloist {
     pub port: u16,
     state: Arc<Mutex<State>>,
+    /// Answer nothing on a new connection for this long (a slow start)
+    slow: Arc<Mutex<Duration>>,
     stop: Arc<AtomicBool>,
     kick: Arc<AtomicBool>,
 }
@@ -123,6 +127,7 @@ impl State {
         }
         self.playing =
             Playing { uri: Some(uri.into()), status: Status::Playing, position: 0., since: Some(Instant::now()) };
+        self.starts.push(uri.into());
         let d = self.duration(uri);
         self.broadcast(json!({"type": "track_changed", "item": entity(uri, d)}));
         self.broadcast(json!({"type": "playback_changed", "status": "playing"}));
@@ -242,14 +247,16 @@ impl MockSoloist {
             bad: Vec::new(),
             log: Vec::new(),
             outbox: Vec::new(),
+            starts: Vec::new(),
         }));
         let (stop, kick) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let (s, st, k) = (state.clone(), stop.clone(), kick.clone());
+        let slow = Arc::new(Mutex::new(Duration::ZERO));
+        let (s, st, k, sl) = (state.clone(), stop.clone(), kick.clone(), slow.clone());
         std::thread::spawn(move || {
-            let mut clients: Vec<(usize, WebSocket<TcpStream>)> = Vec::new();
+            let mut clients: Vec<(usize, Instant, WebSocket<TcpStream>)> = Vec::new();
             while !st.load(Ordering::Relaxed) {
                 if k.swap(false, Ordering::Relaxed) {
-                    for (_, mut ws) in clients.drain(..) {
+                    for (_, _, mut ws) in clients.drain(..) {
                         let _ = ws.close(None);
                         let _ = ws.flush();
                     }
@@ -268,11 +275,16 @@ impl MockSoloist {
                             hello.push(g.snapshot().to_string());
                         }
                         g.outbox[idx].extend(hello);
-                        clients.push((idx, ws));
+                        clients.push((idx, Instant::now(), ws));
                     }
                 }
                 s.lock().unwrap().tick();
-                clients.retain_mut(|(idx, ws)| {
+                let delay = *sl.lock().unwrap();
+                clients.retain_mut(|(idx, since, ws)| {
+                    if since.elapsed() < delay {
+                        // Slow to start: not reading or answering yet
+                        return true;
+                    }
                     let mut reply = Vec::new();
                     loop {
                         match ws.read() {
@@ -302,7 +314,36 @@ impl MockSoloist {
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
-        MockSoloist { port, state, stop, kick }
+        MockSoloist { port, state, slow, stop, kick }
+    }
+
+    /// Answer a new connection only after `d` (Soloist still starting up)
+    pub fn answer_after(&self, d: Duration) {
+        *self.slow.lock().unwrap() = d;
+    }
+
+    /// Every playback start so far
+    pub fn starts(&self) -> Vec<String> {
+        self.state.lock().unwrap().starts.clone()
+    }
+
+    /// Soloist crashed and came back: nothing playing, not the active
+    /// device, an empty queue, every connection dropped
+    pub fn restart(&self) {
+        {
+            let mut s = self.state.lock().unwrap();
+            s.playing = Playing::default();
+            s.active = false;
+            s.queue.clear();
+        }
+        self.kick();
+    }
+
+    /// The volume changed from another Spotify app
+    pub fn volume_from_elsewhere(&self, volume: u8) {
+        let mut s = self.state.lock().unwrap();
+        s.volume = volume;
+        s.broadcast(json!({"type": "volume_changed", "volume": volume}));
     }
 
     pub fn set_duration(&self, uri: &str, ms: u64) {
