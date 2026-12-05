@@ -45,6 +45,16 @@ impl Selection {
         self.anchor = Some(i);
     }
 
+    /// Exactly the rows in `range` (cursor on its last); an empty range
+    /// leaves the selection as it was
+    pub fn select_range(&mut self, range: std::ops::Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        self.single(range.start);
+        self.extend_to(range.end - 1);
+    }
+
     /// ⇧-click: everything from the anchor to `i`
     pub fn extend_to(&mut self, i: usize) {
         let anchor = self.anchor.unwrap_or(i);

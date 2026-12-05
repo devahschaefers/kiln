@@ -137,6 +137,14 @@ pub(crate) fn menu_target(
 
 /// Where queue rows land after ⌥↩ (`front`) or ⇧↩ moves them into "Next
 /// in queue" (`manual` long before the move), so they stay selected
+/// The queued rows ⌥↩ / ⇧↩ act on: the picked ones, else the cursor's
+/// (when it's still in the queue), else none
+pub(crate) fn queue_rows(picked: Vec<usize>, cursor: Option<usize>, len: usize) -> Option<Vec<usize>> {
+    let rows: Vec<usize> = if picked.is_empty() { cursor.into_iter().collect() } else { picked };
+    let rows: Vec<usize> = rows.into_iter().filter(|&i| i < len).collect();
+    (!rows.is_empty()).then_some(rows)
+}
+
 pub(crate) fn moved_rows(indices: &[usize], manual: usize, front: bool) -> std::ops::Range<usize> {
     let n = indices.len();
     if front {
@@ -588,7 +596,11 @@ impl MarkifyApp {
         }
         match self.area {
             Area::Queue if self.queue_open => {
-                let indices = self.queue_sel.indices();
+                // Nothing picked (↩ clears the pick): the cursor's row
+                let Some(indices) = queue_rows(self.queue_sel.indices(), self.queue_sel.cursor, self.now.upcoming.len())
+                else {
+                    return;
+                };
                 match placement {
                     Placement::Now => {
                         if let Some(i) = self.queue_sel.cursor {
@@ -601,15 +613,13 @@ impl MarkifyApp {
                     Placement::Next => {
                         let to = moved_rows(&indices, self.now.manual, true);
                         self.send(Command::MoveQueuedMany { from: indices, to: 0 });
-                        self.queue_sel.single(to.start);
-                        self.queue_sel.extend_to(to.end - 1);
+                        self.queue_sel.select_range(to);
                         self.show_toast("Moved to the top of the queue".into(), true, cx);
                     }
                     Placement::Last => {
                         let to = moved_rows(&indices, self.now.manual, false);
                         self.send(Command::MoveQueuedMany { from: indices, to: usize::MAX });
-                        self.queue_sel.single(to.start);
-                        self.queue_sel.extend_to(to.end - 1);
+                        self.queue_sel.select_range(to);
                         self.show_toast("Moved to the end of Next in queue".into(), true, cx);
                     }
                 }
@@ -687,6 +697,24 @@ impl MarkifyApp {
 #[cfg(test)]
 mod tests {
     use super::{list_key, moved_rows, ListKey};
+
+    #[test]
+    fn queue_keys_with_nothing_picked_use_the_cursor_or_do_nothing() {
+        use super::{moved_rows, queue_rows};
+        use crate::selection::Selection;
+        // ↩ on a queue row clears the pick; ⌥↩ then takes the cursor's row
+        assert_eq!(queue_rows(vec![], Some(2), 5), Some(vec![2]));
+        assert_eq!(queue_rows(vec![], None, 5), None);
+        assert_eq!(queue_rows(vec![], Some(5), 5), None, "a cursor past the queue's end");
+        assert_eq!(queue_rows(vec![1, 3], Some(0), 5), Some(vec![1, 3]));
+        // An empty move reselects nothing instead of underflowing
+        let mut sel = Selection::default();
+        sel.single(1);
+        sel.select_range(moved_rows(&[], 3, false));
+        assert_eq!(sel.indices(), vec![1]);
+        sel.select_range(moved_rows(&[4], 3, false));
+        assert_eq!(sel.indices(), vec![3]);
+    }
 
     #[test]
     fn the_sidebar_steps_and_stops_at_its_ends() {
