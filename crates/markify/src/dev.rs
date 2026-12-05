@@ -8,7 +8,8 @@
 //!   `liked`, `mix:<n>`, `play` (play the page's songs from the first),
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
-//!   front / back), `lyrics`, `palette[:<query>]`, `menu:<n>` (a row's
+//!   front / back), `lyrics`, `nowplaying[:<album>]` / `nowplaying-ambient`
+//!   (the full-window Now Playing view, playing if nothing does), `palette[:<query>]`, `menu:<n>` (a row's
 //!   context menu), `qmenu:<n>`, `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
 //!   the real key dispatcher), `wait:<ms>`.
 //! - `MARKIFY_SHOT=<file.png>` saves the window's frame once the screen is up
@@ -180,6 +181,7 @@ impl MarkifyApp {
                     self.send(if name == "next" { Command::PlayNext(tracks) } else { Command::AddToQueue(tracks) });
                 }
             }
+            "nowplaying" | "nowplaying-ambient" => self.dev_now_playing(n, name.ends_with("ambient"), window, cx),
             "lyrics" => {
                 self.lyrics_open = true;
                 cx.notify();

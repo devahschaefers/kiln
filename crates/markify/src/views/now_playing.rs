@@ -1,0 +1,984 @@
+//! Now Playing: the whole window given to the song that plays.
+//!
+//! `F` (or the small expand button on the bar's cover) opens it; `F` or `esc`
+//! closes it. The cover sits large in the middle on a ground made from the
+//! cover itself (blurred past any shape, toned down into Flint's ink, slowly
+//! drifting; see [`backdrop`]). Under it: the title, the artist and album, a
+//! seek line with its times, and the transport. Where the music comes from
+//! sits quietly top left, the next three songs bottom right.
+//!
+//! **Ambient.** Leave the mouse and keyboard alone for three seconds and
+//! every control fades away. Only the cover and the title stay, and they
+//! settle into the middle of the window. Moving the mouse (or any key)
+//! brings everything back at once.
+//!
+//! **Track changes** cross-fade: the cover over the old one, the ground over
+//! the old ground (slower), the words fading in. The next song's cover and
+//! ground are prepared ahead, so the change never waits on a decode.
+//!
+//! `L` hands over to the lyrics view.
+//!
+//! State lives in a GPUI global ([`NpState`]), so the app's own state stays
+//! untouched; the hooks elsewhere are one line each (see `root.rs`, `keys.rs`
+//! and `dev.rs`).
+
+#[path = "now_playing_backdrop.rs"]
+pub mod backdrop;
+
+use crate::app::*;
+use backdrop::{poses, Backdrop};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use hearth::art::artwork;
+use hearth::music::*;
+use hearth::px;
+use hearth::theme::*;
+use hearth::widgets::tip;
+use markify_core::player::Command;
+use markify_core::queue::Repeat;
+use markify_core::*;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+gpui_kit::actions!(markify, [ToggleNowPlaying, CloseNowPlaying, NowPlayingLyrics]);
+
+/// The key context while the view has the keyboard
+pub const NP_CONTEXT: &str = "NowPlaying";
+
+/// `F` opens it from anywhere; inside it `F` and `esc` close it and `L`
+/// hands over to the lyrics. Everything else (space, ⌘→, ⇧→ …) still reaches
+/// the app's own bindings.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("f", ToggleNowPlaying, Some(KEY_CONTEXT)),
+        KeyBinding::new("f", CloseNowPlaying, Some(NP_CONTEXT)),
+        KeyBinding::new("escape", CloseNowPlaying, Some(NP_CONTEXT)),
+        KeyBinding::new("l", NowPlayingLyrics, Some(NP_CONTEXT)),
+    ]);
+}
+
+// Timing, in seconds
+/// Quiet time before the controls step back
+const IDLE: f32 = 3.0;
+const OPEN_FADE: f32 = 0.30;
+const CLOSE_FADE: f32 = 0.20;
+/// Controls fading out (slow, unhurried) and back (at once)
+const AMBIENT_OUT: f32 = 1.4;
+const AMBIENT_BACK: f32 = 0.22;
+const ART_FADE: f32 = 0.75;
+const GROUND_FADE: f32 = 1.8;
+const WORDS_FADE: f32 = 0.55;
+/// How long a cover may take to load before the view stops waiting for it
+const ART_PATIENCE: f32 = 1.5;
+/// Redraws while the ground drifts and nothing else moves (24 a second: the
+/// drift is slow and shapeless, so more would only cost power)
+const DRIFT_FRAME: Duration = Duration::from_millis(42);
+
+// Layout, in points
+/// Under the cover: the gaps and rows down to the transport
+const GAP_ART: f32 = 30.;
+const TITLE_H: f32 = 34.;
+const GAP_TITLE: f32 = 4.;
+const SUB_H: f32 = 22.;
+const GAP_SUB: f32 = 26.;
+const SEEK_H: f32 = 14.;
+const TIMES_H: f32 = 16.;
+const GAP_TIMES: f32 = 14.;
+const TRANSPORT_H: f32 = 56.;
+const BELOW: f32 = GAP_ART + TITLE_H + GAP_TITLE + SUB_H + GAP_SUB + SEEK_H + TIMES_H + GAP_TIMES + TRANSPORT_H;
+/// What stays in ambient: the cover and the title
+const AMBIENT_BELOW: f32 = GAP_ART + TITLE_H;
+/// Room kept above and below the column
+const MARGIN_Y: f32 = 84.;
+const EDGE_X: f32 = 40.;
+
+/// The cover's side for a window of `w`×`h` points
+pub fn art_side(w: f32, h: f32) -> f32 {
+    (h - BELOW - 2. * MARGIN_Y).min(w * 0.4).clamp(160., 620.)
+}
+
+/// Where the column's top sits: centred with its controls, or (in ambient)
+/// centred on just the cover and the title; `amb` eases between them
+pub fn column_top(h: f32, side: f32, amb: f32) -> f32 {
+    let full = (h - (side + BELOW)) / 2.;
+    let calm = (h - (side + AMBIENT_BELOW)) / 2.;
+    full + (calm - full) * amb
+}
+
+/// Smooth start and end
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// Fast start, soft landing
+fn ease_out(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    1. - (1. - t).powi(3)
+}
+
+/// Move `value` toward `target` at `1 / seconds` per second
+fn approach(value: f32, target: f32, dt: f32, seconds: f32) -> f32 {
+    let step = dt / seconds.max(1e-3);
+    if value < target {
+        (value + step).min(target)
+    } else {
+        (value - step).max(target)
+    }
+}
+
+/// Something shown that cross-fades when it changes: what it is now, what
+/// it was, and when the change began
+struct Slot<T> {
+    key: Option<Art>,
+    cur: Option<T>,
+    prev: Option<T>,
+    since: Option<Instant>,
+}
+
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Slot { key: None, cur: None, prev: None, since: None }
+    }
+}
+
+impl<T> Slot<T> {
+    /// Show `value` for `key`; `None` is "nothing (yet)", and a value that
+    /// arrives later for the same key fades in over it
+    fn show(&mut self, key: &Art, value: Option<T>, now: Instant) {
+        if self.key.as_ref() == Some(key) {
+            if self.cur.is_none() && value.is_some() {
+                self.prev = None;
+                self.cur = value;
+                self.since = Some(now);
+            }
+            return;
+        }
+        // The first thing shown needs no fade: the view's own fade covers it
+        let first = self.key.is_none();
+        self.prev = if first { None } else { self.cur.take() };
+        self.cur = value;
+        self.key = Some(key.clone());
+        self.since = (!first).then_some(now);
+    }
+
+    /// How far the fade has come (1 when settled)
+    fn progress(&mut self, now: Instant, seconds: f32) -> f32 {
+        match self.since {
+            None => 1.,
+            Some(at) => {
+                let t = now.duration_since(at).as_secs_f32() / seconds;
+                if t >= 1. {
+                    self.since = None;
+                    self.prev = None;
+                    1.
+                } else {
+                    t
+                }
+            }
+        }
+    }
+}
+
+/// The view's state, kept as a GPUI global
+pub struct NpState {
+    open: bool,
+    /// 0 closed … 1 open, eased when drawn
+    shown: f32,
+    /// 0 controls … 1 ambient
+    amb: f32,
+    last_frame: Option<Instant>,
+    last_input: Instant,
+    /// Drift clock
+    epoch: Instant,
+    /// Dev: hold ambient, and hold the drift still (stable screenshots)
+    pin_ambient: bool,
+    still: bool,
+    ticking: bool,
+    focus: Option<FocusHandle>,
+    art: Slot<Arc<RenderImage>>,
+    ground: Slot<Backdrop>,
+    /// The song the words belong to, and when it arrived
+    words: Option<(String, Instant)>,
+    backdrops: HashMap<Art, Backdrop>,
+    pending: HashSet<Art>,
+    seek_bounds: Rc<Cell<Bounds<Pixels>>>,
+    _keys: Option<Subscription>,
+}
+
+impl Global for NpState {}
+
+impl Default for NpState {
+    fn default() -> Self {
+        let now = Instant::now();
+        NpState {
+            open: false,
+            shown: 0.,
+            amb: 0.,
+            last_frame: None,
+            last_input: now,
+            epoch: now,
+            pin_ambient: false,
+            still: false,
+            ticking: false,
+            focus: None,
+            art: Slot::default(),
+            ground: Slot::default(),
+            words: None,
+            backdrops: HashMap::new(),
+            pending: HashSet::new(),
+            seek_bounds: Rc::default(),
+            _keys: None,
+        }
+    }
+}
+
+fn state(cx: &mut App) -> &mut NpState {
+    cx.default_global::<NpState>()
+}
+
+impl MarkifyApp {
+    /// True while the view is open (or still fading out)
+    pub fn now_playing_open(&self, cx: &App) -> bool {
+        cx.try_global::<NpState>().is_some_and(|s| s.open)
+    }
+
+    /// The view is open and opaque: the page under it needn't be drawn
+    pub fn now_playing_covers(&self, cx: &App) -> bool {
+        cx.try_global::<NpState>().is_some_and(|s| s.open && s.shown >= 1.)
+    }
+
+    pub fn open_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.lyrics_open = false;
+        self.context_menu = None;
+        let focus = cx.focus_handle();
+        let st = state(cx);
+        st.open = true;
+        st.last_input = Instant::now();
+        let focus = st.focus.get_or_insert(focus).clone();
+        if st._keys.is_none() {
+            // Any key counts as being here (whichever handler takes it)
+            let sub = cx.observe_keystrokes(|_, _, _, cx| {
+                let st = state(cx);
+                if st.open {
+                    st.last_input = Instant::now();
+                }
+            });
+            state(cx)._keys = Some(sub);
+        }
+        window.focus(&focus, cx);
+        self.np_tick(window, cx);
+        cx.notify();
+    }
+
+    pub fn close_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let st = state(cx);
+        st.open = false;
+        st.pin_ambient = false;
+        st.still = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The action handlers, on the window's root
+    pub fn now_playing_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
+        el.on_action(cx.listener(|this, _: &ToggleNowPlaying, window, cx| {
+            if this.typing(window, cx) {
+                cx.propagate();
+            } else if this.now_playing_open(cx) {
+                this.close_now_playing(window, cx);
+            } else {
+                this.open_now_playing(window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &CloseNowPlaying, window, cx| this.close_now_playing(window, cx)))
+        .on_action(cx.listener(|this, _: &NowPlayingLyrics, window, cx| {
+            // The lyrics view is the existing entry point; it brings the bar
+            this.close_now_playing(window, cx);
+            this.lyrics_open = true;
+            cx.notify();
+        }))
+    }
+
+    /// Mouse or keys: bring the controls back
+    fn np_wake(&mut self, cx: &mut Context<Self>) {
+        let st = state(cx);
+        st.last_input = Instant::now();
+        if st.amb > 0. && !st.pin_ambient {
+            cx.notify();
+        }
+    }
+
+    /// Keep frames coming while the view is up (the drift and the fades)
+    fn np_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut state(cx).ticking, true) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(DRIFT_FRAME).await;
+            let alive = this
+                .update(cx, |_, cx| {
+                    let st = state(cx);
+                    let alive = st.open || st.shown > 0.;
+                    if !alive {
+                        st.ticking = false;
+                    } else if !st.still || st.shown < 1. {
+                        cx.notify();
+                    }
+                    alive
+                })
+                .unwrap_or(false);
+            if !alive {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Dev hook (`MARKIFY_OPEN=nowplaying[:<album>]`, `nowplaying-ambient`):
+    /// play a fixture album from its third song if nothing plays, open the
+    /// view, and hold the drift still so screenshots come out the same
+    pub fn dev_now_playing(&mut self, album: usize, ambient: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.now.track.is_none() {
+            let uri = self.library.albums.get(album).or(self.library.albums.first()).map(|a| a.uri.clone());
+            if let Some(Ok(a)) = uri.map(|u| self.source.album(&u)) {
+                let from = 2.min(a.tracks.len().saturating_sub(1));
+                self.play_tracks(Some(a.uri.clone()), a.tracks.clone(), from);
+            }
+        }
+        self.open_now_playing(window, cx);
+        let st = state(cx);
+        st.still = true;
+        st.pin_ambient = ambient;
+    }
+
+    /// Where the music comes from, as the owner would name it
+    fn np_context_name(&self) -> Option<(String, Route)> {
+        let uri = self.now.context_uri.as_deref()?;
+        if uri == LIKED_SONGS {
+            return Some(("Liked Songs".into(), Route::Playlist(uri.into())));
+        }
+        if let Some(p) = self.library.playlists.iter().chain(&self.library.mixes).find(|p| p.uri == uri) {
+            return Some((p.name.clone(), Route::Playlist(uri.into())));
+        }
+        if let Some(a) = self.library.albums.iter().find(|a| a.uri == uri) {
+            return Some((a.name.clone(), Route::Album(uri.into())));
+        }
+        if let Some(t) = self.now.track.as_ref().filter(|t| t.album.uri == uri) {
+            return Some((t.album.name.clone(), Route::Album(uri.into())));
+        }
+        if let Some(a) = self.library.artists.iter().find(|a| a.uri == uri) {
+            return Some((a.name.clone(), Route::Artist(uri.into())));
+        }
+        None
+    }
+
+    /// Start making a cover's ground, off the UI thread, once its small
+    /// decode is in the art cache
+    fn np_prepare_ground(&mut self, art: &Art, cx: &mut Context<Self>) {
+        if art.is_none() {
+            return;
+        }
+        {
+            let st = state(cx);
+            if st.backdrops.contains_key(art) || st.pending.contains(art) {
+                return;
+            }
+        }
+        // The bar already decoded this size
+        let (small, _) = self.cover(art, BAR_ART, cx);
+        let Some(small) = small else { return };
+        state(cx).pending.insert(art.clone());
+        let task = cx.background_executor().spawn(async move { Backdrop::from_render(&small) });
+        let art = art.clone();
+        cx.spawn(async move |this, cx| {
+            let made = task.await;
+            this.update(cx, |_, cx| {
+                let st = state(cx);
+                st.pending.remove(&art);
+                if let Some(b) = made {
+                    // A handful is plenty: the current song, the next, the last few
+                    if st.backdrops.len() >= 8 {
+                        let keep: HashSet<Art> = st.ground.key.iter().chain(st.art.key.iter()).cloned().collect();
+                        st.backdrops.retain(|k, _| keep.contains(k));
+                    }
+                    st.backdrops.insert(art, b);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The view, drawn over the whole window (None while closed)
+    pub fn render_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = Instant::now();
+        let (open, shown, amb, still, epoch, focus) = {
+            let menus_up = self.palette.is_some() || self.context_menu.is_some();
+            let has_track = self.now.track.is_some();
+            let st = state(cx);
+            let dt = st.last_frame.map(|t| now.duration_since(t).as_secs_f32().min(0.1)).unwrap_or(0.);
+            if !st.open && st.shown <= 0. {
+                st.last_frame = None;
+                st.amb = 0.;
+                return None;
+            }
+            st.last_frame = Some(now);
+            st.shown = approach(st.shown, if st.open { 1. } else { 0. }, dt, if st.open { OPEN_FADE } else { CLOSE_FADE });
+            let idle = now.duration_since(st.last_input).as_secs_f32() >= IDLE;
+            let calm = st.open && has_track && (st.pin_ambient || (idle && !menus_up));
+            st.amb = if st.pin_ambient {
+                1.
+            } else {
+                approach(st.amb, if calm { 1. } else { 0. }, dt, if calm { AMBIENT_OUT } else { AMBIENT_BACK })
+            };
+            (st.open, st.shown, st.amb, st.still, st.epoch, st.focus.clone())
+        };
+        let animating = shown > 0. && shown < 1. || amb > 0. && amb < 1.;
+
+        // Keys come here while open; the palette borrows them and gives them
+        // back to the window's root, so take them back from there
+        if let Some(f) = &focus {
+            if open && self.palette.is_none() && self.focus.is_focused(window) {
+                window.focus(f, cx);
+            }
+        }
+
+        let zoom = hearth::zoom::zoom();
+        let w = f32::from(self.viewport.width) / zoom;
+        let h = f32::from(self.viewport.height) / zoom;
+        let side = art_side(w, h);
+
+        let now_state = self.now.clone();
+        let track = now_state.track.clone();
+        let art = track.as_ref().map(|t| t.album.art.clone()).unwrap_or_default();
+
+        // What the cover and ground show, cross-fading on changes
+        let (big, color) = self.cover(&art, side, cx);
+        self.np_prepare_ground(&art, cx);
+        // Ahead of time: the next song's cover and ground
+        if let Some(next) = now_state.upcoming.first() {
+            let next_art = next.album.art.clone();
+            self.cover(&next_art, side, cx);
+            self.np_prepare_ground(&next_art, cx);
+        }
+        let uri = track.as_ref().map(|t| t.uri.clone()).unwrap_or_default();
+        let (cover_t, ground_t, words_t, prev_cover, cur_cover, prev_ground, cur_ground) = {
+            let st = state(cx);
+            if st.words.as_ref().map(|(u, _)| u) != Some(&uri) {
+                // The first song needs no fade in
+                let at = if st.words.is_none() { now - Duration::from_secs(5).min(now.duration_since(st.epoch)) } else { now };
+                st.words = Some((uri.clone(), at));
+            }
+            let words_since = st.words.as_ref().map(|(_, t)| *t).unwrap_or(now);
+            let waited = now.duration_since(words_since).as_secs_f32();
+            if track.is_some() && (big.is_some() || art.is_none() || waited > ART_PATIENCE) {
+                st.art.show(&art, big.clone(), now);
+            }
+            if track.is_some() {
+                match st.backdrops.get(&art).cloned() {
+                    Some(b) => st.ground.show(&art, Some(b), now),
+                    None if art.is_none() || waited > ART_PATIENCE => st.ground.show(&art, None, now),
+                    None => {}
+                }
+            }
+            let cover_t = st.art.progress(now, ART_FADE);
+            let ground_t = st.ground.progress(now, GROUND_FADE);
+            let words_t = (now.duration_since(words_since).as_secs_f32() / WORDS_FADE).min(1.);
+            (
+                cover_t,
+                ground_t,
+                words_t,
+                st.art.prev.clone(),
+                st.art.cur.clone(),
+                st.ground.prev.clone(),
+                st.ground.cur.clone(),
+            )
+        };
+        let fading = cover_t < 1. || ground_t < 1. || words_t < 1.;
+        if animating || fading {
+            window.request_animation_frame();
+        }
+
+        let drift_t = if still { 34.0 } else { now.duration_since(epoch).as_secs_f64() + 34.0 };
+        let ground_layer = |b: &Option<Backdrop>, opacity: f32| -> AnyElement {
+            let Some(b) = b else {
+                return div().absolute().inset_0().bg(c(BG)).opacity(opacity).into_any_element();
+            };
+            div()
+                .absolute()
+                .inset_0()
+                .opacity(opacity)
+                .children(poses(drift_t).iter().zip(b.layers.iter()).map(|(p, image)| {
+                    let (x, y, s) = p.rect(w, h);
+                    img(image.clone()).absolute().left(px(x)).top(px(y)).size(px(s)).opacity(p.opacity)
+                }))
+                .into_any_element()
+        };
+        let ground = div()
+            .absolute()
+            .inset_0()
+            .bg(c(BG))
+            .when(prev_ground.is_some() && ground_t < 1., |d| d.child(ground_layer(&prev_ground, 1.)))
+            .child(ground_layer(&cur_ground, if prev_ground.is_some() { ease(ground_t) } else { 1. }))
+            // The ink comes back at the edges: the controls' rows below, the
+            // drag band above, and a breath of it over everything
+            .child(div().absolute().inset_0().bg(ca(BG, 0.12)))
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.,
+                linear_color_stop(ca(BG, 0.0), 0.5),
+                linear_color_stop(ca(BG, 0.55), 1.0),
+            )))
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.,
+                linear_color_stop(ca(BG, 0.4), 0.0),
+                linear_color_stop(ca(BG, 0.0), 0.22),
+            )));
+
+        // Controls fade with ambient; the column glides to the middle
+        let a = ease(amb);
+        let controls = 1. - ease((amb * 1.35).min(1.));
+        let rise = (1. - ease_out(shown)) * 18.;
+        let top = column_top(h, side, a) + rise;
+        let left = (w - side) / 2.;
+
+        let cover = {
+            let radius = px(art_radius(side));
+            let layer = |image: &Arc<RenderImage>, opacity: f32| -> AnyElement {
+                img(image.clone()).absolute().inset_0().size(px(side)).object_fit(ObjectFit::Cover).opacity(opacity).into_any_element()
+            };
+            let fade = ease(cover_t);
+            // Under everything, the cover's own quiet tile (what shows if
+            // the image never comes); the old cover, and the new one over it
+            div()
+                .relative()
+                .size(px(side))
+                .rounded(radius)
+                .overflow_hidden()
+                .child(artwork(None, color, side))
+                .when_some(prev_cover.as_ref().filter(|_| cover_t < 1.), |d, p| {
+                    d.child(layer(p, if cur_cover.is_some() { 1. } else { 1. - fade }))
+                })
+                .when_some(cur_cover.as_ref(), |d, image| d.child(layer(image, if prev_cover.is_some() || cover_t < 1. { fade } else { 1. })))
+        };
+
+        let words = ease_out(words_t);
+        let lift = (1. - words) * 6.;
+        let title = div()
+            .h(px(TITLE_H))
+            .mt(px(GAP_ART + lift))
+            .flex()
+            .items_end()
+            .opacity(words)
+            .child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_size(px(26.))
+                    .line_height(px(TITLE_H))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(INK))
+                    .child(track.as_ref().map(|t| t.name.clone()).unwrap_or_default()),
+            );
+
+        let subtitle = track.as_ref().map(|t| {
+            let artist_uri = t.artists.first().map(|a| a.uri.clone());
+            let album_uri = t.album.uri.clone();
+            div()
+                .h(px(SUB_H))
+                .mt(px(GAP_TITLE - lift))
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .min_w_0()
+                .text_size(px(15.))
+                .opacity(words * controls)
+                .child(
+                    div()
+                        .id("np-artist")
+                        .flex_none()
+                        .max_w(relative(0.6))
+                        .truncate()
+                        .text_color(c(BODY))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(c(INK)))
+                        .when_some(artist_uri, |d, uri| {
+                            d.on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_now_playing(window, cx);
+                                this.navigate(Route::Artist(uri.clone()), cx);
+                            }))
+                        })
+                        .child(t.artist_names()),
+                )
+                .child(div().flex_none().text_color(c(LABEL)).child("·"))
+                .child(
+                    div()
+                        .id("np-album")
+                        .min_w_0()
+                        .truncate()
+                        .text_color(c(DIM))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(c(INK)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_now_playing(window, cx);
+                            this.navigate(Route::Album(album_uri.clone()), cx);
+                        }))
+                        .child(t.album.name.clone()),
+                )
+        });
+
+        let duration = track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
+        let position = now_state.position_ms() as u64;
+        let seek_bounds = state(cx).seek_bounds.clone();
+        let fraction = now_state.fraction().clamp(0., 1.);
+        let seek = div()
+            .id("np-seek")
+            .group("np-seek")
+            .relative()
+            .mt(px(GAP_SUB))
+            .h(px(SEEK_H))
+            .w_full()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(ca(INK, 0.16))
+                    .child(div().absolute().left_0().top_0().h_full().w(relative(fraction)).rounded_full().bg(c(ACCENT)))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-4.))
+                            .left(relative(fraction))
+                            .ml(px(-6.))
+                            .size(px(12.))
+                            .rounded_full()
+                            .bg(c(INK))
+                            .invisible()
+                            .group_hover("np-seek", |s| s.visible()),
+                    ),
+            )
+            .child(crate::views::root::bounds_probe(seek_bounds.clone()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let b = seek_bounds.get();
+                    let Some(t) = &this.now.track else { return };
+                    if b.size.width > px(0.) {
+                        let f = ((ev.position.x - b.origin.x) / b.size.width).clamp(0., 1.);
+                        this.send(Command::Seek((f * t.duration_ms as f32) as u32));
+                    }
+                    this.np_wake(cx);
+                }),
+            );
+        let times = div()
+            .h(px(TIMES_H))
+            .flex()
+            .items_end()
+            .justify_between()
+            .text_size(px(11.5))
+            .font_features(tabular())
+            .text_color(c(QUIET))
+            .child(fmt_duration(position))
+            .child(fmt_duration(duration));
+
+        let button = |id: &'static str, icon: &'static str, size: f32, active: bool| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(size))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|s| s.bg(ca(INK, 0.07)))
+                .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if active { ACCENT } else { BRIGHT })))
+        };
+        let transport = div()
+            .mt(px(GAP_TIMES))
+            .h(px(TRANSPORT_H))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(22.))
+            .child(
+                button("np-shuffle", "icons/shuffle.svg", 36., now_state.shuffle)
+                    .on_click(cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle)))),
+            )
+            .child(button("np-prev", "icons/previous-fill.svg", 44., false).on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))))
+            .child(play_button("np-play", now_state.playing, 56.).on_click(cx.listener(|this, _, _, cx| {
+                if this.now.track.is_none() {
+                    this.resume(cx);
+                } else {
+                    this.send(Command::Toggle)
+                }
+            })))
+            .child(button("np-next", "icons/next-fill.svg", 44., false).on_click(cx.listener(|this, _, _, _| this.send(Command::Next))))
+            .child(
+                button(
+                    "np-repeat",
+                    if now_state.repeat == Repeat::One { "icons/repeat-1.svg" } else { "icons/repeat.svg" },
+                    36.,
+                    now_state.repeat != Repeat::Off,
+                )
+                .on_click(cx.listener(|this, _, _, _| this.send(Command::Repeat(this.now.repeat.cycle())))),
+            );
+
+        let column = div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(side))
+            .flex()
+            .flex_col()
+            .child(cover)
+            .child(title)
+            .children(subtitle)
+            // Hidden, not just transparent, once gone: nothing to hover or click
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .opacity(controls)
+                    .when(controls <= 0.01, |d| d.invisible())
+                    .child(seek)
+                    .child(times)
+                    .child(transport),
+            );
+
+        // Top left: where the music comes from
+        let from = self.np_context_name().map(|(name, route)| {
+            div()
+                .absolute()
+                .left(px(EDGE_X))
+                .top(px(DRAG_BAND + PAGE_TOP - 6.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .max_w(px(((w - side) / 2. - EDGE_X - 24.).max(120.)))
+                .child(div().text_size(px(12.)).text_color(c(META)).child("Playing from"))
+                .child(
+                    div()
+                        .id("np-from")
+                        .truncate()
+                        .text_size(px(13.5))
+                        .text_color(c(BODY))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(c(INK)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_now_playing(window, cx);
+                            this.navigate(route.clone(), cx);
+                        }))
+                        .child(name),
+                )
+        });
+
+        // Top right: lyrics and close
+        let chevron_down = svg()
+            .path("icons/chevron-left.svg")
+            .size(px(18.))
+            .text_color(c(BRIGHT))
+            .with_transformation(Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2)));
+        let corner = div()
+            .absolute()
+            .right(px(EDGE_X - 8.))
+            .top(px(DRAG_BAND + PAGE_TOP - 6.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                button("np-lyrics", "icons/mic-vocal.svg", 36., false)
+                    .tooltip(tip("Lyrics  L"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_now_playing(window, cx);
+                        this.lyrics_open = true;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("np-close")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(36.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(INK, 0.07)))
+                    .tooltip(tip("Close  esc"))
+                    .on_click(cx.listener(|this, _, window, cx| this.close_now_playing(window, cx)))
+                    .child(chevron_down),
+            );
+
+        // Bottom right: the next three, quieter as they go
+        let next: Vec<Track> = now_state.upcoming.iter().take(3).cloned().collect();
+        let peek_w = 260.;
+        let peek = (!next.is_empty() && w >= side + 2. * (peek_w + EDGE_X)).then(|| {
+            let mut rows: Vec<AnyElement> = Vec::new();
+            for (i, t) in next.into_iter().enumerate() {
+                let (image, color) = self.cover(&t.album.art, 36., cx);
+                rows.push(
+                    div()
+                        .id(("np-next-row", i))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .h(px(48.))
+                        .px(px(8.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .opacity([0.9, 0.7, 0.5][i])
+                        .hover(|s| s.bg(ca(INK, 0.06)).opacity(1.))
+                        .on_click(cx.listener(move |this, _, _, cx| this.play_upcoming(i, cx)))
+                        .child(artwork(image, color, 36.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .gap(px(2.))
+                                .child(div().truncate().text_size(px(13.)).text_color(c(STRONG)).child(t.name.clone()))
+                                .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(t.artist_names())),
+                        )
+                        .into_any_element(),
+                );
+            }
+            div()
+                .absolute()
+                .right(px(EDGE_X - 8.))
+                .bottom(px(EDGE_X - 4.))
+                .w(px(peek_w))
+                .flex()
+                .flex_col()
+                .child(div().px(px(8.)).mb(px(4.)).text_size(px(12.)).text_color(c(META)).child("Next"))
+                .children(rows)
+        });
+
+        let chrome = div()
+            .absolute()
+            .inset_0()
+            .opacity(controls)
+            .when(controls <= 0.01, |d| d.invisible())
+            .children(from)
+            .child(corner)
+            .children(peek);
+
+        let mut root = div()
+            .id("now-playing")
+            .key_context(NP_CONTEXT)
+            .absolute()
+            .inset_0()
+            .occlude()
+            .opacity(ease_out(shown))
+            .bg(c(BG))
+            .overflow_hidden()
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.np_wake(cx)))
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| this.np_wake(cx)))
+            .child(ground)
+            .child(column)
+            .child(chrome);
+        if let Some(f) = &focus {
+            root = root.track_focus(f);
+        }
+        Some(root.into_any_element())
+    }
+}
+
+/// The small expand button that sits on the bar's cover while it's hovered
+/// (the cover's element carries the `bar-art` group)
+pub fn now_playing_expand(cx: &mut Context<MarkifyApp>) -> AnyElement {
+    div()
+        .id("bar-expand")
+        .absolute()
+        .top(px(4.))
+        .right(px(4.))
+        .size(px(20.))
+        .rounded(px(5.))
+        .bg(ca(BG, 0.72))
+        .flex()
+        .items_center()
+        .justify_center()
+        .invisible()
+        .group_hover("bar-art", |s| s.visible())
+        .hover(|s| s.bg(ca(BG, 0.92)))
+        .tooltip(tip("Now Playing  F"))
+        .on_click(cx.listener(|this, _, window, cx| {
+            cx.stop_propagation();
+            this.open_now_playing(window, cx);
+        }))
+        .child(
+            svg()
+                .path("icons/chevron-left.svg")
+                .size(px(12.))
+                .text_color(c(INK))
+                .with_transformation(Transformation::rotate(radians(std::f32::consts::FRAC_PI_2))),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn the_column_fits_the_window() {
+        for (w, h) in [(1440., 900.), (1200., 800.), (960., 640.), (2560., 1440.), (800., 1200.)] {
+            let side = art_side(w, h);
+            assert!(side >= 160. && side <= 620.);
+            assert!(side <= w * 0.4 + 0.5, "{w}x{h}: {side}");
+            let top = column_top(h, side, 0.);
+            if h >= 640. {
+                // Clear of the drag band and the corner labels
+                assert!(top >= 60., "{w}x{h}: top {top}");
+                assert!(top + side + BELOW <= h - 40., "{w}x{h}");
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn ambient_centres_the_cover_and_title() {
+        let (h, side) = (900., art_side(1440., 900.));
+        let calm = column_top(h, side, 1.);
+        let above = calm;
+        let below = h - (calm + side + AMBIENT_BELOW);
+        assert!((above - below).abs() < 0.5);
+        // And it moves down, not up, as the controls go
+        assert!(calm > column_top(h, side, 0.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn approach_lands_exactly() {
+        let mut v = 0.;
+        for _ in 0..100 {
+            v = approach(v, 1., 0.016, 0.3);
+        }
+        assert_eq!(v, 1.);
+        assert_eq!(approach(1., 0., 1.0, 0.2), 0.);
+        assert!((approach(0.5, 1., 0.0, 0.2) - 0.5).abs() < 1e-6);
+    }
+
+    #[::core::prelude::v1::test]
+    fn slots_fade_only_between_songs() {
+        let now = Instant::now();
+        let mut s: Slot<u32> = Slot::default();
+        s.show(&Art::Generated(1), Some(1), now);
+        assert_eq!(s.progress(now, 1.), 1., "the first needs no fade");
+        s.show(&Art::Generated(1), Some(9), now);
+        assert_eq!(s.cur, Some(1), "same art: nothing changes");
+        s.show(&Art::Generated(2), Some(2), now);
+        assert_eq!(s.prev, Some(1));
+        assert!(s.progress(now, 1.) < 0.01);
+        let later = now + Duration::from_secs(2);
+        assert_eq!(s.progress(later, 1.), 1.);
+        assert_eq!(s.prev, None, "settled: the old one is let go");
+    }
+}
