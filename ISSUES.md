@@ -2,6 +2,8 @@
 
 Defects found while building Markify. Strike an item through (with the fixing commit) instead of deleting it.
 
+- **Keychain can ask again after each rebuild.** Ad-hoc builds have a different code identity each time. The local self-signed fallback stabilizes the designated requirement but has no Apple Team ID. Verify persistent access after setting up Apple Development. See [macOS signing](docs/macos-signing.md).
+
 - Shot windows take real input. A headless shot once came back with a song playing: the real cursor sat over the first row while the PopUp window was on screen, so a stray click reached it. Shots are otherwise deterministic (two re-runs came back idle). Work-around: re-run the shot. A fix would be to ignore mouse input while `MARKIFY_SHOT` is set.
 - ~~The dev `palette:<q>` step didn't filter: `InputState::set_value` emits no change event, so the palette's query stayed empty (review round 1 read this as "⌘K doesn't filter").~~ Fixed in a65cd4d.
 - ~~The dev `keys:` step crashed the app ("cannot update MarkifyApp while it is already being updated"): it dispatched keystrokes inside the app's own update.~~ Fixed: keystrokes are dispatched with `window.defer`.
