@@ -19,6 +19,7 @@
 //! | l | lyrics |
 //! | ⌘K | the command palette |
 //! | ⌘F | search |
+//! | / | filter the library |
 //! | ⌘L ⌘1 | library / home |
 //! | esc ⌘[ | close what's open, else back |
 
@@ -59,6 +60,7 @@ gpui_kit::actions!(
         MoveItemTop,
         MoveItemBottom,
         OpenPalette,
+        FilterLibrary,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -103,6 +105,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-down", MoveItemDown, k),
         KeyBinding::new("alt-shift-up", MoveItemTop, k),
         KeyBinding::new("alt-shift-down", MoveItemBottom, k),
+        KeyBinding::new("/", FilterLibrary, k),
         KeyBinding::new("cmd-k", OpenPalette, None),
         KeyBinding::new("cmd-=", ZoomIn, None),
         KeyBinding::new("cmd-+", ZoomIn, None),
@@ -116,6 +119,7 @@ impl MarkifyApp {
     pub fn typing(&self, window: &Window, cx: &App) -> bool {
         self.search.input.read(cx).focus_handle(cx).is_focused(window)
             || self.palette.as_ref().is_some_and(|p| p.input.read(cx).focus_handle(cx).is_focused(window))
+            || self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window)
     }
 
     /// Hand the key back to the text field when typing
@@ -129,6 +133,12 @@ impl MarkifyApp {
     }
 
     pub fn register_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
+        let el = el.on_action(cx.listener(|this, _: &FilterLibrary, w, cx| {
+            if this.stand_down(w, cx) {
+                return;
+            }
+            this.focus_library_filter(w, cx);
+        }));
         el.on_action(cx.listener(|this, _: &TogglePlay, w, cx| {
             if this.stand_down(w, cx) {
                 return;
@@ -306,6 +316,9 @@ impl MarkifyApp {
             // Escape leaves the field first
             window.focus(&self.focus, cx);
             cx.notify();
+            return;
+        }
+        if matches!(self.route, Route::Library(_)) && self.clear_library_filter(window, cx) {
             return;
         }
         if self.lyrics_open {

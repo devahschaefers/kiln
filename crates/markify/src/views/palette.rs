@@ -253,16 +253,80 @@ impl MarkifyApp {
         out
     }
 
+    /// The selection, or the page on screen, to the front or back of the queue
+    fn palette_context(&self) -> (&'static str, Vec<PaletteItem>) {
+        let item = |icon: &'static str, title: String, hint: &'static str, run: MenuAction| PaletteItem {
+            kind: "Command",
+            icon,
+            title,
+            subtitle: None,
+            hint: Some(hint),
+            art: None,
+            route: None,
+            run,
+        };
+        let selected = self.selected_tracks();
+        if !self.sel.is_empty() && !selected.is_empty() {
+            let what = match selected.as_slice() {
+                [one] => format!("“{}”", one.name),
+                many => format!("{} selected songs", many.len()),
+            };
+            return ("Selection", vec![
+                item("icons/list-start.svg", format!("Play next: {what}"), "⌥↩", Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))),
+                item("icons/list-end.svg", format!("Add to queue: {what}"), "⇧↩", Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))),
+            ]);
+        }
+        let (label, title) = match &self.page {
+            Page::Album(a) => ("This album", a.name.clone()),
+            Page::Playlist(p) => ("This playlist", p.name.clone()),
+            Page::Artist(a) => ("This artist", a.artist.name.clone()),
+            _ => return ("", Vec::new()),
+        };
+        (label, vec![
+            item("icons/list-start.svg", format!("Play next: {title}"), "⌥↩", Rc::new(|this, _, cx| this.place_page(Placement::Next, cx))),
+            item("icons/list-end.svg", format!("Add to queue: {title}"), "⇧↩", Rc::new(|this, _, cx| this.place_page(Placement::Last, cx))),
+        ])
+    }
+
+    /// Pages opened lately (not the one on screen)
+    fn palette_recent(&self) -> Vec<PaletteItem> {
+        self.visited
+            .iter()
+            .filter(|v| v.0 != self.route)
+            .take(3)
+            .map(|(route, title, kind, art)| {
+                let r = route.clone();
+                PaletteItem {
+                    kind,
+                    icon: "",
+                    title: title.clone(),
+                    subtitle: Some(kind.to_string()),
+                    hint: None,
+                    art: Some(art.clone()),
+                    route: Some(route.clone()),
+                    run: Rc::new(move |this, _, cx| this.navigate(r.clone(), cx)),
+                }
+            })
+            .collect()
+    }
+
     /// The entries the palette shows for its query: the best match first
     /// ("Top result"), then the rest grouped by kind
     pub fn palette_results(&self, query: &str) -> Vec<PaletteRow> {
         let entries = self.palette_entries();
         let row = |group: &'static str, item: PaletteItem, matched: Vec<std::ops::Range<usize>>| PaletteRow { group, item, matched };
         if query.trim().is_empty() {
-            // Nothing typed: the owner's playlists, then the player
-            let mut out: Vec<PaletteRow> =
-                entries.iter().filter(|e| e.kind == "Playlist").take(5).cloned().map(|e| row("Playlists", e, vec![])).collect();
-            out.extend(entries.into_iter().filter(|e| e.kind == "Command").take(4).map(|e| row("Commands", e, vec![])));
+            // Nothing typed: what's in front of you first (the selection, or
+            // the page), then where you've just been, then the player
+            let (here, context) = self.palette_context();
+            let mut out: Vec<PaletteRow> = context.into_iter().map(|e| row(here, e, vec![])).collect();
+            let recent = self.palette_recent();
+            if recent.is_empty() {
+                out.extend(entries.iter().filter(|e| e.kind == "Playlist").take(4).cloned().map(|e| row("Playlists", e, vec![])));
+            } else {
+                out.extend(recent.into_iter().map(|e| row("Recent", e, vec![])));
+            }
+            out.extend(entries.into_iter().filter(|e| e.kind == "Command").take(3).map(|e| row("Commands", e, vec![])));
             return out;
         }
         let mut scored: Vec<(i32, PaletteItem, Vec<std::ops::Range<usize>>)> = entries

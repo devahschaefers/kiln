@@ -5,7 +5,8 @@
 //!   Steps are comma-separated and run in order:
 //!   `home`, `search:<query>`, `library[:playlists|albums|artists]`,
 //!   `album:<n>`, `playlist:<n>`, `artist:<n>` (nth in the library),
-//!   `liked`, `mix:<n>`, `setup` (Set up playback), `play` (play the page's songs from the first),
+//!   `liked`, `mix:<n>`, `setup` (Set up playback), `liblist`, `libsort:<az|creator|year>`,
+//!   `libfilter:<text>`, `play` (play the page's songs from the first),
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
 //!   front / back), `lyrics`, `palette[:<query>]`, `menu:<n>` (a row's
@@ -88,6 +89,33 @@ impl MarkifyApp {
         match name {
             "home" => self.navigate(Route::Home, cx),
             "setup" => self.navigate(Route::Setup, cx),
+            "liblist" => {
+                self.lib_view.list = true;
+                cx.notify();
+            }
+            "libsort" => {
+                use crate::views::library::LibSort;
+                let sort = match arg {
+                    "az" => LibSort::Az,
+                    "creator" => LibSort::Creator,
+                    "year" => LibSort::Year,
+                    _ => LibSort::Recent,
+                };
+                let i = match self.route {
+                    Route::Library(LibraryTab::Albums) => 1,
+                    Route::Library(LibraryTab::Artists) => 2,
+                    _ => 0,
+                };
+                self.lib_view.sorts[i] = sort;
+                cx.notify();
+            }
+            "libfilter" => {
+                self.focus_library_filter(window, cx);
+                let filter = self.lib_view.filter.clone();
+                let q = arg.to_string();
+                filter.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                self.lib_view.query = q;
+            }
             "search" => {
                 self.focus_search(window, cx);
                 let input = self.search.input.clone();
@@ -233,7 +261,7 @@ impl MarkifyApp {
             // Steps run only once the library is in; until then, shoot what's there
             self.library.loaded && self.dev_open.is_some()
         } else {
-            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading)
+            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading) || self.search.loading
         };
         if self.dev_shot_scheduled || waiting {
             return;

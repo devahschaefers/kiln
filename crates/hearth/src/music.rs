@@ -391,16 +391,26 @@ pub fn nav_item(id: impl Into<ElementId>, icon: &'static str, label: impl Into<S
         .id(id)
         .flex()
         .items_center()
-        .gap(px(12.))
+        // The icon sits in a box as wide as a playlist's art, so nav labels
+        // and playlist names start on one line
+        .gap(px(10.))
         .h(px(36.))
-        .px(px(10.))
+        .px(px(6.))
         .rounded(px(8.))
         .cursor_pointer()
         .text_size(px(14.))
         .when(active, |d| d.bg(c(HOVER)).text_color(c(INK)).font_weight(FontWeight::MEDIUM))
         .when(!active, |d| d.text_color(c(DIM)))
         .hover(|s| s.bg(c(HOVER)).text_color(c(INK)))
-        .child(svg().path(icon).size(px(17.)).text_color(c(if active { INK } else { QUIET })))
+        .child(
+            div()
+                .flex_none()
+                .size(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(svg().path(icon).size(px(17.)).text_color(c(if active { INK } else { QUIET }))),
+        )
         .child(label.into())
 }
 

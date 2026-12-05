@@ -92,6 +92,8 @@ pub struct MarkifyApp {
     pub mode: Mode,
     /// Whether anything can play (browsing and the queue work regardless)
     pub playback: Playback,
+    /// Pages opened lately, newest first: route, title, kind, art (⌘K's "Recent")
+    pub visited: Vec<(Route, String, &'static str, Art)>,
     /// The player error already told (a new one gets a toast)
     told_error: Option<String>,
     /// The wash of the page on screen (set while the page renders)
@@ -120,6 +122,8 @@ pub struct MarkifyApp {
     pub palette: Option<Palette>,
     pub scroll: ScrollHandle,
     pub search: SearchState,
+    /// The library page's sort, view and filter
+    pub lib_view: crate::views::library::LibView,
     pub queue_open: bool,
     /// The full-window lyrics view (views/lyrics.rs)
     pub lyrics_open: bool,
@@ -208,6 +212,7 @@ impl MarkifyApp {
             page_tint: None,
             mode,
             playback,
+            visited: Vec::new(),
             told_error: None,
             source,
             player,
@@ -224,6 +229,7 @@ impl MarkifyApp {
             context_menu: None,
             palette: None,
             scroll: ScrollHandle::new(),
+            lib_view: crate::views::library::LibView::new(window, cx),
             search: SearchState { input, results: None, loading: false, problem: None, seq: 0, _debounce: None, _sub: sub },
             queue_open: false,
             lyrics_open: false,
@@ -462,9 +468,32 @@ impl MarkifyApp {
                         if this.page_seq != seq {
                             return;
                         }
+                        if let Ok(loaded) = &result {
+                            let (route, title, kind, art) = match loaded {
+                                Loaded::Album(a) => (Route::Album(a.uri.clone()), a.name.clone(), "Album", a.art.clone()),
+                                Loaded::Playlist(p) => (Route::Playlist(p.uri.clone()), p.name.clone(), "Playlist", p.art.clone()),
+                                Loaded::Artist(a) => {
+                                    (Route::Artist(a.artist.uri.clone()), a.artist.name.clone(), "Artist", a.artist.art.clone())
+                                }
+                            };
+                            this.visited.retain(|v| v.0 != route);
+                            this.visited.insert(0, (route, title, kind, art));
+                            this.visited.truncate(8);
+                        }
                         this.page = match result {
                             Ok(Loaded::Album(a)) => Page::Album(Rc::new(a)),
-                            Ok(Loaded::Playlist(p)) => Page::Playlist(Rc::new(p)),
+                            Ok(Loaded::Playlist(p)) => {
+                                // A playlist listed without art (no custom image) has a
+                                // cover now; the sidebar and grids take it too
+                                if !p.art.is_none() {
+                                    if let Some(listed) =
+                                        this.library.playlists.iter_mut().find(|l| l.uri == p.uri && l.art.is_none())
+                                    {
+                                        listed.art = p.art.clone();
+                                    }
+                                }
+                                Page::Playlist(Rc::new(p))
+                            }
                             Ok(Loaded::Artist(a)) => Page::Artist(Rc::new(a)),
                             Err(e) => {
                                 log::warn!("page: {e:#}");
