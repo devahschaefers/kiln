@@ -136,6 +136,18 @@ static LIVE: OnceLock<Arc<dyn LyricsSource>> = OnceLock::new();
 /// Lyrics come through the owner's session from now on: Spotify's own
 /// first, then LRCLIB. The live start calls this once (`session.rs`); the
 /// session still connects only when something first needs it.
+/// ↓ and ↑ while the lyrics are open: jump to the next sung line, or back to
+/// the start of this one (and from there to the one before). Text without
+/// times scrolls a few lines instead.
+pub fn step_line(forward: bool, cx: &mut App) {
+    if let Some(view) = cx.try_global::<ViewSlot>().map(|slot| slot.0.clone()) {
+        view.update(cx, |view, cx| {
+            view.step(forward);
+            cx.notify();
+        });
+    }
+}
+
 pub fn use_session(session: Arc<Shared<Session>>) {
     let _ = SESSION.set(session);
 }
@@ -438,6 +450,8 @@ pub struct LyricsView {
     track: Option<Track>,
     load: Load,
     load_seq: u64,
+    /// Where the last keyboard step sent the song (ms), and when
+    stepped: Option<(f64, f64)>,
     /// The song whose lyrics were last fetched ahead
     ahead: Option<String>,
     loading_since: f64,
@@ -515,6 +529,7 @@ impl LyricsView {
             track: None,
             load: Load::Idle,
             load_seq: 0,
+            stepped: None,
             ahead: None,
             loading_since: 0.0,
             player: None,
@@ -817,6 +832,21 @@ impl LyricsView {
         // Follow at once; don't wait out the scroll hold
         self.user_scrolled_at = -100.0;
         self.user_scroll.target = 0.0;
+    }
+
+    fn step(&mut self, forward: bool) {
+        let Load::Ready(lyrics) = &self.load else { return };
+        if lyrics.is_synced() {
+            // From where the song will be in a moment, so two quick steps
+            // move two lines even before the player reports the first seek
+            let at = self.stepped.filter(|(_, when)| self.now() - when < 0.6).map(|(ms, _)| ms).unwrap_or_else(|| self.clock.position(self.now()));
+            let Some(index) = lyrics.step_from(at, forward) else { return };
+            self.stepped = lyrics.seek_target(index).map(|ms| (ms as f64 + 1.0, self.now()));
+            self.seek_to_line(index);
+        } else if let Some(area) = self.area {
+            let height: f32 = area.height.into();
+            self.scrolled(if forward { -height * 0.3 } else { height * 0.3 }, height);
+        }
     }
 
     pub(crate) fn scrolled(&mut self, dy: f32, area_height: f32) {

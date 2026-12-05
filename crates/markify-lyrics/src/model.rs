@@ -38,6 +38,10 @@ pub enum LineKind {
 /// it before anything is added to it.
 pub const MAX_MS: u32 = 24 * 60 * 60 * 1000;
 
+/// Stepping back from further into a line than this restarts the line; from
+/// nearer its start it goes to the line before
+pub const RESTART_AFTER_MS: f64 = 1500.0;
+
 /// A time a source gave, in milliseconds: nothing negative or past
 /// [`MAX_MS`], and 0 for something that is not a number at all
 pub fn clamp_ms(ms: f64) -> u32 {
@@ -211,6 +215,27 @@ impl Lyrics {
         self.lines[..upto].iter().rposition(|l| !l.is_background())
     }
 
+    /// The line to jump to from `t`, one sung line on (`forward`) or back.
+    /// Back lands on the start of the line being sung once it is more than
+    /// [`RESTART_AFTER_MS`] in, and on the line before it otherwise, the way
+    /// a previous-track button treats a song. Interludes and background
+    /// lines are stepped over. `None` when there is nowhere to go.
+    pub fn step_from(&self, t: f64, forward: bool) -> Option<usize> {
+        if !self.is_synced() {
+            return None;
+        }
+        let sung = |l: &Line| !l.is_background() && !l.is_interlude();
+        if forward {
+            return self.lines.iter().position(|l| sung(l) && l.start as f64 > t);
+        }
+        let upto = self.lines.partition_point(|l| (l.start as f64) <= t);
+        let current = self.lines[..upto].iter().rposition(sung)?;
+        if t - self.lines[current].start as f64 > RESTART_AFTER_MS {
+            return Some(current);
+        }
+        self.lines[..current].iter().rposition(sung).or(Some(current))
+    }
+
     /// The line a click at time `t` would land in; used for seeking
     pub fn seek_target(&self, index: usize) -> Option<u32> {
         if !self.is_synced() {
@@ -255,6 +280,42 @@ mod tests {
             assert!(p >= last, "at {t}: {p} < {last}");
             last = p;
         }
+    }
+
+    #[test]
+    fn stepping_moves_between_sung_lines() {
+        let lyrics = Lyrics {
+            sync: SyncKind::Line,
+            lines: vec![
+                line(1000, 3000, LineKind::Lead),
+                line(1500, 3000, LineKind::Background),
+                line(3000, 9000, LineKind::Interlude),
+                line(9000, 12000, LineKind::Lead),
+                line(12000, 15000, LineKind::Lead),
+            ],
+            provider: "test".into(),
+            language: None,
+            rtl: false,
+            estimated_words: false,
+            instrumental: false,
+            colors: None,
+        };
+        // Forward: the next sung line, over echoes and interludes
+        assert_eq!(lyrics.step_from(0.0, true), Some(0));
+        assert_eq!(lyrics.step_from(1200.0, true), Some(3));
+        assert_eq!(lyrics.step_from(5000.0, true), Some(3));
+        assert_eq!(lyrics.step_from(9100.0, true), Some(4));
+        assert_eq!(lyrics.step_from(13000.0, true), None);
+        // Back: this line's start once it is well under way, else the one before
+        assert_eq!(lyrics.step_from(500.0, false), None);
+        assert_eq!(lyrics.step_from(1200.0, false), Some(0));
+        assert_eq!(lyrics.step_from(9500.0, false), Some(0));
+        assert_eq!(lyrics.step_from(11000.0, false), Some(3));
+        assert_eq!(lyrics.step_from(12400.0, false), Some(3));
+        // In an interlude, back is the line that led into it
+        assert_eq!(lyrics.step_from(6000.0, false), Some(0));
+        // Unsynced text has no lines to step between
+        assert_eq!(Lyrics { sync: SyncKind::Unsynced, ..lyrics }.step_from(1200.0, true), None);
     }
 
     #[test]

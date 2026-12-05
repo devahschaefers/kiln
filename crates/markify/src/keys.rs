@@ -6,7 +6,7 @@
 //! | space | play / pause |
 //! | ⌘→ ⌘← | next / previous |
 //! | ⇧→ ⇧← | seek ±10 s |
-//! | j k ↓ ↑ | move through rows (⇧ extends the selection) |
+//! | j k ↓ ↑ | move through rows (⇧ extends the selection); over lyrics, the next / previous line |
 //! | ↩ | play the row (in the queue: jump to it) |
 //! | ⌥↩ | play next (front of the queue) |
 //! | ⇧↩ | add to queue (back) |
@@ -350,6 +350,11 @@ impl MarkifyApp {
     fn step(&mut self, delta: i32, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.typing(window, cx) {
             window.focus(&self.focus, cx);
+        }
+        // Lyrics cover the page: the keys step through the song's lines
+        if self.lyrics_open && !(self.queue_open && self.area == Area::Queue) {
+            crate::views::lyrics::step_line(delta > 0, cx);
+            return;
         }
         match self.area {
             Area::Queue if self.queue_open => {

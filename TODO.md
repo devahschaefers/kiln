@@ -39,7 +39,7 @@ Features and ideas. Milestones live in PLAN.md.
 - Give the core a typed "not found" for spclient reads, so lyrics needn't match librespot's error text (`views/lyrics.rs`, `NOT_FOUND`).
 - Look at the view on an awake display: the line handoff, the drift, the bar's fade. All of it was judged from stills.
 - Measure CPU on an awake display at 60 and 120 Hz. If 120 Hz is too dear, hold the view to 60 frames a second while a synced song plays.
-- Keyboard inside the lyrics view: up and down to move between lines, Return to seek.
+- A visible mark for the keyboard in the lyrics view. ↓ and ↑ step through lines now, but nothing tells the owner so.
 - The bar repeats the cover and title while it shows over a wide lyrics page. Dropping them from the bar is the lead's file and the owner's call.
 - A close button that appears with the bar. Today it is the mic button, `l` or Esc.
 - A quiet "back to the song" pill while the wheel has moved the page away, and a thin scroll thumb for unsynced text.
