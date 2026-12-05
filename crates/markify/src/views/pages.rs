@@ -245,10 +245,12 @@ impl MarkifyApp {
                     .p(px(CARD_GAP / 2.))
                     .relative()
                     .group(CARD_GROUP)
+                    .rounded(px(10.))
                     .when(on, |d| d.bg(veil(HOVER)))
                     .children(probe)
                     .child(play)
                     .child(verbs)
+                    .when(on, |d| d.child(cursor_ring(10.)))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -297,6 +299,7 @@ impl MarkifyApp {
                     .hover(|s| s.bg(c(ROW)))
                     .cursor_pointer()
                     .group(CARD_GROUP)
+                    .when(on, |d| d.child(cursor_ring(8.)))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1224,6 +1227,12 @@ impl MarkifyApp {
 
 /// Where j (`delta` 1) or k (-1) takes the card cursor among `n` cards: in
 /// from the first or the last, then one at a time, stopping at the ends
+/// The keyboard cursor on a card: the accent ring Flint draws round
+/// focus, laid over the card so it doesn't shift the layout
+pub fn cursor_ring(radius: f32) -> Div {
+    div().absolute().inset_0().rounded(px(radius)).border_2().border_color(c(ACCENT))
+}
+
 pub fn next_card(cursor: Option<usize>, delta: i32, n: usize) -> usize {
     match cursor {
         None if delta > 0 => 0,

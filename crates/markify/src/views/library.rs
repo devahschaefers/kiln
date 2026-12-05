@@ -397,6 +397,7 @@ impl MarkifyApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(c(ROW)))
                     .group(CARD_GROUP)
+                    .when(on, |d| d.child(super::pages::cursor_ring(8.)))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
