@@ -684,7 +684,7 @@ impl MarkifyApp {
             ),
             Some(t) => {
                 children.push(section_label("Now playing").into_any_element());
-                children.push(self.queue_row(None, t.clone(), cx));
+                children.push(self.queue_row(None, t.clone(), None, cx));
                 if now.manual > 0 {
                     // "Clear" lives with what it clears, away from the panel's ×
                     children.push(
@@ -699,15 +699,23 @@ impl MarkifyApp {
                             .into_any_element(),
                     );
                     for (i, t) in now.upcoming.iter().take(now.manual).enumerate() {
-                        children.push(self.queue_row(Some(i), t.clone(), cx));
+                        children.push(self.queue_row(Some(i), t.clone(), None, cx));
                     }
                 }
                 let rest: Vec<Track> = now.upcoming.iter().skip(now.manual).cloned().collect();
                 if !rest.is_empty() {
                     let from = self.context_name(now.context_uri.as_deref());
                     children.push(section_row().child(div().min_w_0().truncate().child(format!("Next from {from}"))).into_any_element());
+                    // From one album, the label already names it: rows drop the
+                    // repeated cover and artist, and keep only featured artists
+                    let album = now.context_uri.as_deref().filter(|u| u.starts_with("spotify:album:"));
+                    let main = rest[0].artists.first().map(|a| a.uri.clone());
+                    let compact = album.is_some() && rest.iter().all(|t| Some(&t.album.uri) == rest.first().map(|r| &r.album.uri));
                     for (k, t) in rest.into_iter().enumerate() {
-                        children.push(self.queue_row(Some(now.manual + k), t, cx));
+                        let with = compact.then(|| {
+                            t.artists.iter().filter(|a| Some(&a.uri) != main.as_ref()).map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+                        });
+                        children.push(self.queue_row(Some(now.manual + k), t, with, cx));
                     }
                 }
             }
@@ -799,8 +807,10 @@ impl MarkifyApp {
     }
 
     /// A queue row; `index` is its place in `now.upcoming` (None: the song playing)
-    fn queue_row(&mut self, index: Option<usize>, t: Track, cx: &mut Context<Self>) -> AnyElement {
-        let (image, color) = self.cover(&t.album.art, 40., cx);
+    /// One song in the queue. `compact` (the featured artists, maybe none)
+    /// draws a one-line row without art, for songs from the album the
+    /// section label names.
+    fn queue_row(&mut self, index: Option<usize>, t: Track, compact: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let current = index.is_none();
         // Only the songs the owner queued light up, not the context's copy
         let flash = match index {
@@ -818,7 +828,7 @@ impl MarkifyApp {
             .id(id)
             .mx(px(-8.))
             .px(px(8.))
-            .h(px(52.))
+            .h(px(if compact.is_some() { 36. } else { 52. }))
             // A fixed pitch: the list's column must not squeeze rows
             .flex_none()
             .flex()
@@ -829,18 +839,35 @@ impl MarkifyApp {
             .when(selected && several, |d| d.bg(ca(ACCENT, 0.11)))
             .when(selected && !several, |d| d.bg(c(HOVER_STRONG)))
             .when(!selected && flash > 0., |d| d.bg(ca(ACCENT, 0.2 * flash)))
-            .when(!selected, |d| d.hover(|s| s.bg(c(HOVER))))
-            .child(artwork(image, color, 40.))
-            .child(
+            .when(!selected, |d| d.hover(|s| s.bg(c(HOVER))));
+        let title = div().truncate().text_size(px(13.5)).text_color(c(if current { ACCENT } else { STRONG })).child(t.name.clone());
+        let row = match &compact {
+            Some(with) => row.child(
                 div()
                     .flex()
-                    .flex_col()
+                    .items_baseline()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
-                    .child(div().truncate().text_size(px(13.5)).text_color(c(if current { ACCENT } else { STRONG })).child(t.name.clone()))
-                    .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(t.artist_names())),
-            );
+                    .gap(px(6.))
+                    .child(title.flex_shrink(1.).min_w_0())
+                    .when(!with.is_empty(), |d| {
+                        d.child(div().flex_shrink(2.).min_w_0().truncate().text_size(px(12.)).text_color(c(META)).child(format!("with {with}")))
+                    }),
+            ),
+            None => {
+                let (image, color) = self.cover(&t.album.art, 40., cx);
+                row.child(artwork(image, color, 40.)).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(title)
+                        .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(t.artist_names())),
+                )
+            }
+        };
         let Some(i) = index else {
             return row
                 .child(div().flex_none().text_size(px(12.5)).font_features(tabular()).text_color(c(QUIET)).child(fmt_duration(t.duration_ms)))
@@ -848,22 +875,45 @@ impl MarkifyApp {
         };
         let drag = DraggedQueueItem(i, t.clone());
         row.cursor_pointer()
+            // The × takes the duration's place on hover, so titles get the
+            // whole width at rest (and line up with "Now playing")
             .child(
                 div()
+                    .relative()
                     .flex_none()
-                    .invisible()
-                    .group_hover(ROW_GROUP, |s| s.visible())
+                    .min_w(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
                     .child(
-                        row_icon_button(("queue-remove", i), "icons/x.svg")
-                            .tooltip(tip("Remove  ⌫"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.queue_sel.single(i);
-                                this.remove_queue_selection(cx);
-                            })),
+                        div()
+                            .text_size(px(12.5))
+                            .font_features(tabular())
+                            .text_color(c(QUIET))
+                            .group_hover(ROW_GROUP, |s| s.invisible())
+                            .child(fmt_duration(t.duration_ms)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(-4.))
+                            .top(px(-14.))
+                            .bottom(px(-14.))
+                            .flex()
+                            .items_center()
+                            .invisible()
+                            .group_hover(ROW_GROUP, |s| s.visible())
+                            .child(
+                                row_icon_button(("queue-remove", i), "icons/x.svg")
+                                    .tooltip(tip("Remove  ⌫"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.queue_sel.single(i);
+                                        this.remove_queue_selection(cx);
+                                    })),
+                            ),
                     ),
             )
-            .child(div().flex_none().text_size(px(12.5)).font_features(tabular()).text_color(c(QUIET)).child(fmt_duration(t.duration_ms)))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 this.area = Area::Queue;
