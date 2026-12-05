@@ -957,7 +957,7 @@ mod tests {
     fn the_column_fits_the_window() {
         for (w, h) in [(1440., 900.), (1200., 800.), (960., 640.), (2560., 1440.), (800., 1200.)] {
             let side = art_side(w, h);
-            assert!(side >= 160. && side <= 620.);
+            assert!((160. ..=620.).contains(&side));
             assert!(side <= w * 0.4 + 0.5, "{w}x{h}: {side}");
             let top = column_top(h, side, 0.);
             if h >= 640. {
