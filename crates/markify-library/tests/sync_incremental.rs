@@ -583,11 +583,11 @@ fn periodic_full_read_catches_drift() {
     };
     lib.sync(&FakeSource(&api), &o(NOW), &mut |_| {}).unwrap();
     let r = lib
-        .sync(&FakeSource(&api), &o(NOW + 3600_000), &mut |_| {})
+        .sync(&FakeSource(&api), &o(NOW + 3_600_000), &mut |_| {})
         .unwrap();
     assert!(r.full_scans.is_empty());
     let r = lib
-        .sync(&FakeSource(&api), &o(NOW + 8 * 24 * 3600_000), &mut |_| {})
+        .sync(&FakeSource(&api), &o(NOW + 8 * 24 * 3_600_000), &mut |_| {})
         .unwrap();
     assert!(
         r.full_scans.contains(&SyncPhase::LikedSongs)
@@ -604,7 +604,7 @@ fn made_for_you_mixes_outside_the_library() {
         let mut p = l.make_playlist("Discover Weekly", "spotify", "Spotify");
         let ids: Vec<String> = l.tracks.keys().take(30).cloned().collect();
         for t in &ids {
-            p.push(t, NOW - 3600_000, "spotify");
+            p.push(t, NOW - 3_600_000, "spotify");
         }
         let id = p.id.clone();
         l.other_playlists.push(p);

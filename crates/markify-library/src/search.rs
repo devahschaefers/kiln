@@ -229,58 +229,105 @@ pub(crate) fn rebuild(c: &Connection) -> Result<()> {
 }
 
 /// Recompute every document's ranking boost from the library state and play history
+/// A document's boost from library state alone (liked, saved, followed, playlist kind)
+const BASE_BOOST: &str = "CASE kind
+    WHEN 0 THEN COALESCE((SELECT CASE WHEN liked_at IS NOT NULL THEN 120 ELSE 0 END FROM tracks WHERE id = item_id), 0)
+    WHEN 1 THEN COALESCE((SELECT CASE WHEN saved_at IS NOT NULL THEN 120 ELSE 0 END FROM albums WHERE id = item_id), 0)
+    WHEN 2 THEN COALESCE((SELECT CASE WHEN followed_rank IS NOT NULL THEN 120 ELSE 0 END FROM artists WHERE id = item_id), 0)
+    WHEN 3 THEN COALESCE((SELECT CASE kind WHEN 0 THEN 160 WHEN 1 THEN 90 WHEN 2 THEN 70 ELSE 30 END
+                           - CASE WHEN library_rank IS NULL THEN 40 ELSE 0 END
+                          FROM playlists WHERE id = item_id), 0)
+    ELSE 0 END";
+
+/// Recompute every document's ranking boost from the library state and play history
 pub(crate) fn recompute_boosts(c: &Connection, now: Millis) -> Result<()> {
-    c.execute(
-        "UPDATE search_docs SET boost = CASE kind
-            WHEN 0 THEN COALESCE((SELECT CASE WHEN liked_at IS NOT NULL THEN 120 ELSE 0 END FROM tracks WHERE id = item_id), 0)
-            WHEN 1 THEN COALESCE((SELECT CASE WHEN saved_at IS NOT NULL THEN 120 ELSE 0 END FROM albums WHERE id = item_id), 0)
-            WHEN 2 THEN COALESCE((SELECT CASE WHEN followed_rank IS NOT NULL THEN 120 ELSE 0 END FROM artists WHERE id = item_id), 0)
-            WHEN 3 THEN COALESCE((SELECT CASE kind WHEN 0 THEN 160 WHEN 1 THEN 90 WHEN 2 THEN 70 ELSE 30 END
-                                   - CASE WHEN library_rank IS NULL THEN 40 ELSE 0 END
-                                  FROM playlists WHERE id = item_id), 0)
-            ELSE 0 END",
-        [],
-    )?;
-    // Recent plays, decaying: a play now is worth 1, two weeks ago 0.5
-    let mut recency: HashMap<(i64, i64), f64> = HashMap::new();
-    {
-        let mut stmt = c.prepare_cached(
-            "SELECT p.played_at, p.track_id, t.album_id, pl.id
-             FROM plays p JOIN tracks t ON t.id = p.track_id
-             LEFT JOIN playlists pl ON pl.uri = p.context_uri
-             ORDER BY p.played_at DESC LIMIT 5000",
-        )?;
-        let mut artists =
-            c.prepare_cached("SELECT artist_id FROM track_artists WHERE track_id = ?1")?;
-        let mut rows = stmt.query([])?;
-        while let Some(r) = rows.next()? {
-            let at: Millis = r.get(0)?;
-            let w = 0.5f64.powf(((now - at).max(0)) as f64 / HALF_LIFE_MS);
-            if w < 0.01 {
-                continue;
-            }
-            let track: i64 = r.get(1)?;
-            *recency.entry((DOC_TRACK, track)).or_default() += w;
-            if let Some(album) = r.get::<_, Option<i64>>(2)? {
-                *recency.entry((DOC_ALBUM, album)).or_default() += w * 0.5;
-            }
-            if let Some(pl) = r.get::<_, Option<i64>>(3)? {
-                *recency.entry((DOC_PLAYLIST, pl)).or_default() += w * 0.5;
-            }
-            for a in artists.query_map([track], |r| r.get::<_, i64>(0))? {
-                *recency.entry((DOC_ARTIST, a?)).or_default() += w * 0.3;
-            }
-        }
-    }
+    c.execute(&format!("UPDATE search_docs SET boost = {BASE_BOOST}"), [])?;
     let mut add = c.prepare_cached(
         "UPDATE search_docs SET boost = boost + ?3 WHERE kind = ?1 AND item_id = ?2",
     )?;
-    for ((kind, id), score) in recency {
-        // Diminishing returns: one fresh play ≈ 90, many ≈ 250
-        let b = 250.0 * (1.0 - (-score * 0.45).exp());
+    for ((kind, id), b) in play_boosts(c, now)? {
         add.execute((kind, id, b))?;
     }
     Ok(())
+}
+
+/// Recompute the boosts of the documents one play of `track_id` touches:
+/// the track, its album and artists, and the playlist it was played from
+pub(crate) fn refresh_boosts_for_play(
+    c: &Connection,
+    now: Millis,
+    track_id: i64,
+    context: Option<&str>,
+) -> Result<()> {
+    let mut docs = vec![(DOC_TRACK, track_id)];
+    if let Some(album) = c
+        .prepare_cached("SELECT album_id FROM tracks WHERE id = ?1")?
+        .query_row([track_id], |r| r.get::<_, Option<i64>>(0))
+        .optional()?
+        .flatten()
+    {
+        docs.push((DOC_ALBUM, album));
+    }
+    for a in c
+        .prepare_cached("SELECT artist_id FROM track_artists WHERE track_id = ?1")?
+        .query_map([track_id], |r| r.get(0))?
+    {
+        docs.push((DOC_ARTIST, a?));
+    }
+    if let Some(uri) = context {
+        if let Some(pl) = c
+            .prepare_cached("SELECT id FROM playlists WHERE uri = ?1")?
+            .query_row([uri], |r| r.get(0))
+            .optional()?
+        {
+            docs.push((DOC_PLAYLIST, pl));
+        }
+    }
+    let plays = play_boosts(c, now)?;
+    let mut set = c.prepare_cached(&format!(
+        "UPDATE search_docs SET boost = {BASE_BOOST} + ?3 WHERE kind = ?1 AND item_id = ?2"
+    ))?;
+    for d in docs {
+        set.execute((d.0, d.1, plays.get(&d).copied().unwrap_or(0.0)))?;
+    }
+    Ok(())
+}
+
+/// Boost from recent plays, decaying: a play now is worth 1, two weeks ago 0.5,
+/// with diminishing returns (one fresh play ≈ 90, many ≈ 250)
+fn play_boosts(c: &Connection, now: Millis) -> Result<HashMap<(i64, i64), f64>> {
+    let mut recency: HashMap<(i64, i64), f64> = HashMap::new();
+    let mut stmt = c.prepare_cached(
+        "SELECT p.played_at, p.track_id, t.album_id, pl.id
+         FROM plays p JOIN tracks t ON t.id = p.track_id
+         LEFT JOIN playlists pl ON pl.uri = p.context_uri
+         ORDER BY p.played_at DESC LIMIT 5000",
+    )?;
+    let mut artists =
+        c.prepare_cached("SELECT artist_id FROM track_artists WHERE track_id = ?1")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let at: Millis = r.get(0)?;
+        let w = 0.5f64.powf(((now - at).max(0)) as f64 / HALF_LIFE_MS);
+        if w < 0.01 {
+            continue;
+        }
+        let track: i64 = r.get(1)?;
+        *recency.entry((DOC_TRACK, track)).or_default() += w;
+        if let Some(album) = r.get::<_, Option<i64>>(2)? {
+            *recency.entry((DOC_ALBUM, album)).or_default() += w * 0.5;
+        }
+        if let Some(pl) = r.get::<_, Option<i64>>(3)? {
+            *recency.entry((DOC_PLAYLIST, pl)).or_default() += w * 0.5;
+        }
+        for a in artists.query_map([track], |r| r.get::<_, i64>(0))? {
+            *recency.entry((DOC_ARTIST, a?)).or_default() += w * 0.3;
+        }
+    }
+    Ok(recency
+        .into_iter()
+        .map(|(k, score)| (k, 250.0 * (1.0 - (-score * 0.45).exp())))
+        .collect())
 }
 
 // ---- Querying -----------------------------------------------------------
@@ -396,7 +443,25 @@ fn fts_query(groups: &[Group]) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join(" ")
+        // FTS5 has no implicit AND next to a parenthesized group
+        .join(" AND ")
+}
+
+/// A one- or two-letter query matches most of the library through artist
+/// and album names, which is noise: match titles only, and for one letter,
+/// only titles that start with it (what a palette user means by "s").
+fn fts_query_for(groups: &[Group]) -> String {
+    if let [g] = groups {
+        if !g.corrected && g.alts.len() == 1 {
+            let t = g.original.replace('"', "\"\"");
+            match g.original.chars().count() {
+                1 => return format!("name : ^\"{t}\"*"),
+                2 => return format!("{{name compact}} : \"{t}\"*"),
+                _ => {}
+            }
+        }
+    }
+    fts_query(groups)
 }
 
 struct Candidate {
@@ -405,7 +470,6 @@ struct Candidate {
     score: f64,
     matched: MatchKind,
     fuzzy: bool,
-    name: String,
 }
 
 /// `a` with spaces removed equals / starts with `b` (already space-free)
@@ -502,31 +566,30 @@ fn run_query(c: &Connection, groups: &[Group], q: &QueryShape) -> Result<Vec<Can
          FROM search_fts JOIN search_docs d ON d.id = search_fts.rowid
          WHERE search_fts MATCH ?1",
     )?;
-    let mut rows = stmt.query([fts_query(groups)])?;
+    let mut rows = stmt.query([fts_query_for(groups)])?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
-        let name: String = r.get(2)?;
-        let compact: String = r.get(3)?;
-        let (matched, fuzzy) = title_match(&name, &compact, groups, q);
-        let boost: f64 = r.get(4)?;
+        // Borrowed straight from SQLite's row buffer: no allocation per row
+        let name = r.get_ref(2)?.as_str().unwrap_or_default();
+        let compact = r.get_ref(3)?.as_str().unwrap_or_default();
+        let (matched, fuzzy) = title_match(name, compact, groups, q);
+        let score = score(matched, fuzzy, r.get(4)?, name, q);
         out.push(Candidate {
             kind: r.get(0)?,
             item_id: r.get(1)?,
-            score: score(matched, fuzzy, boost, &name, q),
+            score,
             matched,
             fuzzy,
-            name,
         });
     }
     Ok(out)
 }
 
-/// The best `k` by score (ties by name, then id, so results are stable)
+/// The best `k` by score (ties by id, so results are stable)
 fn top(mut v: Vec<Candidate>, k: usize) -> Vec<Candidate> {
     let cmp = |a: &Candidate, b: &Candidate| {
         b.score
             .total_cmp(&a.score)
-            .then_with(|| a.name.cmp(&b.name))
             .then_with(|| a.item_id.cmp(&b.item_id))
     };
     if v.len() > k && k > 0 {
@@ -553,6 +616,9 @@ pub(crate) fn search(c: &Connection, query: &str, opts: &SearchOptions) -> Resul
         return Ok(results);
     }
     let mut groups = Vec::with_capacity(tokens.len());
+    // A word that matches nothing, not even as a typo: no library results
+    // (only Liked Songs can still match, below)
+    let mut impossible = false;
     for t in &tokens {
         if has_prefix(c, t)? {
             groups.push(Group {
@@ -563,7 +629,8 @@ pub(crate) fn search(c: &Connection, query: &str, opts: &SearchOptions) -> Resul
         } else {
             let fixes = corrections(c, t)?;
             if fixes.is_empty() {
-                return Ok(results);
+                impossible = true;
+                break;
             }
             groups.push(Group {
                 original: t.to_string(),
@@ -602,8 +669,12 @@ pub(crate) fn search(c: &Connection, query: &str, opts: &SearchOptions) -> Resul
         }
     };
     let mut q = shape(&groups);
-    let mut candidates = run_query(c, &groups, &q)?;
-    if candidates.is_empty() {
+    let mut candidates = if impossible {
+        Vec::new()
+    } else {
+        run_query(c, &groups, &q)?
+    };
+    if candidates.is_empty() && !impossible {
         // Every word is known but they don't meet: widen each with its typo corrections
         let mut widened = false;
         for g in groups.iter_mut().filter(|g| !g.corrected) {
@@ -644,7 +715,6 @@ pub(crate) fn search(c: &Connection, query: &str, opts: &SearchOptions) -> Resul
             score: score(matched, false, 400.0, name, &q),
             matched,
             fuzzy: false,
-            name: name.to_string(),
         });
     }
 

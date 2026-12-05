@@ -73,6 +73,7 @@ impl Library {
         }
         let mut conn = Connection::open(path)?;
         db::configure(&conn, true)?;
+
         db::migrate(&mut conn)?;
         Ok(Library { conn })
     }
@@ -123,7 +124,11 @@ impl Library {
     pub fn rebuild_search_index(&self) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         search::rebuild(&tx)?;
-        search::recompute_boosts(&tx, time::now_ms())?;
+        // Boosts are relative to the last sync, like the ones sync computes
+        let at = db::get_meta(&tx, "last_sync_at")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(time::now_ms);
+        search::recompute_boosts(&tx, at)?;
         tx.commit()?;
         Ok(())
     }

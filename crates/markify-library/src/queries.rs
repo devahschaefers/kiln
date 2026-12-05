@@ -196,7 +196,9 @@ impl Library {
         )?)
     }
 
-    /// A page of Liked Songs. Ties break by artist, album and track order, so pages are stable.
+    /// A page of Liked Songs. Ties break by artist, album and track order, so
+    /// pages are stable; descending is the exact reverse of ascending (which
+    /// lets every order read straight off an index).
     pub fn liked_songs(
         &self,
         sort: LikedSort,
@@ -215,10 +217,10 @@ impl Library {
             (LikedSort::DateAdded, SortDir::Asc) => "t.liked_at ASC, t.liked_rank DESC".to_string(),
             (LikedSort::Title, _) => format!("t.name_sort {d}, t.artist_sort {d}, t.id {d}"),
             (LikedSort::Artist, _) => {
-                format!("t.artist_sort {d}, t.album_sort, t.disc_number, t.track_number, t.id")
+                format!("t.artist_sort {d}, t.album_sort {d}, t.disc_number {d}, t.track_number {d}, t.id {d}")
             }
             (LikedSort::Album, _) => {
-                format!("t.album_sort {d}, t.disc_number, t.track_number, t.id")
+                format!("t.album_sort {d}, t.disc_number {d}, t.track_number {d}, t.id {d}")
             }
         };
         collect(

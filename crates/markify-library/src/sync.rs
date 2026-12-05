@@ -301,6 +301,12 @@ impl<'a> Syncer<'a> {
         self.cleanup()?;
         self.index()?;
         set_meta(self.c, "last_sync_at", &self.now.to_string())?;
+        // Fold the write-ahead log back into the database while nothing's waiting on it
+        let _: (i64, i64, i64) = self
+            .c
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
         self.report.elapsed = start.elapsed();
         self.emit(SyncPhase::Done, 1, Some(1), None);
         Ok(())
@@ -1365,9 +1371,9 @@ pub(crate) fn record_play(
         .map(str::to_string);
     let n = tx.execute(
         "INSERT OR IGNORE INTO plays(played_at, track_id, context_uri, context_type, source) VALUES (?1, ?2, ?3, ?4, 'local')",
-        (at, id, ctx, kind),
+        (at, id, &ctx, kind),
     )?;
-    search::recompute_boosts(&tx, at)?;
+    search::refresh_boosts_for_play(&tx, at, id, ctx.as_deref())?;
     tx.commit()?;
     Ok(n > 0)
 }

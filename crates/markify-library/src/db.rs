@@ -209,7 +209,14 @@ pub(crate) fn configure(conn: &Connection, file_backed: bool) -> Result<()> {
         if !mode.eq_ignore_ascii_case("wal") {
             log::warn!("library: journal_mode is {mode}, not WAL");
         }
-        conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
+        // NORMAL is durable enough in WAL mode (a power cut can lose the last
+        // commits, never corrupt). Checkpoints are the expensive part on slow
+        // disks: let the log grow to ~32 MB during a sync, truncate it after.
+        conn.execute_batch(
+            "PRAGMA synchronous = NORMAL;
+             PRAGMA wal_autocheckpoint = 8000;
+             PRAGMA journal_size_limit = 67108864;",
+        )?;
     }
     conn.execute_batch(
         "PRAGMA foreign_keys = ON;
@@ -217,6 +224,8 @@ pub(crate) fn configure(conn: &Connection, file_backed: bool) -> Result<()> {
          PRAGMA cache_size = -32000;",
     )?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.set_prepared_statement_cache_capacity(128);
+
     Ok(())
 }
 
