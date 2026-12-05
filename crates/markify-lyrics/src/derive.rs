@@ -156,6 +156,27 @@ pub fn tokens(text: &str) -> Vec<Token> {
     out
 }
 
+/// How many pieces [`tokens`] splits a line into, without making them
+pub fn token_count(text: &str) -> usize {
+    let mut count = 0;
+    for chunk in text.split_whitespace() {
+        // `open`: a run of letters is being collected; `first`: nothing of
+        // this chunk has been counted yet
+        let (mut open, mut first) = (false, true);
+        for c in chunk.chars() {
+            if is_spaceless(c) {
+                count += 1 + open as usize;
+                (open, first) = (false, false);
+            } else if c.is_alphanumeric() || first {
+                open = true;
+            }
+            // Other punctuation stays with the piece it follows
+        }
+        count += open as usize;
+    }
+    count
+}
+
 fn breath_after(token: &str) -> f64 {
     match token.chars().next_back() {
         Some(',' | ';' | ':' | '—' | '–' | '…' | '、' | '，') => BREATH,
@@ -251,6 +272,19 @@ pub fn words(text: &str, start: u32, end: u32, median: Option<f64>) -> Vec<Word>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counting_tokens_agrees_with_making_them() {
+        let pieces = ["Hello", "there,", "it's", "(echo)", "♪", "さくら", "の、花", "a", "é", "—", "!?", "ไทย", "x。y", "12", "", " ", "朝の光 and café", "…", "「はい」", "a—b"];
+        for (i, a) in pieces.iter().enumerate() {
+            assert_eq!(token_count(a), tokens(a).len(), "{a:?}");
+            for b in &pieces {
+                for joined in [format!("{a}{b}"), format!("{a} {b}"), format!("{b}  {a}{}", pieces[(i + 7) % pieces.len()])] {
+                    assert_eq!(token_count(&joined), tokens(&joined).len(), "{joined:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn counts_syllables() {

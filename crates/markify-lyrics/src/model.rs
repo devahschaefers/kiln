@@ -45,20 +45,86 @@ pub mod limits {
     /// A whole document: LRC text or a lyricsfile. A long, word-timed song
     /// is about 70 KB.
     pub const DOC_BYTES: usize = 256 * 1024;
-    /// Lines in a song
-    pub const LINES: usize = 4000;
+    /// Lines in a song: several times the longest there are
+    pub const LINES: usize = 2000;
+    /// Words in a whole song, counting each timed part of a word. A long
+    /// rap is about 2,000. The per-line limits alone let a small record
+    /// grow: a line may be stamped 32 times, and 2,000 lines of 300 words
+    /// are 600,000 words.
+    pub const WORDS: usize = 20_000;
+    /// The text of a whole song, in bytes; 20,000 words are about 120 KB
+    pub const TEXT_BYTES: usize = 160 * 1024;
     /// One line of LRC as written, stamps and all
     pub const LRC_LINE_BYTES: usize = 16 * 1024;
     /// Stamps in front of one LRC line (a chorus written once, timed often)
     pub const STAMPS_PER_LINE: usize = 32;
     /// The text of one line, in characters
     pub const LINE_CHARS: usize = 600;
-    /// Half the characters: text cut to [`LINE_CHARS`] can't hold more
+    /// Half the characters: text cut to [`LINE_CHARS`] can't hold more,
+    /// unless its script writes no spaces (such a line is cut to this many
+    /// characters)
     pub const WORDS_PER_LINE: usize = 300;
     pub const SYLLABLES_PER_WORD: usize = 32;
     /// How deep the brackets of a lyricsfile may nest. Its own shape needs
     /// none; the YAML reader's time grows with the square of the depth.
     pub const NESTING: usize = 32;
+    /// Characters of a lyricsfile that can start or end a piece of YAML
+    /// (see `lyricsfile::marks`). The YAML reader's time goes with these,
+    /// not with the document's size: a word-timed song of 2,000 words has
+    /// about 16,000 of them, a document made of nothing else 256,000.
+    pub const LYRICSFILE_MARKS: usize = 40_000;
+}
+
+/// What is left of a song's [`limits`] while its lines are taken one by
+/// one. The parsers ask before they keep a line, so a record that grows as
+/// it is read (one line under 32 stamps) is never built at its full size,
+/// and `assemble` asks again for whatever a parser handed over.
+#[derive(Clone, Debug)]
+pub struct Budget {
+    lines: usize,
+    words: usize,
+    bytes: usize,
+    spent: bool,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget { lines: limits::LINES, words: limits::WORDS, bytes: limits::TEXT_BYTES, spent: false }
+    }
+}
+
+impl Budget {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Take a line with this text and these source-timed words. `false`
+    /// when it doesn't fit: the song ends before that line, and nothing
+    /// after it fits either.
+    pub fn take(&mut self, text: &str, words: &[Word]) -> bool {
+        // A line without words of its own gets them from its text later
+        let (count, bytes) = if words.is_empty() {
+            (crate::derive::token_count(text), text.len())
+        } else {
+            words.iter().fold((0, text.len()), |(count, bytes), w| {
+                let parts: usize = w.syllables.iter().map(|s| s.text.len()).sum();
+                (count + crate::derive::token_count(&w.text).max(w.syllables.len()).max(1), bytes + w.text.len() + parts)
+            })
+        };
+        if self.spent || self.lines == 0 || count > self.words || bytes > self.bytes {
+            self.spent = true;
+            return false;
+        }
+        self.lines -= 1;
+        self.words -= count;
+        self.bytes -= bytes;
+        true
+    }
+
+    /// True once a line didn't fit
+    pub fn spent(&self) -> bool {
+        self.spent
+    }
 }
 
 /// The start of `text`, at most `bytes` long, cut at a character boundary

@@ -78,8 +78,11 @@ fn words_from_syllables(line_text: &str, syllables: &[Value], line_start: u32) -
     out
 }
 
-/// Parse a `color-lyrics/v2` response body
+/// Parse a `color-lyrics/v2` response body. A long song's is about 30 KB;
+/// one past [`limits::DOC_BYTES`] is refused unread, since the JSON reader's
+/// time goes with the size of what it is given.
 pub fn parse(body: &[u8]) -> Result<Raw> {
+    anyhow::ensure!(body.len() <= limits::DOC_BYTES, "color-lyrics: {} KB is too large", body.len() / 1024);
     let v: Value = serde_json::from_slice(body).context("color-lyrics: not JSON")?;
     let lyrics = v.get("lyrics").context("color-lyrics: no `lyrics`")?;
     let sync_type = lyrics.get("syncType").and_then(Value::as_str).unwrap_or("UNSYNCED");
@@ -111,14 +114,20 @@ pub fn parse(body: &[u8]) -> Result<Raw> {
     }
 
     let mut any_words = false;
-    for l in lyrics.get("lines").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]).iter().take(limits::LINES) {
-        let text = l.get("words").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let mut budget = Budget::new();
+    for l in lyrics.get("lines").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+        let mut text = l.get("words").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        clip(&mut text, limits::LINE_CHARS);
         let start = if sync == SyncKind::Unsynced { None } else { ms(l.get("startTimeMs")) };
         let end = ms(l.get("endTimeMs")).filter(|e| *e > 0);
         let words = match (l.get("syllables").and_then(Value::as_array), start) {
             (Some(s), Some(start)) if !s.is_empty() => words_from_syllables(&text, s, start),
             _ => Vec::new(),
         };
+        // The song ends at the first line past what a song may hold
+        if !budget.take(&text, &words) {
+            break;
+        }
         any_words |= !words.is_empty();
         raw.lines.push(RawLine { start, end, text, words, side: Side::Left, background: false });
     }
@@ -223,6 +232,24 @@ mod tests {
         let raw = parse(body.as_bytes()).unwrap();
         assert_eq!(raw.sync, SyncKind::Line);
         assert!(raw.lines[0].words.is_empty());
+    }
+
+    #[test]
+    fn lines_stop_at_the_song_budget() {
+        let line = format!("{{\"startTimeMs\":\"1\",\"words\":\"{}\"}}", "a ".repeat(120));
+        let body = format!("{{\"lyrics\":{{\"syncType\":\"LINE_SYNCED\",\"lines\":[{}]}}}}", vec![line.clone(); 900].join(","));
+        let raw = parse(body.as_bytes()).unwrap();
+        assert_eq!(raw.lines.len(), limits::WORDS / 120);
+        // A long song, 2,000 words, is all there
+        let line = "{\"startTimeMs\":\"1\",\"words\":\"one two three four five six seven eight nine ten\"}";
+        let body = format!("{{\"lyrics\":{{\"syncType\":\"LINE_SYNCED\",\"lines\":[{}]}}}}", vec![line; 200].join(","));
+        let l = assemble(parse(body.as_bytes()).unwrap(), None);
+        assert_eq!(l.lines.iter().map(|l| l.words.len()).sum::<usize>(), 2_000);
+        assert!(body.len() < limits::DOC_BYTES / 8, "{} KB", body.len() / 1024);
+        // A reply too long to be a song's is not read at all
+        let long = format!("{{\"lyrics\":{{\"syncType\":\"LINE_SYNCED\",\"lines\":[{}]}}}}", vec![line; 5000].join(","));
+        assert!(long.len() > limits::DOC_BYTES);
+        assert!(parse(long.as_bytes()).unwrap_err().to_string().contains("too large"));
     }
 
     #[test]

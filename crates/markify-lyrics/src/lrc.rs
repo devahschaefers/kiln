@@ -201,15 +201,18 @@ fn next_later(marks: &[u32], last_end: u32) -> Vec<u32> {
 const STAMP_BYTES: usize = 24;
 
 /// Parse LRC text. Lines without a stamp make it unsynced plain text. Text
-/// past the [`limits`] is not read.
+/// past the [`limits`] is not read: a song ends at the first line that would
+/// take it past them, which is what keeps a line under 32 stamps from being
+/// copied out 32 times for as long as the document lasts.
 pub fn parse(text: &str, provider: &str) -> Raw {
     let mut offset: i64 = 0;
     let mut lines: Vec<RawLine> = Vec::new();
     let mut plain: Vec<String> = Vec::new();
     let mut any_words = false;
+    let mut budget = Budget::new();
 
-    for line in head(text, limits::DOC_BYTES).lines() {
-        if lines.len() >= limits::LINES || plain.len() >= limits::LINES {
+    'doc: for line in head(text, limits::DOC_BYTES).lines() {
+        if budget.spent() || plain.len() >= limits::LINES {
             break;
         }
         let line = head(line.trim_end_matches('\r'), limits::LRC_LINE_BYTES);
@@ -243,13 +246,16 @@ pub fn parse(text: &str, provider: &str) -> Raw {
             let start = lines.last().and_then(|l| l.start);
             let (side, text) = (lines.last().map(|l| l.side).unwrap_or_default(), body.trim());
             let mut bg = RawLine { start, text: text.to_string(), side, background: true, ..Default::default() };
+            clip(&mut bg.text, limits::LINE_CHARS);
             if let Some((words, end)) = enhanced(text, start.unwrap_or(0), offset) {
                 bg.start = words.first().map(|w| w.start).or(start);
                 bg.end = end;
                 bg.words = words;
                 any_words = true;
             }
-            lines.push(bg);
+            if budget.take(&bg.text, &bg.words) {
+                lines.push(bg);
+            }
             continue;
         }
         if stamps.is_empty() {
@@ -258,13 +264,15 @@ pub fn parse(text: &str, provider: &str) -> Raw {
         let (side, body) = voice(body.trim());
         // Word stamps are read once, however many times the line is stamped
         let timed = enhanced(body, apply_offset(stamps[0], offset), offset);
-        let text = match &timed {
+        let mut text = match &timed {
             Some((words, _)) => words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
             None => body.trim().to_string(),
         };
+        clip(&mut text, limits::LINE_CHARS);
         for s in stamps {
-            if lines.len() >= limits::LINES {
-                break;
+            // Asked for each stamp: every one of them is a line of the song
+            if !budget.take(&text, timed.as_ref().map(|t| t.0.as_slice()).unwrap_or(&[])) {
+                break 'doc;
             }
             let start = apply_offset(s, offset);
             let mut l = RawLine { start: Some(start), text: text.clone(), side: side.unwrap_or_default(), ..Default::default() };
@@ -378,6 +386,35 @@ mod tests {
         let l = assemble(raw, None);
         assert!(l.has_duet());
         assert_eq!(l.lines[2].kind, LineKind::Background);
+    }
+
+    #[test]
+    fn a_long_song_keeps_every_word() {
+        // 2,000 timed words, a long rap: nothing near the budgets
+        let doc: String = (0..200).map(|l| format!("[{:02}:{:02}.00]{}\n", l * 3 / 60, l * 3 % 60, (0..10).map(|w| format!("<{:02}:{:02}.{:02}>word ", l * 3 / 60, l * 3 % 60, w * 9)).collect::<String>())).collect();
+        let raw = parse(&doc, "x");
+        assert_eq!(raw.lines.iter().map(|l| l.words.len()).sum::<usize>(), 2_000);
+        let l = assemble(raw, None);
+        assert_eq!(l.sync, SyncKind::Word);
+        assert_eq!(l.lines.iter().filter(|l| !l.is_interlude()).map(|l| l.words.len()).sum::<usize>(), 2_000);
+    }
+
+    #[test]
+    fn stamped_lines_stop_at_the_song_budget() {
+        // One chorus under 32 stamps is 32 lines; a document of them used
+        // to come out as 4,000 lines of 300 words
+        let line = format!("{}{}\n", "[1:1]".repeat(limits::STAMPS_PER_LINE), "a ".repeat(limits::WORDS_PER_LINE));
+        let raw = parse(&line.repeat(300), "x");
+        let words: usize = raw.lines.iter().map(|l| crate::derive::token_count(&l.text)).sum();
+        // 66 whole lines of 300 fit in 20,000 words
+        let fit = limits::WORDS / limits::WORDS_PER_LINE;
+        assert_eq!((raw.lines.len(), words), (fit, fit * limits::WORDS_PER_LINE));
+        // Timed words: each line carries its own copy of them
+        let line = format!("{}{}\n", "[1:1]".repeat(limits::STAMPS_PER_LINE), "<0:1>a ".repeat(limits::WORDS_PER_LINE));
+        let raw = parse(&line.repeat(100), "x");
+        assert_eq!(raw.lines.iter().map(|l| l.words.len()).sum::<usize>(), fit * limits::WORDS_PER_LINE);
+        // A real chorus under three stamps is three lines
+        assert_eq!(parse("[00:10.00][01:10.00][02:10.00]Round again\n[00:20.00]Once", "x").lines.len(), 4);
     }
 
     #[test]

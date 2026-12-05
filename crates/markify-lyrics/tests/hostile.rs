@@ -9,6 +9,8 @@ use markify_lyrics::assemble::{assemble, Raw};
 use markify_lyrics::{limits, lrc, lyricsfile, spotify, Lyrics, MAX_MS};
 use std::time::{Duration, Instant};
 
+mod shapes;
+
 /// A small deterministic generator, so a failure can be replayed by seed
 struct Rng(u64);
 
@@ -315,24 +317,37 @@ fn generated_spotify_replies_never_panic() {
     assert!(parsed > 2000, "most generated replies are valid JSON ({parsed})");
 }
 
-/// A record sized to cost time, not to trip an overflow: each of these took
-/// seconds, or would have, before the parsers had limits. The work happens
-/// on a background thread, but a thread pinned for a minute is still a
-/// thread lost. The bound is loose enough for a debug build on a busy
-/// machine and far below what the quadratic paths took.
-const QUICK: Duration = Duration::from_secs(2);
+/// The bound: whatever a source hands over is parsed and assembled within
+/// this. 50 ms in a release build; a debug build, which is what `cargo test`
+/// runs, gets ten times that. The work happens on a background thread, but
+/// a thread pinned for a second is a thread lost, and what it made is then
+/// laid out and painted.
+const BOUND: Duration = Duration::from_millis(if cfg!(debug_assertions) { 500 } else { 50 });
 
-fn timed<T>(what: &str, run: impl FnOnce() -> T) -> T {
-    let started = Instant::now();
-    let out = run();
-    let took = started.elapsed();
-    assert!(took < QUICK, "{what}: took {took:?}");
-    out
+/// Run `run` and hold it to [`BOUND`]. Tests share the machine with each
+/// other, so a run that comes out over the bound gets two more chances: the
+/// quickest of the three is the nearest to what the work costs.
+fn timed<T>(what: &str, run: impl Fn() -> T) -> T {
+    let mut quickest = Duration::MAX;
+    for _ in 0..3 {
+        let started = Instant::now();
+        let out = run();
+        quickest = quickest.min(started.elapsed());
+        if quickest <= BOUND {
+            return out;
+        }
+    }
+    panic!("{what}: took {quickest:?}, over the bound of {BOUND:?}");
 }
 
 /// Whatever the parser made of it, the song handed on is of a bounded size
 fn bounded(lyrics: &Lyrics, what: &str) {
-    assert!(lyrics.lines.len() <= limits::LINES * 2, "{what}: {} lines", lyrics.lines.len());
+    // A line may be split in two (its echo), with a gap before it
+    assert!(lyrics.lines.len() <= limits::LINES * 3 + 1, "{what}: {} lines", lyrics.lines.len());
+    let words: usize = lyrics.lines.iter().map(|l| l.words.len()).sum();
+    assert!(words <= limits::WORDS, "{what}: {words} words");
+    let text: usize = lyrics.lines.iter().map(|l| l.text.len()).sum();
+    assert!(text <= limits::TEXT_BYTES + limits::WORDS * 8, "{what}: {} KB of text", text / 1024);
     for line in &lyrics.lines {
         assert!(line.text.chars().count() <= limits::LINE_CHARS, "{what}: a line of {} characters", line.text.chars().count());
         assert!(line.words.len() <= limits::WORDS_PER_LINE, "{what}: a line of {} words", line.words.len());
@@ -340,6 +355,46 @@ fn bounded(lyrics: &Lyrics, what: &str) {
             assert!(w.syllables.len() <= limits::SYLLABLES_PER_WORD, "{what}: a word of {} syllables", w.syllables.len());
         }
     }
+}
+
+#[test]
+fn the_worst_records_stay_within_the_time_bound() {
+    for shape in shapes::worst() {
+        let what = format!("{} ({}, {} KB)", shape.what, shape.doc.kind(), shape.doc.len() / 1024);
+        assert!(shape.doc.len() <= shape.doc.limit() + 64 * 1024, "{what}: far over what a source reads");
+        // Parsed and assembled, start to finish, the way a source does it
+        if let Some(lyrics) = timed(&what, || shape.doc.read()) {
+            bounded(&lyrics, &what);
+            // What goes into the cache, and comes back out on every hit
+            let json = timed(&what, || serde_json::to_vec(&lyrics).expect("serializes"));
+            assert!(json.len() <= 2 * 1024 * 1024, "{what}: {} KB to cache", json.len() / 1024);
+            let back: Lyrics = timed(&what, || serde_json::from_slice(&json).expect("deserializes"));
+            assert_eq!(back.lines.len(), lyrics.lines.len());
+        }
+    }
+}
+
+#[test]
+fn the_records_that_took_seconds_are_cut_to_a_song() {
+    // 255 KB of one line of 300 words under 32 stamps: 4,000 lines and
+    // 1.2 million words before a song had a budget, 365 ms in a release
+    // build and 3.3 s in a debug one, then 68 MB in the cache
+    let line = format!("{}{}\n", "[1:1]".repeat(limits::STAMPS_PER_LINE), "a ".repeat(limits::WORDS_PER_LINE));
+    let doc = line.repeat((limits::DOC_BYTES - 1024) / line.len());
+    assert!(doc.len() > 250 * 1024 && doc.len() <= limits::DOC_BYTES);
+    let raw = timed("32 stamps × 300 words", || lrc::parse(&doc, "t"));
+    // Never built at its full size: the parser stops where the song does
+    assert_eq!(raw.lines.len(), limits::WORDS / limits::WORDS_PER_LINE);
+    let lyrics = timed("32 stamps × 300 words", || assemble(raw.clone(), None));
+    bounded(&lyrics, "32 stamps × 300 words");
+    assert_eq!(lyrics.lines.iter().map(|l| l.words.len()).sum::<usize>(), limits::WORDS / limits::WORDS_PER_LINE * limits::WORDS_PER_LINE);
+
+    // The same handed straight to `assemble`, as a parser without a budget
+    // of its own would: 4,000 lines of 300 words
+    let mut big = Raw::new(markify_lyrics::SyncKind::Line, "t");
+    big.lines = (0..4_000).map(|i| markify_lyrics::assemble::RawLine { start: Some(i * 1000), text: "a ".repeat(300), ..Default::default() }).collect();
+    let lyrics = timed("4,000 lines of 300 words", || assemble(big.clone(), None));
+    bounded(&lyrics, "4,000 lines of 300 words");
 }
 
 #[test]
@@ -387,7 +442,7 @@ fn other_costly_yaml_is_quick_too() {
     for (what, doc) in &docs {
         assert!(doc.len() <= limits::DOC_BYTES, "{what}: the test document is over the size limit");
         if let Ok(raw) = timed(what, || lyricsfile::parse(doc, "t")) {
-            let lyrics = timed(what, || assemble(raw, Some(200_000)));
+            let lyrics = timed(what, || assemble(raw.clone(), Some(200_000)));
             bounded(&lyrics, what);
         }
     }
@@ -427,17 +482,17 @@ fn a_line_of_twenty_thousand_words_costs_nothing() {
     let raw = timed("20,000 words", || lrc::parse(&doc, "t"));
     assert_eq!(raw.lines.len(), 1);
     assert_eq!(raw.lines[0].words.len(), limits::WORDS_PER_LINE);
-    let lyrics = timed("20,000 words", || assemble(raw, Some(200_000)));
+    let lyrics = timed("20,000 words", || assemble(raw.clone(), Some(200_000)));
     bounded(&lyrics, "20,000 words");
 
     // In a lyricsfile too
     let mut file = String::from("lines:\n- text: x\n  start_ms: 1000\n  words:\n");
-    for i in 0..6_000 {
+    for i in 0..5_000 {
         file.push_str(&format!("  - text: 'w '\n    start_ms: {}\n", 1000 + i));
     }
-    let raw = timed("6,000 words", || lyricsfile::parse(&file, "t")).expect("reads");
+    let raw = timed("5,000 words", || lyricsfile::parse(&file, "t")).expect("reads");
     assert!(raw.lines[0].words.len() <= limits::WORDS_PER_LINE);
-    bounded(&timed("6,000 words", || assemble(raw, Some(200_000))), "6,000 words");
+    bounded(&timed("5,000 words", || assemble(raw.clone(), Some(200_000))), "5,000 words");
 }
 
 #[test]
@@ -469,7 +524,7 @@ fn stray_brackets_and_stacked_stamps_stay_small() {
         assert!(raw.lines.len() <= limits::LINES, "{what}: {} lines", raw.lines.len());
         let held: usize = raw.lines.iter().map(|l| l.text.len() + l.words.iter().map(|w| w.text.len()).sum::<usize>()).sum();
         assert!(held <= 4 * doc.len().max(1024), "{what}: {} KB held for a {} KB document", held / 1024, doc.len() / 1024);
-        let lyrics = timed(what, || assemble(raw, Some(200_000)));
+        let lyrics = timed(what, || assemble(raw.clone(), Some(200_000)));
         bounded(&lyrics, what);
         let plain = timed(what, || assemble(lrc::parse_plain(doc, "t"), None));
         bounded(&plain, what);

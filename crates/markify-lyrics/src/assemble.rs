@@ -212,11 +212,14 @@ fn sanitize(lines: &mut Vec<RawLine>, duration_ms: Option<u32>) {
     }
 }
 
-/// Hold whatever a parser read to the [`limits`]: this many lines, lines
-/// this long, this many words. Everything after this point, the page
-/// included, works on a song of a bounded size.
+/// Hold whatever a parser read to the [`limits`]: lines this long, this many
+/// words in each, and this many lines, words and bytes in the whole song.
+/// A song past the last three ends at the first line that doesn't fit.
+/// Everything after this point, the page included, works on a song of a
+/// bounded size.
 fn bound(lines: &mut Vec<RawLine>) {
-    lines.truncate(limits::LINES);
+    let mut budget = Budget::new();
+    let mut kept = 0;
     for l in lines.iter_mut() {
         clip(&mut l.text, limits::LINE_CHARS);
         l.words.truncate(limits::WORDS_PER_LINE);
@@ -234,7 +237,49 @@ fn bound(lines: &mut Vec<RawLine>) {
         for w in &mut l.words {
             w.syllables.truncate(limits::SYLLABLES_PER_WORD);
         }
+        // A script without spaces is a word a character: such a line is cut
+        // where its words run out
+        if l.words.is_empty() && derive::token_count(&l.text) > limits::WORDS_PER_LINE {
+            clip(&mut l.text, limits::WORDS_PER_LINE);
+        }
+        if !budget.take(&l.text, &l.words) {
+            break;
+        }
+        kept += 1;
     }
+    lines.truncate(kept);
+}
+
+/// For each line, the first later start among the lines after it. `lines`
+/// are in start order. A lead line looks only at lead lines; a background
+/// line at any. One pass from the end: looking ahead from every line took
+/// time with the square of the lines when many share a start.
+fn next_starts(lines: &[RawLine]) -> Vec<Option<u32>> {
+    // The nearest start after the line being looked at, and the nearest
+    // one later than that
+    #[derive(Clone, Copy, Default)]
+    struct Ahead(Option<u32>, Option<u32>);
+    impl Ahead {
+        fn later_than(self, start: u32) -> Option<u32> {
+            self.0.filter(|s| *s > start).or(self.1)
+        }
+        fn add(&mut self, start: u32) {
+            if self.0.is_none_or(|s| start < s) {
+                *self = Ahead(Some(start), self.0);
+            }
+        }
+    }
+    let (mut any, mut lead) = (Ahead::default(), Ahead::default());
+    let mut out = vec![None; lines.len()];
+    for (i, l) in lines.iter().enumerate().rev() {
+        let start = l.start.unwrap_or(0);
+        out[i] = if l.background { any } else { lead }.later_than(start);
+        any.add(start);
+        if !l.background {
+            lead.add(start);
+        }
+    }
+    out
 }
 
 /// Build the finished lyrics. `duration_ms` is the track's length when known.
@@ -301,9 +346,9 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
         marker: bool,
     }
     let mut steps: Vec<Step> = Vec::with_capacity(raw_lines.len());
-    for (i, l) in raw_lines.iter().enumerate() {
+    let next_starts = next_starts(&raw_lines);
+    for (l, next) in raw_lines.into_iter().zip(next_starts) {
         let start = l.start.unwrap_or(0);
-        let next = raw_lines[i + 1..].iter().filter(|n| !n.background || l.background).filter_map(|n| n.start).find(|s| *s > start);
         let word_end = l.words.last().map(|w| w.end).filter(|e| *e > start);
         let known = l.end.filter(|e| *e > start).or(word_end);
         let fallback = next.or(duration_ms.filter(|d| *d > start).map(|d| d.min(start.saturating_add(LAST_LINE_MS * 2)))).unwrap_or(start.saturating_add(LAST_LINE_MS));
@@ -313,7 +358,7 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
         }
         let text = if l.words.is_empty() { l.text.trim().to_string() } else { join(&l.words) };
         let marker = l.words.is_empty() && is_music_marker(&text);
-        steps.push(Step { start, end, text, words: l.words.clone(), side: l.side, background: l.background, marker });
+        steps.push(Step { start, end, text, words: l.words, side: l.side, background: l.background, marker });
     }
 
     // 2. The song's pace, for lines that need their words estimated
@@ -637,6 +682,76 @@ mod tests {
         let l = assemble(raw, None);
         assert_eq!(l.lines[0].text, "Don\u{2019}t stop");
         assert_eq!(l.lines[0].words[0].text, "Don\u{2019}t");
+    }
+
+    #[test]
+    fn a_song_holds_twenty_thousand_words_and_no_more() {
+        let ten = "one two three four five six seven eight nine ten";
+        let song = |lines: usize| {
+            let mut raw = Raw::new(SyncKind::Line, "t");
+            raw.lines = (0..lines as u32).map(|i| raw_line(i * 1000, ten)).collect();
+            assemble(raw, None)
+        };
+        let words = |l: &Lyrics| l.lines.iter().map(|l| l.words.len()).sum::<usize>();
+        // Up to the budget nothing is lost
+        assert_eq!(words(&song(200)), 2_000);
+        let full = song(limits::WORDS / 10);
+        assert_eq!((full.lines.len(), words(&full)), (limits::WORDS / 10, limits::WORDS));
+        // Past it the song ends at the last line that fits, whole
+        let over = song(limits::WORDS / 10 + 50);
+        assert_eq!(over.lines, full.lines);
+
+        // Words the source timed count the same, and so does each timed part of one
+        let timed = |lines: u32, parts: usize| {
+            let mut raw = Raw::new(SyncKind::Word, "t");
+            for i in 0..lines {
+                let mut words: Vec<Word> = (0..10).map(|w| Word::new("la", i * 3000 + w * 250, i * 3000 + w * 250 + 200)).collect();
+                for w in &mut words {
+                    w.syllables = (0..parts).map(|_| Syllable { text: "l".into(), start: w.start, end: w.end }).collect();
+                }
+                raw.lines.push(RawLine { start: Some(i * 3000), words, ..Default::default() });
+            }
+            assemble(raw, None)
+        };
+        assert_eq!(words(&timed(1_990, 0)), 19_900);
+        assert_eq!(words(&timed(2_100, 0)), limits::WORDS);
+        assert_eq!(words(&timed(2_100, 4)), limits::WORDS / 4);
+        // Text alone has a budget too: 2,000 lines of one long word don't fit
+        let mut raw = Raw::new(SyncKind::Unsynced, "t");
+        raw.lines = (0..limits::LINES).map(|_| RawLine { text: "x".repeat(limits::LINE_CHARS), ..Default::default() }).collect();
+        let long = assemble(raw, None);
+        assert_eq!(long.lines.len(), limits::TEXT_BYTES / limits::LINE_CHARS);
+        // And lines: one more than a song may have
+        let mut raw = Raw::new(SyncKind::Unsynced, "t");
+        raw.lines = (0..limits::LINES + 1).map(|_| RawLine { text: "x".into(), ..Default::default() }).collect();
+        assert_eq!(assemble(raw, None).lines.len(), limits::LINES);
+    }
+
+    #[test]
+    fn a_line_in_a_script_without_spaces_is_cut_where_its_words_run_out() {
+        let mut raw = Raw::new(SyncKind::Line, "t");
+        raw.lines = vec![raw_line(1000, &"あ".repeat(limits::LINE_CHARS)), raw_line(5000, "さくらの花")];
+        let l = assemble(raw, None);
+        assert_eq!(l.lines[0].words.len(), limits::WORDS_PER_LINE);
+        assert_eq!(l.lines[0].text.chars().count(), limits::WORDS_PER_LINE);
+        assert_eq!(l.lines[1].text, "さくらの花");
+    }
+
+    #[test]
+    fn a_line_ends_at_the_next_later_start() {
+        // What looking ahead from every line said, now said in one pass:
+        // lead lines look past background lines and past lines that start
+        // with them; background lines look at any line
+        let line = |start: u32, background: bool| RawLine { start: Some(start), background, ..Default::default() };
+        let lines = [line(1000, false), line(1000, false), line(1500, true), line(1500, true), line(2000, true), line(3000, false), line(3000, true), line(4000, false)];
+        let looked_ahead: Vec<Option<u32>> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| lines[i + 1..].iter().filter(|n| !n.background || l.background).filter_map(|n| n.start).find(|s| *s > l.start.unwrap()))
+            .collect();
+        assert_eq!(next_starts(&lines), looked_ahead);
+        assert_eq!(looked_ahead, [Some(3000), Some(3000), Some(2000), Some(2000), Some(3000), Some(4000), Some(4000), None]);
+        assert!(next_starts(&[]).is_empty());
     }
 
     #[test]

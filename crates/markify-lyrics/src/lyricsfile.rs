@@ -76,24 +76,61 @@ fn nesting(doc: &str) -> usize {
     deepest
 }
 
+/// How many of the document's characters can start or end a piece of YAML:
+/// line ends, and the indicators (`- ? : , [ ] { }` and the rest). Counted
+/// without reading it as YAML, so the ones in a song's text count too. The
+/// YAML reader's time goes with this number: a document made of nothing but
+/// brackets or dashes costs ten times what a song of the same size does.
+fn marks(doc: &str) -> usize {
+    doc.bytes().filter(|b| matches!(b, b'\n' | b'-' | b'?' | b':' | b',' | b'[' | b']' | b'{' | b'}' | b'#' | b'&' | b'*' | b'!' | b'|' | b'>' | b'\'' | b'"' | b'%' | b'@' | b'`')).count()
+}
+
+/// Whether the document names a node (`&name`) and uses a name (`*name`)
+/// the way YAML reads as an anchor and an alias. An alias stands for
+/// everything under its anchor, so a short document can say a long one:
+/// 300 words written once and used by 4,000 lines were 1.2 million words,
+/// and took over a second. No lyricsfile has needed one. Looked for without
+/// reading the YAML, and widely: any `&` and any `*` that start a word. A
+/// song's text may hold either; one that holds both this way is read from
+/// the record's line-synced text instead.
+fn has_aliases(doc: &str) -> bool {
+    let bytes = doc.as_bytes();
+    let starts_word = |mark: u8| {
+        bytes.iter().enumerate().any(|(i, b)| {
+            *b == mark
+                && bytes.get(i + 1).is_some_and(|n| !n.is_ascii_whitespace())
+                // After a space or a line end of any kind (YAML has some
+                // outside ASCII), or straight after a flow indicator
+                && (i == 0 || bytes[i - 1].is_ascii_whitespace() || !bytes[i - 1].is_ascii() || matches!(bytes[i - 1], b'[' | b'{' | b',' | b':'))
+        })
+    };
+    starts_word(b'*') && starts_word(b'&')
+}
+
 /// Read a lyricsfile. Word timing makes it [`SyncKind::Word`], line times
 /// alone [`SyncKind::Line`], neither [`SyncKind::Unsynced`]. A document past
 /// the [`limits`] is refused before the YAML reader sees it: that reader's
-/// time grows with the square of the nesting depth.
+/// time grows with the square of the nesting depth, with the number of
+/// pieces the document is made of, and with whatever its aliases stand for.
 pub fn parse(doc: &str, provider: &str) -> Result<Raw> {
     anyhow::ensure!(doc.len() <= limits::DOC_BYTES, "lyricsfile: {} KB is too large", doc.len() / 1024);
     let deepest = nesting(doc);
     anyhow::ensure!(deepest <= limits::NESTING, "lyricsfile: brackets nest {deepest} deep");
+    let marks = marks(doc);
+    anyhow::ensure!(marks <= limits::LYRICSFILE_MARKS, "lyricsfile: {marks} structural characters are too many");
+    anyhow::ensure!(!has_aliases(doc), "lyricsfile: aliases are not read");
     let root: Value = serde_yaml::from_str(doc).context("lyricsfile: not YAML")?;
     let mut raw = Raw::new(SyncKind::Unsynced, provider);
     if let Some(meta) = root.get("metadata") {
         raw.instrumental = meta.get("instrumental").and_then(Value::as_bool).unwrap_or(false);
         raw.language = meta.get("language").and_then(Value::as_str).map(str::to_string).filter(|s| !s.is_empty());
     }
-    let lines = root.get("lines").and_then(Value::as_sequence).cloned().unwrap_or_default();
+    let lines = root.get("lines").and_then(Value::as_sequence).map(Vec::as_slice).unwrap_or(&[]);
     let (mut timed_lines, mut timed_words) = (0, 0);
-    for l in lines.iter().take(limits::LINES) {
-        let line_text = text(l.get("text"));
+    let mut budget = Budget::new();
+    for l in lines {
+        let mut line_text = text(l.get("text"));
+        clip(&mut line_text, limits::LINE_CHARS);
         let start = ms(l.get("start_ms"));
         let end = ms(l.get("end_ms")).filter(|e| start.is_some_and(|s| *e > s));
 
@@ -120,6 +157,10 @@ pub fn parse(doc: &str, provider: &str) -> Result<Raw> {
             let next = read.get(i + 1).map(|n| n.1).or(end).filter(|n| *n > *w_start);
             let w_end = w_end.filter(|e| *e > *w_start).unwrap_or_else(|| next.unwrap_or(u32::MAX).min(w_start.saturating_add(cap)));
             words.push(Word { text: t.to_string(), start: *w_start, end: w_end, syllables: Vec::new(), space_before: i > 0 && spacing[i] });
+        }
+        // The song ends at the first line past what a song may hold
+        if !budget.take(&line_text, &words) {
+            break;
         }
         let start = start.or(words.first().map(|w| w.start));
         timed_lines += start.is_some() as usize;
@@ -225,6 +266,72 @@ lines:
         assert_eq!((raw.lines[0].start, raw.lines[0].end), (Some(50), Some(6510)));
         let lyrics = assemble(raw, None);
         assert!(lyrics.estimated_words);
+    }
+
+    /// A song of `lines` lines of ten timed words, the way LRCLIB writes one
+    fn song(lines: u32) -> String {
+        let mut doc = String::from("version: '1.0'\nmetadata:\n  instrumental: false\nlines:\n");
+        for l in 0..lines {
+            doc.push_str(&format!("- text: It's one, two - three four five six seven eight nine\n  start_ms: {}\n  end_ms: {}\n  words:\n", l * 3000, l * 3000 + 2900));
+            for (w, word) in ["It's", "one,", "two", "-", "three", "four", "five", "six", "seven", "eight"].iter().enumerate() {
+                doc.push_str(&format!("  - text: '{} '\n    start_ms: {}\n", word.replace('\'', "''"), l * 3000 + w as u32 * 250));
+            }
+        }
+        doc
+    }
+
+    #[test]
+    fn a_long_song_keeps_every_word() {
+        // 2,000 timed words, a long rap: well inside every limit
+        let doc = song(200);
+        assert!(marks(&doc) * 2 < limits::LYRICSFILE_MARKS, "{} marks", marks(&doc));
+        let raw = parse(&doc, "LRCLIB").unwrap();
+        assert_eq!(raw.lines.iter().map(|l| l.words.len()).sum::<usize>(), 2_000);
+        let lyrics = assemble(raw, None);
+        assert_eq!(lyrics.sync, SyncKind::Word);
+        assert_eq!(lyrics.lines.iter().filter(|l| !l.is_interlude()).map(|l| l.words.len()).sum::<usize>(), 2_000);
+        // Twice that still reads; a document of nothing but structure does not
+        assert_eq!(parse(&song(400), "LRCLIB").unwrap().lines.len(), 400);
+        let dense = format!("lines:\n{}", "- text: a\n  start_ms: 1\n".repeat(limits::LYRICSFILE_MARKS / 5 + 1));
+        assert!(dense.len() <= limits::DOC_BYTES);
+        assert!(parse(&dense, "x").unwrap_err().to_string().contains("structural"));
+    }
+
+    #[test]
+    fn aliases_are_refused_and_a_songs_own_marks_are_not() {
+        // 300 words written once, and a line that is all of them, 100 times
+        let words = "{text: a, start_ms: 1},".repeat(300);
+        let doc = format!("w: &w [{words}]\nlines:\n{}", "- {start_ms: 1, words: *w}\n".repeat(100));
+        assert!(parse(&doc, "x").unwrap_err().to_string().contains("aliases"));
+        // However they are written: in a flow, behind a tag, as a key, as
+        // a merge, after a line end that isn't a line feed
+        for doc in [
+            "a: &a [x]\nlines: [*a]\n",
+            "a: !!seq &a [x]\nlines:\n- words: *a\n",
+            "&a k: v\n*a : w\n",
+            "base: &b {start_ms: 1}\nlines:\n- <<: *b\n",
+            "{\"a\":&a [x],\"lines\":*a}",
+            "a: &a [x]\rlines:\r  *a\r",
+            "a: &a [x]\u{85}lines:\u{85}  *a\u{2028}",
+        ] {
+            assert!(parse(doc, "x").unwrap_err().to_string().contains("aliases"), "{doc:?}");
+        }
+        // Lyrics may say `&` and `*` wherever they like
+        for text in ["Rock & roll", "'*NSYNC & friends'", "'Stars: *twinkle*'", "\"R&B, *sigh*\"", "'&c. and so on'", "you *know* it"] {
+            let doc = format!("lines:\n- text: {text}\n  start_ms: 1000\n- text: Salt & vinegar\n  start_ms: 2000\n");
+            let raw = parse(&doc, "x").unwrap_or_else(|e| panic!("{text}: {e:#}"));
+            assert_eq!(raw.lines.len(), 2, "{text}");
+        }
+    }
+
+    #[test]
+    fn lines_stop_at_the_song_budget() {
+        // One word is timed, so every other line's words are worked out
+        // from its text: 300 of them a line
+        let text = "a ".repeat(limits::WORDS_PER_LINE);
+        let doc = format!("lines:\n{}", format!("- text: {}\n  start_ms: 1\n", text.trim_end()).repeat(200));
+        let raw = parse(&doc, "x").unwrap();
+        assert_eq!(raw.lines.len(), limits::WORDS / limits::WORDS_PER_LINE);
     }
 
     #[test]
