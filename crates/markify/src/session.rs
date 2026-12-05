@@ -40,7 +40,7 @@
 
 use markify_core::api::Live;
 use markify_core::artwork::Artwork;
-use markify_core::live_player::{LiveBackend, LiveConfig, SinkStats};
+use markify_core::engine;
 use markify_core::player::{Backend, BackendEvent, EventSink, SimBackend};
 use markify_core::session::Session;
 use markify_core::{fixture::Fixture, Source, Track};
@@ -83,7 +83,13 @@ pub struct Start {
     /// The local mirror of the library, when there is one: the UI reads it,
     /// a background sync keeps it current
     pub mirror: Option<crate::mirror::Mirror>,
+    /// Live runs: the full engine check (it asks Spotify for an audio key,
+    /// about a second), run off the UI thread once the window is up; its
+    /// answer replaces `playback`
+    pub engine_check: Option<EngineCheck>,
 }
+
+pub type EngineCheck = Box<dyn FnOnce() -> Playback + Send>;
 
 fn env_set(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty() && v != "0")
@@ -121,6 +127,7 @@ pub fn start() -> Start {
             playback,
             art: None,
             mirror,
+            engine_check: None,
         };
     }
     // Only whether the file is there: its contents are librespot's alone
@@ -182,6 +189,7 @@ fn signed_out() -> Start {
         playback: Playback::Ready,
         art: None,
         mirror: None,
+        engine_check: None,
     }
 }
 
@@ -193,16 +201,37 @@ fn live() -> Start {
         let session = session.clone();
         Arc::new(Shared::new(move || Ok(Live::new(session.get()?))))
     };
-    let librespot = env_set("MARKIFY_ENGINE").as_deref() == Some("librespot");
+    // Which engine plays (librespot if Spotify grants it keys, else Soloist
+    // once it's set up), decided once: by the UI's check at launch or the
+    // first play, whichever comes first. Neither starts Soloist; the first
+    // play through it does.
+    let status: Arc<std::sync::OnceLock<engine::Status>> = Arc::default();
+    let check_engine = {
+        let (session, status) = (session.clone(), status.clone());
+        move || -> anyhow::Result<(Session, engine::Status)> {
+            let s = session.get()?;
+            let st = status.get_or_init(|| engine::check(&s)).clone();
+            log::info!("[engine] {}", st.engine.map_or("none", engine::Engine::name));
+            Ok((s, st))
+        }
+    };
+    let engine_check: EngineCheck = {
+        let check_engine = check_engine.clone();
+        Box::new(move || match check_engine() {
+            Ok((_, st)) => playback_for(&st),
+            // Not signed in or offline: the local answer stands
+            Err(e) => {
+                log::warn!("[engine] couldn't check: {e:#}");
+                playback_for(&engine::decide(engine::SoloistSetup::read()))
+            }
+        })
+    };
     let make_backend: MakeBackend = Box::new(move |sink| {
         Box::new(LazyBackend::new(
             sink,
             Box::new(move |sink| {
-                if !librespot {
-                    anyhow::bail!("Playback needs a one-time setup.");
-                }
-                let session = session.get()?;
-                Ok(Box::new(LiveBackend::new(session, LiveConfig::default(), Arc::new(SinkStats::default()), sink)) as Box<dyn Backend>)
+                let (s, st) = check_engine()?;
+                Ok(engine::backend(&s, &st, None)(sink))
             }),
         ))
     });
@@ -230,15 +259,40 @@ fn live() -> Start {
         mode: Mode::Live,
         source,
         make_backend,
-        playback: if librespot { Playback::Ready } else { live_setup() },
+        playback: live_setup(),
         art: Some(art),
         mirror,
+        engine_check: Some(engine_check),
     }
 }
 
-/// What playback needs in a live run, until the engine reports its own steps
+/// What playback needs at launch, from this Mac alone (Soloist's binary,
+/// the Keychain, the pairing note): no network. The engine check refines it.
 fn live_setup() -> Playback {
-    example_setup()
+    if env_set("MARKIFY_ENGINE").as_deref() == Some("librespot") {
+        return Playback::Ready;
+    }
+    playback_for(&engine::decide(engine::SoloistSetup::read()))
+}
+
+/// The engine's verdict as the UI's playback state
+fn playback_for(status: &engine::Status) -> Playback {
+    if status.ready() {
+        return Playback::Ready;
+    }
+    Playback::NeedsSetup {
+        reason: status.reason.clone(),
+        steps: status
+            .steps
+            .iter()
+            .map(|s| SetupStep {
+                title: s.title.clone(),
+                // The core writes commands in backticks (for the CLI); the page shows plain text
+                detail: s.detail.replace('`', ""),
+                done: s.done,
+            })
+            .collect(),
+    }
 }
 
 /// The owner's Spotify through the core's live layer, connecting on first

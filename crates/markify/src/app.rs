@@ -3,7 +3,7 @@
 
 use crate::art::{self, ArtStore, Decoded};
 use crate::interact::*;
-use crate::now_playing::{NowPlaying, Remote};
+use markify_macos::{NowPlaying, RemoteCommand as Remote};
 use crate::selection::Selection;
 use crate::views::palette::Palette;
 use crate::session::{Mode, Playback, Problem, Start};
@@ -112,6 +112,10 @@ pub struct MarkifyApp {
     pub flash: Option<(std::time::Instant, Vec<String>)>,
     /// macOS Now Playing and the media keys (live runs only)
     now_playing: Option<NowPlaying>,
+    /// The playing song's cover for Control Center, by song URI (fetched
+    /// and PNG-encoded off the main thread once per song)
+    np_cover: Option<(String, markify_macos::Artwork)>,
+    np_cover_asked: Option<String>,
     pub source: Arc<dyn Source>,
     pub player: Player,
     pub now: PlayerState,
@@ -180,7 +184,7 @@ pub struct MarkifyApp {
 
 impl MarkifyApp {
     pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Start { mode, source, make_backend, playback, art: art_fetch, mirror } = start;
+        let Start { mode, source, make_backend, playback, art: art_fetch, mirror, engine_check } = start;
 
         // The player's worker pings this channel on every change
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -231,9 +235,10 @@ impl MarkifyApp {
                     }
                 }
             }));
-            Some(NowPlaying::new(move |r| {
+            // None off the main thread (GPUI builds the app on it)
+            NowPlaying::new(move |r| {
                 let _ = remote_tx.unbounded_send(r);
-            }))
+            })
         } else {
             None
         };
@@ -258,6 +263,8 @@ impl MarkifyApp {
         let mut app = MarkifyApp {
             now: player.state(),
             now_playing,
+            np_cover: None,
+            np_cover_asked: None,
             flash: None,
             page_tint: None,
             wash: Default::default(),
@@ -308,6 +315,17 @@ impl MarkifyApp {
             fade_pump: false,
             _tasks: tasks,
         };
+        if let Some(check) = engine_check {
+            let task = cx.background_executor().spawn(async move { check() });
+            app.push_task(cx.spawn(async move |this, cx| {
+                let playback = task.await;
+                this.update(cx, |this, cx| {
+                    this.playback = playback;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
         app.load_library(cx);
         app.start_sync(cx);
         #[cfg(feature = "screenshots")]
@@ -324,11 +342,70 @@ impl MarkifyApp {
                 self.tell_playback_problem(&e, cx);
             }
         }
-        if let Some(np) = &mut self.now_playing {
-            np.update(&self.now);
-        }
+        self.update_system_now_playing(cx);
         self.queue_sel.clamp(self.now.upcoming.len());
         cx.notify();
+    }
+
+    /// Tell macOS what's playing (Control Center, the lock screen). Called on
+    /// every player change: `update` only talks to macOS when the song, its
+    /// cover, play/pause or a seek changed.
+    fn update_system_now_playing(&mut self, cx: &mut Context<Self>) {
+        if self.now_playing.is_none() {
+            return;
+        }
+        let Some(t) = self.now.track.clone() else {
+            self.np_cover = None;
+            self.np_cover_asked = None;
+            if let Some(np) = &mut self.now_playing {
+                np.clear();
+            }
+            return;
+        };
+        if self.np_cover_asked.as_deref() != Some(t.uri.as_str()) {
+            self.fetch_np_cover(&t, cx);
+        }
+        let info = markify_macos::TrackInfo {
+            id: t.uri.clone(),
+            title: t.name.clone(),
+            artist: t.artist_names(),
+            album: t.album.name.clone(),
+            duration_ms: t.duration_ms,
+            artwork: self.np_cover.as_ref().filter(|(uri, _)| *uri == t.uri).map(|(_, a)| a.clone()),
+        };
+        let (position, playing) = (self.now.position_ms(), self.now.playing);
+        if let Some(np) = &mut self.now_playing {
+            np.update(&info, position, playing);
+        }
+    }
+
+    /// The cover for Control Center: 600 px, encoded on the fetcher thread.
+    /// The title goes up first; `update` pushes again when this lands.
+    fn fetch_np_cover(&mut self, t: &Track, cx: &mut Context<Self>) {
+        let uri = t.uri.clone();
+        // Asked for once per song, even before it arrives
+        self.np_cover_asked = Some(uri.clone());
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let done: markify_core::artwork::Done = Box::new(move |img| {
+            let _ = tx.send(img.and_then(|i| markify_macos::Artwork::from_rgba(&i)));
+        });
+        let ready = markify_core::artwork::Artwork::global().get(&t.album.art, 600, done);
+        let task = cx.spawn(async move |this, cx| {
+            let art = match ready {
+                Some(img) => cx.background_executor().spawn(async move { markify_macos::Artwork::from_rgba(&img) }).await,
+                None => rx.await.ok().flatten(),
+            };
+            if let Some(art) = art {
+                this.update(cx, |this, cx| {
+                    if this.now.track.as_ref().is_some_and(|t| t.uri == uri) {
+                        this.np_cover = Some((uri, art));
+                        this.update_system_now_playing(cx);
+                    }
+                })
+                .ok();
+            }
+        });
+        self.push_task(task);
     }
 
     /// A media key, AirPods or Control Center

@@ -8,6 +8,9 @@ license.workspace = true
 hearth = { path = "../hearth" }
 markify-core = { path = "../markify-core" }
 markify-library = { path = "../markify-library" }
+# Now Playing in Control Center, the lock screen and AirPods, and the media
+# keys (does nothing on other platforms)
+markify-macos = { path = "../markify-macos" }
 gpui-kit.workspace = true
 anyhow.workspace = true
 log.workspace = true
@@ -25,10 +28,3 @@ tempfile = "3"
 [features]
 # Debug aid: MARKIFY_SHOT=<file.png> saves the window's frame and quits (no screen-recording permission needed)
 screenshots = ["dep:gpui-pre", "dep:gpui-pre-platform", "markify-library/fake"]
-
-# macOS Now Playing (Control Center, the lock screen) and the media keys
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-foundation = "0.3"
-objc2-media-player = "0.3"
-block2 = "0.6"

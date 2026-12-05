@@ -155,8 +155,9 @@ pub fn check(session: &Session) -> Status {
     decide(setup)
 }
 
-/// Without librespot: Soloist when it's set up enough to start
-fn decide(setup: SoloistSetup) -> Status {
+/// Without librespot: Soloist when it's set up enough to start. No
+/// network, so the UI can ask it at launch before [`check`] answers.
+pub fn decide(setup: SoloistSetup) -> Status {
     let steps = setup.steps();
     if setup.binary.is_some() && setup.has_key {
         let reason = if setup.paired {
