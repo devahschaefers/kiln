@@ -2,6 +2,9 @@
 //! loaded, the player's snapshot, art, and the keyboard.
 
 use crate::art::{self, ArtStore, Decoded};
+use crate::interact::*;
+use crate::selection::Selection;
+use crate::views::palette::Palette;
 use crate::session::{Mode, Start};
 use futures::StreamExt;
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -12,56 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-actions!(
-    markify,
-    [
-        TogglePlay,
-        NextTrack,
-        PreviousTrack,
-        FocusSearch,
-        GoHome,
-        GoLibrary,
-        RowDown,
-        RowUp,
-        PlayRow,
-        Back,
-        ToggleQueue,
-        ToggleLyrics,
-        SeekForward,
-        SeekBackward,
-        ZoomIn,
-        ZoomOut,
-        ZoomReset,
-    ]
-);
-
-pub const KEY_CONTEXT: &str = "Markify";
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("space", TogglePlay, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-right", NextTrack, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-left", PreviousTrack, Some(KEY_CONTEXT)),
-        KeyBinding::new("shift-right", SeekForward, Some(KEY_CONTEXT)),
-        KeyBinding::new("shift-left", SeekBackward, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-f", FocusSearch, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-l", GoLibrary, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-1", GoHome, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-[", Back, Some(KEY_CONTEXT)),
-        KeyBinding::new("escape", Back, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-alt-q", ToggleQueue, Some(KEY_CONTEXT)),
-        KeyBinding::new("l", ToggleLyrics, Some(KEY_CONTEXT)),
-        KeyBinding::new("j", RowDown, Some(KEY_CONTEXT)),
-        KeyBinding::new("k", RowUp, Some(KEY_CONTEXT)),
-        KeyBinding::new("down", RowDown, Some(KEY_CONTEXT)),
-        KeyBinding::new("up", RowUp, Some(KEY_CONTEXT)),
-        KeyBinding::new("enter", PlayRow, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-=", ZoomIn, None),
-        KeyBinding::new("cmd-+", ZoomIn, None),
-        KeyBinding::new("cmd--", ZoomOut, None),
-        KeyBinding::new("cmd-0", ZoomReset, None),
-    ]);
-}
+pub use crate::keys::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryTab {
@@ -123,8 +77,15 @@ pub struct MarkifyApp {
     pub history: Vec<Route>,
     pub page: Page,
     page_seq: u64,
-    /// Keyboard selection in the page's track list
-    pub selected: Option<usize>,
+    /// Selection in the page's track list
+    pub sel: Selection,
+    /// Selection in the queue panel (indices into `now.upcoming`)
+    pub queue_sel: Selection,
+    /// Which list the keyboard works in
+    pub area: Area,
+    pub toast: Option<Toast>,
+    pub context_menu: Option<ContextMenu>,
+    pub palette: Option<Palette>,
     pub scroll: ScrollHandle,
     pub search: SearchState,
     pub queue_open: bool,
@@ -199,7 +160,12 @@ impl MarkifyApp {
             history: Vec::new(),
             page: Page::Static,
             page_seq: 0,
-            selected: None,
+            sel: Selection::default(),
+            queue_sel: Selection::default(),
+            area: Area::Page,
+            toast: None,
+            context_menu: None,
+            palette: None,
             scroll: ScrollHandle::new(),
             search: SearchState { input, results: None, loading: false, seq: 0, _debounce: None, _sub: sub },
             queue_open: false,
@@ -224,6 +190,7 @@ impl MarkifyApp {
 
     fn player_changed(&mut self, cx: &mut Context<Self>) {
         self.now = self.player.state();
+        self.queue_sel.clamp(self.now.upcoming.len());
         cx.notify();
     }
 
@@ -304,7 +271,7 @@ impl MarkifyApp {
     }
 
     fn open_route(&mut self, cx: &mut Context<Self>) {
-        self.selected = None;
+        self.sel.clear();
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.page_seq += 1;
         let seq = self.page_seq;
@@ -374,7 +341,7 @@ impl MarkifyApp {
                     Ok(r) => this.search.results = Some(Rc::new(r)),
                     Err(e) => log::warn!("search: {e:#}"),
                 }
-                this.selected = None;
+                this.sel.clear();
                 cx.notify();
             })
             .ok();
@@ -394,14 +361,15 @@ impl MarkifyApp {
                 let art = art.clone();
                 async move { art::decode(&art, px, fetch.as_ref()) }
             });
-            self._tasks.push(cx.spawn(async move |this, cx| {
+            cx.spawn(async move |this, cx| {
                 let decoded: Decoded = task.await;
                 this.update(cx, |this, cx| {
                     this.art.finish(art, px, decoded);
                     cx.notify();
                 })
                 .ok();
-            }));
+            })
+            .detach();
         }
         (image, self.art.color(art))
     }
@@ -434,195 +402,17 @@ impl MarkifyApp {
     pub fn play_row(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some((context, tracks)) = self.page_tracks() {
             if index < tracks.len() {
-                self.selected = Some(index);
+                self.sel.single(index);
+                self.area = Area::Page;
                 self.play_tracks(context, tracks, index);
                 cx.notify();
             }
         }
     }
 
-    // Actions
-
-    /// True when typing goes to the search field: single keys stay text there
-    fn typing(&self, window: &Window, cx: &App) -> bool {
-        self.search.input.read(cx).focus_handle(cx).is_focused(window)
-    }
-
-    pub fn on_toggle_play(&mut self, _: &TogglePlay, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typing(window, cx) {
-            cx.propagate();
-            return;
-        }
-        if self.now.track.is_none() {
-            // Nothing loaded: start the page's tracks
-            self.play_row(self.selected.unwrap_or(0), cx);
-        } else {
-            self.send(Command::Toggle);
-        }
-    }
-
-    pub fn on_next(&mut self, _: &NextTrack, _: &mut Window, _: &mut Context<Self>) {
-        self.send(Command::Next);
-    }
-
-    pub fn on_previous(&mut self, _: &PreviousTrack, _: &mut Window, _: &mut Context<Self>) {
-        self.send(Command::Previous);
-    }
-
-    pub fn on_seek_forward(&mut self, _: &SeekForward, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typing(window, cx) {
-            cx.propagate();
-            return;
-        }
-        self.send(Command::Seek(self.now.position_ms().saturating_add(10_000)));
-    }
-
-    pub fn on_seek_backward(&mut self, _: &SeekBackward, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typing(window, cx) {
-            cx.propagate();
-            return;
-        }
-        self.send(Command::Seek(self.now.position_ms().saturating_sub(10_000)));
-    }
-
-    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(Route::Search, cx);
-        let input = self.search.input.clone();
-        input.update(cx, |s, cx| s.focus(window, cx));
-    }
-
-    pub fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_search(window, cx);
-    }
-
-    pub fn on_go_home(&mut self, _: &GoHome, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        self.navigate(Route::Home, cx);
-    }
-
-    pub fn on_go_library(&mut self, _: &GoLibrary, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        let tab = match self.route {
-            Route::Library(tab) => tab,
-            _ => LibraryTab::Playlists,
-        };
-        self.navigate(Route::Library(tab), cx);
-    }
-
-    pub fn on_back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typing(window, cx) {
-            // Escape leaves the field first
-            window.focus(&self.focus, cx);
-            cx.notify();
-            return;
-        }
-        if self.lyrics_open {
-            self.lyrics_open = false;
-            cx.notify();
-            return;
-        }
-        if self.queue_open {
-            self.queue_open = false;
-            cx.notify();
-            return;
-        }
-        self.go_back(cx);
-    }
-
-    pub fn on_toggle_lyrics(&mut self, _: &ToggleLyrics, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typing(window, cx) {
-            cx.propagate();
-            return;
-        }
-        self.lyrics_open = !self.lyrics_open;
-        cx.notify();
-    }
-
-    /// More MARKIFY_OPEN steps (palette, menus); false if `name` isn't one
-    pub fn dev_step_more(&mut self, _name: &str, _arg: &str, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        false
-    }
-
-    pub fn on_toggle_queue(&mut self, _: &ToggleQueue, _: &mut Window, cx: &mut Context<Self>) {
-        self.queue_open = !self.queue_open;
-        cx.notify();
-    }
-
-    fn move_selection(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
-        let typing = self.typing(window, cx);
-        let n = self.page_tracks().map(|(_, t)| t.len()).unwrap_or(0);
-        if n == 0 {
-            cx.propagate();
-            return;
-        }
-        if typing {
-            // Down from the search field moves into the results
-            window.focus(&self.focus, cx);
-        }
-        let next = match self.selected {
-            None => 0,
-            Some(i) => (i as i32 + delta).clamp(0, n as i32 - 1) as usize,
-        };
-        self.selected = Some(next);
-        self.scroll_to_row(next);
-        cx.notify();
-    }
-
-    /// Keep the selected row in view. Track rows are direct children of the
-    /// page's scroll container, after `row_offset` header children.
-    fn scroll_to_row(&mut self, index: usize) {
-        self.scroll.scroll_to_item(self.rows_start + index);
-    }
-
-    pub fn on_row_down(&mut self, _: &RowDown, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typing(window, cx) && !self.search.results.as_ref().is_some_and(|r| !r.tracks.is_empty()) {
-            cx.propagate();
-            return;
-        }
-        if self.typing(window, cx) && window.modifiers().shift {
-            cx.propagate();
-            return;
-        }
-        self.move_selection(1, window, cx);
-    }
-
-    pub fn on_row_up(&mut self, _: &RowUp, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typing(window, cx) {
-            cx.propagate();
-            return;
-        }
-        self.move_selection(-1, window, cx);
-    }
-
-    pub fn on_play_row(&mut self, _: &PlayRow, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typing(window, cx) {
-            // Enter in the search field plays the first song
-            if self.search.results.as_ref().is_some_and(|r| !r.tracks.is_empty()) {
-                self.play_row(0, cx);
-            } else {
-                cx.propagate();
-            }
-            return;
-        }
-        match self.selected {
-            Some(i) => self.play_row(i, cx),
-            None => cx.propagate(),
-        }
-    }
-
-    pub fn on_zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
-        hearth::zoom::step(1);
-        cx.notify();
-    }
-
-    pub fn on_zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
-        hearth::zoom::step(-1);
-        cx.notify();
-    }
-
-    pub fn on_zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
-        hearth::zoom::set_zoom(1.0);
-        cx.notify();
+    /// Fire and forget: the task holds only a weak handle to the app
+    pub fn push_task(&mut self, task: Task<()>) {
+        task.detach();
     }
 }
 

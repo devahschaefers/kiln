@@ -9,7 +9,7 @@
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
 //!   front / back), `lyrics`, `palette[:<query>]`, `menu:<n>` (a row's
-//!   context menu), `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
+//!   context menu), `qmenu:<n>`, `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
 //!   the real key dispatcher), `wait:<ms>`.
 //! - `MARKIFY_SHOT=<file.png>` saves the window's frame once the screen is up
 //!   and its art has loaded, then quits (`--features screenshots`).
@@ -17,6 +17,7 @@
 //! - `MARKIFY_HOUR=<0..23>` fixes Home's greeting (for stable screenshots).
 
 use crate::app::*;
+use crate::interact::*;
 use gpui_kit::*;
 use markify_core::player::Command;
 use markify_core::*;
@@ -123,9 +124,42 @@ impl MarkifyApp {
             "pause" => self.send(Command::Pause),
             "seek" => self.send(Command::Seek(n as u32)),
             "select" => {
-                self.selected = Some(n);
+                // select:3 or select:2-5
+                match arg.split_once('-') {
+                    Some((a, b)) => {
+                        self.sel.single(a.parse().unwrap_or(0));
+                        self.sel.extend_to(b.parse().unwrap_or(0));
+                    }
+                    None => self.sel.single(n),
+                }
+                self.area = Area::Page;
                 cx.notify();
             }
+            "qselect" => {
+                self.queue_sel.single(n);
+                self.area = Area::Queue;
+                cx.notify();
+            }
+            "palette" => {
+                self.toggle_palette(window, cx);
+                if !arg.is_empty() {
+                    if let Some(p) = &self.palette {
+                        let input = p.input.clone();
+                        let q = arg.to_string();
+                        input.update(cx, |s, cx| s.set_value(q, window, cx));
+                    }
+                }
+            }
+            "menu" => {
+                let pos = point(px(900.), px(420.));
+                self.row_menu(n, pos, cx);
+            }
+            "qmenu" => {
+                let pos = point(px(1100.), px(300.));
+                self.queue_menu(n, pos, cx);
+            }
+            "toast" => self.show_toast(if arg.is_empty() { "Playing next: “Under the Heart”".into() } else { arg.to_string() }, true, cx),
+            "shuffle" => self.send(Command::Shuffle(true)),
             "queue" => {
                 self.queue_open = true;
                 cx.notify();
@@ -151,11 +185,7 @@ impl MarkifyApp {
                     }
                 }
             }
-            _ => {
-                if !self.dev_step_more(name, arg, window, cx) {
-                    log::warn!("MARKIFY_OPEN: unknown step {step}");
-                }
-            }
+            _ => log::warn!("MARKIFY_OPEN: unknown step {step}"),
         }
     }
 }

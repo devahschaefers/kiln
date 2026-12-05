@@ -12,6 +12,9 @@
 mod app;
 mod art;
 mod dev;
+mod interact;
+mod keys;
+mod selection;
 mod session;
 mod views;
 

@@ -2,6 +2,8 @@
 //! playlist, an artist, and Search.
 
 use crate::app::*;
+use crate::interact::*;
+use crate::views::overlays::DragPreview;
 use crate::views::root::liked_art;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -131,10 +133,15 @@ impl MarkifyApp {
                 let (image, color) = self.cover(&card.art, art, cx);
                 cover_card((id, i), image, color, art, card.round, card.title, card.subtitle)
             };
+            let menu_route = route.clone();
             items.push(
                 el.w(px(card_w))
                     .p(px(CARD_GAP / 2.))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.card_menu(menu_route.clone(), ev.position, cx)),
+                    )
                     .into_any_element(),
             );
         }
@@ -172,7 +179,23 @@ impl MarkifyApp {
                 Lead::Art(image, color)
             };
             let playing = self.now.is_current(&t.uri);
-            let album_uri = t.album.uri.clone();
+            let selected = self.area == Area::Page && self.sel.contains(i) || self.sel.len() > 1 && self.sel.contains(i);
+            let hover_actions = vec![
+                row_icon_button((id, i * 2 + 1_000_000), "icons/list-start.svg")
+                    .tooltip(tip("Play next  ⌥↩"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.row_place(i, Placement::Next, cx)
+                    }))
+                    .into_any_element(),
+                row_icon_button((id, i * 2 + 1_000_001), "icons/list-end.svg")
+                    .tooltip(tip("Add to queue  ⇧↩"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.row_place(i, Placement::Last, cx)
+                    }))
+                    .into_any_element(),
+            ];
             let row = TrackRow {
                 lead,
                 title: t.name.clone().into(),
@@ -181,22 +204,36 @@ impl MarkifyApp {
                 duration_ms: t.duration_ms,
                 explicit: t.explicit,
                 playing,
-                selected: self.selected == Some(i),
+                selected,
                 unavailable: !t.playable,
+                hover_actions,
             };
+            let drag_track = t.clone();
             rows.push(
                 track_row((id, i), row)
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        this.area = Area::Page;
                         if ev.click_count() >= 2 {
                             this.play_row(i, cx);
                         } else {
-                            this.selected = Some(i);
+                            let m = ev.modifiers();
+                            this.sel.click(i, m.shift, m.platform);
                             cx.notify();
                         }
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.row_menu(i, ev.position, cx)),
+                    )
+                    .on_drag(DraggedTracks(vec![drag_track]), |d: &DraggedTracks, _, _, cx| {
+                        let label = match d.0.as_slice() {
+                            [one] => one.name.clone(),
+                            many => format!("{} songs", many.len()),
+                        };
+                        cx.new(|_| DragPreview { label: label.into() })
+                    })
                     .into_any_element(),
             );
-            let _ = album_uri;
         }
         rows
     }

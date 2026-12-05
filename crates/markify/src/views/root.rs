@@ -3,6 +3,8 @@
 //! the window (there's no title bar), as in Flint.
 
 use crate::app::*;
+use crate::interact::*;
+use crate::views::overlays::DragPreview;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use hearth::art::{artwork, Tint};
@@ -43,26 +45,11 @@ impl Render for MarkifyApp {
         };
         let bar = self.render_bar(cx);
 
-        div()
-            .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(Self::on_toggle_play))
-            .on_action(cx.listener(Self::on_next))
-            .on_action(cx.listener(Self::on_previous))
-            .on_action(cx.listener(Self::on_seek_forward))
-            .on_action(cx.listener(Self::on_seek_backward))
-            .on_action(cx.listener(Self::on_focus_search))
-            .on_action(cx.listener(Self::on_go_home))
-            .on_action(cx.listener(Self::on_go_library))
-            .on_action(cx.listener(Self::on_back))
-            .on_action(cx.listener(Self::on_toggle_queue))
-            .on_action(cx.listener(Self::on_toggle_lyrics))
-            .on_action(cx.listener(Self::on_row_down))
-            .on_action(cx.listener(Self::on_row_up))
-            .on_action(cx.listener(Self::on_play_row))
-            .on_action(cx.listener(Self::on_zoom_in))
-            .on_action(cx.listener(Self::on_zoom_out))
-            .on_action(cx.listener(Self::on_zoom_reset))
+        let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
+        let toast = self.render_toast(cx);
+        let menu = self.render_context_menu(cx);
+        let palette = self.render_palette(cx);
+        self.register_actions(root, cx)
             .relative()
             .size_full()
             .flex()
@@ -90,6 +77,26 @@ impl Render for MarkifyApp {
                         }
                     }),
             )
+            .children(toast)
+            .when(self.context_menu.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("menu-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.context_menu = None;
+                            cx.notify();
+                        }))
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                            this.context_menu = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .children(menu)
+            .children(palette)
     }
 }
 
@@ -289,7 +296,7 @@ impl MarkifyApp {
                     )
                     .child(play_button("bar-play", now.playing, 36.).on_click(cx.listener(|this, _, _, cx| {
                         if this.now.track.is_none() {
-                            this.play_row(this.selected.unwrap_or(0), cx);
+                            this.play_row(this.sel.cursor.unwrap_or(0), cx);
                         } else {
                             this.send(Command::Toggle)
                         }
@@ -426,15 +433,25 @@ impl MarkifyApp {
     fn render_queue(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let now = self.now.clone();
         let mut children: Vec<AnyElement> = Vec::new();
+        let has_upcoming = !now.upcoming.is_empty();
         children.push(
             div()
                 .flex()
                 .items_center()
                 .h(px(TOP_ROW))
                 .child(div().flex_1().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child("Queue"))
+                .when(has_upcoming, |d| {
+                    d.child(trailing_actions().mr(px(2.)).child(text_action(
+                        "queue-clear",
+                        "Clear",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| this.clear_queue(cx))),
+                    )))
+                })
                 .child(
                     transport_button("queue-close", "icons/x.svg", 28., false).on_click(cx.listener(|this, _, _, cx| {
                         this.queue_open = false;
+                        this.area = Area::Page;
                         cx.notify();
                     })),
                 )
@@ -447,25 +464,37 @@ impl MarkifyApp {
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .text_color(c(LABEL))
-                    .child("Nothing playing. Double-click a song, or press space on a page with songs.")
+                    .child("Nothing playing. Double-click a song, or drag songs here.")
                     .into_any_element(),
             ),
             Some(t) => {
                 children.push(section_label("Now playing").into_any_element());
-                children.push(self.queue_row("queue-now", t.clone(), true, cx));
+                children.push(self.queue_row(None, t.clone(), cx));
                 if now.manual > 0 {
                     children.push(section_label("Next in queue").into_any_element());
                     for (i, t) in now.upcoming.iter().take(now.manual).enumerate() {
-                        children.push(self.queue_row(("queue-manual", i), t.clone(), false, cx));
+                        children.push(self.queue_row(Some(i), t.clone(), cx));
                     }
                 }
                 let rest: Vec<Track> = now.upcoming.iter().skip(now.manual).cloned().collect();
                 if !rest.is_empty() {
                     let from = self.context_name(now.context_uri.as_deref());
                     children.push(section_label(format!("Next from {from}")).into_any_element());
-                    for (i, t) in rest.into_iter().take(30).enumerate() {
-                        children.push(self.queue_row(("queue-next", i), t, false, cx));
+                    for (k, t) in rest.into_iter().enumerate() {
+                        children.push(self.queue_row(Some(now.manual + k), t, cx));
                     }
+                }
+                if self.area == Area::Queue && has_upcoming {
+                    children.push(
+                        div()
+                            .mt(px(20.))
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(14.))
+                            .gap_y(px(4.))
+                            .children(["↩ play", "⌥↑⌥↓ move", "⌫ remove", "⌘Z undo"].map(key_hint))
+                            .into_any_element(),
+                    );
                 }
             }
         }
@@ -481,6 +510,13 @@ impl MarkifyApp {
             .pb(px(24.))
             .flex()
             .flex_col()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.area = Area::Queue;
+                cx.notify();
+            }))
+            // Songs dragged from a page land at the end
+            .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
+            .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.clone(), None, cx)))
             .children(children)
             .into_any_element()
     }
@@ -505,9 +541,16 @@ impl MarkifyApp {
         }
     }
 
-    fn queue_row(&mut self, id: impl Into<ElementId>, t: Track, current: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// A queue row; `index` is its place in `now.upcoming` (None: the song playing)
+    fn queue_row(&mut self, index: Option<usize>, t: Track, cx: &mut Context<Self>) -> AnyElement {
         let (image, color) = self.cover(&t.album.art, 40., cx);
-        div()
+        let current = index.is_none();
+        let selected = index.is_some_and(|i| self.queue_sel.contains(i)) && (self.area == Area::Queue || self.queue_sel.len() > 1);
+        let id: ElementId = match index {
+            Some(i) => ("queue-row", i).into(),
+            None => "queue-now".into(),
+        };
+        let row = div()
             .id(id)
             .mx(px(-8.))
             .px(px(8.))
@@ -516,7 +559,9 @@ impl MarkifyApp {
             .items_center()
             .gap(px(12.))
             .rounded(px(8.))
-            .hover(|s| s.bg(c(HOVER)))
+            .group(ROW_GROUP)
+            .when(selected, |d| d.bg(c(HOVER_STRONG)))
+            .when(!selected, |d| d.hover(|s| s.bg(c(HOVER))))
             .child(artwork(image, color, 40.))
             .child(
                 div()
@@ -527,8 +572,54 @@ impl MarkifyApp {
                     .gap(px(2.))
                     .child(div().truncate().text_size(px(13.5)).text_color(c(if current { ACCENT } else { STRONG })).child(t.name.clone()))
                     .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(t.artist_names())),
+            );
+        let Some(i) = index else {
+            return row
+                .child(div().flex_none().text_size(px(12.5)).font_features(tabular()).text_color(c(QUIET)).child(fmt_duration(t.duration_ms)))
+                .into_any_element();
+        };
+        let drag = DraggedQueueItem(i, t.clone());
+        row.cursor_pointer()
+            .child(
+                div()
+                    .flex_none()
+                    .invisible()
+                    .group_hover(ROW_GROUP, |s| s.visible())
+                    .child(
+                        row_icon_button(("queue-remove", i), "icons/x.svg")
+                            .tooltip(tip("Remove  ⌫"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.queue_sel.single(i);
+                                this.remove_queue_selection(cx);
+                            })),
+                    ),
             )
             .child(div().flex_none().text_size(px(12.5)).font_features(tabular()).text_color(c(QUIET)).child(fmt_duration(t.duration_ms)))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.area = Area::Queue;
+                if ev.click_count() >= 2 {
+                    this.play_upcoming(i, cx);
+                } else {
+                    let m = ev.modifiers();
+                    this.queue_sel.click(i, m.shift, m.platform);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.queue_menu(i, ev.position, cx)))
+            .on_drag(drag, |d: &DraggedQueueItem, _, _, cx| cx.new(|_| DragPreview { label: d.1.name.clone().into() }))
+            .drag_over::<DraggedQueueItem>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
+            .drag_over::<DraggedTracks>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
+            .on_drop(cx.listener(move |this, d: &DraggedQueueItem, _, cx| {
+                cx.stop_propagation();
+                let to = if d.0 < i { i - 1 } else { i };
+                this.move_queue_item(d.0, to, cx)
+            }))
+            .on_drop(cx.listener(move |this, d: &DraggedTracks, _, cx| {
+                cx.stop_propagation();
+                this.drop_tracks_on_queue(d.0.clone(), Some(i), cx)
+            }))
             .into_any_element()
     }
 }
