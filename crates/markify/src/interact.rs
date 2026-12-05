@@ -17,6 +17,31 @@ pub enum Area {
     Queue,
 }
 
+/// How long a start from nothing counts as under way without the player
+/// saying so
+const STARTING: Duration = Duration::from_secs(3);
+
+/// What queueing a song does with what's loaded
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum QueueStart {
+    /// Something plays (or is starting): just queue
+    Queue,
+    /// Nothing loaded: queue, and start the queue
+    Start,
+    /// Nothing loaded and playback isn't set up: queue, and ask for setup
+    AskSetUp,
+}
+
+pub(crate) fn queue_start(loaded: bool, starting: bool, ready: bool) -> QueueStart {
+    if loaded || starting {
+        QueueStart::Queue
+    } else if ready {
+        QueueStart::Start
+    } else {
+        QueueStart::AskSetUp
+    }
+}
+
 /// How long a just-queued row stays lit
 pub const FLASH_MS: u64 = 900;
 
@@ -158,13 +183,22 @@ impl MarkifyApp {
         let what = describe(&tracks);
         // Nothing loaded: queueing starts playing (the first queued song),
         // rather than filling a queue nothing will reach
-        if self.now.track.is_none() && placement != Placement::Now {
+        let starting = self.starting.is_some_and(|t| t.elapsed() < STARTING);
+        let ready = matches!(self.playback, crate::session::Playback::Ready);
+        let start = queue_start(self.now.track.is_some(), starting, ready);
+        if placement != Placement::Now && start != QueueStart::Queue {
             self.flash_queue(&tracks, cx);
             self.send(match placement {
                 Placement::Next => Command::PlayNext(tracks),
                 _ => Command::AddToQueue(tracks),
             });
+            if start == QueueStart::AskSetUp {
+                // Queued, but nothing can play yet: the same prompt as ↩
+                self.can_play(cx);
+                return;
+            }
             self.send(Command::PlayQueued(0));
+            self.starting = Some(std::time::Instant::now());
             // No undo: it can't bring "nothing playing" back
             self.show_toast(format!("Playing {what}"), false, cx);
             return;
@@ -221,7 +255,9 @@ impl MarkifyApp {
     pub fn resume(&mut self, cx: &mut Context<Self>) {
         // Songs queued come first: that's what "next" promised
         if self.now.manual > 0 {
-            self.send(Command::PlayQueued(0));
+            if self.can_play(cx) {
+                self.send(Command::PlayQueued(0));
+            }
             return;
         }
         if let (Some(i), Some(_)) = (self.sel.cursor, self.page_tracks()) {
@@ -657,6 +693,15 @@ mod queue_start_tests {
             assert!(start.elapsed() < Duration::from_secs(5), "timed out; state: {s:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn queueing_from_nothing_starts_once_and_only_when_playback_is_set_up() {
+        use super::{queue_start, QueueStart};
+        assert_eq!(queue_start(false, false, true), QueueStart::Start);
+        assert_eq!(queue_start(false, true, true), QueueStart::Queue, "a second quick press doesn't restart");
+        assert_eq!(queue_start(false, false, false), QueueStart::AskSetUp, "the setup prompt, as ↩ shows");
+        assert_eq!(queue_start(true, false, false), QueueStart::Queue);
     }
 
     /// What `place_tracks` and `resume` send with nothing loaded: the

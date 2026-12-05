@@ -157,6 +157,9 @@ pub struct MarkifyApp {
     pub key_anchor: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The volume before muting, for unmuting to
     pub unmute_to: Option<f32>,
+    /// When queueing last started playback from nothing (until the player
+    /// says a song is loaded, a second press queues instead of restarting)
+    pub starting: Option<std::time::Instant>,
     /// The cards the page drew last frame (Home, Library, search tiles), in
     /// order: what j/k walk when the page has no song rows
     pub cards: Vec<Route>,
@@ -314,6 +317,7 @@ impl MarkifyApp {
             sliding: None,
             seek_hover: None,
             unmute_to: None,
+            starting: None,
             key_anchor: Default::default(),
             cards: Vec::new(),
             card_cursor: None,
@@ -366,6 +370,9 @@ impl MarkifyApp {
 
     fn player_changed(&mut self, cx: &mut Context<Self>) {
         self.now = self.player.state();
+        if self.now.track.is_some() || self.now.error.is_some() {
+            self.starting = None;
+        }
         // A playback failure is told once, quietly, in the toast
         if self.now.error != self.told_error {
             self.told_error = self.now.error.clone();
