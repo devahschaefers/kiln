@@ -94,6 +94,21 @@ const ARRIVE_S: f64 = 0.36;
 /// A fetch that failed is tried again, quietly, this long after each
 /// failure, and then left alone until the song comes round again
 const RETRY_AFTER_S: [f64; 2] = [4.0, 12.0];
+/// A song that has only just started waits this long before anyone is asked
+/// for its lyrics, so skipping through a queue sends no request per song.
+/// Lyrics the source has at hand (the cache, a fixture) don't wait.
+const SETTLE_S: f64 = 0.6;
+
+/// How long to hold a request back for a song at `position_ms`. A song that
+/// is already under way when its lyrics are wanted isn't being skipped past.
+fn settle_for(position_ms: f64) -> f64 {
+    if position_ms < SETTLE_S * 1000.0 {
+        SETTLE_S
+    } else {
+        0.0
+    }
+}
+
 /// A song has to have been on this long before the next one's lyrics are
 /// fetched ahead, so skipping through a queue asks for nothing extra
 const AHEAD_AFTER_S: f64 = 5.0;
@@ -747,7 +762,7 @@ impl LyricsView {
             self.load_seq += 1;
             match &track {
                 None => self.load = Load::Idle,
-                Some(track) => self.fetch(track, fixture, cx),
+                Some(track) => self.fetch(track, fixture, settle_for(position_ms), cx),
             }
         } else {
             // A seek, or play and pause, is input too, whichever key or
@@ -796,23 +811,39 @@ impl LyricsView {
         .detach();
     }
 
-    fn fetch(&mut self, track: &Track, fixture: bool, cx: &mut Context<Self>) {
+    fn fetch(&mut self, track: &Track, fixture: bool, settle: f64, cx: &mut Context<Self>) {
         self.load = Load::Loading;
         self.loading_since = self.now();
         self.failures = 0;
-        self.request(track.clone(), fixture, cx);
+        self.request(track.clone(), fixture, settle, cx);
     }
 
-    /// Ask the source for this track's lyrics. Called again, with the
-    /// failure message still up, when a try fails.
-    fn request(&mut self, track: Track, fixture: bool, cx: &mut Context<Self>) {
+    /// Get this track's lyrics from the source. What the source has at hand
+    /// comes at once. A request that has to go out waits `settle` seconds
+    /// first, and isn't made if the song has changed by then. Called again,
+    /// with the failure message still up, when a try fails.
+    fn request(&mut self, track: Track, fixture: bool, settle: f64, cx: &mut Context<Self>) {
         let seq = self.load_seq;
         let source = cx.try_global::<SourceSlot>().map(|s| s.0.clone()).unwrap_or_else(|| default_source(fixture));
         let query = query(&track);
-        log::debug!("lyrics: {} ({} ms)", query.uri, query.duration_ms);
-        let fetched = cx.background_executor().spawn(async move { source.fetch(&query) });
         cx.spawn(async move |this, cx| {
-            let result = fetched.await;
+            let (near, wanted) = (source.clone(), query.clone());
+            let at_hand = cx.background_executor().spawn(async move { near.at_hand(&wanted) }).await;
+            let result = match at_hand {
+                Some(found) => Ok(found),
+                None => {
+                    if settle > 0.0 {
+                        cx.background_executor().timer(Duration::from_secs_f64(settle)).await;
+                        // Skipped past already: nobody is asked about this song
+                        if this.update(cx, |this, _| this.load_seq != seq).unwrap_or(true) {
+                            log::debug!("lyrics: {} was skipped, nothing asked", query.uri);
+                            return;
+                        }
+                    }
+                    log::debug!("lyrics: asking for {} ({} ms)", query.uri, query.duration_ms);
+                    cx.background_executor().spawn(async move { source.fetch(&query) }).await
+                }
+            };
             let retry = this.update(cx, |this, cx| {
                 if this.load_seq != seq {
                     return None;
@@ -846,7 +877,7 @@ impl LyricsView {
             cx.background_executor().timer(Duration::from_secs_f64(wait)).await;
             this.update(cx, |this, cx| {
                 if this.load_seq == seq && matches!(this.load, Load::Failed) {
-                    this.request(track, fixture, cx);
+                    this.request(track, fixture, 0.0, cx);
                 }
             })
             .ok();
@@ -1357,6 +1388,16 @@ mod tests {
     /// track and a made-up one, and prints counts. It plays nothing and
     /// registers no device. Run by hand:
     /// `cargo test -p markify session_lyrics_live -- --ignored --nocapture`
+    #[::core::prelude::v1::test]
+    fn a_song_that_just_started_waits_before_it_is_asked_about() {
+        // Skipping through a queue: every song is at its start
+        assert_eq!(settle_for(0.0), SETTLE_S);
+        assert_eq!(settle_for(250.0), SETTLE_S);
+        // Lyrics opened on a song already under way: no reason to wait
+        assert_eq!(settle_for(SETTLE_S * 1000.0), 0.0);
+        assert_eq!(settle_for(95_000.0), 0.0);
+    }
+
     #[::core::prelude::v1::test]
     fn the_next_song_is_fetched_once_and_not_while_skipping() {
         // Not while this song's own lyrics are still on their way

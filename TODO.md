@@ -35,6 +35,7 @@ Features and ideas. Milestones live in PLAN.md.
 
 ## Lyrics
 
+- Replace `serde_yaml` (deprecated, unmaintained, no advisory) in `markify-lyrics`. It reads LRCLIB's word-timed lyricsfile. Options: a maintained fork (`serde_norway`, `serde_yaml_ng`), `yaml-rust2`, or a small reader for just the shape LRCLIB serves. Until then `lyricsfile::parse` refuses large or deeply nested documents before the YAML reader sees them.
 - Watch the lyrics follow a real song in a live run. Real lyrics, LRCLIB's word times included, have been seen in the view (`MARKIFY_LYRICS_TRACK`), but over the fixture player's clock, not in time with their own song.
 - Give the core a typed "not found" for spclient reads, so lyrics needn't match librespot's error text (`views/lyrics.rs`, `NOT_FOUND`).
 - Look at the view on an awake display: the line handoff, the drift, the bar's fade. All of it was judged from stills.
