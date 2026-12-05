@@ -35,7 +35,8 @@ Features and ideas. Milestones live in PLAN.md.
 
 ## Lyrics
 
-- Wire the live source when the app has a session: `views::lyrics::set_source(cx, live_source(api))`. See `reports/2026-12-05-lyrics.md`.
+- Watch the lyrics follow a real song in a live run. The session path is wired and checked with one read-only call, but not seen end to end.
+- Give the core a typed "not found" for spclient reads, so lyrics needn't match librespot's error text (`views/lyrics.rs`, `NOT_FOUND`).
 - Look at the view on an awake display: the line handoff, the drift, the bar's fade. All of it was judged from stills.
 - Measure CPU on an awake display at 60 and 120 Hz. If 120 Hz is too dear, hold the view to 60 frames a second while a synced song plays.
 - Keyboard inside the lyrics view: up and down to move between lines, Return to seek.

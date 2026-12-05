@@ -27,9 +27,11 @@
 //! the ground drifts, none while paused and at rest, and none at all once
 //! the view is closed. `MARKIFY_LYRICS_STATS=1` prints what was drawn.
 //!
-//! Where the words come from is `markify_lyrics`' business. The app hands a
-//! source over with [`set_source`]; without one, fixture runs get the
-//! fixture songs and live runs ask LRCLIB.
+//! Where the words come from is `markify_lyrics`' business. Fixture runs
+//! get the fixture songs. A live run hands its session over with
+//! [`use_session`] and gets Spotify's own lyrics through it, then LRCLIB for
+//! word timing; without a session it asks LRCLIB alone. [`set_source`]
+//! replaces all of that with a source of the app's choosing.
 
 #[path = "lyrics_backdrop.rs"]
 mod backdrop;
@@ -39,19 +41,21 @@ mod layout;
 mod paint;
 
 use crate::app::MarkifyApp;
-use crate::session::Mode;
+use crate::session::{Mode, Shared};
 use backdrop::{Backdrop, Overlays};
 use gpui_kit::*;
 use hearth::theme::*;
 use layout::Page;
+use markify_core::api::spclient::Spclient;
 use markify_core::player::{Command, Player};
+use markify_core::session::Session;
 use markify_core::{Art, Track};
 use markify_lyrics::fixture::{FixtureLyrics, Variant};
 use markify_lyrics::source::{Cached, Chain, Lrclib, LyricsSource, Spotify, SpotifyApi, TrackQuery, Ureq};
 use markify_lyrics::timing::{Clock, Spring};
 use markify_lyrics::timing::{ease_in_out, ease_out_cubic};
 use markify_lyrics::{LineKind, Lyrics, SyncKind};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The active line's center sits this far down the area
@@ -100,8 +104,35 @@ impl Global for SourceSlot {}
 struct ViewSlot(Entity<LyricsView>);
 impl Global for ViewSlot {}
 
-/// Use `source` for lyrics from now on. Call it once the session is up,
-/// with [`live_source`] around the session's spclient.
+/// The app's live session, when the run has one (see [`use_session`])
+static SESSION: OnceLock<Arc<Shared<Session>>> = OnceLock::new();
+
+/// The source of a run without a fixture. Built once, so its disk cache is
+/// tidied once and not for every song.
+static LIVE: OnceLock<Arc<dyn LyricsSource>> = OnceLock::new();
+
+/// Lyrics come through the owner's session from now on: Spotify's own
+/// first, then LRCLIB. The live start calls this once (`session.rs`); the
+/// session still connects only when something first needs it.
+pub fn use_session(session: Arc<Shared<Session>>) {
+    let _ = SESSION.set(session);
+}
+
+/// librespot's wording for a 404. The core hands spclient errors on as
+/// text, and for lyrics a 404 only means the song has none.
+const NOT_FOUND: &str = "Requested entity was not found";
+
+/// Spotify's `color-lyrics/v2` body for a track: the same read-only call
+/// librespot's `get_lyrics` makes, through the core's spclient
+fn session_lyrics(session: &Session, track_id: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    match Spclient::new(session.clone()).get(&format!("/color-lyrics/v2/track/{track_id}"), true) {
+        Ok(body) => Ok(Some(body)),
+        Err(e) if format!("{e:#}").contains(NOT_FOUND) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Use `source` for lyrics from now on, in place of the default chain
 #[allow(dead_code)]
 pub fn set_source(cx: &mut App, source: Arc<dyn LyricsSource>) {
     cx.set_global(SourceSlot(source));
@@ -140,7 +171,6 @@ fn cached(chain: Chain) -> Arc<dyn LyricsSource> {
 /// The live chain: Spotify's own lyrics through the owner's session, then
 /// LRCLIB for word timing (used only when its lines start where Spotify's
 /// do), results cached on disk under `~/Library/Caches/markify/lyrics`.
-#[allow(dead_code)]
 pub fn live_source(spotify: impl SpotifyApi + 'static) -> Arc<dyn LyricsSource> {
     let mut sources: Vec<Box<dyn LyricsSource>> = vec![Box::new(Spotify(spotify))];
     if lrclib_allowed() {
@@ -154,8 +184,18 @@ fn default_source(fixture: bool) -> Arc<dyn LyricsSource> {
         let force = std::env::var("MARKIFY_LYRICS_FIXTURE").ok().and_then(|v| Variant::parse(&v));
         return Arc::new(FixtureLyrics { force });
     }
-    let sources: Vec<Box<dyn LyricsSource>> = if lrclib_allowed() { vec![Box::new(lrclib())] } else { Vec::new() };
-    cached(Chain::new(sources))
+    LIVE.get_or_init(|| match SESSION.get() {
+        Some(session) => {
+            let session = session.clone();
+            // Runs on the fetch's background thread; connecting may block
+            live_source(move |id: &str| session_lyrics(&session.get()?, id))
+        }
+        None => {
+            let sources: Vec<Box<dyn LyricsSource>> = if lrclib_allowed() { vec![Box::new(lrclib())] } else { Vec::new() };
+            cached(Chain::new(sources))
+        }
+    })
+    .clone()
 }
 
 
@@ -1096,5 +1136,37 @@ impl Render for LyricsView {
             .child(content)
             .children(hairline)
             .children(veil)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A live, read-only check of the session path: it signs in with the
+    /// owner's stored session, asks Spotify for the lyrics of one well-known
+    /// track and a made-up one, and prints counts. It plays nothing and
+    /// registers no device. Run by hand:
+    /// `cargo test -p markify session_lyrics_live -- --ignored --nocapture`
+    #[::core::prelude::v1::test]
+    #[ignore = "needs the owner's Spotify session and the network"]
+    fn session_lyrics_live() {
+        let session = Session::connect_default().expect("a session");
+        let source = Spotify(|id: &str| session_lyrics(&session, id));
+        let query = |id: &str| TrackQuery { uri: format!("spotify:track:{id}"), duration_ms: 213_000, ..Default::default() };
+
+        let found = source.fetch(&query("4PTG3Z6ehGkBFwjybzWkR8")).expect("the call").expect("lyrics for a well-known track");
+        println!("found: {:?}, {} lines, synced {}", found.sync, found.lines.len(), found.is_synced());
+        assert!(found.lines.len() > 10 && found.is_synced());
+
+        // A track that doesn't exist has no lyrics; that is not an error
+        let missing = source.fetch(&query("0000000000000000000000"));
+        println!("missing: {}", match &missing {
+            Ok(Some(_)) => "lyrics".to_string(),
+            Ok(None) => "none".to_string(),
+            Err(e) => format!("error: {e:#}"),
+        });
+        assert!(matches!(missing, Ok(None)));
+        session.shutdown();
     }
 }

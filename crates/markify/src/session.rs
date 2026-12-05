@@ -131,6 +131,8 @@ fn signed_out() -> Start {
 /// engine is set up
 fn live() -> Start {
     let session: Arc<Shared<Session>> = Arc::new(Shared::new(Session::connect_default));
+    // Lyrics read through the same session (views/lyrics.rs)
+    crate::views::lyrics::use_session(session.clone());
     let live = {
         let session = session.clone();
         Arc::new(Shared::new(move || Ok(Live::new(session.get()?))))
