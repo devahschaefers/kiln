@@ -26,6 +26,7 @@
 pub mod backdrop;
 
 use crate::app::*;
+use crate::interact::MenuEntry;
 use backdrop::{poses, Backdrop};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -33,17 +34,16 @@ use hearth::art::{artwork, Cover};
 use hearth::music::*;
 use hearth::px;
 use hearth::theme::*;
-use hearth::widgets::tip;
+use hearth::widgets::{primary_button, tip};
 use markify_core::player::Command;
 use markify_core::queue::Repeat;
 use markify_core::*;
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-gpui_kit::actions!(markify, [ToggleNowPlaying, CloseNowPlaying, NowPlayingLyrics]);
+gpui_kit::actions!(markify, [ToggleNowPlaying, CloseNowPlaying, NowPlayingLyrics, NowPlayingSwallow]);
 
 /// The key context while the view has the keyboard
 pub const NP_CONTEXT: &str = "NowPlaying";
@@ -58,6 +58,26 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseNowPlaying, Some(NP_CONTEXT)),
         KeyBinding::new("l", NowPlayingLyrics, Some(NP_CONTEXT)),
     ]);
+    // The page's list keys would act on the page hidden under the view:
+    // they do nothing here
+    cx.bind_keys(SWALLOWED.iter().map(|k| KeyBinding::new(k, NowPlayingSwallow, Some(NP_CONTEXT))));
+}
+
+/// List keys that stand down while the view is open (selection, rows, the
+/// queue panel)
+const SWALLOWED: [&str; 21] = [
+    "j", "k", "down", "up", "shift-j", "shift-k", "shift-down", "shift-up", "enter", "alt-enter", "shift-enter", "q",
+    "cmd-alt-q", "tab", "backspace", "delete", "cmd-a", "alt-up", "alt-down", "alt-shift-up", "alt-shift-down",
+];
+/// Pointer movement smaller than this (points) doesn't wake ambient: a desk
+/// knock or a trackpad's jitter shouldn't bring the controls back
+const WAKE_DISTANCE: f32 = 2.0;
+
+/// True once the pointer has moved far enough from where it last woke the view
+fn moved_enough(anchor: Option<Point<Pixels>>, at: Point<Pixels>) -> bool {
+    let Some(a) = anchor else { return false };
+    let (dx, dy) = (f32::from(at.x - a.x), f32::from(at.y - a.y));
+    dx * dx + dy * dy >= WAKE_DISTANCE * WAKE_DISTANCE
 }
 
 // Timing, in seconds
@@ -205,7 +225,8 @@ pub struct NpState {
     words: Option<(String, Instant)>,
     backdrops: HashMap<Art, Backdrop>,
     pending: HashSet<Art>,
-    seek_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the pointer was when it last woke the view
+    pointer: Option<Point<Pixels>>,
     _keys: Option<Subscription>,
 }
 
@@ -230,7 +251,7 @@ impl Default for NpState {
             words: None,
             backdrops: HashMap::new(),
             pending: HashSet::new(),
-            seek_bounds: Rc::default(),
+            pointer: None,
             _keys: None,
         }
     }
@@ -291,6 +312,51 @@ impl MarkifyApp {
         cx.notify();
     }
 
+    /// Close without a window at hand (navigation): the focus goes back to
+    /// the root on the view's next frame
+    pub fn dismiss_now_playing(&mut self, cx: &mut Context<Self>) {
+        if !self.now_playing_open(cx) {
+            return;
+        }
+        let st = state(cx);
+        st.open = false;
+        st.pin_ambient = None;
+        st.still = false;
+        cx.notify();
+    }
+
+    /// The cover's right-click menu: where the song lives, its link, lyrics
+    fn np_cover_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(track) = self.now.track.clone() else { return };
+        let mut entries = Vec::new();
+        if !track.album.uri.is_empty() {
+            let uri = track.album.uri.clone();
+            entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(uri.clone()), cx))));
+        }
+        for artist in track.artists.iter().take(3) {
+            let uri = artist.uri.clone();
+            let label = if track.artists.len() > 1 { format!("Go to {}", artist.name) } else { "Go to artist".into() };
+            entries.push(MenuEntry::Item(label, None, Rc::new(move |this, _, cx| this.navigate(Route::Artist(uri.clone()), cx))));
+        }
+        if !entries.is_empty() {
+            entries.push(MenuEntry::Separator);
+        }
+        let uri = track.uri.clone();
+        entries.push(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::Item(
+            "Lyrics".into(),
+            Some("L"),
+            Rc::new(|this, window, cx| {
+                this.close_now_playing(window, cx);
+                this.lyrics_open = true;
+                cx.notify();
+            }),
+        ));
+        entries.push(MenuEntry::Item("Close".into(), Some("F"), Rc::new(|this, window, cx| this.close_now_playing(window, cx))));
+        self.show_context_menu(position, entries, cx);
+    }
+
     /// The action handlers, on the window's root
     pub fn now_playing_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
         el.on_action(cx.listener(|this, _: &ToggleNowPlaying, window, cx| {
@@ -303,6 +369,7 @@ impl MarkifyApp {
             }
         }))
         .on_action(cx.listener(|this, _: &CloseNowPlaying, window, cx| this.close_now_playing(window, cx)))
+        .on_action(cx.listener(|_, _: &NowPlayingSwallow, _, _| {}))
         .on_action(cx.listener(|this, _: &NowPlayingLyrics, window, cx| {
             // The lyrics view is the existing entry point; it brings the bar
             this.close_now_playing(window, cx);
@@ -346,10 +413,12 @@ impl MarkifyApp {
         .detach();
     }
 
-    /// Dev hook (`MARKIFY_OPEN=nowplaying[:<album>]`, `nowplaying-ambient`):
-    /// play a fixture album from its third song if nothing plays, open the
-    /// view, and hold the drift still so screenshots come out the same
-    pub fn dev_now_playing(&mut self, album: usize, ambient: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Dev hook (`MARKIFY_OPEN=nowplaying[:<album>]`, `nowplaying-ambient`,
+    /// `nowplaying-menu`): play a fixture album from its second song if
+    /// nothing plays, open the view (held in ambient, or with the cover's
+    /// menu up), and hold the drift still so screenshots come out the same
+    pub fn dev_now_playing(&mut self, album: usize, variant: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ambient = variant == "nowplaying-ambient";
         if self.now.track.is_none() {
             // The album asked for, or the next one with songs enough left
             // for the queue to show
@@ -369,11 +438,30 @@ impl MarkifyApp {
         let st = state(cx);
         st.still = true;
         st.pin_ambient = Some(ambient);
+        if variant == "nowplaying-menu" {
+            // Once the player has answered: where a right-click on the cover would be
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(400)).await;
+                this.update(cx, |this, cx| {
+                    let zoom = hearth::zoom::zoom();
+                    let (w, h) = (f32::from(this.viewport.width) / zoom, f32::from(this.viewport.height) / zoom);
+                    let side = art_side(w, h);
+                    let at = point(gpui_kit::px((w / 2. + side * 0.12) * zoom), gpui_kit::px((column_top(h, side, 0.) + side * 0.42) * zoom));
+                    this.np_cover_menu(at, cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// Where the music comes from, as the owner would name it
     fn np_context_name(&self) -> Option<(String, Route)> {
         let uri = self.now.context_uri.as_deref()?;
+        // The song's own album is already named under the title
+        if self.now.track.as_ref().is_some_and(|t| t.album.uri == uri) {
+            return None;
+        }
         if uri == LIKED_SONGS {
             return Some(("Liked Songs".into(), Route::Playlist(uri.into())));
         }
@@ -382,9 +470,6 @@ impl MarkifyApp {
         }
         if let Some(a) = self.library.albums.iter().find(|a| a.uri == uri) {
             return Some((a.name.clone(), Route::Album(uri.into())));
-        }
-        if let Some(t) = self.now.track.as_ref().filter(|t| t.album.uri == uri) {
-            return Some((t.album.name.clone(), Route::Album(uri.into())));
         }
         if let Some(a) = self.library.artists.iter().find(|a| a.uri == uri) {
             return Some((a.name.clone(), Route::Artist(uri.into())));
@@ -433,8 +518,14 @@ impl MarkifyApp {
     /// The view, drawn over the whole window (None while closed)
     pub fn render_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = Instant::now();
+        // Closed by navigation (no window then): hand the keys back to the root
+        if let Some(f) = state(cx).focus.clone() {
+            if !state(cx).open && f.is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
+        }
         let (open, shown, amb, still, epoch, focus) = {
-            let menus_up = self.palette.is_some() || self.context_menu.is_some();
+            let menus_up = self.palette.is_some() || self.context_menu.is_some() || self.sliding.is_some();
             let has_track = self.now.track.is_some();
             let st = state(cx);
             let dt = st.last_frame.map(|t| now.duration_since(t).as_secs_f32().min(0.1)).unwrap_or(0.);
@@ -585,10 +676,12 @@ impl MarkifyApp {
             // Under everything, the cover's own quiet tile (what shows if
             // the image never comes); the old cover, and the new one over it
             div()
+                .id("np-cover")
                 .relative()
                 .size(px(side))
                 .rounded(radius)
                 .overflow_hidden()
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.np_cover_menu(ev.position, cx)))
                 .child(artwork(if missing && cur_cover.is_none() { Cover::Missing } else { Cover::Pending }, color, side))
                 .when_some(prev_cover.as_ref().filter(|_| cover_t < 1.), |d, p| {
                     d.child(layer(p, if cur_cover.is_some() { 1. } else { 1. - fade }))
@@ -596,6 +689,7 @@ impl MarkifyApp {
                 .when_some(cur_cover.as_ref(), |d, image| d.child(layer(image, if prev_cover.is_some() || cover_t < 1. { fade } else { 1. })))
         };
 
+        let empty = track.is_none();
         let words = ease_out(words_t);
         let lift = (1. - words) * 6.;
         let title = div()
@@ -611,9 +705,20 @@ impl MarkifyApp {
                     .text_size(px(26.))
                     .line_height(px(TITLE_H))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(INK))
-                    .child(track.as_ref().map(|t| t.name.clone()).unwrap_or_default()),
+                    .text_color(c(if empty { STRONG } else { INK }))
+                    .child(track.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| "Nothing playing".into())),
             );
+
+        // The queue ran out with the view open: the last cover stays, and
+        // the bar's Resume comes up here (the bar is covered)
+        let resume = self.library.recent.first().filter(|_| empty).map(|t| {
+            div().mt(px(GAP_TITLE + 12.)).opacity(words).child(primary_button(
+                "np-resume",
+                format!("Resume “{}”", t.name),
+                true,
+                Box::new(cx.listener(|this, _, _, cx| this.resume_recent(cx))),
+            ))
+        });
 
         let subtitle = track.as_ref().map(|t| {
             let artist_uri = t.artists.first().map(|a| a.uri.clone());
@@ -662,9 +767,14 @@ impl MarkifyApp {
         });
 
         let duration = track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
-        let position = now_state.position_ms() as u64;
-        let seek_bounds = state(cx).seek_bounds.clone();
-        let fraction = now_state.fraction().clamp(0., 1.);
+        // Dragging the line (the bar's slider, shared): the clock shows where
+        // it'll land, and it seeks on release
+        let scrub = match self.sliding {
+            Some((Slider::Progress, f)) => Some(f),
+            _ => None,
+        };
+        let position = scrub.map(|f| (f * duration as f32) as u64).unwrap_or(now_state.position_ms() as u64);
+        let fraction = scrub.unwrap_or(now_state.fraction()).clamp(0., 1.);
         let seek = div()
             .id("np-seek")
             .group("np-seek")
@@ -692,20 +802,16 @@ impl MarkifyApp {
                             .size(px(12.))
                             .rounded_full()
                             .bg(c(INK))
-                            .invisible()
-                            .group_hover("np-seek", |s| s.visible()),
+                            .when(scrub.is_none(), |d| d.invisible().group_hover("np-seek", |s| s.visible())),
                     ),
             )
-            .child(crate::views::root::bounds_probe(seek_bounds.clone()))
+            // Drawn after the bar's, so while the view is up the bar's
+            // slider measures this line
+            .child(crate::views::root::bounds_probe(self.progress_bounds.clone()))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    let b = seek_bounds.get();
-                    let Some(t) = &this.now.track else { return };
-                    if b.size.width > px(0.) {
-                        let f = ((ev.position.x - b.origin.x) / b.size.width).clamp(0., 1.);
-                        this.send(Command::Seek((f * t.duration_ms as f32) as u32));
-                    }
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    this.slide_to(Slider::Progress, ev.position.x, cx);
                     this.np_wake(cx);
                 }),
             );
@@ -773,13 +879,14 @@ impl MarkifyApp {
             .child(cover)
             .child(title)
             .children(subtitle)
+            .children(resume)
             // Hidden, not just transparent, once gone: nothing to hover or click
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .opacity(controls)
-                    .when(controls <= 0.01, |d| d.invisible())
+                    .when(controls <= 0.01 || empty, |d| d.invisible())
                     .child(seek)
                     .child(times)
                     .child(transport),
@@ -911,7 +1018,35 @@ impl MarkifyApp {
             .opacity(ease_out(shown))
             .bg(c(BG))
             .overflow_hidden()
-            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.np_wake(cx)))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                // A scrub follows the pointer anywhere (the view hides the
+                // root, which follows it elsewhere)
+                if matches!(this.sliding, Some((Slider::Progress, _))) {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        this.slide_to(Slider::Progress, ev.position.x, cx);
+                    } else {
+                        this.end_slide(cx);
+                    }
+                    this.np_wake(cx);
+                    return;
+                }
+                let st = state(cx);
+                if st.pointer.is_none() || moved_enough(st.pointer, ev.position) {
+                    let first = st.pointer.is_none();
+                    st.pointer = Some(ev.position);
+                    if !first {
+                        this.np_wake(cx);
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if matches!(this.sliding, Some((Slider::Progress, _))) {
+                        this.end_slide(cx);
+                    }
+                }),
+            )
             .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| this.np_wake(cx)))
             .child(ground)
             .child(column)
@@ -983,6 +1118,15 @@ mod tests {
         assert!((above - below).abs() < 0.5);
         // And it moves down, not up, as the controls go
         assert!(calm > column_top(h, side, 0.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn jitter_doesnt_wake() {
+        let at = |x: f32, y: f32| point(gpui_kit::px(x), gpui_kit::px(y));
+        assert!(!moved_enough(None, at(10., 10.)), "the first position only anchors");
+        assert!(!moved_enough(Some(at(10., 10.)), at(11., 11.)));
+        assert!(moved_enough(Some(at(10., 10.)), at(12., 10.)));
+        assert!(moved_enough(Some(at(10., 10.)), at(10., 7.)));
     }
 
     #[::core::prelude::v1::test]
