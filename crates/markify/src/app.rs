@@ -812,6 +812,8 @@ impl MarkifyApp {
                     Err(e) => {
                         log::warn!("search: {e:#}");
                         this.search.problem = Some(Problem::classify(&e));
+                        // The last query's catalog songs don't belong under this one
+                        this.search.results = None;
                     }
                 }
                 // The list grew or reordered under the cursor: keep it on its song

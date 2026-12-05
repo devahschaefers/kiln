@@ -1046,8 +1046,16 @@ impl MarkifyApp {
                     })))
                     .ml(px(-2.)),
                 );
-            header.push(line.into_any_element());
-            return self.page_frame("page-search", header, vec![], vec![], None);
+            // The library's songs still list (↩ and ↓ reach them), with
+            // the note under them
+            let (liked_n, tracks) = self.search_tracks();
+            if liked_n == 0 {
+                header.push(line.into_any_element());
+                return self.page_frame("page-search", header, vec![], vec![], None);
+            }
+            header.push(self.shelf_title("search-liked", self.search_mine_label(), None, cx));
+            let rows = self.track_rows("search-track", &tracks[..liked_n], Rows::List, cx);
+            return self.page_frame("page-search", header, rows, vec![line.into_any_element()], None);
         }
         // Liked songs that match come first, then Spotify's
         let (liked_n, tracks) = self.search_tracks();
