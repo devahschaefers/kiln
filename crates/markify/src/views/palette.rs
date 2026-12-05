@@ -165,7 +165,8 @@ impl MarkifyApp {
         let playing = self.now.playing;
         out.push(cmd(if playing { "icons/pause-fill.svg" } else { "icons/play-fill.svg" }, if playing { "Pause" } else { "Play" }, Some("space"), Rc::new(|this, _, cx| {
             if this.now.track.is_none() {
-                this.play_row(0, cx)
+                // Like space: the queue, the cursor row, else the songs played last
+                this.resume(cx)
             } else {
                 this.send(Command::Toggle)
             }
