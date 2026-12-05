@@ -403,14 +403,14 @@ impl MarkifyApp {
                     // Re-queue: move them to the very front / the end
                     Placement::Next => {
                         for (k, i) in indices.into_iter().enumerate() {
-                            self.send(Command::MoveUpcoming { from: i, to: k });
+                            self.send(Command::MoveQueued { from: i, to: k });
                         }
                         self.show_toast("Moved to the top of the queue".into(), true, cx);
                     }
                     Placement::Last => {
                         let last = self.now.upcoming.len().saturating_sub(1);
                         for i in indices.into_iter().rev() {
-                            self.send(Command::MoveUpcoming { from: i, to: last });
+                            self.send(Command::MoveQueued { from: i, to: last });
                         }
                         self.show_toast("Moved to the end of the queue".into(), true, cx);
                     }

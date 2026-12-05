@@ -5,7 +5,7 @@
 //!   Steps are comma-separated and run in order:
 //!   `home`, `search:<query>`, `library[:playlists|albums|artists]`,
 //!   `album:<n>`, `playlist:<n>`, `artist:<n>` (nth in the library),
-//!   `liked`, `mix:<n>`, `play` (play the page's songs from the first),
+//!   `liked`, `mix:<n>`, `setup` (Set up playback), `play` (play the page's songs from the first),
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
 //!   front / back), `lyrics`, `palette[:<query>]`, `menu:<n>` (a row's
@@ -13,6 +13,9 @@
 //!   the real key dispatcher), `wait:<ms>`.
 //! - `MARKIFY_SHOT=<file.png>` saves the window's frame once the screen is up
 //!   and its art has loaded, then quits (`--features screenshots`).
+//! - `MARKIFY_SHOT_NOW=1` shoots without waiting for the library or a
+//!   page to load (for the loading states; pair with
+//!   `MARKIFY_FIXTURE_DELAY` / `MARKIFY_FIXTURE_PAGE_DELAY`).
 //! - `MARKIFY_SIZE=<w>x<h>` sizes the window (default 1440×900).
 //! - `MARKIFY_HOUR=<0..23>` fixes Home's greeting (for stable screenshots).
 
@@ -84,6 +87,7 @@ impl MarkifyApp {
         let n: usize = arg.parse().unwrap_or(0);
         match name {
             "home" => self.navigate(Route::Home, cx),
+            "setup" => self.navigate(Route::Setup, cx),
             "search" => {
                 self.focus_search(window, cx);
                 let input = self.search.input.clone();
@@ -224,7 +228,14 @@ impl MarkifyApp {
     /// screen has loaded, save the frame and quit
     pub fn dev_schedule_shot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(path) = std::env::var("MARKIFY_SHOT") else { return };
-        if self.dev_shot_scheduled || !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading) {
+        let now = std::env::var("MARKIFY_SHOT_NOW").is_ok_and(|v| v == "1");
+        let waiting = if now {
+            // Steps run only once the library is in; until then, shoot what's there
+            self.library.loaded && self.dev_open.is_some()
+        } else {
+            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading)
+        };
+        if self.dev_shot_scheduled || waiting {
             return;
         }
         self.dev_shot_scheduled = true;

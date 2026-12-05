@@ -2,6 +2,8 @@
 //! playlist, an artist, and Search.
 
 use crate::app::*;
+use crate::session::Problem;
+use crate::views::states::breathing;
 use crate::interact::*;
 use crate::views::overlays::DragPreview;
 use gpui_kit::prelude::FluentBuilder;
@@ -16,9 +18,9 @@ use markify_core::*;
 use std::rc::Rc;
 
 /// Smallest cover in a grid; columns are as many as fit
-const MIN_CARD: f32 = 156.;
+pub const MIN_CARD: f32 = 156.;
 /// Space between grid covers (each card pads by half of it)
-const CARD_GAP: f32 = 24.;
+pub const CARD_GAP: f32 = 24.;
 /// Header art (album, playlist, artist)
 const HEADER: f32 = HEADER_ART;
 
@@ -92,10 +94,11 @@ impl Card {
 impl MarkifyApp {
     pub fn render_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match (&self.page, self.route.clone()) {
-            (Page::Loading, _) => self.page_message("page-loading", "", None),
-            (Page::Failed(e), _) => {
-                let e = e.clone();
-                self.page_message("page-failed", "Couldn't load this page", Some(e))
+            (Page::Loading, route) => self.render_page_loading(matches!(route, Route::Artist(_))),
+            (Page::Failed(problem), _) => {
+                let problem = problem.clone();
+                let body = self.problem_state(&problem, None, |this, cx| this.reload_page(cx), cx);
+                self.page_frame("page-failed", vec![body], vec![], vec![], None)
             }
             (Page::Album(a), _) => {
                 let a = a.clone();
@@ -111,6 +114,7 @@ impl MarkifyApp {
             }
             (Page::Static, Route::Search) => self.render_search(cx),
             (Page::Static, Route::Library(tab)) => self.render_library(tab, cx),
+            (Page::Static, Route::Setup) => self.render_setup(cx),
             (Page::Static, _) => self.render_home(cx),
         }
     }
@@ -432,7 +436,27 @@ impl MarkifyApp {
         if let Some(why) = self.signed_out().map(str::to_string) {
             return self.page_message("page-home", "Not connected to Spotify", Some(why));
         }
+        if !self.library.loaded {
+            return self.render_home_loading();
+        }
         let header = vec![div().flex().items_center().h(px(TOP_ROW)).child(page_title("Home")).into_any_element()];
+        // Nothing came back: say why, or that there's nothing yet
+        if self.library.is_blank() && self.library.recent.is_empty() {
+            let body = match self.library.problem.clone() {
+                Some(problem) => {
+                    let retry_at = self.library.retry_at;
+                    self.problem_state(&problem, retry_at, |this, cx| this.load_library(cx), cx)
+                }
+                None => self.empty_library(cx),
+            };
+            let mut head = header;
+            head.push(body);
+            return self.page_frame("page-home", head, vec![], vec![], None);
+        }
+        let mut header = header;
+        if let Some(line) = self.partial_problem(cx) {
+            header.push(line);
+        }
 
         // Recently played, as the albums it came from: compact tiles, two rows
         let mut recent: Vec<Card> = Vec::new();
@@ -524,7 +548,18 @@ impl MarkifyApp {
             LibraryTab::Albums => self.library.albums.iter().map(Card::album).collect(),
             LibraryTab::Artists => self.library.artists.iter().map(Card::artist).collect(),
         };
-        let footer = if cards.is_empty() {
+        let failed_here = match tab {
+            LibraryTab::Playlists => self.library.failed.contains(&"playlists"),
+            LibraryTab::Albums => self.library.failed.contains(&"saved albums"),
+            LibraryTab::Artists => self.library.failed.contains(&"artists"),
+        };
+        let footer = if !self.library.loaded {
+            vec![breathing("lib-ghost", self.ghost_grid(3, tab == LibraryTab::Artists))]
+        } else if failed_here && (cards.is_empty() || tab == LibraryTab::Playlists && cards.len() == 1) {
+            let problem = self.library.problem.clone().unwrap_or(Problem::Other("Couldn't load this part of your library.".into()));
+            let retry_at = self.library.retry_at;
+            vec![self.problem_state(&problem, retry_at, |this, cx| this.load_library(cx), cx)]
+        } else if cards.is_empty() {
             let what = match tab {
                 LibraryTab::Playlists => "playlists",
                 LibraryTab::Albums => "saved albums",
@@ -842,6 +877,26 @@ impl MarkifyApp {
         if has_local {
             header.push(self.shelf_title("search-library", "In your library", None, cx));
             header.push(self.tiles("search-local", local.into_iter().take(8).collect(), cx));
+        }
+        if let Some(problem) = self.search.problem.clone().filter(|_| !query.is_empty()) {
+            // What's in the library still shows; the catalog part says why it's missing
+            let line = div()
+                .pt(px(28.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(13.5))
+                .text_color(c(LABEL))
+                .child(format!("Couldn't search Spotify: {}", problem.short().to_lowercase().trim_start_matches("you're ")))
+                .child(
+                    text_action("search-retry", "Try again", true, Box::new(cx.listener(move |this, _, _, cx| {
+                        let q = this.search.input.read(cx).value().trim().to_string();
+                        this.run_search(q, cx)
+                    })))
+                    .ml(px(-2.)),
+                );
+            header.push(line.into_any_element());
+            return self.page_frame("page-search", header, vec![], vec![], None);
         }
         let Some(results) = self.search.results.clone() else {
             let hint = if self.search.loading { "" } else { "Find songs, albums, artists and playlists." };

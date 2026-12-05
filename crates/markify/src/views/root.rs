@@ -243,7 +243,9 @@ impl MarkifyApp {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .children(playlists),
+                    .children(playlists)
+                    // The rest of the list, before it has loaded
+                    .when(!self.library.loaded && self.signed_out().is_none(), |d| d.child(self.ghost_sidebar_rows())),
             )
             .into_any_element()
     }

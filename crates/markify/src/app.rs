@@ -6,7 +6,7 @@ use crate::interact::*;
 use crate::now_playing::{NowPlaying, Remote};
 use crate::selection::Selection;
 use crate::views::palette::Palette;
-use crate::session::{Mode, Start};
+use crate::session::{Mode, Playback, Problem, Start};
 use hearth::art::Cover;
 use futures::StreamExt;
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -34,13 +34,15 @@ pub enum Route {
     Album(String),
     Playlist(String),
     Artist(String),
+    /// What playback needs before it can start
+    Setup,
 }
 
 pub enum Page {
     /// Home, search and the library draw from `MarkifyApp::library`
     Static,
     Loading,
-    Failed(String),
+    Failed(Problem),
     Album(Rc<Album>),
     Playlist(Rc<Playlist>),
     Artist(Rc<ArtistPage>),
@@ -59,13 +61,28 @@ pub struct Library {
     pub liked: Vec<Track>,
     pub liked_count: usize,
     pub loaded: bool,
-    pub error: Option<String>,
+    /// Why the last load (or part of it) failed
+    pub problem: Option<Problem>,
+    /// The parts that failed ("playlists", "saved albums"...)
+    pub failed: Vec<&'static str>,
+    /// When the next try starts by itself (offline, rate limited)
+    pub retry_at: Option<std::time::Instant>,
+    /// Bumped by every load, so a stale retry timer stands down
+    seq: u64,
+}
+
+impl Library {
+    /// Nothing at all came back
+    pub fn is_blank(&self) -> bool {
+        self.playlists.is_empty() && self.albums.is_empty() && self.artists.is_empty() && self.liked_count == 0
+    }
 }
 
 pub struct SearchState {
     pub input: Entity<InputState>,
     pub results: Option<Rc<SearchResults>>,
     pub loading: bool,
+    pub problem: Option<Problem>,
     seq: u64,
     _debounce: Option<Task<()>>,
     _sub: Subscription,
@@ -73,6 +90,10 @@ pub struct SearchState {
 
 pub struct MarkifyApp {
     pub mode: Mode,
+    /// Whether anything can play (browsing and the queue work regardless)
+    pub playback: Playback,
+    /// The player error already told (a new one gets a toast)
+    told_error: Option<String>,
     /// The wash of the page on screen (set while the page renders)
     pub page_tint: Option<hearth::art::Tint>,
     /// The rows just queued, and when (the queue panel lights them)
@@ -119,7 +140,7 @@ pub struct MarkifyApp {
 
 impl MarkifyApp {
     pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Start { mode, source, make_backend } = start;
+        let Start { mode, source, make_backend, playback } = start;
 
         // The player's worker pings this channel on every change
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -186,6 +207,8 @@ impl MarkifyApp {
             flash: None,
             page_tint: None,
             mode,
+            playback,
+            told_error: None,
             source,
             player,
             art: ArtStore::default(),
@@ -201,7 +224,7 @@ impl MarkifyApp {
             context_menu: None,
             palette: None,
             scroll: ScrollHandle::new(),
-            search: SearchState { input, results: None, loading: false, seq: 0, _debounce: None, _sub: sub },
+            search: SearchState { input, results: None, loading: false, problem: None, seq: 0, _debounce: None, _sub: sub },
             queue_open: false,
             lyrics_open: false,
             focus,
@@ -227,6 +250,13 @@ impl MarkifyApp {
 
     fn player_changed(&mut self, cx: &mut Context<Self>) {
         self.now = self.player.state();
+        // A playback failure is told once, quietly, in the toast
+        if self.now.error != self.told_error {
+            self.told_error = self.now.error.clone();
+            if let Some(e) = self.now.error.clone() {
+                self.tell_playback_problem(&e, cx);
+            }
+        }
         if let Some(np) = &mut self.now_playing {
             np.update(&self.now);
         }
@@ -256,7 +286,13 @@ impl MarkifyApp {
 
     // Data
 
-    fn load_library(&mut self, cx: &mut Context<Self>) {
+    /// Load (or reload) the owner's library. What loads stays even if
+    /// another part fails; a failure the app can wait out (offline, rate
+    /// limited) tries again by itself.
+    pub fn load_library(&mut self, cx: &mut Context<Self>) {
+        self.library.seq += 1;
+        self.library.retry_at = None;
+        let seq = self.library.seq;
         let source = self.source.clone();
         let task = cx.background_executor().spawn(async move {
             let user = source.me().ok();
@@ -271,45 +307,86 @@ impl MarkifyApp {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let (user, playlists, albums, artists, recent, mixes, liked) = task.await;
             this.update(cx, |this, cx| {
-                let mut errors = Vec::new();
+                if this.library.seq != seq {
+                    return;
+                }
+                let mut errors: Vec<(&'static str, anyhow::Error)> = Vec::new();
                 let lib = &mut this.library;
-                lib.user = user;
+                if let Some(user) = user {
+                    lib.user = Some(user);
+                }
                 match playlists {
                     Ok(p) => lib.playlists = p,
-                    Err(e) => errors.push(format!("playlists: {e:#}")),
+                    Err(e) => errors.push(("playlists", e)),
                 }
                 match albums {
                     Ok(a) => lib.albums = a,
-                    Err(e) => errors.push(format!("albums: {e:#}")),
+                    Err(e) => errors.push(("saved albums", e)),
                 }
                 match artists {
                     Ok(a) => lib.artists = a,
-                    Err(e) => errors.push(format!("artists: {e:#}")),
+                    Err(e) => errors.push(("artists", e)),
                 }
                 match recent {
                     Ok(r) => lib.recent = r,
-                    Err(e) => errors.push(format!("recently played: {e:#}")),
+                    Err(e) => errors.push(("recently played", e)),
                 }
                 match mixes {
                     Ok(m) => lib.mixes = m,
-                    Err(e) => errors.push(format!("made for you: {e:#}")),
+                    Err(e) => errors.push(("made for you", e)),
                 }
                 match liked {
                     Ok((count, tracks)) => {
                         lib.liked_count = count;
                         lib.liked = tracks;
                     }
-                    Err(e) => errors.push(format!("liked songs: {e:#}")),
+                    Err(e) => errors.push(("liked songs", e)),
                 }
-                for e in &errors {
-                    log::warn!("library: {e}");
+                for (what, e) in &errors {
+                    log::warn!("library: {what}: {e:#}");
                 }
-                lib.error = errors.into_iter().next();
+                lib.problem = errors.first().map(|(_, e)| Problem::classify(e));
+                lib.failed = errors.iter().map(|(what, _)| *what).collect();
                 lib.loaded = true;
+                let retry = lib.problem.as_ref().and_then(Problem::retry_in);
+                if let Some(wait) = retry {
+                    this.retry_library(wait, cx);
+                }
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// Count down (the page shows it) and load the library again
+    fn retry_library(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        let seq = self.library.seq;
+        let at = std::time::Instant::now() + wait;
+        self.library.retry_at = Some(at);
+        self._tasks.push(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let go_on = this
+                .update(cx, |this, cx| {
+                    if this.library.seq != seq {
+                        return false;
+                    }
+                    if std::time::Instant::now() >= at {
+                        this.load_library(cx);
+                        return false;
+                    }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !go_on {
+                break;
+            }
+        }));
+    }
+
+    /// Try the page on screen again
+    pub fn reload_page(&mut self, cx: &mut Context<Self>) {
+        self.open_route(cx);
     }
 
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
@@ -342,17 +419,13 @@ impl MarkifyApp {
             Playlist(Playlist),
             Artist(ArtistPage),
         }
-        let load: Option<Task<Result<Loaded, String>>> = match self.route.clone() {
-            Route::Home | Route::Search | Route::Library(_) => None,
-            Route::Album(uri) => Some(cx.background_executor().spawn(async move {
-                source.album(&uri).map(Loaded::Album).map_err(|e| format!("{e:#}"))
-            })),
-            Route::Playlist(uri) => Some(cx.background_executor().spawn(async move {
-                source.playlist(&uri).map(Loaded::Playlist).map_err(|e| format!("{e:#}"))
-            })),
-            Route::Artist(uri) => Some(cx.background_executor().spawn(async move {
-                source.artist(&uri).map(Loaded::Artist).map_err(|e| format!("{e:#}"))
-            })),
+        let load: Option<Task<anyhow::Result<Loaded>>> = match self.route.clone() {
+            Route::Home | Route::Search | Route::Library(_) | Route::Setup => None,
+            Route::Album(uri) => Some(cx.background_executor().spawn(async move { source.album(&uri).map(Loaded::Album) })),
+            Route::Playlist(uri) => {
+                Some(cx.background_executor().spawn(async move { source.playlist(&uri).map(Loaded::Playlist) }))
+            }
+            Route::Artist(uri) => Some(cx.background_executor().spawn(async move { source.artist(&uri).map(Loaded::Artist) })),
         };
         match load {
             None => self.page = Page::Static,
@@ -368,7 +441,10 @@ impl MarkifyApp {
                             Ok(Loaded::Album(a)) => Page::Album(Rc::new(a)),
                             Ok(Loaded::Playlist(p)) => Page::Playlist(Rc::new(p)),
                             Ok(Loaded::Artist(a)) => Page::Artist(Rc::new(a)),
-                            Err(e) => Page::Failed(e),
+                            Err(e) => {
+                                log::warn!("page: {e:#}");
+                                Page::Failed(Problem::classify(&e))
+                            }
                         };
                         cx.notify();
                     })
@@ -385,6 +461,7 @@ impl MarkifyApp {
         if query.is_empty() {
             self.search.results = None;
             self.search.loading = false;
+            self.search.problem = None;
             cx.notify();
             return;
         }
@@ -399,8 +476,14 @@ impl MarkifyApp {
                 }
                 this.search.loading = false;
                 match result {
-                    Ok(r) => this.search.results = Some(Rc::new(r)),
-                    Err(e) => log::warn!("search: {e:#}"),
+                    Ok(r) => {
+                        this.search.results = Some(Rc::new(r));
+                        this.search.problem = None;
+                    }
+                    Err(e) => {
+                        log::warn!("search: {e:#}");
+                        this.search.problem = Some(Problem::classify(&e));
+                    }
                 }
                 this.sel.clear();
                 cx.notify();
@@ -467,8 +550,24 @@ impl MarkifyApp {
 
     // Playback
 
-    pub fn play_tracks(&mut self, context_uri: Option<String>, tracks: Vec<Track>, index: usize) {
+    pub fn play_tracks(&mut self, context_uri: Option<String>, tracks: Vec<Track>, index: usize, cx: &mut Context<Self>) {
+        if !self.can_play(cx) {
+            return;
+        }
         self.player.send(Command::PlayContext { context_uri, tracks, index });
+    }
+
+    /// False (and the toast says why, with "Set up") when nothing can play
+    /// yet. Browsing, search and the queue don't ask.
+    pub fn can_play(&mut self, cx: &mut Context<Self>) -> bool {
+        match &self.playback {
+            Playback::Ready => true,
+            Playback::NeedsSetup { reason, .. } => {
+                let reason = reason.clone();
+                self.show_toast_with(reason, ToastAction::SetUp, cx);
+                false
+            }
+        }
     }
 
     pub fn send(&self, command: Command) {
@@ -494,7 +593,7 @@ impl MarkifyApp {
             if index < tracks.len() {
                 self.sel.single(index);
                 self.area = Area::Page;
-                self.play_tracks(context, tracks, index);
+                self.play_tracks(context, tracks, index, cx);
                 cx.notify();
             }
         }
