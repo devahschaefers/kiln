@@ -54,6 +54,8 @@ struct Shared {
     tap: Option<EventTap>,
     stop: AtomicBool,
     supervisor: Option<Supervisor>,
+    /// Noted that Soloist signed in (for the setup status)
+    paired_noted: AtomicBool,
 }
 
 type Step<T> = (Vec<BackendEvent>, Vec<Cmd>, T);
@@ -140,6 +142,7 @@ impl SoloistBackend {
             tap: options.tap,
             stop: AtomicBool::new(false),
             supervisor,
+            paired_noted: AtomicBool::new(false),
         });
         let link = shared.clone();
         std::thread::Builder::new()
@@ -185,10 +188,16 @@ fn run_link(shared: Arc<Shared>, fixed_port: Option<u16>) {
             if std::env::var_os("MARKIFY_SOLOIST_TRACE").is_some() {
                 eprintln!("[soloist] < {event:?}");
             }
-            events.with(|t| {
+            let logged_in = events.with(|t| {
                 let (e, c) = t.event(event, now());
-                (e, c, ())
-            })
+                (e, c, t.logged_in())
+            });
+            if logged_in && events.supervisor.is_some() && !events.paired_noted.swap(true, Ordering::Relaxed) {
+                let marker = crate::engine::paired_marker();
+                if !marker.exists() {
+                    let _ = std::fs::write(&marker, b"");
+                }
+            }
         });
         *shared.out.lock().unwrap_or_else(|e| e.into_inner()) = None;
         shared.tracker.lock().unwrap_or_else(|e| e.into_inner()).disconnected();

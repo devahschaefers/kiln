@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod artwork;
+pub mod engine;
 pub mod fixture;
 pub mod live_player;
 pub mod model;

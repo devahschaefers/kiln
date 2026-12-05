@@ -7,6 +7,7 @@
 //! markify-cli page <uri>                   an album, artist or playlist page (counts and the first rows)
 //! markify-cli art <uri> [px]               fetch its cover through the artwork cache (sizes only)
 //! markify-cli play <uri> [--seconds N]     play silently (null sink) and log player events
+//! markify-cli playback setup|status|update set up Spotify Soloist (the owner, once)
 //! ```
 //!
 //! Sound only with `MARKIFY_AUDIO=1` (then add `--volume 0..100`; it starts
@@ -19,6 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod play;
+mod playback;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,librespot=error")).init();
@@ -31,13 +33,17 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: markify-cli <whoami | library | search <query> | page <uri> | art <uri> [px] | play <uri> [--seconds N] [--volume 0-100] [--exercise]>"
+        "usage: markify-cli <whoami | library | search <query> | page <uri> | art <uri> [px] | play <uri> [--seconds N] [--volume 0-100] [--exercise] [--engine E] | playback <setup|status|update>>"
     );
     std::process::exit(2)
 }
 
 fn run(args: &[String]) -> Result<()> {
     let Some(cmd) = args.first() else { usage() };
+    // Soloist's setup doesn't need the librespot session
+    if cmd == "playback" {
+        return playback::run(&args[1..]);
+    }
     let started = Instant::now();
     let live = Live::connect()?;
     let result = match cmd.as_str() {
