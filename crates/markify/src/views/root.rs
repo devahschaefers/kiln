@@ -278,9 +278,10 @@ impl MarkifyApp {
         let mut playlists: Vec<AnyElement> = Vec::new();
         {
             let active = route == Route::Playlist(LIKED_SONGS.into());
+            let playing = playing_ctx.as_deref() == Some(LIKED_SONGS);
             let cover = self.liked_cover(26., cx).0;
             playlists.push(
-                liked_row(active, cover)
+                liked_row(active, playing, cover)
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Playlist(LIKED_SONGS.into()), cx)))
                     .into_any_element(),
             );
@@ -829,6 +830,9 @@ impl MarkifyApp {
     /// What the queue calls the context it's playing from
     fn context_name(&self, uri: Option<&str>) -> String {
         let Some(uri) = uri else { return "your selection".into() };
+        if uri == LIKED_SONGS {
+            return "Liked Songs".into();
+        }
         if let Some(p) = self.library.playlists.iter().find(|p| p.uri == uri) {
             return p.name.clone();
         }
@@ -983,7 +987,7 @@ impl MarkifyApp {
 }
 
 /// Liked Songs in the sidebar, with its cover (the same mosaic as everywhere)
-fn liked_row(active: bool, cover: AnyElement) -> Stateful<Div> {
+fn liked_row(active: bool, playing: bool, cover: AnyElement) -> Stateful<Div> {
     div()
         .id("sidebar-liked")
         .flex_none()
@@ -998,7 +1002,9 @@ fn liked_row(active: bool, cover: AnyElement) -> Stateful<Div> {
         .when(active, |d| d.bg(c(HOVER)))
         .hover(|s| s.bg(c(HOVER)))
         .child(cover)
-        .child(div().flex_1().min_w_0().truncate().text_color(c(if active { INK } else { MUTED })).child("Liked Songs"))
+        .child(div().flex_1().min_w_0().truncate().text_color(c(if active || playing { INK } else { MUTED })).child("Liked Songs"))
+        // Playing from Liked Songs: the speaker, as on the other playlists
+        .when(playing, |d| d.child(svg().path("icons/volume-2.svg").size(px(13.)).flex_none().text_color(c(ACCENT))))
 }
 
 /// The Liked Songs placeholder: a blue tile with a heart, for while there

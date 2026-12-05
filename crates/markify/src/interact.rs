@@ -250,8 +250,7 @@ impl MarkifyApp {
     pub fn place_collection(&mut self, route: Route, placement: Placement, cx: &mut Context<Self>) {
         let source = self.source.clone();
         let context = match &route {
-            Route::Album(u) | Route::Artist(u) => Some(u.clone()),
-            Route::Playlist(u) if u != LIKED_SONGS => Some(u.clone()),
+            Route::Album(u) | Route::Artist(u) | Route::Playlist(u) => Some(u.clone()),
             _ => None,
         };
         let task = cx.background_executor().spawn(async move {

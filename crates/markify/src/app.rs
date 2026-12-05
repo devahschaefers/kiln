@@ -737,7 +737,7 @@ impl MarkifyApp {
                 // Album pages list tracks without their album; put it back for the player
                 Some((Some(a.uri.clone()), a.tracks.clone()))
             }
-            (_, Page::Playlist(p)) => Some((Some(p.uri.clone()).filter(|u| u != LIKED_SONGS), p.tracks.clone())),
+            (_, Page::Playlist(p)) => Some((Some(p.uri.clone()), p.tracks.clone())),
             (_, Page::Artist(a)) => Some((Some(a.artist.uri.clone()), self.artist_tracks(a).1)),
             (Route::Search, _) => Some((None, self.search_tracks().1)).filter(|(_, t)| !t.is_empty()),
             _ => None,
