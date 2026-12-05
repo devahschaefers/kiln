@@ -10,6 +10,7 @@ pub mod model;
 pub mod player;
 pub mod queue;
 pub mod session;
+pub mod soloist;
 pub mod source;
 pub mod token;
 
