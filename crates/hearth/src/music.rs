@@ -431,15 +431,11 @@ pub fn sidebar_playlist(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(c(if playing {
-                    ACCENT
-                } else if active {
-                    INK
-                } else {
-                    MUTED
-                }))
+                .text_color(c(if active || playing { INK } else { MUTED }))
                 .child(name.into()),
         )
+        // The playing playlist: a small speaker at the row's end
+        .when(playing, |d| d.child(svg().path("icons/volume-2.svg").size(px(13.)).flex_none().text_color(c(ACCENT))))
 }
 
 /// "3:07", or "1:02:03" past an hour

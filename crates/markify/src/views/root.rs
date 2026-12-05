@@ -512,7 +512,7 @@ impl MarkifyApp {
                 .flex()
                 .items_center()
                 .h(px(TOP_ROW))
-                .child(div().flex_1().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child("Queue"))
+                .child(page_title("Queue").flex_1())
                 .when(has_upcoming, |d| {
                     d.child(trailing_actions().mr(px(2.)).child(text_action(
                         "queue-clear",

@@ -45,7 +45,7 @@ pub enum Rows {
     Artist(Vec<String>),
 }
 /// The play button over a card's art
-const CARD_PLAY: f32 = 44.;
+const CARD_PLAY: f32 = 40.;
 
 impl Card {
     pub fn album(a: &Album) -> Card {
@@ -158,12 +158,18 @@ impl MarkifyApp {
             let current = uri.is_some() && self.now.context_uri == uri;
             let playing = current && self.now.playing;
             let play_route = route.clone();
-            let inset = CARD_GAP / 2. + art - CARD_PLAY - 10.;
+            let inset = CARD_GAP / 2. + art - CARD_PLAY - 8.;
             let play = play_button((id, 10_000 + i), playing, CARD_PLAY)
                 .absolute()
                 .top(px(inset))
                 .left(px(inset))
-                .shadow_md()
+                .shadow(vec![BoxShadow {
+                    color: hsla(0., 0., 0., 0.5),
+                    offset: point(px(0.), px(6.)),
+                    blur_radius: px(20.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
                 .when(!playing, |d| d.invisible().group_hover(CARD_GROUP, |s| s.visible()))
                 .tooltip(tip(if playing { "Pause" } else { "Play" }))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -360,7 +366,8 @@ impl MarkifyApp {
             let hover_actions = if t.playable {
                 vec![verb("Next", "Play next  ⌥↩", 1_000_000, Placement::Next, cx), verb("Queue", "Add to queue  ⇧↩", 1_000_001, Placement::Last, cx)]
             } else {
-                Vec::new()
+                // Say why it's grey, in the duration's place
+                vec![div().pr(px(BUTTON_PAD)).text_size(px(12.5)).text_color(c(META)).whitespace_nowrap().child("Not available").into_any_element()]
             };
             let row = TrackRow {
                 lead,
