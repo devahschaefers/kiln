@@ -1,7 +1,7 @@
 # Now Playing (full window), night run 2026-12-05 (Opus)
 
-Branch: `night/2026-12-05-nowplaying-opus`, from `night/2026-12-05` (merged up to `3c1d7eb`)
-Build: passing. Tests: passing (workspace). Clippy: no warnings in this branch's files.
+Branch: `night/2026-12-05-nowplaying-opus`, from `night/2026-12-05` (merged up to `b9411e5`, the library mirror in the app)
+Build: passing. Tests: 149 passed, 0 failed (workspace). Clippy: no warnings (workspace, all targets).
 
 ## Round 2, after the judged comparison
 
