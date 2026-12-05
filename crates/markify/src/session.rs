@@ -17,7 +17,8 @@
 //! * `MARKIFY_FIXTURE_DELAY=<ms>`: loading the library takes this long
 //! * `MARKIFY_FIXTURE_PAGE_DELAY=<ms>`: so does every page and search
 //! * `MARKIFY_FIXTURE_FAIL=offline|signedout|ratelimited|<text>`: every
-//!   library call fails this way
+//!   library call fails this way; `firstrun` starts as if this Mac had
+//!   never signed in
 //! * `MARKIFY_FIXTURE_EMPTY=1`: a new account with nothing saved
 //! * `MARKIFY_FIXTURE_LONG=1`: the worst cases for layout: the second
 //!   playlist's name runs 200 characters, the first saved album runs four
@@ -82,6 +83,9 @@ pub fn fixture_requested() -> bool {
 }
 
 pub fn start() -> Start {
+    if fixture_requested() && env_set("MARKIFY_FIXTURE_FAIL").as_deref() == Some("firstrun") {
+        return signed_out();
+    }
     if fixture_requested() {
         let fixture: Arc<dyn Source> = Arc::new(Fixture::generate(1));
         let staged = Staged {
@@ -107,15 +111,20 @@ pub fn start() -> Start {
     }
     // Only whether the file is there: its contents are librespot's alone
     if !markify_core::session::support_dir().join("credentials.json").exists() {
-        return Start {
-            mode: Mode::SignedOut("Sign in to Spotify once, then reopen Markify.".into()),
-            source: Arc::new(Empty),
-            make_backend: Box::new(|sink| Box::new(SimBackend::new(sink))),
-            playback: Playback::Ready,
-            art: None,
-        };
+        return signed_out();
     }
     live()
+}
+
+/// No sign-in on this Mac yet
+fn signed_out() -> Start {
+    Start {
+        mode: Mode::SignedOut("Sign in to Spotify once, then reopen Markify.".into()),
+        source: Arc::new(Empty),
+        make_backend: Box::new(|sink| Box::new(SimBackend::new(sink))),
+        playback: Playback::Ready,
+        art: None,
+    }
 }
 
 /// The owner's account: library, search and covers live; playback once an
@@ -312,7 +321,7 @@ impl Problem {
             Problem::Offline => {
                 "Markify can't reach Spotify. It keeps trying, and your library comes back with the connection.".into()
             }
-            Problem::SignedOut => "The saved sign-in doesn't work any more. Sign in again, then reopen Markify.".into(),
+            Problem::SignedOut => "The sign-in saved on this Mac doesn't work any more. Sign in once more to carry on.".into(),
             Problem::RateLimited(_) => "Nothing's wrong with your account. Markify tries again on its own.".into(),
             Problem::Other(why) => why.clone(),
         }

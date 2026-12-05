@@ -377,6 +377,14 @@ impl MarkifyApp {
         self.show_toast("Link copied".into(), false, cx);
     }
 
+    /// Copy librespot's sign-in command for this Mac. Markify never starts
+    /// a sign-in itself; the owner runs it in Terminal.
+    pub fn copy_sign_in(&mut self, cx: &mut Context<Self>) {
+        let dir = markify_core::session::support_dir();
+        cx.write_to_clipboard(ClipboardItem::new_string(format!("librespot --enable-oauth --system-cache \"{}\"", dir.display())));
+        self.show_toast("Sign-in command copied. Run it in Terminal, then reopen Markify.".into(), false, cx);
+    }
+
     pub fn play_upcoming(&mut self, i: usize, cx: &mut Context<Self>) {
         if !self.can_play(cx) {
             return;
