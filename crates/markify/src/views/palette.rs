@@ -40,6 +40,8 @@ impl Palette {
 #[derive(Clone)]
 pub struct PaletteItem {
     pub kind: &'static str,
+    /// A glyph for commands and pages
+    pub icon: &'static str,
     pub title: String,
     pub subtitle: Option<String>,
     pub hint: Option<&'static str>,
@@ -103,8 +105,9 @@ impl MarkifyApp {
     /// Every entry, before filtering
     fn palette_entries(&self) -> Vec<PaletteItem> {
         let mut out = Vec::new();
-        let cmd = |title: &str, hint: Option<&'static str>, run: MenuAction| PaletteItem {
+        let cmd = |icon: &'static str, title: &str, hint: Option<&'static str>, run: MenuAction| PaletteItem {
             kind: "Command",
+            icon,
             title: title.into(),
             subtitle: None,
             hint,
@@ -113,16 +116,17 @@ impl MarkifyApp {
             run,
         };
         let playing = self.now.playing;
-        out.push(cmd(if playing { "Pause" } else { "Play" }, Some("space"), Rc::new(|this, _, cx| {
+        out.push(cmd(if playing { "icons/pause-fill.svg" } else { "icons/play-fill.svg" }, if playing { "Pause" } else { "Play" }, Some("space"), Rc::new(|this, _, cx| {
             if this.now.track.is_none() {
                 this.play_row(0, cx)
             } else {
                 this.send(Command::Toggle)
             }
         })));
-        out.push(cmd("Next song", Some("⌘→"), Rc::new(|this, _, _| this.send(Command::Next))));
-        out.push(cmd("Previous song", Some("⌘←"), Rc::new(|this, _, _| this.send(Command::Previous))));
+        out.push(cmd("icons/next-fill.svg", "Next song", Some("⌘→"), Rc::new(|this, _, _| this.send(Command::Next))));
+        out.push(cmd("icons/previous-fill.svg", "Previous song", Some("⌘←"), Rc::new(|this, _, _| this.send(Command::Previous))));
         out.push(cmd(
+            "icons/shuffle.svg",
             if self.now.shuffle { "Turn shuffle off" } else { "Turn shuffle on" },
             None,
             Rc::new(|this, _, _| this.send(Command::Shuffle(!this.now.shuffle))),
@@ -132,38 +136,39 @@ impl MarkifyApp {
             Repeat::All => "Repeat all",
             Repeat::One => "Repeat this song",
         };
-        out.push(cmd(repeat, None, Rc::new(|this, _, _| this.send(Command::Repeat(this.now.repeat.cycle())))));
-        out.push(cmd(if self.queue_open { "Hide queue" } else { "Show queue" }, Some("q"), Rc::new(|this, _, cx| {
+        out.push(cmd("icons/repeat.svg", repeat, None, Rc::new(|this, _, _| this.send(Command::Repeat(this.now.repeat.cycle())))));
+        out.push(cmd("icons/list-music.svg", if self.queue_open { "Hide queue" } else { "Show queue" }, Some("q"), Rc::new(|this, _, cx| {
             this.queue_open = !this.queue_open;
             this.area = if this.queue_open { Area::Queue } else { Area::Page };
             cx.notify();
         })));
-        out.push(cmd("Clear queue", None, Rc::new(|this, _, cx| this.clear_queue(cx))));
-        out.push(cmd("Undo queue change", Some("⌘Z"), Rc::new(|this, _, cx| this.undo(cx))));
-        out.push(cmd(if self.lyrics_open { "Hide lyrics" } else { "Show lyrics" }, Some("l"), Rc::new(|this, _, cx| {
+        out.push(cmd("icons/x.svg", "Clear queue", None, Rc::new(|this, _, cx| this.clear_queue(cx))));
+        out.push(cmd("icons/undo-2.svg", "Undo queue change", Some("⌘Z"), Rc::new(|this, _, cx| this.undo(cx))));
+        out.push(cmd("icons/mic-vocal.svg", if self.lyrics_open { "Hide lyrics" } else { "Show lyrics" }, Some("l"), Rc::new(|this, _, cx| {
             this.lyrics_open = !this.lyrics_open;
             cx.notify();
         })));
         if !self.sel.is_empty() || self.sel.cursor.is_some() {
-            out.push(cmd("Play selected songs next", Some("⌥↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))));
-            out.push(cmd("Add selected songs to queue", Some("⇧↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))));
+            out.push(cmd("icons/list-start.svg", "Play selected songs next", Some("⌥↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))));
+            out.push(cmd("icons/list-end.svg", "Add selected songs to queue", Some("⇧↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))));
         }
-        out.push(cmd("Mute", None, Rc::new(|this, _, _| this.send(Command::Volume(0.)))));
-        out.push(cmd("Zoom in", Some("⌘="), Rc::new(|_, _, cx| {
+        out.push(cmd("icons/volume-x.svg", "Mute", None, Rc::new(|this, _, _| this.send(Command::Volume(0.)))));
+        out.push(cmd("icons/plus.svg", "Zoom in", Some("⌘="), Rc::new(|_, _, cx| {
             hearth::zoom::step(1);
             cx.notify();
         })));
-        out.push(cmd("Zoom out", Some("⌘−"), Rc::new(|_, _, cx| {
+        out.push(cmd("icons/minus.svg", "Zoom out", Some("⌘−"), Rc::new(|_, _, cx| {
             hearth::zoom::step(-1);
             cx.notify();
         })));
-        out.push(cmd("Actual size", Some("⌘0"), Rc::new(|_, _, cx| {
+        out.push(cmd("icons/search.svg", "Actual size", Some("⌘0"), Rc::new(|_, _, cx| {
             hearth::zoom::set_zoom(1.0);
             cx.notify();
         })));
 
-        let page = |title: &str, route: Route, hint: Option<&'static str>| PaletteItem {
+        let page = |icon: &'static str, title: &str, route: Route, hint: Option<&'static str>| PaletteItem {
             kind: "Page",
+            icon,
             title: title.into(),
             subtitle: None,
             hint,
@@ -171,12 +176,13 @@ impl MarkifyApp {
             route: None,
             run: Rc::new(move |this, _, cx| this.navigate(route.clone(), cx)),
         };
-        out.push(page("Home", Route::Home, Some("⌘1")));
-        out.push(page("Library", Route::Library(LibraryTab::Playlists), Some("⌘L")));
-        out.push(page("Saved albums", Route::Library(LibraryTab::Albums), None));
-        out.push(page("Followed artists", Route::Library(LibraryTab::Artists), None));
+        out.push(page("icons/house.svg", "Home", Route::Home, Some("⌘1")));
+        out.push(page("icons/library.svg", "Library", Route::Library(LibraryTab::Playlists), Some("⌘L")));
+        out.push(page("icons/disc-3.svg", "Saved albums", Route::Library(LibraryTab::Albums), None));
+        out.push(page("icons/user.svg", "Followed artists", Route::Library(LibraryTab::Artists), None));
         out.push(PaletteItem {
             kind: "Page",
+            icon: "icons/search.svg",
             title: "Search".into(),
             subtitle: None,
             hint: Some("⌘F"),
@@ -187,7 +193,7 @@ impl MarkifyApp {
 
         let collection = |kind: &'static str, title: String, subtitle: Option<String>, art: Option<Art>, route: Route| {
             let r = route.clone();
-            PaletteItem { kind, title, subtitle, hint: None, art, route: Some(route), run: Rc::new(move |this, _, cx| this.navigate(r.clone(), cx)) }
+            PaletteItem { kind, icon: "", title, subtitle, hint: None, art, route: Some(route), run: Rc::new(move |this, _, cx| this.navigate(r.clone(), cx)) }
         };
         out.push(collection("Playlist", "Liked Songs".into(), None, None, Route::Playlist(LIKED_SONGS.into())));
         for p in self.library.playlists.iter().chain(&self.library.mixes) {
@@ -259,17 +265,14 @@ impl MarkifyApp {
                     }
                 }
                 (None, "Playlist") => crate::views::root::liked_art(28.).into_any_element(),
-                (None, kind) => div()
+                (None, _) => div()
                     .flex_none()
                     .size(px(28.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(
-                        svg()
-                            .path(if kind == "Page" { "icons/chevron-right.svg" } else { "icons/command.svg" })
-                            .size(px(14.))
-                            .text_color(c(QUIET)),
+                        svg().path(item.icon).size(px(15.)).text_color(c(if active { BODY } else { QUIET })),
                     )
                     .into_any_element(),
             };
@@ -316,6 +319,7 @@ impl MarkifyApp {
                             .child(match (active, item.route.is_some(), item.hint) {
                                 (true, true, _) => "↩ open  ⌥↩ next  ⇧↩ queue".to_string(),
                                 (_, _, Some(h)) => h.to_string(),
+                                (_, _, None) if item.kind == "Command" => String::new(),
                                 _ => item.kind.to_string(),
                             }),
                     )

@@ -37,6 +37,9 @@ pub struct TrackRow {
     pub unavailable: bool,
     /// Small, quiet buttons that appear while the row is hovered
     pub hover_actions: Vec<AnyElement>,
+    /// The rows above / below are selected too: a run of selected rows reads
+    /// as one block, rounded only at its ends
+    pub joined: (bool, bool),
 }
 
 /// The group name rows use, so their hover buttons show only on hover
@@ -83,6 +86,8 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .items_center()
         .gap(px(14.))
         .rounded(px(8.))
+        .when(row.selected && row.joined.0, |d| d.rounded_t(px(0.)))
+        .when(row.selected && row.joined.1, |d| d.rounded_b(px(0.)))
         .cursor_pointer()
         .when(row.unavailable, |d| d.opacity(0.45))
         .group(ROW_GROUP)

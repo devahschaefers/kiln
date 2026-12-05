@@ -207,6 +207,7 @@ impl MarkifyApp {
                 selected,
                 unavailable: !t.playable,
                 hover_actions,
+                joined: (selected && i > 0 && self.sel.contains(i - 1), selected && self.sel.contains(i + 1)),
             };
             let drag_track = t.clone();
             rows.push(
