@@ -203,21 +203,9 @@ pub fn bind_keys(cx: &mut App) {
 impl MarkifyApp {
     /// True when keys go to a text field (search or the palette)
     pub fn typing(&self, window: &Window, cx: &App) -> bool {
-        self.search
-            .input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window)
-            || self
-                .palette
-                .as_ref()
-                .is_some_and(|p| p.input.read(cx).focus_handle(cx).is_focused(window))
-            || self
-                .lib_view
-                .filter
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
+        self.search.input.read(cx).focus_handle(cx).is_focused(window)
+            || self.palette.as_ref().is_some_and(|p| p.input.read(cx).focus_handle(cx).is_focused(window))
+            || self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window)
     }
 
     /// Hand the key back to the text field when typing
@@ -231,8 +219,7 @@ impl MarkifyApp {
     }
 
     pub fn register_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
-        let el =
-            el.on_action(cx.listener(|this, _: &RevealPlaying, _, cx| this.reveal_playing(cx)));
+        let el = el.on_action(cx.listener(|this, _: &RevealPlaying, _, cx| this.reveal_playing(cx)));
         let el = el.on_action(cx.listener(|this, _: &FilterLibrary, w, cx| {
             if this.stand_down(w, cx) {
                 return;
@@ -336,15 +323,8 @@ impl MarkifyApp {
                 this.queue_open = true;
                 this.area = Area::Page;
             }
-            this.area = if this.area == Area::Page {
-                Area::Queue
-            } else {
-                Area::Page
-            };
-            if this.area == Area::Queue
-                && this.queue_sel.cursor.is_none()
-                && !this.now.upcoming.is_empty()
-            {
+            this.area = if this.area == Area::Page { Area::Queue } else { Area::Page };
+            if this.area == Area::Queue && this.queue_sel.cursor.is_none() && !this.now.upcoming.is_empty() {
                 this.queue_sel.single(0);
             }
             cx.notify();
@@ -408,12 +388,8 @@ impl MarkifyApp {
         }))
         .on_action(cx.listener(|this, _: &MoveItemUp, w, cx| this.move_queue_key(-1, w, cx)))
         .on_action(cx.listener(|this, _: &MoveItemDown, w, cx| this.move_queue_key(1, w, cx)))
-        .on_action(
-            cx.listener(|this, _: &MoveItemTop, w, cx| this.move_queue_key(i32::MIN / 2, w, cx)),
-        )
-        .on_action(
-            cx.listener(|this, _: &MoveItemBottom, w, cx| this.move_queue_key(i32::MAX / 2, w, cx)),
-        )
+        .on_action(cx.listener(|this, _: &MoveItemTop, w, cx| this.move_queue_key(i32::MIN / 2, w, cx)))
+        .on_action(cx.listener(|this, _: &MoveItemBottom, w, cx| this.move_queue_key(i32::MAX / 2, w, cx)))
         .on_action(cx.listener(|this, _: &OpenPalette, w, cx| this.toggle_palette(w, cx)))
         .on_action(cx.listener(|_, _: &ZoomIn, _, cx| {
             hearth::zoom::step(1);
@@ -526,11 +502,7 @@ impl MarkifyApp {
                 return;
             }
         }
-        match list_key(
-            self.palette.is_some(),
-            self.typing(window, cx),
-            self.lyrics_open,
-        ) {
+        match list_key(self.palette.is_some(), self.typing(window, cx), self.lyrics_open) {
             ListKey::Palette => {
                 if let Some(p) = self.palette.as_mut() {
                     p.move_selection(delta);
@@ -568,11 +540,7 @@ impl MarkifyApp {
                 return;
             }
         }
-        match list_key(
-            self.palette.is_some(),
-            self.typing(window, cx),
-            self.lyrics_open,
-        ) {
+        match list_key(self.palette.is_some(), self.typing(window, cx), self.lyrics_open) {
             ListKey::Palette => {
                 self.run_palette(placement, window, cx);
                 return;
@@ -605,20 +573,14 @@ impl MarkifyApp {
                     // still takes them)
                     Placement::Next => {
                         let to = moved_rows(&indices, self.now.manual, true);
-                        self.send(Command::MoveQueuedMany {
-                            from: indices,
-                            to: 0,
-                        });
+                        self.send(Command::MoveQueuedMany { from: indices, to: 0 });
                         self.queue_sel.single(to.start);
                         self.queue_sel.extend_to(to.end - 1);
                         self.show_toast("Moved to the top of the queue".into(), true, cx);
                     }
                     Placement::Last => {
                         let to = moved_rows(&indices, self.now.manual, false);
-                        self.send(Command::MoveQueuedMany {
-                            from: indices,
-                            to: usize::MAX,
-                        });
+                        self.send(Command::MoveQueuedMany { from: indices, to: usize::MAX });
                         self.queue_sel.single(to.start);
                         self.queue_sel.extend_to(to.end - 1);
                         self.show_toast("Moved to the end of Next in queue".into(), true, cx);
@@ -639,12 +601,7 @@ impl MarkifyApp {
                 if self.sel.cursor.is_none() {
                     // No row picked on an album, playlist or artist page:
                     // ⌥↩ / ⇧↩ queue the whole page, like its header's buttons
-                    if placement != Placement::Now
-                        && matches!(
-                            self.page,
-                            Page::Album(_) | Page::Playlist(_) | Page::Artist(_)
-                        )
-                    {
+                    if placement != Placement::Now && matches!(self.page, Page::Album(_) | Page::Playlist(_) | Page::Artist(_)) {
                         self.place_page(placement, cx);
                     } else {
                         cx.propagate();
@@ -662,13 +619,7 @@ impl MarkifyApp {
         let b = self.key_anchor.get();
         let at = point(b.origin.x + px(48.), b.origin.y + b.size.height - px(4.));
         let on_queue = self.area == Area::Queue && self.queue_open;
-        let target = menu_target(
-            on_queue,
-            self.queue_sel.cursor,
-            self.sel.cursor,
-            self.page_track_count(),
-            self.card_cursor,
-        );
+        let target = menu_target(on_queue, self.queue_sel.cursor, self.sel.cursor, self.page_track_count(), self.card_cursor);
         match target {
             Some(MenuTarget::Queued(i)) => self.queue_menu(i, at, cx),
             Some(MenuTarget::Row(i)) => self.row_menu(i, at, cx),
@@ -688,9 +639,7 @@ impl MarkifyApp {
         if self.stand_down(window, cx) || self.lyrics_open || self.area != Area::Queue {
             return;
         }
-        let Some(i) = self.queue_sel.cursor else {
-            return;
-        };
+        let Some(i) = self.queue_sel.cursor else { return };
         let n = self.now.upcoming.len();
         let to = (i as i64 + delta as i64).clamp(0, n.saturating_sub(1) as i64) as usize;
         self.move_queue_item(i, to, cx);
@@ -704,24 +653,10 @@ mod tests {
     #[test]
     fn the_menu_key_opens_the_menu_of_what_the_keys_are_on() {
         use super::{menu_target, MenuTarget};
-        assert_eq!(
-            menu_target(true, Some(2), Some(5), 10, None),
-            Some(MenuTarget::Queued(2))
-        );
-        assert_eq!(
-            menu_target(true, None, Some(5), 10, None),
-            None,
-            "no queue cursor opens nothing"
-        );
-        assert_eq!(
-            menu_target(false, Some(2), Some(5), 10, Some(1)),
-            Some(MenuTarget::Row(5))
-        );
-        assert_eq!(
-            menu_target(false, None, Some(5), 0, Some(1)),
-            Some(MenuTarget::Card(1)),
-            "a card page"
-        );
+        assert_eq!(menu_target(true, Some(2), Some(5), 10, None), Some(MenuTarget::Queued(2)));
+        assert_eq!(menu_target(true, None, Some(5), 10, None), None, "no queue cursor opens nothing");
+        assert_eq!(menu_target(false, Some(2), Some(5), 10, Some(1)), Some(MenuTarget::Row(5)));
+        assert_eq!(menu_target(false, None, Some(5), 0, Some(1)), Some(MenuTarget::Card(1)), "a card page");
         assert_eq!(menu_target(false, None, None, 10, None), None);
     }
 

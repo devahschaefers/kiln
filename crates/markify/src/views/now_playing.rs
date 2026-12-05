@@ -43,15 +43,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-gpui_kit::actions!(
-    markify,
-    [
-        ToggleNowPlaying,
-        CloseNowPlaying,
-        NowPlayingLyrics,
-        NowPlayingSwallow
-    ]
-);
+gpui_kit::actions!(markify, [ToggleNowPlaying, CloseNowPlaying, NowPlayingLyrics, NowPlayingSwallow]);
 
 /// The key context while the view has the keyboard
 pub const NP_CONTEXT: &str = "NowPlaying";
@@ -68,37 +60,14 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     // The page's list keys would act on the page hidden under the view:
     // they do nothing here
-    cx.bind_keys(
-        SWALLOWED
-            .iter()
-            .map(|k| KeyBinding::new(k, NowPlayingSwallow, Some(NP_CONTEXT))),
-    );
+    cx.bind_keys(SWALLOWED.iter().map(|k| KeyBinding::new(k, NowPlayingSwallow, Some(NP_CONTEXT))));
 }
 
 /// List keys that stand down while the view is open (selection, rows, the
 /// queue panel)
 const SWALLOWED: [&str; 21] = [
-    "j",
-    "k",
-    "down",
-    "up",
-    "shift-j",
-    "shift-k",
-    "shift-down",
-    "shift-up",
-    "enter",
-    "alt-enter",
-    "shift-enter",
-    "q",
-    "cmd-alt-q",
-    "tab",
-    "backspace",
-    "delete",
-    "cmd-a",
-    "alt-up",
-    "alt-down",
-    "alt-shift-up",
-    "alt-shift-down",
+    "j", "k", "down", "up", "shift-j", "shift-k", "shift-down", "shift-up", "enter", "alt-enter", "shift-enter", "q",
+    "cmd-alt-q", "tab", "backspace", "delete", "cmd-a", "alt-up", "alt-down", "alt-shift-up", "alt-shift-down",
 ];
 /// Pointer movement smaller than this (points) doesn't wake ambient: a desk
 /// knock or a trackpad's jitter shouldn't bring the controls back
@@ -139,8 +108,7 @@ const SEEK_H: f32 = 14.;
 const TIMES_H: f32 = 16.;
 const GAP_TIMES: f32 = 14.;
 const TRANSPORT_H: f32 = 56.;
-const BELOW: f32 =
-    GAP_ART + TITLE_H + GAP_TITLE + SUB_H + GAP_SUB + SEEK_H + TIMES_H + GAP_TIMES + TRANSPORT_H;
+const BELOW: f32 = GAP_ART + TITLE_H + GAP_TITLE + SUB_H + GAP_SUB + SEEK_H + TIMES_H + GAP_TIMES + TRANSPORT_H;
 /// What stays in ambient: the cover and the title
 const AMBIENT_BELOW: f32 = GAP_ART + TITLE_H;
 /// Room kept above and below the column
@@ -193,12 +161,7 @@ struct Slot<T> {
 
 impl<T> Default for Slot<T> {
     fn default() -> Self {
-        Slot {
-            key: None,
-            cur: None,
-            prev: None,
-            since: None,
-        }
+        Slot { key: None, cur: None, prev: None, since: None }
     }
 }
 
@@ -310,8 +273,7 @@ impl MarkifyApp {
 
     /// The view is open and opaque: the page under it needn't be drawn
     pub fn now_playing_covers(&self, cx: &App) -> bool {
-        cx.try_global::<NpState>()
-            .is_some_and(|s| s.open && s.shown >= 1.)
+        cx.try_global::<NpState>().is_some_and(|s| s.open && s.shown >= 1.)
     }
 
     pub fn open_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -375,30 +337,16 @@ impl MarkifyApp {
 
     /// The cover's right-click menu: where the song lives, its link, lyrics
     fn np_cover_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(track) = self.now.track.clone() else {
-            return;
-        };
+        let Some(track) = self.now.track.clone() else { return };
         let mut entries = Vec::new();
         if !track.album.uri.is_empty() {
             let uri = track.album.uri.clone();
-            entries.push(MenuEntry::Item(
-                "Go to album".into(),
-                None,
-                Rc::new(move |this, _, cx| this.navigate(Route::Album(uri.clone()), cx)),
-            ));
+            entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(uri.clone()), cx))));
         }
         for artist in track.artists.iter().take(3) {
             let uri = artist.uri.clone();
-            let label = if track.artists.len() > 1 {
-                format!("Go to {}", artist.name)
-            } else {
-                "Go to artist".into()
-            };
-            entries.push(MenuEntry::Item(
-                label,
-                None,
-                Rc::new(move |this, _, cx| this.navigate(Route::Artist(uri.clone()), cx)),
-            ));
+            let label = if track.artists.len() > 1 { format!("Go to {}", artist.name) } else { "Go to artist".into() };
+            entries.push(MenuEntry::Item(label, None, Rc::new(move |this, _, cx| this.navigate(Route::Artist(uri.clone()), cx))));
         }
         if !entries.is_empty() {
             entries.push(MenuEntry::Separator);
@@ -422,11 +370,7 @@ impl MarkifyApp {
                 cx.notify();
             }),
         ));
-        entries.push(MenuEntry::Item(
-            "Close".into(),
-            Some("F"),
-            Rc::new(|this, window, cx| this.close_now_playing(window, cx)),
-        ));
+        entries.push(MenuEntry::Item("Close".into(), Some("F"), Rc::new(|this, window, cx| this.close_now_playing(window, cx))));
         self.show_context_menu(position, entries, cx);
     }
 
@@ -441,9 +385,7 @@ impl MarkifyApp {
                 this.open_now_playing(window, cx);
             }
         }))
-        .on_action(
-            cx.listener(|this, _: &CloseNowPlaying, window, cx| this.close_now_playing(window, cx)),
-        )
+        .on_action(cx.listener(|this, _: &CloseNowPlaying, window, cx| this.close_now_playing(window, cx)))
         .on_action(cx.listener(|_, _: &NowPlayingSwallow, _, _| {}))
         .on_action(cx.listener(|this, _: &NowPlayingLyrics, window, cx| {
             if this.now.track.is_none() {
@@ -475,18 +417,14 @@ impl MarkifyApp {
             let alive = this
                 .update(cx, |this, cx| {
                     let playing = this.now.playing;
-                    let can_calm = this.now.track.is_some()
-                        && this.palette.is_none()
-                        && this.context_menu.is_none()
-                        && this.sliding.is_none();
+                    let can_calm = this.now.track.is_some() && this.palette.is_none() && this.context_menu.is_none() && this.sliding.is_none();
                     let st = state(cx);
                     let alive = st.open || st.shown > 0.;
                     // Frames only for the drift (while music plays) and for
                     // the moment the view goes quiet; the fades ask for
                     // their own. Paused and settled, it draws nothing.
                     let idle = st.last_input.elapsed().as_secs_f32() >= IDLE;
-                    let calming =
-                        st.pin_ambient.is_none() && st.open && idle && can_calm && st.amb < 1.;
+                    let calming = st.pin_ambient.is_none() && st.open && idle && can_calm && st.amb < 1.;
                     if !alive {
                         st.ticking = false;
                     } else if (playing && !st.still) || st.shown < 1. || calming {
@@ -506,13 +444,7 @@ impl MarkifyApp {
     /// `nowplaying-menu`): play a fixture album from its second song if
     /// nothing plays, open the view (held in ambient, or with the cover's
     /// menu up), and hold the drift still so screenshots come out the same
-    pub fn dev_now_playing(
-        &mut self,
-        album: usize,
-        variant: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn dev_now_playing(&mut self, album: usize, variant: &str, window: &mut Window, cx: &mut Context<Self>) {
         let ambient = variant == "nowplaying-ambient";
         if self.now.track.is_none() {
             // The album asked for, or the next one with songs enough left
@@ -520,10 +452,7 @@ impl MarkifyApp {
             let n = self.library.albums.len();
             let picked = (0..n).filter_map(|k| {
                 let a = &self.library.albums[(album + k) % n];
-                self.source
-                    .album(&a.uri)
-                    .ok()
-                    .filter(|a| a.tracks.len() >= 5)
+                self.source.album(&a.uri).ok().filter(|a| a.tracks.len() >= 5)
             });
             if let Some(a) = picked.into_iter().next() {
                 let duration = a.tracks[1].duration_ms;
@@ -539,20 +468,12 @@ impl MarkifyApp {
         if variant == "nowplaying-menu" {
             // Once the player has answered: where a right-click on the cover would be
             cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(400))
-                    .await;
+                cx.background_executor().timer(Duration::from_millis(400)).await;
                 this.update(cx, |this, cx| {
                     let zoom = hearth::zoom::zoom();
-                    let (w, h) = (
-                        f32::from(this.viewport.width) / zoom,
-                        f32::from(this.viewport.height) / zoom,
-                    );
+                    let (w, h) = (f32::from(this.viewport.width) / zoom, f32::from(this.viewport.height) / zoom);
                     let side = art_side(w, h);
-                    let at = point(
-                        gpui_kit::px((w / 2. + side * 0.12) * zoom),
-                        gpui_kit::px((column_top(h, side, 0.) + side * 0.42) * zoom),
-                    );
+                    let at = point(gpui_kit::px((w / 2. + side * 0.12) * zoom), gpui_kit::px((column_top(h, side, 0.) + side * 0.42) * zoom));
                     this.np_cover_menu(at, cx);
                 })
                 .ok();
@@ -571,13 +492,7 @@ impl MarkifyApp {
         if uri == LIKED_SONGS {
             return Some(("Liked Songs".into(), Route::Playlist(uri.into())));
         }
-        if let Some(p) = self
-            .library
-            .playlists
-            .iter()
-            .chain(&self.library.mixes)
-            .find(|p| p.uri == uri)
-        {
+        if let Some(p) = self.library.playlists.iter().chain(&self.library.mixes).find(|p| p.uri == uri) {
             return Some((p.name.clone(), Route::Playlist(uri.into())));
         }
         if let Some(a) = self.library.albums.iter().find(|a| a.uri == uri) {
@@ -603,13 +518,9 @@ impl MarkifyApp {
         }
         // The bar already decoded this size
         let (small, _) = self.cover(art, BAR_ART, cx);
-        let Cover::Ready(small, _) = small else {
-            return;
-        };
+        let Cover::Ready(small, _) = small else { return };
         state(cx).pending.insert(art.clone());
-        let task = cx
-            .background_executor()
-            .spawn(async move { Backdrop::from_render(&small) });
+        let task = cx.background_executor().spawn(async move { Backdrop::from_render(&small) });
         let art = art.clone();
         cx.spawn(async move |this, cx| {
             let made = task.await;
@@ -619,13 +530,7 @@ impl MarkifyApp {
                 if let Some(b) = made {
                     // A handful is plenty: the current song, the next, the last few
                     if st.backdrops.len() >= 8 {
-                        let keep: HashSet<Art> = st
-                            .ground
-                            .key
-                            .iter()
-                            .chain(st.art.key.iter())
-                            .cloned()
-                            .collect();
+                        let keep: HashSet<Art> = st.ground.key.iter().chain(st.art.key.iter()).cloned().collect();
                         st.backdrops.retain(|k, _| keep.contains(k));
                     }
                     st.backdrops.insert(art, b);
@@ -638,11 +543,7 @@ impl MarkifyApp {
     }
 
     /// The view, drawn over the whole window (None while closed)
-    pub fn render_now_playing(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub fn render_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = Instant::now();
         // Closed by navigation (no window then): hand the keys back to the root
         if let Some(f) = state(cx).focus.clone() {
@@ -651,15 +552,11 @@ impl MarkifyApp {
             }
         }
         let (open, shown, amb, still, drift, focus) = {
-            let menus_up =
-                self.palette.is_some() || self.context_menu.is_some() || self.sliding.is_some();
+            let menus_up = self.palette.is_some() || self.context_menu.is_some() || self.sliding.is_some();
             let has_track = self.now.track.is_some();
             let playing = self.now.playing;
             let st = state(cx);
-            let dt = st
-                .last_frame
-                .map(|t| now.duration_since(t).as_secs_f32().min(0.1))
-                .unwrap_or(0.);
+            let dt = st.last_frame.map(|t| now.duration_since(t).as_secs_f32().min(0.1)).unwrap_or(0.);
             if !st.open && st.shown <= 0. {
                 st.last_frame = None;
                 st.amb = 0.;
@@ -669,36 +566,15 @@ impl MarkifyApp {
             if playing && !st.still {
                 st.drift += dt as f64;
             }
-            st.shown = approach(
-                st.shown,
-                if st.open { 1. } else { 0. },
-                dt,
-                if st.open { OPEN_FADE } else { CLOSE_FADE },
-            );
+            st.shown = approach(st.shown, if st.open { 1. } else { 0. }, dt, if st.open { OPEN_FADE } else { CLOSE_FADE });
             let idle = now.duration_since(st.last_input).as_secs_f32() >= IDLE;
             let calm = st.open && has_track && idle && !menus_up;
             st.amb = if let Some(pin) = st.pin_ambient {
-                if pin {
-                    1.
-                } else {
-                    0.
-                }
+                if pin { 1. } else { 0. }
             } else {
-                approach(
-                    st.amb,
-                    if calm { 1. } else { 0. },
-                    dt,
-                    if calm { AMBIENT_OUT } else { AMBIENT_BACK },
-                )
+                approach(st.amb, if calm { 1. } else { 0. }, dt, if calm { AMBIENT_OUT } else { AMBIENT_BACK })
             };
-            (
-                st.open,
-                st.shown,
-                st.amb,
-                st.still,
-                st.drift,
-                st.focus.clone(),
-            )
+            (st.open, st.shown, st.amb, st.still, st.drift, st.focus.clone())
         };
         let animating = shown > 0. && shown < 1. || amb > 0. && amb < 1.;
 
@@ -717,10 +593,7 @@ impl MarkifyApp {
 
         let now_state = self.now.clone();
         let track = now_state.track.clone();
-        let art = track
-            .as_ref()
-            .map(|t| t.album.art.clone())
-            .unwrap_or_default();
+        let art = track.as_ref().map(|t| t.album.art.clone()).unwrap_or_default();
 
         // What the cover and ground show, cross-fading on changes
         let (big, color) = self.cover(&art, side, cx);
@@ -742,48 +615,27 @@ impl MarkifyApp {
             let st = state(cx);
             if st.words.as_ref().map(|(u, _)| u) != Some(&uri) {
                 // The first song needs no fade in
-                let at = if st.words.is_none() {
-                    now - Duration::from_secs(5).min(now.duration_since(st.epoch))
-                } else {
-                    now
-                };
+                let at = if st.words.is_none() { now - Duration::from_secs(5).min(now.duration_since(st.epoch)) } else { now };
                 st.words = Some((uri.clone(), at));
             }
             let words_since = st.words.as_ref().map(|(_, t)| *t).unwrap_or(now);
             let waited = now.duration_since(words_since).as_secs_f32();
-            if track.is_some()
-                && (big.is_some() || missing || art.is_none() || waited > ART_PATIENCE)
-            {
+            if track.is_some() && (big.is_some() || missing || art.is_none() || waited > ART_PATIENCE) {
                 st.art.show(&art, big.clone(), now);
             }
             if track.is_some() {
                 match st.backdrops.get(&art).cloned() {
                     Some(b) => st.ground.show(&art, Some(b), now),
-                    None if art.is_none() || missing || waited > ART_PATIENCE => {
-                        st.ground.show(&art, None, now)
-                    }
+                    None if art.is_none() || missing || waited > ART_PATIENCE => st.ground.show(&art, None, now),
                     None => {}
                 }
             }
             // Dev: MARKIFY_NP_FADE=<0..1> holds a song change's cross-fade
             // there (screenshots of the fade itself)
-            let hold = st
-                .still
-                .then(|| std::env::var("MARKIFY_NP_FADE").ok()?.parse::<f32>().ok())
-                .flatten();
+            let hold = st.still.then(|| std::env::var("MARKIFY_NP_FADE").ok()?.parse::<f32>().ok()).flatten();
             let (cover_t, ground_t) = match hold {
-                Some(t) if st.art.since.is_some() => (
-                    t,
-                    if st.ground.since.is_some() {
-                        t
-                    } else {
-                        st.ground.progress(now, GROUND_FADE)
-                    },
-                ),
-                _ => (
-                    st.art.progress(now, ART_FADE),
-                    st.ground.progress(now, GROUND_FADE),
-                ),
+                Some(t) if st.art.since.is_some() => (t, if st.ground.since.is_some() { t } else { st.ground.progress(now, GROUND_FADE) }),
+                _ => (st.art.progress(now, ART_FADE), st.ground.progress(now, GROUND_FADE)),
             };
             let words_t = match hold {
                 Some(t) if st.art.since.is_some() => t,
@@ -807,48 +659,24 @@ impl MarkifyApp {
         let drift_t = if still { 34.0 } else { drift + 34.0 };
         let ground_layer = |b: &Option<Backdrop>, opacity: f32| -> AnyElement {
             let Some(b) = b else {
-                return div()
-                    .absolute()
-                    .inset_0()
-                    .bg(c(BG))
-                    .opacity(opacity)
-                    .into_any_element();
+                return div().absolute().inset_0().bg(c(BG)).opacity(opacity).into_any_element();
             };
             div()
                 .absolute()
                 .inset_0()
                 .opacity(opacity)
-                .children(
-                    poses(drift_t)
-                        .iter()
-                        .zip(b.layers.iter())
-                        .map(|(p, image)| {
-                            let (x, y, s) = p.rect(w, h);
-                            img(image.clone())
-                                .absolute()
-                                .left(px(x))
-                                .top(px(y))
-                                .size(px(s))
-                                .opacity(p.opacity)
-                        }),
-                )
+                .children(poses(drift_t).iter().zip(b.layers.iter()).map(|(p, image)| {
+                    let (x, y, s) = p.rect(w, h);
+                    img(image.clone()).absolute().left(px(x)).top(px(y)).size(px(s)).opacity(p.opacity)
+                }))
                 .into_any_element()
         };
         let ground = div()
             .absolute()
             .inset_0()
             .bg(c(BG))
-            .when(prev_ground.is_some() && ground_t < 1., |d| {
-                d.child(ground_layer(&prev_ground, 1.))
-            })
-            .child(ground_layer(
-                &cur_ground,
-                if prev_ground.is_some() {
-                    ease(ground_t)
-                } else {
-                    1.
-                },
-            ))
+            .when(prev_ground.is_some() && ground_t < 1., |d| d.child(ground_layer(&prev_ground, 1.)))
+            .child(ground_layer(&cur_ground, if prev_ground.is_some() { ease(ground_t) } else { 1. }))
             // The ink comes back at the edges: the controls' rows below, the
             // drag band above, and a breath of it over everything
             .child(div().absolute().inset_0().bg(ca(BG, 0.12)))
@@ -873,14 +701,7 @@ impl MarkifyApp {
         let cover = {
             let radius = px(art_radius(side));
             let layer = |image: &Arc<RenderImage>, opacity: f32| -> AnyElement {
-                img(image.clone())
-                    .absolute()
-                    .inset_0()
-                    .size(px(side))
-                    .rounded(radius)
-                    .object_fit(ObjectFit::Cover)
-                    .opacity(opacity)
-                    .into_any_element()
+                img(image.clone()).absolute().inset_0().size(px(side)).rounded(radius).object_fit(ObjectFit::Cover).opacity(opacity).into_any_element()
             };
             let fade = ease(cover_t);
             // Under everything, the cover's own quiet tile (what shows if
@@ -891,34 +712,12 @@ impl MarkifyApp {
                 .size(px(side))
                 .rounded(radius)
                 .overflow_hidden()
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                        this.np_cover_menu(ev.position, cx)
-                    }),
-                )
-                .child(artwork(
-                    if missing && cur_cover.is_none() {
-                        Cover::Missing
-                    } else {
-                        Cover::Pending
-                    },
-                    color,
-                    side,
-                ))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.np_cover_menu(ev.position, cx)))
+                .child(artwork(if missing && cur_cover.is_none() { Cover::Missing } else { Cover::Pending }, color, side))
                 .when_some(prev_cover.as_ref().filter(|_| cover_t < 1.), |d, p| {
                     d.child(layer(p, if cur_cover.is_some() { 1. } else { 1. - fade }))
                 })
-                .when_some(cur_cover.as_ref(), |d, image| {
-                    d.child(layer(
-                        image,
-                        if prev_cover.is_some() || cover_t < 1. {
-                            fade
-                        } else {
-                            1.
-                        },
-                    ))
-                })
+                .when_some(cur_cover.as_ref(), |d, image| d.child(layer(image, if prev_cover.is_some() || cover_t < 1. { fade } else { 1. })))
         };
 
         let empty = track.is_none();
@@ -938,27 +737,18 @@ impl MarkifyApp {
                     .line_height(px(TITLE_H))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(if empty { STRONG } else { INK }))
-                    .child(
-                        track
-                            .as_ref()
-                            .map(|t| t.name.clone())
-                            .unwrap_or_else(|| "Nothing playing".into()),
-                    ),
+                    .child(track.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| "Nothing playing".into())),
             );
 
         // The queue ran out with the view open: the last cover stays, and
         // the bar's Resume comes up here (the bar is covered)
         let resume = self.library.recent.first().filter(|_| empty).map(|t| {
-            div()
-                .mt(px(GAP_TITLE + 12.))
-                .flex()
-                .opacity(words)
-                .child(primary_button(
-                    "np-resume",
-                    format!("Resume “{}”", t.name),
-                    true,
-                    Box::new(cx.listener(|this, _, _, cx| this.resume_recent(cx))),
-                ))
+            div().mt(px(GAP_TITLE + 12.)).flex().opacity(words).child(primary_button(
+                "np-resume",
+                format!("Resume “{}”", t.name),
+                true,
+                Box::new(cx.listener(|this, _, _, cx| this.resume_recent(cx))),
+            ))
         });
 
         let subtitle = track.as_ref().map(|t| {
@@ -1014,9 +804,7 @@ impl MarkifyApp {
             Some((Slider::Progress, f)) => Some(f),
             _ => None,
         };
-        let position = scrub
-            .map(|f| (f * duration as f32) as u64)
-            .unwrap_or(now_state.position_ms() as u64);
+        let position = scrub.map(|f| (f * duration as f32) as u64).unwrap_or(now_state.position_ms() as u64);
         let fraction = scrub.unwrap_or(now_state.fraction()).clamp(0., 1.);
         let seek = div()
             .id("np-seek")
@@ -1035,16 +823,7 @@ impl MarkifyApp {
                     .h(px(4.))
                     .rounded_full()
                     .bg(ca(INK, 0.16))
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .h_full()
-                            .w(relative(fraction))
-                            .rounded_full()
-                            .bg(c(ACCENT)),
-                    )
+                    .child(div().absolute().left_0().top_0().h_full().w(relative(fraction)).rounded_full().bg(c(ACCENT)))
                     .child(
                         div()
                             .absolute()
@@ -1054,16 +833,12 @@ impl MarkifyApp {
                             .size(px(12.))
                             .rounded_full()
                             .bg(c(INK))
-                            .when(scrub.is_none(), |d| {
-                                d.invisible().group_hover("np-seek", |s| s.visible())
-                            }),
+                            .when(scrub.is_none(), |d| d.invisible().group_hover("np-seek", |s| s.visible())),
                     ),
             )
             // Drawn after the bar's, so while the view is up the bar's
             // slider measures this line
-            .child(crate::views::root::bounds_probe(
-                self.progress_bounds.clone(),
-            ))
+            .child(crate::views::root::bounds_probe(self.progress_bounds.clone()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
@@ -1093,60 +868,37 @@ impl MarkifyApp {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .hover(|s| s.bg(ca(INK, 0.07)))
-                .child(
-                    svg()
-                        .path(icon)
-                        .size(px(size * 0.5))
-                        .text_color(c(if active { ACCENT } else { BRIGHT })),
-                )
+                .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if active { ACCENT } else { BRIGHT })))
         };
-        let transport =
-            div()
-                .mt(px(GAP_TIMES))
-                .h(px(TRANSPORT_H))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(22.))
-                .child(
-                    button("np-shuffle", "icons/shuffle.svg", 36., now_state.shuffle).on_click(
-                        cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle))),
-                    ),
+        let transport = div()
+            .mt(px(GAP_TIMES))
+            .h(px(TRANSPORT_H))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(22.))
+            .child(
+                button("np-shuffle", "icons/shuffle.svg", 36., now_state.shuffle)
+                    .on_click(cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle)))),
+            )
+            .child(button("np-prev", "icons/previous-fill.svg", 44., false).on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))))
+            .child(play_button("np-play", now_state.playing, 56.).on_click(cx.listener(|this, _, _, cx| {
+                if this.now.track.is_none() {
+                    this.resume(cx);
+                } else {
+                    this.send(Command::Toggle)
+                }
+            })))
+            .child(button("np-next", "icons/next-fill.svg", 44., false).on_click(cx.listener(|this, _, _, _| this.send(Command::Next))))
+            .child(
+                button(
+                    "np-repeat",
+                    if now_state.repeat == Repeat::One { "icons/repeat-1.svg" } else { "icons/repeat.svg" },
+                    36.,
+                    now_state.repeat != Repeat::Off,
                 )
-                .child(
-                    button("np-prev", "icons/previous-fill.svg", 44., false)
-                        .on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))),
-                )
-                .child(
-                    play_button("np-play", now_state.playing, 56.).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if this.now.track.is_none() {
-                                this.resume(cx);
-                            } else {
-                                this.send(Command::Toggle)
-                            }
-                        },
-                    )),
-                )
-                .child(
-                    button("np-next", "icons/next-fill.svg", 44., false)
-                        .on_click(cx.listener(|this, _, _, _| this.send(Command::Next))),
-                )
-                .child(
-                    button(
-                        "np-repeat",
-                        if now_state.repeat == Repeat::One {
-                            "icons/repeat-1.svg"
-                        } else {
-                            "icons/repeat.svg"
-                        },
-                        36.,
-                        now_state.repeat != Repeat::Off,
-                    )
-                    .on_click(cx.listener(|this, _, _, _| {
-                        this.send(Command::Repeat(this.now.repeat.cycle()))
-                    })),
-                );
+                .on_click(cx.listener(|this, _, _, _| this.send(Command::Repeat(this.now.repeat.cycle())))),
+            );
 
         let column = div()
             .absolute()
@@ -1181,12 +933,7 @@ impl MarkifyApp {
                 .flex_col()
                 .gap(px(2.))
                 .max_w(px(((w - side) / 2. - EDGE_X - 24.).max(120.)))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(c(META))
-                        .child("Playing from"),
-                )
+                .child(div().text_size(px(12.)).text_color(c(META)).child("Playing from"))
                 .child(
                     div()
                         .id("np-from")
@@ -1208,9 +955,7 @@ impl MarkifyApp {
             .path("icons/chevron-left.svg")
             .size(px(18.))
             .text_color(c(BRIGHT))
-            .with_transformation(Transformation::rotate(radians(
-                -std::f32::consts::FRAC_PI_2,
-            )));
+            .with_transformation(Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2)));
         let corner = div()
             .absolute()
             .right(px(EDGE_X - 8.))
@@ -1272,20 +1017,8 @@ impl MarkifyApp {
                                 .flex_col()
                                 .min_w_0()
                                 .gap(px(2.))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(13.))
-                                        .text_color(c(STRONG))
-                                        .child(t.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(c(META))
-                                        .child(t.artist_names()),
-                                ),
+                                .child(div().truncate().text_size(px(13.)).text_color(c(STRONG)).child(t.name.clone()))
+                                .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(t.artist_names())),
                         )
                         .into_any_element(),
                 );
@@ -1297,14 +1030,7 @@ impl MarkifyApp {
                 .w(px(peek_w))
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .px(px(8.))
-                        .mb(px(4.))
-                        .text_size(px(12.))
-                        .text_color(c(META))
-                        .child("Next"),
-                )
+                .child(div().px(px(8.)).mb(px(4.)).text_size(px(12.)).text_color(c(META)).child("Next"))
                 .children(rows)
         });
 
@@ -1404,13 +1130,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn the_column_fits_the_window() {
-        for (w, h) in [
-            (1440., 900.),
-            (1200., 800.),
-            (960., 640.),
-            (2560., 1440.),
-            (800., 1200.),
-        ] {
+        for (w, h) in [(1440., 900.), (1200., 800.), (960., 640.), (2560., 1440.), (800., 1200.)] {
             let side = art_side(w, h);
             assert!((160. ..=620.).contains(&side));
             assert!(side <= w * 0.4 + 0.5, "{w}x{h}: {side}");
@@ -1437,10 +1157,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn jitter_doesnt_wake() {
         let at = |x: f32, y: f32| point(gpui_kit::px(x), gpui_kit::px(y));
-        assert!(
-            !moved_enough(None, at(10., 10.)),
-            "the first position only anchors"
-        );
+        assert!(!moved_enough(None, at(10., 10.)), "the first position only anchors");
         assert!(!moved_enough(Some(at(10., 10.)), at(11., 11.)));
         assert!(moved_enough(Some(at(10., 10.)), at(12., 10.)));
         assert!(moved_enough(Some(at(10., 10.)), at(10., 7.)));

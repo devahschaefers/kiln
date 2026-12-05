@@ -12,12 +12,7 @@ use hearth::theme::*;
 
 impl MarkifyApp {
     pub fn render_lyrics(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
-        let title = self
-            .now
-            .track
-            .as_ref()
-            .map(|t| t.name.clone())
-            .unwrap_or_default();
+        let title = self.now.track.as_ref().map(|t| t.name.clone()).unwrap_or_default();
         div()
             .size_full()
             .flex()
@@ -26,19 +21,8 @@ impl MarkifyApp {
             .justify_center()
             .gap(px(10.))
             .bg(c(BG))
-            .child(
-                div()
-                    .text_size(px(28.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(c(INK))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(c(LABEL))
-                    .child("Lyrics aren't here yet."),
-            )
+            .child(div().text_size(px(28.)).font_weight(FontWeight::BOLD).text_color(c(INK)).child(title))
+            .child(div().text_size(px(14.)).text_color(c(LABEL)).child("Lyrics aren't here yet."))
             .into_any_element()
     }
 }

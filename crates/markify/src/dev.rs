@@ -29,9 +29,7 @@ use markify_core::*;
 use std::time::Duration;
 
 pub fn open_request() -> Option<String> {
-    std::env::var("MARKIFY_OPEN")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
+    std::env::var("MARKIFY_OPEN").ok().filter(|s| !s.trim().is_empty())
 }
 
 pub fn shot_requested() -> bool {
@@ -54,39 +52,26 @@ impl MarkifyApp {
         if !self.library.loaded || self.dev_running {
             return;
         }
-        let Some(steps) = self.dev_open.clone() else {
-            return;
-        };
+        let Some(steps) = self.dev_open.clone() else { return };
         self.dev_running = true;
-        let steps: Vec<String> = steps
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let steps: Vec<String> = steps.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         cx.spawn_in(window, async move |this, cx| {
             for step in steps {
                 let wait = if let Some(ms) = step.strip_prefix("wait:") {
                     ms.parse().unwrap_or(500)
                 } else {
                     let step = step.clone();
-                    this.update_in(cx, |this, window, cx| this.dev_step(&step, window, cx))
-                        .ok();
+                    this.update_in(cx, |this, window, cx| this.dev_step(&step, window, cx)).ok();
                     150
                 };
-                cx.background_executor()
-                    .timer(Duration::from_millis(wait))
-                    .await;
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
                 // Let a page that's loading land before the next step
                 for _ in 0..100 {
-                    let loading = this
-                        .update(cx, |this, _| matches!(this.page, Page::Loading))
-                        .unwrap_or(false);
+                    let loading = this.update(cx, |this, _| matches!(this.page, Page::Loading)).unwrap_or(false);
                     if !loading {
                         break;
                     }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(20))
-                        .await;
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
                 }
             }
             this.update(cx, |this, cx| {
@@ -117,12 +102,7 @@ impl MarkifyApp {
                         fresh
                     })
                     .take(3)
-                    .map(|t| {
-                        (
-                            self.art.peek(&t.album.art, hearth::theme::ROW_ART),
-                            self.art.color(&t.album.art),
-                        )
-                    })
+                    .map(|t| (self.art.peek(&t.album.art, hearth::theme::ROW_ART), self.art.color(&t.album.art)))
                     .collect();
                 let label = match tracks.as_slice() {
                     [one] => format!("{} · {}", one.name, one.artist_names()),
@@ -130,11 +110,7 @@ impl MarkifyApp {
                     [] => String::new(),
                 };
                 let count = tracks.len();
-                self.dev_drag = Some(cx.new(|_| crate::views::overlays::DragPreview {
-                    label: label.into(),
-                    covers,
-                    count,
-                }));
+                self.dev_drag = Some(cx.new(|_| crate::views::overlays::DragPreview { label: label.into(), covers, count }));
             }
             "liblist" => {
                 self.lib_view.list = true;
@@ -264,15 +240,7 @@ impl MarkifyApp {
             // come from the edit); toast:<text> shows just a note
             "toast" => match arg.parse::<usize>() {
                 Ok(i) => self.row_place(i, Placement::Next, cx),
-                Err(_) => self.show_toast(
-                    if arg.is_empty() {
-                        "Added to queue".into()
-                    } else {
-                        arg.to_string()
-                    },
-                    false,
-                    cx,
-                ),
+                Err(_) => self.show_toast(if arg.is_empty() { "Added to queue".into() } else { arg.to_string() }, false, cx),
             },
             "shuffle" => self.send(Command::Shuffle(true)),
             "queue" => {
@@ -282,16 +250,10 @@ impl MarkifyApp {
             "next" | "last" => {
                 if let Some((_, tracks)) = self.page_tracks() {
                     let tracks: Vec<Track> = tracks.into_iter().take(n.max(1)).collect();
-                    self.send(if name == "next" {
-                        Command::PlayNext(tracks)
-                    } else {
-                        Command::AddToQueue(tracks)
-                    });
+                    self.send(if name == "next" { Command::PlayNext(tracks) } else { Command::AddToQueue(tracks) });
                 }
             }
-            "nowplaying" | "nowplaying-ambient" | "nowplaying-menu" => {
-                self.dev_now_playing(n, name, window, cx)
-            }
+            "nowplaying" | "nowplaying-ambient" | "nowplaying-menu" => self.dev_now_playing(n, name, window, cx),
             // lyrics, or lyrics:<seconds> (decimals allowed) to open them at
             // that point of the playing song
             "lyrics" => {
@@ -327,9 +289,7 @@ pub fn pump_frames(window: &mut Window, cx: &mut Context<MarkifyApp>) {
         return;
     }
     cx.spawn_in(window, async move |_, cx| loop {
-        cx.background_executor()
-            .timer(Duration::from_millis(50))
-            .await;
+        cx.background_executor().timer(Duration::from_millis(50)).await;
         if cx.update(|window, cx| window.draw(cx).clear(cx)).is_err() {
             break;
         }
@@ -342,41 +302,29 @@ impl MarkifyApp {
     /// MARKIFY_SHOT=<path>: once the MARKIFY_OPEN steps ran and the art on
     /// screen has loaded, save the frame and quit
     pub fn dev_schedule_shot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(path) = std::env::var("MARKIFY_SHOT") else {
-            return;
-        };
+        let Ok(path) = std::env::var("MARKIFY_SHOT") else { return };
         let now = std::env::var("MARKIFY_SHOT_NOW").is_ok_and(|v| v == "1");
         let waiting = if now {
             // Steps run only once the library is in; until then, shoot what's there
             self.library.loaded && self.dev_open.is_some()
         } else {
-            !self.library.loaded
-                || self.dev_open.is_some()
-                || matches!(self.page, Page::Loading)
-                || self.search.loading
+            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading) || self.search.loading
         };
         if self.dev_shot_scheduled || waiting {
             return;
         }
         self.dev_shot_scheduled = true;
-        let delay = std::env::var("MARKIFY_SHOT_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(400);
+        let delay = std::env::var("MARKIFY_SHOT_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
         cx.spawn_in(window, async move |this, cx| {
             // Art decodes off the main thread; wait for what's on screen (at most ~10 s)
             for _ in 0..200 {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
+                cx.background_executor().timer(Duration::from_millis(50)).await;
                 let busy = this.update(cx, |this, _| this.art.loading()).unwrap_or(0);
                 if busy == 0 {
                     break;
                 }
             }
-            cx.background_executor()
-                .timer(Duration::from_millis(delay))
-                .await;
+            cx.background_executor().timer(Duration::from_millis(delay)).await;
             // Draw here rather than wait for the display: a sleeping display
             // sends no frames, and this needs none
             cx.update(|window, cx| {

@@ -24,50 +24,41 @@ use app::MarkifyApp;
 use gpui_kit::*;
 
 fn main() {
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,librespot=warn"),
-    )
-    .init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,librespot=warn")).init();
 
     let start = session::start();
 
-    gpui_kit::application()
-        .with_assets(hearth::assets::Assets)
-        .run(move |cx: &mut App| {
-            gpui_kit::init(cx);
-            app::bind_keys(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
+    gpui_kit::application().with_assets(hearth::assets::Assets).run(move |cx: &mut App| {
+        gpui_kit::init(cx);
+        app::bind_keys(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
 
-            let (w, h) = dev::window_size();
-            let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(900.), px(600.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Markify".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(20.), px(18.))),
-                }),
-                window_background: WindowBackgroundAppearance::Opaque,
-                // A screenshot run floats, so a tiling window manager leaves its size alone
-                kind: if dev::shot_requested() {
-                    WindowKind::PopUp
-                } else {
-                    WindowKind::Normal
-                },
-                ..Default::default()
-            };
-            let mut start = Some(start);
-            gpui_kit::open_window(options, cx, |window, cx| {
-                let start = start.take().expect("one window");
-                cx.new(|cx| MarkifyApp::new(start, window, cx))
-            })
-            .expect("open window");
-            cx.activate(true);
-        });
+        let (w, h) = dev::window_size();
+        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(900.), px(600.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Markify".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(20.), px(18.))),
+            }),
+            window_background: WindowBackgroundAppearance::Opaque,
+            // A screenshot run floats, so a tiling window manager leaves its size alone
+            kind: if dev::shot_requested() { WindowKind::PopUp } else { WindowKind::Normal },
+            ..Default::default()
+        };
+        let mut start = Some(start);
+        gpui_kit::open_window(options, cx, |window, cx| {
+            let start = start.take().expect("one window");
+            cx.new(|cx| MarkifyApp::new(start, window, cx))
+        })
+        .expect("open window");
+        cx.activate(true);
+    });
 }

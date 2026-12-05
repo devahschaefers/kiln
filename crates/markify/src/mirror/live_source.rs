@@ -1046,11 +1046,7 @@ mod tests {
                 anyhow::bail!("unused")
             }
             fn playlist(&self, uri: &str) -> anyhow::Result<core::Playlist> {
-                Ok(core::Playlist {
-                    uri: uri.into(),
-                    name: "From Spotify".into(),
-                    ..Default::default()
-                })
+                Ok(core::Playlist { uri: uri.into(), name: "From Spotify".into(), ..Default::default() })
             }
             fn album(&self, _: &str) -> anyhow::Result<core::Album> {
                 anyhow::bail!("unused")
@@ -1068,21 +1064,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.sqlite3");
         let mut lib = Library::open(&path).unwrap();
-        let report = lib
-            .sync_typed(&LiveLibrarySource::new(core), &opts(NOW), &mut |_| {})
-            .unwrap();
+        let report = lib.sync_typed(&LiveLibrarySource::new(core), &opts(NOW), &mut |_| {}).unwrap();
         assert!(!report.warnings.is_empty(), "the 404 is a warning");
         let ui = MirrorSource::open(&path, Arc::new(Spotify)).unwrap();
         ui.mark_synced();
-        assert_eq!(
-            ui.playlist("spotify:playlist:gone").unwrap().name,
-            "From Spotify"
-        );
+        assert_eq!(ui.playlist("spotify:playlist:gone").unwrap().name, "From Spotify");
         // When Spotify fails as well, the page shows the mirror's copy:
         // the header (name, owner) with no songs, not an error page
-        let stored = ui
-            .stored_playlist("spotify:playlist:gone")
-            .expect("the mirror keeps the header");
+        let stored = ui.stored_playlist("spotify:playlist:gone").expect("the mirror keeps the header");
         assert_eq!(stored.uri, "spotify:playlist:gone");
         assert!(stored.tracks.is_empty());
         assert!(ui.stored_playlist("spotify:playlist:never-seen").is_none());
@@ -1098,20 +1087,13 @@ mod tests {
         let mut lib = Library::open_in_memory().unwrap();
         lib.sync_typed(&src, &opts(NOW), &mut |_| {}).unwrap();
         let reads = src.core().calls("collection collection");
-        assert_eq!(
-            reads,
-            vec!["collection collection ", "collection collection 2"],
-            "each page once, then stop"
-        );
+        assert_eq!(reads, vec!["collection collection ", "collection collection 2"], "each page once, then stop");
     }
 
     #[test]
     fn errors_map_to_the_library_kinds() {
         let e = |s: &str| source_error(anyhow::anyhow!("{s}"));
-        assert_eq!(
-            e("spclient /x: Gone { Response status code: 410 Gone }"),
-            SourceError::NotFound
-        );
+        assert_eq!(e("spclient /x: Gone { Response status code: 410 Gone }"), SourceError::NotFound);
         let timeout = e("spclient /x: timeout { Response status code: 408 Request Timeout }");
         assert!(matches!(timeout, SourceError::Network(_)) && timeout.is_transient());
         let e = |s: &str| source_error(anyhow::anyhow!("{s}"));

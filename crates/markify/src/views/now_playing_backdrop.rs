@@ -113,15 +113,7 @@ pub fn blurred(cover: &RgbaImage) -> RgbaImage {
     for y in 0..side {
         for x in 0..side {
             let p = grid.get_pixel(mirror(x as i32 - pad as i32), mirror(y as i32 - pad as i32));
-            padded.put_pixel(
-                x,
-                y,
-                Rgb(tone([
-                    p[0] as f32 / 255.,
-                    p[1] as f32 / 255.,
-                    p[2] as f32 / 255.,
-                ])),
-            );
+            padded.put_pixel(x, y, Rgb(tone([p[0] as f32 / 255., p[1] as f32 / 255., p[2] as f32 / 255.])));
         }
     }
     let scale = BLUR as f32 / GRID as f32;
@@ -173,9 +165,7 @@ impl Backdrop {
     pub fn from_cover(cover: &RgbaImage) -> Backdrop {
         let base = blurred(cover);
         let turned = imageops::flip_horizontal(&imageops::rotate180(&base));
-        Backdrop {
-            layers: [to_render(base), to_render(turned)],
-        }
+        Backdrop { layers: [to_render(base), to_render(turned)] }
     }
 
     /// From what the app's art cache holds (BGRA, any size)
@@ -208,12 +198,7 @@ pub fn poses(t: f64) -> [Pose; 2] {
     let s = |period: f64, phase: f64| ((t / period + phase) * std::f64::consts::TAU).sin() as f32;
     [
         // The bed: opaque, always covering the window
-        Pose {
-            dx: 0.09 * s(101.0, 0.0),
-            dy: 0.07 * s(77.0, 0.3),
-            side: 1.5 + 0.07 * s(131.0, 0.15),
-            opacity: 1.0,
-        },
+        Pose { dx: 0.09 * s(101.0, 0.0), dy: 0.07 * s(77.0, 0.3), side: 1.5 + 0.07 * s(131.0, 0.15), opacity: 1.0 },
         // Its turned twin, drifting the other way and breathing
         Pose {
             dx: -0.16 * s(83.0, 0.55),
@@ -229,11 +214,7 @@ impl Pose {
     pub fn rect(&self, w: f32, h: f32) -> (f32, f32, f32) {
         let long = w.max(h);
         let side = self.side * long;
-        (
-            w / 2. + self.dx * long - side / 2.,
-            h / 2. + self.dy * long - side / 2.,
-            side,
-        )
+        (w / 2. + self.dx * long - side / 2., h / 2. + self.dy * long - side / 2., side)
     }
 }
 
@@ -251,11 +232,7 @@ mod tests {
     }
 
     fn hex_lum(hex: u32) -> f32 {
-        luminance([
-            ((hex >> 16) & 0xff) as f32 / 255.,
-            ((hex >> 8) & 0xff) as f32 / 255.,
-            (hex & 0xff) as f32 / 255.,
-        ])
+        luminance([((hex >> 16) & 0xff) as f32 / 255., ((hex >> 8) & 0xff) as f32 / 255., (hex & 0xff) as f32 / 255.])
     }
 
     fn contrast(a: f32, b: f32) -> f32 {
@@ -314,11 +291,7 @@ mod tests {
     fn regions_keep_their_place_and_edges_stay_lit() {
         let mut cover = RgbaImage::new(64, 64);
         for (x, _, p) in cover.enumerate_pixels_mut() {
-            *p = if x < 32 {
-                Rgba([220, 50, 40, 255])
-            } else {
-                Rgba([40, 70, 220, 255])
-            };
+            *p = if x < 32 { Rgba([220, 50, 40, 255]) } else { Rgba([40, 70, 220, 255]) };
         }
         let out = blurred(&cover);
         let left = out.get_pixel(30, 256);
@@ -333,21 +306,13 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn layers_always_cover_the_window() {
-        for (w, h) in [
-            (1440.0f32, 900.0f32),
-            (960., 600.),
-            (700., 1100.),
-            (2560., 1080.),
-        ] {
+        for (w, h) in [(1440.0f32, 900.0f32), (960., 600.), (700., 1100.), (2560., 1080.)] {
             let mut t = 0.0;
             while t < 1200.0 {
                 for (i, pose) in poses(t).iter().enumerate() {
                     let (x, y, side) = pose.rect(w, h);
                     assert!(x <= 0. && y <= 0., "layer {i} at {t} in {w}x{h}");
-                    assert!(
-                        x + side >= w && y + side >= h,
-                        "layer {i} at {t} in {w}x{h}"
-                    );
+                    assert!(x + side >= w && y + side >= h, "layer {i} at {t} in {w}x{h}");
                     assert!(pose.opacity > 0.2 && pose.opacity <= 1.0);
                 }
                 t += 2.9;

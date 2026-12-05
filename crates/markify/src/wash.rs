@@ -51,8 +51,7 @@ impl Wash {
         match self.prev {
             None => 1.,
             Some((_, at)) => {
-                let t = (now.saturating_duration_since(at).as_secs_f32() / CROSSFADE.as_secs_f32())
-                    .clamp(0., 1.);
+                let t = (now.saturating_duration_since(at).as_secs_f32() / CROSSFADE.as_secs_f32()).clamp(0., 1.);
                 // Ease in and out
                 t * t * (3. - 2. * t)
             }
