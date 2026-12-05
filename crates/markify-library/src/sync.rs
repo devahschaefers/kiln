@@ -317,6 +317,14 @@ const INCREMENTAL_LIMIT: usize = 1000;
 /// Plays kept locally
 const MAX_PLAYS: i64 = 20_000;
 
+/// How long a playlist that kept failing with server errors waits before
+/// it's asked for again
+const SERVER_ERROR_BACKOFF: Duration = Duration::from_secs(3600);
+
+fn backoff_key(playlist_id: i64) -> String {
+    format!("pl.{playlist_id}.backoff")
+}
+
 fn is_track_uri(uri: &str) -> bool {
     uri.starts_with("spotify:track:") || uri.starts_with("spotify:local:")
 }
@@ -1081,7 +1089,9 @@ impl<'a> Syncer<'a> {
     fn full_scan(&mut self, kind: SavedSet, refresh: bool) -> Result<()> {
         let key = format!("{}.scan", kind.key());
         let offsets = self.offsets(kind);
-        let mut st = match get_state::<ScanState>(self.c, &key)? {
+        let resumed = get_state::<ScanState>(self.c, &key)?;
+        let was_resumed = resumed.is_some();
+        let mut st = match resumed {
             Some(st) => st,
             None => ScanState {
                 gen: self.next_gen()?,
@@ -1114,11 +1124,16 @@ impl<'a> Syncer<'a> {
                     );
                     offset = 0;
                     st.skipped = 0;
+                    // What was seen before the pause doesn't count (some of it may be gone)
+                    st.gen = self.next_gen()?;
                 }
             }
         } else if !offsets && cursor.is_none() {
             offset = 0;
             st.skipped = 0;
+            if was_resumed {
+                st.gen = self.next_gen()?;
+            }
         }
         let mut total;
         loop {
@@ -1138,6 +1153,9 @@ impl<'a> Syncer<'a> {
                         cursor = None;
                         offset = 0;
                         st.skipped = 0;
+                        // A new generation: entries read before the restart
+                        // must be seen again to count (some may have been removed since)
+                        st.gen = self.next_gen()?;
                         continue;
                     }
                     Err(e) => return Err(e),
@@ -1494,7 +1512,17 @@ impl<'a> Syncer<'a> {
             [],
             |r| r.get(0),
         )?;
-        self.report.playlists_unchanged = active - targets.len() as u32;
+        // Ones that failed with server errors lately wait their turn
+        let mut waiting = 0u32;
+        let mut ready = Vec::with_capacity(targets.len());
+        for t in targets {
+            match get_state::<Millis>(self.c, &backoff_key(t.0))? {
+                Some(until) if until > self.now => waiting += 1,
+                _ => ready.push(t),
+            }
+        }
+        let targets = ready;
+        self.report.playlists_unchanged = active - targets.len() as u32 - waiting;
         let n = targets.len() as u64;
         for (i, (id, uri, snapshot, name, first)) in targets.into_iter().enumerate() {
             self.emit(
@@ -1578,6 +1606,34 @@ impl<'a> Syncer<'a> {
                     cursor = None;
                     continue;
                 }
+                // Spotify keeps failing on this one (`call` already retried
+                // with backoff): keep its old items, mark it incomplete, try
+                // again after a while, and let the rest of the sync run
+                Err(Error::Source {
+                    error:
+                        error @ SourceError::Http {
+                            status: 500..=599, ..
+                        },
+                    ..
+                }) => {
+                    self.report
+                        .warnings
+                        .push(format!("playlist \"{name}\": {error}; trying again later"));
+                    let tx = self.c.unchecked_transaction()?;
+                    tx.execute(
+                        "UPDATE playlists SET items_error = ?2, items_fetched_at = ?3 WHERE id = ?1",
+                        (id, error.to_string(), self.now),
+                    )?;
+                    restart(&tx)?;
+                    clear_state(&tx, &key)?;
+                    set_state(
+                        &tx,
+                        &backoff_key(id),
+                        &(self.now + SERVER_ERROR_BACKOFF.as_millis() as Millis),
+                    )?;
+                    tx.commit()?;
+                    return Ok(());
+                }
                 Err(e) => return Err(e),
             };
             total = page.total.or(total);
@@ -1660,6 +1716,7 @@ impl<'a> Syncer<'a> {
         } else {
             old_modified.or(newest)
         };
+        clear_state(&tx, &backoff_key(id))?;
         tx.execute(
             "UPDATE playlists SET items_snapshot_id = ?2, items_error = NULL, modified_at = ?3, total_tracks = ?4,
                 items_fetched_at = ?5 WHERE id = ?1",
