@@ -2,6 +2,19 @@
 
 Features and ideas. Milestones live in PLAN.md.
 
+## From design review round 1 (still open)
+
+- Like / unlike the playing song from the bar (⌘S), "Save to Liked Songs", "Add to playlist ▸" and "Remove from this playlist" in row menus, Follow / Following and Save / Saved on headers. These change the owner's library, so they need a write API in `Source` (core) and can't be exercised in tests (AGENTS.md). Read-only for now.
+- Library: a sort (Recently added, Recently played, A–Z, Artist), a list/grid toggle, and a local filter on `/` (P1-11).
+- Dragging a multi-selection: a stacked ghost of up to three covers with a count badge (P0-5); it drags the right songs already, with a text label.
+- ⌘K with nothing typed: open on context ("Play next: <selected thing>"), then recent destinations, then commands (P2-6).
+- Crossfade the wash (about 400 ms) when the page or song changes (review "wow" list).
+- The idle bar resumes the last played *song*; resume its *context* once the source says where a recent song was played from.
+- Sidebar alignment: nav icons in a 26 pt box so nav labels and playlist names share one x (P2-1).
+- Header rhythm: meta line's baseline on the art's bottom edge (P2-2).
+- Now Playing artwork (MPMediaItemArtwork from the cover; needs objc2-app-kit's NSImage).
+- Animated level bars on the playing row move only while the app re-renders; check they animate smoothly in the live app.
+
 ## Lyrics
 
 - Wire the live source when the app has a session: `views::lyrics::set_source(cx, live_source(api))`. See `reports/2026-12-05-lyrics.md`.

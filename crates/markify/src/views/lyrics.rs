@@ -133,7 +133,10 @@ impl MarkifyApp {
         };
         let track = self.now.track.clone();
         // The bar's own cover (already decoded for it) is plenty for a blur
-        let cover = track.as_ref().and_then(|t| self.cover(&t.album.art, BAR_ART, cx).0);
+        let cover = track.as_ref().and_then(|t| match self.cover(&t.album.art, BAR_ART, cx).0 {
+            hearth::art::Cover::Ready(image, _) => Some(image),
+            _ => None,
+        });
         let position = self.now.position_ms() as f64;
         let playing = self.now.playing && !self.now.loading;
         let fixture = matches!(self.mode, Mode::Fixture);
