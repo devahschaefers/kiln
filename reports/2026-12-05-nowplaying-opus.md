@@ -1,7 +1,56 @@
 # Now Playing (full window), night run 2026-12-05 (Opus)
 
-Branch: `night/2026-12-05-nowplaying-opus`, from `night/2026-12-05` (merged up to `e5d170d`, the live-data merge)
-Build: passing. Tests: passing (workspace). Clippy: no warnings.
+Branch: `night/2026-12-05-nowplaying-opus`, from `night/2026-12-05` (merged up to `3c1d7eb`)
+Build: passing. Tests: passing (workspace). Clippy: no warnings in this branch's files.
+
+## Round 2, after the judged comparison
+
+An independent judge compared this view (A) with the Gemini 4 Neon version of the same brief (B).
+Its report is in [2026-12-05/judge-np-report.md](2026-12-05/judge-np-report.md). Only three of its
+images were kept, so its other image links are broken. The verdict was to take A as the base and port
+six pieces from B. All of this is done on this branch:
+
+- **Merged the latest integration branch.** It brought the page's back/forward chevrons, the draggable sliders,
+  the cross-fading wash and `PlayQueued`. There were two conflicts, in `dev.rs` and `root.rs`, both kept from both sides. The
+  page's chevrons stand down while the view is open, because they'd otherwise draw over it.
+- **Bug fixed: navigation closes the view.** `navigate`, `go_back` and `go_forward` each call
+  `dismiss_now_playing`, and the view hands the keyboard back to the root on its next frame. Before,
+  ⌘F, ⌘L, ⌘1 and the palette's "go to" left the view covering the new page while that page
+  took the typing. `reload_page` doesn't close it.
+- **Drag to scrub,** using the bar's own slider (`sliding` and `progress_bounds`). The view's seek
+  line draws its bounds after the bar's, so while the view is up the slider measures it. While you drag,
+  the clock shows where the song will land, the knob stays visible, and ambient holds off. It seeks on release,
+  including a release outside the window (the root's `on_mouse_up_out`). There's no second
+  mechanism. The view only forwards pointer moves, because it covers the root that listens for them elsewhere.
+- **The toast floats over the view,** 24 pt from the window's foot.
+- **Right-click the cover:** Go to album, Go to artist (each artist when there are several), Copy song link,
+  Lyrics `L`, Close `F`. It uses the app's context menu. Going somewhere closes the view through `navigate`.
+- **"Playing from" hides** when it would only repeat the song's own album (and when nothing plays).
+- **Pointer jitter under 2 pt doesn't wake ambient.** Unlike B, distance is measured from where the pointer
+  last woke the view, so a slow, steady move still wakes it.
+- **When the queue runs out with the view open,** the last cover stays at full strength, and the title becomes
+  "Nothing playing" with the bar's **Resume "…"** under it. `F` with nothing playing still
+  only shows the toast.
+- **The list keys stand down while the view is open:** `j`, `k`, the arrows (and with ⇧), `↩`, `⌥↩`, `⇧↩`, `q`,
+  `tab`, `⌫`, `⌘A` and `⌥↑`/`⌥↓`. They're bound in the view's key context to an action that does nothing.
+  Space, ⌘→/⌘←, ⇧→/⇧← and ⌘K still work.
+- **Not ported, as asked:** B's background colour treatment, layout and frame loop.
+
+Round 2 screenshots (each one checked):
+
+![Right-click the cover](2026-12-05/nowplaying-opus-r2-menu.png)
+![Scrubbing: the clock shows where it will land](2026-12-05/nowplaying-opus-r2-scrub.png)
+![A toast over the view](2026-12-05/nowplaying-opus-r2-toast.png)
+![⌘F then "x y z" with the view open: the Search page, with the typing in it](2026-12-05/nowplaying-opus-r2-cmdf.png)
+![The queue ran out with the view open](2026-12-05/nowplaying-opus-r2-ended.png)
+![q j j ↩ with the view open, then esc: no queue panel, and the playing row didn't change](2026-12-05/nowplaying-opus-r2-swallow.png)
+
+The judge's three most telling images:
+![A's old bug: ⌘F with the view open](2026-12-05/judge-np-cmdf-while-open.png)
+![B's ambient transition: the title slides through the artist line](2026-12-05/judge-np-b-ambient-midtransition.png)
+![A dark cover: A's ground keeps the purple, B's goes gray](2026-12-05/judge-np-dark-cover.png)
+
+## Round 1
 
 ## What it is
 
@@ -82,13 +131,17 @@ Hooks elsewhere (one line each, or close to it):
 - `keys.rs`: `crate::views::now_playing::bind_keys(cx);` plus a line in the key table.
 - `views/root.rs`: draw the view (`.children(now_playing)`), add its actions to the root, skip
   building the page while it covers the window, and put the expand button on the bar's cover.
-- `dev.rs`: one match arm, `nowplaying[:<album>]` and `nowplaying-ambient[:<album>]`.
+- `dev.rs`: one match arm, `nowplaying[:<album>]`, `nowplaying-ambient[:<album>]` and `nowplaying-menu[:<album>]`.
+- `app.rs` (round 2): `dismiss_now_playing(cx)` in `navigate`, `go_back` and `go_forward`.
+- `views/root.rs` (round 2): the toast over the view, and the page's chevrons hidden while it's open.
 
 Dev hooks:
 - `MARKIFY_OPEN=nowplaying[:n]`: if nothing plays, play saved album n (or the next one with at least 5
   songs) from its second song, 37 % in. Then open the view with the controls held up and the drift
   held still, so renders are stable.
 - `MARKIFY_OPEN=nowplaying-ambient[:n]`: the same, held in ambient.
+- `MARKIFY_OPEN=nowplaying-menu[:n]`: the same, with the cover's right-click menu open.
+- To show a scrub, the integration branch's `scrub:<per-mille>` step works with the view as well (`nowplaying:6,scrub:720`).
 - `MARKIFY_NP_FADE=<0..1>` (with those screens): holds a song change's cross-fade at that point, for
   screenshots of the fade itself.
 
@@ -97,17 +150,16 @@ Dev hooks:
 - **No volume control in the view.** The bar is covered, so volume needs the bar (close the view)
   or a key. A quiet volume line could sit in the bottom-left corner; I left it out to keep the view
   plain. Owner's call.
-- **The toast doesn't show over the view** (for example "Moved to the top of the queue" after `⌘Z`). The root
-  draws toasts inside the page area, which the view covers. The fix is one line in `root.rs`
-  (draw the toast when `now_playing_open`, as is done for lyrics). I left it for the UI lead.
+- ~~The toast doesn't show over the view.~~ Fixed in round 2.
 - **The cursor isn't hidden in ambient.** GPUI 0.3.11 has no public way to hide it
   (`hide_cursor_until_mouse_moves` is internal to the platform). The cursor stays where you left it.
-- **"Playing from" repeats the album name** when the context is the song's own album. Spotify does
-  the same. Should it hide in that case?
+- ~~"Playing from" repeats the album name.~~ Hidden in that case since round 2.
 - **The cover is capped at 640 px** by the art cache's largest bucket (Spotify's largest image is 640
   too), so on a Retina screen a 498 pt cover is upscaled about 1.5×. It's soft but fine. Fetching
   Spotify's original-size art would need the artwork cache's help (core).
-- **`j`/`k`/`↩` still act on the page hidden under the view.** That's harmless, but invisible.
+- ~~`j`/`k`/`↩` act on the hidden page.~~ They stand down since round 2.
+- **Resume in the "Nothing playing" state** plays the recently played list, as the bar's Resume does. It doesn't replay
+  the song that just ended. That seems right for "resume", but it's the owner's call.
 - The lyrics branch has its own drifting ground (`lyrics_backdrop.rs`). The two are separate
   implementations of the same idea, and once both merge they could share one module.
 - Not seen on a Mac. The Linux renderer has no Medium weight, so the 26 pt semibold title renders
