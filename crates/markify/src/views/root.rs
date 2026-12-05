@@ -247,7 +247,9 @@ impl MarkifyApp {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .children(playlists),
+                    .children(playlists)
+                    // The rest of the list, before it has loaded
+                    .when(!self.library.loaded && self.signed_out().is_none(), |d| d.child(self.ghost_sidebar_rows())),
             )
             .into_any_element()
     }
@@ -257,7 +259,7 @@ impl MarkifyApp {
         let track = now.track.clone();
         let (image, color) = match &track {
             Some(t) => self.cover(&t.album.art, BAR_ART, cx),
-            None => (None, None),
+            None => (hearth::art::Cover::Missing, None),
         };
         let tint = color.map(hearth::art::art_tint);
         let duration = track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
@@ -771,9 +773,13 @@ impl MarkifyApp {
             let (image, c0) = self.cover(art, half, cx);
             color = color.or(c0);
             let tile = div().flex_none().size(px(half));
+            let ground = c(c0.map(|f| hearth::art::mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG));
             tiles.push(match image {
-                Some(image) => tile.child(img(image).size(px(half)).object_fit(ObjectFit::Cover)).into_any_element(),
-                None => tile.bg(c(c0.map(|f| hearth::art::mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG))).into_any_element(),
+                hearth::art::Cover::Ready(image, fade) => tile
+                    .bg(ground)
+                    .child(img(image).size(px(half)).object_fit(ObjectFit::Cover).opacity(fade))
+                    .into_any_element(),
+                _ => tile.bg(ground).into_any_element(),
             });
         }
         let heart = (size >= 120.).then(|| {

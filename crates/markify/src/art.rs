@@ -3,19 +3,33 @@
 //! its page gets (`hearth::art::art_tint`).
 //!
 //! Fixture covers are drawn from their seed. Real covers come through the
-//! fetcher the session installs (the disk cache in `markify_core::artcache`).
+//! fetcher the session installs (live runs: `markify_core::artwork`, which
+//! downloads once, keeps covers on disk and decodes at the asked size).
+//!
+//! A slot keeps its size from the first frame: a flat tile while the cover
+//! is on its way, then the image fading in over [`FADE`], so nothing moves
+//! when art streams in.
 
 use gpui_kit::*;
+use hearth::art::Cover;
 use markify_core::Art;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Fetches a cover's bytes by URL (blocking; called off the UI thread)
-pub type Fetch = Arc<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send + Sync>;
+/// Asks for a cover decoded at `px`×`px` without waiting: the image now if
+/// it's in memory, else `None` and `done` gets it later (from any thread, or
+/// at once with `None` when there's no art). The shape of
+/// `markify_core::artwork::Artwork::get`.
+pub type Fetch = Arc<dyn Fn(&Art, u32, Done) -> Option<Arc<image::RgbaImage>> + Send + Sync>;
+pub type Done = Box<dyn FnOnce(Option<Arc<image::RgbaImage>>) + Send>;
+
+/// How long a cover takes to fade in once it arrives
+pub const FADE: std::time::Duration = std::time::Duration::from_millis(160);
 
 enum Entry {
     Loading,
-    Ready(Arc<RenderImage>),
+    /// The image, and when it arrived (`None`: there from the start, no fade)
+    Ready(Arc<RenderImage>, Option<std::time::Instant>),
     Failed,
 }
 
@@ -39,20 +53,33 @@ pub fn bucket(size: f32) -> u32 {
 }
 
 impl ArtStore {
-    /// The image if it's ready; `true` in the second place if a load should start
-    pub fn lookup(&mut self, art: &Art, size: f32) -> (Option<Arc<RenderImage>>, bool) {
+    pub fn with_fetch(fetch: Option<Fetch>) -> ArtStore {
+        ArtStore { fetch, ..Default::default() }
+    }
+
+    /// What the slot shows now; `true` in the second place if a load should start
+    pub fn lookup(&mut self, art: &Art, size: f32) -> (Cover, bool) {
         if art.is_none() {
-            return (None, false);
+            return (Cover::Missing, false);
         }
         let key = (art.clone(), bucket(size));
         match self.entries.get(&key) {
-            Some(Entry::Ready(img)) => (Some(img.clone()), false),
-            Some(_) => (None, false),
+            Some(Entry::Ready(img, arrived)) => {
+                let fade = arrived.map_or(1., |at| (at.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.));
+                (Cover::Ready(img.clone(), fade), false)
+            }
+            Some(Entry::Loading) => (Cover::Pending, false),
+            Some(Entry::Failed) => (Cover::Missing, false),
             None => {
                 self.entries.insert(key, Entry::Loading);
-                (None, true)
+                (Cover::Pending, true)
             }
         }
+    }
+
+    /// True while some cover is still fading in (the app keeps drawing)
+    pub fn fading(&self) -> bool {
+        self.entries.values().any(|e| matches!(e, Entry::Ready(_, Some(at)) if at.elapsed() < FADE))
     }
 
     pub fn color(&self, art: &Art) -> Option<u32> {
@@ -63,29 +90,39 @@ impl ArtStore {
         self.entries.values().filter(|e| matches!(e, Entry::Loading)).count()
     }
 
-    pub fn finish(&mut self, art: Art, px: u32, decoded: Decoded) {
+    /// A load finished. `fade`: it took long enough that the slot was
+    /// drawn empty first, so the image fades in rather than pops.
+    pub fn finish(&mut self, art: Art, px: u32, decoded: Decoded, fade: bool) {
         if let Some(color) = decoded.color {
             self.colors.insert(art.clone(), color);
         }
         let entry = match decoded.image {
-            Some(img) => Entry::Ready(img),
+            Some(img) => Entry::Ready(img, fade.then(std::time::Instant::now)),
             None => Entry::Failed,
         };
         self.entries.insert((art, px), entry);
     }
 }
 
-/// Draw or fetch and decode `art` at `px`×`px` (blocking)
-pub fn decode(art: &Art, px: u32, fetch: Option<&Fetch>) -> Decoded {
-    let rgba = match art {
+/// Draw a generated (fixture) cover at `px`×`px`
+pub fn generated(art: &Art, px: u32) -> Option<image::RgbaImage> {
+    match art {
         Art::Generated(seed) => Some(markify_core::fixture::cover(*seed, px)),
-        Art::Urls(_) => art.url_for(px).and_then(|url| {
-            let bytes = fetch?(url).map_err(|e| log::warn!("art {url}: {e:#}")).ok()?;
-            let img = image::load_from_memory(&bytes).map_err(|e| log::warn!("art {url}: {e}")).ok()?;
-            Some(img.resize_to_fill(px, px, image::imageops::FilterType::Lanczos3).to_rgba8())
-        }),
-        Art::None => None,
-    };
+        _ => None,
+    }
+}
+
+/// A fetched cover, at exactly `px`×`px`
+pub fn fitted(img: &image::RgbaImage, px: u32) -> image::RgbaImage {
+    if img.dimensions() == (px, px) {
+        img.clone()
+    } else {
+        image::DynamicImage::ImageRgba8(img.clone()).resize_to_fill(px, px, image::imageops::FilterType::Lanczos3).to_rgba8()
+    }
+}
+
+/// Ready an RGBA cover for GPUI, with its dominant color (CPU only)
+pub fn decode(rgba: Option<image::RgbaImage>) -> Decoded {
     let Some(rgba) = rgba else { return Decoded { image: None, color: None } };
     let color = hearth::art::dominant_color(rgba.as_raw());
     // GPUI wants BGRA

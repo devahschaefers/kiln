@@ -2,7 +2,7 @@
 //! with art or a number in the avatar's place), cover cards, transport
 //! buttons, the progress line, sidebar items and time formatting.
 
-use crate::art::{artist_picture, artwork};
+use crate::art::{artist_picture, artwork, Cover};
 use crate::theme::*;
 use crate::zoom::px;
 use gpui_kit::prelude::FluentBuilder;
@@ -17,7 +17,7 @@ pub fn tabular() -> FontFeatures {
 /// What leads a track row: its number on an album, its art elsewhere
 pub enum Lead {
     Number(usize),
-    Art(Option<Arc<RenderImage>>, Option<u32>),
+    Art(Cover, Option<u32>),
 }
 
 /// One track row's content; [`track_row`] lays it out
@@ -287,7 +287,7 @@ pub fn row_icon_button(id: impl Into<ElementId>, icon: &'static str) -> Stateful
 /// over a subtitle (META)
 pub fn cover_card(
     id: impl Into<ElementId>,
-    image: Option<Arc<RenderImage>>,
+    image: impl Into<Cover>,
     fallback: Option<u32>,
     size: f32,
     round: bool,
@@ -407,7 +407,7 @@ pub fn nav_item(id: impl Into<ElementId>, icon: &'static str, label: impl Into<S
 /// A playlist in the sidebar: small art and a truncated name
 pub fn sidebar_playlist(
     id: impl Into<ElementId>,
-    image: Option<Arc<RenderImage>>,
+    image: impl Into<Cover>,
     fallback: Option<u32>,
     name: impl Into<SharedString>,
     active: bool,

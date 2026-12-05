@@ -114,11 +114,11 @@ pub enum Command {
     /// "Add to queue": to the back of the hand-made queue, in order
     AddToQueue(Vec<Track>),
     /// Take these out of `PlayerState::upcoming` (indices into it)
-    RemoveUpcoming(Vec<usize>),
+    RemoveQueuedMany(Vec<usize>),
     /// Reorder `PlayerState::upcoming`: the track at `from` ends up at `to`
-    MoveUpcoming { from: usize, to: usize },
+    MoveQueued { from: usize, to: usize },
     /// Jump to `PlayerState::upcoming[i]`, dropping what came before it
-    PlayUpcoming(usize),
+    PlayQueued(usize),
     /// Empty the queue (the current track keeps playing)
     ClearQueue,
     /// Undo the last queue edit (play next, add, remove, move, clear)
@@ -329,10 +329,10 @@ impl Worker {
             }
             Command::PlayNext(tracks) => self.edit_queue(|q| q.play_next(tracks)),
             Command::AddToQueue(tracks) => self.edit_queue(|q| q.add_to_queue(tracks)),
-            Command::RemoveUpcoming(indices) => self.edit_queue(|q| q.remove_many(indices)),
-            Command::MoveUpcoming { from, to } => self.edit_queue(|q| q.move_upcoming(from, to)),
+            Command::RemoveQueuedMany(indices) => self.edit_queue(|q| q.remove_many(indices)),
+            Command::MoveQueued { from, to } => self.edit_queue(|q| q.move_upcoming(from, to)),
             Command::ClearQueue => self.edit_queue(|q| q.clear_upcoming()),
-            Command::PlayUpcoming(i) => {
+            Command::PlayQueued(i) => {
                 for _ in 0..=i {
                     if self.queue.advance(false).is_none() {
                         break;
@@ -570,7 +570,7 @@ mod tests {
         wait_for(&player, |s| s.upcoming.is_empty());
         player.send(Command::Undo);
         wait_for(&player, |s| s.upcoming.len() == 3 && s.manual == 2);
-        player.send(Command::PlayUpcoming(1));
+        player.send(Command::PlayQueued(1));
         wait_for(&player, |s| s.is_current("spotify:track:7") && s.manual == 0);
         player.send(Command::Volume(1.5));
         wait_for(&player, |s| s.volume == 1.0);

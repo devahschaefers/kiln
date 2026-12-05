@@ -22,9 +22,18 @@ const FLASH_MS: u64 = 900;
 
 pub struct Toast {
     pub text: String,
-    /// Offer Undo (⌘Z) for a queue edit
-    pub undo: bool,
+    pub action: ToastAction,
     pub seq: u64,
+}
+
+/// The one button a toast may carry
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ToastAction {
+    None,
+    /// Undo (⌘Z) a queue edit
+    Undo,
+    /// Open "Set up playback"
+    SetUp,
 }
 
 pub type MenuAction = Rc<dyn Fn(&mut MarkifyApp, &mut Window, &mut Context<MarkifyApp>)>;
@@ -66,8 +75,12 @@ fn describe(tracks: &[Track]) -> String {
 
 impl MarkifyApp {
     pub fn show_toast(&mut self, text: String, undo: bool, cx: &mut Context<Self>) {
+        self.show_toast_with(text, if undo { ToastAction::Undo } else { ToastAction::None }, cx);
+    }
+
+    pub fn show_toast_with(&mut self, text: String, action: ToastAction, cx: &mut Context<Self>) {
         let seq = self.toast.as_ref().map(|t| t.seq + 1).unwrap_or(1);
-        self.toast = Some(Toast { text, undo, seq });
+        self.toast = Some(Toast { text, action, seq });
         cx.notify();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(4500)).await;
@@ -82,6 +95,24 @@ impl MarkifyApp {
         self.push_task(task);
     }
 
+    /// Say quietly that playback failed. When the engine needs setting up
+    /// (again), the toast offers "Set up".
+    pub fn tell_playback_problem(&mut self, error: &str, cx: &mut Context<Self>) {
+        let problem = crate::session::Problem::from_message(error);
+        let title = self.now.track.as_ref().map(|t| format!("Couldn't play “{}”", t.name));
+        let text = match (title, &problem) {
+            (Some(t), crate::session::Problem::Other(_)) => t,
+            (Some(t), p) => format!("{t}: {}", p.short().to_lowercase().trim_start_matches("you're ")),
+            (None, p) => p.short(),
+        };
+        let action = if matches!(self.playback, crate::session::Playback::NeedsSetup { .. }) {
+            ToastAction::SetUp
+        } else {
+            ToastAction::None
+        };
+        self.show_toast_with(text, action, cx);
+    }
+
     /// Queue `tracks` at the front or back (or play them now), with a quiet note
     pub fn place_tracks(&mut self, tracks: Vec<Track>, placement: Placement, context: Option<String>, cx: &mut Context<Self>) {
         let tracks: Vec<Track> = tracks.into_iter().filter(|t| t.playable).collect();
@@ -90,7 +121,7 @@ impl MarkifyApp {
         }
         let what = describe(&tracks);
         match placement {
-            Placement::Now => self.play_tracks(context, tracks, 0),
+            Placement::Now => self.play_tracks(context, tracks, 0, cx),
             Placement::Next => {
                 self.flash_queue(&tracks, cx);
                 self.send(Command::PlayNext(tracks));
@@ -143,7 +174,7 @@ impl MarkifyApp {
         }
         let recent = self.library.recent.clone();
         if !recent.is_empty() {
-            self.play_tracks(None, recent, 0);
+            self.play_tracks(None, recent, 0, cx);
         }
     }
 
@@ -327,7 +358,10 @@ impl MarkifyApp {
     }
 
     pub fn play_upcoming(&mut self, i: usize, cx: &mut Context<Self>) {
-        self.send(Command::PlayUpcoming(i));
+        if !self.can_play(cx) {
+            return;
+        }
+        self.send(Command::PlayQueued(i));
         self.queue_sel.clear();
         cx.notify();
     }
@@ -336,7 +370,7 @@ impl MarkifyApp {
         if from == to {
             return;
         }
-        self.send(Command::MoveUpcoming { from, to });
+        self.send(Command::MoveQueued { from, to });
         self.queue_sel.single(to);
         cx.notify();
     }
@@ -347,7 +381,7 @@ impl MarkifyApp {
             return;
         }
         let n = indices.len();
-        self.send(Command::RemoveUpcoming(indices));
+        self.send(Command::RemoveQueuedMany(indices));
         let cursor = self.queue_sel.cursor;
         self.queue_sel.clear();
         if let Some(c) = cursor {
@@ -377,7 +411,7 @@ impl MarkifyApp {
                 let manual = self.now.manual;
                 self.place_tracks(tracks, Placement::Last, None, cx);
                 for k in 0..n {
-                    self.send(Command::MoveUpcoming { from: manual + k, to: at + k });
+                    self.send(Command::MoveQueued { from: manual + k, to: at + k });
                 }
             }
             _ => self.place_tracks(tracks, Placement::Last, None, cx),
