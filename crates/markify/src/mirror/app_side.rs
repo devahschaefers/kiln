@@ -1,0 +1,423 @@
+//! The app's side of the library mirror: where the database lives, a sync on
+//! a background thread with progress for the UI, and a core `Source` that
+//! answers from the mirror and asks Spotify only for what the mirror can't.
+//!
+//! From docs/library-integration/app_side.rs (library 9bb58af). Changed
+//! here: `MirrorSource::playlist` asks Spotify when the mirror holds a
+//! playlist with no rows but a non-zero count (its items fetch failed).
+
+use super::live_source::LiveLibrarySource;
+use markify_core::api::Live;
+use markify_core::model::{self as core, AlbumKind, Art};
+use markify_core::source::Source;
+use markify_library::{
+    AlbumSort, AlbumSummary, ArtistSummary, Image, Library, LikedSort, PlaylistSummary, SortDir,
+    SyncOptions, SyncProgress, SyncReport, TrackRow,
+};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+
+/// `~/Library/Application Support/markify/library.sqlite3`: next to
+/// librespot's credentials, but its own file
+pub fn library_path() -> PathBuf {
+    markify_core::session::support_dir().join("library.sqlite3")
+}
+
+// ---- Sync on a background thread ------------------------------------------
+
+/// What the sync thread tells the UI
+#[derive(Debug)]
+pub enum SyncEvent {
+    /// After every page: phase, done / total, the playlist being read
+    Progress(SyncProgress),
+    /// Finished (or stopped: a cancelled or failed sync resumes next time)
+    Done(Result<SyncReport, String>),
+}
+
+pub struct SyncHandle {
+    /// Set it to stop the sync at the next page
+    pub cancel: Arc<AtomicBool>,
+    pub events: mpsc::Receiver<SyncEvent>,
+    pub thread: JoinHandle<()>,
+}
+
+/// Sync the library at `path` from Spotify on its own thread, with its own
+/// database connection. The UI keeps reading through its own `Library`
+/// meanwhile (WAL: readers never wait for the writer).
+///
+/// `connect` runs on the sync thread, so a slow login never blocks the UI.
+pub fn start_sync(
+    path: PathBuf,
+    connect: impl FnOnce() -> anyhow::Result<Live> + Send + 'static,
+) -> SyncHandle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, events) = mpsc::channel();
+    let thread = {
+        let cancel = cancel.clone();
+        std::thread::Builder::new()
+            .name("library-sync".into())
+            .spawn(move || {
+                let result = (|| -> anyhow::Result<SyncReport> {
+                    let mut lib = Library::open(&path)?;
+                    let source = LiveLibrarySource::new(connect()?);
+                    let opts = SyncOptions {
+                        cancel: Some(cancel),
+                        ..Default::default()
+                    };
+                    Ok(lib.sync_typed(&source, &opts, &mut |p| {
+                        let _ = tx.send(SyncEvent::Progress(p.clone()));
+                    })?)
+                })();
+                if let Ok(r) = &result {
+                    for w in &r.warnings {
+                        log::warn!("[library] {w}");
+                    }
+                }
+                let _ = tx.send(SyncEvent::Done(result.map_err(|e| format!("{e:#}"))));
+            })
+            .expect("spawn the library sync thread")
+    };
+    SyncHandle {
+        cancel,
+        events,
+        thread,
+    }
+}
+
+// ---- The UI's source: the mirror first ------------------------------------
+
+/// A core `Source` that answers from the local mirror: Home, the sidebar,
+/// Liked Songs, saved albums and stored playlists come from SQLite in
+/// microseconds, offline. Catalog search, artist pages, and anything the
+/// mirror doesn't have yet (or before the first sync finishes) go to `live`.
+pub struct MirrorSource {
+    lib: Mutex<Library>,
+    live: Arc<dyn Source>,
+    /// A sync has finished at least once (so an empty list means empty)
+    ready: AtomicBool,
+}
+
+impl MirrorSource {
+    pub fn open(path: &Path, live: Arc<dyn Source>) -> markify_library::Result<Self> {
+        let lib = Library::open(path)?;
+        let ready = lib.stats()?.last_sync_at.is_some();
+        Ok(MirrorSource {
+            lib: Mutex::new(lib),
+            live,
+            ready: AtomicBool::new(ready),
+        })
+    }
+
+    /// Call when a sync reports `Done(Ok(_))`, then reload the views
+    pub fn mark_synced(&self) {
+        self.ready.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Relaxed)
+    }
+
+    /// For what the trait doesn't cover: the palette's library search,
+    /// `liked_uris` for heart columns, `home()`, `record_play`
+    pub fn library(&self) -> MutexGuard<'_, Library> {
+        self.lib.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Source for MirrorSource {
+    fn me(&self) -> anyhow::Result<core::User> {
+        self.live.me()
+    }
+
+    fn playlists(&self) -> anyhow::Result<Vec<core::Playlist>> {
+        if !self.is_ready() {
+            return self.live.playlists();
+        }
+        Ok(self
+            .library()
+            .library_playlists()?
+            .into_iter()
+            .map(|p| playlist(p, Vec::new()))
+            .collect())
+    }
+
+    fn saved_albums(&self) -> anyhow::Result<Vec<core::Album>> {
+        if !self.is_ready() {
+            return self.live.saved_albums();
+        }
+        Ok(self
+            .library()
+            .saved_albums(AlbumSort::DateAdded, 0, u32::MAX)?
+            .into_iter()
+            .map(|a| album(a, Vec::new()))
+            .collect())
+    }
+
+    fn followed_artists(&self) -> anyhow::Result<Vec<core::Artist>> {
+        if !self.is_ready() {
+            return self.live.followed_artists();
+        }
+        Ok(self
+            .library()
+            .followed_artists()?
+            .into_iter()
+            .map(artist)
+            .collect())
+    }
+
+    fn recently_played(&self) -> anyhow::Result<Vec<core::Track>> {
+        if !self.is_ready() {
+            return self.live.recently_played();
+        }
+        Ok(self
+            .library()
+            .recently_played(50)?
+            .into_iter()
+            .map(|p| track(p.track))
+            .collect())
+    }
+
+    fn playlist(&self, uri: &str) -> anyhow::Result<core::Playlist> {
+        if self.is_ready() {
+            let lib = self.library();
+            if let Some(page) = lib.playlist_page(uri, u32::MAX)? {
+                // Items not mirrored yet (the sync is still on its way): ask Spotify.
+                // Nor when it has no rows but Spotify counts some: its items
+                // fetch failed (404/403), and the library still calls that
+                // complete (fix in the library: TODO.md)
+                let failed = page.tracks.is_empty() && page.playlist.total_tracks > 0;
+                if page.complete && !failed {
+                    let tracks = page.tracks.into_iter().map(track).collect();
+                    return Ok(playlist(page.playlist, tracks));
+                }
+            }
+        }
+        self.live.playlist(uri)
+    }
+
+    fn album(&self, uri: &str) -> anyhow::Result<core::Album> {
+        if let Some(page) = self.library().album(uri)? {
+            if page.complete {
+                let tracks = page.tracks.into_iter().map(track).collect();
+                return Ok(album(page.album, tracks));
+            }
+        }
+        self.live.album(uri)
+    }
+
+    /// The catalog's page (top tracks, discography). `library().artist(uri)`
+    /// has the owner's own tracks and albums by them, for a "In your
+    /// library" section.
+    fn artist(&self, uri: &str) -> anyhow::Result<core::ArtistPage> {
+        self.live.artist(uri)
+    }
+
+    /// The catalog. The palette searches the library with `library().search(..)`.
+    fn search(&self, query: &str) -> anyhow::Result<core::SearchResults> {
+        self.live.search(query)
+    }
+
+    fn made_for_you(&self) -> anyhow::Result<Vec<core::Playlist>> {
+        if !self.is_ready() {
+            return self.live.made_for_you();
+        }
+        Ok(self
+            .library()
+            .made_for_you(50)?
+            .into_iter()
+            .map(|p| playlist(p, Vec::new()))
+            .collect())
+    }
+
+    fn liked_preview(&self, limit: usize) -> anyhow::Result<(usize, Vec<core::Track>)> {
+        if !self.is_ready() {
+            return self.live.liked_preview(limit);
+        }
+        let lib = self.library();
+        let count = lib.liked_count()? as usize;
+        let tracks = lib
+            .liked_songs(LikedSort::DateAdded, SortDir::Desc, 0, limit as u32)?
+            .into_iter()
+            .map(track)
+            .collect();
+        Ok((count, tracks))
+    }
+}
+
+// ---- The library's rows as core's model ------------------------------------
+
+fn art(images: &[Image]) -> Art {
+    if images.is_empty() {
+        Art::None
+    } else {
+        Art::Urls(images.iter().map(|i| (i.url.clone(), i.width)).collect())
+    }
+}
+
+fn artist_refs(v: &[markify_library::ArtistRef]) -> Vec<core::ArtistRef> {
+    v.iter()
+        .map(|a| core::ArtistRef {
+            uri: a.uri.clone(),
+            name: a.name.clone(),
+        })
+        .collect()
+}
+
+pub fn track(t: TrackRow) -> core::Track {
+    core::Track {
+        artists: artist_refs(&t.artists),
+        album: t
+            .album
+            .map(|a| core::AlbumRef {
+                art: art(&a.images),
+                uri: a.uri,
+                name: a.name,
+            })
+            .unwrap_or(core::AlbumRef {
+                uri: String::new(),
+                name: String::new(),
+                art: Art::None,
+            }),
+        duration_ms: t.duration_ms,
+        explicit: t.explicit,
+        track_number: t.track_number,
+        disc_number: t.disc_number,
+        playable: t.playable,
+        uri: t.uri,
+        name: t.name,
+    }
+}
+
+pub fn album(a: AlbumSummary, tracks: Vec<core::Track>) -> core::Album {
+    core::Album {
+        artists: artist_refs(&a.artists),
+        art: art(&a.images),
+        kind: match a.album_type.as_deref() {
+            Some("single") => AlbumKind::Single,
+            Some("ep") => AlbumKind::Ep,
+            Some("compilation") => AlbumKind::Compilation,
+            _ => AlbumKind::Album,
+        },
+        year: a.year,
+        total_tracks: a.total_tracks,
+        tracks,
+        label: a.label,
+        uri: a.uri,
+        name: a.name,
+    }
+}
+
+pub fn artist(a: ArtistSummary) -> core::Artist {
+    core::Artist {
+        art: art(&a.images),
+        uri: a.uri,
+        name: a.name,
+        followers: a.followers,
+        genres: a.genres,
+    }
+}
+
+pub fn playlist(p: PlaylistSummary, tracks: Vec<core::Track>) -> core::Playlist {
+    core::Playlist {
+        art: art(&p.images),
+        owner: p.owner_name,
+        description: p.description,
+        track_count: p.total_tracks,
+        tracks,
+        uri: p.uri,
+        name: p.name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use markify_library::fake::{synthetic, FakeClient, FakeSpotify, SyntheticSpec};
+    use markify_library::LIKED_SONGS;
+
+    /// Stands in for Spotify: fails loudly if the mirror should have answered
+    struct NoLive;
+    impl Source for NoLive {
+        fn me(&self) -> anyhow::Result<core::User> {
+            Ok(core::User::default())
+        }
+        fn playlists(&self) -> anyhow::Result<Vec<core::Playlist>> {
+            anyhow::bail!("live playlists")
+        }
+        fn saved_albums(&self) -> anyhow::Result<Vec<core::Album>> {
+            anyhow::bail!("live saved albums")
+        }
+        fn followed_artists(&self) -> anyhow::Result<Vec<core::Artist>> {
+            anyhow::bail!("live artists")
+        }
+        fn recently_played(&self) -> anyhow::Result<Vec<core::Track>> {
+            anyhow::bail!("live recent")
+        }
+        fn playlist(&self, uri: &str) -> anyhow::Result<core::Playlist> {
+            anyhow::bail!("live playlist {uri}")
+        }
+        fn album(&self, uri: &str) -> anyhow::Result<core::Album> {
+            anyhow::bail!("live album {uri}")
+        }
+        fn artist(&self, uri: &str) -> anyhow::Result<core::ArtistPage> {
+            anyhow::bail!("live artist {uri}")
+        }
+        fn search(&self, q: &str) -> anyhow::Result<core::SearchResults> {
+            anyhow::bail!("live search {q}")
+        }
+    }
+
+    #[test]
+    fn the_ui_reads_the_mirror() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        let api = FakeSpotify::new(synthetic(&SyntheticSpec {
+            tracks: 400,
+            playlists: 20,
+            saved_albums: 10,
+            followed_artists: 10,
+            plays: 20,
+            ..Default::default()
+        }));
+
+        // Before any sync, everything goes to Spotify
+        let ui = MirrorSource::open(&path, Arc::new(NoLive)).unwrap();
+        assert!(!ui.is_ready());
+        assert!(ui.playlists().is_err());
+
+        // A sync on another connection (here inline; the app uses start_sync)
+        let mut writer = Library::open(&path).unwrap();
+        writer
+            .sync_typed(&FakeClient(&api), &SyncOptions::default(), &mut |_| {})
+            .unwrap();
+        ui.mark_synced();
+
+        let pls = ui.playlists().unwrap();
+        assert_eq!(pls.len(), 20);
+        let first = ui.playlist(&pls[0].uri).unwrap();
+        assert!(!first.tracks.is_empty());
+        assert!(
+            first.tracks.len() <= first.track_count as usize,
+            "episodes and gone tracks aren't rows"
+        );
+        let albums = ui.saved_albums().unwrap();
+        assert_eq!(albums.len(), api.lib().saved_albums.len());
+        let a = ui.album(&albums[0].uri).unwrap();
+        assert_eq!(a.tracks.len() as u32, a.total_tracks);
+        let (count, preview) = ui.liked_preview(4).unwrap();
+        assert_eq!(count, api.lib().liked.len());
+        assert_eq!(preview.len(), 4);
+        let liked = ui.playlist(LIKED_SONGS).unwrap();
+        assert_eq!(liked.tracks.len(), count);
+        assert_eq!(
+            ui.followed_artists().unwrap().len(),
+            api.lib().followed.len()
+        );
+        assert!(!ui.recently_played().unwrap().is_empty());
+        // Not in the mirror: Spotify
+        assert!(ui.album("spotify:album:notsaved").is_err());
+        assert!(ui.search("x").is_err());
+    }
+}

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 hearth = { path = "../hearth" }
 markify-core = { path = "../markify-core" }
+markify-library = { path = "../markify-library" }
 gpui-kit.workspace = true
 anyhow.workspace = true
 log.workspace = true
@@ -15,6 +16,11 @@ env_logger = "0.11"
 futures = "0.3"
 gpui-pre = { version = "=0.3.11", optional = true, features = ["test-support"] }
 gpui-pre-platform = { version = "=0.3.11", optional = true, features = ["test-support"] }
+
+[dev-dependencies]
+# The mirror's tests sync from the library's fake Spotify
+markify-library = { path = "../markify-library", features = ["fake"] }
+tempfile = "3"
 
 [features]
 # Debug aid: MARKIFY_SHOT=<file.png> saves the window's frame and quits (no screen-recording permission needed)
