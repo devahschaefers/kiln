@@ -552,7 +552,13 @@ impl LyricsView {
                 Some(track) => self.fetch(track, fixture, cx),
             }
         } else {
+            // A seek, or play and pause, is input too, whichever key or
+            // device it came from: the bar comes back for it
+            let (jumps, was_playing) = (self.clock.jumps(), self.clock.playing());
             self.clock.report(now, position_ms, playing);
+            if self.clock.jumps() != jumps || playing != was_playing {
+                self.last_input = now;
+            }
         }
 
         // The bar stays while paused, while the page isn't a song's lines,
