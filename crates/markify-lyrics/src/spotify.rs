@@ -30,7 +30,7 @@ fn words_from_syllables(line_text: &str, syllables: &[Value], line_start: u32) -
     let chars: Vec<char> = line_text.chars().collect();
     let mut at = 0usize;
     let mut space_pending = false;
-    for s in syllables {
+    for s in syllables.iter().take(limits::WORDS_PER_LINE * 4) {
         let Some(start) = ms(s.get("startTimeMs")) else { return Vec::new() };
         let end = ms(s.get("endTimeMs")).filter(|e| *e > start);
         let text: String = if let Some(t) = s.get("text").or_else(|| s.get("chars")).or_else(|| s.get("word")).and_then(Value::as_str) {
@@ -111,7 +111,7 @@ pub fn parse(body: &[u8]) -> Result<Raw> {
     }
 
     let mut any_words = false;
-    for l in lyrics.get("lines").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+    for l in lyrics.get("lines").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]).iter().take(limits::LINES) {
         let text = l.get("words").and_then(Value::as_str).unwrap_or("").trim().to_string();
         let start = if sync == SyncKind::Unsynced { None } else { ms(l.get("startTimeMs")) };
         let end = ms(l.get("endTimeMs")).filter(|e| *e > 0);

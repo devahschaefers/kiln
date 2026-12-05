@@ -38,6 +38,51 @@ pub enum LineKind {
 /// it before anything is added to it.
 pub const MAX_MS: u32 = 24 * 60 * 60 * 1000;
 
+/// What a source may hand over. Real lyrics sit far inside every one of
+/// these. They are here so that a mangled or hostile record costs a bounded
+/// amount of work and memory: lyrics records are crowd-sourced.
+pub mod limits {
+    /// A whole document: LRC text or a lyricsfile. A long, word-timed song
+    /// is about 70 KB.
+    pub const DOC_BYTES: usize = 256 * 1024;
+    /// Lines in a song
+    pub const LINES: usize = 4000;
+    /// One line of LRC as written, stamps and all
+    pub const LRC_LINE_BYTES: usize = 16 * 1024;
+    /// Stamps in front of one LRC line (a chorus written once, timed often)
+    pub const STAMPS_PER_LINE: usize = 32;
+    /// The text of one line, in characters
+    pub const LINE_CHARS: usize = 600;
+    /// Half the characters: text cut to [`LINE_CHARS`] can't hold more
+    pub const WORDS_PER_LINE: usize = 300;
+    pub const SYLLABLES_PER_WORD: usize = 32;
+    /// How deep the brackets of a lyricsfile may nest. Its own shape needs
+    /// none; the YAML reader's time grows with the square of the depth.
+    pub const NESTING: usize = 32;
+}
+
+/// The start of `text`, at most `bytes` long, cut at a character boundary
+pub fn head(text: &str, bytes: usize) -> &str {
+    if text.len() <= bytes {
+        return text;
+    }
+    let mut end = bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Cut `text` to at most `chars` characters
+pub fn clip(text: &mut String, chars: usize) {
+    if text.len() <= chars {
+        return;
+    }
+    if let Some((at, _)) = text.char_indices().nth(chars) {
+        text.truncate(at);
+    }
+}
+
 /// Stepping back from further into a line than this restarts the line; from
 /// nearer its start it goes to the line before
 pub const RESTART_AFTER_MS: f64 = 1500.0;

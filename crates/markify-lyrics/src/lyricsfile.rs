@@ -58,9 +58,32 @@ fn spacing_from_line(line: &str, words: &[String]) -> Option<Vec<bool>> {
     Some(out)
 }
 
+/// How deep the document's `[` and `{` nest, counted without reading it as
+/// YAML (so a bracket inside a quoted string counts too). A real lyricsfile
+/// is written without any; a song's text adds one here and there.
+fn nesting(doc: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    for b in doc.bytes() {
+        match b {
+            b'[' | b'{' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
 /// Read a lyricsfile. Word timing makes it [`SyncKind::Word`], line times
-/// alone [`SyncKind::Line`], neither [`SyncKind::Unsynced`].
+/// alone [`SyncKind::Line`], neither [`SyncKind::Unsynced`]. A document past
+/// the [`limits`] is refused before the YAML reader sees it: that reader's
+/// time grows with the square of the nesting depth.
 pub fn parse(doc: &str, provider: &str) -> Result<Raw> {
+    anyhow::ensure!(doc.len() <= limits::DOC_BYTES, "lyricsfile: {} KB is too large", doc.len() / 1024);
+    let deepest = nesting(doc);
+    anyhow::ensure!(deepest <= limits::NESTING, "lyricsfile: brackets nest {deepest} deep");
     let root: Value = serde_yaml::from_str(doc).context("lyricsfile: not YAML")?;
     let mut raw = Raw::new(SyncKind::Unsynced, provider);
     if let Some(meta) = root.get("metadata") {
@@ -69,7 +92,7 @@ pub fn parse(doc: &str, provider: &str) -> Result<Raw> {
     }
     let lines = root.get("lines").and_then(Value::as_sequence).cloned().unwrap_or_default();
     let (mut timed_lines, mut timed_words) = (0, 0);
-    for l in &lines {
+    for l in lines.iter().take(limits::LINES) {
         let line_text = text(l.get("text"));
         let start = ms(l.get("start_ms"));
         let end = ms(l.get("end_ms")).filter(|e| start.is_some_and(|s| *e > s));
@@ -78,7 +101,7 @@ pub fn parse(doc: &str, provider: &str) -> Result<Raw> {
         let read: Vec<(String, u32, Option<u32>)> = l
             .get("words")
             .and_then(Value::as_sequence)
-            .map(|ws| ws.iter().filter_map(|w| Some((text(w.get("text")), ms(w.get("start_ms"))?, ms(w.get("end_ms"))))).collect())
+            .map(|ws| ws.iter().take(limits::WORDS_PER_LINE).filter_map(|w| Some((text(w.get("text")), ms(w.get("start_ms"))?, ms(w.get("end_ms"))))).collect())
             .unwrap_or_default();
         let read: Vec<_> = read.into_iter().filter(|(t, _, _)| !t.trim().is_empty()).collect();
         let texts: Vec<String> = read.iter().map(|(t, _, _)| t.clone()).collect();

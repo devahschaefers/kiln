@@ -6,7 +6,8 @@
 //! absurd.
 
 use markify_lyrics::assemble::{assemble, Raw};
-use markify_lyrics::{lrc, lyricsfile, spotify, Lyrics, MAX_MS};
+use markify_lyrics::{limits, lrc, lyricsfile, spotify, Lyrics, MAX_MS};
+use std::time::{Duration, Instant};
 
 /// A small deterministic generator, so a failure can be replayed by seed
 struct Rng(u64);
@@ -312,4 +313,165 @@ fn generated_spotify_replies_never_panic() {
         }
     }
     assert!(parsed > 2000, "most generated replies are valid JSON ({parsed})");
+}
+
+/// A record sized to cost time, not to trip an overflow: each of these took
+/// seconds, or would have, before the parsers had limits. The work happens
+/// on a background thread, but a thread pinned for a minute is still a
+/// thread lost. The bound is loose enough for a debug build on a busy
+/// machine and far below what the quadratic paths took.
+const QUICK: Duration = Duration::from_secs(2);
+
+fn timed<T>(what: &str, run: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let out = run();
+    let took = started.elapsed();
+    assert!(took < QUICK, "{what}: took {took:?}");
+    out
+}
+
+/// Whatever the parser made of it, the song handed on is of a bounded size
+fn bounded(lyrics: &Lyrics, what: &str) {
+    assert!(lyrics.lines.len() <= limits::LINES * 2, "{what}: {} lines", lyrics.lines.len());
+    for line in &lyrics.lines {
+        assert!(line.text.chars().count() <= limits::LINE_CHARS, "{what}: a line of {} characters", line.text.chars().count());
+        assert!(line.words.len() <= limits::WORDS_PER_LINE, "{what}: a line of {} words", line.words.len());
+        for w in &line.words {
+            assert!(w.syllables.len() <= limits::SYLLABLES_PER_WORD, "{what}: a word of {} syllables", w.syllables.len());
+        }
+    }
+}
+
+#[test]
+fn deeply_nested_lyricsfiles_are_refused_at_once() {
+    // The YAML reader's time grows with the square of the depth: 40,000
+    // levels took 2 s in a release build
+    let nested = [
+        ("brackets", "[".repeat(200_000)),
+        ("brackets under lines", format!("lines: {}", "[".repeat(40_000))),
+        ("braces", "{a: ".repeat(60_000)),
+        ("brackets across lines", "[\n".repeat(100_000)),
+        ("mixed", "[{".repeat(100_000)),
+    ];
+    for (what, doc) in &nested {
+        let read = timed(what, || lyricsfile::parse(doc, "t"));
+        assert!(read.is_err(), "{what}: read a document nested that deep");
+    }
+    // As deep as the limit, and closed again: read like any other
+    let shallow = format!("lines: {}{}", "[".repeat(limits::NESTING), "]".repeat(limits::NESTING));
+    assert!(timed("at the limit", || lyricsfile::parse(&shallow, "t")).is_ok());
+    // A song's own brackets don't add up to depth
+    let labels: String = (0..200).map(|i| format!("- text: '[Verse {i}] (oh) {{sic}}'\n  start_ms: {}\n", i * 1000)).collect();
+    let raw = lyricsfile::parse(&format!("lines:\n{labels}"), "t").expect("a song with section labels");
+    assert_eq!(raw.lines.len(), 200);
+}
+
+#[test]
+fn other_costly_yaml_is_quick_too() {
+    let mut laughs = String::from("a0: &a0 [x, x, x, x, x, x, x, x, x]\n");
+    for i in 1..30 {
+        let p = i - 1;
+        laughs.push_str(&format!("a{i}: &a{i} [*a{p}, *a{p}, *a{p}, *a{p}, *a{p}, *a{p}, *a{p}, *a{p}, *a{p}]\n"));
+    }
+    laughs.push_str("lines: *a29\n");
+    let docs = [
+        ("dashes", "- ".repeat(100_000)),
+        ("dashes on lines", "-\n".repeat(120_000)),
+        ("an indent ladder", (0..700).map(|i| format!("{}a:\n", " ".repeat(i))).collect()),
+        ("question marks", "? ".repeat(100_000)),
+        ("keys on one line", "a: ".repeat(60_000)),
+        ("quotes", format!("lines:\n- text: '{}'", "x' '".repeat(60_000))),
+        ("escapes", format!("lines:\n- text: \"{}\"", "\\u00e9".repeat(40_000))),
+        ("aliases of aliases", laughs),
+    ];
+    for (what, doc) in &docs {
+        assert!(doc.len() <= limits::DOC_BYTES, "{what}: the test document is over the size limit");
+        if let Ok(raw) = timed(what, || lyricsfile::parse(doc, "t")) {
+            let lyrics = timed(what, || assemble(raw, Some(200_000)));
+            bounded(&lyrics, what);
+        }
+    }
+}
+
+#[test]
+fn an_oversized_lyricsfile_is_refused_and_a_long_song_is_not() {
+    let song = |lines: usize| {
+        let mut doc = String::from("version: '1.0'\nlines:\n");
+        for l in 0..lines {
+            doc.push_str(&format!("- text: one two three four five six seven eight nine ten eleven twelve\n  start_ms: {}\n  words:\n", l * 3000));
+            for w in 0..12 {
+                doc.push_str(&format!("  - text: 'word{w} '\n    start_ms: {}\n", l * 3000 + w * 200));
+            }
+        }
+        doc
+    };
+    // 400 lines of twelve timed words: several times a real long song
+    let long = song(400);
+    assert!(long.len() > 200_000 && long.len() <= limits::DOC_BYTES);
+    let raw = timed("a long song", || lyricsfile::parse(&long, "t")).expect("a long song reads");
+    assert_eq!(raw.lines.len(), 400);
+    assert!(raw.lines.iter().all(|l| l.words.len() == 12));
+    exercise(raw, Some(1_300_000), "a long song");
+
+    let huge = song(600);
+    assert!(huge.len() > limits::DOC_BYTES);
+    assert!(timed("an oversized file", || lyricsfile::parse(&huge, "t")).is_err());
+}
+
+#[test]
+fn a_line_of_twenty_thousand_words_costs_nothing() {
+    // 2.2 s in a debug build before: each word's end was searched for from
+    // the front of the line
+    let words: String = (0..20_000).map(|i| format!("<00:{:02}.{:02}>w{i} ", i / 100 % 60, i % 100)).collect();
+    let doc = format!("[00:01.00]{words}");
+    let raw = timed("20,000 words", || lrc::parse(&doc, "t"));
+    assert_eq!(raw.lines.len(), 1);
+    assert_eq!(raw.lines[0].words.len(), limits::WORDS_PER_LINE);
+    let lyrics = timed("20,000 words", || assemble(raw, Some(200_000)));
+    bounded(&lyrics, "20,000 words");
+
+    // In a lyricsfile too
+    let mut file = String::from("lines:\n- text: x\n  start_ms: 1000\n  words:\n");
+    for i in 0..6_000 {
+        file.push_str(&format!("  - text: 'w '\n    start_ms: {}\n", 1000 + i));
+    }
+    let raw = timed("6,000 words", || lyricsfile::parse(&file, "t")).expect("reads");
+    assert!(raw.lines[0].words.len() <= limits::WORDS_PER_LINE);
+    bounded(&timed("6,000 words", || assemble(raw, Some(200_000))), "6,000 words");
+}
+
+#[test]
+fn a_word_ends_at_the_next_later_stamp() {
+    // What the search for each word's end has to keep saying, now that it
+    // runs once from the right
+    let raw = lrc::parse("[00:10.00]<00:10.00>one <00:11.00>two <00:11.00>three <00:09.00>four <00:13.00>five<00:14.00>", "t");
+    let ends: Vec<(u32, u32)> = raw.lines[0].words.iter().map(|w| (w.start, w.end)).collect();
+    assert_eq!(ends, [(10_000, 11_000), (11_000, 13_000), (11_000, 13_000), (9_000, 13_000), (13_000, 14_000)]);
+}
+
+#[test]
+fn stray_brackets_and_stacked_stamps_stay_small() {
+    let docs = [
+        // Every `<` used to search for its `>` to the end of the line
+        ("angle brackets", format!("[00:01.00]{}>", "<".repeat(200_000))),
+        ("unclosed stamps", format!("[00:01.00]{}", "<00:01.00".repeat(28_000))),
+        ("square brackets", "[".repeat(250_000)),
+        // One body, stamped thousands of times, used to be copied for each stamp
+        ("stamps on a long line", format!("{}{}", "[00:01.00]".repeat(1_000), "word ".repeat(48_000))),
+        ("stamps and word stamps", (0..16).map(|_| format!("{}{}\n", "[00:01.00]".repeat(800), (0..700).map(|i| format!("<00:{:02}.00>w ", i % 60)).collect::<String>())).collect()),
+        ("short lines", (0..60_000).map(|i| format!("[{}:00]x\n", i % 99)).collect()),
+        ("one long plain line", "word ".repeat(50_000)),
+        ("long lines", (0..4_000).map(|i| format!("[{:02}:{:02}.00]{}\n", i / 60 % 99, i % 60, "ab ".repeat(400))).collect()),
+        ("syllables", format!("[00:01.00]{}", (0..5_000).map(|i| format!("<00:{:02}.00>a", i % 60)).collect::<String>())),
+    ];
+    for (what, doc) in &docs {
+        let raw = timed(what, || lrc::parse(doc, "t"));
+        assert!(raw.lines.len() <= limits::LINES, "{what}: {} lines", raw.lines.len());
+        let held: usize = raw.lines.iter().map(|l| l.text.len() + l.words.iter().map(|w| w.text.len()).sum::<usize>()).sum();
+        assert!(held <= 4 * doc.len().max(1024), "{what}: {} KB held for a {} KB document", held / 1024, doc.len() / 1024);
+        let lyrics = timed(what, || assemble(raw, Some(200_000)));
+        bounded(&lyrics, what);
+        let plain = timed(what, || assemble(lrc::parse_plain(doc, "t"), None));
+        bounded(&plain, what);
+    }
 }

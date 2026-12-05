@@ -212,9 +212,35 @@ fn sanitize(lines: &mut Vec<RawLine>, duration_ms: Option<u32>) {
     }
 }
 
+/// Hold whatever a parser read to the [`limits`]: this many lines, lines
+/// this long, this many words. Everything after this point, the page
+/// included, works on a song of a bounded size.
+fn bound(lines: &mut Vec<RawLine>) {
+    lines.truncate(limits::LINES);
+    for l in lines.iter_mut() {
+        clip(&mut l.text, limits::LINE_CHARS);
+        l.words.truncate(limits::WORDS_PER_LINE);
+        // Words that together, with the spaces between them, run past the
+        // line's length go too
+        let mut room = limits::LINE_CHARS + 1;
+        let fit = l.words.iter().take_while(|w| {
+            let n = w.text.chars().count() + 1;
+            let fits = n <= room;
+            room = room.saturating_sub(n);
+            fits
+        });
+        let fit = fit.count();
+        l.words.truncate(fit);
+        for w in &mut l.words {
+            w.syllables.truncate(limits::SYLLABLES_PER_WORD);
+        }
+    }
+}
+
 /// Build the finished lyrics. `duration_ms` is the track's length when known.
 pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
     let Raw { sync, lines: mut raw_lines, provider, language, rtl, instrumental, colors } = raw;
+    bound(&mut raw_lines);
     // Only Spotify says which way a song reads. For the rest, the lines
     // say it themselves: most of them start with a right-to-left letter.
     let worded = raw_lines.iter().filter(|l| l.text.chars().any(char::is_alphabetic)).count();

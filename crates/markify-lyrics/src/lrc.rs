@@ -79,27 +79,26 @@ fn enhanced(text: &str, line_start: u32, offset: i64) -> Option<(Vec<Word>, Opti
         match rest.find('<') {
             Some(open) => {
                 let before = &rest[..open];
-                let Some(close) = rest[open..].find('>') else {
-                    pieces.push((pending.take(), rest.to_string()));
-                    break;
-                };
-                let inside = &rest[open + 1..open + close];
-                match stamp(inside) {
-                    Some(ms) => {
+                // A stamp is short, so its `>` is near: looking no further
+                // keeps a line of stray `<` from being searched to its end
+                // once for each of them
+                let near = &rest.as_bytes()[open..rest.len().min(open + STAMP_BYTES + 2)];
+                let close = near.iter().position(|b| *b == b'>');
+                match close.and_then(|close| stamp(&rest[open + 1..open + close]).map(|ms| (ms, close))) {
+                    Some((ms, close)) => {
                         if !before.is_empty() || pending.is_some() {
                             pieces.push((pending.take(), before.to_string()));
                         }
                         pending = Some(apply_offset(ms, offset));
                         found = true;
+                        rest = &rest[open + close + 1..];
                     }
                     // Not a stamp ("<3"): the bracket is text
                     None => {
                         pieces.push((pending.take(), rest[..open + 1].to_string()));
                         rest = &rest[open + 1..];
-                        continue;
                     }
                 }
-                rest = &rest[open + close + 1..];
             }
             None => {
                 pieces.push((pending.take(), rest.to_string()));
@@ -117,7 +116,7 @@ fn enhanced(text: &str, line_start: u32, offset: i64) -> Option<(Vec<Word>, Opti
     let mut words: Vec<Word> = Vec::new();
     let mut starts: Vec<u32> = Vec::new();
     let mut after_space = true;
-    for (at, text) in pieces {
+    'pieces: for (at, text) in pieces {
         let mut time = at;
         let leading_space = text.starts_with(char::is_whitespace);
         let trailing_space = text.ends_with(char::is_whitespace);
@@ -125,19 +124,24 @@ fn enhanced(text: &str, line_start: u32, offset: i64) -> Option<(Vec<Word>, Opti
         for (i, chunk) in chunks.iter().enumerate() {
             let new_word = after_space || leading_space || i > 0;
             let start = time.take();
+            if (new_word || words.is_empty()) && words.len() >= limits::WORDS_PER_LINE {
+                // No real line is this long: the rest is dropped
+                break 'pieces;
+            }
             if new_word || words.is_empty() {
                 let s = start.or(starts.last().copied()).unwrap_or(line_start);
                 starts.push(s);
                 words.push(Word { text: chunk.to_string(), start: s, end: s, syllables: Vec::new(), space_before: !words.is_empty() });
             } else if let Some(w) = words.last_mut() {
                 match start {
-                    Some(s) => {
+                    Some(s) if w.syllables.len() < limits::SYLLABLES_PER_WORD => {
                         if w.syllables.is_empty() {
                             w.syllables.push(Syllable { text: w.text.clone(), start: w.start, end: s });
                         }
                         w.syllables.push(Syllable { text: chunk.to_string(), start: s, end: s });
                         w.text.push_str(chunk);
                     }
+                    Some(_) => w.text.push_str(chunk),
                     None => w.text.push_str(chunk),
                 }
             }
@@ -159,13 +163,16 @@ fn enhanced(text: &str, line_start: u32, offset: i64) -> Option<(Vec<Word>, Opti
         }
     }
     let last_end = trailing.unwrap_or_else(|| marks.last().copied().unwrap_or(line_start).saturating_add(600));
-    let next_after = |t: u32, marks: &[u32]| marks.iter().copied().find(|m| *m > t).unwrap_or(last_end.max(t.saturating_add(1)));
+    let ends = next_later(&marks, last_end);
+    let mut k = 0;
     for w in &mut words {
         if w.syllables.is_empty() {
-            w.end = next_after(w.start, &marks);
+            w.end = ends[k];
+            k += 1;
         } else {
             for s in &mut w.syllables {
-                s.end = next_after(s.start, &marks);
+                s.end = ends[k];
+                k += 1;
             }
             w.end = w.syllables.last().map(|s| s.end).unwrap_or(w.start);
         }
@@ -173,22 +180,48 @@ fn enhanced(text: &str, line_start: u32, offset: i64) -> Option<(Vec<Word>, Opti
     Some((words, trailing))
 }
 
-/// Parse LRC text. Lines without a stamp make it unsynced plain text.
+/// For each mark, the first later one in the line that is a later time, or
+/// `last_end` when none is. One pass from the right, keeping the marks that
+/// can still be someone's answer: a line of 20,000 words used to search
+/// from the front for each of them.
+fn next_later(marks: &[u32], last_end: u32) -> Vec<u32> {
+    let mut ends = vec![0; marks.len()];
+    let mut later: Vec<u32> = Vec::new();
+    for (i, mark) in marks.iter().copied().enumerate().rev() {
+        while later.last().is_some_and(|m| *m <= mark) {
+            later.pop();
+        }
+        ends[i] = later.last().copied().unwrap_or(last_end.max(mark.saturating_add(1)));
+        later.push(mark);
+    }
+    ends
+}
+
+/// The longest thing between `<` and `>` that is read as a stamp
+const STAMP_BYTES: usize = 24;
+
+/// Parse LRC text. Lines without a stamp make it unsynced plain text. Text
+/// past the [`limits`] is not read.
 pub fn parse(text: &str, provider: &str) -> Raw {
     let mut offset: i64 = 0;
     let mut lines: Vec<RawLine> = Vec::new();
     let mut plain: Vec<String> = Vec::new();
     let mut any_words = false;
 
-    for line in text.lines() {
-        let line = line.trim_end_matches('\r');
+    for line in head(text, limits::DOC_BYTES).lines() {
+        if lines.len() >= limits::LINES || plain.len() >= limits::LINES {
+            break;
+        }
+        let line = head(line.trim_end_matches('\r'), limits::LRC_LINE_BYTES);
         let (tags, body) = leading_tags(line);
         let mut stamps: Vec<u32> = Vec::new();
         let mut background = false;
         let mut body = body;
         for (i, tag) in tags.iter().enumerate() {
             if let Some(ms) = stamp(tag) {
-                stamps.push(ms);
+                if stamps.len() < limits::STAMPS_PER_LINE {
+                    stamps.push(ms);
+                }
             } else if let Some(value) = tag.strip_prefix("offset:") {
                 offset = value.trim().parse::<i64>().unwrap_or(0);
             } else if let Some(inner) = tag.strip_prefix("bg:") {
@@ -223,14 +256,22 @@ pub fn parse(text: &str, provider: &str) -> Raw {
             continue;
         }
         let (side, body) = voice(body.trim());
+        // Word stamps are read once, however many times the line is stamped
+        let timed = enhanced(body, apply_offset(stamps[0], offset), offset);
+        let text = match &timed {
+            Some((words, _)) => words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
+            None => body.trim().to_string(),
+        };
         for s in stamps {
+            if lines.len() >= limits::LINES {
+                break;
+            }
             let start = apply_offset(s, offset);
-            let mut l = RawLine { start: Some(start), text: body.trim().to_string(), side: side.unwrap_or_default(), ..Default::default() };
-            if let Some((words, end)) = enhanced(body, start, offset) {
-                l.text = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-                l.end = end;
+            let mut l = RawLine { start: Some(start), text: text.clone(), side: side.unwrap_or_default(), ..Default::default() };
+            if let Some((words, end)) = &timed {
+                l.end = *end;
                 any_words |= !words.is_empty();
-                l.words = words;
+                l.words = words.clone();
             }
             lines.push(l);
         }
@@ -250,7 +291,7 @@ pub fn parse(text: &str, provider: &str) -> Raw {
 pub fn parse_plain(text: &str, provider: &str) -> Raw {
     let mut raw = Raw::new(SyncKind::Unsynced, provider);
     // Blank lines stay: they are the breaks between stanzas
-    raw.lines = text.lines().map(str::trim).map(|l| RawLine { text: l.to_string(), ..Default::default() }).collect();
+    raw.lines = head(text, limits::DOC_BYTES).lines().take(limits::LINES).map(str::trim).map(|l| RawLine { text: l.to_string(), ..Default::default() }).collect();
     raw
 }
 
