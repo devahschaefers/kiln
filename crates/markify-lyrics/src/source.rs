@@ -10,8 +10,9 @@ use crate::model::{LineKind, Lyrics, SyncKind};
 use crate::{lrc, spotify};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The track lyrics are wanted for
@@ -418,7 +419,7 @@ impl LyricsSource for Chain {
 
 /// Bump when [`Lyrics`] or the way it is assembled changes, so old files
 /// are fetched again
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 /// A track without lyrics is asked about again after a day
 const MISS_TTL: Duration = Duration::from_secs(24 * 3600);
 /// Found lyrics are refreshed after a month (sources add timing over time)
@@ -432,11 +433,104 @@ struct CacheFile {
     lyrics: Option<Lyrics>,
 }
 
+/// The cache keeps at most this many tracks and this many bytes; past
+/// either, the oldest files go first. A word-timed song is about 20 KB, so
+/// the byte budget is the one that binds: roughly three thousand songs.
+pub const CACHE_LIMITS: Limits = Limits { files: 5000, bytes: 64 * 1024 * 1024 };
+/// A miss is a file this small (`{"version":…,"fetched":…,"lyrics":null}`)
+const MISS_BYTES: u64 = 200;
+/// The cache is tidied when a process first uses it and then every this
+/// many writes
+const PRUNE_EVERY: usize = 64;
+/// A half-written file left by a crash is removed once it is this old
+const STALE_TMP: Duration = Duration::from_secs(3600);
+
+/// How much a cache directory may hold
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+/// What [`prune`] did
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pruned {
+    /// Files past their time (a day for a miss, a month for lyrics)
+    pub expired: usize,
+    /// Files removed, oldest first, to get under the limits
+    pub evicted: usize,
+    pub kept: usize,
+    pub kept_bytes: u64,
+}
+
+/// Tidy a cache directory: remove files past their time, then the oldest
+/// until the directory is within `limits`. Ages are read from the files'
+/// modification times (a file is written once, when it is fetched), so
+/// nothing is opened. Only `*.json` and leftover `*.json.tmp` files are
+/// touched. Slow on a big directory: call it off the UI thread.
+pub fn prune(dir: &Path, now: SystemTime, limits: Limits) -> Pruned {
+    let mut out = Pruned::default();
+    let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    let mut kept: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        // A clock set back makes a file look new; that only delays its turn
+        let age = now.duration_since(modified).unwrap_or_default();
+        if name.ends_with(".json.tmp") {
+            if age > STALE_TMP {
+                std::fs::remove_file(&path).ok();
+            }
+            continue;
+        }
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let ttl = if meta.len() <= MISS_BYTES { MISS_TTL } else { HIT_TTL };
+        if age >= ttl {
+            if std::fs::remove_file(&path).is_ok() {
+                out.expired += 1;
+            }
+            continue;
+        }
+        kept.push((modified, meta.len(), path));
+    }
+    // Oldest first out, until both limits hold
+    kept.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    let mut bytes: u64 = kept.iter().map(|k| k.1).sum();
+    let mut files = kept.len();
+    for (_, size, path) in &kept {
+        if files <= limits.files && bytes <= limits.bytes {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            out.evicted += 1;
+        }
+        files -= 1;
+        bytes = bytes.saturating_sub(*size);
+    }
+    out.kept = files;
+    out.kept_bytes = bytes;
+    out
+}
+
 /// Remembers what a source said, in one small JSON file per track. Lives in
-/// the user's cache directory, never in the repository.
+/// the user's cache directory, never in the repository. The directory is
+/// tidied on a thread of its own (see [`prune`]) when the cache is first
+/// used and every [`PRUNE_EVERY`] writes after that.
 pub struct Cached<S> {
     inner: S,
     dir: PathBuf,
+    limits: Limits,
+    /// Writes since the cache was made; `usize::MAX` until its first use
+    writes: AtomicUsize,
+    pruning: Arc<AtomicBool>,
 }
 
 /// `~/Library/Caches/markify/lyrics` (or the platform's cache directory)
@@ -452,7 +546,31 @@ pub fn default_cache_dir() -> Option<PathBuf> {
 
 impl<S: LyricsSource> Cached<S> {
     pub fn new(inner: S, dir: impl Into<PathBuf>) -> Self {
-        Cached { inner, dir: dir.into() }
+        Cached { inner, dir: dir.into(), limits: CACHE_LIMITS, writes: AtomicUsize::new(usize::MAX), pruning: Arc::new(AtomicBool::new(false)) }
+    }
+
+    /// Keep the directory within `limits` instead of [`CACHE_LIMITS`]
+    pub fn limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Tidy the directory in the background, unless that is already running
+    fn tidy(&self) {
+        if self.pruning.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (dir, limits, pruning) = (self.dir.clone(), self.limits, self.pruning.clone());
+        let spawned = std::thread::Builder::new().name("lyrics-cache-prune".into()).spawn(move || {
+            let done = prune(&dir, SystemTime::now(), limits);
+            if done.expired + done.evicted > 0 {
+                log::debug!("lyrics cache: {} expired, {} evicted, {} kept ({} KB)", done.expired, done.evicted, done.kept, done.kept_bytes / 1024);
+            }
+            pruning.store(false, Ordering::SeqCst);
+        });
+        if spawned.is_err() {
+            self.pruning.store(false, Ordering::SeqCst);
+        }
     }
 
     fn path(&self, query: &TrackQuery) -> Option<PathBuf> {
@@ -494,12 +612,19 @@ impl<S: LyricsSource> LyricsSource for Cached<S> {
     }
 
     fn fetch(&self, query: &TrackQuery) -> Result<Option<Lyrics>> {
+        // The first use in a process tidies what earlier runs left behind
+        if self.writes.compare_exchange(usize::MAX, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            self.tidy();
+        }
         if let Some(hit) = self.read(query) {
             return Ok(hit);
         }
         // Errors aren't remembered: the next open tries again
         let lyrics = self.inner.fetch(query)?;
         self.write(query, &lyrics);
+        if (self.writes.fetch_add(1, Ordering::SeqCst) + 1) % PRUNE_EVERY == 0 {
+            self.tidy();
+        }
         Ok(lyrics)
     }
 }
@@ -783,6 +908,89 @@ mod tests {
         let (a, _) = fixed("broken", None);
         let (b, _) = fixed("b", None);
         assert!(Chain::new(vec![a, b]).fetch(&query()).is_err());
+    }
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("markify-lyrics-{tag}-{}-{}", std::process::id(), now_secs()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A cache file of `bytes` bytes last written `age` ago
+    fn aged(dir: &Path, name: &str, bytes: usize, age: Duration) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, vec![b' '; bytes]).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - age).unwrap();
+        path
+    }
+
+    const HOUR: Duration = Duration::from_secs(3600);
+    const DAY: Duration = Duration::from_secs(24 * 3600);
+
+    #[test]
+    fn prune_removes_what_has_expired() {
+        let dir = scratch_dir("expiry");
+        let roomy = Limits { files: 100, bytes: 1 << 30 };
+        let fresh_miss = aged(&dir, "a.json", 40, HOUR);
+        let old_miss = aged(&dir, "b.json", 40, DAY + HOUR);
+        let fresh_hit = aged(&dir, "c.json", 9000, DAY * 29);
+        let old_hit = aged(&dir, "d.json", 9000, DAY * 31);
+        let new_tmp = aged(&dir, "e.json.tmp", 10, Duration::from_secs(60));
+        let old_tmp = aged(&dir, "f.json.tmp", 10, HOUR * 2);
+        // Not the cache's: left alone however old
+        let stranger = aged(&dir, "notes.txt", 10, DAY * 400);
+        std::fs::create_dir(dir.join("sub.json")).unwrap();
+
+        let done = prune(&dir, SystemTime::now(), roomy);
+        assert_eq!(done, Pruned { expired: 2, evicted: 0, kept: 2, kept_bytes: 9040 });
+        for kept in [&fresh_miss, &fresh_hit, &new_tmp, &stranger] {
+            assert!(kept.exists(), "{kept:?} stays");
+        }
+        for gone in [&old_miss, &old_hit, &old_tmp] {
+            assert!(!gone.exists(), "{gone:?} goes");
+        }
+        assert!(dir.join("sub.json").is_dir());
+        // Nothing left to do the second time
+        assert_eq!(prune(&dir, SystemTime::now(), roomy), Pruned { expired: 0, evicted: 0, kept: 2, kept_bytes: 9040 });
+        // A directory that isn't there is not an error
+        assert_eq!(prune(&dir.join("missing"), SystemTime::now(), roomy), Pruned::default());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn prune_keeps_the_cache_within_its_limits_oldest_out_first() {
+        let dir = scratch_dir("limits");
+        let files: Vec<PathBuf> = (0..10).map(|i| aged(&dir, &format!("t{i}.json"), 1000, HOUR * (10 - i))).collect();
+        // By count: the four oldest go
+        let done = prune(&dir, SystemTime::now(), Limits { files: 6, bytes: 1 << 30 });
+        assert_eq!(done, Pruned { expired: 0, evicted: 4, kept: 6, kept_bytes: 6000 });
+        assert!(files[..4].iter().all(|f| !f.exists()) && files[4..].iter().all(|f| f.exists()));
+        // By bytes: room for three and a half files keeps three
+        let done = prune(&dir, SystemTime::now(), Limits { files: 100, bytes: 3500 });
+        assert_eq!(done, Pruned { expired: 0, evicted: 3, kept: 3, kept_bytes: 3000 });
+        assert!(files[..7].iter().all(|f| !f.exists()) && files[7..].iter().all(|f| f.exists()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_cache_tidies_itself_on_first_use() {
+        let dir = scratch_dir("tidy");
+        let stale = aged(&dir, "stale000.json", 9000, DAY * 40);
+        let (source, _) = fixed("a", Some(SyncKind::Line));
+        let cached = Cached::new(source, &dir).limits(Limits { files: 50, bytes: 1 << 20 });
+        cached.fetch(&query()).unwrap();
+        // The prune runs on its own thread
+        for _ in 0..200 {
+            if !stale.exists() && !cached.pruning.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!stale.exists(), "the expired file is gone");
+        assert!(dir.join("0abcDEF123.json").exists(), "the new one is kept");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
