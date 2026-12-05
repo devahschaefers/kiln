@@ -172,6 +172,22 @@ impl MirrorSource {
     /// What the owner played lately, as the things it was played from
     /// (albums, playlists, artists, Liked Songs), newest first. None until
     /// the mirror has synced once.
+    /// A song Markify started, into the mirror's plays, so Home's Recently
+    /// played (and search's ranking) has it before the next sync. Local
+    /// only: nothing goes to Spotify. False when the song isn't stored.
+    pub fn record_play(&self, track_uri: &str, context_uri: Option<&str>) -> bool {
+        if !self.is_ready() {
+            return false;
+        }
+        match self.library().record_play(track_uri, markify_library::time::now_ms(), context_uri) {
+            Ok(new) => new,
+            Err(e) => {
+                log::warn!("library: record play: {e:#}");
+                false
+            }
+        }
+    }
+
     pub fn jump_back_in(&self, limit: u32) -> Option<Vec<Played>> {
         if !self.is_ready() {
             return None;
@@ -493,6 +509,10 @@ mod tests {
             api.lib().followed.len()
         );
         assert!(!ui.recently_played().unwrap().is_empty());
+        // A song Markify plays shows on Home right away, from where it played
+        assert!(ui.record_play(&liked.tracks[0].uri, Some(LIKED_SONGS)));
+        assert!(matches!(ui.jump_back_in(8).unwrap().first(), Some(Played::Liked(_))));
+        assert!(!ui.record_play("spotify:track:not-stored", None));
         // Not in the mirror: Spotify
         assert!(ui.album("spotify:album:notsaved").is_err());
         assert!(ui.search("x").is_err());

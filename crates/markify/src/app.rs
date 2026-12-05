@@ -160,6 +160,8 @@ pub struct MarkifyApp {
     /// When queueing last started playback from nothing (until the player
     /// says a song is loaded, a second press queues instead of restarting)
     pub starting: Option<std::time::Instant>,
+    /// The last song put into the mirror's plays
+    pub recorded: Option<String>,
     /// The cards the page drew last frame (Home, Library, search tiles), in
     /// order: what j/k walk when the page has no song rows
     pub cards: Vec<Route>,
@@ -318,6 +320,7 @@ impl MarkifyApp {
             seek_hover: None,
             unmute_to: None,
             starting: None,
+            recorded: None,
             key_anchor: Default::default(),
             cards: Vec::new(),
             card_cursor: None,
@@ -368,10 +371,34 @@ impl MarkifyApp {
         app
     }
 
+    /// Note a play in the mirror (off the main thread), then refresh Home's
+    /// Recently played from it
+    fn record_play(&mut self, uri: String, context: Option<String>, cx: &mut Context<Self>) {
+        let Some(m) = self.mirror.as_ref().map(|m| m.source.clone()) else { return };
+        let task = cx.background_executor().spawn(async move { m.record_play(&uri, context.as_deref()).then(|| m.jump_back_in(8)).flatten() });
+        self.push_task(cx.spawn(async move |this, cx| {
+            if let Some(played) = task.await {
+                this.update(cx, |this, cx| {
+                    this.library.played = Some(played);
+                    cx.notify();
+                })
+                .ok();
+            }
+        }));
+    }
+
     fn player_changed(&mut self, cx: &mut Context<Self>) {
         self.now = self.player.state();
         if self.now.track.is_some() || self.now.error.is_some() {
             self.starting = None;
+        }
+        // A song that started playing goes into the mirror's plays (once)
+        if let Some(t) = self.now.track.as_ref().filter(|_| self.now.playing && !self.now.loading) {
+            if self.recorded.as_deref() != Some(t.uri.as_str()) {
+                self.recorded = Some(t.uri.clone());
+                let (uri, context) = (t.uri.clone(), self.now.context_uri.clone());
+                self.record_play(uri, context, cx);
+            }
         }
         // A playback failure is told once, quietly, in the toast
         if self.now.error != self.told_error {
@@ -520,7 +547,10 @@ impl MarkifyApp {
                     Ok(a) => lib.artists = a,
                     Err(e) => errors.push(("artists", e)),
                 }
-                lib.played = played;
+                // A failed read keeps what Home shows
+                if played.is_some() {
+                    lib.played = played;
+                }
                 match recent {
                     Ok(r) => lib.recent = r,
                     Err(e) => errors.push(("recently played", e)),
