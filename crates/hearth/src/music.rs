@@ -50,6 +50,25 @@ pub struct TrackRow {
     /// The rows above / below are selected too: a run of selected rows reads
     /// as one block, rounded only at its ends
     pub joined: (bool, bool),
+    /// A search's matches, marked in INK, semibold
+    pub marks: Marks,
+}
+
+/// Byte ranges to mark in a row's title, artists and album
+#[derive(Default)]
+pub struct Marks {
+    pub title: Vec<std::ops::Range<usize>>,
+    pub artists: Vec<std::ops::Range<usize>>,
+    pub album: Vec<std::ops::Range<usize>>,
+}
+
+/// `text` with `ranges` marked in INK, semibold (a search's matches)
+pub fn marked_text(text: SharedString, ranges: Vec<std::ops::Range<usize>>) -> AnyElement {
+    if ranges.is_empty() {
+        return text.into_any_element();
+    }
+    let style = HighlightStyle { color: Some(c(INK).into()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+    StyledText::new(text).with_highlights(ranges.into_iter().map(|r| (r, style))).into_any_element()
 }
 
 /// The group name rows use, so their hover verbs show only on hover
@@ -175,6 +194,7 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         None => lead_box.into_any_element(),
     };
     let title_color = c(if row.playing { ACCENT } else { STRONG });
+    let Marks { title: title_marks, artists: artist_marks, album: album_marks } = row.marks;
     let title_line = div()
         .flex()
         .items_baseline()
@@ -191,14 +211,14 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
                 .text_size(px(14.5))
                 .line_height(px(19.))
                 .text_color(title_color)
-                .child(row.title),
+                .child(marked_text(row.title, title_marks)),
         )
         .when(row.explicit, |d| d.child(explicit_mark()))
         .when(row.compact && !row.artists.is_empty(), |d| {
-            d.child(div().min_w_0().truncate().text_size(px(13.)).text_color(c(META)).child(row.artists.clone()))
+            d.child(div().min_w_0().truncate().text_size(px(13.)).text_color(c(META)).child(marked_text(row.artists.clone(), artist_marks.clone())))
         });
     let text = grow(div(), TITLE_PARTS).flex().flex_col().gap(px(2.)).child(title_line).when(!row.compact, |d| {
-        d.child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).text_color(c(META)).child(row.artists))
+        d.child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).text_color(c(META)).child(marked_text(row.artists, artist_marks)))
     });
     let has_actions = !row.hover_actions.is_empty();
     let trail = div()
@@ -254,7 +274,7 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .child(text)
         .child(div().w(px(10.)).flex_none())
         .map(|d| match row.album {
-            Some(album) => d.child(grow(div(), ALBUM_PARTS).truncate().text_size(px(13.5)).text_color(c(DIM)).child(album)),
+            Some(album) => d.child(grow(div(), ALBUM_PARTS).truncate().text_size(px(13.5)).text_color(c(DIM)).child(marked_text(album, album_marks))),
             None => d,
         })
         .child(trail)
@@ -346,6 +366,34 @@ pub fn transport_button(id: impl Into<ElementId>, icon: &'static str, size: f32,
         .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if active { ACCENT } else { MUTED })))
 }
 
+/// A transport button with nothing to act on: a faint glyph, no hover, no
+/// pointer (the bar while nothing can play)
+pub fn inert_button(id: impl Into<ElementId>, icon: &'static str, size: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .child(svg().path(icon).size(px(size * 0.5)).text_color(c(HINT)))
+}
+
+/// The play disc with nothing to play: Flint's disabled look, a grey disc
+/// with a grey glyph
+pub fn inert_play_button(id: impl Into<ElementId>, size: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(c(LINE_STRONG))
+        .child(svg().path("icons/play-fill.svg").size(px(size * 0.42)).text_color(c(LABEL)))
+}
+
 /// The round play / pause button: the accent, like every control
 pub fn play_button(id: impl Into<ElementId>, playing: bool, size: f32) -> Stateful<Div> {
     div()
@@ -375,7 +423,14 @@ pub fn progress_line(fraction: f32, height: f32) -> Div {
 /// A line whose fill rests in a quiet grey and takes the accent while
 /// `group` is hovered (the volume: present, not shouting)
 pub fn quiet_seek_line(fraction: f32, height: f32, group: &'static str) -> Div {
-    with_knob(line_with_fill(fraction, height, Some(group)), fraction, height, group)
+    slider_line(fraction, height, group, true, false)
+}
+
+/// A seek line or volume line. While `held` (being dragged) it keeps its
+/// knob and the accent even when the pointer wanders off the strip.
+pub fn slider_line(fraction: f32, height: f32, group: &'static str, quiet: bool, held: bool) -> Div {
+    let quiet = (quiet && !held).then_some(group);
+    with_knob(line_with_fill(fraction, height, quiet), fraction, height, group, held)
 }
 
 fn line_with_fill(fraction: f32, height: f32, quiet: Option<&'static str>) -> Div {
@@ -400,10 +455,10 @@ fn line_with_fill(fraction: f32, height: f32, quiet: Option<&'static str>) -> Di
 /// A progress line that shows its knob while `group` is hovered (the bar's
 /// seek line, the volume)
 pub fn seek_line(fraction: f32, height: f32, group: &'static str) -> Div {
-    with_knob(progress_line(fraction, height), fraction, height, group)
+    slider_line(fraction, height, group, false, false)
 }
 
-fn with_knob(line: Div, fraction: f32, height: f32, group: &'static str) -> Div {
+fn with_knob(line: Div, fraction: f32, height: f32, group: &'static str, held: bool) -> Div {
     let f = fraction.clamp(0., 1.);
     line.child(
         div()
@@ -414,8 +469,7 @@ fn with_knob(line: Div, fraction: f32, height: f32, group: &'static str) -> Div 
             .size(px(10.))
             .rounded_full()
             .bg(c(INK))
-            .invisible()
-            .group_hover(group, |s| s.visible()),
+            .when(!held, |d| d.invisible().group_hover(group, |s| s.visible())),
     )
 }
 
@@ -459,6 +513,8 @@ pub fn sidebar_playlist(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        // A fixed pitch: a long list scrolls instead of squeezing its rows
+        .flex_none()
         .flex()
         .items_center()
         .gap(px(10.))

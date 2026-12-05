@@ -6,7 +6,7 @@
 //! are ignored. Both the classic playlist shapes (`tracks` / `track`) and the
 //! 2026 ones (`items` / `item`) are accepted.
 //!
-//! The same types serialize back to JSON, which the fake API in [`crate::fake`]
+//! The same types serialize back to JSON, which the fake API in `crate::fake` (feature `fake`)
 //! uses to serve responses shaped like the real ones.
 
 use serde::{Deserialize, Deserializer, Serialize};

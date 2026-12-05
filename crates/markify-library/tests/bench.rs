@@ -1,5 +1,6 @@
-//! Benchmark: a synthetic library of 20k+ tracks, synced through the fake API
-//! into a file-backed (WAL) store, then search and the UI's queries timed.
+//! Benchmark: a synthetic library of 20k+ tracks, synced into file-backed
+//! (WAL) stores through both paths (the Web API fake and the core-shaped
+//! typed client), then search and the UI's queries timed on the typed one.
 //!
 //! The 5 ms search target is asserted in optimized builds:
 //!
@@ -69,8 +70,41 @@ fn twenty_thousand_tracks() {
             .unwrap_or(0);
 
     println!("\nlibrary: {stats:?}");
-    println!("generate fake: {}   first sync: {} ({} requests, JSON included)   no-change resync: {} ({} requests)   db: {:.1} MB",
-        ms(generated), ms(first_sync), report.requests, ms(second_sync), resync.requests, size as f64 / 1e6);
+    println!("generate fake: {}", ms(generated));
+    println!("Web API path:   first sync {} ({} requests, JSON included)   no-change resync {} ({} requests)   db {:.1} MB",
+        ms(first_sync), report.requests, ms(second_sync), resync.requests, size as f64 / 1e6);
+    drop(lib);
+
+    // The same library through the typed path, the way core's client reads it
+    // (collection pages of 300, metadata lookups of 200, whole playlists).
+    // Everything below is timed on this store.
+    let path = dir.path().join("typed.sqlite3");
+    let mut lib = Library::open(&path).unwrap();
+    let t = Instant::now();
+    let report = sync_client(&mut lib, &api, NOW);
+    let first_sync = t.elapsed();
+    let t = Instant::now();
+    let resync = sync_client(&mut lib, &api, NOW + 60_000);
+    let second_sync = t.elapsed();
+    let typed = lib.stats().unwrap();
+    assert_eq!(
+        (
+            typed.liked,
+            typed.saved_albums,
+            typed.playlists,
+            typed.followed_artists
+        ),
+        (
+            stats.liked,
+            stats.saved_albums,
+            stats.playlists,
+            stats.followed_artists
+        ),
+        "both paths mirror the same library"
+    );
+    assert_eq!((resync.playlists_fetched, resync.looked_up), (0, 0));
+    println!("typed path:     first sync {} ({} requests, {} looked up)   no-change resync {} ({} requests)",
+        ms(first_sync), report.requests, report.looked_up, ms(second_sync), resync.requests);
 
     // Queries a palette sees while typing: single letters, words, multi-word,
     // typos, accents, punctuation, real titles from the library, nothing

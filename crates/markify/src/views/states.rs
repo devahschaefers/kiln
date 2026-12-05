@@ -4,8 +4,9 @@
 //!   sizes, tile heights and row heights), breathing slowly, so nothing
 //!   moves when the real thing lands.
 //! * **Failing:** a glyph in a soft circle, a title in the owner's terms, a
-//!   sentence, and "Try again". Waits Markify can sit out (offline, rate
-//!   limited) count down and retry by themselves. No modals, no red.
+//!   sentence, and what to do. Waits Markify can sit out (offline, rate
+//!   limited) count down and retry by themselves. Signed out offers the
+//!   sign-in command to copy. No modals, no red.
 //! * **Empty:** what isn't there yet, and what would fill it.
 //! * **Set up playback:** what playback needs, step by step, while
 //!   browsing and the queue keep working.
@@ -41,11 +42,6 @@ pub fn breathing(id: impl Into<ElementId>, el: impl IntoElement + 'static) -> An
             d.opacity(0.55 + 0.45 * t)
         })
         .into_any_element()
-}
-
-/// A secondary button that reads as one at rest: a hairline outline
-pub fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>, on_click: OnClick) -> Stateful<Div> {
-    pill_button(id, label, false, on_click).my(px(0.)).px(px(14.)).border_1().border_color(c(LINE_STRONG)).text_color(c(BODY))
 }
 
 /// The glyph for a problem
@@ -105,7 +101,11 @@ pub fn message(icon: &'static str, title: impl Into<SharedString>, detail: impl 
 }
 
 impl MarkifyApp {
-    /// A problem, with "Try again" (and the countdown when it retries itself)
+    /// A problem, with what the owner can do about it. Waits Markify sits
+    /// out by itself (offline, rate limited) show the countdown; a rate
+    /// limit offers no "Try again", since trying sooner only makes it
+    /// longer. Signed out offers the sign-in command: Markify never signs
+    /// in by itself.
     pub fn problem_state(
         &mut self,
         problem: &Problem,
@@ -113,14 +113,45 @@ impl MarkifyApp {
         retry: fn(&mut MarkifyApp, &mut Context<MarkifyApp>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let action = match problem {
+            Problem::RateLimited(_) => None,
+            Problem::SignedOut => Some(self.sign_in_action(cx)),
+            Problem::Offline | Problem::Other(_) => {
+                Some(outline_button("problem-retry", "Try again", Box::new(cx.listener(move |this, _, _, cx| retry(this, cx)))).into_any_element())
+            }
+        };
         let actions = div()
             .flex()
             .flex_col()
             .items_center()
             .gap(px(10.))
-            .child(quiet_button("problem-retry", "Try again", Box::new(cx.listener(move |this, _, _, cx| retry(this, cx)))))
+            .children(action)
             .when_some(retry_at, |d, at| d.child(div().text_size(px(12.5)).text_color(c(META)).child(countdown(at))));
         message(problem_icon(problem), problem.title(), problem.detail(), Some(actions.into_any_element())).into_any_element()
+    }
+
+    /// "Copy sign-in command", and where to run it
+    fn sign_in_action(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.))
+            .child(outline_button("sign-in-copy", "Copy sign-in command", Box::new(cx.listener(|this, _, _, cx| this.copy_sign_in(cx)))))
+            .child(div().text_size(px(12.5)).text_color(c(META)).child("Run it in Terminal, then reopen Markify"))
+            .into_any_element()
+    }
+
+    /// The first run, before there's any sign-in on this Mac
+    pub fn first_run(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let actions = self.sign_in_action(cx);
+        message(
+            "icons/log-in.svg",
+            "Sign in to Spotify",
+            "Markify uses your Premium account. Your sign-in stays on this Mac.",
+            Some(actions),
+        )
+        .into_any_element()
     }
 
     /// One quiet line over what did load: "Couldn't load saved albums · Try again"
@@ -217,7 +248,8 @@ impl MarkifyApp {
                 .flex()
                 .items_center()
                 .gap(px(14.))
-                .child(div().w(px(24.)).flex().justify_end().child(ghost(10., 8.)))
+                // Art leads a list's rows, a number an album's (as in track_row)
+                .when(!art, |d| d.child(div().w(px(24.)).flex().justify_end().child(ghost(10., 8.))))
                 .when(art, |d| d.child(ghost(ROW_ART, ROW_ART)))
                 .child(
                     div()
@@ -271,21 +303,23 @@ impl MarkifyApp {
     /// The sidebar's playlist list before it has loaded
     pub fn ghost_sidebar_rows(&self) -> AnyElement {
         let rows = (0..9).map(|i| {
+            // A sidebar_playlist's exact box: 36 tall, 6 in, 26 art
             div()
-                .h(px(34.))
-                .px(px(10.))
+                .flex_none()
+                .h(px(36.))
+                .px(px(6.))
                 .flex()
                 .items_center()
                 .gap(px(10.))
                 .child(ghost(26., 26.).rounded(px(4.)))
                 .child(ghost([96., 120., 80., 108., 72., 116., 90., 100., 84.][i], 8.))
         });
-        breathing("sidebar-ghost", div().flex().flex_col().children(rows))
+        breathing("sidebar-ghost", div().flex().flex_col().gap(px(2.)).children(rows))
     }
 
     /// Home with nothing saved yet
     pub fn empty_library(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let actions = quiet_button("empty-search", "Search", Box::new(cx.listener(|this, _, window, cx| this.focus_search(window, cx))));
+        let actions = outline_button("empty-search", "Search", Box::new(cx.listener(|this, _, window, cx| this.focus_search(window, cx))));
         message(
             "icons/library.svg",
             "Your library is empty",

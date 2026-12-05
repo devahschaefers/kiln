@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use markify_library::fake::{FakeContent, FakeSource, Rng};
+use markify_library::fake::{FakeSource, Rng};
 use markify_library::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -694,74 +694,5 @@ fn randomized_rounds_stay_in_sync() {
         );
         assert_eq!(fresh.stats().unwrap().albums, lib.stats().unwrap().albums);
         assert_eq!(fresh.stats().unwrap().artists, lib.stats().unwrap().artists);
-    }
-}
-
-fn mutate(api: &markify_library::fake::FakeSpotify, rng: &mut Rng, now: Millis) {
-    let mut l = api.lib();
-    let track_ids: Vec<String> = l.tracks.keys().cloned().collect();
-    let album_ids: Vec<String> = l.albums.keys().cloned().collect();
-    let artist_ids: Vec<String> = l.artists.keys().cloned().collect();
-    for k in 0..rng.below(8) {
-        let t = rng.pick(&track_ids).clone();
-        l.like(&t, now + k as Millis * 1000);
-    }
-    for _ in 0..rng.below(6) {
-        if !l.liked.is_empty() {
-            let i = rng.below(l.liked.len());
-            let t = l.liked[i].0.clone();
-            l.unlike(&t);
-        }
-    }
-    if rng.chance(0.5) {
-        let a = rng.pick(&album_ids).clone();
-        l.save_album(&a, now);
-    }
-    if rng.chance(0.4) && !l.saved_albums.is_empty() {
-        let i = rng.below(l.saved_albums.len());
-        let a = l.saved_albums[i].0.clone();
-        l.unsave_album(&a);
-    }
-    if rng.chance(0.5) {
-        let a = rng.pick(&artist_ids).clone();
-        l.follow(&a);
-    }
-    if rng.chance(0.3) && !l.followed.is_empty() {
-        let i = rng.below(l.followed.len());
-        let a = l.followed[i].clone();
-        l.unfollow(&a);
-    }
-    let n = l.playlists.len();
-    for _ in 0..rng.below(3) {
-        if n == 0 {
-            break;
-        }
-        let pid = l.playlists[rng.below(n)].id.clone();
-        let t = rng.pick(&track_ids).clone();
-        let choice = rng.below(5);
-        let p = l.playlist_mut(&pid);
-        match choice {
-            0 => p.push(&t, now, "owner"),
-            1 if !p.items.is_empty() => {
-                let i = rng.below(p.items.len());
-                p.remove(i)
-            }
-            2 if p.items.len() > 2 => p.swap(0, 1),
-            3 => p.push_content(FakeContent::Missing, now, "owner"),
-            _ => p.rename(&format!("Renamed {}", rng.below(1000))),
-        }
-    }
-    if rng.chance(0.2) {
-        let id = l.add_playlist("Brand New", "owner", "The Owner");
-        let t = rng.pick(&track_ids).clone();
-        l.playlist_mut(&id).push(&t, now, "owner");
-    }
-    if rng.chance(0.15) && n > 3 {
-        let id = l.playlists[rng.below(n)].id.clone();
-        l.remove_playlist(&id);
-    }
-    for k in 0..rng.below(4) {
-        let t = rng.pick(&track_ids).clone();
-        l.play(&t, now + k as Millis * 200_000, None);
     }
 }

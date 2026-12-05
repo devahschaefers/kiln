@@ -118,6 +118,16 @@ pub struct MarkifyApp {
     pub forward: Vec<Route>,
     /// The artist page shows ten popular songs instead of five
     pub artist_more: bool,
+    /// A drag of songs has hovered the bar's queue button since then (the
+    /// panel springs open after `SPRING`)
+    pub queue_spring: Option<std::time::Instant>,
+    /// The local library mirror and its background sync (live runs)
+    pub mirror: Option<crate::mirror::Mirror>,
+    pub sync: Option<SyncRun>,
+    /// "Syncing Liked Songs · 3,000 of 17,000" while a sync runs
+    pub sync_status: Option<String>,
+    /// The bar's seek or volume line being dragged, and where it's at
+    pub sliding: Option<(Slider, f32)>,
     pub page: Page,
     page_seq: u64,
     /// Selection in the page's track list
@@ -141,7 +151,6 @@ pub struct MarkifyApp {
     /// Children of the page's scroll container before its first track row
     pub rows_start: usize,
     /// The back / forward band for the page being drawn (see `page_frame`)
-    pub page_nav: Option<AnyElement>,
     /// Where the progress and volume lines were drawn (for click-to-seek)
     pub progress_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub volume_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -157,13 +166,23 @@ pub struct MarkifyApp {
 
 impl MarkifyApp {
     pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Start { mode, source, make_backend, playback, art: art_fetch } = start;
+        let Start { mode, source, make_backend, playback, art: art_fetch, mirror } = start;
 
         // The player's worker pings this channel on every change
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
         let player = Player::start(make_backend, move || {
             let _ = tx.unbounded_send(());
         });
+        // On quit, stop playback and drop the engine (a Soloist process
+        // must not outlive the app)
+        cx.on_app_quit(|this, _| {
+            if !this.player.shutdown(Duration::from_secs(2)) {
+                log::warn!("the player didn't stop within 2 s of quitting");
+            }
+            this.stop_sync(Duration::from_secs(2));
+            async {}
+        })
+        .detach();
         let mut tasks = Vec::new();
         tasks.push(cx.spawn(async move |this, cx| {
             while rx.next().await.is_some() {
@@ -237,6 +256,11 @@ impl MarkifyApp {
             history: Vec::new(),
             forward: Vec::new(),
             artist_more: false,
+            queue_spring: None,
+            mirror,
+            sync: None,
+            sync_status: None,
+            sliding: None,
             page: Page::Static,
             page_seq: 0,
             sel: Selection::default(),
@@ -253,7 +277,6 @@ impl MarkifyApp {
             focus,
             viewport: window.viewport_size(),
             rows_start: 0,
-            page_nav: None,
             progress_bounds: Default::default(),
             volume_bounds: Default::default(),
             dev_open: crate::dev::open_request(),
@@ -264,6 +287,7 @@ impl MarkifyApp {
             _tasks: tasks,
         };
         app.load_library(cx);
+        app.start_sync(cx);
         #[cfg(feature = "screenshots")]
         crate::dev::pump_frames(window, cx);
         app
@@ -668,7 +692,8 @@ impl MarkifyApp {
             Playback::Ready => true,
             Playback::NeedsSetup { reason, .. } => {
                 let reason = reason.clone();
-                self.show_toast_with(reason, ToastAction::SetUp, cx);
+                // A toast is a line, not a sentence: no full stop
+                self.show_toast_with(reason.trim_end_matches('.').to_string(), ToastAction::SetUp, cx);
                 false
             }
         }
@@ -749,5 +774,121 @@ pub const SEARCH_LIKED: usize = 5;
 impl Drop for MarkifyApp {
     fn drop(&mut self) {
         self.player.send(Command::Shutdown);
+    }
+}
+
+/// The bar's two sliders
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Slider {
+    Progress,
+    Volume,
+}
+
+/// A library sync running on its own thread
+pub struct SyncRun {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// How long between background syncs
+const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
+
+impl MarkifyApp {
+    /// Sync the mirror in the background (one at a time), show its
+    /// progress quietly, and reload what's on screen when it lands.
+    /// `MARKIFY_NO_SYNC=1` skips it on a live run. The fixture's fake
+    /// library never reaches Spotify, so it syncs either way.
+    pub fn start_sync(&mut self, cx: &mut Context<Self>) {
+        let Some(mirror) = self.mirror.clone() else { return };
+        let no_sync = std::env::var("MARKIFY_NO_SYNC").is_ok_and(|v| !v.is_empty() && v != "0");
+        if self.sync.is_some() || (no_sync && matches!(self.mode, Mode::Live)) {
+            return;
+        }
+        let crate::mirror::SyncHandle { cancel, events, thread } = (mirror.start)();
+        self.sync = Some(SyncRun { cancel, thread: Some(thread) });
+        // Said at once; the first page can take a moment
+        self.sync_status = Some("Syncing your library".into());
+        let task = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            let mut progress = None;
+            let mut done = None;
+            loop {
+                match events.try_recv() {
+                    Ok(crate::mirror::SyncEvent::Progress(p)) => progress = Some(p),
+                    Ok(crate::mirror::SyncEvent::Done(r)) => {
+                        done = Some(r);
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        done = Some(Err("the sync stopped".into()));
+                        break;
+                    }
+                }
+            }
+            let finished = this.update(cx, |this, cx| {
+                if let Some(p) = &progress {
+                    this.sync_status = Some(crate::mirror::status_line(p));
+                    cx.notify();
+                }
+                match done {
+                    Some(result) => {
+                        this.sync_done(result, cx);
+                        true
+                    }
+                    None => false,
+                }
+            });
+            if finished.unwrap_or(true) {
+                break;
+            }
+        });
+        self.push_task(task);
+    }
+
+    fn sync_done(&mut self, result: Result<markify_library::SyncReport, String>, cx: &mut Context<Self>) {
+        if let Some(mut run) = self.sync.take() {
+            if let Some(t) = run.thread.take() {
+                let _ = t.join();
+            }
+        }
+        self.sync_status = None;
+        match result {
+            Ok(_) => {
+                if let Some(m) = &self.mirror {
+                    m.source.mark_synced();
+                }
+                // What's on screen now comes from the fresh mirror
+                self.load_library(cx);
+                if !matches!(self.route, Route::Search) {
+                    self.reload_page(cx);
+                }
+            }
+            // The mirror keeps showing what it has; the next sync resumes
+            Err(e) => log::warn!("library sync: {e}"),
+        }
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SYNC_EVERY).await;
+            this.update(cx, |this, cx| this.start_sync(cx)).ok();
+        });
+        self.push_task(task);
+    }
+
+    /// Ask a running sync to stop at its next page and wait up to `wait`
+    /// for it (quit). The database stays consistent either way.
+    pub fn stop_sync(&mut self, wait: Duration) {
+        let Some(mut run) = self.sync.take() else { return };
+        run.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let Some(thread) = run.thread.take() else { return };
+        let start = std::time::Instant::now();
+        while !thread.is_finished() && start.elapsed() < wait {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if thread.is_finished() {
+            let _ = thread.join();
+        } else {
+            log::warn!("the library sync didn't stop within {wait:?} of quitting");
+        }
     }
 }

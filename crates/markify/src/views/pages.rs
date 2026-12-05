@@ -92,8 +92,38 @@ impl Card {
 }
 
 impl MarkifyApp {
+    /// Whether a playlist is the owner's own
+    pub fn is_mine(&self, p: &Playlist) -> bool {
+        p.owner == "You" || self.library.user.as_ref().is_some_and(|u| u.name == p.owner)
+    }
+
+    /// A playlist's card; the owner's own say only how many songs
+    pub fn playlist_card(&self, p: &Playlist) -> Card {
+        let mut card = Card::playlist(p);
+        if self.is_mine(p) {
+            card.subtitle = fmt_count(p.track_count as usize, "song", "songs");
+        }
+        card
+    }
+
+    /// A followed artist's card: what the owner has of theirs, not the
+    /// word "Artist" on every card. "4 liked songs", "1 saved album", or
+    /// both as "4 liked · 2 albums"
+    pub fn artist_card(&self, a: &Artist) -> Card {
+        let lib = &self.library;
+        let liked = lib.liked.iter().filter(|t| t.artists.iter().any(|x| x.uri == a.uri)).count();
+        let saved = lib.albums.iter().filter(|al| al.artists.iter().any(|x| x.uri == a.uri)).count();
+        let mut card = Card::artist(a);
+        match (liked, saved) {
+            (0, 0) => {}
+            (l, 0) => card.subtitle = fmt_count(l, "liked song", "liked songs"),
+            (0, s) => card.subtitle = fmt_count(s, "saved album", "saved albums"),
+            (l, s) => card.subtitle = format!("{l} liked · {}", fmt_count(s, "album", "albums")),
+        }
+        card
+    }
+
     pub fn render_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.page_nav = Some(self.render_page_nav(cx));
         match (&self.page, self.route.clone()) {
             (Page::Loading, route) => self.render_page_loading(matches!(route, Route::Artist(_))),
             (Page::Failed(problem), _) => {
@@ -118,22 +148,6 @@ impl MarkifyApp {
             (Page::Static, Route::Setup) => self.render_setup(cx),
             (Page::Static, _) => self.render_home(cx),
         }
-    }
-
-    fn page_message(&mut self, id: &'static str, title: &str, detail: Option<String>) -> AnyElement {
-        let body = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(8.))
-            .pt(px(180.))
-            .when(!title.is_empty(), |d| {
-                d.child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(title.to_string()))
-            })
-            .when_some(detail, |d, detail| {
-                d.child(div().max_w(px(420.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(c(LABEL)).child(detail))
-            });
-        self.page_frame(id, vec![body.into_any_element()], vec![], vec![], None)
     }
 
     /// A grid of cards that fills the page width; `rows` limits it (a shelf is one row)
@@ -243,7 +257,10 @@ impl MarkifyApp {
         let width = self.content_width();
         let tile_w = ((width - GAP * (COLUMNS as f32 - 1.)) / COLUMNS as f32).floor();
         let mut items: Vec<AnyElement> = Vec::new();
+        // Search's library hits show where the query matched
+        let words: Vec<String> = if id == "search-local" { query_words(&self.search.query) } else { Vec::new() };
         for (i, card) in cards.into_iter().enumerate() {
+            let title_marks = word_marks(&words, &card.title);
             let art = if card.liked {
                 self.liked_cover(48., cx).0
             } else {
@@ -261,7 +278,8 @@ impl MarkifyApp {
                     .items_center()
                     .gap(px(12.))
                     .rounded(px(8.))
-                    .bg(c(PANEL))
+                    // Light at rest: eight filled slabs were the heaviest thing on Home
+                    .bg(c(PILL))
                     .hover(|s| s.bg(c(ROW)))
                     .cursor_pointer()
                     .group(CARD_GROUP)
@@ -278,7 +296,7 @@ impl MarkifyApp {
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.))
-                            .child(div().truncate().text_size(px(13.5)).text_color(c(STRONG)).child(card.title))
+                            .child(div().truncate().text_size(px(13.5)).text_color(c(STRONG)).child(marked_text(card.title.into(), title_marks)))
                             .child(
                                 div()
                                     .relative()
@@ -341,6 +359,10 @@ impl MarkifyApp {
     pub fn track_rows(&mut self, id: &'static str, tracks: &[Track], style: Rows, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::with_capacity(tracks.len());
         let several = self.sel.len() > 1;
+        // An album that's explicit throughout says so once, in its header
+        let marks = !(matches!(style, Rows::Album(_)) && all_explicit(tracks));
+        // Search results show where the query's words matched
+        let words: Vec<String> = if id == "search-track" { query_words(&self.search.query) } else { Vec::new() };
         for (i, t) in tracks.iter().enumerate() {
             let lead = if matches!(style, Rows::Album(_)) {
                 Lead::Number(t.track_number as usize)
@@ -374,13 +396,14 @@ impl MarkifyApp {
                 // Say why it's grey, in the duration's place
                 vec![div().pr(px(BUTTON_PAD)).text_size(px(12.5)).text_color(c(META)).whitespace_nowrap().child("Not available").into_any_element()]
             };
+            let artist_marks = word_marks(&words, &artists);
             let row = TrackRow {
                 lead,
                 title: t.name.clone().into(),
                 artists,
                 album: matches!(style, Rows::List | Rows::Artist(_)).then(|| t.album.name.clone().into()),
                 duration_ms: t.duration_ms,
-                explicit: t.explicit,
+                explicit: t.explicit && marks,
                 playing,
                 animate: playing && self.now.playing,
                 cursor,
@@ -396,6 +419,7 @@ impl MarkifyApp {
                     }))
                 }),
                 joined: (selected && i > 0 && self.sel.contains(i - 1), selected && self.sel.contains(i + 1)),
+                marks: Marks { title: word_marks(&words, &t.name), artists: artist_marks, album: word_marks(&words, &t.album.name) },
             };
             let app = cx.entity().downgrade();
             let dragged = if selected {
@@ -453,8 +477,9 @@ impl MarkifyApp {
     // Home: the owner's own things, nothing promoted
 
     fn render_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(why) = self.signed_out().map(str::to_string) {
-            return self.page_message("page-home", "Not connected to Spotify", Some(why));
+        if self.signed_out().is_some() {
+            let body = self.first_run(cx);
+            return self.page_frame("page-home", vec![body], vec![], vec![], None);
         }
         if !self.library.loaded {
             return self.render_home_loading();
@@ -490,7 +515,8 @@ impl MarkifyApp {
                 liked: false,
                 round: false,
                 title: t.album.name.clone(),
-                subtitle: format!("Album · {}", t.artist_names()),
+                // All of these are albums: the kind would only repeat
+                subtitle: t.artist_names(),
                 route,
             });
             if recent.len() == 8 {
@@ -506,9 +532,11 @@ impl MarkifyApp {
 
         let mut footer = Vec::new();
         let mut yours: Vec<Card> = vec![Card::liked(self.library.liked_count)];
-        yours.extend(self.library.playlists.iter().map(Card::playlist));
+        yours.extend(self.library.playlists.iter().map(|p| self.playlist_card(p)));
         footer.push(self.shelf_title("home-playlists-all", "Your playlists", Some(Route::Library(LibraryTab::Playlists)), cx));
-        footer.push(self.grid("home-playlists", yours, Some(2), cx));
+        // One row: the sidebar lists them all, and the albums below should
+        // make the first screen
+        footer.push(self.grid("home-playlists", yours, Some(1), cx));
 
         if !self.library.albums.is_empty() {
             let cards = self.library.albums.iter().map(Card::album).collect();
@@ -516,7 +544,7 @@ impl MarkifyApp {
             footer.push(self.grid("home-albums", cards, Some(1), cx));
         }
         if !self.library.artists.is_empty() {
-            let cards = self.library.artists.iter().map(Card::artist).collect();
+            let cards = self.library.artists.iter().map(|a| self.artist_card(a)).collect();
             footer.push(self.shelf_title("home-artists-all", "Artists you follow", Some(Route::Library(LibraryTab::Artists)), cx));
             footer.push(self.grid("home-artists", cards, Some(1), cx));
         }
@@ -660,10 +688,11 @@ impl MarkifyApp {
                 line = line.child(div().flex_none().px(px(7.)).text_color(c(HINT)).child("·"));
             }
             first = false;
-            // The lead gives way first; then a long fact (genres); short
-            // ones (a year, the counts) last, with an ellipsis, never cut
-            let shrink = if item.chars().count() > 24 { 0.5 } else { 0.02 };
-            line = line.child(div().flex_shrink(shrink).min_w_0().truncate().child(item));
+            // The lead gives way first, then a long fact (genres). Short
+            // ones (a year, the counts) never shrink: "4 hr 30…" says less
+            // than the artist list losing a name
+            let fact = div().child(item.clone());
+            line = line.child(if item.chars().count() > 24 { fact.flex_shrink(0.5).min_w_0().truncate() } else { fact.flex_none() });
         }
         line.into_any_element()
     }
@@ -677,6 +706,9 @@ impl MarkifyApp {
             rest.push(y.to_string());
         }
         rest.push(format!("{}, {}", fmt_count(album.tracks.len(), "song", "songs"), fmt_total(total)));
+        if all_explicit(&album.tracks) {
+            rest.push("Explicit".into());
+        }
         let lead = album.artists.first().map(|a| (album.artist_names(), Some(a.uri.clone())));
         let facts = self.facts(lead, rest, cx);
         let header = self.collection_header(
@@ -927,10 +959,23 @@ impl MarkifyApp {
             if liked_n > 0 {
                 header.push(self.shelf_title("search-liked", "Your liked songs", None, cx));
                 let rows = self.track_rows("search-track", &tracks, Rows::List, cx);
-                return self.page_frame("page-search", header, rows, vec![], None);
+                // Spotify's part is on its way, under its own label
+                let mut footer = Vec::new();
+                if self.search.loading {
+                    footer.push(self.shelf_title("search-spotify", "From Spotify", None, cx));
+                    footer.push(super::states::breathing("search-ghost", self.ghost_rows(true)));
+                }
+                return self.page_frame("page-search", header, rows, footer, None);
             }
-            let hint = if self.search.loading { "" } else { "Find songs, albums, artists and playlists." };
-            header.push(div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element());
+            if self.search.loading && !query.is_empty() {
+                // Spotify's answer is on its way: rows in their shapes
+                let ghosts = div().pt(px(if has_local { 32. } else { 28. })).child(self.ghost_rows(true));
+                header.push(super::states::breathing("search-ghost", ghosts));
+            } else if !self.search.loading {
+                header.push(
+                    div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child("Find songs, albums, artists and playlists.").into_any_element(),
+                );
+            }
             return self.page_frame("page-search", header, vec![], vec![], None);
         };
         if results.is_empty() && !has_local && liked_n == 0 {
@@ -969,7 +1014,7 @@ impl MarkifyApp {
         }
         if !results.playlists.is_empty() {
             footer.push(self.shelf_title("search-playlists", "Playlists", None, cx));
-            let cards = results.playlists.iter().map(Card::playlist).collect();
+            let cards = results.playlists.iter().map(|p| self.playlist_card(p)).collect();
             footer.push(self.grid("search-playlist", cards, Some(1), cx));
         }
         self.page_frame("page-search", header, rows, footer, None)
@@ -993,7 +1038,7 @@ impl MarkifyApp {
         }
         for p in &lib.playlists {
             if let Some(r) = hit(&p.name, &p.owner) {
-                found.push((r, Card::playlist(p)));
+                found.push((r, self.playlist_card(p)));
             }
         }
         for a in &lib.albums {
@@ -1040,15 +1085,9 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    #[::core::prelude::v1::test]
-    fn thousands_separators() {
-        assert_eq!(super::thousands(0), "0");
-        assert_eq!(super::thousands(999), "999");
-        assert_eq!(super::thousands(1000), "1,000");
-        assert_eq!(super::thousands(1234567), "1,234,567");
-    }
+/// Every song explicit (and more than one): the album says it once
+pub fn all_explicit(tracks: &[Track]) -> bool {
+    tracks.len() > 1 && tracks.iter().all(|t| t.explicit)
 }
 
 /// Every query word starts a word of `name` or of `also` (the artist or
@@ -1069,4 +1108,88 @@ pub fn word_match(words: &[String], name: &str, also: &str) -> Option<u8> {
         return None;
     }
     Some(if in_name { 0 } else { 1 })
+}
+
+/// A query's words, lowercased, for `word_marks`
+pub fn query_words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
+/// The byte ranges of `text` where a word of the query starts a word
+/// (ignoring case), joined where they touch
+pub fn word_marks(words: &[String], text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    if words.is_empty() {
+        return out;
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for (i, &(start, _)) in chars.iter().enumerate() {
+        if i > 0 && chars[i - 1].1.is_alphanumeric() {
+            continue;
+        }
+        // The longest word that matches here
+        let mut best: Option<usize> = None;
+        for w in words {
+            let mut end = start;
+            let mut it = chars[i..].iter();
+            let fits = w.chars().all(|wc| match it.next() {
+                Some(&(b, ch)) if ch.to_lowercase().eq(std::iter::once(wc)) => {
+                    end = b + ch.len_utf8();
+                    true
+                }
+                _ => false,
+            });
+            if fits && best.is_none_or(|e| end > e) {
+                best = Some(end);
+            }
+        }
+        if let Some(end) = best {
+            match out.last_mut() {
+                Some(r) if r.end >= start => r.end = r.end.max(end),
+                _ => out.push(start..end),
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[::core::prelude::v1::test]
+    fn an_album_says_explicit_once_only_when_every_song_is() {
+        use markify_core::model::{AlbumRef, Art, Track};
+        let t = |explicit| Track {
+            uri: String::new(),
+            name: String::new(),
+            artists: vec![],
+            album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None },
+            duration_ms: 1,
+            explicit,
+            track_number: 1,
+            disc_number: 1,
+            playable: true,
+        };
+        assert!(super::all_explicit(&[t(true), t(true)]));
+        assert!(!super::all_explicit(&[t(true), t(false)]));
+        // A single keeps its mark on the row
+        assert!(!super::all_explicit(&[t(true)]));
+    }
+
+    #[::core::prelude::v1::test]
+    fn thousands_separators() {
+        assert_eq!(super::thousands(0), "0");
+        assert_eq!(super::thousands(999), "999");
+        assert_eq!(super::thousands(1000), "1,000");
+        assert_eq!(super::thousands(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn search_marks_word_starts_only() {
+        use super::{query_words, word_marks};
+        let w = query_words("Deep fo");
+        assert_eq!(word_marks(&w, "Deep Focus"), vec![0..4, 5..7]);
+        assert!(word_marks(&w, "Sleepy Afoot").is_empty(), "the middle of a word isn't a match");
+        assert_eq!(word_marks(&query_words("élan"), "Le Élan"), vec![3..8]);
+        assert!(word_marks(&[], "Deep").is_empty());
+    }
 }

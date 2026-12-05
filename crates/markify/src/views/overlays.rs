@@ -35,19 +35,27 @@ impl MarkifyApp {
                     pill()
                         .occlude()
                         .child(div().flex_none().text_color(c(INK)).child(summary))
-                        .child(pill_button(
-                            "sel-next",
-                            "Play next  ⌥↩",
-                            true,
-                            Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Next, cx))),
+                        .child(with_key(
+                            pill_button("sel-next", "Play next", true, Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Next, cx)))),
+                            "⌥↩",
                         ))
-                        .child(pill_button(
-                            "sel-queue",
-                            "Add to queue  ⇧↩",
-                            false,
-                            Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Last, cx))),
+                        .child(with_key(
+                            pill_button("sel-queue", "Add to queue", false, Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Last, cx)))),
+                            "⇧↩",
                         ))
-                        .child(key_hint("esc").mr(px(8.))),
+                        // esc clears the selection; so does a click on it
+                        .child(
+                            div()
+                                .id("sel-clear")
+                                .mr(px(8.))
+                                .cursor_pointer()
+                                .tooltip(tip("Clear selection"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.sel.clear();
+                                    cx.notify();
+                                }))
+                                .child(key_hint("esc")),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -74,16 +82,21 @@ impl MarkifyApp {
                         .occlude()
                         .child(div().min_w_0().truncate().child(toast.text.clone()))
                         .when(undo, |d| {
-                            d.child(pill_button(
-                                "toast-undo",
-                                "Undo",
-                                true,
-                                Box::new(cx.listener(|this, _, _, cx| {
-                                    this.toast = None;
-                                    this.undo(cx);
-                                })),
-                            ))
-                            .child(key_hint("⌘Z").mr(px(8.)))
+                            d.child(
+                                with_key(
+                                    pill_button(
+                                        "toast-undo",
+                                        "Undo",
+                                        true,
+                                        Box::new(cx.listener(|this, _, _, cx| {
+                                            this.toast = None;
+                                            this.undo(cx);
+                                        })),
+                                    ),
+                                    "⌘Z",
+                                )
+                                .mr(px(8.)),
+                            )
                         })
                         .when(action == ToastAction::SetUp, |d| {
                             d.child(pill_button(
@@ -95,7 +108,6 @@ impl MarkifyApp {
                                     this.navigate(Route::Setup, cx);
                                 })),
                             ))
-                            .mr(px(4.))
                         })
                         .when(action == ToastAction::None, |d| d.pr(px(18.))),
                 )
@@ -181,13 +193,14 @@ impl Render for DragPreview {
                         .child(hearth::art::artwork(image.clone(), *color, DRAG_ART)),
                 );
             }
-            // How many, on the front cover's corner
+            // How many, on the stack's outer corner, clear of the covers
+            // peeking out behind
             stack.when(self.count > 1, |d| {
                 d.child(
                     div()
                         .absolute()
-                        .top(px(DRAG_STEP * (n - 1) as f32 - 7.))
-                        .left(px(DRAG_ART - 13.))
+                        .top(px(-7.))
+                        .right(px(-7.))
                         .min_w(px(20.))
                         .h(px(20.))
                         .px(px(5.))
@@ -200,7 +213,7 @@ impl Render for DragPreview {
                         .justify_center()
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(BG))
+                        .text_color(c(ON_ACCENT))
                         .child(self.count.to_string()),
                 )
             })
@@ -224,4 +237,10 @@ impl Render for DragPreview {
             .children(stack)
             .child(div().max_w(px(240.)).truncate().child(self.label.clone()))
     }
+}
+
+/// A pill's button with its key right after it, quiet, as one unit
+/// ("Undo ⌘Z"), instead of the key inside the button's accent label
+fn with_key(button: Stateful<Div>, key: &'static str) -> Div {
+    div().flex().flex_none().items_center().child(button).child(key_hint(key).ml(px(-6.)))
 }
