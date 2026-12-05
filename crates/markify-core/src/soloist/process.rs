@@ -932,7 +932,8 @@ while true; do sleep 0.1; done"#;
     #[test]
     fn only_spotifys_signed_build_passes() {
         let dir = tempdir("unsigned");
-        let e = verify_signature(&fake(&dir, RUNS)).unwrap_err().to_string();
+        // Logs its argv and exits: if it's ever run, the test fails, not hangs
+        let e = verify_signature(&fake(&dir, "exit 0")).unwrap_err().to_string();
         assert!(e.contains("isn't signed by Spotify"), "{e}");
         // Signed, but by Apple, not Spotify
         assert!(verify_signature(Path::new("/bin/ls")).is_err());

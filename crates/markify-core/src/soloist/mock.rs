@@ -42,6 +42,9 @@ struct State {
     starts: Vec<String>,
     /// Don't announce queue changes (a Soloist whose queue_changed is late)
     quiet_queue: bool,
+    /// Send the queue as it was just before each add_to_queue, ahead of its
+    /// answer (a snapshot Soloist built before it handled the add)
+    stale_queue: bool,
 }
 
 pub struct MockSoloist {
@@ -220,6 +223,9 @@ impl State {
             },
             "add_to_queue" => match v["uri"].as_str() {
                 Some(uri) if uri.starts_with("spotify:track:") => {
+                    if self.stale_queue {
+                        reply.push(self.queue_json().to_string());
+                    }
                     reply.push(ok);
                     self.queue.push_back(uri.into());
                     self.broadcast_queue();
@@ -255,6 +261,7 @@ impl MockSoloist {
             outbox: Vec::new(),
             starts: Vec::new(),
             quiet_queue: false,
+            stale_queue: false,
         }));
         let (stop, kick) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let slow = Arc::new(Mutex::new(Duration::ZERO));
@@ -332,6 +339,11 @@ impl MockSoloist {
     /// Stop announcing queue changes (they're late, or lost)
     pub fn quiet_queue(&self) {
         self.state.lock().unwrap().quiet_queue = true;
+    }
+
+    /// Answer each add_to_queue with the queue from before it first
+    pub fn stale_queue(&self) {
+        self.state.lock().unwrap().stale_queue = true;
     }
 
     /// Every playback start so far

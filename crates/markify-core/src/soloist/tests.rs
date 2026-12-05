@@ -418,6 +418,26 @@ fn next_right_after_the_preload_uses_the_queued_entry() {
     assert_eq!(r.count("play"), 1, "{:?}", r.mock.commands());
 }
 
+/// A queue snapshot Soloist built just before it handled our add_to_queue
+/// (so without our entry) doesn't make Markify forget the entry
+#[test]
+fn a_queue_from_before_our_add_keeps_the_entry() {
+    let r = rig(true, true);
+    r.mock.quiet_queue();
+    r.mock.stale_queue();
+    r.mock.set_duration("spotify:track:t0", 1_500);
+    r.mock.set_duration("spotify:track:t1", 1_500);
+    r.mock.set_duration("spotify:track:t2", 1_500);
+    r.play((0..3).map(|i| track(i, 1_500)).collect());
+    r.wait("t1 queued", |s, _| s.playing && r.count("add_to_queue") == 1);
+    // The stale queue and the answer have arrived before Next
+    std::thread::sleep(Duration::from_millis(100));
+    r.player.send(Command::Next);
+    r.wait("the end", |s, m| s.track.is_none() && !s.playing && m.starts().len() >= 3);
+    assert_eq!(r.mock.starts(), ["spotify:track:t0", "spotify:track:t1", "spotify:track:t2"]);
+    assert_eq!(r.count("skip_next"), 1, "{:?}", r.mock.commands());
+}
+
 /// After a reconnect, something else playing on Soloist is a takeover (not
 /// "Soloist restarted"), and Markify leaves it alone
 #[test]

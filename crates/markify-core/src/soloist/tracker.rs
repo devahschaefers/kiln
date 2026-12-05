@@ -87,6 +87,10 @@ pub struct Tracker {
     want: Option<Want>,
     /// Our entry in Soloist's queue, until Soloist plays or drops it
     preloaded: Option<String>,
+    /// `add_to_queue`s Soloist hasn't answered yet. Soloist answers in
+    /// order, so a queue snapshot that arrives before the answer may predate
+    /// our entry, and its absence there proves nothing
+    adds_unanswered: u32,
     /// We told Soloist to start this and wait for its track change
     switching: Option<String>,
     /// Soloist started this by itself when Markify's track ended; the next
@@ -193,6 +197,9 @@ impl Tracker {
         self.anchor = None;
         self.upcoming.clear();
         self.fresh = None;
+        // Answers lost with the connection: the queue Soloist sends after the
+        // reconnect is current
+        self.adds_unanswered = 0;
         // `preloaded` stays: Soloist may still have the entry; the queue it
         // sends after the reconnect settles it
     }
@@ -294,6 +301,7 @@ impl Tracker {
             return vec![];
         }
         self.preloaded = Some(uri.into());
+        self.adds_unanswered += 1;
         vec![Cmd::AddToQueue { uri: uri.into() }]
     }
 
@@ -640,9 +648,12 @@ impl Tracker {
             }
             Event::QueueChanged { upcoming, .. } => {
                 self.upcoming = upcoming;
-                // Our preload went (played, or Soloist dropped it)
+                // Our preload went (played, or Soloist dropped it), unless
+                // this snapshot was built before Soloist handled our add
                 if let Some(p) = &self.preloaded {
-                    if !self.upcoming.iter().any(|e| &e.item.uri == p) {
+                    if self.upcoming.iter().any(|e| &e.item.uri == p) {
+                        self.adds_unanswered = 0;
+                    } else if self.adds_unanswered == 0 {
                         self.preloaded = None;
                     }
                 }
@@ -663,14 +674,25 @@ impl Tracker {
                     out.1.push(Cmd::SetVolume { volume: 0 });
                 }
             }
+            Event::CommandResult { command } => {
+                // An empty name: a Soloist that doesn't say which; in order,
+                // so count it as the add's answer only while one is due
+                if command == "add_to_queue" || command.is_empty() {
+                    self.adds_unanswered = self.adds_unanswered.saturating_sub(1);
+                }
+            }
             Event::Error { message } => {
+                if self.adds_unanswered > 0 {
+                    // Perhaps our add failed. Forgetting an entry Soloist has
+                    // costs a repeat at worst; keeping one it hasn't would
+                    // make Next skip into an empty queue
+                    self.adds_unanswered -= 1;
+                    self.preloaded = None;
+                }
                 self.switching = None;
                 out.0.push(BackendEvent::Error(format!("Soloist: {message}")));
             }
-            Event::ContextChanged { .. }
-            | Event::OptionsChanged { .. }
-            | Event::CommandResult { .. }
-            | Event::Unknown => {}
+            Event::ContextChanged { .. } | Event::OptionsChanged { .. } | Event::Unknown => {}
         }
         out
     }
@@ -992,5 +1014,62 @@ mod tests {
         let (ev, cmds) = reconnect_to(&mut playing_a(), Status::Playing, Some(A), true);
         assert!(cmds.iter().all(|c| !matches!(c, Cmd::Play { .. })));
         assert!(ev.iter().all(|e| !matches!(e, BackendEvent::Error(_))), "{ev:?}");
+    }
+
+    #[test]
+    fn our_own_start_of_the_queued_track_keeps_the_entry() {
+        // The link dropped while our B waited in Soloist's queue; B is picked
+        // before Soloist's queue arrives, so it starts with play, not skip
+        let mut t = logged_in();
+        t.load(A, 100_000, true, 0, 0.);
+        soloist_plays(&mut t, A, 100_000, 0.);
+        t.tick(93_000.);
+        assert_eq!(t.preload(B), vec![Cmd::AddToQueue { uri: B.into() }]);
+        reconnect_to(&mut t, Status::Idle, None, false);
+        let (_, cmds) = t.load(B, 10_000, true, 0, 2_000.);
+        assert_eq!(cmds, vec![Cmd::Play { uri: Some(B.into()) }]);
+        soloist_plays(&mut t, B, 10_000, 2_100.);
+        // That was our play, not Soloist taking the queued copy: the copy
+        // still waits, so nothing more goes in behind it
+        t.tick(10_000.);
+        assert!(t.preload(X).is_empty(), "our B is still queued ahead");
+    }
+
+    #[test]
+    fn a_queue_from_before_our_add_doesnt_drop_the_entry() {
+        let queue = |uris: &[&str]| Event::QueueChanged {
+            previous: vec![],
+            upcoming: uris
+                .iter()
+                .map(|u| QueueEntry { uid: u.to_string(), source: "queue".into(), item: entity(u, 1) })
+                .collect(),
+        };
+        let preloaded = || {
+            let mut t = logged_in();
+            t.load(A, 10_000, true, 0, 0.);
+            soloist_plays(&mut t, A, 10_000, 0.);
+            t.tick(2_500.);
+            assert_eq!(t.preload(B), vec![Cmd::AddToQueue { uri: B.into() }]);
+            t
+        };
+        // Built before Soloist handled our add: B isn't in it yet
+        let mut t = preloaded();
+        t.event(queue(&[]), 2_550.);
+        assert_eq!(t.load(B, 10_000, true, 0, 2_600.).1, vec![Cmd::SkipNext]);
+        // Confirmed, then answered, then gone: Soloist dropped it
+        let mut t = preloaded();
+        t.event(queue(&[B]), 2_550.);
+        t.event(Event::CommandResult { command: "add_to_queue".into() }, 2_560.);
+        t.event(queue(&[]), 2_570.);
+        assert_eq!(t.load(B, 10_000, true, 0, 2_600.).1, vec![Cmd::Play { uri: Some(B.into()) }]);
+        // Answered without ever showing up: a snapshot without it counts
+        let mut t = preloaded();
+        t.event(Event::CommandResult { command: "add_to_queue".into() }, 2_560.);
+        t.event(queue(&[]), 2_570.);
+        assert_eq!(t.load(B, 10_000, true, 0, 2_600.).1, vec![Cmd::Play { uri: Some(B.into()) }]);
+        // The add failed: B isn't there, so it's played, not skipped to
+        let mut t = preloaded();
+        t.event(Event::Error { message: "queue full".into() }, 2_560.);
+        assert_eq!(t.load(B, 10_000, true, 0, 2_600.).1, vec![Cmd::Play { uri: Some(B.into()) }]);
     }
 }
