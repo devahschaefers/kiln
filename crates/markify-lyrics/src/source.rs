@@ -622,7 +622,7 @@ impl<S: LyricsSource> LyricsSource for Cached<S> {
         // Errors aren't remembered: the next open tries again
         let lyrics = self.inner.fetch(query)?;
         self.write(query, &lyrics);
-        if (self.writes.fetch_add(1, Ordering::SeqCst) + 1) % PRUNE_EVERY == 0 {
+        if (self.writes.fetch_add(1, Ordering::SeqCst) + 1).is_multiple_of(PRUNE_EVERY) {
             self.tidy();
         }
         Ok(lyrics)
