@@ -18,19 +18,12 @@ The adapter and the app side are complete, checked sources:
 - [`library-integration/app_side.rs`](library-integration/app_side.rs): the database path, `start_sync`, and `MirrorSource`, a core `Source` that answers from the mirror.
 - [`library-integration/check.sh`](library-integration/check.sh) compiles both against the real `markify-core` and `markify-library` and runs their offline tests. It uses a throwaway crate under `target/`; nothing connects to Spotify. It currently gives 4 passing tests and no clippy warnings.
 
-## Where the adapter should live (decision needed)
+## Where the adapter lives (decided: the app crate)
 
-The plan was a `live` feature on `markify-library` with an optional dependency on `markify-core`.
-I didn't add it, for two reasons:
-
-- The original brief says the library "must not depend on GPUI or librespot", and `markify-core` pulls in librespot.
-- My session's permission check refused the `Cargo.toml` change for that reason.
-
-The adapter is written and tested anyway. Pick one:
-
-- **(a) Copy the two files into the app crate** (recommended). Use `crates/markify/src/library/{live_source,app_side}.rs`, with `markify-library` as a dependency of `markify`. Nothing else changes. The app already depends on core, and the library stays free of librespot.
-- **(b) A `live` feature on `markify-library`.** Add `markify-core = { path = "../markify-core", optional = true }`, `anyhow` (optional), and `live = ["dep:markify-core", "dep:anyhow"]`. Then move `live_source.rs` to `crates/markify-library/src/live_source.rs` behind `#[cfg(feature = "live")]`. The default build stays librespot-free, but `--features live` doesn't.
-- **(c) A small `markify-library-live` crate** holding just `live_source.rs`.
+`live_source.rs` and `app_side.rs` go into the app crate, e.g.
+`crates/markify/src/library/{live_source,app_side}.rs`, with `markify-library` as a dependency of
+`markify`. The UI lead owns that move. `markify-library` stays free of librespot and of
+`markify-core`. Until the move, `check.sh` keeps both files compiling and tested against the real crates.
 
 ## How sync reads Spotify through core
 
@@ -53,7 +46,7 @@ The engine for this source works as follows:
 - **No newest-first reads, and no change feed yet.** Core's collection pager is oldest first, and core has no "changes since" call. So each sync reads every collection page. Removals are found by generation: an entry not seen in a complete read is gone.
 - **Cost of that read.** It's the one cost that grows with the library: about 60 pages at 17k liked songs. In the 20k benchmark through the core-shaped fake it took 63 requests and 0.8 s with no network latency.
 - **How core could make it 1–2 requests.** The pager already returns a `sync_token`. If core adds the delta call that goes with it, the adapter can set `SourceCaps::saved_changes` and answer `PageAt::ChangesSince(token)`. The engine and its tests already support that (`a_change_feed_reads_one_page_per_collection`).
-- **Resumable.** A sync interrupted mid-collection or mid-playlist continues from the page it stopped at (`an_interrupted_sync_resumes_where_it_stopped`).
+- **Resumable.** A sync interrupted mid-playlist, or mid-collection with a source whose tokens last, continues from the page it stopped at (`an_interrupted_sync_resumes_where_it_stopped`). For core's collection pager, the adapter only uses page tokens issued during the same sync, so an interrupted collection is read again from the top. See risk 1 under "Asks for core".
 - **Lookups are skipped for stored objects.** Tracks match by URI or by the URI they were relinked from. Albums must be complete, and artists must have been seen as full objects. After the first sync, a resync with nothing new makes zero metadata requests.
 - **Playlist revisions.** A rootlist revision equal to the stored one means no items request. In the 20k benchmark, the first sync made 422 requests and looked up 20,679 objects. The no-change resync made 63 requests (all collection pages), looked up nothing, and fetched no playlists.
 
@@ -165,11 +158,97 @@ All of it is in [`app_side.rs`](library-integration/app_side.rs). In the app:
    - Drain it from a GPUI task, e.g. `cx.spawn` polling `try_recv` every 100 ms, or a `smol` channel if the app prefers.
    - `Progress(SyncProgress { phase, done, total, detail })` arrives after every page. Show it as a quiet status line ("Syncing your library: Liked Songs 3,000 / 17,000").
    - `Done(Ok(report))`: call `mirror.mark_synced()`, then reload the views (sidebar, Home, open page). `report.warnings` lists skipped playlists.
-   - `Done(Err(_))`: keep showing the mirror. A failed or cancelled sync resumes where it stopped next time. Map "unauthorized" to the app's `Problem::SignedOut`.
+   - `Done(Err(_))`: keep showing the mirror. A failed or cancelled sync picks up next time: a playlist from the page it stopped at, a collection from the top. Map "unauthorized" to the app's `Problem::SignedOut`.
 
 5. **Cancel on quit.** Call `sync.cancel.store(true, Relaxed)`, then `sync.thread.join()`. The sync stops at the next page boundary, with the database consistent.
 
 6. **Sign-out.** Call `mirror.library().clear()`. A different account on the next sync wipes the store by itself.
+
+## Asks for core
+
+### 1. A collection delta call
+
+Today every sync reads every page of the collection pager: about 60 requests at 17k liked songs,
+even when nothing changed. The pager already returns a `sync_token`. The call that goes with it
+returns only what changed since that token.
+
+What librespot-protocol 0.8.0 defines (`proto/collection2v2.proto`, from Spotify 1.2.52):
+
+```proto
+message DeltaRequest {
+    string username = 1;
+    string set = 2;              // "collection" (tracks + albums) or "artist"
+    string last_sync_token = 3;  // the sync_token of the last PageResponse or DeltaResponse
+}
+
+message DeltaResponse {
+    bool delta_update_possible = 1;     // false: the token is too old, read the pages again
+    repeated CollectionItem items = 2;  // what changed: uri, added_at (s), is_removed, context_uri (4)
+    string sync_token = 3;              // hand back next time
+}
+```
+
+**The ask.** In `api/collection.rs`, next to `encode_page_request`/`decode_page_response`:
+
+```rust
+pub struct CollectionDelta { pub possible: bool, pub items: Vec<CollectionItem>, pub sync_token: String }
+
+impl Spclient {
+    /// What changed in a collection set since `last_sync_token`
+    pub fn collection_delta(&self, set: &str, last_sync_token: &str) -> Result<CollectionDelta>;
+}
+impl Live {
+    pub fn collection_delta(&self, set: &str, last_sync_token: &str) -> Result<CollectionDelta>;
+}
+```
+
+The details:
+
+- **Endpoint: `POST /collection/v2/delta` on spclient.** This is an inference: it follows the sibling `POST /collection/v2/paging` (the path core already calls). It is not confirmed. The proto names the messages, but neither librespot nor any source on this machine calls the endpoint. Confirm it with one read-only call on the Mac.
+- **Content type: `application/vnd.collection-v2.spotify.proto`**, the same as paging. Add it to `ReadEndpoint` as `CollectionDelta`, so the read allowlist stays explicit.
+- **Request:** the three `DeltaRequest` fields, encoded by hand like `PageRequest`.
+- **Response:** field 1 is a varint bool; field 2 holds repeated items with the same decoder as paging (field 4 can be ignored); field 3 is a string.
+
+The first real call should answer four questions:
+
+1. Does the path answer?
+2. Does a fresh token with no changes give `possible = true` and no items?
+3. After a like and an unlike made in the official client (not by Markify), do the items show one added entry with its `added_at`, and one with `is_removed = true`?
+4. How old can a token get before `possible = false`, or before the call errors?
+
+**What the library side does with it.** The engine and its tests are ready (`a_change_feed_reads_one_page_per_collection`). The adapter change is small:
+
+- `caps().saved_changes = true`.
+- In `collection()`, answer `PageAt::ChangesSince(token)` with one `collection_delta(set, token)`, cached per sync like the pages. Liked Songs and saved albums share the set.
+- Filter by prefix, and return `Page { items, next: None, sync_token }`.
+- Return `SourceError::NotFound` when `possible` is false. The engine then reads that collection in full, as it does today.
+
+### 2. Two things to check on the first real sync
+
+Neither can be tested from lemonstuff. Both are handled so that the app degrades instead of breaking.
+
+**Risk 1: page tokens staying valid between syncs.** If a sync stops mid-collection (quit, sign-out, network), the engine saves the next page token to resume with. We don't know how long the pager's tokens last. An expired one might fail, or worse, return a short or empty page that looks like the end of the collection; the engine would then treat everything after it as removed.
+
+- *Handled:* `LiveLibrarySource` uses only page tokens issued during the same sync, and refuses older ones with `NotFound` without asking Spotify. The engine then reads that collection from the top (`an_interrupted_collection_restarts_instead_of_reusing_old_tokens`).
+- *Cost:* one full read (about 60 pages) after an interrupted sync.
+- *Degrade:* nothing for the app to do. Playlists still resume at their page, since their reads don't use these tokens.
+- *Within one sync:* if a token fails with a 4xx other than 401, the engine also restarts that collection from the top.
+- *Check on the Mac:* the first sync's log has no `resuming failed` lines, and Liked Songs' count matches the official client's.
+
+**Risk 2: the playlist endpoint serving the feed's mixes.** Made for you mixes (`spotify:playlist:37i9dQZF1E…`, and `37i9dQZEVX…`/`37i9dQZF1F…`) come from the pathfinder feed. Their items are read with `Spclient::playlist_contents` (`/playlist/v2/playlist/{id}`). Spotify might not serve some of its own mixes there.
+
+- *Handled for 404/403:*
+  - The mix gets a warning in `SyncReport.warnings` (`playlist "Daily Mix 1": not found`), and the rest of the sync carries on.
+  - It isn't asked for again until its revision changes. Feed mixes have no revision, so that's after 12 h.
+  - The mix stays on Home (the feed listed it) with no stored items.
+- *Degrade in the app:*
+  - Opening such a mix, `MirrorSource::playlist` sees the page isn't complete and asks `Live::playlist`, which uses the same endpoint.
+  - If that fails too, show the playlist's header with an empty state ("Spotify doesn't list this mix's tracks here"), not an error page.
+  - If every mix fails, hide the Made for you section rather than show cards that can't open.
+- *Not handled: a 5xx.* A 5xx (rather than 404/403) for a mix counts as transient: it's retried, then stops the sync at that playlist. The sync would stop there every time, and cleanup and the search index update at the end of the sync would never run.
+  - If the first real sync shows that, map errors from `playlist_contents` for `37i9dQZ…` ids to `SourceError::Forbidden` in `LiveLibrarySource::playlist_items`. That is one `if`.
+- *The better fix, if mixes do fail:* read their items through pathfinder's playlist query (the web player's way), and pass that to the library as the items of feed mixes.
+- *Check on the Mac:* `SyncReport.warnings` after the first sync, and that a Daily Mix opens from Home with its tracks.
 
 ## The other way in: the Web API
 

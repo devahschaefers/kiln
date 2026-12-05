@@ -32,7 +32,7 @@ use markify_library::{
     ArtistRef, Image, Millis, Page, PageAt, SourceCaps, SourceError, SourceResult,
     TypedLibrarySource,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -109,6 +109,12 @@ pub struct LiveLibrarySource<C: CoreLibrary = Live> {
     core: C,
     /// Collection pages read during this sync, by (set, page token)
     pages: Mutex<HashMap<(String, String), CollectionPage>>,
+    /// Page tokens Spotify handed out during this sync, by set. Only these
+    /// are used: a token kept from an earlier, interrupted sync may have
+    /// expired, and an expired token answered with a short or empty page
+    /// would look like the end of the collection (and drop everything after
+    /// it). Refusing it makes sync start that collection over instead.
+    issued: Mutex<HashSet<(String, String)>>,
 }
 
 impl<C: CoreLibrary> LiveLibrarySource<C> {
@@ -116,6 +122,7 @@ impl<C: CoreLibrary> LiveLibrarySource<C> {
         LiveLibrarySource {
             core,
             pages: Mutex::new(HashMap::new()),
+            issued: Mutex::new(HashSet::new()),
         }
     }
 
@@ -133,10 +140,18 @@ impl<C: CoreLibrary> LiveLibrarySource<C> {
         {
             return Ok(p.clone());
         }
+        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        if !token.is_empty() && !issued.contains(&key) {
+            // From an earlier sync: sync reads this collection from the top
+            return Err(SourceError::NotFound);
+        }
         let page = self
             .core
             .collection_page(set, token)
             .map_err(source_error)?;
+        if !page.next_page_token.is_empty() {
+            issued.insert((set.to_string(), page.next_page_token.clone()));
+        }
         self.pages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -197,6 +212,10 @@ impl<C: CoreLibrary> TypedLibrarySource for LiveLibrarySource<C> {
     fn me(&self) -> SourceResult<ingest::Profile> {
         // Sync starts here: forget the last sync's collection pages
         self.pages.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.issued
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         let me = self.core.me().map_err(source_error)?;
         Ok(ingest::Profile {
             id: me.id,
@@ -573,6 +592,8 @@ mod tests {
         root: Vec<RootEntry>,
         contents: BTreeMap<String, PlaylistContents>,
         calls: Mutex<Vec<String>>,
+        /// Fail once when this page token is asked for
+        fail_token: Mutex<Option<String>>,
     }
 
     impl FakeCore {
@@ -601,6 +622,11 @@ mod tests {
         }
         fn collection_page(&self, set: &str, token: &str) -> anyhow::Result<CollectionPage> {
             self.log(format!("collection {set} {token}"));
+            let mut fail = self.fail_token.lock().unwrap();
+            if fail.as_deref() == Some(token) {
+                *fail = None;
+                anyhow::bail!("spclient /collection/v2/paging: No valid authentication credentials {{ Response status code: 401 Unauthorized }}");
+            }
             let all = if set == SET_ARTISTS {
                 &self.artists_set
             } else {
@@ -956,6 +982,34 @@ mod tests {
             .unwrap();
         assert_eq!(p3.tracks.len(), 2);
         assert_eq!(p3.playlist.snapshot_id, "r2");
+    }
+
+    /// A sync stopped mid-collection doesn't hand an old page token back to
+    /// Spotify next time: that collection is read from the top
+    #[test]
+    fn an_interrupted_collection_restarts_instead_of_reusing_old_tokens() {
+        let core = library();
+        *core.fail_token.lock().unwrap() = Some("4".into());
+        let src = LiveLibrarySource::new(core);
+        let mut lib = Library::open_in_memory().unwrap();
+        let err = lib.sync_typed(&src, &opts(NOW), &mut |_| {}).unwrap_err();
+        assert!(err.to_string().contains("unauthorized"), "{err}");
+
+        src.core().calls.lock().unwrap().clear();
+        lib.sync_typed(&src, &opts(NOW + 60_000), &mut |_| {})
+            .unwrap();
+        let reads = src.core().calls("collection collection");
+        assert_eq!(
+            reads,
+            vec![
+                "collection collection ",
+                "collection collection 2",
+                "collection collection 4"
+            ],
+            "from the top, each page once"
+        );
+        assert_eq!(lib.liked_count().unwrap(), 4);
+        assert!(lib.album("spotify:album:al1").unwrap().unwrap().complete);
     }
 
     #[test]
