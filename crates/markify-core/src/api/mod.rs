@@ -21,6 +21,7 @@
 //! persisted GraphQL *queries* (never mutations).
 
 pub mod collection;
+pub mod covers;
 pub mod http;
 pub mod metadata;
 pub mod pathfinder;
@@ -29,6 +30,7 @@ pub(crate) mod proto;
 pub mod spclient;
 
 pub use metadata::{ArtistMeta, Metadata};
+pub use covers::Cover;
 pub use pathfinder::Pathfinder;
 pub use playlists::{PlaylistContents, PlaylistItemRef, RootEntry};
 pub use spclient::Spclient;
@@ -128,6 +130,7 @@ pub struct Live {
     meta: Metadata,
     pathfinder: Pathfinder,
     me: Arc<Mutex<Option<User>>>,
+    covers: Arc<covers::CoverCache>,
 }
 
 impl Live {
@@ -145,11 +148,25 @@ impl Live {
             sp,
             session,
             me: Arc::new(Mutex::new(None)),
+            covers: Arc::new(covers::CoverCache::new(Some(covers::CoverCache::default_path()))),
         }
     }
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// A playlist's cover for playlists without a picture of their own
+    /// (Spotify's mosaic of its first album covers; see [`covers`]). Ask
+    /// only for playlists on screen: an uncached cover costs a playlist
+    /// request and a metadata batch. Cached for a day, also on disk.
+    pub fn playlist_cover(&self, uri: &str) -> Result<covers::Cover> {
+        if let Some(c) = self.covers.get(uri) {
+            return Ok(c);
+        }
+        let cover = covers::fetch(&self.sp, &self.meta, uri)?;
+        self.covers.put(uri, &cover);
+        Ok(cover)
     }
 
     pub fn spclient(&self) -> &Spclient {

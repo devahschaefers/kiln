@@ -204,6 +204,15 @@ impl Spclient {
         Ok(out)
     }
 
+    /// A playlist's attributes and its first `n` items (one request)
+    pub fn playlist_head(&self, uri: &str, n: usize) -> Result<PlaylistContents> {
+        let id = uri_id(uri);
+        let bytes = self.get(&format!("/playlist/v2/playlist/{id}?from=0&length={n}"), false)?;
+        let mut out = parse_playlist(uri, &SelectedListContent::parse_from_bytes(&bytes)?);
+        out.items.truncate(n);
+        Ok(out)
+    }
+
     /// A playlist's attributes and all of its items
     pub fn playlist_contents(&self, uri: &str) -> Result<PlaylistContents> {
         let id = uri_id(uri);
