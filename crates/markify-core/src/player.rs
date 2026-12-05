@@ -119,7 +119,8 @@ pub enum Command {
     MoveQueued { from: usize, to: usize },
     /// Jump to `PlayerState::upcoming[i]`, dropping what came before it
     PlayQueued(usize),
-    /// Empty the queue (the current track keeps playing)
+    /// Empty "Next in queue", what was queued by hand (the current track,
+    /// and the album or playlist after it, play on)
     ClearQueue,
     /// Undo the last queue edit (play next, add, remove, move, clear)
     Undo,
@@ -136,6 +137,8 @@ enum Input {
 pub struct Player {
     tx: Sender<Input>,
     state: Arc<Mutex<PlayerState>>,
+    /// Hears once the worker has stopped and dropped its backend
+    stopped: Arc<Mutex<Receiver<()>>>,
 }
 
 impl Player {
@@ -152,14 +155,27 @@ impl Player {
             let _ = events.send(Input::Backend(e));
         });
         let worker_state = state.clone();
+        let (stopped_tx, stopped) = channel();
         std::thread::Builder::new()
             .name("markify-player".into())
             .spawn(move || {
                 let backend = make_backend(sink);
-                Worker { backend, queue: Queue::new(seed()), undo: Vec::new(), state: worker_state, on_change: Box::new(on_change) }.run(rx)
+                // run() takes the worker, so the backend is dropped (an engine
+                // process stopped) before this says so
+                Worker { backend, queue: Queue::new(seed()), undo: Vec::new(), state: worker_state, on_change: Box::new(on_change) }.run(rx);
+                let _ = stopped_tx.send(());
             })
             .expect("spawn player");
-        Player { tx, state }
+        Player { tx, state, stopped: Arc::new(Mutex::new(stopped)) }
+    }
+
+    /// Stop playback and drop the backend, waiting up to `wait` for it.
+    /// The app calls this on quit, so an engine process doesn't outlive
+    /// it. True when the backend is gone.
+    pub fn shutdown(&self, wait: Duration) -> bool {
+        self.send(Command::Shutdown);
+        let stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        stopped.recv_timeout(wait).is_ok()
     }
 
     pub fn send(&self, command: Command) {
@@ -331,7 +347,7 @@ impl Worker {
             Command::AddToQueue(tracks) => self.edit_queue(|q| q.add_to_queue(tracks)),
             Command::RemoveQueuedMany(indices) => self.edit_queue(|q| q.remove_many(indices)),
             Command::MoveQueued { from, to } => self.edit_queue(|q| q.move_upcoming(from, to)),
-            Command::ClearQueue => self.edit_queue(|q| q.clear_upcoming()),
+            Command::ClearQueue => self.edit_queue(|q| q.clear_manual()),
             Command::PlayQueued(i) => {
                 for _ in 0..=i {
                     if self.queue.advance(false).is_none() {
@@ -376,14 +392,18 @@ impl Worker {
         let is_current = |uri: &str| current.as_deref() == Some(uri);
         match event {
             BackendEvent::Loading { uri } if is_current(&uri) => self.update(|s| s.loading = true),
+            // Playing or paused on the current song is a healthy engine: an
+            // earlier error no longer describes it
             BackendEvent::Playing { uri, position_ms } if is_current(&uri) => self.update(|s| {
                 s.loading = false;
+                s.error = None;
                 s.playing = true;
                 s.position_ms = position_ms;
                 s.at = Some(Instant::now());
             }),
             BackendEvent::Paused { uri, position_ms } if is_current(&uri) => self.update(|s| {
                 s.loading = false;
+                s.error = None;
                 s.playing = false;
                 s.position_ms = position_ms;
                 s.at = Some(Instant::now());
@@ -566,8 +586,9 @@ mod tests {
         player.send(Command::PlayNext(vec![track(8, 1000)]));
         let s = wait_for(&player, |s| s.manual == 2);
         assert_eq!(s.upcoming[0].name, "T8");
+        let rest = s.upcoming.len() - 2;
         player.send(Command::ClearQueue);
-        wait_for(&player, |s| s.upcoming.is_empty());
+        wait_for(&player, |s| s.manual == 0 && s.upcoming.len() == rest);
         player.send(Command::Undo);
         wait_for(&player, |s| s.upcoming.len() == 3 && s.manual == 2);
         player.send(Command::PlayQueued(1));
@@ -575,5 +596,83 @@ mod tests {
         player.send(Command::Volume(1.5));
         wait_for(&player, |s| s.volume == 1.0);
         player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn a_healthy_state_clears_an_earlier_error() {
+        use std::sync::{Arc, Mutex};
+        // Keep a handle on the engine's event sink to report an error by hand
+        let tap: Arc<Mutex<Option<Arc<EventSink>>>> = Arc::new(Mutex::new(None));
+        let tap2 = tap.clone();
+        let player = Player::start(
+            move |sink| {
+                let sink: Arc<EventSink> = Arc::new(sink);
+                *tap2.lock().unwrap() = Some(sink.clone());
+                Box::new(SimBackend::new(Box::new(move |e| sink(e))))
+            },
+            || {},
+        );
+        player.send(Command::PlayContext { context_uri: None, tracks: vec![track(0, 60_000)], index: 0 });
+        wait_for(&player, |s| s.playing && s.is_current("spotify:track:0"));
+        let sink = tap.lock().unwrap().clone().expect("the backend was made");
+        sink(BackendEvent::Error("audio device went away".into()));
+        wait_for(&player, |s| s.error.is_some());
+        // The engine recovers: paused, then playing, on the same song
+        player.send(Command::Pause);
+        wait_for(&player, |s| !s.playing && s.error.is_none());
+        sink(BackendEvent::Error("again".into()));
+        wait_for(&player, |s| s.error.is_some());
+        player.send(Command::Play);
+        wait_for(&player, |s| s.playing && s.error.is_none());
+        // A report about another song doesn't clear it
+        sink(BackendEvent::Error("third".into()));
+        sink(BackendEvent::Playing { uri: "spotify:track:5".into(), position_ms: 0 });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(player.state().error.is_some());
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn shutdown_drops_the_backend_before_returning() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Watched(SimBackend, Arc<AtomicBool>);
+        impl Drop for Watched {
+            fn drop(&mut self) {
+                self.1.store(true, Ordering::SeqCst);
+            }
+        }
+        impl Backend for Watched {
+            fn load(&mut self, track: &Track, play: bool, position_ms: u32) {
+                self.0.load(track, play, position_ms)
+            }
+            fn preload(&mut self, track: &Track) {
+                self.0.preload(track)
+            }
+            fn play(&mut self) {
+                self.0.play()
+            }
+            fn pause(&mut self) {
+                self.0.pause()
+            }
+            fn seek(&mut self, position_ms: u32) {
+                self.0.seek(position_ms)
+            }
+            fn stop(&mut self) {
+                self.0.stop()
+            }
+            fn set_volume(&mut self, volume: f32) {
+                self.0.set_volume(volume)
+            }
+            fn tick(&mut self) {
+                self.0.tick()
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = dropped.clone();
+        let player = Player::start(move |sink| Box::new(Watched(SimBackend::new(sink), flag)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: vec![track(0, 60_000)], index: 0 });
+        wait_for(&player, |s| s.playing);
+        assert!(player.shutdown(Duration::from_secs(2)));
+        assert!(dropped.load(Ordering::SeqCst));
     }
 }

@@ -227,6 +227,13 @@ pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
         .child(label.into())
 }
 
+/// A secondary button that reads as one at rest, with a hairline outline.
+/// For the one action of a centred message ("Try again", "Search"), where a
+/// borderless [`quiet_button`] would read as a label.
+pub fn outline_button(id: impl Into<ElementId>, label: impl Into<SharedString>, on_click: OnClick) -> Stateful<Div> {
+    pill_button(id, label, false, on_click).my(px(0.)).px(px(14.)).border_1().border_color(c(LINE_STRONG)).text_color(c(BODY))
+}
+
 /// Quiet secondary button ("Save draft", "Cancel")
 pub fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Stateful<Div> {
     div()

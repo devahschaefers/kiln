@@ -18,6 +18,7 @@ mod now_playing;
 mod selection;
 mod session;
 mod views;
+mod wash;
 
 use app::MarkifyApp;
 use gpui_kit::*;

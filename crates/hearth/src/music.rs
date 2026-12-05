@@ -180,9 +180,12 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .items_baseline()
         .gap(px(6.))
         .min_w_0()
+        // The title gives way (with an ellipsis) before the explicit mark
+        // does; the artists on a compact row give way first of all
         .child(
             div()
-                .flex_shrink_0()
+                .flex_shrink(1.)
+                .min_w_0()
                 .max_w_full()
                 .truncate()
                 .text_size(px(14.5))
@@ -240,8 +243,9 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .rounded(px(8.))
         .when(block && row.joined.0, |d| d.rounded_t(px(0.)))
         .when(block && row.joined.1, |d| d.rounded_b(px(0.)))
-        .cursor_pointer()
-        .when(row.unavailable, |d| d.opacity(0.45))
+        .when(!row.unavailable, |d| d.cursor_pointer())
+        // Greyed, but still readable, and it says why on hover
+        .when(row.unavailable, |d| d.opacity(0.55).tooltip(crate::widgets::tip("Not available in your country")))
         .group(ROW_GROUP)
         .when(block, |d| d.bg(ca(ACCENT, if row.cursor { 0.17 } else { 0.11 })))
         .when(!block && row.cursor, |d| d.bg(c(HOVER_STRONG)))
@@ -312,6 +316,22 @@ pub fn cover_card(
 
 /// A transport glyph (previous, next, shuffle, queue). `active` lights it in
 /// the accent (shuffle on, the queue open).
+/// Shuffle and repeat: accent when on, a step quieter than previous and
+/// next when off, so the two kinds of control read apart
+pub fn toggle_button(id: impl Into<ElementId>, icon: &'static str, size: f32, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(HOVER)))
+        .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if on { ACCENT } else { QUIET })))
+}
+
 pub fn transport_button(id: impl Into<ElementId>, icon: &'static str, size: f32, active: bool) -> Stateful<Div> {
     div()
         .id(id)
@@ -324,6 +344,34 @@ pub fn transport_button(id: impl Into<ElementId>, icon: &'static str, size: f32,
         .cursor_pointer()
         .hover(|s| s.bg(c(HOVER)))
         .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if active { ACCENT } else { MUTED })))
+}
+
+/// A transport button with nothing to act on: a faint glyph, no hover, no
+/// pointer (the bar while nothing can play)
+pub fn inert_button(id: impl Into<ElementId>, icon: &'static str, size: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .child(svg().path(icon).size(px(size * 0.5)).text_color(c(HINT)))
+}
+
+/// The play disc with nothing to play: Flint's disabled look, a grey disc
+/// with a grey glyph
+pub fn inert_play_button(id: impl Into<ElementId>, size: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(c(LINE_STRONG))
+        .child(svg().path("icons/play-fill.svg").size(px(size * 0.42)).text_color(c(LABEL)))
 }
 
 /// The round play / pause button: the accent, like every control
@@ -349,29 +397,50 @@ pub fn play_button(id: impl Into<ElementId>, playing: bool, size: f32) -> Statef
 
 /// A thin progress line: the played part in the accent
 pub fn progress_line(fraction: f32, height: f32) -> Div {
+    line_with_fill(fraction, height, None)
+}
+
+/// A line whose fill rests in a quiet grey and takes the accent while
+/// `group` is hovered (the volume: present, not shouting)
+pub fn quiet_seek_line(fraction: f32, height: f32, group: &'static str) -> Div {
+    slider_line(fraction, height, group, true, false)
+}
+
+/// A seek line or volume line. While `held` (being dragged) it keeps its
+/// knob and the accent even when the pointer wanders off the strip.
+pub fn slider_line(fraction: f32, height: f32, group: &'static str, quiet: bool, held: bool) -> Div {
+    let quiet = (quiet && !held).then_some(group);
+    with_knob(line_with_fill(fraction, height, quiet), fraction, height, group, held)
+}
+
+fn line_with_fill(fraction: f32, height: f32, quiet: Option<&'static str>) -> Div {
+    let f = fraction.clamp(0., 1.);
     div()
         .relative()
         .w_full()
         .h(px(height))
         .rounded_full()
         .bg(c(STACK))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .h_full()
-                .w(relative(fraction.clamp(0., 1.)))
-                .rounded_full()
-                .bg(c(ACCENT)),
-        )
+        // Nothing filled at the very start: an empty fill's rounded ends
+        // still draw a sliver of accent
+        .when(f > 0.001, |d| {
+            let fill = div().absolute().left_0().top_0().h_full().w(relative(f)).rounded_full();
+            d.child(match quiet {
+                None => fill.bg(c(ACCENT)),
+                Some(group) => fill.bg(c(DIM)).group_hover(group, |s| s.bg(c(ACCENT))),
+            })
+        })
 }
 
 /// A progress line that shows its knob while `group` is hovered (the bar's
 /// seek line, the volume)
 pub fn seek_line(fraction: f32, height: f32, group: &'static str) -> Div {
+    slider_line(fraction, height, group, false, false)
+}
+
+fn with_knob(line: Div, fraction: f32, height: f32, group: &'static str, held: bool) -> Div {
     let f = fraction.clamp(0., 1.);
-    progress_line(f, height).child(
+    line.child(
         div()
             .absolute()
             .top(px(height / 2. - 5.))
@@ -380,8 +449,7 @@ pub fn seek_line(fraction: f32, height: f32, group: &'static str) -> Div {
             .size(px(10.))
             .rounded_full()
             .bg(c(INK))
-            .invisible()
-            .group_hover(group, |s| s.visible()),
+            .when(!held, |d| d.invisible().group_hover(group, |s| s.visible())),
     )
 }
 
@@ -391,16 +459,26 @@ pub fn nav_item(id: impl Into<ElementId>, icon: &'static str, label: impl Into<S
         .id(id)
         .flex()
         .items_center()
-        .gap(px(12.))
+        // The icon sits in a box as wide as a playlist's art, so nav labels
+        // and playlist names start on one line
+        .gap(px(10.))
         .h(px(36.))
-        .px(px(10.))
+        .px(px(6.))
         .rounded(px(8.))
         .cursor_pointer()
         .text_size(px(14.))
         .when(active, |d| d.bg(c(HOVER)).text_color(c(INK)).font_weight(FontWeight::MEDIUM))
         .when(!active, |d| d.text_color(c(DIM)))
         .hover(|s| s.bg(c(HOVER)).text_color(c(INK)))
-        .child(svg().path(icon).size(px(17.)).text_color(c(if active { INK } else { QUIET })))
+        .child(
+            div()
+                .flex_none()
+                .size(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(svg().path(icon).size(px(17.)).text_color(c(if active { INK } else { QUIET }))),
+        )
         .child(label.into())
 }
 

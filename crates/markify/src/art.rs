@@ -77,6 +77,14 @@ impl ArtStore {
         }
     }
 
+    /// The image if it's decoded already (never starts a load)
+    pub fn peek(&self, art: &Art, size: f32) -> Option<Arc<RenderImage>> {
+        match self.entries.get(&(art.clone(), bucket(size)))? {
+            Entry::Ready(img, _) => Some(img.clone()),
+            _ => None,
+        }
+    }
+
     /// True while some cover is still fading in (the app keeps drawing)
     pub fn fading(&self) -> bool {
         self.entries.values().any(|e| matches!(e, Entry::Ready(_, Some(at)) if at.elapsed() < FADE))

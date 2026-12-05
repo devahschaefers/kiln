@@ -1,7 +1,8 @@
 //! ⌘K: one field that reaches everything. Every playlist, saved album and
 //! followed artist, the pages, and every player and queue command. ↩ runs
-//! the highlighted entry; on a playlist, album or artist ⌥↩ plays it next
-//! and ⇧↩ adds it to the queue.
+//! the highlighted entry; on a playlist, album, artist or liked song ⌥↩
+//! plays it next and ⇧↩ adds it to the queue. Every query ends with
+//! "Search Spotify for …", on to the catalog.
 
 use crate::app::*;
 use crate::interact::*;
@@ -21,7 +22,7 @@ const LIMIT: usize = 10;
 const PER_GROUP: usize = 3;
 /// The order of the groups, and their labels
 const GROUPS: &[(&str, &str)] =
-    &[("Playlist", "Playlists"), ("Album", "Albums"), ("Artist", "Artists"), ("Page", "Go to"), ("Command", "Commands")];
+    &[("Playlist", "Playlists"), ("Album", "Albums"), ("Artist", "Artists"), ("Song", "Liked songs"), ("Page", "Go to"), ("Command", "Commands")];
 
 /// A match a person would recognize: at most two pieces, or every piece
 /// starting a word ("lnd" in Late Night Drive), not letters strewn through
@@ -67,6 +68,8 @@ pub struct PaletteItem {
     pub art: Option<Art>,
     /// A collection: ⌥↩ / ⇧↩ queue it
     pub route: Option<Route>,
+    /// A song: ⌥↩ / ⇧↩ queue it
+    pub track: Option<Track>,
     pub run: MenuAction,
 }
 
@@ -156,6 +159,7 @@ impl MarkifyApp {
             hint,
             art: None,
             route: None,
+            track: None,
             run,
         };
         let playing = self.now.playing;
@@ -185,7 +189,9 @@ impl MarkifyApp {
             this.area = if this.queue_open { Area::Queue } else { Area::Page };
             cx.notify();
         })));
-        out.push(cmd("icons/x.svg", "Clear queue", None, Rc::new(|this, _, cx| this.clear_queue(cx))));
+        if self.now.manual > 0 {
+            out.push(cmd("icons/x.svg", "Clear queue", None, Rc::new(|this, _, cx| this.clear_queue(cx))));
+        }
         out.push(cmd("icons/undo-2.svg", "Undo queue change", Some("⌘Z"), Rc::new(|this, _, cx| this.undo(cx))));
         out.push(cmd("icons/mic-vocal.svg", if self.lyrics_open { "Hide lyrics" } else { "Show lyrics" }, Some("l"), Rc::new(|this, _, cx| {
             this.lyrics_open = !this.lyrics_open;
@@ -217,6 +223,7 @@ impl MarkifyApp {
             hint,
             art: None,
             route: None,
+            track: None,
             run: Rc::new(move |this, _, cx| this.navigate(route.clone(), cx)),
         };
         out.push(page("icons/house.svg", "Home", Route::Home, Some("⌘1")));
@@ -231,16 +238,17 @@ impl MarkifyApp {
             hint: Some("⌘F"),
             art: None,
             route: None,
+            track: None,
             run: Rc::new(|this, w, cx| this.focus_search(w, cx)),
         });
 
         let collection = |kind: &'static str, title: String, subtitle: Option<String>, art: Option<Art>, route: Route| {
             let r = route.clone();
-            PaletteItem { kind, icon: "", title, subtitle, hint: None, art, route: Some(route), run: Rc::new(move |this, _, cx| this.navigate(r.clone(), cx)) }
+            PaletteItem { kind, icon: "", title, subtitle, hint: None, art, route: Some(route), track: None, run: Rc::new(move |this, _, cx| this.navigate(r.clone(), cx)) }
         };
         out.push(collection("Playlist", "Liked Songs".into(), None, None, Route::Playlist(LIKED_SONGS.into())));
         for p in self.library.playlists.iter().chain(&self.library.mixes) {
-            let mine = p.owner == "You" || self.library.user.as_ref().is_some_and(|u| u.name == p.owner);
+            let mine = self.is_mine(p);
             let owner = (!mine).then(|| p.owner.clone());
             out.push(collection("Playlist", p.name.clone(), owner, Some(p.art.clone()), Route::Playlist(p.uri.clone())));
         }
@@ -250,7 +258,105 @@ impl MarkifyApp {
         for a in &self.library.artists {
             out.push(collection("Artist", a.name.clone(), None, Some(a.art.clone()), Route::Artist(a.uri.clone())));
         }
+        // Liked songs: local, so instant. ↩ plays Liked Songs from that song
+        for (i, t) in self.library.liked.iter().enumerate() {
+            out.push(PaletteItem {
+                kind: "Song",
+                icon: "",
+                title: t.name.clone(),
+                subtitle: Some(t.artist_names()),
+                hint: None,
+                art: Some(t.album.art.clone()),
+                route: None,
+                track: Some(t.clone()),
+                run: Rc::new(move |this, _, cx| {
+                    let liked = this.library.liked.clone();
+                    this.play_tracks(Some(LIKED_SONGS.into()), liked, i, cx);
+                }),
+            });
+        }
         out
+    }
+
+    /// The last row of every query: on to Spotify's catalog
+    fn palette_search_row(&self, query: &str) -> PaletteItem {
+        let q = query.trim().to_string();
+        PaletteItem {
+            kind: "Search",
+            icon: "icons/search.svg",
+            title: format!("Search Spotify for “{q}”"),
+            subtitle: None,
+            hint: None,
+            art: None,
+            route: None,
+            track: None,
+            run: Rc::new(move |this, window, cx| {
+                this.focus_search(window, cx);
+                let input = this.search.input.clone();
+                let q = q.clone();
+                input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                this.run_search(q, cx);
+            }),
+        }
+    }
+
+    /// The selection, or the page on screen, to the front or back of the queue
+    fn palette_context(&self) -> (&'static str, Vec<PaletteItem>) {
+        let item = |icon: &'static str, title: String, hint: &'static str, run: MenuAction| PaletteItem {
+            kind: "Command",
+            icon,
+            title,
+            subtitle: None,
+            hint: Some(hint),
+            art: None,
+            route: None,
+            track: None,
+            run,
+        };
+        let selected = self.selected_tracks();
+        if !self.sel.is_empty() && !selected.is_empty() {
+            let what = match selected.as_slice() {
+                [one] => format!("“{}”", one.name),
+                many => format!("{} selected songs", many.len()),
+            };
+            return ("Selection", vec![
+                item("icons/list-start.svg", format!("Play next: {what}"), "⌥↩", Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))),
+                item("icons/list-end.svg", format!("Add to queue: {what}"), "⇧↩", Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))),
+            ]);
+        }
+        let (label, title) = match &self.page {
+            Page::Album(a) => ("This album", a.name.clone()),
+            Page::Playlist(p) => ("This playlist", p.name.clone()),
+            Page::Artist(a) => ("This artist", a.artist.name.clone()),
+            _ => return ("", Vec::new()),
+        };
+        (label, vec![
+            item("icons/list-start.svg", format!("Play next: {title}"), "⌥↩", Rc::new(|this, _, cx| this.place_page(Placement::Next, cx))),
+            item("icons/list-end.svg", format!("Add to queue: {title}"), "⇧↩", Rc::new(|this, _, cx| this.place_page(Placement::Last, cx))),
+        ])
+    }
+
+    /// Pages opened lately (not the one on screen)
+    fn palette_recent(&self) -> Vec<PaletteItem> {
+        self.visited
+            .iter()
+            .filter(|v| v.0 != self.route)
+            .take(3)
+            .map(|(route, title, kind, art)| {
+                let r = route.clone();
+                PaletteItem {
+                    kind,
+                    icon: "",
+                    title: title.clone(),
+                    subtitle: Some(kind.to_string()),
+                    hint: None,
+                    art: Some(art.clone()),
+                    route: Some(route.clone()),
+                    track: None,
+                    run: Rc::new(move |this, _, cx| this.navigate(r.clone(), cx)),
+                }
+            })
+            .collect()
     }
 
     /// The entries the palette shows for its query: the best match first
@@ -259,10 +365,18 @@ impl MarkifyApp {
         let entries = self.palette_entries();
         let row = |group: &'static str, item: PaletteItem, matched: Vec<std::ops::Range<usize>>| PaletteRow { group, item, matched };
         if query.trim().is_empty() {
-            // Nothing typed: the owner's playlists, then the player
-            let mut out: Vec<PaletteRow> =
-                entries.iter().filter(|e| e.kind == "Playlist").take(5).cloned().map(|e| row("Playlists", e, vec![])).collect();
-            out.extend(entries.into_iter().filter(|e| e.kind == "Command").take(4).map(|e| row("Commands", e, vec![])));
+            // Nothing typed: what's in front of you first (the selection, or
+            // the page), then where you've just been, then the player
+            let (here, context) = self.palette_context();
+            let mut out: Vec<PaletteRow> = context.into_iter().map(|e| row(here, e, vec![])).collect();
+            let recent = self.palette_recent();
+            if recent.is_empty() {
+                let here = Some(self.route.clone());
+                out.extend(entries.iter().filter(|e| e.kind == "Playlist" && e.route != here).take(4).cloned().map(|e| row("Playlists", e, vec![])));
+            } else {
+                out.extend(recent.into_iter().map(|e| row("Recent", e, vec![])));
+            }
+            out.extend(entries.into_iter().filter(|e| e.kind == "Command").take(3).map(|e| row("Commands", e, vec![])));
             return out;
         }
         let mut scored: Vec<(i32, PaletteItem, Vec<std::ops::Range<usize>>)> = entries
@@ -283,14 +397,15 @@ impl MarkifyApp {
             out.push(row("Top result", item, m));
         }
         let rest: Vec<_> = rest.collect();
-        for (kind, group) in GROUPS {
+        'groups: for (kind, group) in GROUPS {
             for (_, item, m) in rest.iter().filter(|e| e.1.kind == *kind).take(PER_GROUP) {
                 if out.len() >= LIMIT {
-                    return out;
+                    break 'groups;
                 }
                 out.push(row(group, item.clone(), m.clone()));
             }
         }
+        out.push(row("Spotify", self.palette_search_row(query), vec![]));
         out
     }
 
@@ -299,9 +414,19 @@ impl MarkifyApp {
         let results = self.palette_results(&p.query);
         let Some(item) = results.into_iter().nth(p.selected).map(|r| r.item) else { return };
         self.close_overlays(window, cx);
-        match (placement, &item.route) {
-            (Placement::Now, _) | (_, None) => (item.run)(self, window, cx),
-            (placement, Some(route)) => self.place_collection(route.clone(), placement, cx),
+        match (placement, &item.route, &item.track) {
+            (Placement::Now, _, _) => (item.run)(self, window, cx),
+            (placement, Some(route), _) => self.place_collection(route.clone(), placement, cx),
+            (placement, None, Some(t)) => self.place_tracks(vec![t.clone()], placement, None, cx),
+            // ⌥↩ / ⇧↩ on a command row: what's in front of you (the
+            // selection or the page), whichever row is highlighted
+            (placement, None, None) => {
+                let (_, context) = self.palette_context();
+                let i = if placement == Placement::Next { 0 } else { 1 };
+                if let Some(entry) = context.into_iter().nth(i) {
+                    (entry.run)(self, window, cx);
+                }
+            }
         }
     }
 
@@ -338,7 +463,7 @@ impl MarkifyApp {
                         artwork(image, color, 28.).into_any_element()
                     }
                 }
-                (None, "Playlist") => crate::views::root::liked_art(28.).into_any_element(),
+                (None, "Playlist") => self.liked_cover(28., cx).0,
                 (None, _) => div()
                     .flex_none()
                     .size(px(28.))
@@ -352,6 +477,7 @@ impl MarkifyApp {
             };
             let run = item.run.clone();
             let route = item.route.clone();
+            let track = item.track.clone();
             rows.push(
                 div()
                     .id(("palette-item", i))
@@ -368,9 +494,11 @@ impl MarkifyApp {
                     .on_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
                         let m = ev.modifiers();
                         this.close_overlays(w, cx);
-                        match (&route, m.alt, m.shift) {
-                            (Some(r), true, _) => this.place_collection(r.clone(), Placement::Next, cx),
-                            (Some(r), _, true) => this.place_collection(r.clone(), Placement::Last, cx),
+                        let placement = if m.alt { Placement::Next } else if m.shift { Placement::Last } else { Placement::Now };
+                        match (&route, &track, placement) {
+                            (_, _, Placement::Now) => run(this, w, cx),
+                            (Some(r), _, p) => this.place_collection(r.clone(), p, cx),
+                            (None, Some(t), p) => this.place_tracks(vec![t.clone()], p, None, cx),
                             _ => run(this, w, cx),
                         }
                     }))
@@ -390,9 +518,10 @@ impl MarkifyApp {
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(c(LABEL))
-                            .child(match (active, item.route.is_some(), item.hint) {
-                                (true, true, _) => "↩ open   ⌥↩ next   ⇧↩ queue".to_string(),
-                                (_, _, Some(h)) => h.to_string(),
+                            .child(match (active, item.route.is_some(), item.track.is_some(), item.hint) {
+                                (true, true, _, _) => "↩ open   ⌥↩ next   ⇧↩ queue".to_string(),
+                                (true, _, true, _) => "↩ play   ⌥↩ next   ⇧↩ queue".to_string(),
+                                (_, _, _, Some(h)) => h.to_string(),
                                 _ => String::new(),
                             }),
                     )
@@ -421,13 +550,27 @@ impl MarkifyApp {
                     .gap(px(12.))
                     .h(px(54.))
                     .px(px(20.))
-                    .child(svg().path("icons/search.svg").size(px(16.)).flex_none().text_color(c(QUIET)))
+                    // In a box as wide as a row's lead, so the glyph and the text line
+                    // up with the icons and titles below
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(svg().path("icons/search.svg").size(px(16.)).text_color(c(QUIET))),
+                    )
                     .child(div().flex_1().text_size(px(16.)).text_color(c(INK)).child(gpui_kit::base::Input::new(&input)))
                     .child(key_hint("esc")),
             )
             .child(
                 div()
+                    .id("palette-results")
                     .pb(px(8.))
+                    // A short window scrolls the results instead of clipping them
+                    .max_h(self.viewport.height / hearth::zoom::zoom() - px(220.))
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .children(rows)

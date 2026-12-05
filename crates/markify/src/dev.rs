@@ -5,7 +5,8 @@
 //!   Steps are comma-separated and run in order:
 //!   `home`, `search:<query>`, `library[:playlists|albums|artists]`,
 //!   `album:<n>`, `playlist:<n>`, `artist:<n>` (nth in the library),
-//!   `liked`, `mix:<n>`, `setup` (Set up playback), `play` (play the page's songs from the first),
+//!   `liked`, `mix:<n>`, `setup` (Set up playback), `dragpreview` (the selection's drag ghost, drawn in place), `liblist`, `libsort:<az|creator|year>`,
+//!   `libfilter:<text>`, `play` (play the page's songs from the first),
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
 //!   front / back), `lyrics`, `nowplaying[:<album>]` / `nowplaying-ambient`
@@ -89,6 +90,55 @@ impl MarkifyApp {
         match name {
             "home" => self.navigate(Route::Home, cx),
             "setup" => self.navigate(Route::Setup, cx),
+            "dragpreview" => {
+                // What dragging the selection looks like (drags can't be shot)
+                let tracks = self.selected_tracks();
+                let mut seen: Vec<Art> = Vec::new();
+                let covers = tracks
+                    .iter()
+                    .filter(|t| {
+                        let fresh = !seen.contains(&t.album.art);
+                        seen.push(t.album.art.clone());
+                        fresh
+                    })
+                    .take(3)
+                    .map(|t| (self.art.peek(&t.album.art, hearth::theme::ROW_ART), self.art.color(&t.album.art)))
+                    .collect();
+                let label = match tracks.as_slice() {
+                    [one] => format!("{} · {}", one.name, one.artist_names()),
+                    [first, rest @ ..] => format!("{} and {} more", first.name, rest.len()),
+                    [] => String::new(),
+                };
+                let count = tracks.len();
+                self.dev_drag = Some(cx.new(|_| crate::views::overlays::DragPreview { label: label.into(), covers, count }));
+            }
+            "liblist" => {
+                self.lib_view.list = true;
+                cx.notify();
+            }
+            "libsort" => {
+                use crate::views::library::LibSort;
+                let sort = match arg {
+                    "az" => LibSort::Az,
+                    "creator" => LibSort::Creator,
+                    "year" => LibSort::Year,
+                    _ => LibSort::Recent,
+                };
+                let i = match self.route {
+                    Route::Library(LibraryTab::Albums) => 1,
+                    Route::Library(LibraryTab::Artists) => 2,
+                    _ => 0,
+                };
+                self.lib_view.sorts[i] = sort;
+                cx.notify();
+            }
+            "libfilter" => {
+                self.focus_library_filter(window, cx);
+                let filter = self.lib_view.filter.clone();
+                let q = arg.to_string();
+                filter.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                self.lib_view.query = q;
+            }
             "search" => {
                 self.focus_search(window, cx);
                 let input = self.search.input.clone();
@@ -127,6 +177,10 @@ impl MarkifyApp {
             "liked" => self.navigate(Route::Playlist(LIKED_SONGS.into()), cx),
             "play" => self.play_row(n, cx),
             "pause" => self.send(Command::Pause),
+            // Scroll the page down n pt
+            "scroll" => self.scroll.set_offset(point(px(0.), px(-(n as f32)))),
+            // Hold the seek line at n per mille, as if dragged there
+            "scrub" => self.sliding = Some((Slider::Progress, (n as f32 / 1000.).clamp(0., 1.))),
             "seek" => self.send(Command::Seek(n as u32)),
             "select" => {
                 // select:3 or select:2-5
@@ -186,8 +240,13 @@ impl MarkifyApp {
                 }
             }
             "nowplaying" | "nowplaying-ambient" => self.dev_now_playing(n, name.ends_with("ambient"), window, cx),
+            // lyrics, or lyrics:<seconds> (decimals allowed) to open them at
+            // that point of the playing song
             "lyrics" => {
                 self.lyrics_open = true;
+                if let Ok(secs) = arg.parse::<f64>() {
+                    self.send(Command::Seek((secs.max(0.) * 1000.) as u32));
+                }
                 cx.notify();
             }
             "keys" => {
@@ -235,7 +294,7 @@ impl MarkifyApp {
             // Steps run only once the library is in; until then, shoot what's there
             self.library.loaded && self.dev_open.is_some()
         } else {
-            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading)
+            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading) || self.search.loading
         };
         if self.dev_shot_scheduled || waiting {
             return;

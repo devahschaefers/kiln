@@ -135,24 +135,93 @@ impl MarkifyApp {
 /// What a drag of page rows looks like under the cursor
 pub struct DragPreview {
     pub label: SharedString,
+    /// Up to three covers, front first (decoded ones only), and how many
+    /// songs move
+    pub covers: Vec<(Option<std::sync::Arc<RenderImage>>, Option<u32>)>,
+    pub count: usize,
 }
+
+impl DragPreview {
+    pub fn text(label: impl Into<SharedString>) -> DragPreview {
+        DragPreview { label: label.into(), covers: Vec::new(), count: 1 }
+    }
+}
+
+/// The dragged covers' size, and how far each one behind steps out
+const DRAG_ART: f32 = 36.;
+const DRAG_STEP: f32 = 5.;
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let shadow = || {
+            vec![BoxShadow {
+                color: hsla(0., 0., 0., 0.45),
+                offset: point(px(0.), px(4.)),
+                blur_radius: px(12.),
+                spread_radius: px(0.),
+                inset: false,
+            }]
+        };
+        // A little stack of covers: the first in front, the others peeking
+        // out behind it up and to the right
+        let n = self.covers.len();
+        let stack = (n > 0).then(|| {
+            let span = DRAG_ART + DRAG_STEP * (n.saturating_sub(1)) as f32;
+            let mut stack = div().relative().flex_none().w(px(span)).h(px(span));
+            for (k, (image, color)) in self.covers.iter().enumerate().rev() {
+                let offset = DRAG_STEP * k as f32;
+                stack = stack.child(
+                    div()
+                        .absolute()
+                        .left(px(offset))
+                        .top(px(DRAG_STEP * (n - 1) as f32 - offset))
+                        .rounded(px(4.))
+                        .shadow(shadow())
+                        .opacity(1. - 0.18 * k as f32)
+                        .child(hearth::art::artwork(image.clone(), *color, DRAG_ART)),
+                );
+            }
+            // How many, on the front cover's corner
+            stack.when(self.count > 1, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(DRAG_STEP * (n - 1) as f32 - 7.))
+                        .left(px(DRAG_ART - 13.))
+                        .min_w(px(20.))
+                        .h(px(20.))
+                        .px(px(5.))
+                        .rounded_full()
+                        .bg(c(ACCENT))
+                        .border_2()
+                        .border_color(c(HOVER_STRONG))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(BG))
+                        .child(self.count.to_string()),
+                )
+            })
+        });
         div()
             .font_family(FONT)
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(12.))
-            .h(px(30.))
-            .rounded(px(8.))
+            .gap(px(10.))
+            .p(px(6.))
+            .pr(px(12.))
+            .when(n == 0, |d| d.pl(px(12.)).h(px(30.)))
+            .rounded(px(10.))
             .bg(c(HOVER_STRONG))
             .border_1()
             .border_color(c(EDGE))
+            .shadow(shadow())
             .text_size(px(13.))
             .text_color(c(STRONG))
-            .child(svg().path("icons/list-music.svg").size(px(14.)).text_color(c(ACCENT)))
-            .child(self.label.clone())
+            .when(n == 0, |d| d.child(svg().path("icons/list-music.svg").size(px(14.)).text_color(c(ACCENT))))
+            .children(stack)
+            .child(div().max_w(px(240.)).truncate().child(self.label.clone()))
     }
 }
