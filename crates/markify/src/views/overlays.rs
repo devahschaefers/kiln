@@ -67,6 +67,7 @@ impl MarkifyApp {
         let toast = self.toast.as_ref()?;
         let action = toast.action;
         let undo = action == ToastAction::Undo;
+        let seq = toast.seq as usize;
         Some(
             div()
                 .absolute()
@@ -109,7 +110,12 @@ impl MarkifyApp {
                                 })),
                             ))
                         })
-                        .when(action == ToastAction::None, |d| d.pr(px(18.))),
+                        .when(action == ToastAction::None, |d| d.pr(px(18.)))
+                        // Each new toast rises 8 pt into place as it fades in,
+                        // so a quick run of them reads as a run
+                        .with_animation(("toast-in", seq), Animation::new(std::time::Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| {
+                            d.relative().top(px(8. * (1. - t))).opacity(t)
+                        }),
                 )
                 .into_any_element(),
         )
