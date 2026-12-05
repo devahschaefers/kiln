@@ -5,7 +5,7 @@
 //!   Steps are comma-separated and run in order:
 //!   `home`, `search:<query>`, `library[:playlists|albums|artists]`,
 //!   `album:<n>`, `playlist:<n>`, `artist:<n>` (nth in the library),
-//!   `liked`, `mix:<n>`, `setup` (Set up playback), `liblist`, `libsort:<az|creator|year>`,
+//!   `liked`, `mix:<n>`, `setup` (Set up playback), `dragpreview` (the selection's drag ghost, drawn in place), `liblist`, `libsort:<az|creator|year>`,
 //!   `libfilter:<text>`, `play` (play the page's songs from the first),
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
@@ -89,6 +89,28 @@ impl MarkifyApp {
         match name {
             "home" => self.navigate(Route::Home, cx),
             "setup" => self.navigate(Route::Setup, cx),
+            "dragpreview" => {
+                // What dragging the selection looks like (drags can't be shot)
+                let tracks = self.selected_tracks();
+                let mut seen: Vec<Art> = Vec::new();
+                let covers = tracks
+                    .iter()
+                    .filter(|t| {
+                        let fresh = !seen.contains(&t.album.art);
+                        seen.push(t.album.art.clone());
+                        fresh
+                    })
+                    .take(3)
+                    .map(|t| (self.art.peek(&t.album.art, hearth::theme::ROW_ART), self.art.color(&t.album.art)))
+                    .collect();
+                let label = match tracks.as_slice() {
+                    [one] => format!("{} · {}", one.name, one.artist_names()),
+                    [first, rest @ ..] => format!("{} and {} more", first.name, rest.len()),
+                    [] => String::new(),
+                };
+                let count = tracks.len();
+                self.dev_drag = Some(cx.new(|_| crate::views::overlays::DragPreview { label: label.into(), covers, count }));
+            }
             "liblist" => {
                 self.lib_view.list = true;
                 cx.notify();

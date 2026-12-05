@@ -185,7 +185,9 @@ impl MarkifyApp {
             this.area = if this.queue_open { Area::Queue } else { Area::Page };
             cx.notify();
         })));
-        out.push(cmd("icons/x.svg", "Clear queue", None, Rc::new(|this, _, cx| this.clear_queue(cx))));
+        if self.now.manual > 0 {
+            out.push(cmd("icons/x.svg", "Clear queue", None, Rc::new(|this, _, cx| this.clear_queue(cx))));
+        }
         out.push(cmd("icons/undo-2.svg", "Undo queue change", Some("⌘Z"), Rc::new(|this, _, cx| this.undo(cx))));
         out.push(cmd("icons/mic-vocal.svg", if self.lyrics_open { "Hide lyrics" } else { "Show lyrics" }, Some("l"), Rc::new(|this, _, cx| {
             this.lyrics_open = !this.lyrics_open;

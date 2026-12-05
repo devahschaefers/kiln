@@ -162,6 +162,12 @@ impl Queue {
         self.order.truncate(self.pos + 1);
     }
 
+    /// "Clear" on "Next in queue": only what was queued by hand; the album
+    /// or playlist plays on
+    pub fn clear_manual(&mut self) {
+        self.manual.clear();
+    }
+
     /// Move on. `auto` is true when the last track ended by itself (repeat-one
     /// replays it then; a press of Next skips anyway). `None` at the end.
     pub fn advance(&mut self, auto: bool) -> Option<&Track> {

@@ -40,6 +40,7 @@ gpui_kit::actions!(
         GoHome,
         GoLibrary,
         Back,
+        Forward,
         ToggleQueue,
         SwitchArea,
         ToggleLyrics,
@@ -81,6 +82,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-l", GoLibrary, k),
         KeyBinding::new("cmd-1", GoHome, k),
         KeyBinding::new("cmd-[", Back, k),
+        KeyBinding::new("cmd-]", Forward, k),
         KeyBinding::new("escape", Back, k),
         KeyBinding::new("q", ToggleQueue, k),
         KeyBinding::new("cmd-alt-q", ToggleQueue, k),
@@ -168,6 +170,10 @@ impl MarkifyApp {
             if !this.stand_down(w, cx) {
                 this.send(Command::Seek(this.now.position_ms().saturating_sub(10_000)))
             }
+        }))
+        .on_action(cx.listener(|this, _: &Forward, w, cx| {
+            this.close_overlays(w, cx);
+            this.go_forward(cx)
         }))
         .on_action(cx.listener(|this, _: &FocusSearch, w, cx| {
             this.close_overlays(w, cx);

@@ -21,6 +21,8 @@ pub const MIN_CARD: f32 = 156.;
 pub const CARD_GAP: f32 = 24.;
 /// Header art (album, playlist, artist)
 const HEADER: f32 = HEADER_ART;
+/// Below this content width a page header's art and title step down
+const NARROW: f32 = 600.;
 
 /// One card in a grid or shelf
 pub struct Card {
@@ -91,6 +93,7 @@ impl Card {
 
 impl MarkifyApp {
     pub fn render_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.page_nav = Some(self.render_page_nav(cx));
         match (&self.page, self.route.clone()) {
             (Page::Loading, route) => self.render_page_loading(matches!(route, Route::Artist(_))),
             (Page::Failed(problem), _) => {
@@ -394,6 +397,7 @@ impl MarkifyApp {
                 }),
                 joined: (selected && i > 0 && self.sel.contains(i - 1), selected && self.sel.contains(i + 1)),
             };
+            let app = cx.entity().downgrade();
             let dragged = if selected {
                 self.sel.indices().into_iter().filter_map(|j| tracks.get(j)).filter(|t| t.playable).cloned().collect()
             } else {
@@ -415,12 +419,30 @@ impl MarkifyApp {
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.row_menu(i, ev.position, cx)),
                     )
-                    .on_drag(DraggedTracks(dragged), |d: &DraggedTracks, _, _, cx| {
+                    .on_drag(DraggedTracks(dragged), move |d: &DraggedTracks, _, _, cx| {
                         let label = match d.0.as_slice() {
-                            [one] => one.name.clone(),
-                            many => format!("{} songs", many.len()),
+                            [one] => format!("{} · {}", one.name, one.artist_names()),
+                            [first, rest @ ..] => format!("{} and {} more", first.name, rest.len()),
+                            [] => String::new(),
                         };
-                        cx.new(|_| DragPreview { label: label.into() })
+                        // The covers already on screen (a drag never starts loads)
+                        let covers = app
+                            .upgrade()
+                            .map(|app| {
+                                let app = app.read(cx);
+                                let mut seen: Vec<&Art> = Vec::new();
+                                d.0.iter()
+                                    .filter(|t| {
+                                        let fresh = !seen.contains(&&t.album.art);
+                                        seen.push(&t.album.art);
+                                        fresh
+                                    })
+                                    .take(3)
+                                    .map(|t| (app.art.peek(&t.album.art, ROW_ART), app.art.color(&t.album.art)))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        cx.new(|_| DragPreview { label: label.into(), covers, count: d.0.len() })
                     })
                     .into_any_element(),
             );
@@ -510,6 +532,13 @@ impl MarkifyApp {
     // label, the title, and a line of facts
 
     #[allow(clippy::too_many_arguments)]
+    /// The header art's size: smaller when the page is narrow (a small
+    /// window, or the queue open), so the title and facts keep room
+    pub fn header_art(&self) -> f32 {
+        if self.content_width() < NARROW { 148. } else { HEADER }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn collection_header(
         &mut self,
         art: AnyElement,
@@ -522,8 +551,10 @@ impl MarkifyApp {
     ) -> Vec<AnyElement> {
         let playing_here = context.is_some() && self.now.context_uri == context;
         let is_playing = playing_here && self.now.playing;
-        // One hero size; long titles wrap to two lines
-        let title_size = 40.;
+        // One hero size (a step down in a narrow window); long titles wrap
+        // to two lines
+        let narrow = self.content_width() < NARROW;
+        let title_size = if narrow { 32. } else { 40. };
         let head = div()
             .flex()
             .items_end()
@@ -552,16 +583,17 @@ impl MarkifyApp {
                         div()
                             .mt(px(6.))
                             .text_size(px(title_size))
-                            .line_height(px(44.))
+                            .line_height(px(if narrow { 36. } else { 44. }))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(INK))
                             .line_clamp(2)
+                            .text_ellipsis()
                             .child(title.to_string()),
                     )
                     .when_some(description.filter(|d| !d.is_empty()), |d, desc| {
-                        d.child(div().mt(px(8.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(DIM)).line_clamp(2).child(desc))
+                        d.child(div().mt(px(8.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(DIM)).line_clamp(2).text_ellipsis().child(desc))
                     })
-                    .child(div().mt(px(10.)).h(px(20.)).flex().items_center().child(facts)),
+                    .child(div().mt(px(10.)).h(px(20.)).min_w_0().flex().items_center().child(facts)),
             );
         let actions = div()
             .mt(px(20.))
@@ -602,12 +634,16 @@ impl MarkifyApp {
 
     /// "Artist · 2019 · 12 songs, 47 min": the artist links to their page
     fn facts(&mut self, lead: Option<(String, Option<String>)>, rest: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
-        let mut line = div().flex().flex_wrap().items_center().text_size(px(13.5)).text_color(c(DIM));
+        // One line: the lead (a long list of artists) gives way with an
+        // ellipsis, the counts after it never do
+        let mut line = div().flex().items_center().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(13.5)).text_color(c(DIM));
         let mut first = true;
         if let Some((name, uri)) = lead {
             line = line.child(
                 div()
                     .id("facts-lead")
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c(STRONG))
                     .when_some(uri, |d, uri| {
@@ -621,10 +657,13 @@ impl MarkifyApp {
         }
         for item in rest {
             if !first {
-                line = line.child(div().px(px(7.)).text_color(c(HINT)).child("·"));
+                line = line.child(div().flex_none().px(px(7.)).text_color(c(HINT)).child("·"));
             }
             first = false;
-            line = line.child(item);
+            // The lead gives way first; then a long fact (genres); short
+            // ones (a year, the counts) last, with an ellipsis, never cut
+            let shrink = if item.chars().count() > 24 { 0.5 } else { 0.02 };
+            line = line.child(div().flex_shrink(shrink).min_w_0().truncate().child(item));
         }
         line.into_any_element()
     }
@@ -641,7 +680,7 @@ impl MarkifyApp {
         let lead = album.artists.first().map(|a| (album.artist_names(), Some(a.uri.clone())));
         let facts = self.facts(lead, rest, cx);
         let header = self.collection_header(
-            artwork(image, color, HEADER).into_any_element(),
+            artwork(image, color, self.header_art()).into_any_element(),
             album.kind.label(),
             &album.name,
             facts,
@@ -675,11 +714,11 @@ impl MarkifyApp {
     fn render_playlist(&mut self, playlist: Rc<Playlist>, cx: &mut Context<Self>) -> AnyElement {
         let liked = playlist.uri == LIKED_SONGS;
         let (art, tint) = if liked {
-            let (cover, color) = self.liked_cover(HEADER, cx);
+            let (cover, color) = self.liked_cover(self.header_art(), cx);
             (cover, Some(art_tint(color.unwrap_or(ACCENT))))
         } else {
             let (image, color) = self.cover(&playlist.art, HEADER, cx);
-            (artwork(image, color, HEADER).into_any_element(), color.map(art_tint))
+            (artwork(image, color, self.header_art()).into_any_element(), color.map(art_tint))
         };
         let total: u64 = playlist.tracks.iter().map(|t| t.duration_ms).sum();
         let facts = self.facts(
@@ -735,7 +774,7 @@ impl MarkifyApp {
         }
         let facts = self.facts(None, rest, cx);
         let mut header = self.collection_header(
-            artist_picture(image, color, HEADER).into_any_element(),
+            artist_picture(image, color, self.header_art()).into_any_element(),
             "Artist",
             &a.name,
             facts,
@@ -757,6 +796,27 @@ impl MarkifyApp {
             rows.insert(liked_n, div().child(label).child(first).into_any_element());
         }
         let mut footer = Vec::new();
+        // More popular songs, when there are more
+        let popular_shown = list.len() - liked_n;
+        let popular_all = page.top_tracks.iter().filter(|t| !list[..liked_n].iter().any(|l| l.uri == t.uri)).count();
+        if self.artist_more || popular_all > popular_shown {
+            let more = self.artist_more;
+            footer.push(
+                div()
+                    .pt(px(6.))
+                    .ml(px(-BUTTON_PAD))
+                    .child(text_action(
+                        "artist-more",
+                        if more { "Show less" } else { "Show more" },
+                        false,
+                        Box::new(cx.listener(move |this, _, _, cx| {
+                            this.artist_more = !more;
+                            cx.notify();
+                        })),
+                    ))
+                    .into_any_element(),
+            );
+        }
         if !page.albums.is_empty() {
             footer.push(self.shelf_title("artist-albums-title", "Albums", None, cx));
             let cards = page.albums.iter().map(Card::album).collect();
@@ -771,13 +831,14 @@ impl MarkifyApp {
     }
 
     /// An artist page's songs: the owner's liked songs by them (up to 5),
-    /// then their popular songs not already listed (5, or 10 when there
-    /// are no liked ones). Returns how many are liked ones.
+    /// then their popular songs not already listed (5, or 10 after "Show
+    /// more"), so the discography shows without scrolling far. Returns how
+    /// many are liked ones.
     pub fn artist_tracks(&self, page: &ArtistPage) -> (usize, Vec<Track>) {
         let uri = &page.artist.uri;
         let liked: Vec<Track> = self.library.liked.iter().filter(|t| t.artists.iter().any(|x| &x.uri == uri)).take(5).cloned().collect();
         let n = liked.len();
-        let popular = if n > 0 { 5 } else { 10 };
+        let popular = if self.artist_more { 10 } else { 5 };
         let mut list = liked;
         list.extend(page.top_tracks.iter().filter(|t| !list.iter().any(|l| l.uri == t.uri)).take(popular).cloned().collect::<Vec<_>>());
         (n, list)
@@ -834,12 +895,19 @@ impl MarkifyApp {
             header.push(line.into_any_element());
             return self.page_frame("page-search", header, vec![], vec![], None);
         }
+        // Liked songs that match come first, then Spotify's
+        let (liked_n, tracks) = self.search_tracks();
         let Some(results) = self.search.results.clone() else {
+            if liked_n > 0 {
+                header.push(self.shelf_title("search-liked", "Your liked songs", None, cx));
+                let rows = self.track_rows("search-track", &tracks, Rows::List, cx);
+                return self.page_frame("page-search", header, rows, vec![], None);
+            }
             let hint = if self.search.loading { "" } else { "Find songs, albums, artists and playlists." };
             header.push(div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element());
             return self.page_frame("page-search", header, vec![], vec![], None);
         };
-        if results.is_empty() && !has_local {
+        if results.is_empty() && !has_local && liked_n == 0 {
             header.push(
                 div()
                     .pt(px(28.))
@@ -851,11 +919,16 @@ impl MarkifyApp {
             return self.page_frame("page-search", header, vec![], vec![], None);
         }
         let mut rows = Vec::new();
-        if !results.tracks.is_empty() {
-            let title = if has_local { "From Spotify" } else { "Songs" };
-            header.push(self.shelf_title("search-songs", title, None, cx));
-            let tracks: Vec<Track> = results.tracks.iter().take(SEARCH_TRACKS).cloned().collect();
+        if !tracks.is_empty() {
+            let spotify = if has_local || liked_n > 0 { "From Spotify" } else { "Songs" };
+            header.push(self.shelf_title("search-songs", if liked_n > 0 { "Your liked songs" } else { spotify }, None, cx));
             rows = self.track_rows("search-track", &tracks, Rows::List, cx);
+            // Spotify's part gets its own label, above its first row
+            if liked_n > 0 && rows.len() > liked_n {
+                let first = rows.remove(liked_n);
+                let label = self.shelf_title("search-spotify", spotify, None, cx);
+                rows.insert(liked_n, div().child(label).child(first).into_any_element());
+            }
         }
         let mut footer = Vec::new();
         if !results.artists.is_empty() {

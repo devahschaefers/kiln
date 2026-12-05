@@ -331,7 +331,7 @@ impl MarkifyApp {
             self.queue_sel.single(i);
         }
         let n = self.queue_sel.len().max(1);
-        let entries = vec![
+        let mut entries = vec![
             MenuEntry::Item("Play".into(), Some("↩"), Rc::new(move |this, _, cx| this.play_upcoming(i, cx))),
             MenuEntry::Item("Move to top".into(), Some("⌥⇧↑"), Rc::new(move |this, _, cx| this.move_queue_item(i, 0, cx))),
             MenuEntry::Item("Move to bottom".into(), Some("⌥⇧↓"), Rc::new(move |this, _, cx| {
@@ -344,8 +344,11 @@ impl MarkifyApp {
                 Some("⌫"),
                 Rc::new(|this, _, cx| this.remove_queue_selection(cx)),
             ),
-            MenuEntry::Item("Clear queue".into(), None, Rc::new(|this, _, cx| this.clear_queue(cx))),
         ];
+        // Only when there's something queued by hand to clear
+        if self.now.manual > 0 {
+            entries.push(MenuEntry::Item("Clear queue".into(), None, Rc::new(|this, _, cx| this.clear_queue(cx))));
+        }
         self.show_context_menu(position, entries, cx);
     }
 
@@ -391,8 +394,9 @@ impl MarkifyApp {
         self.show_toast(if n == 1 { "Removed from queue".into() } else { format!("Removed {n} songs from queue") }, true, cx);
     }
 
+    /// Empty "Next in queue" (the album or playlist plays on)
     pub fn clear_queue(&mut self, cx: &mut Context<Self>) {
-        if self.now.upcoming.is_empty() {
+        if self.now.manual == 0 {
             return;
         }
         self.send(Command::ClearQueue);
