@@ -343,10 +343,17 @@ impl MarkifyApp {
     /// view, and hold the drift still so screenshots come out the same
     pub fn dev_now_playing(&mut self, album: usize, ambient: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.now.track.is_none() {
-            let uri = self.library.albums.get(album).or(self.library.albums.first()).map(|a| a.uri.clone());
-            if let Some(Ok(a)) = uri.map(|u| self.source.album(&u)) {
-                let from = 2.min(a.tracks.len().saturating_sub(1));
-                self.play_tracks(Some(a.uri.clone()), a.tracks.clone(), from);
+            // The album asked for, or the next one with songs enough left
+            // for the queue to show
+            let n = self.library.albums.len();
+            let picked = (0..n).filter_map(|k| {
+                let a = &self.library.albums[(album + k) % n];
+                self.source.album(&a.uri).ok().filter(|a| a.tracks.len() >= 5)
+            });
+            if let Some(a) = picked.into_iter().next() {
+                let duration = a.tracks[1].duration_ms;
+                self.play_tracks(Some(a.uri.clone()), a.tracks.clone(), 1);
+                self.send(Command::Seek((duration as f64 * 0.37) as u32));
             }
         }
         self.open_now_playing(window, cx);
