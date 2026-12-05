@@ -532,14 +532,17 @@ impl MarkifyApp {
     pub fn drop_tracks_on_queue(&mut self, tracks: Vec<Track>, at: Option<usize>, cx: &mut Context<Self>) {
         match at {
             Some(0) => self.place_tracks(tracks, Placement::Next, None, cx),
-            Some(at) if at <= self.now.manual => {
-                // Into the hand-made queue, at that spot: add at the back, then move up
-                let n = tracks.len();
-                let manual = self.now.manual;
-                self.place_tracks(tracks, Placement::Last, None, cx);
-                for k in 0..n {
-                    self.send(Command::MoveQueued { from: manual + k, to: at + k });
+            Some(at) if at <= self.now.manual && self.now.track.is_some() => {
+                // Into the hand-made queue at that spot, as one edit (one ⌘Z).
+                // Only songs that can play, as place_tracks would queue them.
+                let tracks: Vec<Track> = tracks.into_iter().filter(|t| t.playable).collect();
+                if tracks.is_empty() {
+                    return;
                 }
+                let what = describe(&tracks);
+                self.flash_queue(&tracks, cx);
+                self.send(Command::InsertQueued { tracks, at });
+                self.show_toast(format!("Added to queue: {what}"), true, cx);
             }
             _ => self.place_tracks(tracks, Placement::Last, None, cx),
         }

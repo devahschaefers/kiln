@@ -87,6 +87,19 @@ pub(crate) enum ListKey {
     List,
 }
 
+/// Where queue rows land after ⌥↩ (`front`) or ⇧↩ moves them into "Next
+/// in queue" (`manual` long before the move), so they stay selected
+pub(crate) fn moved_rows(indices: &[usize], manual: usize, front: bool) -> std::ops::Range<usize> {
+    let n = indices.len();
+    if front {
+        return 0..n;
+    }
+    // Rows from the album or playlist join the hand-made queue
+    let joining = indices.iter().filter(|&&i| i >= manual).count();
+    let end = manual + joining;
+    end - n..end
+}
+
 pub(crate) fn list_key(palette: bool, typing: bool, lyrics: bool) -> ListKey {
     if palette {
         ListKey::Palette
@@ -466,19 +479,22 @@ impl MarkifyApp {
                             self.play_upcoming(i, cx);
                         }
                     }
-                    // Re-queue: move them to the very front / the end
+                    // Re-queue, in their order, as one edit (one ⌘Z): to the
+                    // very front, or the end of "Next in queue" (so Clear
+                    // still takes them)
                     Placement::Next => {
-                        for (k, i) in indices.into_iter().enumerate() {
-                            self.send(Command::MoveQueued { from: i, to: k });
-                        }
+                        let to = moved_rows(&indices, self.now.manual, true);
+                        self.send(Command::MoveQueuedMany { from: indices, to: 0 });
+                        self.queue_sel.single(to.start);
+                        self.queue_sel.extend_to(to.end - 1);
                         self.show_toast("Moved to the top of the queue".into(), true, cx);
                     }
                     Placement::Last => {
-                        let last = self.now.upcoming.len().saturating_sub(1);
-                        for i in indices.into_iter().rev() {
-                            self.send(Command::MoveQueued { from: i, to: last });
-                        }
-                        self.show_toast("Moved to the end of the queue".into(), true, cx);
+                        let to = moved_rows(&indices, self.now.manual, false);
+                        self.send(Command::MoveQueuedMany { from: indices, to: usize::MAX });
+                        self.queue_sel.single(to.start);
+                        self.queue_sel.extend_to(to.end - 1);
+                        self.show_toast("Moved to the end of Next in queue".into(), true, cx);
                     }
                 }
             }
@@ -505,7 +521,16 @@ impl MarkifyApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{list_key, ListKey};
+    use super::{list_key, moved_rows, ListKey};
+
+    #[test]
+    fn moved_rows_stay_selected_where_they_land() {
+        // Two hand-queued songs and one from the album, 3 queued by hand before
+        assert_eq!(moved_rows(&[0, 2, 5], 3, true), 0..3);
+        // To the end of "Next in queue": 3 + 1 joining = 4 long, they're the last 3
+        assert_eq!(moved_rows(&[0, 2, 5], 3, false), 1..4);
+        assert_eq!(moved_rows(&[4, 6], 0, false), 0..2);
+    }
 
     #[test]
     fn list_keys_stand_down_under_lyrics() {
