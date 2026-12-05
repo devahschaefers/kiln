@@ -480,3 +480,173 @@ fn randomized_rounds_match_the_source() {
         assert_eq!(fresh.stats().unwrap().liked, lib.stats().unwrap().liked);
     }
 }
+
+/// A playlist Spotify won't serve keeps its old items but doesn't claim to
+/// be complete (the app then asks Spotify directly)
+#[test]
+fn a_playlist_spotify_refuses_is_not_complete() {
+    let (api, mut lib) = synced(300, 70);
+    let (refused, fine) = {
+        let mut l = api.lib();
+        let refused = l.playlists[0].id.clone();
+        let fine = l.playlists[1].id.clone();
+        let t = l.liked[0].0.clone();
+        l.playlist_mut(&refused).push(&t, NOW + 1000, "owner");
+        l.playlist_errors
+            .insert(refused.clone(), SourceError::Forbidden);
+        (refused, fine)
+    };
+    let uri = |id: &str| format!("spotify:playlist:{id}");
+    let before = lib.playlist_page(&uri(&refused), 1000).unwrap().unwrap();
+    assert!(before.complete);
+
+    let r = sync_client(&mut lib, &api, NOW + 60_000);
+    assert!(
+        r.warnings.iter().any(|w| w.contains("forbidden")),
+        "{:?}",
+        r.warnings
+    );
+    let page = lib.playlist_page(&uri(&refused), 1000).unwrap().unwrap();
+    assert!(!page.complete, "the last fetch failed");
+    assert_eq!(page.tracks, before.tracks, "the old items stay");
+    assert!(lib.playlist_page(&uri(&fine), 1).unwrap().unwrap().complete);
+
+    // Served again (and changed again): complete
+    {
+        let mut l = api.lib();
+        l.playlist_errors.clear();
+        let t = l.liked[1].0.clone();
+        l.playlist_mut(&refused).push(&t, NOW + 2000, "owner");
+    }
+    sync_client(&mut lib, &api, NOW + 120_000);
+    assert!(
+        lib.playlist_page(&uri(&refused), 1)
+            .unwrap()
+            .unwrap()
+            .complete
+    );
+    assert_mirrors_any_ties(&lib, &api);
+}
+
+/// The verifier's scenario: a sync stops mid-collection; while it's paused,
+/// an entry it had already read is removed; the next sync can't resume (the
+/// page token expired) and reads from the top. The removed entry must go.
+#[test]
+fn a_collection_read_again_from_the_top_drops_what_was_removed_meanwhile() {
+    let api = fake(1500, 71);
+    // Find the third Liked Songs page in a clean run, then fail there
+    let third_page = {
+        let mut dry = Library::open_in_memory().unwrap();
+        api.clear_log();
+        sync_client(&mut dry, &api, NOW);
+        let log = api.requests();
+        api.clear_log();
+        1 + log
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.starts_with("client:collection liked"))
+            .nth(2)
+            .unwrap()
+            .0 as u32
+    };
+    let mut lib = Library::open_in_memory().unwrap();
+    api.fail_in(third_page, SourceError::Unauthorized);
+    lib.sync_typed(
+        &markify_library::fake::FakeClient(&api),
+        &opts(NOW),
+        &mut |_| {},
+    )
+    .unwrap_err();
+
+    // Pages are oldest first: the oldest like was on the first page, already stored
+    let gone = {
+        let mut l = api.lib();
+        let gone = l.liked.last().unwrap().0.clone();
+        l.unlike(&gone);
+        l.token_epoch += 1;
+        gone
+    };
+    let gone_uri = format!("spotify:track:{gone}");
+    assert!(lib.liked_uris(&[&gone_uri]).unwrap().contains(&gone_uri));
+
+    api.clear_log();
+    let r = sync_client(&mut lib, &api, NOW + 60_000);
+    let reads = requests(&api, "client:collection liked");
+    assert!(reads[1] == "client:collection liked ", "{reads:?}");
+    assert!(lib.liked_uris(&[&gone_uri]).unwrap().is_empty());
+    assert_eq!(r.liked_removed, 1);
+    assert_mirrors_any_ties(&lib, &api);
+}
+
+/// A playlist that keeps failing with server errors is retried a few times,
+/// then skipped with a warning; the rest of the sync (later playlists,
+/// cleanup, the search index) still runs. It's asked for again after an hour.
+#[test]
+fn server_errors_on_one_playlist_dont_stop_the_sync() {
+    let (api, mut lib) = synced(300, 72);
+    let (broken, later) = {
+        let mut l = api.lib();
+        let broken = l.playlists[0].id.clone();
+        let later = l.playlists[1].id.clone();
+        let t = l.liked[0].0.clone();
+        l.playlist_mut(&broken).push(&t, NOW + 1000, "owner");
+        l.playlist_mut(&later).push(&t, NOW + 1000, "owner");
+        l.playlist_mut(&later).rename("Zebra Quartz Evenings");
+        l.playlist_errors.insert(
+            broken.clone(),
+            SourceError::Http {
+                status: 503,
+                message: "Service unavailable".into(),
+            },
+        );
+        (broken, later)
+    };
+    let uri = |id: &str| format!("spotify:playlist:{id}");
+    let reads = |api: &FakeSpotify| count(api, &format!("client:playlist {broken}"));
+
+    api.clear_log();
+    let r = sync_client(&mut lib, &api, NOW + 60_000);
+    assert_eq!(
+        reads(&api),
+        1 + opts(NOW).max_retries as usize,
+        "bounded retries"
+    );
+    assert!(
+        r.warnings.iter().any(|w| w.contains("trying again later")),
+        "{:?}",
+        r.warnings
+    );
+    assert!(
+        !lib.playlist_page(&uri(&broken), 1)
+            .unwrap()
+            .unwrap()
+            .complete
+    );
+    // The playlist after it was read, and the search index updated
+    let later_page = lib.playlist_page(&uri(&later), 1).unwrap().unwrap();
+    assert!(later_page.complete);
+    assert_eq!(later_page.playlist.name, "Zebra Quartz Evenings");
+    let hits = lib
+        .search("zebra quartz", &SearchOptions::default())
+        .unwrap();
+    assert_eq!(hits.playlists[0].item.uri, uri(&later));
+
+    // Within the hour: left alone
+    api.clear_log();
+    let r = sync_client(&mut lib, &api, NOW + 30 * 60_000);
+    assert_eq!(reads(&api), 0);
+    assert_eq!(r.playlists_fetched, 0);
+
+    // After it, and Spotify serves it again
+    api.lib().playlist_errors.clear();
+    api.clear_log();
+    sync_client(&mut lib, &api, NOW + 2 * 3_600_000);
+    assert_eq!(reads(&api), 1);
+    assert!(
+        lib.playlist_page(&uri(&broken), 1)
+            .unwrap()
+            .unwrap()
+            .complete
+    );
+    assert_mirrors_any_ties(&lib, &api);
+}

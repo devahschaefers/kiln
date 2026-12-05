@@ -328,7 +328,9 @@ impl Library {
             true
         } else {
             self.c().query_row(
-                "SELECT items_snapshot_id IS NOT NULL AND items_snapshot_id = snapshot_id FROM playlists WHERE uri = ?1",
+                // Fetched at the current revision, and the last fetch didn't fail
+                "SELECT items_snapshot_id IS NOT NULL AND items_snapshot_id = snapshot_id AND items_error IS NULL
+                 FROM playlists WHERE uri = ?1",
                 [uri],
                 |r| r.get(0),
             )?
