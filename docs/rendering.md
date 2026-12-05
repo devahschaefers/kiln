@@ -8,13 +8,21 @@ is that it runs on a headless Linux X server.
 ```bash
 git push                      # lemonstuff builds what origin has, not your working tree
 script/shot-remote night/2026-12-05 album:0 /tmp/album-linux.png
-script/shot-remote night/2026-12-05 home /tmp/home-linux.png MARKIFY_SOMETHING=1
+script/shot-remote night/2026-12-05 home /tmp/home-linux.png MARKIFY_SIZE=1200x800
+script/shot-remote "$(git rev-parse HEAD)" search:tide /tmp/search-linux.png   # pin a commit
 ```
 
 Arguments: `<git-ref> <screen> <local-out.png> [VAR=value…]`. The ref can be a branch, a tag or
 a commit that's on origin. `<screen>` is a `MARKIFY_OPEN` value (see `crates/markify/src/dev.rs`).
 The extra `VAR=value` pairs go to the app's environment. `MARKIFY_FIXTURE=1` is always set,
-and `MARKIFY_AUDIO` is refused.
+as is `MARKIFY_HOUR=21`, as in `script/shot` (an extra `MARKIFY_HOUR=…` overrides it).
+`MARKIFY_AUDIO` is refused. A branch name renders whatever origin has when your turn in the queue
+comes, so pass a commit SHA when you need to know exactly what you got. lemonstuff prints
+the SHA it built (`render: wrote … (…, <ref>@<sha> <screen>)`) on stderr.
+
+Exit codes: 2 usage, 3 ref not on origin (push first), 4 build failed (the error lines are
+printed), 5 Xvfb or Vulkan, 6 the app crashed, timed out or drew a blank frame, 7 waited too
+long for the queue, 255 ssh failed.
 
 ## When to use it
 
@@ -30,24 +38,29 @@ differences below. The Mac's own `MARKIFY_SHOT` stays the reference when it work
 
 ## Timing
 
-- First build of a new ref: about 1 to 3 minutes if only Markify's crates changed. A
-  `Cargo.lock` change that touches GPUI can take 10 minutes or more. The cache is shared, so
-  this cost is paid once.
-- An unchanged ref: about 5 to 10 seconds per shot (fetch, no-op build, launch, settle, grab).
+Measured on 2026-12-05:
+
+- A new commit that only touches Markify's crates: about 15 to 20 seconds (incremental build
+  of `markify`, about 10 s, plus the run).
+- An already-built commit: about 5 seconds (fetch, no-op build, launch, settle, grab).
+- Changing `Cargo.lock` so that GPUI itself rebuilds: about 6 minutes (the cold build was 6m05s).
 - If another render is running, yours waits for it (up to 30 minutes, then exit code 7).
+  Four parallel callers finished at 4, 8, 20 and 25 seconds.
 
 ## Known differences from macOS rendering
 
 | | Mac (`MARKIFY_SHOT`) | lemonstuff (Linux) |
 |---|---|---|
-| Font | Helvetica Neue | **Nimbus Sans** (URW's metric-compatible Helvetica clone), renamed to "Helvetica Neue" so GPUI picks it. Glyph shapes differ slightly (R, G, a, 1). Line breaks and widths are close but not identical. There is **no Medium or Light weight**: 500 renders as Regular or Bold, and 300 as Regular. |
+| Font | Helvetica Neue | **Nimbus Sans** (URW's metric-compatible Helvetica clone), renamed to "Helvetica Neue" so GPUI picks it. Layout matches the Mac's to the pixel (same row positions, cover boxes and header baseline in the `album` comparison). Glyphs are a little narrower and lighter, and shapes differ slightly (R, G, a, 1). There is **no Medium or Light weight**: 500 renders as Regular or Bold, and 300 as Regular. |
+| UI font of gpui-component widgets | `.SystemUIFont` (SF Pro) | `.SystemUIFont` doesn't exist on Linux, so gpui-component falls back to **Ubuntu**. This only matters where a widget doesn't take hearth's font. |
 | Text rendering | Core Text, grayscale AA, Apple hinting | cosmic-text/swash, grayscale AA, no hinting. Text looks a bit lighter and blurrier at small sizes. |
-| Emoji / CJK | Apple Color Emoji, PingFang | Noto fallbacks, if installed |
+| Emoji / CJK | Apple Color Emoji, PingFang | Noto Color Emoji, Noto CJK |
+| Key hints | ⌘ glyphs | The same ⌘ glyphs: the app's labels are hard-coded, not per platform |
 | Vibrancy, blur, translucency | macOS window materials | None. The X server has no compositor, so transparent or blurred window backgrounds render opaque or black. |
 | Window chrome | Transparent title bar with traffic lights | No title bar or traffic lights (Xvfb has no window manager). The traffic-light inset still shows as empty space. |
 | Scale | 2x (Retina) | 2x (`GPUI_X11_SCALE_FACTOR=2`), so PNGs have the same pixel size as the Mac's |
-| GPU | Metal | Vulkan through Mesa **lavapipe** (CPU rasterizer). Shaders are the same WGSL as GPUI's Linux path, so this tests the Linux renderer, not Metal. |
-| Capture | `window.render_to_image()` | Grab of the window from the X server (`xwd`), taken when two frames in a row match. GPUI's Linux windows don't implement `render_to_image` yet. |
+| GPU | Metal | Vulkan through Mesa **lavapipe** (CPU rasterizer), the default. `RENDER_VK=nvidia` (the GTX 1660 Ti) also works under Xvfb and differs from lavapipe by at most 2/255 per channel. Both run GPUI's wgpu renderer, not Metal. |
+| Capture | `window.render_to_image()` | Grab of the window from the X server (`xwd`), taken once a frame repeats (a blinking caret is allowed to alternate). GPUI's Linux windows don't implement `render_to_image` yet. |
 | Platform code | `cfg(target_os = "macos")` paths | Those paths aren't built. Anything macOS-only (menus, Now Playing, media keys) is missing or stubbed. |
 
 ## How it works (lemonstuff side)

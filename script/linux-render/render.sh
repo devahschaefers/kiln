@@ -191,7 +191,7 @@ cleanup() {
     [[ -n ${WORK:-} ]] && rm -rf "$WORK" || true
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT TERM HUP
 
 start_app() { # $1 = extra env assignments for this mode
     local -a envs
@@ -207,6 +207,14 @@ start_app() { # $1 = extra env assignments for this mode
     APP_PID=$!
 }
 
+app_gone() { # the app (timeout's child) is no longer running: say why
+    local code=0
+    wait "$APP_PID" 2>/dev/null || code=$?
+    APP_PID=""
+    if ((code == 124 || code == 137)); then app_failed "timed out after ${RUN_TIMEOUT}s ($1)"; fi
+    app_failed "the app exited with code $code $1"
+}
+
 app_failed() {
     tail -30 "$WORK/app.log" >&2
     cp "$WORK/app.log" "$HOME_DIR/logs/last-run.log"
@@ -216,7 +224,7 @@ app_failed() {
 find_window() { # largest viewable top-level window on our private display
     local deadline=$((SECONDS + RUN_TIMEOUT)) best="" bestarea=0 id geo w h
     while ((SECONDS < deadline)); do
-        kill -0 "$APP_PID" 2>/dev/null || app_failed "the app exited before showing a window"
+        kill -0 "$APP_PID" 2>/dev/null || app_gone "before showing a window"
         while read -r id; do
             geo=$(DISPLAY=$DISPLAY_NUM xwininfo -id "$id" 2>/dev/null) || continue
             grep -q 'Map State: IsViewable' <<<"$geo" || continue
@@ -234,9 +242,10 @@ grab_stable() { # grab until a frame repeats one of the last two (a blinking car
     sleep "$(awk "BEGIN{print $SETTLE_MS/1000}")"
     deadline=$((SECONDS + STABLE_TIMEOUT))
     while :; do
-        kill -0 "$APP_PID" 2>/dev/null || app_failed "the app exited while being grabbed"
+        kill -0 "$APP_PID" 2>/dev/null || app_gone "while its window was being grabbed"
         DISPLAY=$DISPLAY_NUM xwd -silent -id "$WIN" >"$WORK/frame.xwd" 2>>"$WORK/app.log" \
-            || app_failed "xwd failed on window $WIN"
+            || { kill -0 "$APP_PID" 2>/dev/null || app_gone "while its window was being grabbed"
+                 app_failed "xwd failed on window $WIN"; }
         sum=$(md5sum <"$WORK/frame.xwd")
         i=$((i + 1))
         [[ $sum == "$prev" || $sum == "$prev2" ]] && break
