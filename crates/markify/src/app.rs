@@ -85,6 +85,8 @@ pub struct SearchState {
     pub problem: Option<Problem>,
     /// What was last searched for (trimmed)
     pub query: String,
+    /// The field has the keyboard: ↩ acts on the first song, so it shows
+    pub focused: bool,
     seq: u64,
     _debounce: Option<Task<()>>,
     _sub: Subscription,
@@ -231,6 +233,10 @@ impl MarkifyApp {
 
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Songs, albums, artists, playlists"));
         let sub = cx.subscribe_in(&input, window, |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Focus | InputEvent::Blur) {
+                this.search.focused = matches!(ev, InputEvent::Focus);
+                cx.notify();
+            }
             if matches!(ev, InputEvent::Change) {
                 let query = state.read(cx).value().trim().to_string();
                 this.search._debounce = Some(cx.spawn(async move |this, cx| {
@@ -278,7 +284,7 @@ impl MarkifyApp {
             palette: None,
             scroll: ScrollHandle::new(),
             lib_view: crate::views::library::LibView::new(window, cx),
-            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), seq: 0, _debounce: None, _sub: sub },
+            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), focused: false, seq: 0, _debounce: None, _sub: sub },
             queue_open: false,
             lyrics_open: false,
             focus,
