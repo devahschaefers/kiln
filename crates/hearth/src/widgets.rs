@@ -82,7 +82,7 @@ pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, acc
         .text_size(px(13.))
         .text_color(c(DIM))
         .cursor_pointer()
-        .hover(move |s| s.bg(c(HOVER)).text_color(c(if accent_hover { ACCENT } else { INK })))
+        .hover(move |s| s.bg(veil(HOVER)).text_color(c(if accent_hover { ACCENT } else { INK })))
         .on_click(on_click)
         .child(label.into())
 }

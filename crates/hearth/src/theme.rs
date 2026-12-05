@@ -76,6 +76,14 @@ pub fn ca(hex: u32, alpha: f32) -> Rgba {
     rgba((hex << 8) | ((alpha.clamp(0.0, 1.0) * 255.0).round() as u32))
 }
 
+/// A grey ground (ROW, HOVER, HOVER_STRONG) as a veil of white: over BG it
+/// is that same grey, and over a cover's wash it lifts the wash's own hue
+/// instead of punching a grey hole in it
+pub fn veil(grey: u32) -> Rgba {
+    let level = |hex: u32| (hex & 0xff) as f32;
+    ca(INK, (level(grey) - level(BG)) / (255. - level(BG)))
+}
+
 // Music pieces (Markify's own; everything above is Flint's)
 /// Album art in a track row
 pub const ROW_ART: f32 = 40.;
@@ -97,5 +105,21 @@ pub fn art_radius(size: f32) -> f32 {
         6.
     } else {
         8.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_veil_over_bg_is_the_grey_it_stands_for() {
+        let bg = (BG & 0xff) as f32 / 255.;
+        for grey in [ROW, PANEL, HOVER, HOVER_STRONG] {
+            let v = veil(grey);
+            let over = v.r * v.a + bg * (1. - v.a);
+            let want = (grey & 0xff) as f32 / 255.;
+            assert!((over - want).abs() < 1.5 / 255., "{grey:06x}: {over} vs {want}");
+        }
     }
 }
