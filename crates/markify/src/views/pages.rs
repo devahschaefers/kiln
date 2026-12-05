@@ -1370,6 +1370,8 @@ pub(crate) enum Walk {
 /// goes into the cards below, up from the first into those above.
 pub(crate) fn walk(rows: usize, above: usize, cards: usize, row: Option<usize>, card: Option<usize>, delta: i32) -> Walk {
     let above = above.min(cards);
+    // A card cursor left over from cards no longer drawn counts for nothing
+    let card = card.filter(|&k| k < cards);
     match (card, row) {
         // Above the songs: back down onto the first one past the last tile
         (Some(k), _) if k < above => match k as i64 + delta as i64 {
@@ -1428,6 +1430,10 @@ mod tests {
         assert_eq!(walk(3, 2, 6, Some(2), None, 1), Walk::Card(2), "past the last song: the first card below");
         assert_eq!(walk(3, 2, 6, None, Some(2), -1), Walk::Row(2));
         assert_eq!(walk(3, 2, 2, Some(2), None, 1), Walk::Rows, "tiles only: down stays on the songs");
+        // A card cursor with no cards drawn (or fewer than it points at)
+        assert_eq!(walk(3, 0, 0, None, Some(0), 1), Walk::Rows);
+        assert_eq!(walk(3, 0, 0, None, Some(2), -1), Walk::Rows);
+        assert_eq!(walk(3, 1, 2, None, Some(5), 1), Walk::Rows);
     }
 
     #[test]

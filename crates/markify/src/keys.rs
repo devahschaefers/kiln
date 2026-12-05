@@ -655,6 +655,11 @@ impl MarkifyApp {
                     self.step_card(delta, cx);
                     return;
                 }
+                // ⇧J / ⇧K with a Search card under the cursor: there are no
+                // songs to extend over, so nothing moves
+                if self.cards_follow_rows() && extend && self.sel.cursor.is_none() && self.card_cursor.is_some_and(|k| k < self.cards.len()) {
+                    return;
+                }
                 // Search: on from the last song into the cards below, and back
                 if self.cards_follow_rows() && !extend {
                     let card = self.card_cursor.filter(|_| self.sel.cursor.is_none());
