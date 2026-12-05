@@ -17,6 +17,9 @@ pub enum Area {
     Queue,
 }
 
+/// How long a just-queued row stays lit
+const FLASH_MS: u64 = 900;
+
 pub struct Toast {
     pub text: String,
     /// Offer Undo (⌘Z) for a queue edit
@@ -89,13 +92,65 @@ impl MarkifyApp {
         match placement {
             Placement::Now => self.play_tracks(context, tracks, 0),
             Placement::Next => {
+                self.flash_queue(&tracks, cx);
                 self.send(Command::PlayNext(tracks));
                 self.show_toast(format!("Playing next: {what}"), true, cx);
             }
             Placement::Last => {
+                self.flash_queue(&tracks, cx);
                 self.send(Command::AddToQueue(tracks));
                 self.show_toast(format!("Added to queue: {what}"), true, cx);
             }
+        }
+    }
+
+    /// Light up the rows just queued in the queue panel, fading out
+    fn flash_queue(&mut self, tracks: &[Track], cx: &mut Context<Self>) {
+        self.flash = Some((std::time::Instant::now(), tracks.iter().map(|t| t.uri.clone()).collect()));
+        let task = cx.spawn(async move |this, cx| {
+            for _ in 0..(FLASH_MS / 16 + 2) {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                if this.update(cx, |this, cx| if this.queue_open { cx.notify() }).is_err() {
+                    return;
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.flash = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.push_task(task);
+    }
+
+    /// How lit a queue row is (0 to 1) after being queued
+    pub fn flash_level(&self, uri: &str) -> f32 {
+        match &self.flash {
+            Some((at, uris)) if uris.iter().any(|u| u == uri) => {
+                let t = at.elapsed().as_millis() as f32 / FLASH_MS as f32;
+                (1. - t).clamp(0., 1.)
+            }
+            _ => 0.,
+        }
+    }
+
+    /// Play with nothing loaded: the page's cursor row if there is one,
+    /// else pick up the songs played last
+    pub fn resume(&mut self, cx: &mut Context<Self>) {
+        if let (Some(i), Some(_)) = (self.sel.cursor, self.page_tracks()) {
+            self.play_row(i, cx);
+            return;
+        }
+        let recent = self.library.recent.clone();
+        if !recent.is_empty() {
+            self.play_tracks(None, recent, 0);
+        }
+    }
+
+    /// The whole page (album, playlist, artist's songs) to the front or back
+    pub fn place_page(&mut self, placement: Placement, cx: &mut Context<Self>) {
+        if let Some((context, tracks)) = self.page_tracks() {
+            self.place_tracks(tracks, placement, context, cx);
         }
     }
 
@@ -207,6 +262,9 @@ impl MarkifyApp {
             if matches!(entries.last(), Some(MenuEntry::Separator)) {
                 entries.pop();
             }
+            entries.push(MenuEntry::Separator);
+            let uri = first.uri.clone();
+            entries.push(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
         }
         self.show_context_menu(position, entries, cx);
     }
@@ -214,7 +272,7 @@ impl MarkifyApp {
     /// Right-click on an album, playlist or artist card
     pub fn card_menu(&mut self, route: Route, position: Point<Pixels>, cx: &mut Context<Self>) {
         let (r1, r2, r3, r4) = (route.clone(), route.clone(), route.clone(), route.clone());
-        let open = match route {
+        let open = match &route {
             Route::Artist(_) => "Go to artist",
             Route::Album(_) => "Go to album",
             _ => "Open playlist",
@@ -226,6 +284,12 @@ impl MarkifyApp {
             MenuEntry::Separator,
             MenuEntry::Item(open.into(), None, Rc::new(move |this, _, cx| this.navigate(r4.clone(), cx))),
         ];
+        let mut entries = entries;
+        if let Route::Album(uri) | Route::Playlist(uri) | Route::Artist(uri) = route {
+            if uri != LIKED_SONGS {
+                entries.push(MenuEntry::Item("Copy link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
+            }
+        }
         self.show_context_menu(position, entries, cx);
     }
 
@@ -237,9 +301,9 @@ impl MarkifyApp {
         }
         let n = self.queue_sel.len().max(1);
         let entries = vec![
-            MenuEntry::Item("Play now".into(), Some("↩"), Rc::new(move |this, _, cx| this.play_upcoming(i, cx))),
-            MenuEntry::Item("Move to top".into(), None, Rc::new(move |this, _, cx| this.move_queue_item(i, 0, cx))),
-            MenuEntry::Item("Move to bottom".into(), None, Rc::new(move |this, _, cx| {
+            MenuEntry::Item("Play".into(), Some("↩"), Rc::new(move |this, _, cx| this.play_upcoming(i, cx))),
+            MenuEntry::Item("Move to top".into(), Some("⌥⇧↑"), Rc::new(move |this, _, cx| this.move_queue_item(i, 0, cx))),
+            MenuEntry::Item("Move to bottom".into(), Some("⌥⇧↓"), Rc::new(move |this, _, cx| {
                 let last = this.now.upcoming.len().saturating_sub(1);
                 this.move_queue_item(i, last, cx)
             })),
@@ -252,6 +316,14 @@ impl MarkifyApp {
             MenuEntry::Item("Clear queue".into(), None, Rc::new(|this, _, cx| this.clear_queue(cx))),
         ];
         self.show_context_menu(position, entries, cx);
+    }
+
+    /// Put a song's (album's, playlist's, artist's) open.spotify.com link on the clipboard
+    pub fn copy_link(&mut self, uri: &str, cx: &mut Context<Self>) {
+        let kind = uri.split(':').nth(1).unwrap_or("track");
+        let link = format!("https://open.spotify.com/{kind}/{}", uri_id(uri));
+        cx.write_to_clipboard(ClipboardItem::new_string(link));
+        self.show_toast("Link copied".into(), false, cx);
     }
 
     pub fn play_upcoming(&mut self, i: usize, cx: &mut Context<Self>) {

@@ -3,6 +3,7 @@
 
 use crate::art::{self, ArtStore, Decoded};
 use crate::interact::*;
+use crate::now_playing::{NowPlaying, Remote};
 use crate::selection::Selection;
 use crate::views::palette::Palette;
 use crate::session::{Mode, Start};
@@ -53,6 +54,9 @@ pub struct Library {
     pub recent: Vec<Track>,
     /// Personalized playlists (one quiet section on Home)
     pub mixes: Vec<Playlist>,
+    /// Liked songs, most recent first (up to LIKED_PREVIEW), and the total
+    pub liked: Vec<Track>,
+    pub liked_count: usize,
     pub loaded: bool,
     pub error: Option<String>,
 }
@@ -68,6 +72,12 @@ pub struct SearchState {
 
 pub struct MarkifyApp {
     pub mode: Mode,
+    /// The wash of the page on screen (set while the page renders)
+    pub page_tint: Option<hearth::art::Tint>,
+    /// The rows just queued, and when (the queue panel lights them)
+    pub flash: Option<(std::time::Instant, Vec<String>)>,
+    /// macOS Now Playing and the media keys (live runs only)
+    now_playing: Option<NowPlaying>,
     pub source: Arc<dyn Source>,
     pub player: Player,
     pub now: PlayerState,
@@ -136,6 +146,24 @@ impl MarkifyApp {
             }
         }));
 
+        // The media keys and Control Center, in a live run only (never an
+        // agent's fixture or screenshot run)
+        let now_playing = if matches!(mode, Mode::Live) && !crate::dev::shot_requested() {
+            let (remote_tx, mut remote_rx) = futures::channel::mpsc::unbounded::<Remote>();
+            tasks.push(cx.spawn(async move |this, cx| {
+                while let Some(r) = remote_rx.next().await {
+                    if this.update(cx, |this, cx| this.remote(r, cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+            Some(NowPlaying::new(move |r| {
+                let _ = remote_tx.unbounded_send(r);
+            }))
+        } else {
+            None
+        };
+
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Songs, albums, artists, playlists"));
         let sub = cx.subscribe_in(&input, window, |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -151,6 +179,9 @@ impl MarkifyApp {
         window.focus(&focus, cx);
         let mut app = MarkifyApp {
             now: player.state(),
+            now_playing,
+            flash: None,
+            page_tint: None,
             mode,
             source,
             player,
@@ -192,8 +223,24 @@ impl MarkifyApp {
 
     fn player_changed(&mut self, cx: &mut Context<Self>) {
         self.now = self.player.state();
+        if let Some(np) = &mut self.now_playing {
+            np.update(&self.now);
+        }
         self.queue_sel.clamp(self.now.upcoming.len());
         cx.notify();
+    }
+
+    /// A media key, AirPods or Control Center
+    fn remote(&mut self, remote: Remote, cx: &mut Context<Self>) {
+        match remote {
+            Remote::Play => self.send(Command::Play),
+            Remote::Pause => self.send(Command::Pause),
+            Remote::Toggle if self.now.track.is_none() => self.play_row(self.sel.cursor.unwrap_or(0), cx),
+            Remote::Toggle => self.send(Command::Toggle),
+            Remote::Next => self.send(Command::Next),
+            Remote::Previous => self.send(Command::Previous),
+            Remote::Seek(ms) => self.send(Command::Seek(ms)),
+        }
     }
 
     pub fn signed_out(&self) -> Option<&str> {
@@ -214,10 +261,11 @@ impl MarkifyApp {
             let artists = source.followed_artists();
             let recent = source.recently_played();
             let mixes = source.made_for_you();
-            (user, playlists, albums, artists, recent, mixes)
+            let liked = source.liked_preview(LIKED_PREVIEW);
+            (user, playlists, albums, artists, recent, mixes, liked)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let (user, playlists, albums, artists, recent, mixes) = task.await;
+            let (user, playlists, albums, artists, recent, mixes, liked) = task.await;
             this.update(cx, |this, cx| {
                 let mut errors = Vec::new();
                 let lib = &mut this.library;
@@ -241,6 +289,13 @@ impl MarkifyApp {
                 match mixes {
                     Ok(m) => lib.mixes = m,
                     Err(e) => errors.push(format!("made for you: {e:#}")),
+                }
+                match liked {
+                    Ok((count, tracks)) => {
+                        lib.liked_count = count;
+                        lib.liked = tracks;
+                    }
+                    Err(e) => errors.push(format!("liked songs: {e:#}")),
                 }
                 for e in &errors {
                     log::warn!("library: {e}");
@@ -394,9 +449,8 @@ impl MarkifyApp {
                 Some((Some(a.uri.clone()), a.tracks.clone()))
             }
             (_, Page::Playlist(p)) => Some((Some(p.uri.clone()).filter(|u| u != LIKED_SONGS), p.tracks.clone())),
-            (_, Page::Artist(a)) => Some((Some(a.artist.uri.clone()), a.top_tracks.clone())),
+            (_, Page::Artist(a)) => Some((Some(a.artist.uri.clone()), self.artist_tracks(a).1)),
             (Route::Search, _) => self.search.results.as_ref().map(|r| (None, r.tracks.iter().take(SEARCH_TRACKS).cloned().collect())),
-            (Route::Home, _) => Some((None, self.library.recent.iter().take(HOME_RECENT_ROWS).cloned().collect())),
             _ => None,
         }
     }
@@ -419,9 +473,10 @@ impl MarkifyApp {
 }
 
 /// Songs listed on the search page
+/// How many liked songs the library keeps at hand
+pub const LIKED_PREVIEW: usize = 500;
 pub const SEARCH_TRACKS: usize = 8;
 /// Recently played rows on Home
-pub const HOME_RECENT_ROWS: usize = 6;
 
 impl Drop for MarkifyApp {
     fn drop(&mut self) {

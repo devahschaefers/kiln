@@ -17,7 +17,26 @@ use markify_core::queue::Repeat;
 use markify_core::*;
 use std::rc::Rc;
 
-const LIMIT: usize = 9;
+const LIMIT: usize = 10;
+const PER_GROUP: usize = 3;
+/// The order of the groups, and their labels
+const GROUPS: &[(&str, &str)] =
+    &[("Playlist", "Playlists"), ("Album", "Albums"), ("Artist", "Artists"), ("Page", "Go to"), ("Command", "Commands")];
+
+/// A match a person would recognize: at most two pieces, or every piece
+/// starting a word ("lnd" in Late Night Drive), not letters strewn through
+/// the middle of words ("late" in Old Favourites)
+fn tidy(text: &str, matched: &[std::ops::Range<usize>]) -> bool {
+    let word_start = |b: usize| b == 0 || text[..b].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+    matched.len() <= 2 && matched.first().is_none_or(|r| word_start(r.start)) || matched.iter().all(|r| word_start(r.start))
+}
+
+/// A result, under its group's label, with the letters that matched
+pub struct PaletteRow {
+    pub group: &'static str,
+    pub item: PaletteItem,
+    pub matched: Vec<std::ops::Range<usize>>,
+}
 
 pub struct Palette {
     pub input: Entity<InputState>,
@@ -40,6 +59,8 @@ impl Palette {
 #[derive(Clone)]
 pub struct PaletteItem {
     pub kind: &'static str,
+    /// A glyph for commands and pages
+    pub icon: &'static str,
     pub title: String,
     pub subtitle: Option<String>,
     pub hint: Option<&'static str>,
@@ -51,31 +72,55 @@ pub struct PaletteItem {
 
 /// How well `query` matches `text`: every query character in order, with
 /// bonuses for word starts and runs. `None` if it doesn't match.
+#[cfg(test)]
 pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
-    let q: Vec<char> = query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    fuzzy_match(query, text).map(|(s, _)| s)
+}
+
+/// `fuzzy_score`, with the byte ranges of `text` that matched (for highlighting)
+pub fn fuzzy_match(query: &str, text: &str) -> Option<(i32, Vec<std::ops::Range<usize>>)> {
+    let q: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
     if q.is_empty() {
-        return Some(0);
+        return Some((0, Vec::new()));
     }
-    let t: Vec<char> = text.to_lowercase().chars().collect();
-    let mut score = 0;
-    let mut qi = 0;
-    let mut last: Option<usize> = None;
-    for (ti, ch) in t.iter().enumerate() {
-        if qi < q.len() && *ch == q[qi] {
-            let word_start = ti == 0 || !t[ti - 1].is_alphanumeric();
-            score += if word_start { 10 } else { 1 };
-            if last == Some(ti.wrapping_sub(1)) {
-                score += 5;
+    let t: Vec<(usize, char)> = text.char_indices().collect();
+    let lower = |ch: char| ch.to_lowercase().next().unwrap_or(ch);
+    // Prefer a match that starts at a word start: try each word start first,
+    // then fall back to the first possible match
+    let starts: Vec<usize> = (0..t.len()).filter(|&i| i == 0 || !t[i - 1].1.is_alphanumeric()).chain([0]).collect();
+    let mut best: Option<(i32, Vec<std::ops::Range<usize>>)> = None;
+    for from in starts {
+        let mut score = 0;
+        let mut qi = 0;
+        let mut last: Option<usize> = None;
+        let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+        for (ti, &(byte, ch)) in t.iter().enumerate().skip(from) {
+            if qi < q.len() && lower(ch) == q[qi] {
+                let word_start = ti == 0 || !t[ti - 1].1.is_alphanumeric();
+                score += if word_start { 10 } else { 1 };
+                let end = byte + ch.len_utf8();
+                if last == Some(ti.wrapping_sub(1)) {
+                    score += 5;
+                    if let Some(r) = ranges.last_mut() {
+                        r.end = end;
+                    }
+                } else {
+                    ranges.push(byte..end);
+                }
+                last = Some(ti);
+                qi += 1;
             }
-            last = Some(ti);
-            qi += 1;
+        }
+        if qi < q.len() {
+            continue;
+        }
+        // Shorter texts with the same matches rank higher
+        let score = score * 4 - t.len() as i32 / 4;
+        if best.as_ref().is_none_or(|b| score > b.0) {
+            best = Some((score, ranges));
         }
     }
-    if qi < q.len() {
-        return None;
-    }
-    // Shorter texts with the same matches rank higher
-    Some(score * 4 - t.len() as i32 / 4)
+    best
 }
 
 impl MarkifyApp {
@@ -103,8 +148,9 @@ impl MarkifyApp {
     /// Every entry, before filtering
     fn palette_entries(&self) -> Vec<PaletteItem> {
         let mut out = Vec::new();
-        let cmd = |title: &str, hint: Option<&'static str>, run: MenuAction| PaletteItem {
+        let cmd = |icon: &'static str, title: &str, hint: Option<&'static str>, run: MenuAction| PaletteItem {
             kind: "Command",
+            icon,
             title: title.into(),
             subtitle: None,
             hint,
@@ -113,16 +159,17 @@ impl MarkifyApp {
             run,
         };
         let playing = self.now.playing;
-        out.push(cmd(if playing { "Pause" } else { "Play" }, Some("space"), Rc::new(|this, _, cx| {
+        out.push(cmd(if playing { "icons/pause-fill.svg" } else { "icons/play-fill.svg" }, if playing { "Pause" } else { "Play" }, Some("space"), Rc::new(|this, _, cx| {
             if this.now.track.is_none() {
                 this.play_row(0, cx)
             } else {
                 this.send(Command::Toggle)
             }
         })));
-        out.push(cmd("Next song", Some("⌘→"), Rc::new(|this, _, _| this.send(Command::Next))));
-        out.push(cmd("Previous song", Some("⌘←"), Rc::new(|this, _, _| this.send(Command::Previous))));
+        out.push(cmd("icons/next-fill.svg", "Next song", Some("⌘→"), Rc::new(|this, _, _| this.send(Command::Next))));
+        out.push(cmd("icons/previous-fill.svg", "Previous song", Some("⌘←"), Rc::new(|this, _, _| this.send(Command::Previous))));
         out.push(cmd(
+            "icons/shuffle.svg",
             if self.now.shuffle { "Turn shuffle off" } else { "Turn shuffle on" },
             None,
             Rc::new(|this, _, _| this.send(Command::Shuffle(!this.now.shuffle))),
@@ -132,38 +179,39 @@ impl MarkifyApp {
             Repeat::All => "Repeat all",
             Repeat::One => "Repeat this song",
         };
-        out.push(cmd(repeat, None, Rc::new(|this, _, _| this.send(Command::Repeat(this.now.repeat.cycle())))));
-        out.push(cmd(if self.queue_open { "Hide queue" } else { "Show queue" }, Some("q"), Rc::new(|this, _, cx| {
+        out.push(cmd("icons/repeat.svg", repeat, None, Rc::new(|this, _, _| this.send(Command::Repeat(this.now.repeat.cycle())))));
+        out.push(cmd("icons/list-music.svg", if self.queue_open { "Hide queue" } else { "Show queue" }, Some("q"), Rc::new(|this, _, cx| {
             this.queue_open = !this.queue_open;
             this.area = if this.queue_open { Area::Queue } else { Area::Page };
             cx.notify();
         })));
-        out.push(cmd("Clear queue", None, Rc::new(|this, _, cx| this.clear_queue(cx))));
-        out.push(cmd("Undo queue change", Some("⌘Z"), Rc::new(|this, _, cx| this.undo(cx))));
-        out.push(cmd(if self.lyrics_open { "Hide lyrics" } else { "Show lyrics" }, Some("l"), Rc::new(|this, _, cx| {
+        out.push(cmd("icons/x.svg", "Clear queue", None, Rc::new(|this, _, cx| this.clear_queue(cx))));
+        out.push(cmd("icons/undo-2.svg", "Undo queue change", Some("⌘Z"), Rc::new(|this, _, cx| this.undo(cx))));
+        out.push(cmd("icons/mic-vocal.svg", if self.lyrics_open { "Hide lyrics" } else { "Show lyrics" }, Some("l"), Rc::new(|this, _, cx| {
             this.lyrics_open = !this.lyrics_open;
             cx.notify();
         })));
         if !self.sel.is_empty() || self.sel.cursor.is_some() {
-            out.push(cmd("Play selected songs next", Some("⌥↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))));
-            out.push(cmd("Add selected songs to queue", Some("⇧↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))));
+            out.push(cmd("icons/list-start.svg", "Play selected songs next", Some("⌥↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))));
+            out.push(cmd("icons/list-end.svg", "Add selected songs to queue", Some("⇧↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))));
         }
-        out.push(cmd("Mute", None, Rc::new(|this, _, _| this.send(Command::Volume(0.)))));
-        out.push(cmd("Zoom in", Some("⌘="), Rc::new(|_, _, cx| {
+        out.push(cmd("icons/volume-x.svg", "Mute", None, Rc::new(|this, _, _| this.send(Command::Volume(0.)))));
+        out.push(cmd("icons/plus.svg", "Zoom in", Some("⌘="), Rc::new(|_, _, cx| {
             hearth::zoom::step(1);
             cx.notify();
         })));
-        out.push(cmd("Zoom out", Some("⌘−"), Rc::new(|_, _, cx| {
+        out.push(cmd("icons/minus.svg", "Zoom out", Some("⌘−"), Rc::new(|_, _, cx| {
             hearth::zoom::step(-1);
             cx.notify();
         })));
-        out.push(cmd("Actual size", Some("⌘0"), Rc::new(|_, _, cx| {
+        out.push(cmd("icons/search.svg", "Actual size", Some("⌘0"), Rc::new(|_, _, cx| {
             hearth::zoom::set_zoom(1.0);
             cx.notify();
         })));
 
-        let page = |title: &str, route: Route, hint: Option<&'static str>| PaletteItem {
+        let page = |icon: &'static str, title: &str, route: Route, hint: Option<&'static str>| PaletteItem {
             kind: "Page",
+            icon,
             title: title.into(),
             subtitle: None,
             hint,
@@ -171,12 +219,13 @@ impl MarkifyApp {
             route: None,
             run: Rc::new(move |this, _, cx| this.navigate(route.clone(), cx)),
         };
-        out.push(page("Home", Route::Home, Some("⌘1")));
-        out.push(page("Library", Route::Library(LibraryTab::Playlists), Some("⌘L")));
-        out.push(page("Saved albums", Route::Library(LibraryTab::Albums), None));
-        out.push(page("Followed artists", Route::Library(LibraryTab::Artists), None));
+        out.push(page("icons/house.svg", "Home", Route::Home, Some("⌘1")));
+        out.push(page("icons/library.svg", "Library", Route::Library(LibraryTab::Playlists), Some("⌘L")));
+        out.push(page("icons/disc-3.svg", "Saved albums", Route::Library(LibraryTab::Albums), None));
+        out.push(page("icons/user.svg", "Followed artists", Route::Library(LibraryTab::Artists), None));
         out.push(PaletteItem {
             kind: "Page",
+            icon: "icons/search.svg",
             title: "Search".into(),
             subtitle: None,
             hint: Some("⌘F"),
@@ -187,11 +236,13 @@ impl MarkifyApp {
 
         let collection = |kind: &'static str, title: String, subtitle: Option<String>, art: Option<Art>, route: Route| {
             let r = route.clone();
-            PaletteItem { kind, title, subtitle, hint: None, art, route: Some(route), run: Rc::new(move |this, _, cx| this.navigate(r.clone(), cx)) }
+            PaletteItem { kind, icon: "", title, subtitle, hint: None, art, route: Some(route), run: Rc::new(move |this, _, cx| this.navigate(r.clone(), cx)) }
         };
         out.push(collection("Playlist", "Liked Songs".into(), None, None, Route::Playlist(LIKED_SONGS.into())));
         for p in self.library.playlists.iter().chain(&self.library.mixes) {
-            out.push(collection("Playlist", p.name.clone(), Some(p.owner.clone()), Some(p.art.clone()), Route::Playlist(p.uri.clone())));
+            let mine = p.owner == "You" || self.library.user.as_ref().is_some_and(|u| u.name == p.owner);
+            let owner = (!mine).then(|| p.owner.clone());
+            out.push(collection("Playlist", p.name.clone(), owner, Some(p.art.clone()), Route::Playlist(p.uri.clone())));
         }
         for a in &self.library.albums {
             out.push(collection("Album", a.name.clone(), Some(a.artist_names()), Some(a.art.clone()), Route::Album(a.uri.clone())));
@@ -202,31 +253,51 @@ impl MarkifyApp {
         out
     }
 
-    /// The entries the palette shows for its query, best first
-    pub fn palette_results(&self, query: &str) -> Vec<PaletteItem> {
+    /// The entries the palette shows for its query: the best match first
+    /// ("Top result"), then the rest grouped by kind
+    pub fn palette_results(&self, query: &str) -> Vec<PaletteRow> {
         let entries = self.palette_entries();
+        let row = |group: &'static str, item: PaletteItem, matched: Vec<std::ops::Range<usize>>| PaletteRow { group, item, matched };
         if query.trim().is_empty() {
-            // Nothing typed: the player commands, then the owner's playlists
-            let mut out: Vec<PaletteItem> = entries.iter().filter(|e| e.kind == "Command").take(4).cloned().collect();
-            out.extend(entries.into_iter().filter(|e| e.kind == "Playlist").take(LIMIT - 4));
+            // Nothing typed: the owner's playlists, then the player
+            let mut out: Vec<PaletteRow> =
+                entries.iter().filter(|e| e.kind == "Playlist").take(5).cloned().map(|e| row("Playlists", e, vec![])).collect();
+            out.extend(entries.into_iter().filter(|e| e.kind == "Command").take(4).map(|e| row("Commands", e, vec![])));
             return out;
         }
-        let mut scored: Vec<(i32, PaletteItem)> = entries
+        let mut scored: Vec<(i32, PaletteItem, Vec<std::ops::Range<usize>>)> = entries
             .into_iter()
             .filter_map(|e| {
-                let s = fuzzy_score(query, &e.title)?;
-                // Places a little ahead of commands with the same score
-                Some((s + if e.kind == "Command" { 0 } else { 2 }, e))
+                let (s, m) = fuzzy_match(query, &e.title)?;
+                if !tidy(&e.title, &m) {
+                    return None;
+                }
+                // The owner's things a little ahead of commands with the same score
+                Some((s + if e.kind == "Command" { 0 } else { 2 }, e, m))
             })
             .collect();
         scored.sort_by_key(|e| std::cmp::Reverse(e.0));
-        scored.into_iter().take(LIMIT).map(|(_, e)| e).collect()
+        let mut out = Vec::new();
+        let mut rest = scored.into_iter();
+        if let Some((_, item, m)) = rest.next() {
+            out.push(row("Top result", item, m));
+        }
+        let rest: Vec<_> = rest.collect();
+        for (kind, group) in GROUPS {
+            for (_, item, m) in rest.iter().filter(|e| e.1.kind == *kind).take(PER_GROUP) {
+                if out.len() >= LIMIT {
+                    return out;
+                }
+                out.push(row(group, item.clone(), m.clone()));
+            }
+        }
+        out
     }
 
     pub fn run_palette(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.palette else { return };
         let results = self.palette_results(&p.query);
-        let Some(item) = results.get(p.selected).cloned() else { return };
+        let Some(item) = results.into_iter().nth(p.selected).map(|r| r.item) else { return };
         self.close_overlays(window, cx);
         match (placement, &item.route) {
             (Placement::Now, _) | (_, None) => (item.run)(self, window, cx),
@@ -247,8 +318,17 @@ impl MarkifyApp {
             }
         }
         let mut rows: Vec<AnyElement> = Vec::new();
-        for (i, item) in results.into_iter().enumerate() {
+        let mut group = "";
+        for (i, PaletteRow { group: g, item, matched }) in results.into_iter().enumerate() {
             let active = i == selected;
+            if g != group {
+                group = g;
+                rows.push(popover_label(g).pt(px(if i == 0 { 6. } else { 12. })).px(px(20.)).into_any_element());
+            }
+            // The matched letters in INK, the rest quieter
+            let title = StyledText::new(item.title.clone()).with_highlights(
+                matched.into_iter().map(|r| (r, HighlightStyle { color: Some(c(INK).into()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })),
+            );
             let lead = match (&item.art, item.kind) {
                 (Some(art), kind) => {
                     let (image, color) = self.cover(art, 28., cx);
@@ -259,17 +339,14 @@ impl MarkifyApp {
                     }
                 }
                 (None, "Playlist") => crate::views::root::liked_art(28.).into_any_element(),
-                (None, kind) => div()
+                (None, _) => div()
                     .flex_none()
                     .size(px(28.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(
-                        svg()
-                            .path(if kind == "Page" { "icons/chevron-right.svg" } else { "icons/command.svg" })
-                            .size(px(14.))
-                            .text_color(c(QUIET)),
+                        svg().path(item.icon).size(px(15.)).text_color(c(if active { BODY } else { QUIET })),
                     )
                     .into_any_element(),
             };
@@ -281,7 +358,7 @@ impl MarkifyApp {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .h(px(44.))
+                    .h(px(40.))
                     .px(px(14.))
                     .mx(px(6.))
                     .rounded(px(8.))
@@ -305,7 +382,7 @@ impl MarkifyApp {
                             .min_w_0()
                             .items_baseline()
                             .gap(px(8.))
-                            .child(div().flex_none().max_w(relative(0.7)).truncate().text_size(px(14.)).text_color(c(if active { INK } else { BODY })).child(item.title))
+                            .child(div().flex_none().max_w(relative(0.7)).truncate().text_size(px(14.)).text_color(c(if active { STRONG } else { BODY })).child(title))
                             .when_some(item.subtitle, |d, s| d.child(div().min_w_0().truncate().text_size(px(12.5)).text_color(c(META)).child(s))),
                     )
                     .child(
@@ -314,9 +391,9 @@ impl MarkifyApp {
                             .text_size(px(12.))
                             .text_color(c(LABEL))
                             .child(match (active, item.route.is_some(), item.hint) {
-                                (true, true, _) => "↩ open  ⌥↩ next  ⇧↩ queue".to_string(),
+                                (true, true, _) => "↩ open   ⌥↩ next   ⇧↩ queue".to_string(),
                                 (_, _, Some(h)) => h.to_string(),
-                                _ => item.kind.to_string(),
+                                _ => String::new(),
                             }),
                     )
                     .into_any_element(),
@@ -348,10 +425,9 @@ impl MarkifyApp {
                     .child(div().flex_1().text_size(px(16.)).text_color(c(INK)).child(gpui_kit::base::Input::new(&input)))
                     .child(key_hint("esc")),
             )
-            .child(div().h(px(1.)).bg(c(LINE)))
             .child(
                 div()
-                    .py(px(6.))
+                    .pb(px(8.))
                     .flex()
                     .flex_col()
                     .children(rows)
@@ -377,6 +453,16 @@ impl MarkifyApp {
 #[cfg(test)]
 mod tests {
     use super::fuzzy_score;
+
+    #[::core::prelude::v1::test]
+    fn tidy_matches() {
+        let tidy = |q: &str, t: &str| super::fuzzy_match(q, t).is_some_and(|(_, m)| super::tidy(t, &m));
+        assert!(tidy("late", "Late Night Drive"));
+        assert!(tidy("lnd", "Late Night Drive"));
+        assert!(tidy("dfoc", "Deep Focus"));
+        assert!(!tidy("late", "Old Favourites"));
+        assert!(!tidy("late", "The Electric Satellites"));
+    }
 
     #[::core::prelude::v1::test]
     fn fuzzy() {

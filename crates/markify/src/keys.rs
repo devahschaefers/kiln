@@ -56,6 +56,8 @@ gpui_kit::actions!(
         RemoveSelected,
         MoveItemUp,
         MoveItemDown,
+        MoveItemTop,
+        MoveItemBottom,
         OpenPalette,
         ZoomIn,
         ZoomOut,
@@ -99,6 +101,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", RemoveSelected, k),
         KeyBinding::new("alt-up", MoveItemUp, k),
         KeyBinding::new("alt-down", MoveItemDown, k),
+        KeyBinding::new("alt-shift-up", MoveItemTop, k),
+        KeyBinding::new("alt-shift-down", MoveItemBottom, k),
         KeyBinding::new("cmd-k", OpenPalette, None),
         KeyBinding::new("cmd-=", ZoomIn, None),
         KeyBinding::new("cmd-+", ZoomIn, None),
@@ -130,7 +134,7 @@ impl MarkifyApp {
                 return;
             }
             if this.now.track.is_none() {
-                this.play_row(this.sel.cursor.unwrap_or(0), cx);
+                this.resume(cx);
             } else {
                 this.send(Command::Toggle);
             }
@@ -257,6 +261,8 @@ impl MarkifyApp {
         }))
         .on_action(cx.listener(|this, _: &MoveItemUp, w, cx| this.move_queue_key(-1, w, cx)))
         .on_action(cx.listener(|this, _: &MoveItemDown, w, cx| this.move_queue_key(1, w, cx)))
+        .on_action(cx.listener(|this, _: &MoveItemTop, w, cx| this.move_queue_key(i32::MIN / 2, w, cx)))
+        .on_action(cx.listener(|this, _: &MoveItemBottom, w, cx| this.move_queue_key(i32::MAX / 2, w, cx)))
         .on_action(cx.listener(|this, _: &OpenPalette, w, cx| this.toggle_palette(w, cx)))
         .on_action(cx.listener(|_, _: &ZoomIn, _, cx| {
             hearth::zoom::step(1);

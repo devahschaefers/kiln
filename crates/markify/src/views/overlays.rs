@@ -10,13 +10,58 @@ use hearth::theme::*;
 use hearth::widgets::*;
 
 impl MarkifyApp {
-    pub fn render_toast(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Several rows selected: how many, and the two queue verbs, floating
+    /// over the bottom of the page column
+    pub fn render_selection_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.sel.len() < 2 {
+            return None;
+        }
+        let tracks = self.selected_tracks();
+        if tracks.len() < 2 {
+            return None;
+        }
+        let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
+        let summary = format!("{} songs · {}", tracks.len(), hearth::music::fmt_total(total));
+        Some(
+            div()
+                .absolute()
+                .bottom(px(16.))
+                .left_0()
+                .right_0()
+                .px(px(12.))
+                .flex()
+                .justify_center()
+                .child(
+                    pill()
+                        .occlude()
+                        .child(div().flex_none().text_color(c(INK)).child(summary))
+                        .child(pill_button(
+                            "sel-next",
+                            "Play next  ⌥↩",
+                            true,
+                            Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Next, cx))),
+                        ))
+                        .child(pill_button(
+                            "sel-queue",
+                            "Add to queue  ⇧↩",
+                            false,
+                            Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Last, cx))),
+                        ))
+                        .child(key_hint("esc").mr(px(8.))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The quiet confirmation, `bottom` points above the bottom of whatever
+    /// it floats in (the page column, or the window over lyrics)
+    pub fn render_toast(&mut self, bottom: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let toast = self.toast.as_ref()?;
         let undo = toast.undo;
         Some(
             div()
                 .absolute()
-                .bottom(px(BAR_HEIGHT + 20.))
+                .bottom(px(bottom))
                 .left_0()
                 .right_0()
                 .px(px(12.))
@@ -48,7 +93,7 @@ impl MarkifyApp {
     pub fn render_context_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
         let max_h = self.viewport.height - px(24.);
-        let mut panel = bounded_popover_panel(220., max_h).text_color(c(BODY));
+        let mut panel = bounded_popover_panel(220., max_h).text_size(px(13.5)).text_color(c(BODY));
         for (i, entry) in menu.entries.iter().enumerate() {
             panel = match entry {
                 MenuEntry::Separator => panel.child(popover_divider()),

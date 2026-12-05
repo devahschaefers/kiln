@@ -146,7 +146,12 @@ impl MarkifyApp {
                     if let Some(p) = &self.palette {
                         let input = p.input.clone();
                         let q = arg.to_string();
-                        input.update(cx, |s, cx| s.set_value(q, window, cx));
+                        input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                        // set_value doesn't emit a change: tell the palette too
+                        if let Some(p) = self.palette.as_mut() {
+                            p.query = q;
+                            p.selected = 0;
+                        }
                     }
                 }
             }
@@ -158,7 +163,12 @@ impl MarkifyApp {
                 let pos = point(px(1100.), px(300.));
                 self.queue_menu(n, pos, cx);
             }
-            "toast" => self.show_toast(if arg.is_empty() { "Playing next: “Under the Heart”".into() } else { arg.to_string() }, true, cx),
+            // toast:n plays row n next for real (the toast and the queue's flash
+            // come from the edit); toast:<text> shows just a note
+            "toast" => match arg.parse::<usize>() {
+                Ok(i) => self.row_place(i, Placement::Next, cx),
+                Err(_) => self.show_toast(if arg.is_empty() { "Added to queue".into() } else { arg.to_string() }, false, cx),
+            },
             "shuffle" => self.send(Command::Shuffle(true)),
             "queue" => {
                 self.queue_open = true;
@@ -178,9 +188,10 @@ impl MarkifyApp {
                 for k in arg.split_whitespace() {
                     let k: &'static str = Box::leak(k.to_string().into_boxed_str());
                     match Keystroke::parse(k) {
-                        Ok(ks) => {
+                        // After this update: the key's action updates the app again
+                        Ok(ks) => window.defer(cx, move |window, cx| {
                             window.dispatch_keystroke(ks, cx);
-                        }
+                        }),
                         Err(e) => log::warn!("MARKIFY_OPEN keys: {k}: {e}"),
                     }
                 }

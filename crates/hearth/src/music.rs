@@ -24,97 +24,202 @@ pub enum Lead {
 pub struct TrackRow {
     pub lead: Lead,
     pub title: SharedString,
+    /// Under the title; on a compact row, inline after it (featured artists
+    /// only, or empty)
     pub artists: SharedString,
     /// Hidden on an album's own page
     pub album: Option<SharedString>,
     pub duration_ms: u64,
     pub explicit: bool,
-    /// The track the player is on: title in the accent
+    /// The track the player is on: title in the accent, level bars in the lead
     pub playing: bool,
-    /// Keyboard selection (j / k)
+    /// The player is running (the level bars move)
+    pub animate: bool,
+    /// The keyboard cursor (j / k): HOVER_STRONG
+    pub cursor: bool,
+    /// Part of a selection of several rows: the accent's tint
     pub selected: bool,
+    /// One line, 48 pt (an album's own page)
+    pub compact: bool,
     /// Greyed out: not playable in the owner's market
     pub unavailable: bool,
-    /// Small, quiet buttons that appear while the row is hovered
+    /// Text verbs ("Next", "Queue") that take the duration's place on hover
     pub hover_actions: Vec<AnyElement>,
+    /// Play this row: the lead turns into ▶ on hover
+    pub on_play: Option<crate::widgets::OnClick>,
+    /// The rows above / below are selected too: a run of selected rows reads
+    /// as one block, rounded only at its ends
+    pub joined: (bool, bool),
 }
 
-/// The group name rows use, so their hover buttons show only on hover
+/// The group name rows use, so their hover verbs show only on hover
 pub const ROW_GROUP: &str = "track-row";
+
+/// The track list's columns, the same on every page: lead 40, title and
+/// artist half, album half, then a fixed trailing column for the
+/// duration (or, on hover, the verbs)
+pub const TRAIL_W: f32 = 116.;
+const TITLE_PARTS: f32 = 1.;
+const ALBUM_PARTS: f32 = 1.;
+
+fn grow(mut d: Div, parts: f32) -> Div {
+    d.style().flex_grow = Some(parts);
+    d.style().flex_shrink = Some(1.);
+    d.flex_basis(px(0.)).min_w_0()
+}
+
+/// Three level bars in the accent: the playing row's lead
+pub fn level_bars(animate: bool) -> AnyElement {
+    let bar = |i: usize| {
+        let rest = [0.55, 1.0, 0.75][i];
+        let b = div().w(px(3.)).rounded(px(1.)).bg(c(ACCENT));
+        if animate {
+            b.h(px(14. * rest))
+                .with_animation(
+                    ("level-bar", i),
+                    Animation::new(std::time::Duration::from_millis([780, 620, 900][i])).repeat(),
+                    move |b, t| {
+                        let wave = (t * std::f32::consts::TAU + i as f32).sin() * 0.5 + 0.5;
+                        b.h(px(14. * (0.3 + 0.7 * wave)))
+                    },
+                )
+                .into_any_element()
+        } else {
+            b.h(px(14. * rest)).into_any_element()
+        }
+    };
+    div().flex().items_end().gap(px(2.)).h(px(14.)).child(bar(0)).child(bar(1)).child(bar(2)).into_any_element()
+}
 
 /// Flint's conversation row for a track: number or art, title (STRONG) over
 /// artist (META), album (DIM), duration right-aligned (QUIET, tabular
-/// figures). The playing row shows its title in the accent; hover is `HOVER`.
+/// figures). Playing: accent title, level bars, no ground. Cursor:
+/// HOVER_STRONG. Hover: ROW. A selection of several: the accent's tint.
 pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
-    let lead = match row.lead {
+    let id: ElementId = id.into();
+    let can_play = row.on_play.is_some();
+    let play_glyph = |size: f32| svg().path("icons/play-fill.svg").size(px(size)).text_color(c(INK));
+    let lead_box = match row.lead {
         Lead::Number(n) => div()
             .flex_none()
             .w(px(28.))
+            .h(px(20.))
             .flex()
+            .items_center()
             .justify_end()
+            .relative()
             .text_size(px(13.5))
             .font_features(tabular())
-            .text_color(c(if row.playing { ACCENT } else { QUIET }))
-            .when(row.playing, |d| d.child(svg().path("icons/volume-2.svg").size(px(15.)).text_color(c(ACCENT))))
-            .when(!row.playing, |d| d.child(n.to_string())),
-        Lead::Art(image, fallback) => artwork(image, fallback, ROW_ART),
+            .text_color(c(QUIET))
+            .child(
+                div()
+                    .when(can_play, |d| d.group_hover(ROW_GROUP, |s| s.invisible()))
+                    .child(if row.playing { level_bars(row.animate) } else { n.to_string().into_any_element() }),
+            )
+            .when(can_play, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .invisible()
+                        .group_hover(ROW_GROUP, |s| s.visible())
+                        .child(play_glyph(13.)),
+                )
+            }),
+        Lead::Art(image, fallback) => div()
+            .flex_none()
+            .relative()
+            .child(artwork(image, fallback, ROW_ART))
+            .when(row.playing, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(art_radius(ROW_ART)))
+                        .bg(ca(0x000000, 0.5))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(level_bars(row.animate)),
+                )
+            })
+            .when(can_play, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(art_radius(ROW_ART)))
+                        .bg(ca(0x000000, 0.5))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .invisible()
+                        .group_hover(ROW_GROUP, |s| s.visible())
+                        .child(play_glyph(15.)),
+                )
+            }),
     };
-    let title = div()
+    let lead = match row.on_play {
+        Some(on_play) => div()
+            .id((id.clone(), "lead"))
+            .flex_none()
+            .on_click(move |ev, window, cx| {
+                cx.stop_propagation();
+                on_play(ev, window, cx)
+            })
+            .child(lead_box)
+            .into_any_element(),
+        None => lead_box.into_any_element(),
+    };
+    let title_color = c(if row.playing { ACCENT } else { STRONG });
+    let title_line = div()
         .flex()
-        .items_center()
+        .items_baseline()
         .gap(px(6.))
         .min_w_0()
         .child(
             div()
-                .min_w_0()
+                .flex_shrink_0()
+                .max_w_full()
                 .truncate()
                 .text_size(px(14.5))
                 .line_height(px(19.))
-                .text_color(c(if row.playing { ACCENT } else { STRONG }))
+                .text_color(title_color)
                 .child(row.title),
         )
-        .when(row.explicit, |d| d.child(explicit_badge()));
-    div()
-        .id(id)
-        .mx(px(-12.))
-        .px(px(12.))
-        .h(px(TRACK_ROW))
+        .when(row.explicit, |d| d.child(explicit_mark()))
+        .when(row.compact && !row.artists.is_empty(), |d| {
+            d.child(div().min_w_0().truncate().text_size(px(13.)).text_color(c(META)).child(row.artists.clone()))
+        });
+    let text = grow(div(), TITLE_PARTS).flex().flex_col().gap(px(2.)).child(title_line).when(!row.compact, |d| {
+        d.child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).text_color(c(META)).child(row.artists))
+    });
+    let has_actions = !row.hover_actions.is_empty();
+    let trail = div()
+        .flex_none()
+        .w(px(TRAIL_W))
+        .relative()
         .flex()
         .items_center()
-        .gap(px(14.))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .when(row.unavailable, |d| d.opacity(0.45))
-        .group(ROW_GROUP)
-        .when(row.selected, |d| d.bg(c(HOVER_STRONG)))
-        .when(!row.selected, |d| d.hover(|s| s.bg(c(ROW))))
-        .child(lead)
+        .justify_end()
         .child(
             div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(px(2.))
-                .child(title)
-                .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).text_color(c(META)).child(row.artists)),
+                .text_size(px(13.5))
+                .font_features(tabular())
+                .text_color(c(QUIET))
+                .when(has_actions, |d| d.group_hover(ROW_GROUP, |s| s.invisible()))
+                .child(fmt_duration(row.duration_ms)),
         )
-        .when_some(row.album, |d, album| {
+        .when(has_actions, |d| {
             d.child(
                 div()
-                    .flex_none()
-                    .w(relative(0.28))
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.5))
-                    .text_color(c(DIM))
-                    .child(album),
-            )
-        })
-        .when(!row.hover_actions.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex_none()
+                    .absolute()
+                    .right(px(-BUTTON_PAD))
+                    .top_0()
+                    .bottom_0()
                     .flex()
                     .items_center()
                     .gap(px(2.))
@@ -122,18 +227,43 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
                     .group_hover(ROW_GROUP, |s| s.visible())
                     .children(row.hover_actions),
             )
+        });
+    let block = row.selected;
+    div()
+        .id(id)
+        .mx(px(-12.))
+        .px(px(12.))
+        .h(px(if row.compact { 48. } else { TRACK_ROW }))
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .rounded(px(8.))
+        .when(block && row.joined.0, |d| d.rounded_t(px(0.)))
+        .when(block && row.joined.1, |d| d.rounded_b(px(0.)))
+        .cursor_pointer()
+        .when(row.unavailable, |d| d.opacity(0.45))
+        .group(ROW_GROUP)
+        .when(block, |d| d.bg(ca(ACCENT, if row.cursor { 0.17 } else { 0.11 })))
+        .when(!block && row.cursor, |d| d.bg(c(HOVER_STRONG)))
+        .when(!block && !row.cursor, |d| d.hover(|s| s.bg(c(ROW))))
+        .child(lead)
+        .child(text)
+        .child(div().w(px(10.)).flex_none())
+        .map(|d| match row.album {
+            Some(album) => d.child(grow(div(), ALBUM_PARTS).truncate().text_size(px(13.5)).text_color(c(DIM)).child(album)),
+            None => d,
         })
-        .child(
-            div()
-                .flex_none()
-                .w(px(52.))
-                .flex()
-                .justify_end()
-                .text_size(px(13.5))
-                .font_features(tabular())
-                .text_color(c(QUIET))
-                .child(fmt_duration(row.duration_ms)),
-        )
+        .child(trail)
+}
+
+/// "E" for explicit: a bare letter, no box
+pub fn explicit_mark() -> Div {
+    div()
+        .flex_none()
+        .text_size(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(HINT))
+        .child("E")
 }
 
 /// A small, quiet glyph button for a row's hover actions ("Play next", "Add
@@ -151,22 +281,6 @@ pub fn row_icon_button(id: impl Into<ElementId>, icon: &'static str) -> Stateful
         .text_color(c(QUIET))
         .hover(|s| s.bg(c(BUTTON_HOVER)).text_color(c(INK)))
         .child(svg().path(icon).size(px(15.)).text_color(c(QUIET)))
-}
-
-/// The small "E" a track gets when it is explicit
-pub fn explicit_badge() -> Div {
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(15.))
-        .rounded(px(3.))
-        .bg(c(OFF))
-        .text_size(px(9.5))
-        .font_weight(FontWeight::BOLD)
-        .text_color(c(MUTED))
-        .child("E")
 }
 
 /// A cover in a grid (home shelves, the library): art over title (STRONG)
@@ -253,6 +367,24 @@ pub fn progress_line(fraction: f32, height: f32) -> Div {
         )
 }
 
+/// A progress line that shows its knob while `group` is hovered (the bar's
+/// seek line, the volume)
+pub fn seek_line(fraction: f32, height: f32, group: &'static str) -> Div {
+    let f = fraction.clamp(0., 1.);
+    progress_line(f, height).child(
+        div()
+            .absolute()
+            .top(px(height / 2. - 5.))
+            .left(relative(f))
+            .ml(px(-5.))
+            .size(px(10.))
+            .rounded_full()
+            .bg(c(INK))
+            .invisible()
+            .group_hover(group, |s| s.visible()),
+    )
+}
+
 /// A sidebar destination ("Home", "Search", "Library")
 pub fn nav_item(id: impl Into<ElementId>, icon: &'static str, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
     div()
@@ -299,15 +431,11 @@ pub fn sidebar_playlist(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(c(if playing {
-                    ACCENT
-                } else if active {
-                    INK
-                } else {
-                    MUTED
-                }))
+                .text_color(c(if active || playing { INK } else { MUTED }))
                 .child(name.into()),
         )
+        // The playing playlist: a small speaker at the row's end
+        .when(playing, |d| d.child(svg().path("icons/volume-2.svg").size(px(13.)).flex_none().text_color(c(ACCENT))))
 }
 
 /// "3:07", or "1:02:03" past an hour
