@@ -130,7 +130,7 @@ impl MarkifyApp {
                 return;
             }
             if this.now.track.is_none() {
-                this.play_row(this.sel.cursor.unwrap_or(0), cx);
+                this.resume(cx);
             } else {
                 this.send(Command::Toggle);
             }

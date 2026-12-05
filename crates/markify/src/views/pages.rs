@@ -34,6 +34,17 @@ pub struct Card {
 }
 
 const CARD_GROUP: &str = "card";
+
+/// How a list of tracks reads
+pub enum Rows {
+    /// Art, title over artists, album, duration (playlists, search, home)
+    List,
+    /// An album's own page: numbers, one line, only featured artists (the
+    /// album's artists' uris)
+    Album(Vec<String>),
+    /// An artist's own page: art, one line, only the other artists, album
+    Artist(Vec<String>),
+}
 /// The play button over a card's art
 const CARD_PLAY: f32 = 44.;
 
@@ -201,48 +212,70 @@ impl MarkifyApp {
             .into_any_element()
     }
 
-    /// Track rows for `tracks`, numbered (an album) or with art
-    pub fn track_rows(&mut self, id: &'static str, tracks: &[Track], numbered: bool, show_album: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Track rows for `tracks`, in one of the list styles
+    pub fn track_rows(&mut self, id: &'static str, tracks: &[Track], style: Rows, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::with_capacity(tracks.len());
+        let several = self.sel.len() > 1;
         for (i, t) in tracks.iter().enumerate() {
-            let lead = if numbered {
+            let lead = if matches!(style, Rows::Album(_)) {
                 Lead::Number(t.track_number as usize)
             } else {
                 let (image, color) = self.cover(&t.album.art, ROW_ART, cx);
                 Lead::Art(image, color)
             };
+            // On an album's or artist's own page, only the other artists
+            let artists: SharedString = match &style {
+                Rows::Album(main) | Rows::Artist(main) => {
+                    let others: Vec<&str> = t.artists.iter().filter(|a| !main.contains(&a.uri)).map(|a| a.name.as_str()).collect();
+                    if others.is_empty() { SharedString::default() } else { format!("with {}", others.join(", ")).into() }
+                }
+                Rows::List => t.artist_names().into(),
+            };
             let playing = self.now.is_current(&t.uri);
-            let selected = self.area == Area::Page && self.sel.contains(i) || self.sel.len() > 1 && self.sel.contains(i);
-            let hover_actions = vec![
-                row_icon_button((id, i * 2 + 1_000_000), "icons/list-start.svg")
-                    .tooltip(tip("Play next  ⌥↩"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.row_place(i, Placement::Next, cx)
-                    }))
-                    .into_any_element(),
-                row_icon_button((id, i * 2 + 1_000_001), "icons/list-end.svg")
-                    .tooltip(tip("Add to queue  ⇧↩"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.row_place(i, Placement::Last, cx)
-                    }))
-                    .into_any_element(),
-            ];
+            let in_sel = self.sel.contains(i);
+            let selected = several && in_sel;
+            let cursor = self.area == Area::Page && self.sel.cursor == Some(i) && (in_sel || self.sel.is_empty());
+            let verb = |label: &'static str, key: &'static str, n: usize, placement: Placement, cx: &mut Context<Self>| {
+                row_action((id, i * 2 + n), label, false, Box::new(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.row_place(i, placement, cx)
+                })))
+                .tooltip(tip(key))
+                .into_any_element()
+            };
+            let hover_actions = if t.playable {
+                vec![verb("Next", "Play next  ⌥↩", 1_000_000, Placement::Next, cx), verb("Queue", "Add to queue  ⇧↩", 1_000_001, Placement::Last, cx)]
+            } else {
+                Vec::new()
+            };
             let row = TrackRow {
                 lead,
                 title: t.name.clone().into(),
-                artists: t.artist_names().into(),
-                album: show_album.then(|| t.album.name.clone().into()),
+                artists,
+                album: matches!(style, Rows::List | Rows::Artist(_)).then(|| t.album.name.clone().into()),
                 duration_ms: t.duration_ms,
                 explicit: t.explicit,
                 playing,
+                animate: playing && self.now.playing,
+                cursor,
                 selected,
+                compact: !matches!(style, Rows::List),
                 unavailable: !t.playable,
                 hover_actions,
+                on_play: t.playable.then(|| -> OnClick {
+                    Box::new(cx.listener(move |this, _, _, cx| {
+                        this.area = Area::Page;
+                        this.sel.single(i);
+                        this.play_row(i, cx)
+                    }))
+                }),
                 joined: (selected && i > 0 && self.sel.contains(i - 1), selected && self.sel.contains(i + 1)),
             };
-            let drag_track = t.clone();
+            let dragged = if selected {
+                self.sel.indices().into_iter().filter_map(|j| tracks.get(j)).filter(|t| t.playable).cloned().collect()
+            } else {
+                vec![t.clone()]
+            };
             rows.push(
                 track_row((id, i), row)
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -259,7 +292,7 @@ impl MarkifyApp {
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.row_menu(i, ev.position, cx)),
                     )
-                    .on_drag(DraggedTracks(vec![drag_track]), |d: &DraggedTracks, _, _, cx| {
+                    .on_drag(DraggedTracks(dragged), |d: &DraggedTracks, _, _, cx| {
                         let label = match d.0.as_slice() {
                             [one] => one.name.clone(),
                             many => format!("{} songs", many.len()),
@@ -291,7 +324,7 @@ impl MarkifyApp {
         let mut rows = Vec::new();
         if !recent.is_empty() {
             head.push(self.shelf_title("home-recent-all", "Recently played", None, cx));
-            rows = self.track_rows("home-recent", &recent, false, true, cx);
+            rows = self.track_rows("home-recent", &recent, Rows::List, cx);
         }
 
         let mut footer = Vec::new();
@@ -496,7 +529,8 @@ impl MarkifyApp {
         // Several artists on one album: show who's on each track
         let various = album.tracks.iter().any(|t| t.artists != album.artists);
         let _ = various;
-        let rows = self.track_rows("album-track", &album.tracks, true, false, cx);
+        let main: Vec<String> = album.artists.iter().map(|a| a.uri.clone()).collect();
+        let rows = self.track_rows("album-track", &album.tracks, Rows::Album(main), cx);
         let footer = album
             .label
             .clone()
@@ -538,7 +572,7 @@ impl MarkifyApp {
             Some(playlist.uri.clone()),
             cx,
         );
-        let rows = self.track_rows("playlist-track", &playlist.tracks, false, true, cx);
+        let rows = self.track_rows("playlist-track", &playlist.tracks, Rows::List, cx);
         let footer = if playlist.tracks.is_empty() {
             vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child("No songs here yet.").into_any_element()]
         } else {
@@ -572,7 +606,7 @@ impl MarkifyApp {
         let mut rows = Vec::new();
         if !top.is_empty() {
             header.push(self.shelf_title("artist-popular", "Popular", None, cx));
-            rows = self.track_rows("artist-top", &top, false, true, cx);
+            rows = self.track_rows("artist-top", &top, Rows::Artist(vec![a.uri.clone()]), cx);
         }
         let mut footer = Vec::new();
         if !page.albums.is_empty() {
@@ -637,7 +671,7 @@ impl MarkifyApp {
             let title = if has_local { "Songs on Spotify" } else { "Songs" };
             header.push(self.shelf_title("search-songs", title, None, cx));
             let tracks: Vec<Track> = results.tracks.iter().take(SEARCH_TRACKS).cloned().collect();
-            rows = self.track_rows("search-track", &tracks, false, true, cx);
+            rows = self.track_rows("search-track", &tracks, Rows::List, cx);
         }
         let mut footer = Vec::new();
         if !results.artists.is_empty() {

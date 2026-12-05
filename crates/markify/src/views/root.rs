@@ -34,19 +34,42 @@ impl Render for MarkifyApp {
             let sidebar = self.render_sidebar(cx);
             let page = self.render_page(window, cx);
             let queue = self.queue_open.then(|| self.render_queue(cx));
+            let selection = self.render_selection_bar(cx);
+            let toast_bottom = if selection.is_some() { 16. + 46. + 10. } else { 16. };
+            let toast = self.render_toast(toast_bottom, cx);
             div()
                 .flex()
                 .flex_1()
                 .min_h_0()
                 .child(sidebar)
-                .child(div().relative().flex_1().min_w_0().h_full().child(page))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(page)
+                        // The page dissolves into the bar instead of being cut
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(28.))
+                                .bg(linear_gradient(180., linear_color_stop(ca(BG, 0.), 0.), linear_color_stop(c(BG), 1.))),
+                        )
+                        .children(selection)
+                        .children(toast),
+                )
                 .children(queue)
                 .into_any_element()
         };
         let bar = self.render_bar(cx);
 
         let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
-        let toast = self.render_toast(cx);
+        // Over lyrics the toast floats over the window, above the bar
+        let toast = if self.lyrics_open { self.render_toast(BAR_HEIGHT + 16., cx) } else { None };
         let menu = self.render_context_menu(cx);
         let palette = self.render_palette(cx);
         self.register_actions(root, cx)
@@ -272,6 +295,39 @@ impl MarkifyApp {
                 )
             });
 
+        // Nothing loaded: offer the last song played instead of dead controls
+        let resume = if has_track { None } else { self.library.recent.first().cloned() };
+        let left = match resume.clone() {
+            Some(t) => {
+                let (image, color) = self.cover(&t.album.art, BAR_ART, cx);
+                left.child(
+                    div()
+                        .id("bar-resume")
+                        .flex()
+                        .items_center()
+                        .gap(px(14.))
+                        .min_w_0()
+                        .pr(px(12.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(ROW)))
+                        .on_click(cx.listener(|this, _, _, cx| this.resume(cx)))
+                        .child(div().opacity(0.7).child(artwork(image, color, BAR_ART)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .gap(px(3.))
+                                .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child(format!("Resume “{}”", t.name)))
+                                .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(format!("{} · last played", t.artist_names()))),
+                        ),
+                )
+            }
+            None => left,
+        };
+        let idle = !has_track;
+
         let progress_bounds = self.progress_bounds.clone();
         let center = div()
             .flex()
@@ -288,21 +344,28 @@ impl MarkifyApp {
                     .gap(px(14.))
                     .child(
                         transport_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle)
+                            .when(idle, |d| d.opacity(0.35))
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle)))),
                     )
                     .child(
                         transport_button("bar-prev", "icons/previous-fill.svg", 32., false)
+                            .when(idle, |d| d.opacity(0.35))
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))),
                     )
-                    .child(play_button("bar-play", now.playing, 36.).on_click(cx.listener(|this, _, _, cx| {
-                        if this.now.track.is_none() {
-                            this.play_row(this.sel.cursor.unwrap_or(0), cx);
-                        } else {
-                            this.send(Command::Toggle)
-                        }
-                    })))
+                    .child(
+                        play_button("bar-play", now.playing, 36.)
+                            .when(idle && resume.is_none(), |d| d.bg(c(LINE_STRONG)).opacity(0.6))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.now.track.is_none() {
+                                    this.resume(cx);
+                                } else {
+                                    this.send(Command::Toggle)
+                                }
+                            })),
+                    )
                     .child(
                         transport_button("bar-next", "icons/next-fill.svg", 32., false)
+                            .when(idle, |d| d.opacity(0.35))
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Next))),
                     )
                     .child(
@@ -312,6 +375,7 @@ impl MarkifyApp {
                             32.,
                             now.repeat != Repeat::Off,
                         )
+                        .when(idle, |d| d.opacity(0.35))
                         .on_click(cx.listener(|this, _, _, _| this.send(Command::Repeat(this.now.repeat.cycle())))),
                     ),
             )

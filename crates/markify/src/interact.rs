@@ -99,6 +99,19 @@ impl MarkifyApp {
         }
     }
 
+    /// Play with nothing loaded: the page's cursor row if there is one,
+    /// else pick up the songs played last
+    pub fn resume(&mut self, cx: &mut Context<Self>) {
+        if let (Some(i), Some(_)) = (self.sel.cursor, self.page_tracks()) {
+            self.play_row(i, cx);
+            return;
+        }
+        let recent = self.library.recent.clone();
+        if !recent.is_empty() {
+            self.play_tracks(None, recent, 0);
+        }
+    }
+
     /// The page's selected tracks (the cursor row when nothing is selected)
     pub fn selected_tracks(&self) -> Vec<Track> {
         let Some((_, tracks)) = self.page_tracks() else { return Vec::new() };

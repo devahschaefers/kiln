@@ -72,6 +72,7 @@ pub struct PaletteItem {
 
 /// How well `query` matches `text`: every query character in order, with
 /// bonuses for word starts and runs. `None` if it doesn't match.
+#[cfg(test)]
 pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
     fuzzy_match(query, text).map(|(s, _)| s)
 }
