@@ -534,7 +534,7 @@ impl MarkifyApp {
             recent.push(match &p {
                 crate::mirror::Played::Album(a) => Card::album(a),
                 crate::mirror::Played::Playlist(pl) => self.playlist_card(pl),
-                crate::mirror::Played::Artist(a) => Card::artist(a),
+                crate::mirror::Played::Artist(a) => self.artist_card(a),
                 crate::mirror::Played::Liked(n) => Card::liked(*n),
             });
         }
@@ -820,7 +820,7 @@ impl MarkifyApp {
         if let Some(why) = &stale {
             let reason = match why {
                 crate::session::Problem::Other(_) => String::new(),
-                p => format!(" ({})", p.title().to_lowercase()),
+                p => format!(" ({})", p.in_sentence()),
             };
             header.push(
                 div()
@@ -1041,7 +1041,7 @@ impl MarkifyApp {
                 .gap(px(8.))
                 .text_size(px(13.5))
                 .text_color(c(LABEL))
-                .child(format!("Couldn't search Spotify: {}", problem.short().to_lowercase().trim_start_matches("you're ")))
+                .child(format!("Couldn't search Spotify: {}", problem.in_sentence().trim_start_matches("you're ")))
                 .child(
                     text_action("search-retry", "Try again", true, Box::new(cx.listener(move |this, _, _, cx| {
                         let q = this.search.input.read(cx).value().trim().to_string();
@@ -1234,6 +1234,9 @@ pub fn cursor_ring(radius: f32) -> Div {
 }
 
 pub fn next_card(cursor: Option<usize>, delta: i32, n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
     match cursor {
         None if delta > 0 => 0,
         None => n.saturating_sub(1),
@@ -1410,6 +1413,9 @@ mod tests {
         assert_eq!(next_card(Some(0), -1, 5), 0);
         // The filter shrank the list under the cursor
         assert_eq!(next_card(Some(9), 1, 5), 4);
+        // No cards at all: no panic
+        assert_eq!(next_card(Some(0), 1, 0), 0);
+        assert_eq!(next_card(None, -1, 0), 0);
     }
 
     #[test]
