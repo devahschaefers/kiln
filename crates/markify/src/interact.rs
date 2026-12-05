@@ -50,6 +50,37 @@ pub enum MenuEntry {
 pub struct ContextMenu {
     pub position: Point<Pixels>,
     pub entries: Vec<MenuEntry>,
+    /// The entry the keyboard is on (↑↓ or j/k, ↩ runs it)
+    pub selected: Option<usize>,
+}
+
+impl ContextMenu {
+    pub fn new(position: Point<Pixels>, entries: Vec<MenuEntry>) -> ContextMenu {
+        ContextMenu { position, entries, selected: None }
+    }
+
+    /// Move the keyboard's entry, skipping separators, stopping at the ends
+    pub fn step(&mut self, delta: i32) {
+        let items: Vec<usize> = self.entries.iter().enumerate().filter(|(_, e)| !matches!(e, MenuEntry::Separator)).map(|(i, _)| i).collect();
+        if items.is_empty() {
+            return;
+        }
+        let at = self.selected.and_then(|s| items.iter().position(|&i| i == s));
+        let next = match at {
+            None if delta > 0 => 0,
+            None => items.len() - 1,
+            Some(k) => (k as i64 + delta as i64).clamp(0, items.len() as i64 - 1) as usize,
+        };
+        self.selected = Some(items[next]);
+    }
+
+    /// The keyboard entry's action
+    pub fn chosen(&self) -> Option<MenuAction> {
+        match self.entries.get(self.selected?)? {
+            MenuEntry::Item(_, _, a) | MenuEntry::Choice(_, _, a) => Some(a.clone()),
+            MenuEntry::Separator => None,
+        }
+    }
 }
 
 /// Tracks dragged out of a page (onto the queue panel)
@@ -345,7 +376,7 @@ impl MarkifyApp {
     }
 
     pub fn show_context_menu(&mut self, position: Point<Pixels>, entries: Vec<MenuEntry>, cx: &mut Context<Self>) {
-        self.context_menu = Some(ContextMenu { position, entries });
+        self.context_menu = Some(ContextMenu::new(position, entries));
         cx.notify();
     }
 
@@ -639,5 +670,30 @@ mod queue_start_tests {
         assert_eq!(s.manual, 1);
         assert_eq!(s.upcoming[0].uri, "spotify:track:2");
         player.send(Command::Shutdown);
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::{ContextMenu, MenuEntry};
+    use gpui_kit::{point, px};
+    use std::rc::Rc;
+
+    #[test]
+    fn the_keyboard_walks_a_menu_past_separators() {
+        let item = |s: &str| MenuEntry::Item(s.into(), None, Rc::new(|_, _, _| {}));
+        let mut m = ContextMenu::new(point(px(0.), px(0.)), vec![item("Play"), item("Play next"), MenuEntry::Separator, item("Copy link")]);
+        assert!(m.chosen().is_none(), "nothing until a key moves");
+        m.step(1);
+        assert_eq!(m.selected, Some(0));
+        m.step(1);
+        m.step(1);
+        assert_eq!(m.selected, Some(3), "the separator is skipped");
+        m.step(1);
+        assert_eq!(m.selected, Some(3), "and it stops at the end");
+        assert!(m.chosen().is_some());
+        let mut m = ContextMenu::new(point(px(0.), px(0.)), vec![item("A"), item("B")]);
+        m.step(-1);
+        assert_eq!(m.selected, Some(1), "up from nothing starts at the bottom");
     }
 }

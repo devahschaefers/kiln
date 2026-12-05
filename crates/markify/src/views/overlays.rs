@@ -125,7 +125,9 @@ impl MarkifyApp {
         let menu = self.context_menu.as_ref()?;
         let max_h = self.viewport.height - px(24.);
         let mut panel = bounded_popover_panel(220., max_h).text_size(px(13.5)).text_color(c(BODY));
+        let keyed = menu.selected;
         for (i, entry) in menu.entries.iter().enumerate() {
+            let on = keyed == Some(i);
             panel = match entry {
                 MenuEntry::Separator => panel.child(popover_divider()),
                 MenuEntry::Item(label, hint, action) => {
@@ -133,13 +135,14 @@ impl MarkifyApp {
                     panel.child(
                         popover_item(
                             ("ctx", i),
-                            false,
+                            on,
                             Box::new(cx.listener(move |this, _, window, cx| {
                                 this.context_menu = None;
                                 action(this, window, cx);
                                 cx.notify();
                             })),
                         )
+                        .when(on, |d| d.bg(c(HOVER_STRONG)))
                         .child(div().flex_1().child(label.clone()))
                         .children(hint.map(key_hint)),
                     )
@@ -149,13 +152,14 @@ impl MarkifyApp {
                     panel.child(
                         popover_item(
                             ("ctx", i),
-                            false,
+                            on,
                             Box::new(cx.listener(move |this, _, window, cx| {
                                 this.context_menu = None;
                                 action(this, window, cx);
                                 cx.notify();
                             })),
                         )
+                        .when(on, |d| d.bg(c(HOVER_STRONG)))
                         .child(div().flex_none().w(px(16.)).when(*chosen, |d| d.child(check())))
                         .child(div().flex_1().child(label.clone())),
                     )

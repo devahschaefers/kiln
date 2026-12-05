@@ -16,7 +16,7 @@
 //! | ⌫ | remove selected songs from the queue (queue panel) |
 //! | ⌥↑ ⌥↓ | move a queued song up / down |
 //! | q | open the queue (and work in it); again to close |
-//! | tab | switch between the page and the queue |
+//! | tab | switch between the page and the queue (opens it if shut) |
 //! | l | lyrics |
 //! | f | Now Playing (full window; f or esc closes) |
 //! | ⌘K | the command palette |
@@ -280,8 +280,13 @@ impl MarkifyApp {
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &SwitchArea, w, cx| {
-            if this.stand_down(w, cx) || this.lyrics_open || !this.queue_open {
+            if this.stand_down(w, cx) || this.lyrics_open {
                 return;
+            }
+            // Shut: tab opens it and goes there (as q does)
+            if !this.queue_open {
+                this.queue_open = true;
+                this.area = Area::Page;
             }
             this.area = if this.area == Area::Page { Area::Queue } else { Area::Page };
             if this.area == Area::Queue && this.queue_sel.cursor.is_none() && !this.now.upcoming.is_empty() {
@@ -419,6 +424,12 @@ impl MarkifyApp {
 
     /// j / k (and ⇧ to extend) in whichever list the keyboard is in
     fn step(&mut self, delta: i32, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // An open menu takes j / k (and ↑↓) first
+        if let Some(menu) = self.context_menu.as_mut() {
+            menu.step(delta);
+            cx.notify();
+            return;
+        }
         if self.lyrics_open {
             return;
         }
@@ -449,6 +460,13 @@ impl MarkifyApp {
     /// ↓ / ↑: the palette's list while it's open; from the search field,
     /// down into the results; otherwise like j / k
     fn arrow(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_none() && !self.typing(window, cx) {
+            if let Some(menu) = self.context_menu.as_mut() {
+                menu.step(delta);
+                cx.notify();
+                return;
+            }
+        }
         match list_key(self.palette.is_some(), self.typing(window, cx), self.lyrics_open) {
             ListKey::Palette => {
                 if let Some(p) = self.palette.as_mut() {
@@ -478,6 +496,15 @@ impl MarkifyApp {
 
     /// ↩ / ⌥↩ / ⇧↩
     fn enter(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
+        // An open menu: ↩ runs the entry the keyboard is on
+        if placement == Placement::Now {
+            if let Some(action) = self.context_menu.as_ref().and_then(ContextMenu::chosen) {
+                self.context_menu = None;
+                action(self, window, cx);
+                cx.notify();
+                return;
+            }
+        }
         match list_key(self.palette.is_some(), self.typing(window, cx), self.lyrics_open) {
             ListKey::Palette => {
                 self.run_palette(placement, window, cx);

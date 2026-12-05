@@ -189,7 +189,7 @@ impl MarkifyApp {
                 )
             })
             .collect();
-        self.context_menu = Some(ContextMenu { position, entries });
+        self.context_menu = Some(ContextMenu::new(position, entries));
         cx.notify();
     }
 
