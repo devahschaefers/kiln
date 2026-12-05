@@ -336,6 +336,10 @@ impl MarkifyApp {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if !self.now.can_undo {
+            self.show_toast("Nothing to undo".into(), false, cx);
+            return;
+        }
         self.send(Command::Undo);
         self.show_toast("Undone".into(), false, cx);
     }

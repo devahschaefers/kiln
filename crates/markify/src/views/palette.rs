@@ -196,7 +196,9 @@ impl MarkifyApp {
         if self.now.track.is_some() {
             out.push(cmd("icons/disc-3.svg", "Go to the playing song", Some("⌘J"), Rc::new(|this, _, cx| this.reveal_playing(cx))));
         }
-        out.push(cmd("icons/undo-2.svg", "Undo queue change", Some("⌘Z"), Rc::new(|this, _, cx| this.undo(cx))));
+        if self.now.can_undo {
+            out.push(cmd("icons/undo-2.svg", "Undo queue change", Some("⌘Z"), Rc::new(|this, _, cx| this.undo(cx))));
+        }
         out.push(cmd("icons/mic-vocal.svg", if self.lyrics_open { "Hide lyrics" } else { "Show lyrics" }, Some("l"), Rc::new(|this, _, cx| {
             this.lyrics_open = !this.lyrics_open;
             cx.notify();

@@ -67,6 +67,9 @@ pub struct PlayerState {
     pub upcoming: Vec<Track>,
     /// How many of `upcoming` were queued by hand
     pub manual: usize,
+    /// ⌘Z would change something: there's an edit to undo, made while this
+    /// song was playing (undo never changes the song)
+    pub can_undo: bool,
     pub error: Option<String>,
 }
 
@@ -242,6 +245,8 @@ impl Worker {
         s.context_uri = self.queue.context_uri.clone();
         s.upcoming = self.queue.upcoming(50);
         s.manual = self.queue.manual_len();
+        let now = self.queue.current().map(|t| &t.uri);
+        s.can_undo = self.undo.last().is_some_and(|q| q.current().map(|t| &t.uri) == now);
     }
 
     fn load_current(&mut self, play: bool) {
@@ -372,6 +377,7 @@ impl Worker {
                         self.publish_queue();
                     } else {
                         self.undo.clear();
+                        self.publish_queue();
                     }
                 }
             }
@@ -609,9 +615,12 @@ mod tests {
         player.send(Command::Undo);
         wait_for(&player, |s| s.upcoming[0].name == "T8" && s.manual == 4);
         player.send(Command::Undo);
-        wait_for(&player, |s| s.upcoming[0].name == "T8" && s.manual == 2);
+        let s = wait_for(&player, |s| s.upcoming[0].name == "T8" && s.manual == 2);
+        assert!(s.can_undo, "the add and play-next are still there to undo");
         player.send(Command::PlayQueued(1));
         wait_for(&player, |s| s.is_current("spotify:track:7") && s.manual == 0);
+        // A new song: the edits made under the old one can't be undone
+        assert!(!player.state().can_undo);
         player.send(Command::Volume(1.5));
         wait_for(&player, |s| s.volume == 1.0);
         player.send(Command::Shutdown);
