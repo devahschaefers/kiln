@@ -152,7 +152,9 @@ pub(crate) fn upsert_album_ref(c: &Connection, al: &api::SimplifiedAlbum) -> Res
             c.prepare_cached(
                 "UPDATE albums SET name = ?2, artists_json = ?3, album_type = COALESCE(?4, album_type),
                     release_date = COALESCE(?5, release_date), total_tracks = COALESCE(?6, total_tracks),
-                    images = COALESCE(?7, images), name_sort = ?8, artist_sort = ?9
+                    images = CASE WHEN ?7 IS NOT NULL AND (images IS NULL
+                        OR json_array_length(?7) >= json_array_length(images)) THEN ?7 ELSE images END,
+                    name_sort = ?8, artist_sort = ?9
                  WHERE id = ?1",
             )?
             .execute(params![

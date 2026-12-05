@@ -1,0 +1,52 @@
+{
+  "href": "https://api.spotify.com/v1/me/playlists?offset=0&limit=50",
+  "items": [
+    {
+      "collaborative": false,
+      "description": "Late drives &amp; <a href=\"spotify:artist:0aaaaaaaaaaaaaaaaaaaa2\">XO/YZ</a>",
+      "external_urls": { "spotify": "https://open.spotify.com/playlist/3ddddddddddddddddddddd1" },
+      "href": "https://api.spotify.com/v1/playlists/3ddddddddddddddddddddd1",
+      "id": "3ddddddddddddddddddddd1",
+      "images": null,
+      "name": "Night Drive",
+      "owner": { "display_name": "Test Owner", "external_urls": { "spotify": "https://open.spotify.com/user/testowner" }, "href": "https://api.spotify.com/v1/users/testowner", "id": "testowner", "type": "user", "uri": "spotify:user:testowner" },
+      "primary_color": null,
+      "public": true,
+      "snapshot_id": "AAAAAm9uZQ==",
+      "tracks": { "href": "https://api.spotify.com/v1/playlists/3ddddddddddddddddddddd1/tracks", "total": 5 },
+      "type": "playlist",
+      "uri": "spotify:playlist:3ddddddddddddddddddddd1"
+    },
+    {
+      "collaborative": false,
+      "description": "",
+      "id": "3ddddddddddddddddddddd2",
+      "images": [{ "height": null, "url": "https://i.example.invalid/mosaic/d2", "width": null }],
+      "name": "Friend's Summer",
+      "owner": { "display_name": "A Friend", "id": "afriend", "type": "user", "uri": "spotify:user:afriend" },
+      "public": true,
+      "snapshot_id": "AAAAAnR3bw==",
+      "items": { "href": "https://api.spotify.com/v1/playlists/3ddddddddddddddddddddd2/items", "total": 1 },
+      "type": "playlist",
+      "uri": "spotify:playlist:3ddddddddddddddddddddd2"
+    },
+    {
+      "collaborative": false,
+      "description": "Made for Test Owner. Daisy Vane, XO/YZ and more",
+      "id": "37i9dQZF1E39fake000001",
+      "images": [{ "height": null, "url": "https://i.example.invalid/mix/1", "width": null }],
+      "name": "Daily Mix 1",
+      "owner": { "display_name": "Spotify", "id": "spotify", "type": "user", "uri": "spotify:user:spotify" },
+      "public": false,
+      "snapshot_id": "MTcsZmFrZQ==",
+      "tracks": { "href": "https://api.spotify.com/v1/playlists/37i9dQZF1E39fake000001/tracks", "total": 0 },
+      "type": "playlist",
+      "uri": "spotify:playlist:37i9dQZF1E39fake000001"
+    }
+  ],
+  "limit": 50,
+  "next": null,
+  "offset": 0,
+  "previous": null,
+  "total": 3
+}

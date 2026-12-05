@@ -1,0 +1,71 @@
+{
+  "href": "https://api.spotify.com/v1/me/albums?offset=0&limit=50&market=from_token",
+  "items": [
+    {
+      "added_at": "2025-09-01T10:00:00Z",
+      "album": {
+        "album_type": "album",
+        "artists": [{ "id": "0aaaaaaaaaaaaaaaaaaaa3", "name": "Daisy Vane", "type": "artist", "uri": "spotify:artist:0aaaaaaaaaaaaaaaaaaaa3" }],
+        "copyrights": [{ "text": "2019 Fake Records", "type": "C" }],
+        "external_ids": { "upc": "000000000001" },
+        "genres": [],
+        "id": "1bbbbbbbbbbbbbbbbbbbb3",
+        "images": [
+          { "height": 640, "url": "https://i.example.invalid/image/b3-640", "width": 640 },
+          { "height": 300, "url": "https://i.example.invalid/image/b3-300", "width": 300 }
+        ],
+        "label": "Fake Records",
+        "name": "Paper Lanterns",
+        "popularity": 30,
+        "release_date": "2019-03",
+        "release_date_precision": "month",
+        "total_tracks": 2,
+        "tracks": {
+          "href": "https://api.spotify.com/v1/albums/1bbbbbbbbbbbbbbbbbbbb3/tracks?offset=0&limit=50",
+          "items": [
+            {
+              "artists": [{ "id": "0aaaaaaaaaaaaaaaaaaaa3", "name": "Daisy Vane", "type": "artist", "uri": "spotify:artist:0aaaaaaaaaaaaaaaaaaaa3" }],
+              "disc_number": 1,
+              "duration_ms": 201000,
+              "explicit": false,
+              "id": "2ccccccccccccccccccccc4",
+              "is_local": false,
+              "is_playable": true,
+              "name": "Paper Boats",
+              "preview_url": null,
+              "track_number": 1,
+              "type": "track",
+              "uri": "spotify:track:2ccccccccccccccccccccc4"
+            },
+            {
+              "artists": [{ "id": "0aaaaaaaaaaaaaaaaaaaa3", "name": "Daisy Vane", "type": "artist", "uri": "spotify:artist:0aaaaaaaaaaaaaaaaaaaa3" }],
+              "disc_number": 2,
+              "duration_ms": 187500,
+              "explicit": false,
+              "id": "2ccccccccccccccccccccc3",
+              "is_local": false,
+              "is_playable": false,
+              "name": "Lantern Song",
+              "preview_url": null,
+              "track_number": 4,
+              "type": "track",
+              "uri": "spotify:track:2ccccccccccccccccccccc3"
+            }
+          ],
+          "limit": 50,
+          "next": null,
+          "offset": 0,
+          "previous": null,
+          "total": 2
+        },
+        "type": "album",
+        "uri": "spotify:album:1bbbbbbbbbbbbbbbbbbbb3"
+      }
+    }
+  ],
+  "limit": 50,
+  "next": null,
+  "offset": 0,
+  "previous": null,
+  "total": 1
+}

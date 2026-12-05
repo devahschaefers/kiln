@@ -684,6 +684,10 @@ impl<'a> Syncer<'a> {
             tx.commit()?;
             self.count_added(kind, added);
         }
+        let skipped: u32 = get_meta(self.c, &format!("{}.skipped", kind.key()))?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let total = total.saturating_sub(skipped);
         if self.local_count(kind)? > total {
             self.reconcile(kind, total)?;
         }
@@ -787,6 +791,12 @@ impl<'a> Syncer<'a> {
             &tx,
             &format!("{}.last_full_scan", kind.key()),
             &self.now.to_string(),
+        )?;
+        // Items Spotify counts but we can't store (`"track": null`), so counts still compare
+        set_meta(
+            &tx,
+            &format!("{}.skipped", kind.key()),
+            &st.skipped.to_string(),
         )?;
         tx.commit()?;
         Ok(())
