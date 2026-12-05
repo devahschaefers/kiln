@@ -29,7 +29,7 @@ use crate::app::*;
 use backdrop::{poses, Backdrop};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use hearth::art::artwork;
+use hearth::art::{artwork, Cover};
 use hearth::music::*;
 use hearth::px;
 use hearth::theme::*;
@@ -360,7 +360,7 @@ impl MarkifyApp {
             });
             if let Some(a) = picked.into_iter().next() {
                 let duration = a.tracks[1].duration_ms;
-                self.play_tracks(Some(a.uri.clone()), a.tracks.clone(), 1);
+                self.play_tracks(Some(a.uri.clone()), a.tracks.clone(), 1, cx);
                 self.send(Command::Seek((duration as f64 * 0.37) as u32));
             }
         }
@@ -406,7 +406,7 @@ impl MarkifyApp {
         }
         // The bar already decoded this size
         let (small, _) = self.cover(art, BAR_ART, cx);
-        let Some(small) = small else { return };
+        let Cover::Ready(small, _) = small else { return };
         state(cx).pending.insert(art.clone());
         let task = cx.background_executor().spawn(async move { Backdrop::from_render(&small) });
         let art = art.clone();
@@ -475,6 +475,12 @@ impl MarkifyApp {
 
         // What the cover and ground show, cross-fading on changes
         let (big, color) = self.cover(&art, side, cx);
+        // The cache knows when there's no image to wait for
+        let missing = matches!(big, Cover::Missing);
+        let big = match big {
+            Cover::Ready(image, _) => Some(image),
+            _ => None,
+        };
         self.np_prepare_ground(&art, cx);
         // Ahead of time: the next song's cover and ground
         if let Some(next) = now_state.upcoming.first() {
@@ -492,13 +498,13 @@ impl MarkifyApp {
             }
             let words_since = st.words.as_ref().map(|(_, t)| *t).unwrap_or(now);
             let waited = now.duration_since(words_since).as_secs_f32();
-            if track.is_some() && (big.is_some() || art.is_none() || waited > ART_PATIENCE) {
+            if track.is_some() && (big.is_some() || missing || art.is_none() || waited > ART_PATIENCE) {
                 st.art.show(&art, big.clone(), now);
             }
             if track.is_some() {
                 match st.backdrops.get(&art).cloned() {
                     Some(b) => st.ground.show(&art, Some(b), now),
-                    None if art.is_none() || waited > ART_PATIENCE => st.ground.show(&art, None, now),
+                    None if art.is_none() || missing || waited > ART_PATIENCE => st.ground.show(&art, None, now),
                     None => {}
                 }
             }
@@ -583,7 +589,7 @@ impl MarkifyApp {
                 .size(px(side))
                 .rounded(radius)
                 .overflow_hidden()
-                .child(artwork(None, color, side))
+                .child(artwork(if missing && cur_cover.is_none() { Cover::Missing } else { Cover::Pending }, color, side))
                 .when_some(prev_cover.as_ref().filter(|_| cover_t < 1.), |d, p| {
                     d.child(layer(p, if cur_cover.is_some() { 1. } else { 1. - fade }))
                 })
