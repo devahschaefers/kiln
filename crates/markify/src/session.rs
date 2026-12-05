@@ -1,0 +1,602 @@
+//! Which library and which player this run gets: the fixture library with a
+//! silent simulated player (`MARKIFY_FIXTURE=1`), or the owner's account.
+//!
+//! A live run never waits for Spotify before the window opens. The source
+//! and the player backend connect on first use, on their own threads
+//! ([`LazySource`], [`LazyBackend`]), and share one connection
+//! ([`Shared`]). Until then the window shows its loading state; if
+//! connecting fails, each caller gets the error and the next call tries
+//! again.
+//!
+//! What goes wrong is told in the owner's terms ([`Problem`]): offline,
+//! signed out, rate limited. Whether anything can make sound is
+//! [`Playback`]: browsing, search and the queue work without it.
+//!
+//! Fixture runs can stage the live states for screenshots and tests:
+//!
+//! * `MARKIFY_FIXTURE_DELAY=<ms>`: loading the library takes this long
+//! * `MARKIFY_FIXTURE_PAGE_DELAY=<ms>`: so does every page and search
+//! * `MARKIFY_FIXTURE_FAIL=offline|signedout|ratelimited|<text>`: every
+//!   library call fails this way
+//! * `MARKIFY_FIXTURE_EMPTY=1`: a new account with nothing saved
+//! * `MARKIFY_FIXTURE_PLAYBACK=setup`: no playback engine is set up
+
+use markify_core::player::{Backend, BackendEvent, EventSink, SimBackend};
+use markify_core::{fixture::Fixture, Source, Track};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub type MakeBackend = Box<dyn FnOnce(EventSink) -> Box<dyn Backend> + Send>;
+
+pub enum Mode {
+    Fixture,
+    Live,
+    /// No account: the reason, shown on the empty pages
+    SignedOut(String),
+}
+
+/// Whether Markify can make sound right now
+#[derive(Clone, Debug, PartialEq)]
+pub enum Playback {
+    Ready,
+    /// No playback engine is set up yet. Browsing, search and queueing
+    /// still work; pressing play says what's needed. `steps` are shown on
+    /// the "Set up playback" page, in order.
+    NeedsSetup { reason: String, steps: Vec<SetupStep> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupStep {
+    pub title: String,
+    pub detail: String,
+    pub done: bool,
+}
+
+pub struct Start {
+    pub mode: Mode,
+    pub source: Arc<dyn Source>,
+    pub make_backend: MakeBackend,
+    pub playback: Playback,
+}
+
+fn env_set(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty() && v != "0")
+}
+
+pub fn fixture_requested() -> bool {
+    env_set("MARKIFY_FIXTURE").is_some()
+}
+
+pub fn start() -> Start {
+    if fixture_requested() {
+        let fixture: Arc<dyn Source> = Arc::new(Fixture::generate(1));
+        let staged = Staged {
+            inner: fixture,
+            delay: env_set("MARKIFY_FIXTURE_DELAY").and_then(|v| v.parse().ok()).map(Duration::from_millis),
+            page_delay: env_set("MARKIFY_FIXTURE_PAGE_DELAY").and_then(|v| v.parse().ok()).map(Duration::from_millis),
+            fail: env_set("MARKIFY_FIXTURE_FAIL"),
+            empty: env_set("MARKIFY_FIXTURE_EMPTY").is_some(),
+        };
+        let source: Arc<dyn Source> = if staged.is_plain() { staged.inner } else { Arc::new(staged) };
+        let playback = match env_set("MARKIFY_FIXTURE_PLAYBACK").as_deref() {
+            Some("setup") => example_setup(),
+            _ => Playback::Ready,
+        };
+        return Start {
+            mode: Mode::Fixture,
+            source,
+            make_backend: Box::new(|sink| Box::new(SimBackend::new(sink))),
+            playback,
+        };
+    }
+    Start {
+        mode: Mode::SignedOut("Markify isn't connected to Spotify yet.".into()),
+        source: Arc::new(Empty),
+        make_backend: Box::new(|sink| Box::new(SimBackend::new(sink))),
+        playback: Playback::Ready,
+    }
+}
+
+/// What a fixture run shows for `MARKIFY_FIXTURE_PLAYBACK=setup` (a live
+/// run gets its steps from the engine)
+pub fn example_setup() -> Playback {
+    Playback::NeedsSetup {
+        reason: "Playback needs a one-time setup.".into(),
+        steps: vec![
+            SetupStep {
+                title: "Add your Spotify API key".into(),
+                detail: "Markify plays through Spotify's own player, which needs a key from developer.spotify.com.".into(),
+                done: false,
+            },
+            SetupStep {
+                title: "Pair this Mac".into(),
+                detail: "Confirm the pairing once in Spotify. Nothing changes on your other devices.".into(),
+                done: false,
+            },
+        ],
+    }
+}
+
+// What went wrong, in the owner's terms
+
+/// Why something couldn't load
+#[derive(Clone, Debug, PartialEq)]
+pub enum Problem {
+    /// Spotify can't be reached
+    Offline,
+    /// The saved sign-in stopped working
+    SignedOut,
+    /// Spotify asked us to slow down; seconds to wait, if it said
+    RateLimited(Option<u64>),
+    Other(String),
+}
+
+/// How long to wait before trying again by ourselves
+const OFFLINE_RETRY: Duration = Duration::from_secs(15);
+const RATE_LIMIT_RETRY: Duration = Duration::from_secs(30);
+
+impl Problem {
+    pub fn classify(e: &anyhow::Error) -> Problem {
+        Problem::from_message(&format!("{e:#}"))
+    }
+
+    /// Read a failure's message. The live layer's errors are anyhow chains;
+    /// its typed `RateLimited` prints "rate limited … try again in Ns".
+    pub fn from_message(message: &str) -> Problem {
+        let m = message.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| m.contains(w));
+        if has(&["rate limited", "rate-limited", "429", "too many requests"]) {
+            let secs = m
+                .split("try again in ")
+                .nth(1)
+                .or_else(|| m.split("retry-after: ").nth(1))
+                .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|n| n.parse().ok());
+            return Problem::RateLimited(secs);
+        }
+        if has(&[
+            "no cached spotify credentials",
+            "bad credentials",
+            "401",
+            "unauthorized",
+            "token expired",
+            "invalid_grant",
+            "authentication failed",
+            "not signed in",
+        ]) {
+            return Problem::SignedOut;
+        }
+        if has(&[
+            "offline",
+            "network",
+            "dns",
+            "lookup",
+            "connection refused",
+            "connection reset",
+            "timed out",
+            "timeout",
+            "unreachable",
+            "no route",
+            "error trying to connect",
+            "logging in to spotify",
+        ]) {
+            return Problem::Offline;
+        }
+        Problem::Other(message.lines().next().unwrap_or(message).to_string())
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self {
+            Problem::Offline => "You're offline",
+            Problem::SignedOut => "Spotify signed Markify out",
+            Problem::RateLimited(_) => "Spotify asked Markify to slow down",
+            Problem::Other(_) => "Something went wrong",
+        }
+    }
+
+    /// One or two quiet sentences under the title
+    pub fn detail(&self) -> String {
+        match self {
+            Problem::Offline => {
+                "Markify can't reach Spotify. It keeps trying, and your library comes back with the connection.".into()
+            }
+            Problem::SignedOut => "The saved sign-in doesn't work any more. Sign in again, then reopen Markify.".into(),
+            Problem::RateLimited(_) => "Nothing's wrong with your account. Markify tries again on its own.".into(),
+            Problem::Other(why) => why.clone(),
+        }
+    }
+
+    /// Try again by ourselves after this long (signing in needs the owner)
+    pub fn retry_in(&self) -> Option<Duration> {
+        match self {
+            Problem::Offline => Some(OFFLINE_RETRY),
+            Problem::RateLimited(secs) => Some(secs.map(Duration::from_secs).unwrap_or(RATE_LIMIT_RETRY)),
+            Problem::SignedOut | Problem::Other(_) => None,
+        }
+    }
+
+    /// Short, for a toast or a line: "You're offline"
+    pub fn short(&self) -> String {
+        match self {
+            Problem::Other(why) => why.clone(),
+            p => p.title().to_string(),
+        }
+    }
+}
+
+// Connecting on first use
+
+/// A value made once, on first use, and shared (the live session). A failed
+/// attempt isn't kept: the next caller tries again.
+// Used by the live wiring (the core branch's session and player)
+#[allow(dead_code)]
+pub struct Shared<T: Clone> {
+    make: Box<dyn Fn() -> anyhow::Result<T> + Send + Sync>,
+    value: Mutex<Option<T>>,
+}
+
+#[allow(dead_code)]
+impl<T: Clone> Shared<T> {
+    pub fn new(make: impl Fn() -> anyhow::Result<T> + Send + Sync + 'static) -> Shared<T> {
+        Shared { make: Box::new(make), value: Mutex::new(None) }
+    }
+
+    /// The value, made now if needed (blocks; never call on the UI thread)
+    pub fn get(&self) -> anyhow::Result<T> {
+        // Held while making, so two callers don't both log in
+        let mut value = self.value.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = value.as_ref() {
+            return Ok(v.clone());
+        }
+        let v = (self.make)()?;
+        *value = Some(v.clone());
+        Ok(v)
+    }
+}
+
+/// A [`Source`] that connects on its first call
+// Used by the live wiring (the core branch's session and player)
+#[allow(dead_code)]
+pub struct LazySource {
+    inner: Shared<Arc<dyn Source>>,
+}
+
+#[allow(dead_code)]
+impl LazySource {
+    pub fn new(connect: impl Fn() -> anyhow::Result<Arc<dyn Source>> + Send + Sync + 'static) -> LazySource {
+        LazySource { inner: Shared::new(connect) }
+    }
+}
+
+impl Source for LazySource {
+    fn me(&self) -> anyhow::Result<markify_core::User> {
+        self.inner.get()?.me()
+    }
+    fn playlists(&self) -> anyhow::Result<Vec<markify_core::Playlist>> {
+        self.inner.get()?.playlists()
+    }
+    fn saved_albums(&self) -> anyhow::Result<Vec<markify_core::Album>> {
+        self.inner.get()?.saved_albums()
+    }
+    fn followed_artists(&self) -> anyhow::Result<Vec<markify_core::Artist>> {
+        self.inner.get()?.followed_artists()
+    }
+    fn recently_played(&self) -> anyhow::Result<Vec<Track>> {
+        self.inner.get()?.recently_played()
+    }
+    fn playlist(&self, uri: &str) -> anyhow::Result<markify_core::Playlist> {
+        self.inner.get()?.playlist(uri)
+    }
+    fn album(&self, uri: &str) -> anyhow::Result<markify_core::Album> {
+        self.inner.get()?.album(uri)
+    }
+    fn artist(&self, uri: &str) -> anyhow::Result<markify_core::ArtistPage> {
+        self.inner.get()?.artist(uri)
+    }
+    fn search(&self, query: &str) -> anyhow::Result<markify_core::SearchResults> {
+        self.inner.get()?.search(query)
+    }
+    fn made_for_you(&self) -> anyhow::Result<Vec<markify_core::Playlist>> {
+        self.inner.get()?.made_for_you()
+    }
+    fn liked_preview(&self, limit: usize) -> anyhow::Result<(usize, Vec<Track>)> {
+        self.inner.get()?.liked_preview(limit)
+    }
+}
+
+// Used by the live wiring (the core branch's session and player)
+#[allow(dead_code)]
+pub type ConnectBackend = Box<dyn FnMut(EventSink) -> anyhow::Result<Box<dyn Backend>> + Send>;
+
+/// A player [`Backend`] that connects when it's first asked to play. Until
+/// then, and while connecting fails, a load reports the error (so the
+/// player shows it, paused) and the next load tries again.
+// Used by the live wiring (the core branch's session and player)
+#[allow(dead_code)]
+pub struct LazyBackend {
+    connect: ConnectBackend,
+    sink: Arc<EventSink>,
+    inner: Option<Box<dyn Backend>>,
+    volume: Option<f32>,
+}
+
+#[allow(dead_code)]
+impl LazyBackend {
+    pub fn new(sink: EventSink, connect: ConnectBackend) -> LazyBackend {
+        LazyBackend { connect, sink: Arc::new(sink), inner: None, volume: None }
+    }
+
+    fn ensure(&mut self, track: &Track) -> Option<&mut Box<dyn Backend>> {
+        if self.inner.is_none() {
+            let sink = self.sink.clone();
+            match (self.connect)(Box::new(move |e| sink(e))) {
+                Ok(mut backend) => {
+                    if let Some(v) = self.volume {
+                        backend.set_volume(v);
+                    }
+                    self.inner = Some(backend);
+                }
+                Err(e) => {
+                    log::warn!("[player] connecting: {e:#}");
+                    (self.sink)(BackendEvent::Paused { uri: track.uri.clone(), position_ms: 0 });
+                    (self.sink)(BackendEvent::Error(Problem::classify(&e).short()));
+                }
+            }
+        }
+        self.inner.as_mut()
+    }
+}
+
+impl Backend for LazyBackend {
+    fn load(&mut self, track: &Track, play: bool, position_ms: u32) {
+        if let Some(b) = self.ensure(track) {
+            b.load(track, play, position_ms);
+        }
+    }
+    fn preload(&mut self, track: &Track) {
+        if let Some(b) = self.inner.as_mut() {
+            b.preload(track);
+        }
+    }
+    fn play(&mut self) {
+        if let Some(b) = self.inner.as_mut() {
+            b.play();
+        }
+    }
+    fn pause(&mut self) {
+        if let Some(b) = self.inner.as_mut() {
+            b.pause();
+        }
+    }
+    fn seek(&mut self, position_ms: u32) {
+        if let Some(b) = self.inner.as_mut() {
+            b.seek(position_ms);
+        }
+    }
+    fn stop(&mut self) {
+        if let Some(b) = self.inner.as_mut() {
+            b.stop();
+        }
+    }
+    fn set_volume(&mut self, volume: f32) {
+        self.volume = Some(volume);
+        if let Some(b) = self.inner.as_mut() {
+            b.set_volume(volume);
+        }
+    }
+    fn tick(&mut self) {
+        if let Some(b) = self.inner.as_mut() {
+            b.tick();
+        }
+    }
+}
+
+// Staging live states in fixture runs
+
+struct Staged {
+    inner: Arc<dyn Source>,
+    delay: Option<Duration>,
+    page_delay: Option<Duration>,
+    fail: Option<String>,
+    empty: bool,
+}
+
+impl Staged {
+    fn is_plain(&self) -> bool {
+        self.delay.is_none() && self.page_delay.is_none() && self.fail.is_none() && !self.empty
+    }
+
+    /// Wait, then fail if asked to
+    fn stage(&self) -> anyhow::Result<()> {
+        self.stage_after(self.delay)
+    }
+
+    /// For a page or a search
+    fn stage_page(&self) -> anyhow::Result<()> {
+        self.stage_after(self.page_delay)
+    }
+
+    fn stage_after(&self, delay: Option<Duration>) -> anyhow::Result<()> {
+        if let Some(d) = delay {
+            std::thread::sleep(d);
+        }
+        match self.fail.as_deref() {
+            None => Ok(()),
+            Some("offline") => anyhow::bail!("logging in to Spotify: error trying to connect: dns error"),
+            Some("signedout") => anyhow::bail!("HTTP 401 Unauthorized"),
+            Some("ratelimited") => anyhow::bail!("rate limited by Spotify; try again in 42s"),
+            Some(other) => anyhow::bail!("{other}"),
+        }
+    }
+
+    fn list<T>(&self, f: impl FnOnce() -> anyhow::Result<Vec<T>>) -> anyhow::Result<Vec<T>> {
+        self.stage()?;
+        if self.empty {
+            Ok(Vec::new())
+        } else {
+            f()
+        }
+    }
+}
+
+impl Source for Staged {
+    fn me(&self) -> anyhow::Result<markify_core::User> {
+        self.stage()?;
+        self.inner.me()
+    }
+    fn playlists(&self) -> anyhow::Result<Vec<markify_core::Playlist>> {
+        self.list(|| self.inner.playlists())
+    }
+    fn saved_albums(&self) -> anyhow::Result<Vec<markify_core::Album>> {
+        self.list(|| self.inner.saved_albums())
+    }
+    fn followed_artists(&self) -> anyhow::Result<Vec<markify_core::Artist>> {
+        self.list(|| self.inner.followed_artists())
+    }
+    fn recently_played(&self) -> anyhow::Result<Vec<Track>> {
+        self.list(|| self.inner.recently_played())
+    }
+    fn playlist(&self, uri: &str) -> anyhow::Result<markify_core::Playlist> {
+        self.stage_page()?;
+        let mut p = self.inner.playlist(uri)?;
+        if self.empty {
+            p.tracks.clear();
+            p.track_count = 0;
+        }
+        Ok(p)
+    }
+    fn album(&self, uri: &str) -> anyhow::Result<markify_core::Album> {
+        self.stage_page()?;
+        self.inner.album(uri)
+    }
+    fn artist(&self, uri: &str) -> anyhow::Result<markify_core::ArtistPage> {
+        self.stage_page()?;
+        self.inner.artist(uri)
+    }
+    fn search(&self, query: &str) -> anyhow::Result<markify_core::SearchResults> {
+        self.stage_page()?;
+        self.inner.search(query)
+    }
+    fn made_for_you(&self) -> anyhow::Result<Vec<markify_core::Playlist>> {
+        self.list(|| self.inner.made_for_you())
+    }
+    fn liked_preview(&self, limit: usize) -> anyhow::Result<(usize, Vec<Track>)> {
+        self.stage()?;
+        if self.empty {
+            return Ok((0, Vec::new()));
+        }
+        self.inner.liked_preview(limit)
+    }
+}
+
+/// The library of a signed-out run
+struct Empty;
+
+impl Source for Empty {
+    fn me(&self) -> anyhow::Result<markify_core::User> {
+        anyhow::bail!("not signed in")
+    }
+    fn playlists(&self) -> anyhow::Result<Vec<markify_core::Playlist>> {
+        Ok(Vec::new())
+    }
+    fn saved_albums(&self) -> anyhow::Result<Vec<markify_core::Album>> {
+        Ok(Vec::new())
+    }
+    fn followed_artists(&self) -> anyhow::Result<Vec<markify_core::Artist>> {
+        Ok(Vec::new())
+    }
+    fn recently_played(&self) -> anyhow::Result<Vec<Track>> {
+        Ok(Vec::new())
+    }
+    fn playlist(&self, _: &str) -> anyhow::Result<markify_core::Playlist> {
+        anyhow::bail!("not signed in")
+    }
+    fn album(&self, _: &str) -> anyhow::Result<markify_core::Album> {
+        anyhow::bail!("not signed in")
+    }
+    fn artist(&self, _: &str) -> anyhow::Result<markify_core::ArtistPage> {
+        anyhow::bail!("not signed in")
+    }
+    fn search(&self, query: &str) -> anyhow::Result<markify_core::SearchResults> {
+        Ok(markify_core::SearchResults { query: query.into(), ..Default::default() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use markify_core::player::{Command, Player, PlayerState};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[::core::prelude::v1::test]
+    fn problems_read_from_messages() {
+        assert_eq!(Problem::from_message("rate limited by Spotify; try again in 42s"), Problem::RateLimited(Some(42)));
+        assert_eq!(Problem::from_message("HTTP 429 Too Many Requests"), Problem::RateLimited(None));
+        assert_eq!(Problem::from_message("HTTP 401 Unauthorized"), Problem::SignedOut);
+        assert_eq!(Problem::from_message("no cached Spotify credentials in /x (log in once)"), Problem::SignedOut);
+        assert_eq!(Problem::from_message("logging in to Spotify: error trying to connect: dns error"), Problem::Offline);
+        assert_eq!(Problem::from_message("operation timed out"), Problem::Offline);
+        assert_eq!(
+            Problem::from_message("not found: spotify:album:x\nmore"),
+            Problem::Other("not found: spotify:album:x".into())
+        );
+        assert_eq!(Problem::RateLimited(Some(5)).retry_in(), Some(Duration::from_secs(5)));
+        assert_eq!(Problem::SignedOut.retry_in(), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn shared_retries_after_a_failure_then_keeps_the_value() {
+        let tries = Arc::new(AtomicUsize::new(0));
+        let t = tries.clone();
+        let shared = Shared::new(move || {
+            if t.fetch_add(1, Ordering::SeqCst) == 0 {
+                anyhow::bail!("offline")
+            }
+            Ok(7)
+        });
+        assert!(shared.get().is_err());
+        assert_eq!(shared.get().unwrap(), 7);
+        assert_eq!(shared.get().unwrap(), 7);
+        assert_eq!(tries.load(Ordering::SeqCst), 2);
+    }
+
+    #[::core::prelude::v1::test]
+    fn lazy_backend_reports_then_connects() {
+        let tries = Arc::new(AtomicUsize::new(0));
+        let t = tries.clone();
+        let player = Player::start(
+            move |sink| {
+                Box::new(LazyBackend::new(
+                    sink,
+                    Box::new(move |sink| {
+                        if t.fetch_add(1, Ordering::SeqCst) == 0 {
+                            anyhow::bail!("error trying to connect")
+                        }
+                        Ok(Box::new(SimBackend::new(sink)) as Box<dyn Backend>)
+                    }),
+                ))
+            },
+            || {},
+        );
+        let tracks = Fixture::generate(1).recently_played().unwrap();
+        let first = tracks[0].uri.clone();
+        let wait = |f: &dyn Fn(&PlayerState) -> bool| {
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let s = player.state();
+                if f(&s) {
+                    return s;
+                }
+                assert!(std::time::Instant::now() < until, "timed out: {s:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        player.send(Command::PlayContext { context_uri: None, tracks: tracks.clone(), index: 0 });
+        let s = wait(&|s| s.error.is_some());
+        assert_eq!(s.error.as_deref(), Some("You're offline"));
+        assert!(!s.playing);
+        player.send(Command::PlayContext { context_uri: None, tracks, index: 0 });
+        wait(&|s| s.playing && s.is_current(&first) && s.error.is_none());
+        player.send(Command::Shutdown);
+    }
+}

@@ -42,7 +42,10 @@ pub fn run(port: u16, commands: &Receiver<Cmd>, stop: &AtomicBool, on_event: &mu
             Ok(Message::Text(text)) => match Event::parse(text.as_str()) {
                 Ok(e) => on_event(e),
                 Err(e) => {
-                    log::warn!("[soloist] unreadable event ({e}): {}", text.as_str().chars().take(200).collect::<String>())
+                    log::warn!(
+                        "[soloist] unreadable event ({e}): {}",
+                        text.as_str().chars().take(200).collect::<String>()
+                    )
                 }
             },
             Ok(Message::Close(_)) => return Ok(()),

@@ -1,0 +1,438 @@
+//! The keyboard, Flint-style: everything has a key. Single keys (space, j,
+//! k, l, q, ⌫) stand down while a text field has focus so typing works.
+//!
+//! | Key | What |
+//! |---|---|
+//! | space | play / pause |
+//! | ⌘→ ⌘← | next / previous |
+//! | ⇧→ ⇧← | seek ±10 s |
+//! | j k ↓ ↑ | move through rows (⇧ extends the selection) |
+//! | ↩ | play the row (in the queue: jump to it) |
+//! | ⌥↩ | play next (front of the queue) |
+//! | ⇧↩ | add to queue (back) |
+//! | ⌘A | select every row |
+//! | ⌘Z | undo the last queue edit |
+//! | ⌫ | remove selected songs from the queue (queue panel) |
+//! | ⌥↑ ⌥↓ | move a queued song up / down |
+//! | q | open the queue (and work in it); again to close |
+//! | tab | switch between the page and the queue |
+//! | l | lyrics |
+//! | ⌘K | the command palette |
+//! | ⌘F | search |
+//! | ⌘L ⌘1 | library / home |
+//! | esc ⌘[ | close what's open, else back |
+
+use crate::app::*;
+use crate::interact::*;
+use gpui_kit::*;
+use markify_core::player::Command;
+
+gpui_kit::actions!(
+    markify,
+    [
+        TogglePlay,
+        NextTrack,
+        PreviousTrack,
+        SeekForward,
+        SeekBackward,
+        FocusSearch,
+        GoHome,
+        GoLibrary,
+        Back,
+        ToggleQueue,
+        SwitchArea,
+        ToggleLyrics,
+        RowDown,
+        RowUp,
+        ArrowDown,
+        ArrowUp,
+        ExtendDown,
+        ExtendUp,
+        PlayRow,
+        PlayNextKey,
+        AddToQueueKey,
+        SelectAll,
+        UndoQueue,
+        RemoveSelected,
+        MoveItemUp,
+        MoveItemDown,
+        MoveItemTop,
+        MoveItemBottom,
+        OpenPalette,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+    ]
+);
+
+pub const KEY_CONTEXT: &str = "Markify";
+
+pub fn bind_keys(cx: &mut App) {
+    let k = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("space", TogglePlay, k),
+        KeyBinding::new("cmd-right", NextTrack, k),
+        KeyBinding::new("cmd-left", PreviousTrack, k),
+        KeyBinding::new("shift-right", SeekForward, k),
+        KeyBinding::new("shift-left", SeekBackward, k),
+        KeyBinding::new("cmd-f", FocusSearch, k),
+        KeyBinding::new("cmd-l", GoLibrary, k),
+        KeyBinding::new("cmd-1", GoHome, k),
+        KeyBinding::new("cmd-[", Back, k),
+        KeyBinding::new("escape", Back, k),
+        KeyBinding::new("q", ToggleQueue, k),
+        KeyBinding::new("cmd-alt-q", ToggleQueue, k),
+        KeyBinding::new("tab", SwitchArea, k),
+        KeyBinding::new("l", ToggleLyrics, k),
+        KeyBinding::new("j", RowDown, k),
+        KeyBinding::new("k", RowUp, k),
+        KeyBinding::new("down", ArrowDown, k),
+        KeyBinding::new("up", ArrowUp, k),
+        KeyBinding::new("shift-j", ExtendDown, k),
+        KeyBinding::new("shift-k", ExtendUp, k),
+        KeyBinding::new("shift-down", ExtendDown, k),
+        KeyBinding::new("shift-up", ExtendUp, k),
+        KeyBinding::new("enter", PlayRow, k),
+        KeyBinding::new("alt-enter", PlayNextKey, k),
+        KeyBinding::new("shift-enter", AddToQueueKey, k),
+        KeyBinding::new("cmd-a", SelectAll, k),
+        KeyBinding::new("cmd-z", UndoQueue, k),
+        KeyBinding::new("backspace", RemoveSelected, k),
+        KeyBinding::new("delete", RemoveSelected, k),
+        KeyBinding::new("alt-up", MoveItemUp, k),
+        KeyBinding::new("alt-down", MoveItemDown, k),
+        KeyBinding::new("alt-shift-up", MoveItemTop, k),
+        KeyBinding::new("alt-shift-down", MoveItemBottom, k),
+        KeyBinding::new("cmd-k", OpenPalette, None),
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ZoomReset, None),
+    ]);
+}
+
+impl MarkifyApp {
+    /// True when keys go to a text field (search or the palette)
+    pub fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.search.input.read(cx).focus_handle(cx).is_focused(window)
+            || self.palette.as_ref().is_some_and(|p| p.input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Hand the key back to the text field when typing
+    fn stand_down(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.typing(window, cx) {
+            cx.propagate();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn register_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
+        el.on_action(cx.listener(|this, _: &TogglePlay, w, cx| {
+            if this.stand_down(w, cx) {
+                return;
+            }
+            if this.now.track.is_none() {
+                this.resume(cx);
+            } else {
+                this.send(Command::Toggle);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &NextTrack, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.send(Command::Next)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PreviousTrack, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.send(Command::Previous)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &SeekForward, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.send(Command::Seek(this.now.position_ms().saturating_add(10_000)))
+            }
+        }))
+        .on_action(cx.listener(|this, _: &SeekBackward, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.send(Command::Seek(this.now.position_ms().saturating_sub(10_000)))
+            }
+        }))
+        .on_action(cx.listener(|this, _: &FocusSearch, w, cx| {
+            this.close_overlays(w, cx);
+            this.focus_search(w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &GoHome, w, cx| {
+            this.close_overlays(w, cx);
+            this.navigate(Route::Home, cx)
+        }))
+        .on_action(cx.listener(|this, _: &GoLibrary, w, cx| {
+            this.close_overlays(w, cx);
+            let tab = match this.route {
+                Route::Library(tab) => tab,
+                _ => LibraryTab::Playlists,
+            };
+            this.navigate(Route::Library(tab), cx)
+        }))
+        .on_action(cx.listener(Self::on_back))
+        .on_action(cx.listener(|this, _: &ToggleQueue, w, cx| {
+            if this.stand_down(w, cx) {
+                return;
+            }
+            if this.queue_open && this.area == Area::Queue {
+                this.queue_open = false;
+                this.area = Area::Page;
+            } else {
+                this.queue_open = true;
+                this.area = Area::Queue;
+                if this.queue_sel.cursor.is_none() && !this.now.upcoming.is_empty() {
+                    this.queue_sel.single(0);
+                }
+            }
+            cx.notify();
+        }))
+        .on_action(cx.listener(|this, _: &SwitchArea, w, cx| {
+            if this.stand_down(w, cx) || !this.queue_open {
+                return;
+            }
+            this.area = if this.area == Area::Page { Area::Queue } else { Area::Page };
+            if this.area == Area::Queue && this.queue_sel.cursor.is_none() && !this.now.upcoming.is_empty() {
+                this.queue_sel.single(0);
+            }
+            cx.notify();
+        }))
+        .on_action(cx.listener(|this, _: &ToggleLyrics, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.lyrics_open = !this.lyrics_open;
+                cx.notify();
+            }
+        }))
+        .on_action(cx.listener(|this, _: &RowDown, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.step(1, false, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &RowUp, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.step(-1, false, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ExtendDown, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.step(1, true, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ExtendUp, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.step(-1, true, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ArrowDown, w, cx| this.arrow(1, w, cx)))
+        .on_action(cx.listener(|this, _: &ArrowUp, w, cx| this.arrow(-1, w, cx)))
+        .on_action(cx.listener(|this, _: &PlayRow, w, cx| this.enter(Placement::Now, w, cx)))
+        .on_action(cx.listener(|this, _: &PlayNextKey, w, cx| this.enter(Placement::Next, w, cx)))
+        .on_action(cx.listener(|this, _: &AddToQueueKey, w, cx| this.enter(Placement::Last, w, cx)))
+        .on_action(cx.listener(|this, _: &SelectAll, w, cx| {
+            if this.stand_down(w, cx) {
+                return;
+            }
+            match this.area {
+                Area::Queue => this.queue_sel.all(this.now.upcoming.len()),
+                Area::Page => {
+                    let n = this.page_tracks().map(|(_, t)| t.len()).unwrap_or(0);
+                    this.sel.all(n);
+                }
+            }
+            cx.notify();
+        }))
+        .on_action(cx.listener(|this, _: &UndoQueue, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.undo(cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &RemoveSelected, w, cx| {
+            if this.stand_down(w, cx) {
+                return;
+            }
+            if this.area == Area::Queue {
+                this.remove_queue_selection(cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &MoveItemUp, w, cx| this.move_queue_key(-1, w, cx)))
+        .on_action(cx.listener(|this, _: &MoveItemDown, w, cx| this.move_queue_key(1, w, cx)))
+        .on_action(cx.listener(|this, _: &MoveItemTop, w, cx| this.move_queue_key(i32::MIN / 2, w, cx)))
+        .on_action(cx.listener(|this, _: &MoveItemBottom, w, cx| this.move_queue_key(i32::MAX / 2, w, cx)))
+        .on_action(cx.listener(|this, _: &OpenPalette, w, cx| this.toggle_palette(w, cx)))
+        .on_action(cx.listener(|_, _: &ZoomIn, _, cx| {
+            hearth::zoom::step(1);
+            cx.notify();
+        }))
+        .on_action(cx.listener(|_, _: &ZoomOut, _, cx| {
+            hearth::zoom::step(-1);
+            cx.notify();
+        }))
+        .on_action(cx.listener(|_, _: &ZoomReset, _, cx| {
+            hearth::zoom::set_zoom(1.0);
+            cx.notify();
+        }))
+    }
+
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Route::Search, cx);
+        let input = self.search.input.clone();
+        input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// Close the palette and menus (not the queue or lyrics)
+    pub fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        if self.palette.take().is_some() {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.palette.is_some() {
+            self.close_overlays(window, cx);
+            return;
+        }
+        if self.typing(window, cx) {
+            // Escape leaves the field first
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        if self.lyrics_open {
+            self.lyrics_open = false;
+            cx.notify();
+            return;
+        }
+        if self.queue_open && self.area == Area::Queue {
+            self.queue_open = false;
+            self.area = Area::Page;
+            cx.notify();
+            return;
+        }
+        if !self.sel.is_empty() && self.sel.len() > 1 {
+            self.sel.clear();
+            cx.notify();
+            return;
+        }
+        self.go_back(cx);
+    }
+
+    /// j / k (and ⇧ to extend) in whichever list the keyboard is in
+    fn step(&mut self, delta: i32, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.typing(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        match self.area {
+            Area::Queue if self.queue_open => {
+                self.queue_sel.step(delta, self.now.upcoming.len(), extend);
+            }
+            _ => {
+                self.area = Area::Page;
+                let n = self.page_tracks().map(|(_, t)| t.len()).unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                self.sel.step(delta, n, extend);
+                if let Some(c) = self.sel.cursor {
+                    self.scroll.scroll_to_item(self.rows_start + c);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// ↓ / ↑: the palette's list while it's open; from the search field,
+    /// down into the results; otherwise like j / k
+    fn arrow(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.palette.as_mut() {
+            p.move_selection(delta);
+            cx.notify();
+            return;
+        }
+        if self.typing(window, cx) {
+            let has_rows = self.search.results.as_ref().is_some_and(|r| !r.tracks.is_empty());
+            if delta > 0 && has_rows {
+                window.focus(&self.focus, cx);
+                self.area = Area::Page;
+                self.sel.single(0);
+                cx.notify();
+            } else {
+                cx.propagate();
+            }
+            return;
+        }
+        self.step(delta, false, window, cx);
+    }
+
+    /// ↩ / ⌥↩ / ⇧↩
+    fn enter(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.run_palette(placement, window, cx);
+            return;
+        }
+        if self.typing(window, cx) {
+            // In the search field: the first song
+            let has_rows = self.search.results.as_ref().is_some_and(|r| !r.tracks.is_empty());
+            if has_rows {
+                self.sel.single(0);
+                self.place_selection(placement, cx);
+            } else {
+                cx.propagate();
+            }
+            return;
+        }
+        match self.area {
+            Area::Queue if self.queue_open => {
+                let indices = self.queue_sel.indices();
+                match placement {
+                    Placement::Now => {
+                        if let Some(i) = self.queue_sel.cursor {
+                            self.play_upcoming(i, cx);
+                        }
+                    }
+                    // Re-queue: move them to the very front / the end
+                    Placement::Next => {
+                        for (k, i) in indices.into_iter().enumerate() {
+                            self.send(Command::MoveQueued { from: i, to: k });
+                        }
+                        self.show_toast("Moved to the top of the queue".into(), true, cx);
+                    }
+                    Placement::Last => {
+                        let last = self.now.upcoming.len().saturating_sub(1);
+                        for i in indices.into_iter().rev() {
+                            self.send(Command::MoveQueued { from: i, to: last });
+                        }
+                        self.show_toast("Moved to the end of the queue".into(), true, cx);
+                    }
+                }
+            }
+            _ => {
+                if self.sel.cursor.is_none() {
+                    cx.propagate();
+                    return;
+                }
+                self.place_selection(placement, cx);
+            }
+        }
+    }
+
+    fn move_queue_key(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stand_down(window, cx) || self.area != Area::Queue {
+            return;
+        }
+        let Some(i) = self.queue_sel.cursor else { return };
+        let n = self.now.upcoming.len();
+        let to = (i as i64 + delta as i64).clamp(0, n.saturating_sub(1) as i64) as usize;
+        self.move_queue_item(i, to, cx);
+    }
+}

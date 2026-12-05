@@ -309,7 +309,8 @@ mod tests {
 
     #[test]
     fn commands_match_the_documented_shapes() {
-        assert_eq!(Cmd::GetState.to_text(), r#"{"command":"get_state","type":"command"}"#);
+        let text: Value = serde_json::from_str(&Cmd::GetState.to_text()).unwrap();
+        assert_eq!(text, json!({"type":"command","command":"get_state"}));
         assert_eq!(Cmd::Play { uri: None }.to_json(), json!({"type":"command","command":"play"}));
         assert_eq!(
             Cmd::Play { uri: Some("spotify:album:x".into()) }.to_json(),

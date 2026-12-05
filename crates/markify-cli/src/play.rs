@@ -143,6 +143,11 @@ pub fn run(live: &Live, args: &[String]) -> Result<()> {
     script.reverse();
     while started.elapsed().as_secs_f64() < args.seconds {
         std::thread::sleep(Duration::from_millis(50));
+        // A failed play won't recover by waiting: stop now
+        if let Some(e) = player.state().error {
+            say(&format!("stopping early: {}", e.split('.').next().unwrap_or(&e)));
+            break;
+        }
         if script.last().is_some_and(|(at, _, _)| started.elapsed().as_secs_f64() >= *at) {
             let (_, what, cmd) = script.pop().expect("checked");
             say(what);

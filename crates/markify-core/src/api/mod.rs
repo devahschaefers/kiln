@@ -200,6 +200,27 @@ impl Live {
         Ok(Self::saved(&items, tracks, |t| t.uri.as_str()))
     }
 
+    /// How many liked songs there are, and the newest `limit` of them;
+    /// fetches metadata for those only
+    pub fn liked_preview(&self, limit: usize) -> Result<(usize, Vec<Track>)> {
+        let items = self.collection_items("track")?;
+        let uris: Vec<String> = items.iter().take(limit).map(|i| i.uri.clone()).collect();
+        Ok((items.len(), self.meta.tracks(&uris)?))
+    }
+
+    /// The raw color-lyrics/v2 JSON for a track (`None` when Spotify has no
+    /// lyrics for it), for markify-lyrics
+    pub fn color_lyrics(&self, track: &str) -> Result<Option<Vec<u8>>> {
+        let id = track.rsplit(':').next().unwrap_or(track);
+        let id = librespot_core::SpotifyId::from_base62(id).map_err(|e| anyhow::anyhow!("{track}: {e}"))?;
+        let s = self.session.librespot();
+        match self.session.block_on(s.spclient().get_lyrics(&id)) {
+            Ok(bytes) => Ok(Some(bytes.to_vec())),
+            Err(e) if e.kind == librespot_core::error::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(anyhow::anyhow!("lyrics: {e}")),
+        }
+    }
+
     /// Saved albums (without tracks), newest first
     pub fn saved_albums_dated(&self) -> Result<Vec<Saved<Album>>> {
         let items = self.collection_items("album")?;
@@ -375,6 +396,10 @@ impl Source for Live {
 
     fn made_for_you(&self) -> Result<Vec<Playlist>> {
         Live::made_for_you(self)
+    }
+
+    fn liked_preview(&self, limit: usize) -> Result<(usize, Vec<Track>)> {
+        Live::liked_preview(self, limit)
     }
 }
 

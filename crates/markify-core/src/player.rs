@@ -1,6 +1,12 @@
 //! The player: a queue, a backend that makes sound (or doesn't), and a state
 //! snapshot the UI reads whenever it hears that something changed.
 //!
+//! **Plug point for live playback:** implement [`Backend`] (load, play,
+//! pause, seek, stop, volume) and report what happens through the
+//! [`EventSink`] it is given. The queue, shuffle, repeat, undo and
+//! everything the UI sees stay here. [`SimBackend`] is the silent stand-in
+//! for fixture runs and tests.
+//!
 //! Commands go to one worker thread, which drives the backend and listens
 //! to what it reports (playing, paused, the track ended). The UI never waits
 //! on it: it sends commands and re-reads [`Player::state`] when the change
@@ -61,8 +67,6 @@ pub struct PlayerState {
     pub upcoming: Vec<Track>,
     /// How many of `upcoming` were queued by hand
     pub manual: usize,
-    /// What [`Command::Undo`] would take back ("Add “…”", "Remove “…”")
-    pub undo: Option<String>,
     pub error: Option<String>,
 }
 
@@ -105,26 +109,19 @@ pub enum Command {
     Volume(f32),
     Shuffle(bool),
     Repeat(Repeat),
-    Enqueue(Track),
-    /// Play these now; the context carries on after them
-    PlayNow(Vec<Track>),
-    /// Queue at the front: right after the current track
+    /// "Play next": to the front of the queue, in order
     PlayNext(Vec<Track>),
-    /// Queue at the back
+    /// "Add to queue": to the back of the hand-made queue, in order
     AddToQueue(Vec<Track>),
-    /// Move an upcoming track (indices into [`PlayerState::upcoming`])
-    MoveQueued { from: usize, to: usize },
-    /// Take an upcoming track out
-    RemoveQueued(usize),
-    /// Take several upcoming tracks out as one undoable edit (indices into
-    /// [`PlayerState::upcoming`], any order)
+    /// Take these out of `PlayerState::upcoming` (indices into it)
     RemoveQueuedMany(Vec<usize>),
-    /// Play upcoming track `i` now, dropping the ones before it as Next
-    /// would; undo puts them back after the current track
+    /// Reorder `PlayerState::upcoming`: the track at `from` ends up at `to`
+    MoveQueued { from: usize, to: usize },
+    /// Jump to `PlayerState::upcoming[i]`, dropping what came before it
     PlayQueued(usize),
-    /// Empty the hand-made queue
+    /// Empty the queue (the current track keeps playing)
     ClearQueue,
-    /// Take back the latest queue edit
+    /// Undo the last queue edit (play next, add, remove, move, clear)
     Undo,
     Stop,
     Shutdown,
@@ -159,7 +156,7 @@ impl Player {
             .name("markify-player".into())
             .spawn(move || {
                 let backend = make_backend(sink);
-                Worker { backend, queue: Queue::new(seed()), state: worker_state, on_change: Box::new(on_change) }.run(rx)
+                Worker { backend, queue: Queue::new(seed()), undo: Vec::new(), state: worker_state, on_change: Box::new(on_change) }.run(rx)
             })
             .expect("spawn player");
         Player { tx, state }
@@ -181,6 +178,8 @@ fn seed() -> u64 {
 struct Worker {
     backend: Box<dyn Backend>,
     queue: Queue,
+    /// Queues as they were before each edit, newest last
+    undo: Vec<Queue>,
     state: Arc<Mutex<PlayerState>>,
     on_change: Box<dyn Fn() + Send>,
 }
@@ -221,7 +220,6 @@ impl Worker {
         s.context_uri = self.queue.context_uri.clone();
         s.upcoming = self.queue.upcoming(50);
         s.manual = self.queue.manual_len();
-        s.undo = self.queue.undo_label().map(str::to_string);
     }
 
     fn load_current(&mut self, play: bool) {
@@ -245,6 +243,16 @@ impl Worker {
                 });
             }
         }
+        self.publish_queue();
+    }
+
+    /// A queue edit the owner can undo
+    fn edit_queue(&mut self, f: impl FnOnce(&mut Queue)) {
+        self.undo.push(self.queue.clone());
+        if self.undo.len() > 30 {
+            self.undo.remove(0);
+        }
+        f(&mut self.queue);
         self.publish_queue();
     }
 
@@ -319,52 +327,28 @@ impl Worker {
                 self.queue.repeat = r;
                 self.publish_queue();
             }
-            Command::Enqueue(t) => {
-                self.queue.enqueue(t);
-                self.publish_queue();
-            }
-            Command::PlayNow(tracks) => {
-                if !tracks.is_empty() {
-                    self.queue.play_now(tracks);
-                    self.load_current(true);
-                }
-            }
-            Command::PlayNext(tracks) => {
-                self.queue.play_next(tracks);
-                self.publish_queue();
-            }
-            Command::AddToQueue(tracks) => {
-                self.queue.add_to_end(tracks);
-                self.publish_queue();
-            }
-            Command::MoveQueued { from, to } => {
-                if self.queue.move_upcoming(from, to) {
-                    self.publish_queue();
-                }
-            }
-            Command::RemoveQueued(i) => {
-                if self.queue.remove_upcoming(i).is_some() {
-                    self.publish_queue();
-                }
-            }
-            Command::RemoveQueuedMany(indices) => {
-                if !self.queue.remove_upcoming_many(&indices).is_empty() {
-                    self.publish_queue();
-                }
-            }
+            Command::PlayNext(tracks) => self.edit_queue(|q| q.play_next(tracks)),
+            Command::AddToQueue(tracks) => self.edit_queue(|q| q.add_to_queue(tracks)),
+            Command::RemoveQueuedMany(indices) => self.edit_queue(|q| q.remove_many(indices)),
+            Command::MoveQueued { from, to } => self.edit_queue(|q| q.move_upcoming(from, to)),
+            Command::ClearQueue => self.edit_queue(|q| q.clear_upcoming()),
             Command::PlayQueued(i) => {
-                if self.queue.jump(i).is_some() {
-                    self.load_current(true);
+                for _ in 0..=i {
+                    if self.queue.advance(false).is_none() {
+                        break;
+                    }
                 }
-            }
-            Command::ClearQueue => {
-                self.queue.clear_manual();
-                self.publish_queue();
+                self.load_current(true);
             }
             Command::Undo => {
-                if let Some(what) = self.queue.undo() {
-                    log::info!("undo: {what}");
-                    self.publish_queue();
+                if let Some(mut previous) = self.undo.pop() {
+                    // The track playing now stays: undo is about what's next
+                    if previous.current().map(|t| &t.uri) == self.queue.current().map(|t| &t.uri) {
+                        std::mem::swap(&mut self.queue, &mut previous);
+                        self.publish_queue();
+                    } else {
+                        self.undo.clear();
+                    }
                 }
             }
             Command::Stop => {
@@ -377,7 +361,6 @@ impl Worker {
                     s.position_ms = 0;
                     s.upcoming.clear();
                     s.manual = 0;
-                    s.undo = None;
                 });
             }
             Command::Shutdown => {}
@@ -578,67 +561,19 @@ mod tests {
         wait_for(&player, |s| s.position_ms() == 0 && s.is_current("spotify:track:1"));
         player.send(Command::Previous);
         wait_for(&player, |s| s.is_current("spotify:track:0"));
+        // Queue edits and undo
+        player.send(Command::AddToQueue(vec![track(7, 1000)]));
+        player.send(Command::PlayNext(vec![track(8, 1000)]));
+        let s = wait_for(&player, |s| s.manual == 2);
+        assert_eq!(s.upcoming[0].name, "T8");
+        player.send(Command::ClearQueue);
+        wait_for(&player, |s| s.upcoming.is_empty());
+        player.send(Command::Undo);
+        wait_for(&player, |s| s.upcoming.len() == 3 && s.manual == 2);
+        player.send(Command::PlayQueued(1));
+        wait_for(&player, |s| s.is_current("spotify:track:7") && s.manual == 0);
         player.send(Command::Volume(1.5));
         wait_for(&player, |s| s.volume == 1.0);
-        player.send(Command::Shutdown);
-    }
-
-    #[test]
-    fn queue_edits_reach_the_state() {
-        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
-        let ctx: Vec<Track> = (0..4).map(|i| track(i, 60_000)).collect();
-        player.send(Command::PlayContext { context_uri: None, tracks: ctx, index: 0 });
-        wait_for(&player, |s| s.playing && s.is_current("spotify:track:0"));
-        player.send(Command::AddToQueue(vec![track(10, 60_000)]));
-        player.send(Command::PlayNext(vec![track(11, 60_000)]));
-        let names = |s: &PlayerState| s.upcoming.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
-        let s = wait_for(&player, |s| s.manual == 2);
-        assert_eq!(names(&s), ["T11", "T10", "T1", "T2", "T3"]);
-        assert_eq!(s.undo.as_deref(), Some("Play next “T11”"));
-        player.send(Command::MoveQueued { from: 4, to: 0 });
-        let s = wait_for(&player, |s| s.manual == 3);
-        assert_eq!(names(&s), ["T3", "T11", "T10", "T1", "T2"]);
-        player.send(Command::RemoveQueued(1));
-        wait_for(&player, |s| s.manual == 2);
-        player.send(Command::Undo);
-        player.send(Command::Undo);
-        let s = wait_for(&player, |s| s.manual == 2 && s.upcoming.len() == 5 && s.upcoming[0].name == "T11");
-        assert_eq!(names(&s), ["T11", "T10", "T1", "T2", "T3"]);
-        player.send(Command::ClearQueue);
-        wait_for(&player, |s| s.manual == 0 && s.undo.as_deref() == Some("Clear 2 queued"));
-        player.send(Command::PlayNow(vec![track(20, 60_000)]));
-        let s = wait_for(&player, |s| s.playing && s.is_current("spotify:track:20"));
-        assert_eq!(names(&s), ["T1", "T2", "T3"]);
-        player.send(Command::Next);
-        wait_for(&player, |s| s.is_current("spotify:track:1"));
-        player.send(Command::Shutdown);
-    }
-
-    #[test]
-    fn remove_many_and_play_queued() {
-        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
-        let ctx: Vec<Track> = (0..5).map(|i| track(i, 60_000)).collect();
-        player.send(Command::PlayContext { context_uri: None, tracks: ctx, index: 0 });
-        wait_for(&player, |s| s.playing && s.is_current("spotify:track:0"));
-        player.send(Command::AddToQueue(vec![track(10, 60_000), track(11, 60_000)]));
-        let names = |s: &PlayerState| s.upcoming.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
-        wait_for(&player, |s| s.manual == 2);
-        player.send(Command::RemoveQueuedMany(vec![3, 0]));
-        let s = wait_for(&player, |s| s.manual == 1);
-        assert_eq!(names(&s), ["T11", "T1", "T3", "T4"]);
-        assert_eq!(s.undo.as_deref(), Some("Remove 2 tracks"));
-        player.send(Command::PlayQueued(2));
-        let s = wait_for(&player, |s| s.playing && s.is_current("spotify:track:3"));
-        assert_eq!(names(&s), ["T4"]);
-        assert_eq!(s.undo.as_deref(), Some("Skip to “T3”"));
-        player.send(Command::Undo);
-        let s = wait_for(&player, |s| s.upcoming.len() == 3);
-        assert_eq!(names(&s), ["T11", "T1", "T4"]);
-        assert!(s.is_current("spotify:track:3"));
-        player.send(Command::Undo);
-        let s = wait_for(&player, |s| s.upcoming.len() == 5);
-        // T2's old slot is behind the current track now, so it comes back next
-        assert_eq!(names(&s), ["T10", "T11", "T2", "T1", "T4"]);
         player.send(Command::Shutdown);
     }
 }

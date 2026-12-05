@@ -1,0 +1,19 @@
+#!/bin/bash
+# Screenshot one screen of the fixture library (no network, no account, no sound).
+#
+#   script/shot <name> <MARKIFY_OPEN steps> [WxH]
+#
+# Writes $SHOT_DIR/<name>.png (default /tmp/markify-shots). Builds the debug
+# app with the screenshots feature first. A run that hangs (a display that
+# sleeps renders nothing) is killed after 60 s.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+name="$1"; steps="$2"; size="${3:-1440x900}"
+dir="${SHOT_DIR:-/tmp/markify-shots}"
+mkdir -p "$dir"
+CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}" cargo build -q -p markify --features screenshots
+rm -f "$dir/$name.png"
+MARKIFY_FIXTURE=1 MARKIFY_HOUR="${MARKIFY_HOUR:-21}" MARKIFY_SIZE="$size" MARKIFY_OPEN="$steps" \
+  MARKIFY_SHOT="$dir/$name.png" RUST_LOG="${RUST_LOG:-warn}" \
+  perl -e 'alarm 60; exec @ARGV' ./target/debug/markify || true
+if [[ -f "$dir/$name.png" ]]; then echo "$dir/$name.png"; else echo "no screenshot for $name" >&2; exit 1; fi
