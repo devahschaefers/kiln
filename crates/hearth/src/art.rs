@@ -8,6 +8,7 @@
 
 use crate::theme::*;
 use crate::zoom::px;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::sync::Arc;
 
@@ -114,34 +115,54 @@ pub fn dominant_color(rgba: &[u8]) -> Option<u32> {
     Some((ch(sum[0]) << 16) | (ch(sum[1]) << 8) | ch(sum[2]))
 }
 
-/// Square cover art: the image when there is one, else a flat tile in the
-/// cover's own color (or a quiet ground) with a faint note glyph
-pub fn artwork(image: Option<Arc<RenderImage>>, fallback: Option<u32>, size: f32) -> Div {
-    let radius = px(art_radius(size));
-    let tile = div().flex_none().size(px(size)).rounded(radius).overflow_hidden();
-    match image {
-        Some(image) => tile.child(img(image).size(px(size)).rounded(radius).object_fit(ObjectFit::Cover)),
-        None => tile
-            .bg(c(fallback.map(|f| mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG)))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(svg().path("icons/music.svg").size(px((size * 0.34).max(12.))).text_color(c(HINT))),
+/// What a cover slot shows: the image (fading in for `.1` of 0..1 while it
+/// arrives), nothing yet (still loading: a flat tile, no glyph, so the
+/// glyph doesn't flash before the art), or no art at all (a faint glyph)
+#[derive(Clone)]
+pub enum Cover {
+    Ready(Arc<RenderImage>, f32),
+    Pending,
+    Missing,
+}
+
+impl From<Option<Arc<RenderImage>>> for Cover {
+    fn from(image: Option<Arc<RenderImage>>) -> Cover {
+        match image {
+            Some(i) => Cover::Ready(i, 1.),
+            None => Cover::Missing,
+        }
     }
 }
 
-/// A round artist picture (the one place art isn't square)
-pub fn artist_picture(image: Option<Arc<RenderImage>>, fallback: Option<u32>, size: f32) -> Div {
-    let tile = div().flex_none().size(px(size)).rounded_full().overflow_hidden();
-    match image {
-        Some(image) => tile.child(img(image).size(px(size)).rounded_full().object_fit(ObjectFit::Cover)),
-        None => tile
-            .bg(c(fallback.map(|f| mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG)))
+fn cover_tile(cover: Cover, fallback: Option<u32>, size: f32, round: bool, glyph: &'static str) -> Div {
+    let radius = if round { px(size / 2.) } else { px(art_radius(size)) };
+    let ground = c(fallback.map(|f| mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG));
+    let tile = div().flex_none().size(px(size)).rounded(radius).overflow_hidden();
+    match cover {
+        // The ground stays under a fading image, so it never blinks to black
+        Cover::Ready(image, fade) => tile
+            .when(fade < 1., |d| d.bg(ground))
+            .child(img(image).size(px(size)).rounded(radius).object_fit(ObjectFit::Cover).opacity(fade.clamp(0., 1.))),
+        Cover::Pending => tile.bg(ground),
+        Cover::Missing => tile
+            .bg(ground)
             .flex()
             .items_center()
             .justify_center()
-            .child(svg().path("icons/user.svg").size(px((size * 0.34).max(12.))).text_color(c(HINT))),
+            .child(svg().path(glyph).size(px((size * 0.34).max(12.))).text_color(c(HINT))),
     }
+}
+
+/// Square cover art: the image when there is one, else a flat tile in the
+/// cover's own color (or a quiet ground), with a faint note glyph when
+/// there's no art at all
+pub fn artwork(cover: impl Into<Cover>, fallback: Option<u32>, size: f32) -> Div {
+    cover_tile(cover.into(), fallback, size, false, "icons/music.svg")
+}
+
+/// A round artist picture (the one place art isn't square)
+pub fn artist_picture(cover: impl Into<Cover>, fallback: Option<u32>, size: f32) -> Div {
+    cover_tile(cover.into(), fallback, size, true, "icons/user.svg")
 }
 
 // Color math (0xRRGGBB in, 0xRRGGBB out)

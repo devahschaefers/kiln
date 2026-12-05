@@ -7,6 +7,7 @@ use crate::now_playing::{NowPlaying, Remote};
 use crate::selection::Selection;
 use crate::views::palette::Palette;
 use crate::session::{Mode, Start};
+use hearth::art::Cover;
 use futures::StreamExt;
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -111,6 +112,8 @@ pub struct MarkifyApp {
     pub dev_open: Option<String>,
     pub dev_shot_scheduled: bool,
     pub dev_running: bool,
+    /// A redraw loop runs while covers fade in
+    fade_pump: bool,
     _tasks: Vec<Task<()>>,
 }
 
@@ -209,6 +212,7 @@ impl MarkifyApp {
             dev_open: crate::dev::open_request(),
             dev_shot_scheduled: false,
             dev_running: false,
+            fade_pump: false,
             _tasks: tasks,
         };
         app.load_library(cx);
@@ -408,20 +412,27 @@ impl MarkifyApp {
 
     /// Cover art at `size` points, loading it if it isn't here yet; the
     /// cover's dominant color comes along once known
-    pub fn cover(&mut self, art: &Art, size: f32, cx: &mut Context<Self>) -> (Option<Arc<RenderImage>>, Option<u32>) {
+    pub fn cover(&mut self, art: &Art, size: f32, cx: &mut Context<Self>) -> (Cover, Option<u32>) {
         let (image, start) = self.art.lookup(art, size);
         if start {
             let art = art.clone();
             let px = art::bucket(size);
             let fetch = self.art.fetch.clone();
+            let asked = std::time::Instant::now();
             let task = cx.background_executor().spawn({
                 let art = art.clone();
                 async move { art::decode(&art, px, fetch.as_ref()) }
             });
             cx.spawn(async move |this, cx| {
                 let decoded: Decoded = task.await;
+                // Quick loads (memory, disk, generated) just appear; slow
+                // ones were drawn as an empty tile first and fade in
+                let fade = asked.elapsed() > std::time::Duration::from_millis(60);
                 this.update(cx, |this, cx| {
-                    this.art.finish(art, px, decoded);
+                    this.art.finish(art, px, decoded, fade);
+                    if fade {
+                        this.pump_fades(cx);
+                    }
                     cx.notify();
                 })
                 .ok();
@@ -429,6 +440,29 @@ impl MarkifyApp {
             .detach();
         }
         (image, self.art.color(art))
+    }
+
+    /// Keep drawing while a cover fades in (one pump at a time)
+    fn pump_fades(&mut self, cx: &mut Context<Self>) {
+        if self.fade_pump {
+            return;
+        }
+        self.fade_pump = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+            let more = this
+                .update(cx, |this, cx| {
+                    cx.notify();
+                    let more = this.art.fading();
+                    this.fade_pump = more;
+                    more
+                })
+                .unwrap_or(false);
+            if !more {
+                break;
+            }
+        })
+        .detach();
     }
 
     // Playback
