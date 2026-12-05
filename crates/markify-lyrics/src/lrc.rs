@@ -29,12 +29,12 @@ fn stamp(s: &str) -> Option<u32> {
         [h, m, s] => num(h)? * 3600.0 + num(m)? * 60.0 + num(s)?,
         _ => return None,
     };
-    Some((secs * 1000.0).round().max(0.0) as u32)
+    Some(clamp_ms(secs * 1000.0))
 }
 
 fn apply_offset(ms: u32, offset: i64) -> u32 {
     // A positive offset means the lyrics show earlier
-    (ms as i64 - offset).max(0) as u32
+    (ms as i64).saturating_sub(offset).clamp(0, MAX_MS as i64) as u32
 }
 
 /// Leading `[..]` groups of a line: the stamps, and whatever follows them
@@ -158,8 +158,8 @@ fn enhanced(text: &str, line_start: u32, offset: i64) -> Option<(Vec<Word>, Opti
             marks.push(s.start);
         }
     }
-    let last_end = trailing.unwrap_or_else(|| marks.last().copied().unwrap_or(line_start) + 600);
-    let next_after = |t: u32, marks: &[u32]| marks.iter().copied().find(|m| *m > t).unwrap_or(last_end.max(t + 1));
+    let last_end = trailing.unwrap_or_else(|| marks.last().copied().unwrap_or(line_start).saturating_add(600));
+    let next_after = |t: u32, marks: &[u32]| marks.iter().copied().find(|m| *m > t).unwrap_or(last_end.max(t.saturating_add(1)));
     for w in &mut words {
         if w.syllables.is_empty() {
             w.end = next_after(w.start, &marks);

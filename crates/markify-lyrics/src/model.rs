@@ -33,6 +33,20 @@ pub enum LineKind {
     Interlude,
 }
 
+/// No time in a song's lyrics is later than this (24 hours). Lyrics come
+/// from crowd-sourced records, so every time a parser reads is brought under
+/// it before anything is added to it.
+pub const MAX_MS: u32 = 24 * 60 * 60 * 1000;
+
+/// A time a source gave, in milliseconds: nothing negative or past
+/// [`MAX_MS`], and 0 for something that is not a number at all
+pub fn clamp_ms(ms: f64) -> u32 {
+    if ms.is_nan() {
+        return 0;
+    }
+    ms.round().clamp(0.0, MAX_MS as f64) as u32
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Syllable {
     pub text: String,

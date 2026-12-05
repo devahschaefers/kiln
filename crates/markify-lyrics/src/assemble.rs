@@ -15,6 +15,10 @@ const INTERLUDE_MIN_ESTIMATED_MS: u32 = 4500;
 const INTERLUDE_ENDS_EARLY_MS: u32 = 250;
 /// A line with no known end and nothing after it lasts this long
 const LAST_LINE_MS: u32 = 6000;
+/// A line may start this long after the track is said to end (lengths differ
+/// a little between releases); later than that it belongs to another
+/// recording, or to nobody
+const PAST_END_MS: u32 = 10_000;
 
 /// One line as a parser read it
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -121,7 +125,7 @@ fn plausible(words: &[Word], start: u32, end: u32) -> bool {
     if words.windows(2).any(|p| p[1].start < p[0].start) {
         return false;
     }
-    if words.iter().any(|w| w.start + 500 < start || (end > start && w.start > end + 500)) {
+    if words.iter().any(|w| w.start.saturating_add(500) < start || (end > start && w.start > end.saturating_add(500))) {
         return false;
     }
     let (first, last) = (words[0].start, words[words.len() - 1].start);
@@ -136,11 +140,11 @@ fn plausible(words: &[Word], start: u32, end: u32) -> bool {
     let mut drift: f64 = 0.0;
     for (w, u) in words.iter().zip(&units) {
         let expected = before / total.max(0.001);
-        let actual = (w.start - first) as f64 / (last - first) as f64;
+        let actual = w.start.saturating_sub(first) as f64 / last.saturating_sub(first).max(1) as f64;
         drift = drift.max((actual - expected).abs());
         before += u;
     }
-    let rushed = words.windows(2).any(|p| p[1].start - p[0].start < WORD_RUSH_MS);
+    let rushed = words.windows(2).any(|p| p[1].start.saturating_sub(p[0].start) < WORD_RUSH_MS);
     drift <= WORD_DRIFT || (!rushed && drift <= WORD_DRIFT_MAX)
 }
 
@@ -155,6 +159,35 @@ fn echo_from(words: &[Word]) -> Option<usize> {
     let nested = words[at..].iter().map(|w| w.text.matches('(').count()).sum::<usize>() != 1;
     let sung = words[at..].iter().any(|w| w.text.chars().any(char::is_alphanumeric));
     (at > 0 && !closed_earlier && !nested && sung).then_some(at)
+}
+
+/// Bring every time a source gave into a sane range before anything is
+/// computed from it. Records are crowd-sourced: a stamp can be a typo days
+/// long, and nothing after this may overflow or light a line for hours.
+/// Times are held under [`MAX_MS`]; with the track's length known, lines
+/// that start well after its end are dropped and nothing ends later than
+/// that.
+fn sanitize(lines: &mut Vec<RawLine>, duration_ms: Option<u32>) {
+    let limit = match duration_ms {
+        Some(d) if d > 0 => d.saturating_add(PAST_END_MS).min(MAX_MS),
+        _ => MAX_MS,
+    };
+    lines.retain(|l| l.start.is_none_or(|s| s <= limit));
+    for l in lines.iter_mut() {
+        l.end = l.end.map(|e| e.min(limit));
+        // A word that starts past the limit can't be placed: let the line's
+        // words be estimated instead
+        if l.words.iter().any(|w| w.start > limit) {
+            l.words.clear();
+        }
+        for w in &mut l.words {
+            w.end = w.end.min(limit);
+            for s in &mut w.syllables {
+                s.start = s.start.min(limit);
+                s.end = s.end.min(limit);
+            }
+        }
+    }
 }
 
 /// Build the finished lyrics. `duration_ms` is the track's length when known.
@@ -180,6 +213,7 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
     }
 
     raw_lines.retain(|l| l.start.is_some());
+    sanitize(&mut raw_lines, duration_ms);
     raw_lines.sort_by_key(|l| l.start);
 
     // 1. Ends. A line without one runs to the next lead line's start; music
@@ -199,10 +233,10 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
         let next = raw_lines[i + 1..].iter().filter(|n| !n.background || l.background).filter_map(|n| n.start).find(|s| *s > start);
         let word_end = l.words.last().map(|w| w.end).filter(|e| *e > start);
         let known = l.end.filter(|e| *e > start).or(word_end);
-        let fallback = next.or(duration_ms.filter(|d| *d > start).map(|d| d.min(start + LAST_LINE_MS * 2))).unwrap_or(start + LAST_LINE_MS);
+        let fallback = next.or(duration_ms.filter(|d| *d > start).map(|d| d.min(start.saturating_add(LAST_LINE_MS * 2)))).unwrap_or(start.saturating_add(LAST_LINE_MS));
         let mut end = known.unwrap_or(fallback);
         if known.is_none() && next.is_none() {
-            end = end.min(start + LAST_LINE_MS * 2);
+            end = end.min(start.saturating_add(LAST_LINE_MS * 2));
         }
         let text = if l.words.is_empty() { l.text.trim().to_string() } else { join(&l.words) };
         let marker = l.words.is_empty() && is_music_marker(&text);
@@ -233,7 +267,7 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
                         w.text = w.text.replace(['(', ')'], "");
                     }
                     echo[0].space_before = false;
-                    let lead_end = lead.last().map(|w| w.end).unwrap_or(s.start).max(s.start + 1);
+                    let lead_end = lead.last().map(|w| w.end).unwrap_or(s.start).max(s.start.saturating_add(1));
                     lines.push(Line { start: s.start, end: lead_end, text: join(lead), words: lead.to_vec(), side: s.side, kind: LineKind::Lead, estimated: false });
                     lines.push(Line { start: echo[0].start, end, text: join(&echo), words: echo, side: s.side, kind: LineKind::Background, estimated: false });
                 }
@@ -254,8 +288,8 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
             Some(echo) => {
                 // Lead first, then the echo, sharing the span by sung length
                 let (lu, eu) = (derive::units(&lead), derive::units(&echo));
-                let span = s.end - s.start;
-                let split = s.start + (span as f64 * lu / (lu + eu).max(0.001)) as u32;
+                let span = s.end.saturating_sub(s.start);
+                let split = s.start.saturating_add((span as f64 * lu / (lu + eu).max(0.001)) as u32).min(s.end);
                 let lead_words = derive::words(&lead, s.start, split, median);
                 let echo_start = lead_words.last().map(|w| w.end).unwrap_or(split).max(s.start);
                 let echo_words = derive::words(&echo, echo_start, s.end, median);
@@ -286,7 +320,7 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
     if let Some(&first) = anchors.first() {
         let first_start = lines.iter().map(|l| l.start).min().unwrap_or(lines[first].start);
         if first_start >= INTERLUDE_MIN_MS && !gaps.iter().any(|g| g.0 < first_start) {
-            gaps.push((0, first_start - INTERLUDE_ENDS_EARLY_MS));
+            gaps.push((0, first_start.saturating_sub(INTERLUDE_ENDS_EARLY_MS)));
         }
     }
     // The end of a group is the latest sung end of the lead and its backgrounds
@@ -297,8 +331,8 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
         let covered = gaps.iter().any(|g| g.0 < next_start && g.1 > sung_end);
         if !covered && next_start.saturating_sub(sung_end) >= min_gap {
             // Let the last word ring before the dots arrive
-            let start = sung_end + 300;
-            gaps.push((start, next_start - INTERLUDE_ENDS_EARLY_MS));
+            let start = sung_end.saturating_add(300);
+            gaps.push((start, next_start.saturating_sub(INTERLUDE_ENDS_EARLY_MS)));
         }
     }
     for (start, end) in gaps {

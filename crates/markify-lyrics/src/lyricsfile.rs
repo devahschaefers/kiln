@@ -32,7 +32,7 @@ const MIN_CAP_MS: f64 = 1200.0;
 fn ms(v: Option<&Value>) -> Option<u32> {
     let v = v?;
     let n = v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))?;
-    (n.is_finite() && n >= 0.0).then_some(n.round() as u32)
+    (n.is_finite() && n >= 0.0).then(|| clamp_ms(n))
 }
 
 fn text(v: Option<&Value>) -> String {
@@ -95,7 +95,7 @@ pub fn parse(doc: &str, provider: &str) -> Result<Raw> {
             let t = t.trim();
             let cap = (derive::syllables(t) as f64 * CAP_PER_SYLLABLE_MS).max(MIN_CAP_MS) as u32;
             let next = read.get(i + 1).map(|n| n.1).or(end).filter(|n| *n > *w_start);
-            let w_end = w_end.filter(|e| *e > *w_start).unwrap_or_else(|| next.unwrap_or(w_start + cap).min(w_start + cap));
+            let w_end = w_end.filter(|e| *e > *w_start).unwrap_or_else(|| next.unwrap_or(u32::MAX).min(w_start.saturating_add(cap)));
             words.push(Word { text: t.to_string(), start: *w_start, end: w_end, syllables: Vec::new(), space_before: i > 0 && spacing[i] });
         }
         let start = start.or(words.first().map(|w| w.start));

@@ -10,8 +10,8 @@ use serde_json::Value;
 
 fn ms(v: Option<&Value>) -> Option<u32> {
     match v? {
-        Value::String(s) => s.trim().parse::<f64>().ok().map(|f| f.max(0.0) as u32),
-        Value::Number(n) => n.as_f64().map(|f| f.max(0.0) as u32),
+        Value::String(s) => s.trim().parse::<f64>().ok().map(clamp_ms),
+        Value::Number(n) => n.as_f64().map(clamp_ms),
         _ => None,
     }
 }
@@ -37,7 +37,7 @@ fn words_from_syllables(line_text: &str, syllables: &[Value], line_start: u32) -
             t.to_string()
         } else if let Some(n) = s.get("numChars").and_then(Value::as_u64) {
             let n = (n as usize).min(chars.len().saturating_sub(at));
-            let t: String = chars[at..at + n].iter().collect();
+            let t: String = chars[at.min(chars.len())..(at + n).min(chars.len())].iter().collect();
             at += n;
             t
         } else {
@@ -72,7 +72,7 @@ fn words_from_syllables(line_text: &str, syllables: &[Value], line_start: u32) -
     for w in &mut out {
         w.text = w.text.trim().to_string();
     }
-    if out.iter().any(|w| w.end <= w.start) || out.first().is_some_and(|w| w.start + 1 < line_start) {
+    if out.iter().any(|w| w.end <= w.start) || out.first().is_some_and(|w| w.start.saturating_add(1) < line_start) {
         return Vec::new();
     }
     out
