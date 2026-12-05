@@ -14,5 +14,12 @@ serde_json.workspace = true
 log.workspace = true
 unicode-normalization = "0.1"
 
+[features]
+# The in-memory fake Spotify (`markify_library::fake`): offline previews and
+# tests. Not compiled into the app unless it asks for it.
+fake = []
+
 [dev-dependencies]
 tempfile = "3"
+# The integration tests and the benchmark use the fake
+markify-library = { path = ".", features = ["fake"] }

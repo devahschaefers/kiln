@@ -82,8 +82,8 @@ pub(crate) fn artist_row(r: &Row) -> rusqlite::Result<ArtistSummary> {
 }
 
 pub(crate) const PLAYLIST_SELECT: &str = "SELECT p.id, p.uri, p.name, p.description, p.owner_id, p.owner_name,
-    p.images, p.total_tracks, p.kind, p.collaborative, (p.library_rank IS NOT NULL), p.snapshot_id, p.modified_at
-    FROM playlists p";
+    p.images, p.total_tracks, p.kind, p.collaborative, (p.library_rank IS NOT NULL), p.snapshot_id, p.modified_at,
+    p.folders FROM playlists p";
 
 pub(crate) fn playlist_row(r: &Row) -> rusqlite::Result<PlaylistSummary> {
     let kind = PlaylistKind::from_db(r.get(8)?);
@@ -101,6 +101,10 @@ pub(crate) fn playlist_row(r: &Row) -> rusqlite::Result<PlaylistSummary> {
         in_library: r.get(10)?,
         snapshot_id: r.get(11)?,
         modified_at: r.get(12)?,
+        folders: r
+            .get::<_, Option<String>>(13)?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -482,6 +486,7 @@ impl Library {
             collaborative: false,
             in_library: true,
             snapshot_id: String::new(),
+            folders: Vec::new(),
             modified_at,
         })
     }
