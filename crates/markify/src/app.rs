@@ -83,6 +83,8 @@ pub struct SearchState {
     pub results: Option<Rc<SearchResults>>,
     pub loading: bool,
     pub problem: Option<Problem>,
+    /// What was last searched for (trimmed)
+    pub query: String,
     seq: u64,
     _debounce: Option<Task<()>>,
     _sub: Subscription,
@@ -232,7 +234,7 @@ impl MarkifyApp {
             palette: None,
             scroll: ScrollHandle::new(),
             lib_view: crate::views::library::LibView::new(window, cx),
-            search: SearchState { input, results: None, loading: false, problem: None, seq: 0, _debounce: None, _sub: sub },
+            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), seq: 0, _debounce: None, _sub: sub },
             queue_open: false,
             lyrics_open: false,
             focus,
@@ -515,6 +517,7 @@ impl MarkifyApp {
     pub fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
         self.search.seq += 1;
         let seq = self.search.seq;
+        self.search.query = query.clone();
         if query.is_empty() {
             self.search.results = None;
             self.search.loading = false;
@@ -650,6 +653,33 @@ impl MarkifyApp {
         self.player.send(command);
     }
 
+    /// The songs a search lists: the owner's liked songs that match first
+    /// (how many is the first value), then Spotify's, without repeats
+    pub fn search_tracks(&self) -> (usize, Vec<Track>) {
+        let words: Vec<String> = self.search.query.split_whitespace().map(str::to_lowercase).collect();
+        let mut list: Vec<Track> = Vec::new();
+        if !words.is_empty() {
+            let mut liked: Vec<(u8, &Track)> = self
+                .library
+                .liked
+                .iter()
+                .filter_map(|t| {
+                    let also = format!("{} {}", t.artist_names(), t.album.name);
+                    crate::views::pages::word_match(&words, &t.name, &also).map(|r| (r, t))
+                })
+                .collect();
+            // Title matches before artist or album ones; newest liked first within each
+            liked.sort_by_key(|(r, _)| *r);
+            list.extend(liked.into_iter().take(SEARCH_LIKED).map(|(_, t)| t.clone()));
+        }
+        let n = list.len();
+        if let Some(r) = &self.search.results {
+            let rest: Vec<Track> = r.tracks.iter().filter(|t| !list.iter().any(|l| l.uri == t.uri)).take(SEARCH_TRACKS).cloned().collect();
+            list.extend(rest);
+        }
+        (n, list)
+    }
+
     /// The tracks the current page lists, and the context they play in
     pub fn page_tracks(&self) -> Option<(Option<String>, Vec<Track>)> {
         match (&self.route, &self.page) {
@@ -659,7 +689,7 @@ impl MarkifyApp {
             }
             (_, Page::Playlist(p)) => Some((Some(p.uri.clone()).filter(|u| u != LIKED_SONGS), p.tracks.clone())),
             (_, Page::Artist(a)) => Some((Some(a.artist.uri.clone()), self.artist_tracks(a).1)),
-            (Route::Search, _) => self.search.results.as_ref().map(|r| (None, r.tracks.iter().take(SEARCH_TRACKS).cloned().collect())),
+            (Route::Search, _) => Some((None, self.search_tracks().1)).filter(|(_, t)| !t.is_empty()),
             _ => None,
         }
     }
@@ -688,6 +718,8 @@ pub const LIKED_PREVIEW: usize = 500;
 pub const LIKED_FIRST: usize = 24;
 /// Songs listed on the search page
 pub const SEARCH_TRACKS: usize = 8;
+/// Liked songs that match a search, listed before Spotify's
+pub const SEARCH_LIKED: usize = 5;
 
 impl Drop for MarkifyApp {
     fn drop(&mut self) {

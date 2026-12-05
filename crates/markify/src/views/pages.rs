@@ -853,12 +853,19 @@ impl MarkifyApp {
             header.push(line.into_any_element());
             return self.page_frame("page-search", header, vec![], vec![], None);
         }
+        // Liked songs that match come first, then Spotify's
+        let (liked_n, tracks) = self.search_tracks();
         let Some(results) = self.search.results.clone() else {
+            if liked_n > 0 {
+                header.push(self.shelf_title("search-liked", "Your liked songs", None, cx));
+                let rows = self.track_rows("search-track", &tracks, Rows::List, cx);
+                return self.page_frame("page-search", header, rows, vec![], None);
+            }
             let hint = if self.search.loading { "" } else { "Find songs, albums, artists and playlists." };
             header.push(div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element());
             return self.page_frame("page-search", header, vec![], vec![], None);
         };
-        if results.is_empty() && !has_local {
+        if results.is_empty() && !has_local && liked_n == 0 {
             header.push(
                 div()
                     .pt(px(28.))
@@ -870,11 +877,16 @@ impl MarkifyApp {
             return self.page_frame("page-search", header, vec![], vec![], None);
         }
         let mut rows = Vec::new();
-        if !results.tracks.is_empty() {
-            let title = if has_local { "From Spotify" } else { "Songs" };
-            header.push(self.shelf_title("search-songs", title, None, cx));
-            let tracks: Vec<Track> = results.tracks.iter().take(SEARCH_TRACKS).cloned().collect();
+        if !tracks.is_empty() {
+            let spotify = if has_local || liked_n > 0 { "From Spotify" } else { "Songs" };
+            header.push(self.shelf_title("search-songs", if liked_n > 0 { "Your liked songs" } else { spotify }, None, cx));
             rows = self.track_rows("search-track", &tracks, Rows::List, cx);
+            // Spotify's part gets its own label, above its first row
+            if liked_n > 0 && rows.len() > liked_n {
+                let first = rows.remove(liked_n);
+                let label = self.shelf_title("search-spotify", spotify, None, cx);
+                rows.insert(liked_n, div().child(label).child(first).into_any_element());
+            }
         }
         let mut footer = Vec::new();
         if !results.artists.is_empty() {
