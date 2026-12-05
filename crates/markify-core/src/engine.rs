@@ -186,7 +186,13 @@ pub fn backend(session: &Session, status: &Status, tap: Option<EventTap>) -> Mak
             Box::new(LiveBackend::new(session, config, Arc::new(SinkStats::default()), sink))
         }),
         Some(Engine::Soloist) => {
-            let bin = soloist::find_binary().expect("checked by the status");
+            let Some(bin) = soloist::find_binary() else {
+                // Gone since the check (an update in progress, deleted)
+                let reason =
+                    "Set up playback: Spotify Soloist isn't installed any more (run `markify-cli playback setup`)"
+                        .to_string();
+                return Box::new(move |sink| Box::new(NoEngine { sink, reason }));
+            };
             Box::new(move |sink| {
                 let mut options = soloist::backend::SoloistOptions::supervised(ProcessConfig::markify(bin));
                 options.tap = tap;

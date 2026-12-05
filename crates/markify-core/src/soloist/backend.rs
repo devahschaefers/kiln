@@ -5,6 +5,11 @@
 //! Silent by default: unless [`SoloistOptions::silent`] is off (the app sets
 //! it from `MARKIFY_AUDIO=1`), Soloist starts at volume 0 and every volume
 //! change is held at 0.
+//!
+//! **Drop the backend when the app quits** (the player worker does when
+//! it gets `Command::Shutdown`): dropping it stops Soloist. If Markify
+//! crashes instead, Soloist keeps running until the next start, which
+//! finds it by its pid file and stops it before starting a new one.
 
 use super::process::{Health, ProcessConfig, Supervisor};
 use super::protocol::Cmd;

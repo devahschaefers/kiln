@@ -104,9 +104,12 @@ impl CoverCache {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, path);
+            // A name of its own, so two writers never share a half-written file
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
+            if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
             }
         }
     }
@@ -176,6 +179,34 @@ mod tests {
         let fresh = CoverCache::new(Some(path));
         assert_eq!(fresh.get("spotify:playlist:x"), Some(c));
         assert_eq!(fresh.get("spotify:playlist:y"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_writers_leave_a_whole_file() {
+        let dir = std::env::temp_dir().join(format!("markify-covers-race-{}", std::process::id()));
+        let path = dir.join("covers.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        let c = cover_from(&Art::None, &[t("a1"), t("b2"), t("c3"), t("d4")]);
+        let writers: Vec<_> = (0..2)
+            .map(|w| {
+                let (path, c) = (path.clone(), c.clone());
+                std::thread::spawn(move || {
+                    // Two caches on one file, as two app windows would have
+                    let cache = CoverCache::new(Some(path));
+                    for i in 0..50 {
+                        cache.put(&format!("spotify:playlist:{w}-{i}"), &c);
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let fresh = CoverCache::new(Some(path));
+        assert!(fresh.get("spotify:playlist:0-49").is_some() || fresh.get("spotify:playlist:1-49").is_some());
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).collect();
+        assert_eq!(left.len(), 1, "no temp files left: {left:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

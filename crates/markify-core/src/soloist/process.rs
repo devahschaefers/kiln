@@ -21,6 +21,14 @@ pub const EXIT_EXPIRED: i32 = 10;
 /// Builds work this long after their build date
 pub const LIFETIME_DAYS: i64 = 90;
 
+/// Spotify's Developer ID team: the official builds are signed with it
+pub const SPOTIFY_TEAM: &str = "2FNC3A47ZF";
+/// Markify's own note of the Soloist it started, so a Soloist left behind
+/// by a Markify that crashed is stopped on the next start
+pub const PID_FILE: &str = "markify-soloist.pid";
+/// A run this long counts as healthy: the crash count and backoff start over
+const HEALTHY_RUN: Duration = Duration::from_secs(60);
+
 const PORT_WAIT: Duration = Duration::from_secs(20);
 const STOP_WAIT: Duration = Duration::from_secs(4);
 const LOG_LINES: usize = 200;
@@ -39,6 +47,8 @@ pub struct ProcessConfig {
     /// Soloist's audio cache (MB; 0 = no limit, else at least 100)
     pub cache_mb: u32,
     pub keys: Arc<dyn KeySource>,
+    /// Check the binary is signed by Spotify before each start
+    pub verify_signature: bool,
 }
 
 impl ProcessConfig {
@@ -52,6 +62,7 @@ impl ProcessConfig {
             initial_volume: 0,
             cache_mb: 1024,
             keys: Arc::new(super::keychain::Keychain),
+            verify_signature: true,
         }
     }
 }
@@ -162,6 +173,26 @@ pub fn version(bin: &Path) -> Result<Version> {
     Ok(Version::parse(&String::from_utf8_lossy(&out.stdout)))
 }
 
+/// Is `bin` Spotify's own build? `codesign` checks the signature is intact
+/// and made with Spotify's Developer ID (team [`SPOTIFY_TEAM`]); about 60 ms.
+pub fn verify_signature(bin: &Path) -> Result<()> {
+    let requirement = format!("=anchor apple generic and certificate leaf[subject.OU] = \"{SPOTIFY_TEAM}\"");
+    let out = Command::new("codesign")
+        .args(["--verify", "--strict", "-R"])
+        .arg(&requirement)
+        .arg(bin)
+        .output()
+        .context("run codesign")?;
+    if !out.status.success() {
+        bail!(
+            "{} isn't signed by Spotify (team {SPOTIFY_TEAM}): {}",
+            bin.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
 /// Make a directory only this user can read
 fn private_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -193,10 +224,20 @@ pub fn provision_key(bin: &Path, data_dir: &Path, key: &str) -> Result<()> {
         bail!("expired");
     }
     if !out.status.success() {
-        let said = String::from_utf8_lossy(&out.stderr);
-        bail!("soloist setup-api-key failed ({}): {}", out.status, said.trim());
+        bail!("soloist setup-api-key failed ({}): {}", out.status, redact(&String::from_utf8_lossy(&out.stderr), key));
     }
     Ok(())
+}
+
+/// Soloist's own words, without the key should it ever repeat it
+fn redact(said: &str, key: &str) -> String {
+    let key = key.trim();
+    let said = said.trim();
+    if key.len() >= 4 {
+        said.replace(key, "<api key>")
+    } else {
+        said.to_string()
+    }
 }
 
 fn alive(pid: u32) -> bool {
@@ -210,29 +251,33 @@ fn signal(pid: u32, sig: libc::c_int) {
     }
 }
 
-/// A Soloist left running on our data directory (Markify crashed): stop it,
-/// or the new one can't take the directory
+/// A Soloist left running on our data directory (Markify crashed or was
+/// killed): stop it, or the new one can't take the directory. It's found
+/// by Markify's own pid file and by Soloist's, and only stopped when its
+/// command line is a soloist on this data directory.
 fn stop_leftover(data_dir: &Path) {
-    let Ok(text) = std::fs::read_to_string(data_dir.join("soloist.pid")) else { return };
-    let Ok(pid) = text.trim().parse::<u32>() else { return };
-    if pid == std::process::id() || !alive(pid) {
-        return;
+    for file in [PID_FILE, "soloist.pid"] {
+        let Ok(text) = std::fs::read_to_string(data_dir.join(file)) else { continue };
+        let Ok(pid) = text.trim().parse::<u32>() else { continue };
+        if pid == std::process::id() || !alive(pid) {
+            continue;
+        }
+        let command = Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).output();
+        let command = command.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        if !command.contains("soloist") || !command.contains(&*data_dir.to_string_lossy()) {
+            continue;
+        }
+        log::warn!("[soloist] stopping a leftover soloist (pid {pid}) on Markify's data directory");
+        signal(pid, libc::SIGTERM);
+        let until = Instant::now() + STOP_WAIT;
+        while alive(pid) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if alive(pid) {
+            signal(pid, libc::SIGKILL);
+        }
     }
-    // Only if it really is a soloist
-    let comm = Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output();
-    let is_soloist = comm.map(|o| String::from_utf8_lossy(&o.stdout).trim().ends_with("soloist")).unwrap_or(false);
-    if !is_soloist {
-        return;
-    }
-    log::warn!("[soloist] stopping a leftover soloist (pid {pid}) on Markify's data directory");
-    signal(pid, libc::SIGTERM);
-    let until = Instant::now() + STOP_WAIT;
-    while alive(pid) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    if alive(pid) {
-        signal(pid, libc::SIGKILL);
-    }
+    let _ = std::fs::remove_file(data_dir.join(PID_FILE));
 }
 
 struct State {
@@ -343,6 +388,11 @@ impl Supervisor {
     pub fn retry(&self) {
         let mut s = self.inner().lock();
         s.retries += 1;
+        // Starting again from here: a wait_ready() right after this call
+        // waits for the new attempt instead of returning the old state
+        if s.health.is_stuck() {
+            s.health = Health::Starting;
+        }
         drop(s);
         self.inner().changed.notify_all();
     }
@@ -405,10 +455,17 @@ impl Inner {
         true
     }
 
-    /// Stuck: wait for retry() or stop (true: stopping)
-    fn wait_retry(&self) -> bool {
+    /// Stuck: show `health` and wait for retry() or stop (true: stopping).
+    /// The health and the retry count are taken under one lock, so a
+    /// retry() that comes right after the owner sees the health isn't lost.
+    fn stuck(&self, health: Health) -> bool {
         let mut s = self.lock();
         let seen = s.retries;
+        if s.health != health {
+            log::info!("[soloist] {health:?}");
+            s.health = health;
+            self.changed.notify_all();
+        }
         while !self.stop.load(Ordering::Relaxed) && s.retries == seen {
             s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner());
         }
@@ -433,24 +490,37 @@ fn supervise(inner: Arc<Inner>) {
         inner.set(Health::Starting);
         let c = inner.config.clone();
         let Some(key) = c.keys.key() else {
-            inner.set(Health::NeedsKey("no Soloist API key in the Keychain yet".into()));
-            if inner.wait_retry() {
+            if inner.stuck(Health::NeedsKey("no Soloist API key in the Keychain yet".into())) {
                 inner.set(Health::Stopped);
                 return;
             }
             continue;
         };
+        if c.verify_signature {
+            if let Err(e) = verify_signature(&c.bin) {
+                if inner.stuck(Health::Failed(format!("{e:#}"))) {
+                    inner.set(Health::Stopped);
+                    return;
+                }
+                continue;
+            }
+        }
         if let Err(e) = provision_key(&c.bin, &c.data_dir, &key) {
             let msg = format!("{e:#}");
-            inner.set(if msg.contains("expired") { Health::Expired } else { Health::Failed(msg) });
-            if inner.wait_retry() {
+            if inner.stuck(if msg.contains("expired") { Health::Expired } else { Health::Failed(msg) }) {
                 inner.set(Health::Stopped);
                 return;
             }
             continue;
         }
         drop(key);
+        let began = Instant::now();
         let ended = run_once(&inner);
+        if began.elapsed() >= HEALTHY_RUN {
+            // It ran fine for a while: this exit starts a fresh count
+            crashes.clear();
+            backoff = Duration::from_secs(1);
+        }
         match ended {
             Ended::Stopping => {
                 inner.set(Health::Stopped);
@@ -469,8 +539,7 @@ fn supervise(inner: Arc<Inner>) {
                     _ => None,
                 };
                 if let Some(h) = stuck {
-                    inner.set(h);
-                    if inner.wait_retry() {
+                    if inner.stuck(h) {
                         inner.set(Health::Stopped);
                         return;
                     }
@@ -486,8 +555,7 @@ fn supervise(inner: Arc<Inner>) {
                 }
                 log::warn!("[soloist] exited ({code:?}): {last}");
                 if crashes.len() > CRASH_LIMIT {
-                    inner.set(Health::Failed(format!("it keeps stopping (exit {code:?}): {last}")));
-                    if inner.wait_retry() {
+                    if inner.stuck(Health::Failed(format!("it keeps stopping (exit {code:?}): {last}"))) {
                         inner.set(Health::Stopped);
                         return;
                     }
@@ -538,6 +606,15 @@ fn run_once(inner: &Arc<Inner>) -> Ended {
     };
     let pid = child.id();
     inner.lock().pid = Some(pid);
+    let pid_file = c.data_dir.join(PID_FILE);
+    let _ = std::fs::write(&pid_file, format!("{pid}\n"));
+    let ended = watch_child(inner, &mut child, pid, &port_file);
+    let _ = std::fs::remove_file(&pid_file);
+    ended
+}
+
+/// Read Soloist's output, find its port, and wait for it to end or a stop
+fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path) -> Ended {
     let tail = Arc::new(Mutex::new(Vec::<String>::new()));
     for stream in [
         child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
@@ -580,7 +657,7 @@ fn run_once(inner: &Arc<Inner>) -> Ended {
     let mut running = false;
     loop {
         if inner.stop.load(Ordering::Relaxed) {
-            terminate(&mut child);
+            terminate(child);
             return Ended::Stopping;
         }
         match child.try_wait() {
@@ -595,12 +672,12 @@ fn run_once(inner: &Arc<Inner>) -> Ended {
             Err(e) => return Ended::Exited(None, vec![format!("{e}")]),
         }
         if !running {
-            if let Some(port) = std::fs::read_to_string(&port_file).ok().and_then(|p| p.trim().parse::<u16>().ok()) {
+            if let Some(port) = std::fs::read_to_string(port_file).ok().and_then(|p| p.trim().parse::<u16>().ok()) {
                 running = true;
                 inner.set(Health::Running { port, pid });
             } else if started.elapsed() > PORT_WAIT {
                 log::warn!("[soloist] no ws.port after {PORT_WAIT:?}; restarting it");
-                terminate(&mut child);
+                terminate(child);
                 return Ended::Exited(None, vec!["Soloist didn't open its WebSocket port".into()]);
             }
         }
@@ -640,6 +717,10 @@ pub fn install_official(dest: &Path) -> Result<PathBuf> {
     let _ = std::fs::remove_file(&tmp);
     if !ok || !staging.join("soloist").is_file() {
         bail!("the download didn't contain a soloist binary");
+    }
+    if let Err(e) = verify_signature(&staging.join("soloist")) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
     }
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&staging, &dir)?;
@@ -702,6 +783,7 @@ echo "client expires in 42 days"
             initial_volume: 0,
             cache_mb: 100,
             keys: Arc::new(key.to_string()),
+            verify_signature: false,
         }
     }
 
@@ -787,6 +869,93 @@ while true; do sleep 0.1; done"#;
         assert!(matches!(h, Health::Running { .. }), "{h:?} {:?}", sup.recent_log());
         assert_eq!(std::fs::read_to_string(dir.join("argv")).unwrap().lines().count(), 2);
         sup.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Soloist left behind by a Markify that crashed is stopped by the
+    /// next start (found by Markify's pid file)
+    #[test]
+    fn a_soloist_left_by_a_crashed_markify_is_stopped() {
+        let dir = tempdir("leftover");
+        let bin = fake(&dir, "while true; do sleep 0.1; done");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        // The earlier Markify's Soloist, still running
+        let mut orphan = Command::new(&bin).arg("--data-dir").arg(&data).spawn().unwrap();
+        let pid = orphan.id();
+        std::fs::write(data.join(PID_FILE), format!("{pid}\n")).unwrap();
+        let reaper = std::thread::spawn(move || orphan.wait());
+        std::fs::write(&bin, std::fs::read_to_string(&bin).unwrap().replace("while true; do sleep 0.1; done", RUNS))
+            .unwrap();
+        let sup = Supervisor::start(config(bin, &dir, "k"));
+        let h = sup.wait_ready(Duration::from_secs(10));
+        assert!(matches!(h, Health::Running { .. }), "{h:?}");
+        reaper.join().unwrap().unwrap();
+        assert!(!alive(pid), "the leftover was stopped");
+        let Health::Running { pid: new, .. } = h else { unreachable!() };
+        assert_eq!(std::fs::read_to_string(data.join(PID_FILE)).unwrap().trim(), new.to_string());
+        sup.shutdown();
+        assert!(!data.join(PID_FILE).exists(), "removed on a clean stop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key that arrives later, with retry() right after "needs a key" was
+    /// seen: the retry isn't lost
+    #[test]
+    fn a_retry_right_after_a_stuck_state_is_not_lost() {
+        struct Later(Mutex<Option<String>>);
+        impl KeySource for Later {
+            fn key(&self) -> Option<String> {
+                self.0.lock().unwrap().clone()
+            }
+        }
+        for round in 0..10 {
+            let dir = tempdir(&format!("retry{round}"));
+            let keys = Arc::new(Later(Mutex::new(None)));
+            let mut c = config(fake(&dir, RUNS), &dir, "");
+            c.keys = keys.clone();
+            let sup = Supervisor::start(c);
+            let h = sup.wait_ready(Duration::from_secs(5));
+            assert!(matches!(h, Health::NeedsKey(_)), "{h:?}");
+            *keys.0.lock().unwrap() = Some("k".into());
+            sup.retry();
+            let h = sup.wait_ready(Duration::from_secs(5));
+            assert!(matches!(h, Health::Running { .. }), "round {round}: {h:?}");
+            sup.shutdown();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn only_spotifys_signed_build_passes() {
+        let dir = tempdir("unsigned");
+        let e = verify_signature(&fake(&dir, RUNS)).unwrap_err().to_string();
+        assert!(e.contains("isn't signed by Spotify"), "{e}");
+        // Signed, but by Apple, not Spotify
+        assert!(verify_signature(Path::new("/bin/ls")).is_err());
+        if let Some(bin) = super::super::find_binary() {
+            verify_signature(&bin).unwrap();
+        }
+        // The supervisor won't start an unsigned one
+        let mut c = config(fake(&dir, RUNS), &dir, "k");
+        c.verify_signature = true;
+        let sup = Supervisor::start(c);
+        let h = sup.wait_ready(Duration::from_secs(5));
+        assert!(matches!(&h, Health::Failed(why) if why.contains("isn't signed by Spotify")), "{h:?}");
+        assert!(!dir.join("argv").exists(), "never run");
+        sup.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_key_never_reaches_an_error_message() {
+        assert_eq!(redact("bad key: abc123secret\n", "abc123secret"), "bad key: <api key>");
+        let dir = tempdir("echo");
+        let bin = dir.join("soloist");
+        std::fs::write(&bin, "#!/bin/sh\nread KEY\necho \"rejected $KEY\" >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = provision_key(&bin, &dir.join("data"), "abc123secret").unwrap_err().to_string();
+        assert!(!e.contains("abc123secret") && e.contains("<api key>"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

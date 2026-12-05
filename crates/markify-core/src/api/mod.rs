@@ -165,7 +165,11 @@ impl Live {
             return Ok(c);
         }
         let cover = covers::fetch(&self.sp, &self.meta, uri)?;
-        self.covers.put(uri, &cover);
+        // An empty playlist gets a cover as soon as it has tracks: don't
+        // remember "none" for a day
+        if cover != covers::Cover::default() {
+            self.covers.put(uri, &cover);
+        }
         Ok(cover)
     }
 

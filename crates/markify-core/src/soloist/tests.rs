@@ -242,6 +242,7 @@ fn an_expired_soloist_is_explained() {
         initial_volume: 0,
         cache_mb: 100,
         keys: Arc::new("k".to_string()),
+        verify_signature: false,
     };
     let sup = Supervisor::start(config);
     assert_eq!(sup.wait_ready(Duration::from_secs(10)), Health::Expired);

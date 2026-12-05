@@ -111,6 +111,8 @@ fn binary_or_download() -> Result<std::path::PathBuf> {
 }
 
 fn check_version(bin: &std::path::Path) -> Result<()> {
+    process::verify_signature(bin)?;
+    println!("   Signed by Spotify (team {}).", process::SPOTIFY_TEAM);
     let v = process::version(bin)?;
     let left = v.days_left(process::today());
     println!("   {}", v.text);
@@ -286,6 +288,10 @@ fn status() -> Result<()> {
                     println!("version:  {}{left}", v.text);
                 }
                 Err(e) => println!("version:  {e:#}"),
+            }
+            match process::verify_signature(bin) {
+                Ok(()) => println!("signed:   by Spotify (team {})", process::SPOTIFY_TEAM),
+                Err(e) => println!("signed:   NO: {e:#}"),
             }
         }
         None => println!("soloist:  not installed (`markify-cli playback setup` gets it)"),
