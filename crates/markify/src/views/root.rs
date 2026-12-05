@@ -324,6 +324,8 @@ impl MarkifyApp {
                     .text_size(px(11.5))
                     .font_features(tabular())
                     .text_color(c(QUIET))
+                    // Nothing loaded: keep the bar's height, but show no empty track
+                    .when(!has_track, |d| d.invisible())
                     .child(div().w(px(40.)).flex().justify_end().child(if has_track { fmt_duration(position) } else { String::new() }))
                     .child(
                         div()

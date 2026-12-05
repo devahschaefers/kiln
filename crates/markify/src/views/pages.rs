@@ -575,12 +575,20 @@ impl MarkifyApp {
             div().flex().items_center().h(px(TOP_ROW)).child(page_title("Search")).into_any_element(),
             field.into_any_element(),
         ];
+        // The owner's library first, as they type, before the catalog answers
+        let query = self.search.input.read(cx).value().trim().to_string();
+        let local = self.library_matches(&query);
+        let has_local = !local.is_empty();
+        if has_local {
+            header.push(self.shelf_title("search-library", "In your library", None, cx));
+            header.push(self.grid("search-local", local, Some(1), cx));
+        }
         let Some(results) = self.search.results.clone() else {
             let hint = if self.search.loading { "" } else { "Find songs, albums, artists and playlists." };
             header.push(div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element());
             return self.page_frame("page-search", header, vec![], vec![], None);
         };
-        if results.is_empty() {
+        if results.is_empty() && !has_local {
             header.push(
                 div()
                     .pt(px(28.))
@@ -593,7 +601,8 @@ impl MarkifyApp {
         }
         let mut rows = Vec::new();
         if !results.tracks.is_empty() {
-            header.push(self.shelf_title("search-songs", "Songs", None, cx));
+            let title = if has_local { "Songs on Spotify" } else { "Songs" };
+            header.push(self.shelf_title("search-songs", title, None, cx));
             let tracks: Vec<Track> = results.tracks.iter().take(SEARCH_TRACKS).cloned().collect();
             rows = self.track_rows("search-track", &tracks, false, true, cx);
         }
@@ -614,6 +623,57 @@ impl MarkifyApp {
             footer.push(self.grid("search-playlist", cards, Some(1), cx));
         }
         self.page_frame("page-search", header, rows, footer, None)
+    }
+}
+
+impl MarkifyApp {
+    /// The owner's playlists, saved albums and followed artists that match a
+    /// search: every word of the query starts a word of the name (or of the
+    /// album's artists / the playlist's owner)
+    pub fn library_matches(&self, query: &str) -> Vec<Card> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        if words.is_empty() {
+            return vec![];
+        }
+        let hit = |name: &str, also: &str| -> Option<u8> {
+            let name_words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+            let also_words: Vec<String> = also.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+            let mut in_name = true;
+            for q in &words {
+                if name_words.iter().any(|w| w.starts_with(q.as_str())) {
+                    continue;
+                }
+                if also_words.iter().any(|w| w.starts_with(q.as_str())) {
+                    in_name = false;
+                    continue;
+                }
+                return None;
+            }
+            // Names that match outright come before matches on the artist or owner
+            Some(if in_name { 0 } else { 1 })
+        };
+        let mut found: Vec<(u8, Card)> = Vec::new();
+        let lib = &self.library;
+        if hit("Liked Songs", "").is_some() {
+            found.push((0, Card::liked(0)));
+        }
+        for p in &lib.playlists {
+            if let Some(r) = hit(&p.name, &p.owner) {
+                found.push((r, Card::playlist(p)));
+            }
+        }
+        for a in &lib.albums {
+            if let Some(r) = hit(&a.name, &a.artist_names()) {
+                found.push((r, Card::album(a)));
+            }
+        }
+        for a in &lib.artists {
+            if let Some(r) = hit(&a.name, "") {
+                found.push((r, Card::artist(a)));
+            }
+        }
+        found.sort_by_key(|(r, _)| *r);
+        found.into_iter().map(|(_, c)| c).collect()
     }
 }
 
