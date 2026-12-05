@@ -194,8 +194,8 @@ pub struct NpState {
     last_input: Instant,
     /// Drift clock
     epoch: Instant,
-    /// Dev: hold ambient, and hold the drift still (stable screenshots)
-    pin_ambient: bool,
+    /// Dev: hold ambient on (or off), and hold the drift still (stable screenshots)
+    pin_ambient: Option<bool>,
     still: bool,
     ticking: bool,
     focus: Option<FocusHandle>,
@@ -221,7 +221,7 @@ impl Default for NpState {
             last_frame: None,
             last_input: now,
             epoch: now,
-            pin_ambient: false,
+            pin_ambient: None,
             still: false,
             ticking: false,
             focus: None,
@@ -277,7 +277,7 @@ impl MarkifyApp {
     pub fn close_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let st = state(cx);
         st.open = false;
-        st.pin_ambient = false;
+        st.pin_ambient = None;
         st.still = false;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -307,7 +307,7 @@ impl MarkifyApp {
     fn np_wake(&mut self, cx: &mut Context<Self>) {
         let st = state(cx);
         st.last_input = Instant::now();
-        if st.amb > 0. && !st.pin_ambient {
+        if st.amb > 0. && st.pin_ambient.is_none() {
             cx.notify();
         }
     }
@@ -352,7 +352,7 @@ impl MarkifyApp {
         self.open_now_playing(window, cx);
         let st = state(cx);
         st.still = true;
-        st.pin_ambient = ambient;
+        st.pin_ambient = Some(ambient);
     }
 
     /// Where the music comes from, as the owner would name it
@@ -430,9 +430,9 @@ impl MarkifyApp {
             st.last_frame = Some(now);
             st.shown = approach(st.shown, if st.open { 1. } else { 0. }, dt, if st.open { OPEN_FADE } else { CLOSE_FADE });
             let idle = now.duration_since(st.last_input).as_secs_f32() >= IDLE;
-            let calm = st.open && has_track && (st.pin_ambient || (idle && !menus_up));
-            st.amb = if st.pin_ambient {
-                1.
+            let calm = st.open && has_track && idle && !menus_up;
+            st.amb = if let Some(pin) = st.pin_ambient {
+                if pin { 1. } else { 0. }
             } else {
                 approach(st.amb, if calm { 1. } else { 0. }, dt, if calm { AMBIENT_OUT } else { AMBIENT_BACK })
             };
@@ -549,7 +549,7 @@ impl MarkifyApp {
         let cover = {
             let radius = px(art_radius(side));
             let layer = |image: &Arc<RenderImage>, opacity: f32| -> AnyElement {
-                img(image.clone()).absolute().inset_0().size(px(side)).object_fit(ObjectFit::Cover).opacity(opacity).into_any_element()
+                img(image.clone()).absolute().inset_0().size(px(side)).rounded(radius).object_fit(ObjectFit::Cover).opacity(opacity).into_any_element()
             };
             let fade = ease(cover_t);
             // Under everything, the cover's own quiet tile (what shows if
