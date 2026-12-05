@@ -381,7 +381,8 @@ impl MarkifyApp {
             return;
         }
         if self.typing(window, cx) {
-            let has_rows = self.search.results.as_ref().is_some_and(|r| !r.tracks.is_empty());
+            // Liked songs that match count too: they list first, before Spotify answers
+            let has_rows = matches!(self.route, Route::Search) && self.page_track_count() > 0;
             if delta > 0 && has_rows {
                 window.focus(&self.focus, cx);
                 self.area = Area::Page;
@@ -403,7 +404,7 @@ impl MarkifyApp {
         }
         if self.typing(window, cx) {
             // In the search field: the first song
-            let has_rows = self.search.results.as_ref().is_some_and(|r| !r.tracks.is_empty());
+            let has_rows = matches!(self.route, Route::Search) && self.page_track_count() > 0;
             if has_rows {
                 self.sel.single(0);
                 self.place_selection(placement, cx);
