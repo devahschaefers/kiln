@@ -361,7 +361,7 @@ impl MarkifyApp {
         if !self.can_play(cx) {
             return;
         }
-        self.send(Command::PlayUpcoming(i));
+        self.send(Command::PlayQueued(i));
         self.queue_sel.clear();
         cx.notify();
     }
@@ -370,7 +370,7 @@ impl MarkifyApp {
         if from == to {
             return;
         }
-        self.send(Command::MoveUpcoming { from, to });
+        self.send(Command::MoveQueued { from, to });
         self.queue_sel.single(to);
         cx.notify();
     }
@@ -381,7 +381,7 @@ impl MarkifyApp {
             return;
         }
         let n = indices.len();
-        self.send(Command::RemoveUpcoming(indices));
+        self.send(Command::RemoveQueuedMany(indices));
         let cursor = self.queue_sel.cursor;
         self.queue_sel.clear();
         if let Some(c) = cursor {
@@ -411,7 +411,7 @@ impl MarkifyApp {
                 let manual = self.now.manual;
                 self.place_tracks(tracks, Placement::Last, None, cx);
                 for k in 0..n {
-                    self.send(Command::MoveUpcoming { from: manual + k, to: at + k });
+                    self.send(Command::MoveQueued { from: manual + k, to: at + k });
                 }
             }
             _ => self.place_tracks(tracks, Placement::Last, None, cx),
