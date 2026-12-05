@@ -88,6 +88,9 @@ const BAR_OUT_S: f32 = 0.45;
 const BAR_IN_S: f32 = 0.18;
 /// The view fades in over this long when it opens
 const APPEAR_S: f64 = 0.28;
+/// A new song's cover and title, and its words once they are there, come up
+/// over this long
+const ARRIVE_S: f64 = 0.36;
 /// The cover on the page shown when a song has no lyrics
 const POSTER: f32 = 220.0;
 /// The size the page's cover is asked for from the art cache, whatever size
@@ -404,6 +407,9 @@ pub struct LyricsView {
 
     // The now-playing bar and the frame loop
     opened_at: f64,
+    /// When the track last changed, and when its lyrics landed
+    changed_at: f64,
+    arrived_at: f64,
     last_input: f64,
     /// The pointer is over where the bar is (or would be)
     pointer_low: bool,
@@ -465,6 +471,8 @@ impl LyricsView {
             hits: Vec::new(),
             moving: false,
             opened_at: -100.0,
+            changed_at: -100.0,
+            arrived_at: -100.0,
             last_input: -100.0,
             pointer_low: false,
             bar: 1.0,
@@ -603,6 +611,7 @@ impl LyricsView {
         self.poster = poster;
         let changed = self.track.as_ref().map(|t| &t.uri) != track.as_ref().map(|t| &t.uri);
         if changed {
+            self.changed_at = now;
             self.track = track.clone();
             self.clock.reset(now, position_ms, playing);
             self.page = None;
@@ -694,6 +703,7 @@ impl LyricsView {
                 };
                 this.page = None;
                 this.snap = true;
+                this.arrived_at = this.now();
                 cx.notify();
             })
             .ok();
@@ -1065,7 +1075,13 @@ impl Render for LyricsView {
             Load::Failed => self.poster("Couldn't load the lyrics. They'll be tried again next time."),
         };
 
+        // A new song comes up softly: its words when they land, its cover
+        // and title when the track changes
+        let arrive = (((now - self.arrived_at) / ARRIVE_S) as f32).clamp(0.0, 1.0);
+        let change = (((now - self.changed_at) / ARRIVE_S) as f32).clamp(0.0, 1.0);
+        let content = if arrive < 1.0 && !loading { div().absolute().size_full().opacity(ease_out_cubic(arrive)).child(content).into_any_element() } else { content };
         let companion = self.companion(area);
+        let companion = if change < 1.0 { companion.map(|c| div().absolute().size_full().opacity(ease_out_cubic(change)).child(c).into_any_element()) } else { companion };
 
         // Keep drawing while anything moves, and only then. Every frame:
         // the fill while a synced song plays, springs until they settle, a
@@ -1074,7 +1090,7 @@ impl Render for LyricsView {
         // the moment the bar is due to leave. Otherwise nothing, until the
         // app or the pointer says something changed.
         let synced_page = matches!(&self.load, Load::Ready(lyrics) if lyrics.is_synced() && !lyrics.lines.is_empty());
-        let full = (playing && synced_page) || self.moving || fading || self.bar_moving || appear < 1.0 || loading;
+        let full = (playing && synced_page) || self.moving || fading || self.bar_moving || appear < 1.0 || arrive < 1.0 || change < 1.0 || loading;
         let slow = !full && playing;
         let mut timer = false;
         if full {
