@@ -260,6 +260,20 @@ fn limits_and_empty_queries() {
 }
 
 #[test]
+fn a_long_pasted_word_is_searched_not_an_error() {
+    let f = build();
+    // A pasted token thousands of letters long: its typo corrections OR
+    // together one trigram per letter, which must not hit SQLite's limits
+    for n in [200, 1_200, 5_000] {
+        let word: String = "thunderowl".chars().cycle().take(n).collect();
+        let r = f.lib.search(&word, &SearchOptions::default());
+        assert!(r.is_ok(), "{n} letters → {:?}", r.err());
+        let r = f.lib.search(&format!("velvet {word}"), &SearchOptions::default());
+        assert!(r.is_ok(), "{n} letters after a word → {:?}", r.err());
+    }
+}
+
+#[test]
 fn index_follows_sync() {
     let mut f = build();
     {
