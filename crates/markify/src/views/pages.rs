@@ -93,7 +93,6 @@ impl Card {
 
 impl MarkifyApp {
     pub fn render_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.page_nav = Some(self.render_page_nav(cx));
         match (&self.page, self.route.clone()) {
             (Page::Loading, route) => self.render_page_loading(matches!(route, Route::Artist(_))),
             (Page::Failed(problem), _) => {
@@ -118,22 +117,6 @@ impl MarkifyApp {
             (Page::Static, Route::Setup) => self.render_setup(cx),
             (Page::Static, _) => self.render_home(cx),
         }
-    }
-
-    fn page_message(&mut self, id: &'static str, title: &str, detail: Option<String>) -> AnyElement {
-        let body = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(8.))
-            .pt(px(180.))
-            .when(!title.is_empty(), |d| {
-                d.child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(title.to_string()))
-            })
-            .when_some(detail, |d, detail| {
-                d.child(div().max_w(px(420.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(c(LABEL)).child(detail))
-            });
-        self.page_frame(id, vec![body.into_any_element()], vec![], vec![], None)
     }
 
     /// A grid of cards that fills the page width; `rows` limits it (a shelf is one row)
@@ -453,8 +436,9 @@ impl MarkifyApp {
     // Home: the owner's own things, nothing promoted
 
     fn render_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(why) = self.signed_out().map(str::to_string) {
-            return self.page_message("page-home", "Not connected to Spotify", Some(why));
+        if self.signed_out().is_some() {
+            let body = self.first_run(cx);
+            return self.page_frame("page-home", vec![body], vec![], vec![], None);
         }
         if !self.library.loaded {
             return self.render_home_loading();
@@ -1040,17 +1024,6 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    #[::core::prelude::v1::test]
-    fn thousands_separators() {
-        assert_eq!(super::thousands(0), "0");
-        assert_eq!(super::thousands(999), "999");
-        assert_eq!(super::thousands(1000), "1,000");
-        assert_eq!(super::thousands(1234567), "1,234,567");
-    }
-}
-
 /// Every query word starts a word of `name` or of `also` (the artist or
 /// owner). `Some(0)` when the name alone matches, `Some(1)` when it took
 /// `also`; names that match outright rank first.
@@ -1069,4 +1042,15 @@ pub fn word_match(words: &[String], name: &str, also: &str) -> Option<u8> {
         return None;
     }
     Some(if in_name { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    #[::core::prelude::v1::test]
+    fn thousands_separators() {
+        assert_eq!(super::thousands(0), "0");
+        assert_eq!(super::thousands(999), "999");
+        assert_eq!(super::thousands(1000), "1,000");
+        assert_eq!(super::thousands(1234567), "1,234,567");
+    }
 }

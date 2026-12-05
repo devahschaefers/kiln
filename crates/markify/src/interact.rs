@@ -178,6 +178,43 @@ impl MarkifyApp {
         }
     }
 
+    /// The bar's "Resume …": always the songs played last, whatever row the
+    /// page's cursor is on (that's what the button names)
+    pub fn resume_recent(&mut self, cx: &mut Context<Self>) {
+        let recent = self.library.recent.clone();
+        if !recent.is_empty() {
+            self.play_tracks(None, recent, 0, cx);
+        }
+    }
+
+    /// Press or drag on one of the bar's sliders. Volume follows the
+    /// pointer; the seek line shows where it'll land and seeks on release.
+    pub fn slide_to(&mut self, slider: Slider, x: Pixels, cx: &mut Context<Self>) {
+        let b = match slider {
+            Slider::Progress => self.progress_bounds.get(),
+            Slider::Volume => self.volume_bounds.get(),
+        };
+        if b.size.width <= px(0.) || (slider == Slider::Progress && self.now.track.is_none()) {
+            return;
+        }
+        let f = ((x - b.origin.x) / b.size.width).clamp(0., 1.);
+        if slider == Slider::Volume {
+            self.send(Command::Volume(f));
+        }
+        self.sliding = Some((slider, f));
+        cx.notify();
+    }
+
+    /// Let go of a slider: the seek line seeks to where it was let go
+    pub fn end_slide(&mut self, cx: &mut Context<Self>) {
+        if let Some((Slider::Progress, f)) = self.sliding.take() {
+            if let Some(t) = &self.now.track {
+                self.send(Command::Seek((f * t.duration_ms as f32) as u32));
+            }
+        }
+        cx.notify();
+    }
+
     /// The whole page (album, playlist, artist's songs) to the front or back
     pub fn place_page(&mut self, placement: Placement, cx: &mut Context<Self>) {
         if let Some((context, tracks)) = self.page_tracks() {
@@ -375,6 +412,14 @@ impl MarkifyApp {
         let link = format!("https://open.spotify.com/{kind}/{}", uri_id(uri));
         cx.write_to_clipboard(ClipboardItem::new_string(link));
         self.show_toast("Link copied".into(), false, cx);
+    }
+
+    /// Copy librespot's sign-in command for this Mac. Markify never starts
+    /// a sign-in itself; the owner runs it in Terminal.
+    pub fn copy_sign_in(&mut self, cx: &mut Context<Self>) {
+        let dir = markify_core::session::support_dir();
+        cx.write_to_clipboard(ClipboardItem::new_string(format!("librespot --enable-oauth --system-cache \"{}\"", dir.display())));
+        self.show_toast("Sign-in command copied. Run it in Terminal, then reopen Markify.".into(), false, cx);
     }
 
     pub fn play_upcoming(&mut self, i: usize, cx: &mut Context<Self>) {

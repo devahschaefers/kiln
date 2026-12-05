@@ -118,6 +118,11 @@ pub struct MarkifyApp {
     pub forward: Vec<Route>,
     /// The artist page shows ten popular songs instead of five
     pub artist_more: bool,
+    /// A drag of songs has hovered the bar's queue button since then (the
+    /// panel springs open after `SPRING`)
+    pub queue_spring: Option<std::time::Instant>,
+    /// The bar's seek or volume line being dragged, and where it's at
+    pub sliding: Option<(Slider, f32)>,
     pub page: Page,
     page_seq: u64,
     /// Selection in the page's track list
@@ -141,7 +146,6 @@ pub struct MarkifyApp {
     /// Children of the page's scroll container before its first track row
     pub rows_start: usize,
     /// The back / forward band for the page being drawn (see `page_frame`)
-    pub page_nav: Option<AnyElement>,
     /// Where the progress and volume lines were drawn (for click-to-seek)
     pub progress_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub volume_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -237,6 +241,8 @@ impl MarkifyApp {
             history: Vec::new(),
             forward: Vec::new(),
             artist_more: false,
+            queue_spring: None,
+            sliding: None,
             page: Page::Static,
             page_seq: 0,
             sel: Selection::default(),
@@ -253,7 +259,6 @@ impl MarkifyApp {
             focus,
             viewport: window.viewport_size(),
             rows_start: 0,
-            page_nav: None,
             progress_bounds: Default::default(),
             volume_bounds: Default::default(),
             dev_open: crate::dev::open_request(),
@@ -750,4 +755,11 @@ impl Drop for MarkifyApp {
     fn drop(&mut self) {
         self.player.send(Command::Shutdown);
     }
+}
+
+/// The bar's two sliders
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Slider {
+    Progress,
+    Volume,
 }

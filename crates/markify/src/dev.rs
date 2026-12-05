@@ -176,6 +176,10 @@ impl MarkifyApp {
             "liked" => self.navigate(Route::Playlist(LIKED_SONGS.into()), cx),
             "play" => self.play_row(n, cx),
             "pause" => self.send(Command::Pause),
+            // Scroll the page down n pt
+            "scroll" => self.scroll.set_offset(point(px(0.), px(-(n as f32)))),
+            // Hold the seek line at n per mille, as if dragged there
+            "scrub" => self.sliding = Some((Slider::Progress, (n as f32 / 1000.).clamp(0., 1.))),
             "seek" => self.send(Command::Seek(n as u32)),
             "select" => {
                 // select:3 or select:2-5

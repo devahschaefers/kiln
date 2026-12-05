@@ -87,6 +87,9 @@ struct Entry {
     year: u32,
     /// The list view's right-hand column (a year, a count)
     trail: String,
+    /// The list view's subtitle, when it differs from the card's (the
+    /// count moves to the right-hand column, so it isn't said twice)
+    list_sub: Option<String>,
 }
 
 impl MarkifyApp {
@@ -123,6 +126,7 @@ impl MarkifyApp {
                     creator: p.owner.to_lowercase(),
                     year: 0,
                     trail: hearth::music::fmt_count(p.track_count as usize, "song", "songs"),
+                    list_sub: Some(if p.owner == "Spotify" && !p.description.is_empty() { p.description.clone() } else { p.owner.clone() }),
                 })
                 .collect(),
             LibraryTab::Albums => lib
@@ -133,11 +137,29 @@ impl MarkifyApp {
                     creator: a.artist_names().to_lowercase(),
                     year: a.year.unwrap_or(0) as u32,
                     trail: a.year.map(|y| y.to_string()).unwrap_or_default(),
+                    list_sub: None,
                 })
                 .collect(),
-            LibraryTab::Artists => {
-                lib.artists.iter().map(|a| Entry { card: Card::artist(a), creator: String::new(), year: 0, trail: String::new() }).collect()
-            }
+            LibraryTab::Artists => lib
+                .artists
+                .iter()
+                .map(|a| {
+                    // What the owner has of theirs, not the word "Artist" 18 times
+                    let liked = lib.liked.iter().filter(|t| t.artists.iter().any(|x| x.uri == a.uri)).count();
+                    let saved = lib.albums.iter().filter(|al| al.artists.iter().any(|x| x.uri == a.uri)).count();
+                    let mut card = Card::artist(a);
+                    // Short enough for a card: "4 liked songs", "1 saved album",
+                    // or both as "4 liked · 2 albums"
+                    let fmt = hearth::music::fmt_count;
+                    match (liked, saved) {
+                        (0, 0) => {}
+                        (l, 0) => card.subtitle = fmt(l, "liked song", "liked songs"),
+                        (0, s) => card.subtitle = fmt(s, "saved album", "saved albums"),
+                        (l, s) => card.subtitle = format!("{l} liked · {}", fmt(s, "album", "albums")),
+                    }
+                    Entry { card, creator: String::new(), year: 0, trail: String::new(), list_sub: None }
+                })
+                .collect(),
         };
         let words: Vec<String> = self.lib_view.query.split_whitespace().map(str::to_lowercase).collect();
         if !words.is_empty() {
@@ -157,6 +179,7 @@ impl MarkifyApp {
                 creator: String::new(),
                 year: 0,
                 trail: hearth::music::fmt_count(lib.liked_count, "song", "songs"),
+                list_sub: Some("Your saved songs".into()),
             });
         }
         entries
@@ -212,18 +235,26 @@ impl MarkifyApp {
             .rounded(px(7.))
             .text_size(px(13.5))
             .text_color(c(BODY))
-            .bg(c(if filter_focused || has_query { HOVER } else { BG }))
+            // A faint ground at rest so the field (and its "/") reads as one
+            // thing; brighter while in use
+            .bg(c(if filter_focused || has_query { HOVER } else { PILL }))
             .when(!filter_focused && !has_query, |d| d.hover(|s| s.bg(c(HOVER))))
             .cursor_text()
             .on_click(cx.listener(|this, _, window, cx| this.focus_library_filter(window, cx)))
             .child(svg().path("icons/list-filter.svg").size(px(14.)).flex_none().text_color(c(if has_query { BODY } else { QUIET })))
             .child(div().flex_1().min_w_0().child(Input::new(&self.lib_view.filter)))
-            .when(!filter_focused && !has_query, |d| d.child(key_hint("/")));
+            .when(!filter_focused && !has_query, |d| d.child(key_hint("/")))
+            .when(filter_focused, |d| d.child(key_hint("esc")));
         let sort = self.lib_view.sorts[tab_index(tab)];
+        // The sort ends on the column's edge, in a box wide enough for the
+        // longest label, so nothing to its left moves between tabs
         let sort_button = div()
             .id("lib-sort")
             .flex()
             .items_center()
+            .justify_end()
+            .min_w(px(150.))
+            .mr(px(-BUTTON_PAD))
             .gap(px(4.))
             .h(px(BUTTON_SMALL))
             .px(px(BUTTON_PAD))
@@ -257,16 +288,16 @@ impl MarkifyApp {
         let controls = div()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(8.))
             .child(filter)
-            .child(sort_button)
             .child(div().flex().gap(px(2.)).child(view_button("lib-grid", "icons/layout-grid.svg", false, "Grid", cx)).child(view_button(
                 "lib-list",
                 "icons/list.svg",
                 true,
                 "List",
                 cx,
-            )));
+            )))
+            .child(sort_button);
         let header = vec![
             div().flex().items_center().h(px(TOP_ROW)).child(page_title("Library")).into_any_element(),
             div()
@@ -324,7 +355,18 @@ impl MarkifyApp {
             };
             vec![div().pt(px(40.)).text_size(px(13.5)).text_color(c(LABEL)).child(format!("No {what} yet.")).into_any_element()]
         } else if self.lib_view.list {
-            vec![self.library_list(entries.into_iter().map(|e| (e.card, e.trail)).collect(), cx)]
+            vec![self.library_list(
+                entries
+                    .into_iter()
+                    .map(|mut e| {
+                        if let Some(sub) = e.list_sub {
+                            e.card.subtitle = sub;
+                        }
+                        (e.card, e.trail)
+                    })
+                    .collect(),
+                cx,
+            )]
         } else {
             vec![self.grid("lib-grid", entries.into_iter().map(|e| e.card).collect(), None, cx)]
         };
