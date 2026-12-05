@@ -216,8 +216,10 @@ struct NoEngine {
 
 impl Backend for NoEngine {
     fn load(&mut self, track: &Track, _play: bool, position_ms: u32) {
-        (self.sink)(BackendEvent::Error(self.reason.clone()));
+        // Paused first: a Paused clears the player's error, so the reason
+        // has to come after it to stay on screen (as Soloist's 3604af1)
         (self.sink)(BackendEvent::Paused { uri: track.uri.clone(), position_ms });
+        (self.sink)(BackendEvent::Error(self.reason.clone()));
     }
     fn play(&mut self) {
         (self.sink)(BackendEvent::Error(self.reason.clone()));
@@ -260,7 +262,29 @@ mod tests {
         let t = crate::fixture::Fixture::generate(1).liked[0].clone();
         b.load(&t, true, 0);
         let seen = seen.lock().unwrap();
-        assert_eq!(seen[0], BackendEvent::Error("Set up playback: x".into()));
-        assert!(matches!(seen[1], BackendEvent::Paused { .. }));
+        assert!(matches!(seen[0], BackendEvent::Paused { .. }));
+        assert_eq!(seen[1], BackendEvent::Error("Set up playback: x".into()));
+    }
+
+    /// Through the player: the reason is what the owner sees after a play
+    #[test]
+    fn no_engine_leaves_its_reason_on_the_player() {
+        use crate::player::{Command, Player};
+        let player = Player::start(|sink| Box::new(NoEngine { sink, reason: "Set up playback: x".into() }), || {});
+        let tracks = crate::fixture::Fixture::generate(1).liked[..2].to_vec();
+        player.send(Command::PlayContext { context_uri: None, tracks, index: 0 });
+        let start = std::time::Instant::now();
+        loop {
+            let s = player.state();
+            if s.error.is_some() {
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "timed out: {s:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Settled: nothing later clears it
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(player.state().error.as_deref(), Some("Set up playback: x"));
+        player.send(Command::Shutdown);
     }
 }
