@@ -26,7 +26,7 @@ Features and ideas. Milestones live in PLAN.md.
 - ~~Row states (N-P1-3): playing, hover, keyboard cursor and multi-select never share one fill; the cursor shows only in the pane with the keyboard.~~ Already so: playing has no ground, hover is ROW, the cursor HOVER_STRONG (page cursor only when the page has the keyboard, queue selection only when the queue has it), several selected the accent tint.
 - Track rows at wide windows (N-P1-4): not changed. At 1440 the content is about 1130 pt, which is the cap Neon suggests; capping wider windows would leave an empty band on the right. Owner's call (see the report).
 - ~~Search field (N-P1-13): an × to clear while there's a query, in place of ⌘F.~~ Done. The caret and focus ring come from the input as before.
-- Songs in your playlists in search (N-P0-5, rest): liked songs lead search now; songs that are only in playlists need the library store.
+- Songs in your playlists in search (N-P0-5, rest): liked songs lead search now; songs that are only in playlists need the library store. The mirror is wired (aeb898e); next, search and ⌘K through `mirror.library().search()` once a real sync has run.
 - ~~Bar weight (N-P2-2): volume fill quiet at rest (accent on hover), inactive shuffle and repeat a step dimmer than previous and next.~~ Done.
 - ~~Queue panel (N-P2-4): keep the key footer whenever the queue has the keyboard, "⌥↑/↓ move".~~ Done: pinned under the list, the list fades above it.
 - ~~Menus (N-P2-5): Flint's popover padding, one verb ("Play"), "Go to album / artist" in the queue menu.~~ Done (padding and verb already matched; the queue menu gained Go to).
@@ -51,3 +51,13 @@ Features and ideas. Milestones live in PLAN.md.
 - Word-by-word fill for right-to-left lines (Arabic, Hebrew). Today the whole line lights.
 - Letter spacing for the large type, once GPUI can do it.
 - Screenshots of the lyrics ground are 2 MB each because of the grain. Trade them for JPEG if the repo weight matters more than the gradients.
+
+## Library mirror (wired 2026-12-05, library 9bb58af)
+
+- **Library crate: `complete` should require `items_error IS NULL`.** A playlist whose items fetch failed (404/403) is reported complete with no items. The app works around it (`MirrorSource::playlist` asks Spotify when a stored playlist has no rows but a non-zero count); the proper fix belongs in the library's playlist query. For the next library session.
+- Search and ⌘K through the mirror's `search()` (typo-tolerant, every song in every playlist), not only the liked songs in memory.
+- `record_play()` when a song starts, so Home's "Recently played" updates at once.
+- Sync on window focus as well as every 15 min.
+- Sign-out: `mirror.library().clear()`.
+- Made for you: hide the section if every mix fails to open (see docs/library-integration.md, risk 2).
+- First real sync: in the morning, with the owner. About 420 requests; check the log for `resuming failed` lines and that Liked Songs' count matches the official client.

@@ -339,6 +339,23 @@ impl MarkifyApp {
                     // The rest of the list, before it has loaded
                     .when(!self.library.loaded && self.signed_out().is_none(), |d| d.child(self.ghost_sidebar_rows())),
             )
+            // A sync under way: one quiet line at the foot
+            .when_some(self.sync_status.clone(), |d, status| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .pb(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(12.))
+                        .font_features(tabular())
+                        .text_color(c(META))
+                        .child(svg().path("icons/refresh-cw.svg").size(px(12.)).flex_none().text_color(c(HINT)))
+                        .child(div().min_w_0().truncate().child(status)),
+                )
+            })
             .into_any_element()
     }
 
@@ -974,6 +991,7 @@ impl MarkifyApp {
 fn liked_row(active: bool, cover: AnyElement) -> Stateful<Div> {
     div()
         .id("sidebar-liked")
+        .flex_none()
         .flex()
         .items_center()
         .gap(px(10.))

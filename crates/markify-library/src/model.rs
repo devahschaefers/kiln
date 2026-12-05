@@ -139,7 +139,10 @@ pub struct PlaylistSummary {
     pub collaborative: bool,
     /// In the owner's library (sidebar). False for "Made for you" mixes they haven't saved.
     pub in_library: bool,
+    /// The playlist's revision (Web API `snapshot_id`); empty when the source has none
     pub snapshot_id: String,
+    /// The sidebar folders it sits in, outermost first (when the source reports them)
+    pub folders: Vec<String>,
     /// Best estimate of the last change: the newest item's `added_at`, or
     /// when sync saw the snapshot change, whichever is later
     pub modified_at: Option<Millis>,

@@ -304,6 +304,7 @@ impl MarkifyApp {
         let rows = (0..9).map(|i| {
             // A sidebar_playlist's exact box: 36 tall, 6 in, 26 art
             div()
+                .flex_none()
                 .h(px(36.))
                 .px(px(6.))
                 .flex()

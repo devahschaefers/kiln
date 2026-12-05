@@ -24,6 +24,12 @@
 //!   playlist's name runs 200 characters, the first saved album runs four
 //!   hours with long titles and four artists per song
 //! * `MARKIFY_FIXTURE_PLAYBACK=setup`: no playback engine is set up
+//! * `MARKIFY_FIXTURE_MIRROR=1` (screenshot builds): the UI reads a
+//!   throwaway library mirror that syncs from the library's fake Spotify
+//!
+//! A live run reads the owner's library from the local mirror and syncs it
+//! in the background; `MARKIFY_NO_SYNC=1` skips the sync (agents' live
+//! runs: a first sync is about 420 requests).
 //!
 //! Live runs play nothing until an engine is set up: Spotify refuses
 //! librespot's audio keys for this account, and the Soloist engine is still
@@ -72,6 +78,9 @@ pub struct Start {
     pub playback: Playback,
     /// Where real covers come from (live runs)
     pub art: Option<crate::art::Fetch>,
+    /// The local mirror of the library, when there is one: the UI reads it,
+    /// a background sync keeps it current
+    pub mirror: Option<crate::mirror::Mirror>,
 }
 
 fn env_set(name: &str) -> Option<String> {
@@ -97,6 +106,7 @@ pub fn start() -> Start {
             long: env_set("MARKIFY_FIXTURE_LONG").is_some(),
         };
         let source: Arc<dyn Source> = if staged.is_plain() { staged.inner } else { Arc::new(staged) };
+        let (source, mirror) = fixture_mirror(source);
         let playback = match env_set("MARKIFY_FIXTURE_PLAYBACK").as_deref() {
             Some("setup") => example_setup(),
             _ => Playback::Ready,
@@ -107,6 +117,7 @@ pub fn start() -> Start {
             make_backend: Box::new(|sink| Box::new(SimBackend::new(sink))),
             playback,
             art: None,
+            mirror,
         };
     }
     // Only whether the file is there: its contents are librespot's alone
@@ -114,6 +125,49 @@ pub fn start() -> Start {
         return signed_out();
     }
     live()
+}
+
+/// `MARKIFY_FIXTURE_MIRROR=1` (screenshot builds): the UI reads a throwaway
+/// mirror that syncs from the library's fake Spotify, to see the sync and
+/// the reload without touching the owner's account
+#[cfg(feature = "screenshots")]
+fn fixture_mirror(source: Arc<dyn Source>) -> (Arc<dyn Source>, Option<crate::mirror::Mirror>) {
+    use markify_library::fake::{synthetic, FakeClient, FakeSpotify, SyntheticSpec};
+    if env_set("MARKIFY_FIXTURE_MIRROR").is_none() {
+        return (source, None);
+    }
+    let dir = std::env::temp_dir();
+    // Earlier runs' mirrors (each run has its own)
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with("markify-fixture-mirror-") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let path = dir.join(format!("markify-fixture-mirror-{}.sqlite3", std::process::id()));
+    let Ok(m) = crate::mirror::MirrorSource::open(&path, source.clone()) else { return (source, None) };
+    let m = Arc::new(m);
+    // MARKIFY_FIXTURE_SYNC_DELAY=<ms> holds the sync back, to see it under way
+    let delay = env_set("MARKIFY_FIXTURE_SYNC_DELAY").and_then(|v| v.parse().ok()).map(Duration::from_millis);
+    let start: Arc<dyn Fn() -> crate::mirror::SyncHandle + Send + Sync> = Arc::new(move || {
+        let path = path.clone();
+        crate::mirror::app_side::start_sync_from(path, move || {
+            if let Some(d) = delay {
+                std::thread::sleep(d);
+            }
+            let spec = SyntheticSpec { tracks: 600, playlists: 24, saved_albums: 12, followed_artists: 12, plays: 30, ..Default::default() };
+            // Lives as long as the run: the fake client borrows it
+            let api: &'static FakeSpotify = Box::leak(Box::new(FakeSpotify::new(synthetic(&spec))));
+            Ok(Box::new(FakeClient(api)) as Box<dyn markify_library::TypedLibrarySource>)
+        })
+    });
+    (m.clone() as Arc<dyn Source>, Some(crate::mirror::Mirror { source: m, start }))
+}
+
+#[cfg(not(feature = "screenshots"))]
+fn fixture_mirror(source: Arc<dyn Source>) -> (Arc<dyn Source>, Option<crate::mirror::Mirror>) {
+    (source, None)
 }
 
 /// No sign-in on this Mac yet
@@ -124,6 +178,7 @@ fn signed_out() -> Start {
         make_backend: Box::new(|sink| Box::new(SimBackend::new(sink))),
         playback: Playback::Ready,
         art: None,
+        mirror: None,
     }
 }
 
@@ -153,12 +208,30 @@ fn live() -> Start {
     // Covers through the core's disk cache; it calls back on its fetcher
     // threads, or at once (from memory, or with None for no art)
     let art: crate::art::Fetch = Arc::new(|art, px, done| Artwork::global().get(art, px, done));
+    // The mirror: one handle for the UI, opened here on the main path
+    // before any sync thread opens its own. Without it, everything is live.
+    let live_source: Arc<dyn Source> = Arc::new(LiveSource { live: live.clone() });
+    let (source, mirror) = match crate::mirror::MirrorSource::open(&crate::mirror::library_path(), live_source.clone()) {
+        Ok(m) => {
+            let m = Arc::new(m);
+            let start: Arc<dyn Fn() -> crate::mirror::SyncHandle + Send + Sync> = Arc::new(move || {
+                let live = live.clone();
+                crate::mirror::start_sync(crate::mirror::library_path(), move || live.get())
+            });
+            (m.clone() as Arc<dyn Source>, Some(crate::mirror::Mirror { source: m, start }))
+        }
+        Err(e) => {
+            log::warn!("library mirror unavailable, reading Spotify directly: {e}");
+            (live_source, None)
+        }
+    };
     Start {
         mode: Mode::Live,
-        source: Arc::new(LiveSource { live }),
+        source,
         make_backend,
         playback: if librespot { Playback::Ready } else { live_setup() },
         art: Some(art),
+        mirror,
     }
 }
 
