@@ -129,6 +129,9 @@ pub struct MarkifyApp {
     pub artist_more: bool,
     /// Every liked song by the artist, not just the first three
     pub artist_liked_all: bool,
+    /// The page on screen is the mirror's copy: Spotify couldn't be asked
+    /// for a fresh one (why, for the quiet note under the header)
+    pub page_stale: Option<Problem>,
     /// A drag of songs has hovered the bar's queue button since then (the
     /// panel springs open after `SPRING`)
     pub queue_spring: Option<std::time::Instant>,
@@ -282,6 +285,7 @@ impl MarkifyApp {
             forward: Vec::new(),
             artist_more: false,
             artist_liked_all: false,
+            page_stale: None,
             queue_spring: None,
             mirror,
             sync: None,
@@ -627,6 +631,7 @@ impl MarkifyApp {
         self.sel.clear();
         self.artist_more = false;
         self.artist_liked_all = false;
+        self.page_stale = None;
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.page_seq += 1;
         let seq = self.page_seq;
@@ -634,13 +639,28 @@ impl MarkifyApp {
         enum Loaded {
             Album(Album),
             Playlist(Playlist),
+            /// The mirror's copy, after Spotify failed
+            StalePlaylist(Playlist, Problem),
             Artist(ArtistPage),
         }
         let load: Option<Task<anyhow::Result<Loaded>>> = match self.route.clone() {
             Route::Home | Route::Search | Route::Library(_) | Route::Setup => None,
             Route::Album(uri) => Some(cx.background_executor().spawn(async move { source.album(&uri).map(Loaded::Album) })),
             Route::Playlist(uri) => {
-                Some(cx.background_executor().spawn(async move { source.playlist(&uri).map(Loaded::Playlist) }))
+                let mirror = self.mirror.as_ref().map(|m| m.source.clone());
+                Some(cx.background_executor().spawn(async move {
+                    match source.playlist(&uri) {
+                        Ok(p) => Ok(Loaded::Playlist(p)),
+                        // Spotify failed too: what the mirror has beats an error page
+                        Err(e) => match mirror.and_then(|m| m.stored_playlist(&uri)) {
+                            Some(p) => {
+                                log::warn!("page: {e:#}; showing the mirror's copy");
+                                Ok(Loaded::StalePlaylist(p, Problem::classify(&e)))
+                            }
+                            None => Err(e),
+                        },
+                    }
+                }))
             }
             Route::Artist(uri) => Some(cx.background_executor().spawn(async move { source.artist(&uri).map(Loaded::Artist) })),
         };
@@ -657,7 +677,9 @@ impl MarkifyApp {
                         if let Ok(loaded) = &result {
                             let (route, title, kind, art) = match loaded {
                                 Loaded::Album(a) => (Route::Album(a.uri.clone()), a.name.clone(), "Album", a.art.clone()),
-                                Loaded::Playlist(p) => (Route::Playlist(p.uri.clone()), p.name.clone(), "Playlist", p.art.clone()),
+                                Loaded::Playlist(p) | Loaded::StalePlaylist(p, _) => {
+                                    (Route::Playlist(p.uri.clone()), p.name.clone(), "Playlist", p.art.clone())
+                                }
                                 Loaded::Artist(a) => {
                                     (Route::Artist(a.artist.uri.clone()), a.artist.name.clone(), "Artist", a.artist.art.clone())
                                 }
@@ -678,6 +700,10 @@ impl MarkifyApp {
                                         listed.art = p.art.clone();
                                     }
                                 }
+                                Page::Playlist(Rc::new(p))
+                            }
+                            Ok(Loaded::StalePlaylist(p, why)) => {
+                                this.page_stale = Some(why);
                                 Page::Playlist(Rc::new(p))
                             }
                             Ok(Loaded::Artist(a)) => Page::Artist(Rc::new(a)),

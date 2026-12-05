@@ -781,7 +781,7 @@ impl MarkifyApp {
             }],
             cx,
         );
-        let header = self.collection_header(
+        let mut header = self.collection_header(
             art,
             if liked { "" } else { "Playlist" },
             &playlist.name,
@@ -790,10 +790,38 @@ impl MarkifyApp {
             Some(playlist.uri.clone()),
             cx,
         );
+        // The mirror's copy: say so quietly, with a way to ask again
+        let stale = self.page_stale.clone();
+        if let Some(why) = &stale {
+            let reason = match why {
+                crate::session::Problem::Other(_) => String::new(),
+                p => format!(" ({})", p.title().to_lowercase()),
+            };
+            header.push(
+                div()
+                    .mt(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(13.))
+                    .text_color(c(LABEL))
+                    .child(svg().path(super::states::problem_icon(why)).size(px(14.)).flex_none().text_color(c(META)))
+                    .child(div().truncate().child(format!("Couldn't refresh from Spotify{reason}")))
+                    .child(text_action("stale-retry", "Try again", true, Box::new(cx.listener(|this, _, _, cx| this.reload_page(cx)))).ml(px(-2.)))
+                    .into_any_element(),
+            );
+        }
         let rows = self.track_rows("playlist-track", &playlist.tracks, Rows::List, cx);
         let footer = if playlist.tracks.is_empty() {
-            // The facts already say it's empty: say how that changes
-            let hint = if liked { "Songs you like in Spotify show up here." } else { "Songs added to this playlist in Spotify show up here." };
+            // The facts already say it's empty: say how that changes (or,
+            // from the mirror with nothing in it, that Spotify won't say)
+            let hint = if stale.is_some() {
+                "Spotify doesn't list this playlist's tracks here."
+            } else if liked {
+                "Songs you like in Spotify show up here."
+            } else {
+                "Songs added to this playlist in Spotify show up here."
+            };
             vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element()]
         } else {
             vec![]

@@ -1069,6 +1069,12 @@ mod tests {
         let ui = MirrorSource::open(&path, Arc::new(Spotify)).unwrap();
         ui.mark_synced();
         assert_eq!(ui.playlist("spotify:playlist:gone").unwrap().name, "From Spotify");
+        // When Spotify fails as well, the page shows the mirror's copy:
+        // the header (name, owner) with no songs, not an error page
+        let stored = ui.stored_playlist("spotify:playlist:gone").expect("the mirror keeps the header");
+        assert_eq!(stored.uri, "spotify:playlist:gone");
+        assert!(stored.tracks.is_empty());
+        assert!(ui.stored_playlist("spotify:playlist:never-seen").is_none());
     }
 
     /// Spotify handing back the token it was asked with ends the set

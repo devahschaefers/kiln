@@ -129,6 +129,14 @@ impl MirrorSource {
         self.ready.load(Ordering::Relaxed)
     }
 
+    /// Whatever the mirror holds for a playlist, complete or not: the page
+    /// to show when Spotify can't be asked for a fresh one
+    pub fn stored_playlist(&self, uri: &str) -> Option<core::Playlist> {
+        let page = self.library().playlist_page(uri, u32::MAX).ok()??;
+        let tracks = page.tracks.into_iter().map(track).collect();
+        Some(playlist(page.playlist, tracks))
+    }
+
     /// For what the trait doesn't cover: the palette's library search,
     /// `liked_uris` for heart columns, `home()`, `record_play`
     pub fn library(&self) -> MutexGuard<'_, Library> {
