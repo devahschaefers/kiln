@@ -12,6 +12,7 @@ use hearth::music::*;
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
+use markify_core::player::Command;
 use markify_core::*;
 use std::rc::Rc;
 
@@ -31,6 +32,10 @@ pub struct Card {
     pub subtitle: String,
     pub route: Route,
 }
+
+const CARD_GROUP: &str = "card";
+/// The play button over a card's art
+const CARD_PLAY: f32 = 44.;
 
 impl Card {
     pub fn album(a: &Album) -> Card {
@@ -134,9 +139,37 @@ impl MarkifyApp {
                 cover_card((id, i), image, color, art, card.round, card.title, card.subtitle)
             };
             let menu_route = route.clone();
+            // A play button over the art's corner while hovered; it stays,
+            // as pause, on the card that is playing
+            let uri = match &route {
+                Route::Album(u) | Route::Playlist(u) | Route::Artist(u) => Some(u.clone()),
+                _ => None,
+            };
+            let current = uri.is_some() && self.now.context_uri == uri;
+            let playing = current && self.now.playing;
+            let play_route = route.clone();
+            let inset = CARD_GAP / 2. + art - CARD_PLAY - 10.;
+            let play = play_button((id, 10_000 + i), playing, CARD_PLAY)
+                .absolute()
+                .top(px(inset))
+                .left(px(inset))
+                .shadow_md()
+                .when(!playing, |d| d.invisible().group_hover(CARD_GROUP, |s| s.visible()))
+                .tooltip(tip(if playing { "Pause" } else { "Play" }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if current {
+                        this.send(Command::Toggle);
+                    } else {
+                        this.place_collection(play_route.clone(), Placement::Now, cx);
+                    }
+                }));
             items.push(
                 el.w(px(card_w))
                     .p(px(CARD_GAP / 2.))
+                    .relative()
+                    .group(CARD_GROUP)
+                    .child(play)
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
