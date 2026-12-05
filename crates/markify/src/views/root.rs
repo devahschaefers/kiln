@@ -431,6 +431,7 @@ impl MarkifyApp {
                             .id("sidebar-playlists")
                             .size_full()
                             .overflow_y_scroll()
+                            .track_scroll(&self.sidebar_scroll)
                             .pb(px(16.))
                             .flex()
                             .flex_col()

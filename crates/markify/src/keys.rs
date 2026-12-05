@@ -27,6 +27,7 @@
 //! | ⌘1 ⌘2 ⌘3 | home / search / library (the sidebar's order); ⌘L library |
 //! | esc | close what's open, else back |
 //! | ⌘[ ⌘] | back / forward |
+//! | ⌥⌘↑ ⌥⌘↓ | the playlist above / below in the sidebar (from elsewhere: the first / last) |
 
 use crate::app::*;
 use crate::interact::*;
@@ -75,6 +76,8 @@ gpui_kit::actions!(
         VolumeUp,
         VolumeDown,
         OpenMenu,
+        SidebarUp,
+        SidebarDown,
     ]
 );
 
@@ -92,6 +95,18 @@ pub(crate) enum ListKey {
     Hidden,
     /// The page's rows or the queue's, whichever has the keyboard
     List,
+}
+
+/// The sidebar row ⌥⌘↑↓ goes to: the next one up or down (none past the
+/// ends), or from a page that isn't in the sidebar the first or last
+pub(crate) fn sidebar_next(len: usize, at: Option<usize>, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    match at {
+        None => Some(if delta > 0 { 0 } else { len - 1 }),
+        Some(i) => i.checked_add_signed(delta).filter(|&j| j < len),
+    }
 }
 
 /// What a menu opened from the keyboard is for
@@ -163,6 +178,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-[", GoBack, k),
         KeyBinding::new("cmd-up", VolumeUp, k),
         KeyBinding::new("ctrl-enter", OpenMenu, k),
+        KeyBinding::new("cmd-alt-up", SidebarUp, k),
+        KeyBinding::new("cmd-alt-down", SidebarDown, k),
         KeyBinding::new("shift-f10", OpenMenu, k),
         KeyBinding::new("cmd-down", VolumeDown, k),
         KeyBinding::new("cmd-]", Forward, k),
@@ -254,6 +271,16 @@ impl MarkifyApp {
         .on_action(cx.listener(|this, _: &SeekBackward, w, cx| {
             if !this.stand_down(w, cx) {
                 this.send(Command::Seek(this.now.position_ms().saturating_sub(10_000)))
+            }
+        }))
+        .on_action(cx.listener(|this, _: &SidebarUp, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.sidebar_step(-1, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &SidebarDown, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.sidebar_step(1, cx)
             }
         }))
         .on_action(cx.listener(|this, _: &OpenMenu, w, cx| {
@@ -613,6 +640,17 @@ impl MarkifyApp {
         }
     }
 
+    /// ⌥⌘↑↓: open the sidebar's next playlist up or down, kept in view
+    fn sidebar_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let mut list = vec![Route::Playlist(markify_core::model::LIKED_SONGS.into())];
+        list.extend(self.library.playlists.iter().map(|p| Route::Playlist(p.uri.clone())));
+        let Some(i) = sidebar_next(list.len(), list.iter().position(|r| *r == self.route), delta) else {
+            return;
+        };
+        self.sidebar_scroll.scroll_to_item(i);
+        self.navigate(list[i].clone(), cx);
+    }
+
     /// ⌃↩: the right-click menu of the keyboard's row (page or queue) or
     /// card, opened beside it, with its first entry picked
     fn open_menu_by_key(&mut self, cx: &mut Context<Self>) {
@@ -649,6 +687,17 @@ impl MarkifyApp {
 #[cfg(test)]
 mod tests {
     use super::{list_key, moved_rows, ListKey};
+
+    #[test]
+    fn the_sidebar_steps_and_stops_at_its_ends() {
+        use super::sidebar_next;
+        assert_eq!(sidebar_next(5, None, 1), Some(0), "from Home: Liked Songs");
+        assert_eq!(sidebar_next(5, None, -1), Some(4), "from Home, upward: the last playlist");
+        assert_eq!(sidebar_next(5, Some(2), 1), Some(3));
+        assert_eq!(sidebar_next(5, Some(0), -1), None);
+        assert_eq!(sidebar_next(5, Some(4), 1), None);
+        assert_eq!(sidebar_next(0, None, 1), None);
+    }
 
     #[test]
     fn the_menu_key_opens_the_menu_of_what_the_keys_are_on() {

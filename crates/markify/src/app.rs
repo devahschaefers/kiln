@@ -176,6 +176,8 @@ pub struct MarkifyApp {
     pub context_menu: Option<ContextMenu>,
     pub palette: Option<Palette>,
     pub scroll: ScrollHandle,
+    /// The sidebar's playlist list (⌥⌘↑↓ keeps the open one in view)
+    pub sidebar_scroll: ScrollHandle,
     pub search: SearchState,
     /// The library page's sort, view and filter
     pub lib_view: crate::views::library::LibView,
@@ -325,6 +327,7 @@ impl MarkifyApp {
             context_menu: None,
             palette: None,
             scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
             lib_view: crate::views::library::LibView::new(window, cx),
             search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), focused: false, mine: None, seq: 0, _debounce: None, _sub: sub },
             queue_open: false,
