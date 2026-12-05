@@ -119,7 +119,8 @@ pub enum Command {
     MoveQueued { from: usize, to: usize },
     /// Jump to `PlayerState::upcoming[i]`, dropping what came before it
     PlayQueued(usize),
-    /// Empty the queue (the current track keeps playing)
+    /// Empty "Next in queue", what was queued by hand (the current track,
+    /// and the album or playlist after it, play on)
     ClearQueue,
     /// Undo the last queue edit (play next, add, remove, move, clear)
     Undo,
@@ -331,7 +332,7 @@ impl Worker {
             Command::AddToQueue(tracks) => self.edit_queue(|q| q.add_to_queue(tracks)),
             Command::RemoveQueuedMany(indices) => self.edit_queue(|q| q.remove_many(indices)),
             Command::MoveQueued { from, to } => self.edit_queue(|q| q.move_upcoming(from, to)),
-            Command::ClearQueue => self.edit_queue(|q| q.clear_upcoming()),
+            Command::ClearQueue => self.edit_queue(|q| q.clear_manual()),
             Command::PlayQueued(i) => {
                 for _ in 0..=i {
                     if self.queue.advance(false).is_none() {
@@ -566,8 +567,9 @@ mod tests {
         player.send(Command::PlayNext(vec![track(8, 1000)]));
         let s = wait_for(&player, |s| s.manual == 2);
         assert_eq!(s.upcoming[0].name, "T8");
+        let rest = s.upcoming.len() - 2;
         player.send(Command::ClearQueue);
-        wait_for(&player, |s| s.upcoming.is_empty());
+        wait_for(&player, |s| s.manual == 0 && s.upcoming.len() == rest);
         player.send(Command::Undo);
         wait_for(&player, |s| s.upcoming.len() == 3 && s.manual == 2);
         player.send(Command::PlayQueued(1));

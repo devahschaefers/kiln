@@ -61,7 +61,8 @@ impl Render for MarkifyApp {
                                 .bg(linear_gradient(180., linear_color_stop(ca(BG, 0.), 0.), linear_color_stop(c(BG), 1.))),
                         )
                         .children(selection)
-                        .children(toast),
+                        .children(toast)
+                        .children(self.dev_drag.clone().map(|d| div().absolute().top(px(260.)).left(px(420.)).child(d))),
                 )
                 .children(queue)
                 .into_any_element()
@@ -134,6 +135,38 @@ impl Render for MarkifyApp {
 const WASH_H: f32 = 440.;
 
 impl MarkifyApp {
+    /// Back and forward, quiet, in the band above the page (only when
+    /// there's somewhere to go). Built where `cx` is at hand, used by `page_frame`.
+    pub fn render_page_nav(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (back, forward) = (!self.history.is_empty(), !self.forward.is_empty());
+        let arrow = |id: &'static str, icon: &'static str, on: bool, tooltip: &'static str| {
+            div()
+                .id(id)
+                .size(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .child(svg().path(icon).size(px(16.)).text_color(c(if on { DIM } else { LINE_STRONG })))
+                .when(on, |d| d.cursor_pointer().hover(|s| s.bg(c(HOVER))).tooltip(tip(tooltip)))
+        };
+        div()
+            .h(px(DRAG_BAND + PAGE_TOP))
+            .px(px(PAGE_X - 6.))
+            .pt(px(12.))
+            .flex()
+            .items_start()
+            .gap(px(2.))
+            .when(back || forward, |d| {
+                d.child(arrow("nav-back", "icons/chevron-left.svg", back, "Back  ⌘[").on_click(cx.listener(|this, _, _, cx| this.go_back(cx))))
+                    .child(
+                        arrow("nav-forward", "icons/chevron-right.svg", forward, "Forward  ⌘]")
+                            .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))),
+                    )
+            })
+            .into_any_element()
+    }
+
     /// The scroll container every page sits in. Its direct children are the
     /// header pieces, then one per track row (so the keyboard can scroll a
     /// row into view), then the rest. The header's first piece carries the
@@ -151,9 +184,12 @@ impl MarkifyApp {
         self.page_tint = tint;
         let pad = |el: AnyElement| div().px(px(PAGE_X)).child(el).into_any_element();
         let mut children: Vec<AnyElement> = Vec::new();
+        // The band above the page, with back and forward in it
+        let nav = self.page_nav.take().unwrap_or_else(|| div().h(px(DRAG_BAND + PAGE_TOP)).into_any_element());
+        children.push(nav);
         for (i, el) in header.into_iter().enumerate() {
             if i == 0 {
-                children.push(div().px(px(PAGE_X)).pt(px(DRAG_BAND + PAGE_TOP)).child(el).into_any_element());
+                children.push(div().px(px(PAGE_X)).child(el).into_any_element());
             } else {
                 children.push(pad(el));
             }
@@ -350,7 +386,7 @@ impl MarkifyApp {
                     .items_center()
                     .gap(px(14.))
                     .child(
-                        transport_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle)
+                        toggle_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle)
                             .when(idle, |d| d.opacity(0.35))
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle)))),
                     )
@@ -376,7 +412,7 @@ impl MarkifyApp {
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Next))),
                     )
                     .child(
-                        transport_button(
+                        toggle_button(
                             "bar-repeat",
                             if now.repeat == Repeat::One { "icons/repeat-1.svg" } else { "icons/repeat.svg" },
                             32.,
@@ -408,7 +444,13 @@ impl MarkifyApp {
                             .items_center()
                             .cursor_pointer()
                             .group("bar-progress")
-                            .child(seek_line(now.fraction(), 4., "bar-progress"))
+                            // Empty while the clock reads 0:00: a fill thinner than the
+                            // line's rounded ends draws as a stray sliver
+                            .child(seek_line(
+                                if now.position_ms() < 1000 { 0. } else { now.fraction() },
+                                4.,
+                                "bar-progress",
+                            ))
                             .child(bounds_probe(progress_bounds.clone()))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -475,7 +517,7 @@ impl MarkifyApp {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .child(seek_line(now.volume, 4., "bar-volume"))
+                    .child(quiet_seek_line(now.volume, 4., "bar-volume"))
                     .child(bounds_probe(volume_bounds.clone()))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -508,21 +550,12 @@ impl MarkifyApp {
     fn render_queue(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let now = self.now.clone();
         let mut children: Vec<AnyElement> = Vec::new();
-        let has_upcoming = !now.upcoming.is_empty();
         children.push(
             div()
                 .flex()
                 .items_center()
                 .h(px(TOP_ROW))
                 .child(page_title("Queue").flex_1())
-                .when(has_upcoming, |d| {
-                    d.child(trailing_actions().mr(px(2.)).child(text_action(
-                        "queue-clear",
-                        "Clear",
-                        false,
-                        Box::new(cx.listener(|this, _, _, cx| this.clear_queue(cx))),
-                    )))
-                })
                 .child(
                     transport_button("queue-close", "icons/x.svg", 28., false).on_click(cx.listener(|this, _, _, cx| {
                         this.queue_open = false;
@@ -546,7 +579,18 @@ impl MarkifyApp {
                 children.push(section_label("Now playing").into_any_element());
                 children.push(self.queue_row(None, t.clone(), cx));
                 if now.manual > 0 {
-                    children.push(section_label("Next in queue").into_any_element());
+                    // "Clear" lives with what it clears, away from the panel's ×
+                    children.push(
+                        section_row()
+                            .child(div().flex_1().child("Next in queue"))
+                            .child(trailing_actions().child(text_action(
+                                "queue-clear",
+                                "Clear",
+                                false,
+                                Box::new(cx.listener(|this, _, _, cx| this.clear_queue(cx))),
+                            )))
+                            .into_any_element(),
+                    );
                     for (i, t) in now.upcoming.iter().take(now.manual).enumerate() {
                         children.push(self.queue_row(Some(i), t.clone(), cx));
                     }
@@ -554,12 +598,12 @@ impl MarkifyApp {
                 let rest: Vec<Track> = now.upcoming.iter().skip(now.manual).cloned().collect();
                 if !rest.is_empty() {
                     let from = self.context_name(now.context_uri.as_deref());
-                    children.push(section_label(format!("Next from {from}")).into_any_element());
+                    children.push(section_row().child(div().min_w_0().truncate().child(format!("Next from {from}"))).into_any_element());
                     for (k, t) in rest.into_iter().enumerate() {
                         children.push(self.queue_row(Some(now.manual + k), t, cx));
                     }
                 }
-                if self.area == Area::Queue && has_upcoming {
+                if self.area == Area::Queue && !now.upcoming.is_empty() {
                     children.push(
                         div()
                             .mt(px(20.))
@@ -694,7 +738,7 @@ impl MarkifyApp {
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.queue_menu(i, ev.position, cx)))
-            .on_drag(drag, |d: &DraggedQueueItem, _, _, cx| cx.new(|_| DragPreview { label: d.1.name.clone().into() }))
+            .on_drag(drag, |d: &DraggedQueueItem, _, _, cx| cx.new(|_| DragPreview::text(d.1.name.clone())))
             .drag_over::<DraggedQueueItem>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
             .drag_over::<DraggedTracks>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
             .on_drop(cx.listener(move |this, d: &DraggedQueueItem, _, cx| {
