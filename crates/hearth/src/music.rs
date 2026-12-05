@@ -349,22 +349,18 @@ pub fn play_button(id: impl Into<ElementId>, playing: bool, size: f32) -> Statef
 
 /// A thin progress line: the played part in the accent
 pub fn progress_line(fraction: f32, height: f32) -> Div {
+    let f = fraction.clamp(0., 1.);
     div()
         .relative()
         .w_full()
         .h(px(height))
         .rounded_full()
         .bg(c(STACK))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .h_full()
-                .w(relative(fraction.clamp(0., 1.)))
-                .rounded_full()
-                .bg(c(ACCENT)),
-        )
+        // Nothing filled at the very start: an empty fill's rounded ends
+        // still draw a sliver of accent
+        .when(f > 0.001, |d| {
+            d.child(div().absolute().left_0().top_0().h_full().w(relative(f)).rounded_full().bg(c(ACCENT)))
+        })
 }
 
 /// A progress line that shows its knob while `group` is hovered (the bar's

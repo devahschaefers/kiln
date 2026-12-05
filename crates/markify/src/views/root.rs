@@ -409,7 +409,13 @@ impl MarkifyApp {
                             .items_center()
                             .cursor_pointer()
                             .group("bar-progress")
-                            .child(seek_line(now.fraction(), 4., "bar-progress"))
+                            // Empty while the clock reads 0:00: a fill thinner than the
+                            // line's rounded ends draws as a stray sliver
+                            .child(seek_line(
+                                if now.position_ms() < 1000 { 0. } else { now.fraction() },
+                                4.,
+                                "bar-progress",
+                            ))
                             .child(bounds_probe(progress_bounds.clone()))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -509,21 +515,12 @@ impl MarkifyApp {
     fn render_queue(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let now = self.now.clone();
         let mut children: Vec<AnyElement> = Vec::new();
-        let has_upcoming = !now.upcoming.is_empty();
         children.push(
             div()
                 .flex()
                 .items_center()
                 .h(px(TOP_ROW))
                 .child(page_title("Queue").flex_1())
-                .when(has_upcoming, |d| {
-                    d.child(trailing_actions().mr(px(2.)).child(text_action(
-                        "queue-clear",
-                        "Clear",
-                        false,
-                        Box::new(cx.listener(|this, _, _, cx| this.clear_queue(cx))),
-                    )))
-                })
                 .child(
                     transport_button("queue-close", "icons/x.svg", 28., false).on_click(cx.listener(|this, _, _, cx| {
                         this.queue_open = false;
@@ -547,7 +544,18 @@ impl MarkifyApp {
                 children.push(section_label("Now playing").into_any_element());
                 children.push(self.queue_row(None, t.clone(), cx));
                 if now.manual > 0 {
-                    children.push(section_label("Next in queue").into_any_element());
+                    // "Clear" lives with what it clears, away from the panel's ×
+                    children.push(
+                        section_row()
+                            .child(div().flex_1().child("Next in queue"))
+                            .child(trailing_actions().child(text_action(
+                                "queue-clear",
+                                "Clear",
+                                false,
+                                Box::new(cx.listener(|this, _, _, cx| this.clear_queue(cx))),
+                            )))
+                            .into_any_element(),
+                    );
                     for (i, t) in now.upcoming.iter().take(now.manual).enumerate() {
                         children.push(self.queue_row(Some(i), t.clone(), cx));
                     }
@@ -560,7 +568,7 @@ impl MarkifyApp {
                         children.push(self.queue_row(Some(now.manual + k), t, cx));
                     }
                 }
-                if self.area == Area::Queue && has_upcoming {
+                if self.area == Area::Queue && !now.upcoming.is_empty() {
                     children.push(
                         div()
                             .mt(px(20.))
