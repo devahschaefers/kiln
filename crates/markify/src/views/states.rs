@@ -16,6 +16,7 @@ use crate::session::{Playback, Problem};
 use crate::views::pages::{CARD_GAP, MIN_CARD};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use hearth::music::tabular;
 use hearth::theme::*;
 use hearth::widgets::*;
 use hearth::zoom::px;
@@ -94,7 +95,8 @@ pub fn message(icon: &'static str, title: impl Into<SharedString>, detail: impl 
                 .text_center()
                 .text_size(px(13.))
                 .line_height(px(20.))
-                .text_color(c(LABEL))
+                // QUIET, not LABEL: a sentence to read needs 4.5:1
+                .text_color(c(QUIET))
                 .child(detail.into()),
         )
         .when_some(actions, |d, a| d.child(div().mt(px(18.)).child(a)))
@@ -126,7 +128,8 @@ impl MarkifyApp {
             .items_center()
             .gap(px(10.))
             .children(action)
-            .when_some(retry_at, |d, at| d.child(div().text_size(px(12.5)).text_color(c(META)).child(countdown(at))));
+            // Tabular figures: the seconds tick without the line shifting
+            .when_some(retry_at, |d, at| d.child(div().text_size(px(12.5)).font_features(tabular()).text_color(c(META)).child(countdown(at))));
         message(problem_icon(problem), problem.title(), problem.detail(), Some(actions.into_any_element())).into_any_element()
     }
 
@@ -180,7 +183,7 @@ impl MarkifyApp {
                 .text_color(c(LABEL))
                 .child(svg().path(problem_icon(problem)).size(px(14.)).text_color(c(META)))
                 .child(div().truncate().child(format!("Couldn't load {what}{reason}")))
-                .when_some(lib.retry_at, |d, at| d.child(div().text_color(c(META)).child(format!("· {}", countdown(at).to_lowercase()))))
+                .when_some(lib.retry_at, |d, at| d.child(div().font_features(tabular()).text_color(c(META)).child(format!("· {}", countdown(at).to_lowercase()))))
                 .child(text_action("partial-retry", "Try again", true, Box::new(cx.listener(|this, _, _, cx| this.load_library(cx)))).ml(px(-2.)))
                 .into_any_element(),
         )
