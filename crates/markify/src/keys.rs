@@ -22,8 +22,9 @@
 //! | ⌘F | search |
 //! | / | filter the library |
 //! | ⌘J | go to the playing song in its album or playlist |
-//! | ⌘L ⌘1 | library / home |
-//! | esc ⌘[ | close what's open, else back |
+//! | ⌘1 ⌘2 ⌘3 | home / search / library (the sidebar's order); ⌘L library |
+//! | esc | close what's open, else back |
+//! | ⌘[ ⌘] | back / forward |
 
 use crate::app::*;
 use crate::interact::*;
@@ -68,6 +69,7 @@ gpui_kit::actions!(
         ZoomOut,
         ZoomReset,
         RevealPlaying,
+        GoBack,
     ]
 );
 
@@ -124,7 +126,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-l", GoLibrary, k),
         KeyBinding::new("cmd-j", RevealPlaying, k),
         KeyBinding::new("cmd-1", GoHome, k),
-        KeyBinding::new("cmd-[", Back, k),
+        // The sidebar's order: Home, Search, Library
+        KeyBinding::new("cmd-2", FocusSearch, k),
+        KeyBinding::new("cmd-3", GoLibrary, k),
+        KeyBinding::new("cmd-[", GoBack, k),
         KeyBinding::new("cmd-]", Forward, k),
         KeyBinding::new("escape", Back, k),
         KeyBinding::new("q", ToggleQueue, k),
@@ -215,6 +220,11 @@ impl MarkifyApp {
             if !this.stand_down(w, cx) {
                 this.send(Command::Seek(this.now.position_ms().saturating_sub(10_000)))
             }
+        }))
+        // ⌘[ is history only (esc closes what's open first): like ⌘]
+        .on_action(cx.listener(|this, _: &GoBack, w, cx| {
+            this.close_overlays(w, cx);
+            this.go_back(cx)
         }))
         .on_action(cx.listener(|this, _: &Forward, w, cx| {
             this.close_overlays(w, cx);
