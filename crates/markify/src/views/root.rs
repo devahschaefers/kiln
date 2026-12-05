@@ -557,6 +557,17 @@ impl MarkifyApp {
             .bg(c(BG))
             .relative()
             .children(bar_layers.into_iter().map(|(t, o)| div().absolute().inset_0().opacity(o).bg(t.bar_fade())))
+            // The tint rises from the art corner: the bar's top edge is BG,
+            // where the page's bottom fade ends, so no line is drawn
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(24.))
+                    .bg(linear_gradient(180., linear_color_stop(c(BG), 0.), linear_color_stop(ca(BG, 0.), 1.))),
+            )
             .child(left)
             .child(center)
             .child(right)
