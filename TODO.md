@@ -38,6 +38,26 @@ Features and ideas. Milestones live in PLAN.md.
 - ~~Unavailable songs (N-P2-8): a touch more legible, and a tooltip saying why.~~ Done.
 - ~~Card play button (N-P2-9): a soft shadow so it holds over bright covers.~~ Already had one.
 
+## Lyrics
+
+- Replace `serde_yaml` (deprecated, unmaintained, no advisory) in `markify-lyrics`. It reads LRCLIB's word-timed lyricsfile. Options: a maintained fork (`serde_norway`, `serde_yaml_ng`), `yaml-rust2`, or a small reader for just the shape LRCLIB serves. Until then `lyricsfile::parse` refuses large or deeply nested documents before the YAML reader sees them.
+- Watch the lyrics follow a real song in a live run. Real lyrics, LRCLIB's word times included, have been seen in the view (`MARKIFY_LYRICS_TRACK`), but over the fixture player's clock, not in time with their own song.
+- Give the core a typed "not found" for spclient reads, so lyrics needn't match librespot's error text (`views/lyrics.rs`, `NOT_FOUND`).
+- Look at the view on an awake display: the line handoff, the drift, the bar's fade. All of it was judged from stills.
+- Measure CPU on an awake display at 60 and 120 Hz. If 120 Hz is too dear, hold the view to 60 frames a second while a synced song plays.
+- A visible mark for the keyboard in the lyrics view. ↓ and ↑ step through lines now, but nothing tells the owner so.
+- The bar repeats the cover and title while it shows over a wide lyrics page. Dropping them from the bar is the lead's file and the owner's call.
+- A close button that appears with the bar. Today it is the mic button, `l` or Esc.
+- A quiet "back to the song" pill while the wheel has moved the page away, and a thin scroll thumb for unsynced text.
+- The seek time on a hovered line.
+- Ease the fill and glow to rest on pause instead of freezing them.
+- Translations and romanization. Spotify's reply carries `transliteratedWords` and `translationLanguages`.
+- Duet sides for real songs. LRCLIB's lyricsfile has no voice field today.
+- Check LRCLIB word times by ear on a few songs and tune `assemble::plausible`.
+- Word-by-word fill for right-to-left lines (Arabic, Hebrew). Today the whole line lights.
+- Letter spacing for the large type, once GPUI can do it.
+- Screenshots of the lyrics ground are 2 MB each because of the grain. Trade them for JPEG if the repo weight matters more than the gradients.
+
 ## From design review round 2 (Opus and Neon)
 
 Done tonight: search match marks (f6a6dd4), search ghost rows (fd7842d), sort-menu check column (712f1d5), header action row (d319589), Liked Songs as a context (63d9412), artist "Show all N" (98f9921), countdown figures and detail contrast (1900fef), veil grounds over the wash (6d7a6e2), setup page layout and bar padding (d424e48), toggle dots (a9b8f40), sidebar foot fade (0143fa6), "+N" on the queue button (b2dac2c).

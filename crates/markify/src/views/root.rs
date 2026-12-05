@@ -90,6 +90,8 @@ impl Render for MarkifyApp {
                 .into_any_element()
         };
         let bar = self.render_bar(cx);
+        // Over lyrics the bar floats on the page and fades while idle (views/lyrics.rs)
+        let bar = if self.lyrics_open { self.immersive_bar(bar, cx) } else { bar };
         // The wash follows the page, crossfading; a loading page keeps the
         // last one until the new page knows its color
         if !matches!(self.page, Page::Loading) || self.lyrics_open {
@@ -864,20 +866,23 @@ impl MarkifyApp {
             .flex()
             .items_center()
             .gap(px(24.))
-            .bg(c(BG))
             .relative()
-            .children(bar_layers.into_iter().map(|(t, o)| div().absolute().inset_0().opacity(o).bg(t.bar_fade())))
-            // The tint rises from the art corner: the bar's top edge is BG,
-            // where the page's bottom fade ends, so no line is drawn
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(24.))
-                    .bg(linear_gradient(180., linear_color_stop(c(BG), 0.), linear_color_stop(ca(BG, 0.), 1.))),
-            )
+            // Over lyrics the bar has no ground of its own: the page shows through
+            .when(!self.lyrics_open, |d| {
+                d.bg(c(BG))
+                    .children(bar_layers.into_iter().map(|(t, o)| div().absolute().inset_0().opacity(o).bg(t.bar_fade())))
+                    // The tint rises from the art corner: the bar's top edge is BG,
+                    // where the page's bottom fade ends, so no line is drawn
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(24.))
+                            .bg(linear_gradient(180., linear_color_stop(c(BG), 0.), linear_color_stop(ca(BG, 0.), 1.))),
+                    )
+            })
             .child(left)
             .child(center)
             .child(right)

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 hearth = { path = "../hearth" }
 markify-core = { path = "../markify-core" }
+markify-lyrics = { path = "../markify-lyrics" }
 markify-library = { path = "../markify-library" }
 # Now Playing in Control Center, the lock screen and AirPods, and the media
 # keys (does nothing on other platforms)

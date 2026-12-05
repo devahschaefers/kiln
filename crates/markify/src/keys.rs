@@ -7,7 +7,7 @@
 //! | ⌘→ ⌘← | next / previous |
 //! | ⇧→ ⇧← | seek ±10 s |
 //! | ⌘↑ ⌘↓ | volume up / down |
-//! | j k ↓ ↑ | move through rows (⇧ extends the selection) |
+//! | j k ↓ ↑ | move through rows (⇧ extends the selection); over lyrics, the next / previous line |
 //! | ↩ | play the row (in the queue: jump to it) |
 //! | ⌥↩ | play next (front of the queue) |
 //! | ⇧↩ | add to queue (back) |
@@ -90,11 +90,44 @@ pub(crate) enum ListKey {
     Palette,
     /// The focused text field (search: ↓ and ↩ reach the first song)
     Field,
-    /// Lyrics cover the page and the queue: the key does nothing, or a song
-    /// would start from a selection nobody can see
+    /// Lyrics cover the page and the queue: ↩ does nothing, or a song would
+    /// start from a selection nobody can see, and ↑ ↓ step through the lines
     Hidden,
     /// The page's rows or the queue's, whichever has the keyboard
     List,
+}
+
+/// Where j / k / ↓ / ↑ (⇧ to extend) go once no field has the keyboard
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum StepKey {
+    /// An open menu's entries
+    Menu,
+    /// The song's lines: lyrics cover the page and the queue
+    Lines,
+    /// Nowhere: ⇧J / ⇧K over lyrics, with no rows in sight to extend over
+    Hidden,
+    /// The queue's rows
+    Queue,
+    /// The page's rows or cards
+    Page,
+}
+
+/// `queue` is whether the queue panel is open and has the keyboard. Under
+/// lyrics it never matters: the panel is hidden with the page.
+pub(crate) fn step_key(menu: bool, lyrics: bool, extend: bool, queue: bool) -> StepKey {
+    if menu {
+        StepKey::Menu
+    } else if lyrics {
+        if extend {
+            StepKey::Hidden
+        } else {
+            StepKey::Lines
+        }
+    } else if queue {
+        StepKey::Queue
+    } else {
+        StepKey::Page
+    }
 }
 
 /// The sidebar row ⌥⌘↑↓ goes to: the next one up or down (none past the
@@ -629,16 +662,27 @@ impl MarkifyApp {
         self.go_back(cx);
     }
 
-    /// j / k (and ⇧ to extend) in whichever list the keyboard is in
+    /// j / k (and ⇧ to extend) in whichever list the keyboard is in; over
+    /// lyrics, j / k through the song's lines
     fn step(&mut self, delta: i32, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // An open menu takes j / k (and ↑↓) first
-        if let Some(menu) = self.context_menu.as_mut() {
-            menu.step(delta);
-            cx.notify();
-            return;
-        }
-        if self.lyrics_open {
-            return;
+        let queue = self.queue_open && self.area == Area::Queue;
+        match step_key(self.context_menu.is_some(), self.lyrics_open, extend, queue) {
+            // An open menu takes j / k (and ↑↓) first
+            StepKey::Menu => {
+                if let Some(menu) = self.context_menu.as_mut() {
+                    menu.step(delta);
+                }
+                cx.notify();
+                return;
+            }
+            // Lyrics cover the page and the queue: the lines move, and no
+            // selection under them does
+            StepKey::Lines => {
+                crate::views::lyrics::step_line(delta > 0, cx);
+                return;
+            }
+            StepKey::Hidden => return,
+            StepKey::Queue | StepKey::Page => {}
         }
         if self.typing(window, cx) {
             window.focus(&self.focus, cx);
@@ -691,7 +735,8 @@ impl MarkifyApp {
     }
 
     /// ↓ / ↑: the palette's list while it's open; from the search field,
-    /// down into the results; otherwise like j / k
+    /// down into the results; otherwise like j / k (over lyrics too: the
+    /// next / previous line)
     fn arrow(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
         // An open menu takes ↑↓ even while a field has the keyboard
         if self.palette.is_none() && self.menu_key(delta, window, cx) {
@@ -705,7 +750,11 @@ impl MarkifyApp {
                 cx.notify();
                 return;
             }
-            ListKey::Hidden => return,
+            // `step` sends these to the lyrics' lines, never to a row
+            ListKey::Hidden => {
+                self.step(delta, false, window, cx);
+                return;
+            }
             ListKey::Field | ListKey::List => {}
         }
         if self.typing(window, cx) {
@@ -848,7 +897,7 @@ impl MarkifyApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{list_key, moved_rows, ListKey};
+    use super::{list_key, moved_rows, step_key, ListKey, StepKey};
 
     #[test]
     fn queue_keys_with_nothing_picked_use_the_cursor_or_do_nothing() {
@@ -919,5 +968,34 @@ mod tests {
         // A field with the keyboard keeps its keys
         assert_eq!(list_key(false, true, true), ListKey::Field);
         assert_eq!(list_key(false, false, false), ListKey::List);
+    }
+
+    #[test]
+    fn j_k_and_the_arrows_over_lyrics_step_lines_and_nothing_under_them() {
+        // ↓ ↑ over lyrics get as far as `step` (see `arrow`), where j / k start
+        assert_eq!(list_key(false, false, true), ListKey::Hidden);
+        // There they go to the lines, wherever the keyboard was when lyrics
+        // opened: the page, or the queue panel now hidden with it
+        for queue in [false, true] {
+            assert_eq!(step_key(false, true, false, queue), StepKey::Lines);
+            // ⇧J / ⇧K (⇧↓ / ⇧↑) have nothing to extend over
+            assert_eq!(step_key(false, true, true, queue), StepKey::Hidden);
+        }
+        // Only `Page` and `Queue` move a selection, and lyrics rule both out,
+        // so the page's rows and the queue's stay as they were
+        for menu in [false, true] {
+            for extend in [false, true] {
+                for queue in [false, true] {
+                    let to = step_key(menu, true, extend, queue);
+                    assert!(!matches!(to, StepKey::Page | StepKey::Queue), "{to:?} under lyrics");
+                }
+            }
+        }
+        // A menu open over lyrics (the bar's song) still takes the keys first
+        assert_eq!(step_key(true, true, false, false), StepKey::Menu);
+        // With lyrics shut, the rows as before
+        assert_eq!(step_key(false, false, false, false), StepKey::Page);
+        assert_eq!(step_key(false, false, true, true), StepKey::Queue);
+        assert_eq!(step_key(true, false, false, true), StepKey::Menu);
     }
 }
