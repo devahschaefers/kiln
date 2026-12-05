@@ -169,7 +169,7 @@ impl MarkifyApp {
             .map(|&sort| {
                 let label = if sort == current { format!("✓  {}", sort.label(tab)) } else { format!("    {}", sort.label(tab)) };
                 MenuEntry::Item(
-                    label.into(),
+                    label,
                     None,
                     std::rc::Rc::new(move |this: &mut MarkifyApp, _: &mut Window, cx: &mut Context<MarkifyApp>| {
                         this.lib_view.sorts[tab_index(tab)] = sort;
