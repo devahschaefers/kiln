@@ -268,8 +268,8 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .when(row.unavailable, |d| d.opacity(0.55).tooltip(crate::widgets::tip("Not available in your country")))
         .group(ROW_GROUP)
         .when(block, |d| d.bg(ca(ACCENT, if row.cursor { 0.17 } else { 0.11 })))
-        .when(!block && row.cursor, |d| d.bg(c(HOVER_STRONG)))
-        .when(!block && !row.cursor, |d| d.hover(|s| s.bg(c(ROW))))
+        .when(!block && row.cursor, |d| d.bg(veil(HOVER_STRONG)))
+        .when(!block && !row.cursor, |d| d.hover(|s| s.bg(veil(ROW))))
         .child(lead)
         .child(text)
         .child(div().w(px(10.)).flex_none())
@@ -328,7 +328,7 @@ pub fn cover_card(
         .gap(px(3.))
         .rounded(px(10.))
         .cursor_pointer()
-        .hover(|s| s.bg(c(ROW)))
+        .hover(|s| s.bg(veil(ROW)))
         .child(div().mb(px(9.)).child(if round { artist_picture(image, fallback, size) } else { artwork(image, fallback, size) }))
         .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).when(round, |d| d.text_center()).child(title.into()))
         .child(div().truncate().text_size(px(12.5)).text_color(c(META)).when(round, |d| d.text_center()).child(subtitle.into()))
@@ -348,7 +348,7 @@ pub fn toggle_button(id: impl Into<ElementId>, icon: &'static str, size: f32, on
         .size(px(size))
         .rounded(px(8.))
         .cursor_pointer()
-        .hover(|s| s.bg(c(HOVER)))
+        .hover(|s| s.bg(veil(HOVER)))
         .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if on { ACCENT } else { QUIET })))
 }
 
@@ -362,7 +362,7 @@ pub fn transport_button(id: impl Into<ElementId>, icon: &'static str, size: f32,
         .size(px(size))
         .rounded(px(8.))
         .cursor_pointer()
-        .hover(|s| s.bg(c(HOVER)))
+        .hover(|s| s.bg(veil(HOVER)))
         .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if active { ACCENT } else { MUTED })))
 }
 
@@ -487,9 +487,9 @@ pub fn nav_item(id: impl Into<ElementId>, icon: &'static str, label: impl Into<S
         .rounded(px(8.))
         .cursor_pointer()
         .text_size(px(14.))
-        .when(active, |d| d.bg(c(HOVER)).text_color(c(INK)).font_weight(FontWeight::MEDIUM))
+        .when(active, |d| d.bg(veil(HOVER)).text_color(c(INK)).font_weight(FontWeight::MEDIUM))
         .when(!active, |d| d.text_color(c(DIM)))
-        .hover(|s| s.bg(c(HOVER)).text_color(c(INK)))
+        .hover(|s| s.bg(veil(HOVER)).text_color(c(INK)))
         .child(
             div()
                 .flex_none()
@@ -523,8 +523,8 @@ pub fn sidebar_playlist(
         .rounded(px(7.))
         .cursor_pointer()
         .text_size(px(13.5))
-        .when(active, |d| d.bg(c(HOVER)))
-        .hover(|s| s.bg(c(HOVER)))
+        .when(active, |d| d.bg(veil(HOVER)))
+        .hover(|s| s.bg(veil(HOVER)))
         .child(artwork(image, fallback, 26.))
         .child(
             div()

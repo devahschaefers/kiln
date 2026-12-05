@@ -793,7 +793,9 @@ impl MarkifyApp {
             .flex_none()
             .w(px(QUEUE_PANEL))
             .h_full()
-            .bg(c(PANEL))
+            // A veil, so the cover's wash runs on under the panel instead of
+            // stopping at a hard edge (the bottom, over plain BG, is PANEL)
+            .bg(veil(PANEL))
             .flex()
             .flex_col()
             .on_click(cx.listener(|this, _, _, cx| {
@@ -999,8 +1001,8 @@ fn liked_row(active: bool, playing: bool, cover: AnyElement) -> Stateful<Div> {
         .rounded(px(7.))
         .cursor_pointer()
         .text_size(px(13.5))
-        .when(active, |d| d.bg(c(HOVER)))
-        .hover(|s| s.bg(c(HOVER)))
+        .when(active, |d| d.bg(veil(HOVER)))
+        .hover(|s| s.bg(veil(HOVER)))
         .child(cover)
         .child(div().flex_1().min_w_0().truncate().text_color(c(if active || playing { INK } else { MUTED })).child("Liked Songs"))
         // Playing from Liked Songs: the speaker, as on the other playlists
