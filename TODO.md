@@ -57,7 +57,7 @@ Features and ideas. Milestones live in PLAN.md.
 Done tonight: search match marks (f6a6dd4), search ghost rows (fd7842d), sort-menu check column (712f1d5), header action row (d319589), Liked Songs as a context (63d9412), artist "Show all N" (98f9921), countdown figures and detail contrast (1900fef), veil grounds over the wash (6d7a6e2), setup page layout and bar padding (d424e48), toggle dots (a9b8f40), sidebar foot fade (0143fa6), "+N" on the queue button (b2dac2c).
 
 Still open:
-- Search: pre-select row 0 so ↩ / ⌥↩ / ⇧↩ work straight from the field (Neon P2-10). It needs the field to hand j/k and ↩ to the list without losing typing.
+- ~~Search: ↩ / ⌥↩ / ⇧↩ act on the first song straight from the field (Neon P2-10).~~ Done (they did once Spotify answered; now also for liked matches, 9adc686). Still open: a visible cue on the row ↩ will hit.
 - Search icon in the accent while the field has focus (Neon P2-10). `render_search` gets no `Window`, so the focus check needs plumbing.
 - Setup page controls ("Add key", "Pair") once Soloist's real steps are known (Opus P1-10, the owner's question 3).
 - Queue rows: Neon's note that a mouse-played row keeps its cursor slab. Music.app does the same (the clicked row stays selected), so left as is.

@@ -64,10 +64,16 @@ pub struct Marks {
 
 /// `text` with `ranges` marked in INK, semibold (a search's matches)
 pub fn marked_text(text: SharedString, ranges: Vec<std::ops::Range<usize>>) -> AnyElement {
+    marked(text, ranges, true)
+}
+
+/// `marked_text`, or (`ink` false) semibold in the text's own color, for a
+/// title already in the accent
+fn marked(text: SharedString, ranges: Vec<std::ops::Range<usize>>, ink: bool) -> AnyElement {
     if ranges.is_empty() {
         return text.into_any_element();
     }
-    let style = HighlightStyle { color: Some(c(INK).into()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+    let style = HighlightStyle { color: ink.then(|| c(INK).into()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
     StyledText::new(text).with_highlights(ranges.into_iter().map(|r| (r, style))).into_any_element()
 }
 
@@ -211,7 +217,7 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
                 .text_size(px(14.5))
                 .line_height(px(19.))
                 .text_color(title_color)
-                .child(marked_text(row.title, title_marks)),
+                .child(marked(row.title, title_marks, !row.playing)),
         )
         .when(row.explicit, |d| d.child(explicit_mark()))
         .when(row.compact && !row.artists.is_empty(), |d| {
