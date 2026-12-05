@@ -271,6 +271,7 @@ impl MarkifyApp {
             playing: self.now.playing && !self.now.loading,
             fixture: matches!(self.mode, Mode::Fixture),
             player: self.player.clone(),
+            holding: self.sliding.is_some(),
         };
         view.update(cx, |v, cx| v.sync(state, cx));
         view.into_any_element()
@@ -295,6 +296,8 @@ struct Synced {
     playing: bool,
     fixture: bool,
     player: Player,
+    /// A slider in the bar is being dragged
+    holding: bool,
 }
 
 enum Load {
@@ -581,8 +584,12 @@ impl LyricsView {
     /// What the app knows, on every render: the track, its cover, where the
     /// player is
     fn sync(&mut self, state: Synced, cx: &mut Context<Self>) {
-        let Synced { track, cover, poster, position_ms, playing, fixture, player } = state;
+        let Synced { track, cover, poster, position_ms, playing, fixture, player, holding } = state;
         let now = self.now();
+        // The bar doesn't leave from under a held slider
+        if holding {
+            self.last_input = now;
+        }
         self.frame_started = Instant::now();
         let dt = ((now - self.last_sync) as f32).clamp(0.0, 0.1);
         // Opened (again): the bar is there to begin with
