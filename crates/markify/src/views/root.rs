@@ -603,30 +603,51 @@ impl MarkifyApp {
                         children.push(self.queue_row(Some(now.manual + k), t, cx));
                     }
                 }
-                if self.area == Area::Queue && !now.upcoming.is_empty() {
-                    children.push(
-                        div()
-                            .mt(px(20.))
-                            .flex()
-                            .flex_wrap()
-                            .gap_x(px(14.))
-                            .gap_y(px(4.))
-                            .children(["↩ play", "⌥↑⌥↓ move", "⌫ remove", "⌘Z undo"].map(key_hint))
-                            .into_any_element(),
-                    );
-                }
             }
         }
+        // The keys, pinned under the list while the queue has the keyboard
+        // (a long queue would scroll them out of sight)
+        let footer = (self.area == Area::Queue && !now.upcoming.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .relative()
+                .px(px(20.))
+                .pt(px(10.))
+                .pb(px(14.))
+                .bg(c(PANEL))
+                .flex()
+                .flex_wrap()
+                .gap_x(px(14.))
+                .gap_y(px(4.))
+                // The list fades out above the keys instead of being cut
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(-24.))
+                        .h(px(24.))
+                        .bg(linear_gradient(180., linear_color_stop(ca(PANEL, 0.), 0.), linear_color_stop(c(PANEL), 1.))),
+                )
+                .children(["↩ play", "⌥↑/↓ move", "⌫ remove", "⌘Z undo"].map(key_hint))
+        });
+        let list = div()
+            .id("queue-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pt(px(DRAG_BAND + PAGE_TOP))
+            .px(px(20.))
+            .pb(px(24.))
+            .flex()
+            .flex_col()
+            .children(children);
         div()
             .id("queue-panel")
             .flex_none()
             .w(px(QUEUE_PANEL))
             .h_full()
             .bg(c(PANEL))
-            .overflow_y_scroll()
-            .pt(px(DRAG_BAND + PAGE_TOP))
-            .px(px(20.))
-            .pb(px(24.))
             .flex()
             .flex_col()
             .on_click(cx.listener(|this, _, _, cx| {
@@ -636,7 +657,8 @@ impl MarkifyApp {
             // Songs dragged from a page land at the end
             .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
             .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.clone(), None, cx)))
-            .children(children)
+            .child(list)
+            .children(footer)
             .into_any_element()
     }
 
