@@ -201,7 +201,7 @@ pub fn layout(lyrics: &Lyrics, column: f32, size: f32, window: &Window) -> Page 
             let h = (size * 0.9).round();
             Block { rows: Vec::new(), size, row_h: h, height: h, gap: 0.0, side: Side::Left, kind: LineKind::Interlude }
         } else {
-            block(line, synced, lyrics.estimated_words, size, max, window)
+            block(line, synced, line.estimated || lyrics.estimated_words, size, max, window)
         };
         b.gap = match (blocks.is_empty(), b.kind) {
             (true, _) => 0.0,

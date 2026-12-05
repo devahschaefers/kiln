@@ -10,6 +10,8 @@ anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# LRCLIB's word-timed "lyricsfile" is YAML
+serde_yaml = "0.9"
 ureq = { version = "2", optional = true }
 # Only for the live check (`--features live --example live_check`): the
 # owner's own session, read-only

@@ -6,7 +6,7 @@
 //! read-only.
 
 use crate::assemble::assemble;
-use crate::model::{Lyrics, SyncKind};
+use crate::model::{LineKind, Lyrics, SyncKind};
 use crate::{lrc, spotify};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -206,6 +206,22 @@ struct LrclibRecord {
     plain_lyrics: Option<String>,
     #[serde(default)]
     synced_lyrics: Option<String>,
+    /// Some records time every word; those say so here and carry the times
+    /// in `lyricsfile` (see [`crate::lyricsfile`])
+    #[serde(default)]
+    has_word_sync: Option<bool>,
+    #[serde(default)]
+    lyricsfile: Option<String>,
+}
+
+impl LrclibRecord {
+    fn has_synced(&self) -> bool {
+        self.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
+    }
+
+    fn has_words(&self) -> bool {
+        self.has_word_sync == Some(true) && self.lyricsfile.as_deref().is_some_and(|s| !s.trim().is_empty())
+    }
 }
 
 impl<H: Http> Lrclib<H> {
@@ -243,6 +259,21 @@ impl<H: Http> Lrclib<H> {
         let duration = Some(query.duration_ms).filter(|d| *d > 0);
         let synced = record.synced_lyrics.as_deref().filter(|s| !s.trim().is_empty());
         let plain = record.plain_lyrics.as_deref().filter(|s| !s.trim().is_empty());
+        // Word timing, when the record has it and it reads
+        let word_timed = record.lyricsfile.as_deref().filter(|_| record.has_words()).and_then(|doc| match crate::lyricsfile::parse(doc, "LRCLIB") {
+            Ok(raw) if raw.sync == SyncKind::Word => Some(raw),
+            Ok(_) => None,
+            Err(e) => {
+                log::debug!("lyrics: LRCLIB lyricsfile: {e:#}");
+                None
+            }
+        });
+        if let Some(raw) = word_timed {
+            let lyrics = assemble(raw, duration);
+            if !lyrics.lines.is_empty() {
+                return Some(lyrics);
+            }
+        }
         let raw = match (synced, plain) {
             (Some(s), _) => lrc::parse(s, "LRCLIB"),
             (None, Some(p)) => lrc::parse_plain(p, "LRCLIB"),
@@ -289,7 +320,7 @@ impl<H: Http> LyricsSource for Lrclib<H> {
         let best = records
             .into_iter()
             .filter(|r| query.duration_ms == 0 || (r.duration - want).abs() <= 2.5)
-            .max_by_key(|r| (r.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty()), r.plain_lyrics.is_some()));
+            .max_by_key(|r| (r.has_words(), r.has_synced(), r.plain_lyrics.is_some()));
         Ok(best.and_then(|r| self.lyrics_of(r, query)))
     }
 }
@@ -302,6 +333,27 @@ fn rank(l: &Lyrics) -> u8 {
         SyncKind::Line => 2,
         SyncKind::Unsynced => 1,
     }
+}
+
+/// Line starts of two sources within this of each other are the same line
+const SAME_LINE_MS: u32 = 700;
+
+/// Whether `other` is timed against the same recording as `reference`: most
+/// of its lines start where one of the reference's does. A radio edit or a
+/// remaster with a longer intro fails this, and its finer timing would be
+/// finely wrong.
+pub fn same_recording(reference: &Lyrics, other: &Lyrics) -> bool {
+    if !reference.is_synced() || !other.is_synced() {
+        return true;
+    }
+    let starts: Vec<u32> = reference.lines.iter().filter(|l| !l.is_interlude()).map(|l| l.start).collect();
+    let mut total = 0;
+    let mut near = 0;
+    for l in other.lines.iter().filter(|l| l.kind == LineKind::Lead) {
+        total += 1;
+        near += starts.iter().any(|s| s.abs_diff(l.start) <= SAME_LINE_MS) as usize;
+    }
+    total == 0 || starts.is_empty() || near * 10 >= total * 6
 }
 
 /// Sources in order of preference. The first one that gives lyrics at least
@@ -336,7 +388,9 @@ impl LyricsSource for Chain {
         for source in &self.sources {
             match source.fetch(query) {
                 Ok(Some(l)) => {
-                    let better = best.as_ref().is_none_or(|b| rank(&l) > rank(b));
+                    // Finer timing only replaces what an earlier source
+                    // gave when the two are timed against the same recording
+                    let better = best.as_ref().is_none_or(|b| rank(&l) > rank(b) && same_recording(b, &l));
                     if better {
                         best = Some(l);
                     }
@@ -364,7 +418,7 @@ impl LyricsSource for Chain {
 
 /// Bump when [`Lyrics`] or the way it is assembled changes, so old files
 /// are fetched again
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 /// A track without lyrics is asked about again after a day
 const MISS_TTL: Duration = Duration::from_secs(24 * 3600);
 /// Found lyrics are refreshed after a month (sources add timing over time)
@@ -563,6 +617,62 @@ mod tests {
             "https://lrclib.net/api/get?track_name=Harbor%20%26%20Lights&artist_name=The%20Tidewaters&album_name=Low%20Tide&duration=181"
         );
         assert!(asked[0].1.contains(&("User-Agent".into(), "test/0".into())));
+    }
+
+    #[test]
+    fn lrclib_word_timed_record() {
+        // serde_json escapes the YAML for the record
+        let file = "version: '1.0'\nlines:\n- text: Tide out, boots on\n  start_ms: 1000\n  end_ms: 4000\n  words:\n  - text: 'Tide '\n    start_ms: 1000\n  - text: 'out, '\n    start_ms: 1500\n  - text: 'boots '\n    start_ms: 2400\n  - text: on\n    start_ms: 2900\n";
+        let record = |word_sync: bool, file: &str| {
+            serde_json::json!({
+                "id": 1, "duration": 181, "instrumental": false, "hasWordSync": word_sync, "lyricsfile": file,
+                "plainLyrics": "Tide out, boots on", "syncedLyrics": "[00:01.00] Tide out, boots on\n[00:04.00] "
+            })
+            .to_string()
+        };
+        let fetch = |body: String| {
+            let body: &'static str = Box::leak(body.into_boxed_str());
+            let http = FakeHttp { routes: vec![("api/get", 200, body)], ..Default::default() };
+            Lrclib::new(&http, "test/0").fetch(&query()).unwrap().unwrap()
+        };
+        let l = fetch(record(true, file));
+        assert_eq!(l.sync, SyncKind::Word);
+        assert!(!l.estimated_words);
+        let words = &l.lines[0].words;
+        assert_eq!(words.iter().map(|w| (w.text.as_str(), w.start)).collect::<Vec<_>>(), [("Tide", 1000), ("out,", 1500), ("boots", 2400), ("on", 2900)]);
+
+        // Not marked word-synced, or a file that doesn't read: the LRC text
+        assert_eq!(fetch(record(false, file)).sync, SyncKind::Line);
+        assert_eq!(fetch(record(true, ": : [")).sync, SyncKind::Line);
+    }
+
+    #[test]
+    fn finer_timing_must_fit_the_same_recording() {
+        let lines = |offset: u32, sync: SyncKind| {
+            let mut raw = crate::assemble::Raw::new(sync, "x");
+            for i in 0..8u32 {
+                let start = offset + i * 4000;
+                let words = if sync == SyncKind::Word { vec![crate::Word::new("la", start, start + 900), crate::Word::new("la", start + 1000, start + 1900)] } else { Vec::new() };
+                raw.lines.push(crate::assemble::RawLine { start: Some(start), end: Some(start + 3500), text: "la la".into(), words, ..Default::default() });
+            }
+            assemble(raw, None)
+        };
+        let reference = lines(10_000, SyncKind::Line);
+        assert!(same_recording(&reference, &lines(10_300, SyncKind::Word)), "a third of a second apart is the same take");
+        assert!(!same_recording(&reference, &lines(12_000, SyncKind::Word)), "two seconds apart is another edit");
+
+        struct Has(Lyrics);
+        impl LyricsSource for Has {
+            fn name(&self) -> &str {
+                "has"
+            }
+            fn fetch(&self, _: &TrackQuery) -> Result<Option<Lyrics>> {
+                Ok(Some(self.0.clone()))
+            }
+        }
+        let chain = |other: Lyrics| Chain::new(vec![Box::new(Has(reference.clone())), Box::new(Has(other))]).enough(SyncKind::Word).fetch(&query()).unwrap().unwrap();
+        assert_eq!(chain(lines(10_300, SyncKind::Word)).sync, SyncKind::Word);
+        assert_eq!(chain(lines(12_000, SyncKind::Word)).sync, SyncKind::Line);
     }
 
     #[test]

@@ -12,8 +12,14 @@ use markify_lyrics::source::{Http, Lrclib, LyricsSource, SpclientHttp, Spotify, 
 use markify_lyrics::{LineKind, Lyrics};
 use std::path::PathBuf;
 
-/// Well-known tracks, by id (titles come from the Web API)
-const DEFAULT_TRACKS: &[&str] = &["4PTG3Z6ehGkBFwjybzWkR8", "0VjIjW4GlUZAMYd2vXMi3b", "7tFiyTwD0nx5a1eklYtX2J", "2Fxmhks0bxGSBdJ92vM42m"];
+/// Well-known tracks: id, then title, artist, album and length in seconds
+/// for when the Web API is rate limited (it often is during a night run)
+const DEFAULT_TRACKS: &[(&str, &str, &str, &str, u32)] = &[
+    ("4PTG3Z6ehGkBFwjybzWkR8", "Never Gonna Give You Up", "Rick Astley", "Whenever You Need Somebody", 213),
+    ("0VjIjW4GlUZAMYd2vXMi3b", "Blinding Lights", "The Weeknd", "After Hours", 200),
+    ("7tFiyTwD0nx5a1eklYtX2J", "Bohemian Rhapsody", "Queen", "A Night at the Opera", 354),
+    ("2Fxmhks0bxGSBdJ92vM42m", "bad guy", "Billie Eilish", "WHEN WE ALL FALL ASLEEP, WHERE DO WE GO?", 194),
+];
 
 fn credentials_dir() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").context("no HOME")?;
@@ -34,7 +40,12 @@ fn describe(l: &Lyrics) -> String {
         count(LineKind::Interlude),
         words,
         syllables,
-        if l.estimated_words { ", word times estimated" } else { "" },
+        if l.estimated_words {
+            ", word times estimated".to_string()
+        } else {
+            let sung = l.lines.iter().filter(|x| !x.is_interlude());
+            format!(", {} of {} lines keep the source's word times", sung.clone().filter(|x| !x.estimated).count(), sung.count())
+        },
         span.map(|(a, b)| format!("{:.1}s–{:.1}s", a as f64 / 1000.0, b as f64 / 1000.0)).unwrap_or_else(|| "no times".into()),
         l.language,
         if l.colors.is_some() { " · colors" } else { "" },
@@ -94,7 +105,7 @@ fn main() -> Result<()> {
         bail!("set MARKIFY_LIVE=1 to talk to Spotify and LRCLIB");
     }
     let ids: Vec<String> = std::env::args().skip(1).collect();
-    let ids: Vec<String> = if ids.is_empty() { DEFAULT_TRACKS.iter().map(|s| s.to_string()).collect() } else { ids };
+    let ids: Vec<String> = if ids.is_empty() { DEFAULT_TRACKS.iter().map(|t| t.0.to_string()).collect() } else { ids };
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let dir = credentials_dir()?;
@@ -134,6 +145,16 @@ fn main() -> Result<()> {
             }
         }
 
+        if query.title.is_empty() {
+            if let Some((_, title, artist, album, seconds)) = DEFAULT_TRACKS.iter().find(|t| t.0 == id) {
+                query.title = title.to_string();
+                query.artist = artist.to_string();
+                query.album = album.to_string();
+                query.duration_ms = seconds * 1000;
+                println!("  using built-in metadata: \"{title}\" by {artist} ({seconds}s)");
+            }
+        }
+
         // 1. Through the session's own spclient
         let spotify_id = SpotifyId::from_base62(id).map_err(|e| anyhow::anyhow!("bad id {id}: {e}"))?;
         let via_session = |_: &str| -> Result<Option<Vec<u8>>> {
@@ -148,8 +169,9 @@ fn main() -> Result<()> {
             Ok(None) => println!("  spotify raw: none (404)"),
             Err(e) => println!("  spotify raw: {e:#}"),
         }
-        match Spotify(via_session).fetch(&query) {
-            Ok(Some(l)) => println!("  spotify (session): {}", describe(&l)),
+        let from_spotify = Spotify(via_session).fetch(&query);
+        match &from_spotify {
+            Ok(Some(l)) => println!("  spotify (session): {}", describe(l)),
             Ok(None) => println!("  spotify (session): no lyrics"),
             Err(e) => println!("  spotify (session): error: {e:#}"),
         }
@@ -170,7 +192,12 @@ fn main() -> Result<()> {
             continue;
         }
         match Lrclib::new(Ureq::default(), user_agent.clone()).fetch(&query) {
-            Ok(Some(l)) => println!("  lrclib: {}", describe(&l)),
+            Ok(Some(l)) => {
+                println!("  lrclib: {}", describe(&l));
+                if let Ok(Some(s)) = &from_spotify {
+                    println!("  timed against the same recording as Spotify's: {}", markify_lyrics::source::same_recording(s, &l));
+                }
+            }
             Ok(None) => println!("  lrclib: no lyrics"),
             Err(e) => println!("  lrclib: error: {e:#}"),
         }
@@ -186,9 +213,46 @@ fn main() -> Result<()> {
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&r.body) {
                 let keys: Vec<&str> = v.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
                 println!("  lrclib record: HTTP {} · keys {:?} · hasWordSync {}", r.status, keys, v["hasWordSync"]);
+                // Every key the file uses, so a field the reader doesn't know shows up
+                if let Some(Ok(doc)) = v["lyricsfile"].as_str().map(serde_yaml::from_str::<serde_yaml::Value>) {
+                    let mut keys: [std::collections::BTreeSet<String>; 3] = Default::default();
+                    let names = |v: &serde_yaml::Value, into: &mut std::collections::BTreeSet<String>| {
+                        if let Some(m) = v.as_mapping() {
+                            into.extend(m.keys().filter_map(|k| k.as_str().map(str::to_string)));
+                        }
+                    };
+                    names(&doc, &mut keys[0]);
+                    for line in doc.get("lines").and_then(|l| l.as_sequence()).into_iter().flatten() {
+                        names(line, &mut keys[1]);
+                        for word in line.get("words").and_then(|w| w.as_sequence()).into_iter().flatten() {
+                            names(word, &mut keys[2]);
+                        }
+                    }
+                    println!("  lyricsfile keys: top {:?} · line {:?} · word {:?}", keys[0], keys[1], keys[2]);
+                }
                 if std::env::var("MARKIFY_LIVE_SHAPES").is_ok() {
                     if let Some(doc) = v["lyricsfile"].as_str() {
                         println!("  lyricsfile shape:\n{}", yaml_shape(doc, 40));
+                    }
+                }
+            }
+        }
+        // The candidates: how many are synced, how many carry word timing
+        let url = format!(
+            "https://lrclib.net/api/search?track_name={}&artist_name={}",
+            markify_lyrics::source::encode(&query.title),
+            markify_lyrics::source::encode(&query.artist)
+        );
+        if let Ok(r) = http.get(&url, &[("User-Agent", &user_agent)]) {
+            if let Ok(serde_json::Value::Array(records)) = serde_json::from_slice::<serde_json::Value>(&r.body) {
+                let synced = records.iter().filter(|v| v["syncedLyrics"].as_str().is_some_and(|s| !s.is_empty())).count();
+                let enhanced = records.iter().filter(|v| v["syncedLyrics"].as_str().is_some_and(|s| s.contains("> ") || s.contains("]<"))).count();
+                let word = records.iter().filter(|v| v["hasWordSync"].as_bool() == Some(true)).count();
+                let files = records.iter().filter(|v| v["lyricsfile"].as_str().is_some_and(|s| !s.is_empty())).count();
+                println!("  lrclib search: {} records · {synced} synced · {enhanced} with inline word stamps · {word} hasWordSync · {files} with a lyricsfile", records.len());
+                if std::env::var("MARKIFY_LIVE_SHAPES").is_ok() {
+                    if let Some(doc) = records.iter().filter(|v| v["hasWordSync"].as_bool() == Some(true)).find_map(|v| v["lyricsfile"].as_str()) {
+                        println!("  word-synced lyricsfile shape:\n{}", yaml_shape(doc, 60));
                     }
                 }
             }

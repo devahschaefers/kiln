@@ -110,6 +110,10 @@ pub struct Line {
     pub side: Side,
     #[serde(default)]
     pub kind: LineKind,
+    /// The word times were worked out from the line's span, not given by
+    /// the source
+    #[serde(default)]
+    pub estimated: bool,
 }
 
 impl Line {
@@ -207,7 +211,7 @@ mod tests {
     use super::*;
 
     fn line(start: u32, end: u32, kind: LineKind) -> Line {
-        Line { start, end, text: "x".into(), words: vec![], side: Side::Left, kind }
+        Line { start, end, text: "x".into(), words: vec![], side: Side::Left, kind, estimated: false }
     }
 
     #[test]

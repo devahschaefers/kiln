@@ -34,6 +34,8 @@ const PLAIN: f32 = 0.82;
 /// estimates
 const FEATHER: f32 = 0.42;
 const FEATHER_ESTIMATED: f32 = 0.75;
+/// Glow on lines whose word times are estimated
+const GLOW_ESTIMATED: f32 = 0.6;
 /// The glow: copies of the word on rings around it, as (radius in ems,
 /// alpha per copy, copies). Close rings are few and faint so the word isn't
 /// thickened; the far ones carry the light out to about a quarter em.
@@ -65,11 +67,15 @@ fn quantize(size: f32) -> f32 {
 }
 
 /// What one frame needs to know to paint a line
+#[derive(Clone, Copy)]
 struct Frame {
     /// Track position, ms
     t: f64,
     synced: bool,
+    /// Width of the fill's soft edge, in ems
     feather: f32,
+    /// How strongly sung words glow, 0..=1
+    glow: f32,
     /// The text column
     left: f32,
     right: f32,
@@ -90,7 +96,8 @@ pub fn page(view: &mut LyricsView, lyrics: &Lyrics, bounds: Bounds<Pixels>, hitb
     let frame = Frame {
         t,
         synced: lyrics.is_synced(),
-        feather: if lyrics.estimated_words { FEATHER_ESTIMATED } else { FEATHER },
+        feather: FEATHER,
+        glow: 1.0,
         left: f32::from(bounds.origin.x) + col_x,
         right: f32::from(bounds.origin.x) + col_x + column,
         top: bounds.origin.y.into(),
@@ -121,6 +128,9 @@ pub fn page(view: &mut LyricsView, lyrics: &Lyrics, bounds: Bounds<Pixels>, hitb
                 continue;
             }
             let hovered = view.hovered == Some(i) && frame.synced;
+            // Guessed word times get a wider, softer edge and less glow:
+            // the page shouldn't look surer than it is
+            let frame = if line.estimated { Frame { feather: FEATHER_ESTIMATED, glow: GLOW_ESTIMATED, ..frame } } else { frame };
             let rect = paint_line(window, cx, &frame, line, block, top, emph, hovered);
             if frame.synced {
                 view.hits.push((rect, i));
@@ -334,7 +344,7 @@ fn sung(
         glyphs(window, cx, text, font, size, x, y, row_h, dim);
         return;
     }
-    let strength = glow * (bright - dim).max(0.0);
+    let strength = glow * frame.glow * (bright - dim).max(0.0);
     // The glow: the word again, in rings around itself, faint
     let halo = |window: &mut Window, cx: &mut App, strength: f32| {
         if strength <= 0.012 {

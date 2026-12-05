@@ -38,7 +38,7 @@ use markify_core::{Art, Track};
 use markify_lyrics::fixture::{FixtureLyrics, Variant};
 use markify_lyrics::source::{Cached, Chain, Lrclib, LyricsSource, Spotify, SpotifyApi, TrackQuery, Ureq};
 use markify_lyrics::timing::{Clock, Spring};
-use markify_lyrics::Lyrics;
+use markify_lyrics::{Lyrics, SyncKind};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -77,8 +77,20 @@ fn lrclib() -> Lrclib<Ureq> {
     Lrclib::new(Ureq::default(), agent)
 }
 
+/// `MARKIFY_LRCLIB=0` keeps LRCLIB out altogether
 fn lrclib_allowed() -> bool {
     std::env::var("MARKIFY_LRCLIB").map(|v| v != "0").unwrap_or(true)
+}
+
+/// What the chain holds out for. LRCLIB times every word for many well-known
+/// songs and Spotify never does, so by default LRCLIB is asked about each
+/// track whose lyrics are opened. `MARKIFY_LRCLIB=fallback` asks it only
+/// when Spotify has nothing synced.
+fn enough() -> SyncKind {
+    match std::env::var("MARKIFY_LRCLIB").as_deref() {
+        Ok("fallback") => SyncKind::Line,
+        _ => SyncKind::Word,
+    }
 }
 
 fn cached(chain: Chain) -> Arc<dyn LyricsSource> {
@@ -88,16 +100,16 @@ fn cached(chain: Chain) -> Arc<dyn LyricsSource> {
     }
 }
 
-/// The live chain: Spotify's own lyrics through the owner's session first,
-/// LRCLIB only for tracks Spotify has nothing synced for, results cached on
-/// disk under `~/Library/Caches/markify/lyrics`.
+/// The live chain: Spotify's own lyrics through the owner's session, then
+/// LRCLIB for word timing (used only when its lines start where Spotify's
+/// do), results cached on disk under `~/Library/Caches/markify/lyrics`.
 #[allow(dead_code)]
 pub fn live_source(spotify: impl SpotifyApi + 'static) -> Arc<dyn LyricsSource> {
     let mut sources: Vec<Box<dyn LyricsSource>> = vec![Box::new(Spotify(spotify))];
     if lrclib_allowed() {
         sources.push(Box::new(lrclib()));
     }
-    cached(Chain::new(sources))
+    cached(Chain::new(sources).enough(enough()))
 }
 
 fn default_source(fixture: bool) -> Arc<dyn LyricsSource> {
