@@ -73,6 +73,32 @@ gpui_kit::actions!(
 
 pub const KEY_CONTEXT: &str = "Markify";
 
+/// Where a list key (↑ ↓ ↩ ⌥↩ ⇧↩) goes
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum ListKey {
+    /// The command palette's list (it floats over everything, lyrics too)
+    Palette,
+    /// The focused text field (search: ↓ and ↩ reach the first song)
+    Field,
+    /// Lyrics cover the page and the queue: the key does nothing, or a song
+    /// would start from a selection nobody can see
+    Hidden,
+    /// The page's rows or the queue's, whichever has the keyboard
+    List,
+}
+
+pub(crate) fn list_key(palette: bool, typing: bool, lyrics: bool) -> ListKey {
+    if palette {
+        ListKey::Palette
+    } else if typing {
+        ListKey::Field
+    } else if lyrics {
+        ListKey::Hidden
+    } else {
+        ListKey::List
+    }
+}
+
 pub fn bind_keys(cx: &mut App) {
     let k = Some(KEY_CONTEXT);
     cx.bind_keys([
@@ -199,7 +225,8 @@ impl MarkifyApp {
         }))
         .on_action(cx.listener(Self::on_back))
         .on_action(cx.listener(|this, _: &ToggleQueue, w, cx| {
-            if this.stand_down(w, cx) {
+            // The queue panel is hidden under lyrics, as the page is
+            if this.stand_down(w, cx) || this.lyrics_open {
                 return;
             }
             if this.queue_open && this.area == Area::Queue {
@@ -215,7 +242,7 @@ impl MarkifyApp {
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &SwitchArea, w, cx| {
-            if this.stand_down(w, cx) || !this.queue_open {
+            if this.stand_down(w, cx) || this.lyrics_open || !this.queue_open {
                 return;
             }
             this.area = if this.area == Area::Page { Area::Queue } else { Area::Page };
@@ -256,7 +283,7 @@ impl MarkifyApp {
         .on_action(cx.listener(|this, _: &PlayNextKey, w, cx| this.enter(Placement::Next, w, cx)))
         .on_action(cx.listener(|this, _: &AddToQueueKey, w, cx| this.enter(Placement::Last, w, cx)))
         .on_action(cx.listener(|this, _: &SelectAll, w, cx| {
-            if this.stand_down(w, cx) {
+            if this.stand_down(w, cx) || this.lyrics_open {
                 return;
             }
             match this.area {
@@ -274,7 +301,7 @@ impl MarkifyApp {
             }
         }))
         .on_action(cx.listener(|this, _: &RemoveSelected, w, cx| {
-            if this.stand_down(w, cx) {
+            if this.stand_down(w, cx) || this.lyrics_open {
                 return;
             }
             if this.area == Area::Queue {
@@ -354,6 +381,9 @@ impl MarkifyApp {
 
     /// j / k (and ⇧ to extend) in whichever list the keyboard is in
     fn step(&mut self, delta: i32, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lyrics_open {
+            return;
+        }
         if self.typing(window, cx) {
             window.focus(&self.focus, cx);
         }
@@ -379,10 +409,16 @@ impl MarkifyApp {
     /// ↓ / ↑: the palette's list while it's open; from the search field,
     /// down into the results; otherwise like j / k
     fn arrow(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = self.palette.as_mut() {
-            p.move_selection(delta);
-            cx.notify();
-            return;
+        match list_key(self.palette.is_some(), self.typing(window, cx), self.lyrics_open) {
+            ListKey::Palette => {
+                if let Some(p) = self.palette.as_mut() {
+                    p.move_selection(delta);
+                }
+                cx.notify();
+                return;
+            }
+            ListKey::Hidden => return,
+            ListKey::Field | ListKey::List => {}
         }
         if self.typing(window, cx) {
             // Liked songs that match count too: they list first, before Spotify answers
@@ -402,9 +438,13 @@ impl MarkifyApp {
 
     /// ↩ / ⌥↩ / ⇧↩
     fn enter(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
-            self.run_palette(placement, window, cx);
-            return;
+        match list_key(self.palette.is_some(), self.typing(window, cx), self.lyrics_open) {
+            ListKey::Palette => {
+                self.run_palette(placement, window, cx);
+                return;
+            }
+            ListKey::Hidden => return,
+            ListKey::Field | ListKey::List => {}
         }
         if self.typing(window, cx) {
             // In the search field: the first song
@@ -453,12 +493,29 @@ impl MarkifyApp {
     }
 
     fn move_queue_key(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stand_down(window, cx) || self.area != Area::Queue {
+        if self.stand_down(window, cx) || self.lyrics_open || self.area != Area::Queue {
             return;
         }
         let Some(i) = self.queue_sel.cursor else { return };
         let n = self.now.upcoming.len();
         let to = (i as i64 + delta as i64).clamp(0, n.saturating_sub(1) as i64) as usize;
         self.move_queue_item(i, to, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{list_key, ListKey};
+
+    #[test]
+    fn list_keys_stand_down_under_lyrics() {
+        // Lyrics open: ↩ with a row selected (or the queue's cursor) does nothing
+        assert_eq!(list_key(false, false, true), ListKey::Hidden);
+        // The palette still works over lyrics
+        assert_eq!(list_key(true, false, true), ListKey::Palette);
+        assert_eq!(list_key(true, true, true), ListKey::Palette);
+        // A field with the keyboard keeps its keys
+        assert_eq!(list_key(false, true, true), ListKey::Field);
+        assert_eq!(list_key(false, false, false), ListKey::List);
     }
 }
