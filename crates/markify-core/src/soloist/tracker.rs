@@ -370,6 +370,12 @@ impl Tracker {
             Event::TrackChanged { item } => {
                 let near = self.near_end(now_ms);
                 self.set_item(item);
+                // Soloist took the head of its queue; its queue_changed may
+                // come a moment later
+                if self.item.is_some() && self.upcoming.first().is_some_and(|e| Some(&e.item.uri) == self.item.as_ref())
+                {
+                    self.upcoming.remove(0);
+                }
                 self.anchor = Some(Position {
                     position_ms: 0.,
                     timestamp_ms: now_ms,
@@ -419,9 +425,8 @@ impl Tracker {
                 }
             }
             Event::DeviceChanged { is_active, .. } => {
-                let was = self.active;
                 self.active = is_active;
-                if was && !is_active {
+                if !is_active && (self.wanted_is_current() || self.switching) {
                     if let Some(w) = self.want.as_ref().filter(|w| w.play && !w.deferred) {
                         let uri = w.uri.clone();
                         let position_ms = self.position(now_ms).unwrap_or(0);

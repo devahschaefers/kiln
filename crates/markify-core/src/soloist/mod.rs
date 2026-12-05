@@ -20,9 +20,14 @@
 pub mod backend;
 pub mod client;
 pub mod keychain;
+#[cfg(test)]
+pub mod mock;
 pub mod process;
 pub mod protocol;
 pub mod tracker;
+
+#[cfg(test)]
+mod tests;
 
 use std::path::PathBuf;
 

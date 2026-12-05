@@ -100,17 +100,23 @@ impl Shared {
         value
     }
 
-    /// "Not paired" while Soloist isn't even running is the wrong message
+    /// "Not paired" is only true once connected. Before that, Soloist is
+    /// either stuck (say why) or still starting (say nothing: the tracker
+    /// starts the track when the connection comes up).
     fn explain(&self, events: Vec<BackendEvent>) -> Vec<BackendEvent> {
         events
             .into_iter()
-            .map(|e| match e {
+            .filter_map(|e| match e {
                 BackendEvent::Error(m) if m == NOT_PAIRED && !self.connected() => {
-                    BackendEvent::Error(self.health_problem().unwrap_or_else(|| "Soloist is starting".into()))
+                    self.health_problem().filter(|_| self.stuck()).map(BackendEvent::Error)
                 }
-                e => e,
+                e => Some(e),
             })
             .collect()
+    }
+
+    fn stuck(&self) -> bool {
+        self.supervisor.as_ref().is_some_and(|s| s.health().is_stuck())
     }
 }
 
@@ -176,6 +182,9 @@ fn run_link(shared: Arc<Shared>, fixed_port: Option<u16>) {
         *shared.out.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         let events = shared.clone();
         let result = super::client::run(port, &rx, &shared.stop, &mut |event| {
+            if std::env::var_os("MARKIFY_SOLOIST_TRACE").is_some() {
+                eprintln!("[soloist] < {event:?}");
+            }
             events.with(|t| {
                 let (e, c) = t.event(event, now());
                 (e, c, ())
