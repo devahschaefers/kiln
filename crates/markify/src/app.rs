@@ -111,6 +111,8 @@ pub struct MarkifyApp {
     pub library: Library,
     pub route: Route,
     pub history: Vec<Route>,
+    /// Where Back came from, for Forward (cleared by any other navigation)
+    pub forward: Vec<Route>,
     pub page: Page,
     page_seq: u64,
     /// Selection in the page's track list
@@ -133,6 +135,8 @@ pub struct MarkifyApp {
     pub viewport: Size<Pixels>,
     /// Children of the page's scroll container before its first track row
     pub rows_start: usize,
+    /// The back / forward band for the page being drawn (see `page_frame`)
+    pub page_nav: Option<AnyElement>,
     /// Where the progress and volume lines were drawn (for click-to-seek)
     pub progress_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub volume_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -224,6 +228,7 @@ impl MarkifyApp {
             library: Library::default(),
             route: Route::Home,
             history: Vec::new(),
+            forward: Vec::new(),
             page: Page::Static,
             page_seq: 0,
             sel: Selection::default(),
@@ -240,6 +245,7 @@ impl MarkifyApp {
             focus,
             viewport: window.viewport_size(),
             rows_start: 0,
+            page_nav: None,
             progress_bounds: Default::default(),
             volume_bounds: Default::default(),
             dev_open: crate::dev::open_request(),
@@ -431,6 +437,7 @@ impl MarkifyApp {
         }
         let from = std::mem::replace(&mut self.route, route);
         self.history.push(from);
+        self.forward.clear();
         if self.history.len() > 100 {
             self.history.remove(0);
         }
@@ -439,7 +446,16 @@ impl MarkifyApp {
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if let Some(prev) = self.history.pop() {
-            self.route = prev;
+            let from = std::mem::replace(&mut self.route, prev);
+            self.forward.push(from);
+            self.open_route(cx);
+        }
+    }
+
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(next) = self.forward.pop() {
+            let from = std::mem::replace(&mut self.route, next);
+            self.history.push(from);
             self.open_route(cx);
         }
     }

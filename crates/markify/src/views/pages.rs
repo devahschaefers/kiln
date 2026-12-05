@@ -91,6 +91,7 @@ impl Card {
 
 impl MarkifyApp {
     pub fn render_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.page_nav = Some(self.render_page_nav(cx));
         match (&self.page, self.route.clone()) {
             (Page::Loading, route) => self.render_page_loading(matches!(route, Route::Artist(_))),
             (Page::Failed(problem), _) => {

@@ -135,6 +135,38 @@ impl Render for MarkifyApp {
 const WASH_H: f32 = 440.;
 
 impl MarkifyApp {
+    /// Back and forward, quiet, in the band above the page (only when
+    /// there's somewhere to go). Built where `cx` is at hand, used by `page_frame`.
+    pub fn render_page_nav(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (back, forward) = (!self.history.is_empty(), !self.forward.is_empty());
+        let arrow = |id: &'static str, icon: &'static str, on: bool, tooltip: &'static str| {
+            div()
+                .id(id)
+                .size(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .child(svg().path(icon).size(px(16.)).text_color(c(if on { DIM } else { LINE_STRONG })))
+                .when(on, |d| d.cursor_pointer().hover(|s| s.bg(c(HOVER))).tooltip(tip(tooltip)))
+        };
+        div()
+            .h(px(DRAG_BAND + PAGE_TOP))
+            .px(px(PAGE_X - 6.))
+            .pt(px(12.))
+            .flex()
+            .items_start()
+            .gap(px(2.))
+            .when(back || forward, |d| {
+                d.child(arrow("nav-back", "icons/chevron-left.svg", back, "Back  ⌘[").on_click(cx.listener(|this, _, _, cx| this.go_back(cx))))
+                    .child(
+                        arrow("nav-forward", "icons/chevron-right.svg", forward, "Forward  ⌘]")
+                            .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))),
+                    )
+            })
+            .into_any_element()
+    }
+
     /// The scroll container every page sits in. Its direct children are the
     /// header pieces, then one per track row (so the keyboard can scroll a
     /// row into view), then the rest. The header's first piece carries the
@@ -152,9 +184,12 @@ impl MarkifyApp {
         self.page_tint = tint;
         let pad = |el: AnyElement| div().px(px(PAGE_X)).child(el).into_any_element();
         let mut children: Vec<AnyElement> = Vec::new();
+        // The band above the page, with back and forward in it
+        let nav = self.page_nav.take().unwrap_or_else(|| div().h(px(DRAG_BAND + PAGE_TOP)).into_any_element());
+        children.push(nav);
         for (i, el) in header.into_iter().enumerate() {
             if i == 0 {
-                children.push(div().px(px(PAGE_X)).pt(px(DRAG_BAND + PAGE_TOP)).child(el).into_any_element());
+                children.push(div().px(px(PAGE_X)).child(el).into_any_element());
             } else {
                 children.push(pad(el));
             }
