@@ -1003,10 +1003,12 @@ impl Render for LyricsView {
         let synced_page = matches!(&self.load, Load::Ready(lyrics) if lyrics.is_synced() && !lyrics.lines.is_empty());
         let full = (playing && synced_page) || self.moving || fading || self.bar_moving || appear < 1.0 || loading;
         let slow = !full && playing;
+        let mut timer = false;
         if full {
             window.request_animation_frame();
         } else if slow && !self.slow_frame_due {
             self.slow_frame_due = true;
+            timer = true;
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DRIFT_FRAME).await;
                 this.update(cx, |this, cx| {
@@ -1020,7 +1022,7 @@ impl Render for LyricsView {
         if let Some(stats) = &mut self.stats {
             stats.renders += 1;
             stats.asked_full += full as u32;
-            stats.asked_slow += slow as u32;
+            stats.asked_slow += timer as u32;
         }
 
         // Measures the area for the next frame's ground, and hears every
