@@ -107,6 +107,13 @@ impl Spring {
         Spring { position, velocity: 0.0, target: position, frequency, damping }
     }
 
+    /// Change how the spring moves from here on (a line can light faster
+    /// than it fades)
+    pub fn tune(&mut self, frequency: f32, damping: f32) {
+        self.frequency = frequency;
+        self.damping = damping;
+    }
+
     pub fn set(&mut self, position: f32) {
         self.position = position;
         self.target = position;

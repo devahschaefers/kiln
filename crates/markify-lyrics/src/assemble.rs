@@ -148,6 +148,28 @@ fn plausible(words: &[Word], start: u32, end: u32) -> bool {
     drift <= WORD_DRIFT || (!rushed && drift <= WORD_DRIFT_MAX)
 }
 
+/// Straight quotes to typographic ones: every `'` is an apostrophe (lyrics
+/// elide far more often than they quote), and `"` opens after a space or an
+/// opening bracket and closes anywhere else
+pub fn typographic(text: &str) -> String {
+    if !text.contains(['\'', '"']) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        let c = match c {
+            '\'' => '\u{2019}',
+            '"' if prev.is_none_or(|p| p.is_whitespace() || matches!(p, '(' | '[' | '\u{2014}' | '\u{2013}')) => '\u{201c}',
+            '"' => '\u{201d}',
+            c => c,
+        };
+        out.push(c);
+        prev = Some(c);
+    }
+    out
+}
+
 /// Where a trailing parenthesized group starts in a line's words, when the
 /// line ends with one and has sung words before it
 fn echo_from(words: &[Word]) -> Option<usize> {
@@ -195,20 +217,41 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
     let Raw { sync, lines: mut raw_lines, provider, language, rtl, instrumental, colors } = raw;
     let mut out = Lyrics { sync, lines: Vec::new(), provider, language, rtl, estimated_words: false, instrumental, colors };
 
+    // Typographic quotes: at display sizes a straight apostrophe is a stick
+    for l in &mut raw_lines {
+        l.text = typographic(&l.text);
+        for w in &mut l.words {
+            w.text = typographic(&w.text);
+            for part in &mut w.syllables {
+                part.text = typographic(&part.text);
+            }
+        }
+    }
+
     if sync == SyncKind::Unsynced {
-        out.lines = raw_lines
-            .into_iter()
-            .filter(|l| !l.text.trim().is_empty())
-            .map(|l| Line {
+        // Plain text keeps its stanzas: a blank line (or a run of them)
+        // becomes one untimed gap between two sung lines
+        let mut gap_pending = false;
+        for l in raw_lines {
+            let text = l.text.trim();
+            if text.is_empty() {
+                gap_pending = !out.lines.is_empty();
+                continue;
+            }
+            if gap_pending {
+                out.lines.push(Line { kind: LineKind::Interlude, ..Default::default() });
+                gap_pending = false;
+            }
+            out.lines.push(Line {
                 start: 0,
                 end: 0,
-                text: l.text.trim().to_string(),
+                text: text.to_string(),
                 words: Vec::new(),
                 side: l.side,
                 kind: if l.background { LineKind::Background } else { LineKind::Lead },
                 estimated: false,
-            })
-            .collect();
+            });
+        }
         return out;
     }
 
@@ -486,7 +529,8 @@ mod tests {
             RawLine { text: "Two".into(), ..Default::default() },
         ];
         let l = assemble(raw, None);
-        assert_eq!(l.lines.len(), 2);
+        // The blank line is a stanza break
+        assert_eq!(l.lines.iter().map(|l| l.kind).collect::<Vec<_>>(), [LineKind::Lead, LineKind::Interlude, LineKind::Lead]);
         assert_eq!(l.focus_at(1000.), None);
     }
 
@@ -536,5 +580,25 @@ mod tests {
         ]);
         assert_eq!(l.lines[0].end, 2100);
         assert_eq!(l.lines[1].end, 4000);
+    }
+
+    #[test]
+    fn quotes_become_typographic() {
+        assert_eq!(typographic("I'll keep singin' 'til it's \"over\""), "I\u{2019}ll keep singin\u{2019} \u{2019}til it\u{2019}s \u{201c}over\u{201d}");
+        assert_eq!(typographic("(\"hey\")"), "(\u{201c}hey\u{201d})");
+        assert_eq!(typographic("nothing here"), "nothing here");
+        let mut raw = Raw::new(SyncKind::Line, "t");
+        raw.lines.push(RawLine { start: Some(1000), text: "Don't stop".into(), ..Default::default() });
+        raw.lines.push(RawLine { start: Some(3000), text: String::new(), ..Default::default() });
+        let l = assemble(raw, None);
+        assert_eq!(l.lines[0].text, "Don\u{2019}t stop");
+        assert_eq!(l.lines[0].words[0].text, "Don\u{2019}t");
+    }
+
+    #[test]
+    fn plain_text_keeps_its_stanzas() {
+        let l = assemble(crate::lrc::parse_plain("\n\nOne\nTwo\n\n\nThree\n\n", "t"), None);
+        let kinds: Vec<(&str, LineKind)> = l.lines.iter().map(|l| (l.text.as_str(), l.kind)).collect();
+        assert_eq!(kinds, [("One", LineKind::Lead), ("Two", LineKind::Lead), ("", LineKind::Interlude), ("Three", LineKind::Lead)]);
     }
 }

@@ -419,7 +419,7 @@ impl LyricsSource for Chain {
 
 /// Bump when [`Lyrics`] or the way it is assembled changes, so old files
 /// are fetched again
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 /// A track without lyrics is asked about again after a day
 const MISS_TTL: Duration = Duration::from_secs(24 * 3600);
 /// Found lyrics are refreshed after a month (sources add timing over time)

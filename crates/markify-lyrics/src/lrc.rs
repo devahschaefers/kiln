@@ -200,7 +200,8 @@ pub fn parse(text: &str, provider: &str) -> Raw {
             }
             // Other tags ([ar:], [ti:], [length:], ...) are metadata
         }
-        if tags.is_empty() && !line.trim().is_empty() {
+        if tags.is_empty() {
+            // Blank lines too: in plain text they separate the stanzas
             plain.push(line.trim().to_string());
             continue;
         }
@@ -248,8 +249,8 @@ pub fn parse(text: &str, provider: &str) -> Raw {
 /// Plain lyrics, one line per row
 pub fn parse_plain(text: &str, provider: &str) -> Raw {
     let mut raw = Raw::new(SyncKind::Unsynced, provider);
-    raw.lines =
-        text.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| RawLine { text: l.to_string(), ..Default::default() }).collect();
+    // Blank lines stay: they are the breaks between stanzas
+    raw.lines = text.lines().map(str::trim).map(|l| RawLine { text: l.to_string(), ..Default::default() }).collect();
     raw
 }
 
@@ -342,7 +343,8 @@ mod tests {
     fn no_stamps_is_plain_text() {
         let raw = parse("Just words\n\nNo clock at all", "x");
         assert_eq!(raw.sync, SyncKind::Unsynced);
-        assert_eq!(raw.lines.len(), 2);
-        assert_eq!(parse_plain(" a \n\n b ", "x").lines.len(), 2);
+        // The blank line is kept: it separates two stanzas
+        assert_eq!(raw.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Just words", "", "No clock at all"]);
+        assert_eq!(parse_plain(" a \n\n b ", "x").lines.len(), 3);
     }
 }

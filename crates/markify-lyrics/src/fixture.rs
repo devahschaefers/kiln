@@ -411,7 +411,7 @@ pub fn lyrics(variant: Variant, seed: u64, duration_ms: u32) -> Option<Lyrics> {
         Variant::LineSynced => Some(assemble(timed(&PAPER_BOATS, seed, fit, false), duration)),
         Variant::Unsynced => {
             let mut raw = Raw::new(SyncKind::Unsynced, "Fixture");
-            raw.lines = PLAIN.iter().filter(|l| !l.is_empty()).map(|l| RawLine { text: l.to_string(), ..Default::default() }).collect();
+            raw.lines = PLAIN.iter().map(|l| RawLine { text: l.to_string(), ..Default::default() }).collect();
             Some(assemble(raw, duration))
         }
         Variant::Instrumental => {
@@ -506,7 +506,8 @@ mod tests {
     fn the_other_kinds() {
         let plain = lyrics(Variant::Unsynced, 1, 100_000).unwrap();
         assert_eq!(plain.sync, SyncKind::Unsynced);
-        assert_eq!(plain.lines.len(), 12);
+        assert_eq!(plain.lines.iter().filter(|l| !l.is_interlude()).count(), 12);
+        assert_eq!(plain.lines.iter().filter(|l| l.is_interlude()).count(), 2, "the two stanza breaks");
         assert!(lyrics(Variant::Instrumental, 1, 100_000).unwrap().instrumental);
         assert!(lyrics(Variant::Missing, 1, 100_000).is_none());
     }

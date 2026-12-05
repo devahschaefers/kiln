@@ -6,16 +6,31 @@ use gpui_kit::*;
 use hearth::theme::FONT;
 use markify_lyrics::{derive, Line, LineKind, Lyrics, Side};
 
+/// The line being sung is this much larger than a resting one. Layout is
+/// measured at this size, so a line never outgrows its column when it lights.
+pub const ACTIVE_SCALE: f32 = 1.04;
 /// Background vocals are this much smaller than the lead
-pub const BACKGROUND_SCALE: f32 = 0.64;
-/// Row height as a multiple of the font size
-pub const LEADING: f32 = 1.22;
-/// Space between two lead lines, as a multiple of the lead font size
-const LINE_GAP: f32 = 0.56;
-/// A background line hugs the line it belongs to
-const BACKGROUND_GAP: f32 = 0.10;
-/// With a second voice on the page each side keeps to this share of the column
-const DUET_SHARE: f32 = 0.80;
+pub const BACKGROUND_SCALE: f32 = 0.72;
+/// Row height as a multiple of the resting font size. Tight, so the rows of
+/// one wrapped line hold together...
+pub const LEADING: f32 = 1.12;
+/// ...and the space between two lines is what separates them
+const LINE_GAP: f32 = 0.72;
+/// A background line tucks under the line it belongs to (rows overlap a
+/// little: its baseline lands about 1.08 of its own size below the lead's)
+const BACKGROUND_GAP: f32 = -0.08;
+/// The lead measure: this many points or ems, whichever is less
+const MEASURE: f32 = 780.0;
+const MEASURE_EMS: f32 = 16.5;
+/// With a second voice the column is wider and each side keeps to this share
+const DUET_COLUMN: f32 = 1040.0;
+const DUET_SHARE: f32 = 0.62;
+/// Plain lyrics are read, not followed: text size, set lighter and closer
+pub const PLAIN_SIZE: f32 = 30.0;
+const PLAIN_LEADING: f32 = 1.32;
+const PLAIN_MEASURE: f32 = 640.0;
+/// The space a stanza break leaves in plain lyrics
+const STANZA_GAP: f32 = 22.0;
 /// A sung word held at least this long, and no longer than this many
 /// characters, is drawn letter by letter (as in Beautiful Lyrics)
 const HELD_MS: u32 = 1000;
@@ -25,8 +40,13 @@ pub fn lead_font() -> Font {
     Font { family: FONT.into(), features: FontFeatures::default(), weight: FontWeight::BOLD, style: FontStyle::Normal, fallbacks: None }
 }
 
+/// Lighter as well as smaller: a second voice, not a second headline
 pub fn background_font() -> Font {
-    Font { weight: FontWeight::SEMIBOLD, ..lead_font() }
+    Font { weight: FontWeight::MEDIUM, ..lead_font() }
+}
+
+pub fn plain_font() -> Font {
+    Font { weight: FontWeight::MEDIUM, ..lead_font() }
 }
 
 pub fn shape(window: &Window, text: SharedString, font: &Font, size: f32, color: Hsla) -> ShapedLine {
@@ -54,12 +74,15 @@ pub struct WordBox {
 
 pub struct Row {
     pub words: Vec<WordBox>,
+    /// The whole row as one string, for when no word needs its own paint
+    pub text: SharedString,
     pub width: f32,
 }
 
 /// One lyric line, laid out
 pub struct Block {
     pub rows: Vec<Row>,
+    pub font: Font,
     /// Font size at full scale
     pub size: f32,
     pub row_h: f32,
@@ -72,6 +95,20 @@ pub struct Block {
 
 pub struct Page {
     pub blocks: Vec<Block>,
+    /// The text column: its left edge in the area, and its width
+    pub left: f32,
+    pub column: f32,
+    /// The resting size of a lead line
+    pub size: f32,
+}
+
+/// How a kind of lyrics is set
+struct Setting {
+    font: Font,
+    /// Font size the block is measured at
+    size: f32,
+    row_h: f32,
+    max: f32,
 }
 
 /// Row starts for words with the given left and right edges (measured on one
@@ -111,11 +148,8 @@ pub fn wrap(edges: &[(f32, f32)], max: f32) -> Vec<usize> {
     best
 }
 
-fn block(line: &Line, synced: bool, estimated: bool, size: f32, max: f32, window: &Window) -> Block {
-    let background = line.kind == LineKind::Background;
-    let size = if background { size * BACKGROUND_SCALE } else { size };
-    let font = if background { background_font() } else { lead_font() };
-    let row_h = (size * LEADING).round();
+fn block(line: &Line, synced: bool, estimated: bool, set: &Setting, window: &Window) -> Block {
+    let (size, font, row_h, max) = (set.size, set.font.clone(), set.row_h, set.max);
 
     // The words: the line's own, or pieces of its text when it has none
     struct Piece {
@@ -185,27 +219,45 @@ fn block(line: &Line, synced: bool, estimated: bool, size: f32, max: f32, window
             }
             words.push(WordBox { index: pieces[i].index, text: pieces[i].text.clone().into(), x: left - row_x, w: right - left, letters });
         }
-        rows.push(Row { width: edges[to - 1].1 - row_x, words });
+        let row_text: SharedString = text[spans[from].0..spans[to - 1].1].to_string().into();
+        rows.push(Row { width: edges[to - 1].1 - row_x, text: row_text, words });
     }
-    Block { height: row_h * rows.len().max(1) as f32, rows, size, row_h, gap: 0.0, side: line.side, kind: line.kind }
+    Block { height: row_h * rows.len().max(1) as f32, rows, font, size, row_h, gap: 0.0, side: line.side, kind: line.kind }
 }
 
-/// Lay the lyrics out for a column `column` wide with lead lines at `size`
-pub fn layout(lyrics: &Lyrics, column: f32, size: f32, window: &Window) -> Page {
-    let duet = lyrics.has_duet();
-    let max = if duet { column * DUET_SHARE } else { column };
+/// Lay the lyrics out for an area `width` by `height`
+pub fn layout(lyrics: &Lyrics, width: f32, height: f32, window: &Window) -> Page {
     let synced = lyrics.is_synced();
+    let duet = lyrics.has_duet();
+    let size = if synced { font_size(width, height) } else { PLAIN_SIZE };
+    let (left, column) = column(width, size, duet, synced);
+    let lead = if synced {
+        Setting { font: lead_font(), size: size * ACTIVE_SCALE, row_h: (size * LEADING).round(), max: if duet { column * DUET_SHARE } else { column } }
+    } else {
+        Setting { font: plain_font(), size, row_h: (size * PLAIN_LEADING).round(), max: column }
+    };
+    let background = Setting {
+        font: background_font(),
+        size: lead.size * BACKGROUND_SCALE,
+        row_h: (lead.row_h * BACKGROUND_SCALE).round(),
+        max: lead.max,
+    };
+
     let mut blocks: Vec<Block> = Vec::with_capacity(lyrics.lines.len());
     for line in &lyrics.lines {
         let mut b = if line.is_interlude() {
-            let h = (size * 0.9).round();
-            Block { rows: Vec::new(), size, row_h: h, height: h, gap: 0.0, side: Side::Left, kind: LineKind::Interlude }
+            // Three dots in a line's place, or (in plain text) a stanza break
+            let h = if synced { lead.row_h } else { STANZA_GAP };
+            Block { rows: Vec::new(), font: lead.font.clone(), size: lead.size, row_h: h, height: h, gap: 0.0, side: Side::Left, kind: LineKind::Interlude }
         } else {
-            block(line, synced, line.estimated || lyrics.estimated_words, size, max, window)
+            let set = if line.kind == LineKind::Background { &background } else { &lead };
+            block(line, synced, line.estimated || lyrics.estimated_words, set, window)
         };
-        b.gap = match (blocks.is_empty(), b.kind) {
-            (true, _) => 0.0,
-            (_, LineKind::Background) => size * BACKGROUND_GAP,
+        b.gap = match (blocks.is_empty(), b.kind, synced) {
+            (true, ..) => 0.0,
+            // Plain lines follow each other like prose; the stanza gap is a block of its own
+            (_, _, false) => 0.0,
+            (_, LineKind::Background, _) => size * BACKGROUND_GAP,
             _ => size * LINE_GAP,
         };
         // A right-to-left script reads from the other side
@@ -217,20 +269,29 @@ pub fn layout(lyrics: &Lyrics, column: f32, size: f32, window: &Window) -> Page 
         }
         blocks.push(b);
     }
-    Page { blocks }
+    Page { blocks, left, column, size }
 }
 
-/// Lead font size for a column: large, but never so large a normal line
-/// needs three rows
-pub fn font_size(column: f32, area_height: f32) -> f32 {
-    (column * 0.052).min(area_height * 0.062).clamp(26.0, 50.0).round()
+/// Resting size of a lead line for an area: display type, scaled with the
+/// window
+pub fn font_size(width: f32, height: f32) -> f32 {
+    (width * 0.034 + height * 0.012).clamp(28.0, 48.0).round()
 }
 
-/// The text column inside an area `width` wide: its left edge and width
-pub fn column(width: f32) -> (f32, f32) {
-    let margin = (width * 0.09).clamp(28.0, 160.0);
-    let column = (width - margin * 2.0).min(980.0);
-    ((width - column) / 2.0, column)
+/// The text column inside an area `width` wide: its left edge and width.
+/// Lines keep to a short measure on the left and leave the rest of the page
+/// to the ground; two voices get a wider column to face each other across.
+pub fn column(width: f32, size: f32, duet: bool, synced: bool) -> (f32, f32) {
+    let margin = (width * 0.12).clamp(48.0, 200.0);
+    let room = width - margin * 2.0;
+    let measure = if !synced {
+        PLAIN_MEASURE
+    } else if duet {
+        DUET_COLUMN
+    } else {
+        MEASURE.min(size * MEASURE_EMS)
+    };
+    (margin, measure.min(room))
 }
 
 #[cfg(test)]
@@ -279,13 +340,21 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn sizes() {
-        let (x, col) = column(1440.);
-        assert_eq!(col, 980.);
-        assert_eq!(x, 230.);
-        assert!(font_size(col, 820.) >= 44.0);
+        // A full window: 48 pt lines on a 780 pt measure, the right of the page left open
+        let size = font_size(1440., 900.);
+        assert_eq!(size, 48.);
+        assert_eq!(column(1440., size, false, true), (172.8, 780.));
+        // Two voices face each other across a wider column
+        assert_eq!(column(1440., size, true, true).1, 1040.);
+        // Plain lyrics are text, not display
+        assert_eq!(column(1440., PLAIN_SIZE, false, false).1, 640.);
         // A small window still gets readable type and some margin
-        let (x, col) = column(900.);
-        assert!(x >= 28.0 && col <= 900.0 - 56.0);
-        assert!(font_size(col, 520.) >= 26.0);
+        let size = font_size(900., 520.);
+        assert!((28.0..=40.0).contains(&size));
+        let (x, col) = column(900., size, false, true);
+        assert!(x >= 48.0 && x + col <= 900.0 - 48.0);
+        // A narrow one never gets a column wider than itself
+        let (x, col) = column(420., 28., true, true);
+        assert!(x + col <= 420.0 - 48.0 + 0.01 && col > 200.0);
     }
 }

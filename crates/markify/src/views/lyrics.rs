@@ -1,20 +1,31 @@
 //! The full-window lyrics view (opens with `L` or the lyrics button in the
 //! now-playing bar).
 //!
-//! Entry point: [`MarkifyApp::render_lyrics`], drawn over the page area while
-//! `MarkifyApp::lyrics_open` is set. Everything else lives in [`LyricsView`],
-//! an entity of its own, so the page keeps its state (springs, layout, the
-//! loaded lyrics) without the app knowing about any of it.
+//! Entry point: [`MarkifyApp::render_lyrics`], drawn over the whole window
+//! while `MarkifyApp::lyrics_open` is set. Everything else lives in
+//! [`LyricsView`], an entity of its own, so the page keeps its state
+//! (springs, layout, the loaded lyrics) without the app knowing about any of
+//! it. The one thing the app does for it is hand the now-playing bar to
+//! [`MarkifyApp::immersive_bar`], which floats it over the page and lets it
+//! fade away while nobody touches anything.
 //!
 //! How it is drawn:
-//! - The ground is the cover, blurred and darkened (`lyrics_backdrop.rs`),
-//!   in three slowly drifting layers, cross-faded when the track changes.
+//! - The ground is three pools of the cover's colors on a dark field
+//!   (`lyrics_backdrop.rs`), drifting slowly, cross-faded when the track
+//!   changes, under a vignette and a little grain.
 //! - The text is painted by hand on a canvas (`lyrics_paint.rs`), from a
 //!   layout measured once (`lyrics_layout.rs`). Each line rides its own
-//!   spring, and the lines below the active one start moving a moment later
-//!   each, so a scroll travels down the page like a wave.
+//!   springs: one for where it sits, one for how far it is from the line
+//!   being sung (which dims, softens and shrinks it). The lines below the
+//!   active one start moving a moment later each, so a line change travels
+//!   down the page like a wave.
 //! - Time comes from `markify_lyrics::timing::Clock`, which runs between the
 //!   player's reports, so words fill at display rate.
+//!
+//! Frames are only asked for while something moves: every frame while a
+//! synced song plays or a spring travels, about fifteen a second while only
+//! the ground drifts, none while paused and at rest, and none at all once
+//! the view is closed. `MARKIFY_LYRICS_STATS=1` prints what was drawn.
 //!
 //! Where the words come from is `markify_lyrics`' business. The app hands a
 //! source over with [`set_source`]; without one, fixture runs get the
@@ -29,7 +40,7 @@ mod paint;
 
 use crate::app::MarkifyApp;
 use crate::session::Mode;
-use backdrop::Backdrop;
+use backdrop::{Backdrop, Overlays};
 use gpui_kit::*;
 use hearth::theme::*;
 use layout::Page;
@@ -38,22 +49,45 @@ use markify_core::{Art, Track};
 use markify_lyrics::fixture::{FixtureLyrics, Variant};
 use markify_lyrics::source::{Cached, Chain, Lrclib, LyricsSource, Spotify, SpotifyApi, TrackQuery, Ureq};
 use markify_lyrics::timing::{Clock, Spring};
-use markify_lyrics::{Lyrics, SyncKind};
+use markify_lyrics::timing::{ease_in_out, ease_out_cubic};
+use markify_lyrics::{LineKind, Lyrics, SyncKind};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The active line's center sits this far down the area
 pub const ANCHOR: f32 = 0.36;
 /// The page starts moving this long (ms) before a line starts, so the line
 /// is nearly in place when its first word is sung
 const SCROLL_LEAD_MS: f64 = 180.0;
-/// Each line below the active one starts its move this much later (s)
-const STAGGER_S: f64 = 0.032;
-const STAGGER_MAX_LINES: usize = 9;
+/// A line lights up (to its unsung tone and full size) this long before its
+/// first word, so the eye is already on it
+const PRELIGHT_MS: f64 = 250.0;
+/// Each line below the active one starts its move this much later (s), and
+/// each line above it this much: the page moves as a wave, led from the
+/// active line
+const STAGGER_BELOW_S: f64 = 0.032;
+const STAGGER_ABOVE_S: f64 = 0.012;
+const STAGGER_MAX_LINES: f32 = 8.0;
 /// After the wheel stops, the page waits this long before following again (s)
 const USER_SCROLL_HOLD_S: f64 = 2.5;
 /// A new cover fades in over this long (s)
 const CROSSFADE_S: f64 = 1.4;
+/// An instrumental gap this long rests the whole page: the lines dim and the
+/// ground comes up a little, until just before the voice returns
+const REST_MIN_MS: u32 = 6000;
+const REST_ENDS_EARLY_MS: f64 = 600.0;
+/// With nothing touched for this long while a song plays, the now-playing
+/// bar fades away (over [`BAR_OUT_S`]) and comes back (over [`BAR_IN_S`]) on
+/// the first move of the pointer, key or wheel
+const BAR_HOLD_S: f64 = 2.5;
+const BAR_OUT_S: f32 = 0.45;
+const BAR_IN_S: f32 = 0.18;
+/// The view fades in over this long when it opens
+const APPEAR_S: f64 = 0.28;
+/// The cover on the page shown when a song has no lyrics
+const POSTER: f32 = 220.0;
+/// While only the ground drifts, a frame every this often is plenty
+const DRIFT_FRAME: Duration = Duration::from_millis(66);
 
 /// The lyrics source the app installed (see [`set_source`])
 struct SourceSlot(Arc<dyn LyricsSource>);
@@ -121,29 +155,83 @@ fn default_source(fixture: bool) -> Arc<dyn LyricsSource> {
     cached(Chain::new(sources))
 }
 
+
+fn white(alpha: f32) -> Hsla {
+    hsla(0., 0., 1., alpha.clamp(0.0, 1.0))
+}
+
+/// A small texture stretched over `rect`. Stretched this far, the outermost
+/// texel of an image blends with whatever lies next to it in the GPU's
+/// atlas, which shows as a bright seam along the image's edges. So the
+/// image is drawn one texel larger all round and the overhang is clipped.
+fn stretched(image: Arc<RenderImage>, rect: Bounds<Pixels>, side: u32) -> Div {
+    let (mx, my) = (rect.size.width / side as f32, rect.size.height / side as f32);
+    div().absolute().left(rect.origin.x).top(rect.origin.y).w(rect.size.width).h(rect.size.height).overflow_hidden().child(
+        img(image).absolute().left(-mx).top(-my).w(rect.size.width + mx * 2.).h(rect.size.height + my * 2.).object_fit(ObjectFit::Fill),
+    )
+}
+
+fn view(cx: &mut App) -> Entity<LyricsView> {
+    match cx.try_global::<ViewSlot>() {
+        Some(slot) => slot.0.clone(),
+        None => {
+            let view = cx.new(LyricsView::new);
+            cx.set_global(ViewSlot(view.clone()));
+            view
+        }
+    }
+}
+
 impl MarkifyApp {
     pub fn render_lyrics(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let view = match cx.try_global::<ViewSlot>() {
-            Some(slot) => slot.0.clone(),
-            None => {
-                let view = cx.new(LyricsView::new);
-                cx.set_global(ViewSlot(view.clone()));
-                view
-            }
-        };
+        let view = view(cx);
         let track = self.now.track.clone();
-        // The bar's own cover (already decoded for it) is plenty for a blur
+        // The bar's own cover (already decoded for it) is plenty to take
+        // the ground's colors from
         let cover = track.as_ref().and_then(|t| match self.cover(&t.album.art, BAR_ART, cx).0 {
             hearth::art::Cover::Ready(image, _) => Some(image),
             _ => None,
         });
-        let position = self.now.position_ms() as f64;
-        let playing = self.now.playing && !self.now.loading;
-        let fixture = matches!(self.mode, Mode::Fixture);
-        let player = self.player.clone();
-        view.update(cx, |v, cx| v.sync(track, cover, position, playing, fixture, player, cx));
+        // A song without lyrics shows its cover instead
+        let poster = match &track {
+            Some(t) if view.read(cx).wants_poster() => {
+                let (cover, fallback) = self.cover(&t.album.art, POSTER, cx);
+                Some(hearth::art::artwork(cover, fallback, POSTER).into_any_element())
+            }
+            _ => None,
+        };
+        let state = Synced {
+            track,
+            cover,
+            poster,
+            position_ms: self.now.position_ms() as f64,
+            playing: self.now.playing && !self.now.loading,
+            fixture: matches!(self.mode, Mode::Fixture),
+            player: self.player.clone(),
+        };
+        view.update(cx, |v, cx| v.sync(state, cx));
         view.into_any_element()
     }
+
+    /// The now-playing bar while lyrics are open: floating over the page
+    /// (which then has the whole window), and fading away while a song
+    /// plays and nothing is touched. The bar itself is the app's; this only
+    /// places it and sets how visible it is.
+    pub fn immersive_bar(&mut self, bar: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let opacity = cx.try_global::<ViewSlot>().map(|slot| slot.0.read(cx).bar_opacity()).unwrap_or(1.0);
+        div().absolute().left_0().right_0().bottom_0().opacity(opacity).child(bar).into_any_element()
+    }
+}
+
+/// What the app knows, handed over on every render
+struct Synced {
+    track: Option<Track>,
+    cover: Option<Arc<RenderImage>>,
+    poster: Option<AnyElement>,
+    position_ms: f64,
+    playing: bool,
+    fixture: bool,
+    player: Player,
 }
 
 enum Load {
@@ -159,28 +247,65 @@ enum Load {
 pub(crate) struct LineAnim {
     /// How far the page has scrolled, as this line sees it
     pub offset: Spring,
-    /// A scroll target this line takes up at a later moment
-    pending: Option<(f64, f32)>,
+    /// How many lines this one is from the line being sung (negative above
+    /// it). It travels with the scroll, so a line sharpens as it arrives.
+    pub depth: Spring,
+    /// Where the line is headed, taken up a moment later: (when, offset, depth)
+    pending: Option<(f64, f32, f32)>,
     /// 0 resting, 1 being sung
     pub emph: Spring,
     /// Interludes: 0 folded away, 1 open
     pub open: Spring,
+    /// 1 under the pointer
+    pub hover: Spring,
 }
 
 impl LineAnim {
     fn new() -> Self {
-        LineAnim { offset: Spring::new(0.0, 1.35, 0.86), pending: None, emph: Spring::new(0.0, 2.6, 1.0), open: Spring::new(0.0, 2.2, 0.9) }
+        LineAnim {
+            offset: Spring::new(0.0, 1.5, 0.84),
+            depth: Spring::new(0.0, 1.5, 0.84),
+            pending: None,
+            emph: Spring::new(0.0, 2.3, 0.86),
+            open: Spring::new(0.0, 2.2, 0.9),
+            hover: Spring::new(0.0, 3.2, 1.0),
+        }
+    }
+}
+
+/// What `MARKIFY_LYRICS_STATS=1` counts between two printed lines
+struct Stats {
+    since: Instant,
+    /// Times the view was rendered, and how many of those asked for another
+    /// frame right away or for a slow one later
+    renders: u32,
+    asked_full: u32,
+    asked_slow: u32,
+    /// Time from the start of the app's render to the end of the lyrics'
+    /// paint, and the paint alone
+    frame: Duration,
+    paint: Duration,
+    worst: Duration,
+    painted: u32,
+}
+
+impl Stats {
+    fn new() -> Stats {
+        Stats { since: Instant::now(), renders: 0, asked_full: 0, asked_slow: 0, frame: Duration::ZERO, paint: Duration::ZERO, worst: Duration::ZERO, painted: 0 }
     }
 }
 
 pub struct LyricsView {
     epoch: Instant,
     last_frame: f64,
+    last_sync: f64,
     clock: Clock,
     track: Option<Track>,
     load: Load,
     load_seq: u64,
+    loading_since: f64,
     player: Option<Player>,
+    poster: Option<AnyElement>,
 
     // The ground
     backdrop: Option<Backdrop>,
@@ -188,7 +313,8 @@ pub struct LyricsView {
     backdrop_since: f64,
     previous_backdrop: Option<Backdrop>,
     backdrop_seq: u64,
-    /// The area as last painted (the ground's layers are sized from it)
+    overlays: Option<Overlays>,
+    /// The area as last painted (the ground is sized from it)
     pub(crate) area: Option<Size<Pixels>>,
 
     // The page
@@ -202,28 +328,62 @@ pub struct LyricsView {
     snap: bool,
     user_scroll: Spring,
     user_scrolled_at: f64,
+    /// 1 while a long instrumental gap rests the page
+    rest: Spring,
     pub(crate) hovered: Option<usize>,
     /// Where each visible line was painted, for clicks
     pub(crate) hits: Vec<(Bounds<Pixels>, usize)>,
     /// Something is still moving: keep drawing
     pub(crate) moving: bool,
+
+    // The now-playing bar and the frame loop
+    opened_at: f64,
+    last_input: f64,
+    /// The pointer is over where the bar is (or would be)
+    pointer_low: bool,
+    /// 0 hidden, 1 shown; eased into [`Self::bar_opacity`]
+    bar: f32,
+    bar_moving: bool,
+    /// `MARKIFY_LYRICS_IDLE=1`: draw as if nothing had been touched for a
+    /// while (for screenshots of the page with the bar away)
+    force_idle: bool,
+    /// A slow frame is already on its way
+    slow_frame_due: bool,
+    frame_started: Instant,
+    stats: Option<Stats>,
 }
 
 impl LyricsView {
-    fn new(_cx: &mut Context<Self>) -> Self {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let stats = std::env::var("MARKIFY_LYRICS_STATS").is_ok_and(|v| v == "1");
+        if stats {
+            // Report on a timer of its own, so a view that has stopped
+            // drawing says so too
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                if this.update(cx, |this, _| this.report()).is_err() {
+                    break;
+                }
+            })
+            .detach();
+        }
         LyricsView {
             epoch: Instant::now(),
             last_frame: 0.0,
+            last_sync: -100.0,
             clock: Clock::default(),
             track: None,
             load: Load::Idle,
             load_seq: 0,
+            loading_since: 0.0,
             player: None,
+            poster: None,
             backdrop: None,
             backdrop_art: Art::None,
             backdrop_since: -100.0,
             previous_backdrop: None,
             backdrop_seq: 0,
+            overlays: None,
             area: None,
             page: None,
             page_key: (0, 0, 0),
@@ -234,9 +394,19 @@ impl LyricsView {
             snap: true,
             user_scroll: Spring::new(0.0, 1.6, 1.0),
             user_scrolled_at: -100.0,
+            rest: Spring::new(0.0, 0.55, 1.0),
             hovered: None,
             hits: Vec::new(),
             moving: false,
+            opened_at: -100.0,
+            last_input: -100.0,
+            pointer_low: false,
+            bar: 1.0,
+            bar_moving: false,
+            force_idle: std::env::var("MARKIFY_LYRICS_IDLE").is_ok_and(|v| v == "1"),
+            slow_frame_due: false,
+            frame_started: Instant::now(),
+            stats: stats.then(Stats::new),
         }
     }
 
@@ -244,12 +414,75 @@ impl LyricsView {
         self.epoch.elapsed().as_secs_f64()
     }
 
+    /// A song is on the page, line by line (and not a poster or a message)
+    fn has_page(&self) -> bool {
+        matches!(&self.load, Load::Ready(lyrics) if !lyrics.lines.is_empty())
+    }
+
+    /// The song has no lyrics to show: the page is its cover
+    fn wants_poster(&self) -> bool {
+        match &self.load {
+            Load::Missing | Load::Failed => true,
+            Load::Ready(lyrics) => lyrics.lines.is_empty(),
+            Load::Idle | Load::Loading => false,
+        }
+    }
+
+    /// How visible the now-playing bar is, 0..=1
+    pub(crate) fn bar_opacity(&self) -> f32 {
+        ease_in_out(self.bar)
+    }
+
+    /// 0 following the song, 1 while the page is held where the owner
+    /// scrolled it
+    pub(crate) fn browse(&self) -> f32 {
+        let d = self.user_scroll.position.abs();
+        ease_in_out(((d - 2.0) / 38.0).clamp(0.0, 1.0))
+    }
+
+    /// 1 while a long instrumental gap rests the page
+    pub(crate) fn rest(&self) -> f32 {
+        self.rest.position.clamp(0.0, 1.0)
+    }
+
+    /// The light sung words give off: white with a little of the cover in it
+    pub(crate) fn glow_color(&self) -> Hsla {
+        let Some(backdrop) = &self.backdrop else { return white(1.0) };
+        let [r, g, b] = backdrop.palette.glow.map(|c| 0.8 + 0.2 * c);
+        Rgba { r, g, b, a: 1.0 }.into()
+    }
+
+    /// The pointer moved, a key went down or the wheel turned: the bar
+    /// comes back. `at` is where the pointer is, when that is known.
+    fn touched(&mut self, at: Option<Point<Pixels>>, area: Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.last_input = self.now();
+        let mut changed = self.bar < 1.0;
+        if let Some(at) = at {
+            let low = area.contains(&at) && at.y > area.bottom() - px(BAR_HEIGHT + 12.);
+            changed |= low != self.pointer_low;
+            self.pointer_low = low;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     /// What the app knows, on every render: the track, its cover, where the
     /// player is
-    #[allow(clippy::too_many_arguments)]
-    fn sync(&mut self, track: Option<Track>, cover: Option<Arc<RenderImage>>, position_ms: f64, playing: bool, fixture: bool, player: Player, cx: &mut Context<Self>) {
+    fn sync(&mut self, state: Synced, cx: &mut Context<Self>) {
+        let Synced { track, cover, poster, position_ms, playing, fixture, player } = state;
         let now = self.now();
+        self.frame_started = Instant::now();
+        let dt = ((now - self.last_sync) as f32).clamp(0.0, 0.1);
+        // Opened (again): the bar is there to begin with
+        if now - self.last_sync > 0.5 {
+            self.opened_at = now;
+            self.last_input = now;
+            self.bar = 1.0;
+        }
+        self.last_sync = now;
         self.player = Some(player);
+        self.poster = poster;
         let changed = self.track.as_ref().map(|t| &t.uri) != track.as_ref().map(|t| &t.uri);
         if changed {
             self.track = track.clone();
@@ -260,6 +493,7 @@ impl LyricsView {
             self.hovered = None;
             self.snap = true;
             self.user_scroll.set(0.0);
+            self.rest.set(0.0);
             self.load_seq += 1;
             match &track {
                 None => self.load = Load::Idle,
@@ -268,6 +502,16 @@ impl LyricsView {
         } else {
             self.clock.report(now, position_ms, playing);
         }
+
+        // The bar stays while paused, while the page isn't a song's lines,
+        // for a moment after any input, and while the pointer is on it
+        let show = if self.force_idle { false } else { !playing || !self.has_page() || self.pointer_low || now - self.last_input < BAR_HOLD_S };
+        let goal = if show { 1.0 } else { 0.0 };
+        self.bar = if show { (self.bar + dt / BAR_IN_S).min(1.0) } else { (self.bar - dt / BAR_OUT_S).max(0.0) };
+        if self.force_idle {
+            self.bar = 0.0;
+        }
+        self.bar_moving = self.bar != goal;
 
         // The ground follows the cover, once the cover is decoded
         let Some(track) = &self.track else { return };
@@ -298,6 +542,7 @@ impl LyricsView {
 
     fn fetch(&mut self, track: &Track, fixture: bool, cx: &mut Context<Self>) {
         self.load = Load::Loading;
+        self.loading_since = self.now();
         let seq = self.load_seq;
         let source = cx.try_global::<SourceSlot>().map(|s| s.0.clone()).unwrap_or_else(|| default_source(fixture));
         let query = TrackQuery {
@@ -346,7 +591,7 @@ impl LyricsView {
         let total: f32 = page.blocks.iter().map(|b| b.height + b.gap).sum();
         // Keep some of the page in view whichever way the wheel goes
         let top = -self.scroll_target - area_height * 0.5;
-        let bottom = total - self.scroll_target - area_height * 0.2;
+        let bottom = total - self.scroll_target - area_height * 0.3;
         let next = (self.user_scroll.position - dy).clamp(top.min(0.0), bottom.max(0.0));
         self.user_scroll.set(next);
         self.user_scrolled_at = self.now();
@@ -364,14 +609,14 @@ impl LyricsView {
         let lyrics = lyrics.clone();
         let (w, h): (f32, f32) = (area.width.into(), area.height.into());
 
-        // Layout, when the lyrics or the width change
-        let (_, column) = layout::column(w);
-        let size = layout::font_size(column, h);
-        let key = (Arc::as_ptr(&lyrics) as usize, column.to_bits(), size.to_bits());
+        // Layout, when the lyrics or the area change
+        let key = (Arc::as_ptr(&lyrics) as usize, w.to_bits(), h.to_bits());
         if self.page.is_none() || self.page_key != key {
-            self.page = Some(layout::layout(&lyrics, column, size, window));
+            self.page = Some(layout::layout(&lyrics, w, h, window));
             self.page_key = key;
-            self.anims = (0..lyrics.lines.len()).map(|_| LineAnim::new()).collect();
+            if self.anims.len() != lyrics.lines.len() {
+                self.anims = (0..lyrics.lines.len()).map(|_| LineAnim::new()).collect();
+            }
             self.snap = true;
         }
         let page = self.page.as_ref().expect("laid out above");
@@ -390,18 +635,39 @@ impl LyricsView {
             self.snap |= far;
         }
 
-        // Which lines are lit, which interludes are open
+        // Which lines are lit, which interludes are open, whether a long
+        // gap rests the page
+        let mut resting = false;
         for (i, line) in lyrics.lines.iter().enumerate() {
             let a = &mut self.anims[i];
-            a.emph.target = if synced && line.active_at(t) { 1.0 } else { 0.0 };
-            a.open.target = if !line.is_interlude() || line.active_at(t + SCROLL_LEAD_MS) { 1.0 } else { 0.0 };
+            let lit = synced && !line.is_interlude() && t >= line.start as f64 - PRELIGHT_MS && t < line.end as f64;
+            // A line lights quickly, on the beat, and lets go slowly
+            if lit != (a.emph.target > 0.5) {
+                if lit {
+                    a.emph.tune(2.3, 0.86);
+                } else {
+                    a.emph.tune(1.3, 1.0);
+                }
+            }
+            a.emph.target = if lit { 1.0 } else { 0.0 };
+            a.open.target = if !line.is_interlude() || (synced && line.active_at(t + SCROLL_LEAD_MS)) || !synced { 1.0 } else { 0.0 };
+            a.hover.target = if self.hovered == Some(i) && synced { 1.0 } else { 0.0 };
+            if synced && line.is_interlude() && line.end.saturating_sub(line.start) >= REST_MIN_MS {
+                resting |= t >= line.start as f64 && t < line.end as f64 - REST_ENDS_EARLY_MS;
+            }
         }
+        self.rest.target = if resting { 1.0 } else { 0.0 };
 
-        // Where the page should rest: the focus line's center on the anchor,
-        // measured with every interlude at the size it is heading for
+        // Where the page should rest (the focus line's center on the
+        // anchor) and how many lines each line is from the focus, both
+        // measured with every interlude at the size it is heading for. A
+        // background vocal counts as part of its lead line; a folded
+        // interlude doesn't count at all.
         let anchor = h * ANCHOR;
         let mut y = 0.0;
         let mut target = None;
+        let mut rank = 0.0f32;
+        let mut ranks: Vec<f32> = Vec::with_capacity(page.blocks.len());
         for (i, b) in page.blocks.iter().enumerate() {
             let open = self.anims[i].open.target;
             y += b.gap * open;
@@ -409,42 +675,54 @@ impl LyricsView {
                 target = Some(y + b.height * 0.5 - anchor);
             }
             y += b.height * open;
+            match b.kind {
+                LineKind::Background => ranks.push((rank - 1.0).max(0.0)),
+                LineKind::Lead => {
+                    ranks.push(rank);
+                    rank += 1.0;
+                }
+                LineKind::Interlude => {
+                    ranks.push(rank);
+                    rank += open;
+                }
+            }
         }
         let target = match (target, synced) {
             (Some(t), _) => t,
             // Before the first line: the top of the page rests on the anchor
             (None, true) => -anchor + page.blocks.first().map(|b| b.height * 0.5).unwrap_or(0.0),
             // Plain text starts near the top and is scrolled by hand
-            (None, false) => -h * 0.2,
+            (None, false) => -(h * 0.11).max(88.0),
         };
+        // Before the first line everything is still to come
+        let focus_rank = focus.map(|f| ranks[f]).unwrap_or(-1.0);
+        let depth_of = |i: usize| if synced { ranks[i] - focus_rank } else { 0.0 };
 
         if self.snap {
-            for a in &mut self.anims {
+            for (i, a) in self.anims.iter_mut().enumerate() {
                 a.offset.set(target);
+                a.depth.set(depth_of(i));
                 a.pending = None;
                 let v = a.emph.target;
                 a.emph.set(v);
                 let v = a.open.target;
                 a.open.set(v);
             }
+            let v = self.rest.target;
+            self.rest.set(v);
             self.snap = false;
         } else if (target - self.scroll_target).abs() > 0.5 || focus != self.last_focus {
-            // The wave: lines at and above the focus go now, the ones below
-            // follow one after another
-            let from = focus.unwrap_or(0);
-            let mut rank = 0;
+            // The wave: the focus line goes now, the lines below follow one
+            // after another, and the lines above peel away a little quicker
             for (i, a) in self.anims.iter_mut().enumerate() {
-                // A background vocal travels with the line it belongs to
-                let own = page.blocks.get(i).is_none_or(|b| b.kind != markify_lyrics::LineKind::Background);
-                if i > from && own {
-                    rank += 1;
-                }
-                let behind = rank.min(STAGGER_MAX_LINES);
-                if behind == 0 {
+                let depth = depth_of(i);
+                let delay = if depth > 0.0 { depth.min(STAGGER_MAX_LINES) as f64 * STAGGER_BELOW_S } else { (-depth).min(STAGGER_MAX_LINES) as f64 * STAGGER_ABOVE_S };
+                if delay <= 0.0 {
                     a.offset.target = target;
+                    a.depth.target = depth;
                     a.pending = None;
                 } else {
-                    a.pending = Some((now + behind as f64 * STAGGER_S, target));
+                    a.pending = Some((now + delay, target, depth));
                 }
             }
         }
@@ -459,21 +737,25 @@ impl LyricsView {
             self.user_scroll.target = p;
         }
         self.user_scroll.step(dt);
-        self.moving |= !self.user_scroll.settled(0.1);
+        self.rest.step(dt);
+        self.moving |= !self.user_scroll.settled(0.1) || !self.rest.settled(0.002);
 
         for a in &mut self.anims {
-            if let Some((at, target)) = a.pending {
+            if let Some((at, target, depth)) = a.pending {
                 if now >= at {
                     a.offset.target = target;
+                    a.depth.target = depth;
                     a.pending = None;
                 } else {
                     self.moving = true;
                 }
             }
             a.offset.step(dt);
+            a.depth.step(dt);
             a.emph.step(dt);
             a.open.step(dt);
-            self.moving |= !a.offset.settled(0.05) || !a.emph.settled(0.002) || !a.open.settled(0.002);
+            a.hover.step(dt);
+            self.moving |= !a.offset.settled(0.05) || !a.depth.settled(0.004) || !a.emph.settled(0.002) || !a.open.settled(0.002) || !a.hover.settled(0.004);
         }
         t
     }
@@ -482,12 +764,40 @@ impl LyricsView {
         self.user_scroll.position
     }
 
-    /// True while the page is held where the owner scrolled it
-    pub(crate) fn browsing(&self) -> bool {
-        self.user_scroll.position.abs() > 2.0
+    /// The lyrics' paint is done for this frame
+    pub(crate) fn painted(&mut self, paint: Duration) {
+        let frame = self.frame_started.elapsed();
+        if let Some(stats) = &mut self.stats {
+            stats.painted += 1;
+            stats.paint += paint;
+            stats.frame += frame;
+            stats.worst = stats.worst.max(frame);
+        }
     }
 
-    fn message(&self, title: &str, detail: &str) -> Div {
+    fn report(&mut self) {
+        let Some(stats) = &mut self.stats else { return };
+        let secs = stats.since.elapsed().as_secs_f64().max(0.001);
+        let per = |total: Duration, n: u32| if n == 0 { 0.0 } else { total.as_secs_f64() * 1000.0 / n as f64 };
+        eprintln!(
+            "lyrics stats: {:.1} renders/s, asked for a frame {:.1}/s and a slow frame {:.1}/s; render+paint {:.2} ms a frame (worst {:.2}), text paint {:.2} ms",
+            stats.renders as f64 / secs,
+            stats.asked_full as f64 / secs,
+            stats.asked_slow as f64 / secs,
+            per(stats.frame, stats.painted),
+            stats.worst.as_secs_f64() * 1000.0,
+            per(stats.paint, stats.painted),
+        );
+        *stats = Stats::new();
+    }
+
+    /// A page with no lines to show: the cover, the song, and why
+    fn poster(&mut self, status: &str) -> AnyElement {
+        let (title, artist) = match &self.track {
+            Some(t) => (t.name.clone(), t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")),
+            None => Default::default(),
+        };
+        let shadow = BoxShadow { color: hsla(0., 0., 0., 0.45), offset: point(px(0.), px(20.)), blur_radius: px(60.), spread_radius: px(0.), inset: false };
         div()
             .absolute()
             .inset_0()
@@ -495,17 +805,33 @@ impl LyricsView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(hearth::px(10.))
-            .child(div().text_size(hearth::px(30.)).font_weight(FontWeight::BOLD).text_color(ca(INK, 0.92)).child(title.to_string()))
-            .child(div().text_size(hearth::px(15.)).text_color(ca(INK, 0.5)).child(detail.to_string()))
+            .children(self.poster.take().map(|cover| div().rounded(px(8.)).shadow(vec![shadow]).mb(px(28.)).child(cover)))
+            .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).text_color(white(0.95)).child(title))
+            .child(div().mt(px(4.)).text_size(px(15.)).text_color(white(0.55)).child(artist))
+            .child(div().mt(px(18.)).text_size(px(13.)).text_color(white(0.4)).child(status.to_string()))
+            .into_any_element()
     }
 
-    /// The ground's layers for an area of this size: the old cover
-    /// underneath while the new one fades in
-    fn ground(&mut self, area: Size<Pixels>, window: &mut Window) -> (Vec<Div>, bool) {
+    fn message(&self, title: &str, detail: &str) -> AnyElement {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).text_color(white(0.92)).child(title.to_string()))
+            .child(div().text_size(px(14.)).text_color(white(0.45)).child(detail.to_string()))
+            .into_any_element()
+    }
+
+    /// The ground for an area of this size, bottom layer first: the field,
+    /// the pools (the old cover's fading out under the new one's), the
+    /// vignette and the grain. The flag says a cross-fade is under way.
+    fn ground(&mut self, area: Size<Pixels>, window: &mut Window) -> (Vec<AnyElement>, bool) {
         let now = self.now();
-        let fade = (((now - self.backdrop_since) / CROSSFADE_S) as f32).clamp(0.0, 1.0);
-        let fade = fade * fade * (3.0 - 2.0 * fade);
+        let fade = ease_in_out((((now - self.backdrop_since) / CROSSFADE_S) as f32).clamp(0.0, 1.0));
         if fade >= 1.0 {
             if let Some(old) = self.previous_backdrop.take() {
                 // Its textures can leave the atlas
@@ -516,43 +842,62 @@ impl LyricsView {
         }
         let (w, h): (f32, f32) = (area.width.into(), area.height.into());
         let poses = backdrop::poses(now);
-        let mut layers = Vec::with_capacity(6);
-        for (set, amount) in [(&self.previous_backdrop, 1.0), (&self.backdrop, fade)] {
+        let rest = self.rest();
+        let mut layers: Vec<AnyElement> = Vec::with_capacity(40);
+        for (set, amount) in [(&self.previous_backdrop, 1.0 - fade), (&self.backdrop, if self.previous_backdrop.is_some() { fade } else { 1.0 })] {
             let Some(set) = set else { continue };
-            for (image, pose) in set.layers.iter().zip(poses) {
-                let rect = pose.rect(point(px(0.), px(0.)), w, h);
+            // The first of the two is the floor; the second fades in over it
+            let field_alpha = if layers.is_empty() { 1.0 } else { amount };
+            layers.push(div().absolute().inset_0().bg(set.field()).opacity(field_alpha).into_any_element());
+            for (image, pose) in set.pools.iter().zip(poses) {
+                let rect = pose.rect(w, h);
+                // A long instrumental gap lets the ground come up
+                let opacity = (pose.opacity * amount * (1.0 + 0.08 * rest)).min(1.0);
+                layers.push(stretched(image.clone(), rect, backdrop::POOL_SIDE).opacity(opacity).into_any_element());
+            }
+        }
+        if rest > 0.004 {
+            layers.push(div().absolute().inset_0().bg(white(0.014 * rest)).into_any_element());
+        }
+        let overlays = self.overlays.get_or_insert_with(Overlays::new);
+        let whole = Bounds { origin: point(px(0.), px(0.)), size: area };
+        layers.push(stretched(overlays.vignette.clone(), whole, backdrop::VIGNETTE_SIDE).into_any_element());
+        // The grain, one texel to a device pixel, tiled from the corner
+        let tile = backdrop::GRAIN_SIDE as f32 / window.scale_factor();
+        let (cols, rows) = ((w / tile).ceil() as usize, (h / tile).ceil() as usize);
+        for row in 0..rows {
+            for col in 0..cols {
                 layers.push(
                     div()
                         .absolute()
-                        .left(rect.origin.x)
-                        .top(rect.origin.y)
-                        .w(rect.size.width)
-                        .h(rect.size.height)
-                        .opacity(pose.opacity * amount)
-                        .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
+                        .left(px(col as f32 * tile))
+                        .top(px(row as f32 * tile))
+                        .size(px(tile))
+                        .child(img(overlays.grain.clone()).size_full().object_fit(ObjectFit::Fill))
+                        .into_any_element(),
                 );
             }
         }
-        (layers, fade < 1.0)
+        (layers, fade < 1.0 && self.previous_backdrop.is_some())
     }
 }
 
 impl Render for LyricsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
+        let now = self.now();
         let playing = self.clock.playing();
 
-        // The area as last painted; before the first paint, the window less
-        // the now-playing bar
-        let area = self.area.unwrap_or_else(|| {
-            let v = window.viewport_size();
-            size(v.width, (v.height - px(BAR_HEIGHT)).max(px(100.)))
-        });
+        // The area as last painted; before the first paint, the window
+        let area = self.area.unwrap_or_else(|| window.viewport_size());
         let (ground, fading) = self.ground(area, window);
+        let appear = (((now - self.opened_at) / APPEAR_S) as f32).clamp(0.0, 1.0);
 
+        let mut loading = false;
         let content: AnyElement = match &self.load {
             Load::Ready(lyrics) if lyrics.lines.is_empty() => {
-                self.message(if lyrics.instrumental { "Instrumental" } else { "No lyrics" }, "Nothing to sing along to here.").into_any_element()
+                let status = if lyrics.instrumental { "Instrumental" } else { "No lyrics for this song" };
+                self.poster(status)
             }
             Load::Ready(lyrics) => {
                 let lyrics = lyrics.clone();
@@ -568,37 +913,67 @@ impl Render for LyricsView {
                 .size_full()
                 .into_any_element()
             }
-            Load::Idle => self.message("Nothing playing", "Play a song and its lyrics show up here.").into_any_element(),
-            Load::Loading => div().into_any_element(),
-            Load::Missing => {
-                let title = self.track.as_ref().map(|t| t.name.clone()).unwrap_or_default();
-                self.message(&title, "No lyrics for this one.").into_any_element()
+            Load::Idle => self.message("Nothing playing", "Play a song and its lyrics show up here."),
+            Load::Loading => {
+                loading = true;
+                // Three dots where the first line will be, unless the
+                // lyrics are there before anyone could wonder
+                let waited = (now - self.loading_since) as f32;
+                let glow = self.glow_color();
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let (w, h): (f32, f32) = (bounds.size.width.into(), bounds.size.height.into());
+                        let size = layout::font_size(w, h);
+                        let (left, _) = layout::column(w, size, false, true);
+                        let fade = ease_in_out(((waited - 0.2) / 0.24).clamp(0.0, 1.0));
+                        let x = f32::from(bounds.origin.x) + left;
+                        let cy = f32::from(bounds.origin.y) + h * ANCHOR;
+                        // The dots light in turn, round and round
+                        paint::dots_at(window, x, cy, size, (waited / 1.8).fract() * 1.3, waited, 1.0, fade, glow);
+                    },
+                )
+                .absolute()
+                .size_full()
+                .into_any_element()
             }
-            Load::Failed => {
-                let title = self.track.as_ref().map(|t| t.name.clone()).unwrap_or_default();
-                self.message(&title, "Couldn't load the lyrics. They'll be tried again next time.").into_any_element()
-            }
+            Load::Missing => self.poster("No lyrics for this song"),
+            Load::Failed => self.poster("Couldn't load the lyrics. They'll be tried again next time."),
         };
 
-        let credit = match &self.load {
-            Load::Ready(lyrics) if !lyrics.lines.is_empty() => {
-                let mut text = format!("Lyrics: {}", lyrics.provider);
-                if lyrics.estimated_words {
-                    text.push_str(" · word timing estimated");
-                }
-                Some(div().absolute().left(hearth::px(24.)).bottom(hearth::px(14.)).text_size(hearth::px(11.)).text_color(ca(INK, 0.26)).child(text))
-            }
-            _ => None,
-        };
-
-        // Keep drawing while anything moves: the fill and the drifting
-        // ground while playing, springs until they settle, a cross-fade
-        if playing || self.moving || fading {
+        // Keep drawing while anything moves, and only then. Every frame:
+        // the fill while a synced song plays, springs until they settle, a
+        // cross-fade, the bar's fade, the view's own arrival. A slow frame:
+        // the drifting ground while a song without a synced page plays, and
+        // the moment the bar is due to leave. Otherwise nothing, until the
+        // app or the pointer says something changed.
+        let synced_page = matches!(&self.load, Load::Ready(lyrics) if lyrics.is_synced() && !lyrics.lines.is_empty());
+        let full = (playing && synced_page) || self.moving || fading || self.bar_moving || appear < 1.0 || loading;
+        let slow = !full && playing;
+        if full {
             window.request_animation_frame();
+        } else if slow && !self.slow_frame_due {
+            self.slow_frame_due = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DRIFT_FRAME).await;
+                this.update(cx, |this, cx| {
+                    this.slow_frame_due = false;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        if let Some(stats) = &mut self.stats {
+            stats.renders += 1;
+            stats.asked_full += full as u32;
+            stats.asked_slow += slow as u32;
         }
 
-        // Measures the area for the next frame's ground
+        // Measures the area for the next frame's ground, and hears every
+        // move of the pointer, key and wheel (which bring the bar back)
         let measurer = view.clone();
+        let listener = view.clone();
         let measure = canvas(
             move |bounds, _, cx| {
                 measurer.update(cx, |this, cx| {
@@ -608,10 +983,44 @@ impl Render for LyricsView {
                     }
                 })
             },
-            |_, _, _, _| {},
+            move |bounds, _, window, _| {
+                let view = listener.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        view.update(cx, |this, cx| this.touched(Some(ev.position), bounds, cx));
+                    }
+                });
+                let view = listener.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        view.update(cx, |this, cx| this.touched(Some(ev.position), bounds, cx));
+                    }
+                });
+                let view = listener.clone();
+                window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        view.update(cx, |this, cx| this.touched(Some(ev.position), bounds, cx));
+                    }
+                });
+                let view = listener.clone();
+                window.on_key_event(move |_: &KeyDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        view.update(cx, |this, cx| this.touched(None, bounds, cx));
+                    }
+                });
+            },
         )
         .absolute()
         .size_full();
+
+        // With the bar away, a hairline along the bottom still says how far
+        // through the song is
+        let hairline = self.track.as_ref().filter(|_| self.has_page()).map(|track| {
+            let done = (self.clock.position(now) / track.duration_ms.max(1) as f64).clamp(0.0, 1.0) as f32;
+            div().absolute().left_0().bottom_0().h(px(2.)).w(area.width * done).bg(white(0.35 * (1.0 - self.bar_opacity())))
+        });
+        // Arriving: the page comes up out of the app's own ground
+        let veil = (appear < 1.0).then(|| div().absolute().inset_0().bg(c(BG)).opacity(1.0 - ease_out_cubic(appear)));
 
         div()
             .relative()
@@ -621,19 +1030,8 @@ impl Render for LyricsView {
             .font_family(FONT)
             .child(measure)
             .children(ground)
-            // Into the ink at the bottom, where the now-playing bar begins,
-            // and a little at the top under the window's drag band
-            .child(div().absolute().left_0().right_0().bottom_0().h(hearth::px(120.)).bg(linear_gradient(
-                180.,
-                linear_color_stop(ca(BG, 0.0), 0.),
-                linear_color_stop(ca(BG, 0.92), 1.),
-            )))
-            .child(div().absolute().left_0().right_0().top_0().h(hearth::px(90.)).bg(linear_gradient(
-                180.,
-                linear_color_stop(ca(BG, 0.55), 0.),
-                linear_color_stop(ca(BG, 0.0), 1.),
-            )))
             .child(content)
-            .children(credit)
+            .children(hairline)
+            .children(veil)
     }
 }

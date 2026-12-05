@@ -67,6 +67,8 @@ impl Render for MarkifyApp {
                 .into_any_element()
         };
         let bar = self.render_bar(cx);
+        // Over lyrics the bar floats on the page and fades while idle (views/lyrics.rs)
+        let bar = if self.lyrics_open { self.immersive_bar(bar, cx) } else { bar };
 
         let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
         // Over lyrics the toast floats over the window, above the bar
@@ -497,8 +499,8 @@ impl MarkifyApp {
             .flex()
             .items_center()
             .gap(px(24.))
-            .bg(c(BG))
-            .when_some(tint, |d, t| d.bg(t.bar_fade()))
+            // Over lyrics the bar has no ground of its own: the page shows through
+            .when(!self.lyrics_open, |d| d.bg(c(BG)).when_some(tint, |d, t| d.bg(t.bar_fade())))
             .child(left)
             .child(center)
             .child(right)
