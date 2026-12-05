@@ -95,7 +95,7 @@ const OPEN_FADE: f32 = 0.30;
 const CLOSE_FADE: f32 = 0.20;
 /// Controls fading out (slow, unhurried) and back (at once)
 const AMBIENT_OUT: f32 = 1.4;
-const AMBIENT_BACK: f32 = 0.22;
+const AMBIENT_BACK: f32 = 0.24;
 const ART_FADE: f32 = 0.75;
 const GROUND_FADE: f32 = 1.8;
 const WORDS_FADE: f32 = 0.55;
@@ -134,6 +134,23 @@ pub fn column_top(h: f32, side: f32, amb: f32) -> f32 {
     let full = (h - (side + BELOW)) / 2.;
     let calm = (h - (side + AMBIENT_BELOW)) / 2.;
     full + (calm - full) * amb
+}
+
+/// How much the cover grows in ambient (it settles back when the controls
+/// return): a little more room on taller windows, at most 44 pt
+pub fn ambient_grow(h: f32, side: f32) -> f32 {
+    ((h - side - 160.).max(0.) * 0.14).clamp(0., 44.).floor()
+}
+
+/// Cubic ease-in-out: what waking from ambient moves on, so the cover
+/// settling, the column rising and the controls coming back land together
+fn ease_in_out(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    if t < 0.5 {
+        4. * t * t * t
+    } else {
+        1. - (2. - 2. * t).powi(3) / 2.
+    }
 }
 
 /// Smooth start and end
@@ -569,7 +586,7 @@ impl MarkifyApp {
                 window.focus(&self.focus, cx);
             }
         }
-        let (open, shown, amb, still, drift, focus) = {
+        let (open, shown, amb, still, drift, focus, calm) = {
             let menus_up = self.palette.is_some() || self.context_menu.is_some() || self.sliding.is_some();
             let has_track = self.now.track.is_some();
             let playing = self.now.playing;
@@ -592,7 +609,7 @@ impl MarkifyApp {
             } else {
                 approach(st.amb, if calm { 1. } else { 0. }, dt, if calm { AMBIENT_OUT } else { AMBIENT_BACK })
             };
-            (st.open, st.shown, st.amb, st.still, st.drift, st.focus.clone())
+            (st.open, st.shown, st.amb, st.still, st.drift, st.focus.clone(), calm || st.pin_ambient == Some(true))
         };
         let animating = shown > 0. && shown < 1. || amb > 0. && amb < 1.;
 
@@ -614,7 +631,8 @@ impl MarkifyApp {
         let art = track.as_ref().map(|t| t.album.art.clone()).unwrap_or_default();
 
         // What the cover and ground show, cross-fading on changes
-        let (big, color) = self.cover(&art, side, cx);
+        // Asked for at its ambient size, so growing never swaps the image
+        let (big, color) = self.cover(&art, side + ambient_grow(h, side), cx);
         // The cache knows when there's no image to wait for
         let missing = matches!(big, Cover::Missing);
         let big = match big {
@@ -625,7 +643,7 @@ impl MarkifyApp {
         // Ahead of time: the next song's cover and ground
         if let Some(next) = now_state.upcoming.first() {
             let next_art = next.album.art.clone();
-            self.cover(&next_art, side, cx);
+            self.cover(&next_art, side + ambient_grow(h, side), cx);
             self.np_prepare_ground(&next_art, cx);
         }
         let uri = track.as_ref().map(|t| t.uri.clone()).unwrap_or_default();
@@ -709,9 +727,14 @@ impl MarkifyApp {
                 linear_color_stop(ca(BG, 0.0), 0.22),
             )));
 
-        // Controls fade with ambient; the column glides to the middle
-        let a = ease(amb);
-        let controls = 1. - ease((amb * 1.35).min(1.));
+        // Controls fade with ambient; the column glides to the middle and the
+        // cover grows a little. Going calm, the controls leave before the
+        // glide ends; waking, everything moves on one curve, so the cover
+        // settles as the controls come back in around it.
+        let waking = !calm && amb > 0.;
+        let a = if waking { ease_in_out(amb) } else { ease(amb) };
+        let controls = if waking { 1. - a } else { 1. - ease((amb * 1.35).min(1.)) };
+        let side = side + ambient_grow(h, side) * a;
         let rise = (1. - ease_out(shown)) * 18.;
         let top = column_top(h, side, a) + rise;
         let left = (w - side) / 2.;
@@ -969,11 +992,7 @@ impl MarkifyApp {
         });
 
         // Top right: lyrics and close
-        let chevron_down = svg()
-            .path("icons/chevron-left.svg")
-            .size(px(18.))
-            .text_color(c(BRIGHT))
-            .with_transformation(Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2)));
+        let collapse = svg().path("icons/minimize.svg").size(px(16.)).text_color(c(BRIGHT));
         let corner = div()
             .absolute()
             .right(px(EDGE_X - 8.))
@@ -1005,7 +1024,7 @@ impl MarkifyApp {
                     .hover(|s| s.bg(ca(INK, 0.07)))
                     .tooltip(tip("Close  esc"))
                     .on_click(cx.listener(|this, _, window, cx| this.close_now_playing(window, cx)))
-                    .child(chevron_down),
+                    .child(collapse),
             );
 
         // Bottom right: the next three, quieter as they go
