@@ -2,8 +2,6 @@
 //! playlist, an artist, and Search.
 
 use crate::app::*;
-use crate::session::Problem;
-use crate::views::states::breathing;
 use crate::interact::*;
 use crate::views::overlays::DragPreview;
 use gpui_kit::prelude::FluentBuilder;
@@ -34,7 +32,7 @@ pub struct Card {
     pub route: Route,
 }
 
-const CARD_GROUP: &str = "card";
+pub const CARD_GROUP: &str = "card";
 
 /// How a list of tracks reads
 pub enum Rows {
@@ -113,7 +111,7 @@ impl MarkifyApp {
                 self.render_artist(a, cx)
             }
             (Page::Static, Route::Search) => self.render_search(cx),
-            (Page::Static, Route::Library(tab)) => self.render_library(tab, cx),
+            (Page::Static, Route::Library(tab)) => self.render_library(tab, _window, cx),
             (Page::Static, Route::Setup) => self.render_setup(cx),
             (Page::Static, _) => self.render_home(cx),
         }
@@ -136,7 +134,7 @@ impl MarkifyApp {
     }
 
     /// A grid of cards that fills the page width; `rows` limits it (a shelf is one row)
-    fn grid(&mut self, id: &'static str, cards: Vec<Card>, rows: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+    pub fn grid(&mut self, id: &'static str, cards: Vec<Card>, rows: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         let width = self.content_width() + CARD_GAP;
         let columns = ((width / (MIN_CARD + CARD_GAP)).floor() as usize).max(2);
         let card_w = width / columns as f32;
@@ -506,70 +504,6 @@ impl MarkifyApp {
             footer.push(self.grid("home-mixes", cards, Some(1), cx));
         }
         self.page_frame("page-home", head, rows, footer, None)
-    }
-
-    // Library
-
-    fn render_library(&mut self, tab: LibraryTab, cx: &mut Context<Self>) -> AnyElement {
-        let tab_button = |id: &'static str, label: &'static str, this_tab: LibraryTab, cx: &mut Context<Self>| {
-            let active = tab == this_tab;
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .h(px(BUTTON_SMALL))
-                .px(px(14.))
-                .rounded_full()
-                .text_size(px(13.5))
-                .cursor_pointer()
-                .when(active, |d| d.bg(c(HOVER_STRONG)).text_color(c(INK)))
-                .when(!active, |d| d.text_color(c(DIM)).hover(|s| s.bg(c(HOVER)).text_color(c(BODY))))
-                .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Library(this_tab), cx)))
-                .child(label)
-        };
-        let header = vec![
-            div().flex().items_center().h(px(TOP_ROW)).child(page_title("Library")).into_any_element(),
-            div()
-                .mt(px(18.))
-                .mb(px(10.))
-                .flex()
-                .gap(px(6.))
-                .child(tab_button("lib-playlists", "Playlists", LibraryTab::Playlists, cx))
-                .child(tab_button("lib-albums", "Albums", LibraryTab::Albums, cx))
-                .child(tab_button("lib-artists", "Artists", LibraryTab::Artists, cx))
-                .into_any_element(),
-        ];
-        let cards: Vec<Card> = match tab {
-            LibraryTab::Playlists => {
-                let mut cards = vec![Card::liked(self.library.liked_count)];
-                cards.extend(self.library.playlists.iter().map(Card::playlist));
-                cards
-            }
-            LibraryTab::Albums => self.library.albums.iter().map(Card::album).collect(),
-            LibraryTab::Artists => self.library.artists.iter().map(Card::artist).collect(),
-        };
-        let failed_here = match tab {
-            LibraryTab::Playlists => self.library.failed.contains(&"playlists"),
-            LibraryTab::Albums => self.library.failed.contains(&"saved albums"),
-            LibraryTab::Artists => self.library.failed.contains(&"artists"),
-        };
-        let footer = if !self.library.loaded {
-            vec![breathing("lib-ghost", self.ghost_grid(3, tab == LibraryTab::Artists))]
-        } else if failed_here && (cards.is_empty() || tab == LibraryTab::Playlists && cards.len() == 1) {
-            let problem = self.library.problem.clone().unwrap_or(Problem::Other("Couldn't load this part of your library.".into()));
-            let retry_at = self.library.retry_at;
-            vec![self.problem_state(&problem, retry_at, |this, cx| this.load_library(cx), cx)]
-        } else if cards.is_empty() {
-            let what = match tab {
-                LibraryTab::Playlists => "playlists",
-                LibraryTab::Albums => "saved albums",
-                LibraryTab::Artists => "followed artists",
-            };
-            vec![div().pt(px(40.)).text_size(px(13.5)).text_color(c(LABEL)).child(format!("No {what} yet.")).into_any_element()]
-        } else {
-            vec![self.grid("lib-grid", cards, None, cx)]
-        };
-        self.page_frame("page-library", header, vec![], footer, None)
     }
 
     // Album, playlist and artist pages share a header: art, a small kind
@@ -952,23 +886,7 @@ impl MarkifyApp {
         if words.is_empty() {
             return vec![];
         }
-        let hit = |name: &str, also: &str| -> Option<u8> {
-            let name_words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
-            let also_words: Vec<String> = also.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
-            let mut in_name = true;
-            for q in &words {
-                if name_words.iter().any(|w| w.starts_with(q.as_str())) {
-                    continue;
-                }
-                if also_words.iter().any(|w| w.starts_with(q.as_str())) {
-                    in_name = false;
-                    continue;
-                }
-                return None;
-            }
-            // Names that match outright come before matches on the artist or owner
-            Some(if in_name { 0 } else { 1 })
-        };
+        let hit = |name: &str, also: &str| word_match(&words, name, also);
         let mut found: Vec<(u8, Card)> = Vec::new();
         let lib = &self.library;
         if hit("Liked Songs", "").is_some() {
@@ -1032,4 +950,24 @@ mod tests {
         assert_eq!(super::thousands(1000), "1,000");
         assert_eq!(super::thousands(1234567), "1,234,567");
     }
+}
+
+/// Every query word starts a word of `name` or of `also` (the artist or
+/// owner). `Some(0)` when the name alone matches, `Some(1)` when it took
+/// `also`; names that match outright rank first.
+pub fn word_match(words: &[String], name: &str, also: &str) -> Option<u8> {
+    let split = |s: &str| -> Vec<String> { s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect() };
+    let (name_words, also_words) = (split(name), split(also));
+    let mut in_name = true;
+    for q in words {
+        if name_words.iter().any(|w| w.starts_with(q.as_str())) {
+            continue;
+        }
+        if also_words.iter().any(|w| w.starts_with(q.as_str())) {
+            in_name = false;
+            continue;
+        }
+        return None;
+    }
+    Some(if in_name { 0 } else { 1 })
 }
