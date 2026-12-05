@@ -185,7 +185,7 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .child(
             div()
                 .flex_shrink(1.)
-                .min_w(px(48.))
+                .min_w_0()
                 .max_w_full()
                 .truncate()
                 .text_size(px(14.5))
