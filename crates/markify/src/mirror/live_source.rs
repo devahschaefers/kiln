@@ -126,6 +126,8 @@ impl<C: CoreLibrary> LiveLibrarySource<C> {
         }
     }
 
+    /// The core underneath (tests read their fake back through it)
+    #[cfg(test)]
     pub fn core(&self) -> &C {
         &self.core
     }

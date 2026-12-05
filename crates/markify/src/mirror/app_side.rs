@@ -12,7 +12,7 @@ use markify_core::model::{self as core, AlbumKind, Art};
 use markify_core::source::Source;
 use markify_library::{
     AlbumSort, AlbumSummary, ArtistSummary, Image, Library, LikedSort, PlaylistSummary, SortDir,
-    SyncOptions, SyncProgress, SyncReport, TrackRow,
+    SyncOptions, SyncProgress, SyncReport, TrackRow, TypedLibrarySource,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +52,16 @@ pub fn start_sync(
     path: PathBuf,
     connect: impl FnOnce() -> anyhow::Result<Live> + Send + 'static,
 ) -> SyncHandle {
+    start_sync_from(path, move || {
+        Ok(Box::new(LiveLibrarySource::new(connect()?)) as Box<dyn TypedLibrarySource>)
+    })
+}
+
+/// `start_sync` from any source (a fixture run syncs from the library's fake)
+pub fn start_sync_from(
+    path: PathBuf,
+    connect: impl FnOnce() -> anyhow::Result<Box<dyn TypedLibrarySource>> + Send + 'static,
+) -> SyncHandle {
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, events) = mpsc::channel();
     let thread = {
@@ -61,12 +71,12 @@ pub fn start_sync(
             .spawn(move || {
                 let result = (|| -> anyhow::Result<SyncReport> {
                     let mut lib = Library::open(&path)?;
-                    let source = LiveLibrarySource::new(connect()?);
+                    let source = connect()?;
                     let opts = SyncOptions {
                         cancel: Some(cancel),
                         ..Default::default()
                     };
-                    Ok(lib.sync_typed(&source, &opts, &mut |p| {
+                    Ok(lib.sync_typed(source.as_ref(), &opts, &mut |p| {
                         let _ = tx.send(SyncEvent::Progress(p.clone()));
                     })?)
                 })();

@@ -493,6 +493,8 @@ pub fn sidebar_playlist(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        // A fixed pitch: a long list scrolls instead of squeezing its rows
+        .flex_none()
         .flex()
         .items_center()
         .gap(px(10.))
