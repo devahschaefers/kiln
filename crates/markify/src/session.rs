@@ -222,7 +222,7 @@ fn live() -> Start {
             // Not signed in or offline: the local answer stands
             Err(e) => {
                 log::warn!("[engine] couldn't check: {e:#}");
-                playback_for(&engine::decide(engine::SoloistSetup::read()))
+                live_setup()
             }
         })
     };

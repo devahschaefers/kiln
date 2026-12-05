@@ -477,9 +477,11 @@ impl MarkifyApp {
     /// A media key, AirPods or Control Center
     fn remote(&mut self, remote: Remote, cx: &mut Context<Self>) {
         match remote {
+            // Nothing loaded: what space does (the queue, the cursor's row,
+            // or the songs played last)
+            Remote::Play | Remote::Toggle if self.now.track.is_none() => self.resume(cx),
             Remote::Play => self.send(Command::Play),
             Remote::Pause => self.send(Command::Pause),
-            Remote::Toggle if self.now.track.is_none() => self.play_row(self.sel.cursor.unwrap_or(0), cx),
             Remote::Toggle => self.send(Command::Toggle),
             Remote::Next => self.send(Command::Next),
             Remote::Previous => self.send(Command::Previous),
