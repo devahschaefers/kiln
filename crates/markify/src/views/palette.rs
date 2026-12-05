@@ -273,7 +273,7 @@ impl MarkifyApp {
                 this.toggle_lyrics(cx);
             })));
         }
-        if !self.sel.is_empty() || self.sel.cursor.is_some() {
+        if !self.lyrics_open && (!self.sel.is_empty() || self.sel.cursor.is_some()) {
             out.push(cmd("icons/list-start.svg", "Play selected songs next", Some("⌥↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))));
             out.push(cmd("icons/list-end.svg", "Add selected songs to queue", Some("⇧↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))));
         }
@@ -421,6 +421,11 @@ impl MarkifyApp {
             items.push((Some(Placement::Last), item("icons/list-end.svg", format!("Move to the end: {what}"), "⇧↩", Rc::new(|this, _, cx| this.move_queue_rows(false, cx)))));
             items.push((None, item("icons/x.svg", format!("Remove from queue: {what}"), "⌫", Rc::new(|this, _, cx| this.remove_queue_selection(cx)))));
             return ("In the queue", items);
+        }
+        // Under lyrics the page is hidden: no verbs for its selection or its
+        // songs (and none for the page while the queue has the keys)
+        if self.lyrics_open || self.queue_open && self.area == Area::Queue {
+            return ("", Vec::new());
         }
         let selected = self.selected_tracks();
         if !self.sel.is_empty() && !selected.is_empty() {
