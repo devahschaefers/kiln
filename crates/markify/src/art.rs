@@ -49,12 +49,18 @@ pub struct Decoded {
 /// Pixel sizes covers are decoded at: the display size at 2× rounded up
 pub fn bucket(size: f32) -> u32 {
     let want = (size * 2.).ceil() as u32;
-    [64, 128, 256, 512, 640].into_iter().find(|b| *b >= want).unwrap_or(640)
+    [64, 128, 256, 512, 640]
+        .into_iter()
+        .find(|b| *b >= want)
+        .unwrap_or(640)
 }
 
 impl ArtStore {
     pub fn with_fetch(fetch: Option<Fetch>) -> ArtStore {
-        ArtStore { fetch, ..Default::default() }
+        ArtStore {
+            fetch,
+            ..Default::default()
+        }
     }
 
     /// What the slot shows now; `true` in the second place if a load should start
@@ -65,7 +71,9 @@ impl ArtStore {
         let key = (art.clone(), bucket(size));
         match self.entries.get(&key) {
             Some(Entry::Ready(img, arrived)) => {
-                let fade = arrived.map_or(1., |at| (at.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.));
+                let fade = arrived.map_or(1., |at| {
+                    (at.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.)
+                });
                 (Cover::Ready(img.clone(), fade), false)
             }
             Some(Entry::Loading) => (Cover::Pending, false),
@@ -87,7 +95,9 @@ impl ArtStore {
 
     /// True while some cover is still fading in (the app keeps drawing)
     pub fn fading(&self) -> bool {
-        self.entries.values().any(|e| matches!(e, Entry::Ready(_, Some(at)) if at.elapsed() < FADE))
+        self.entries
+            .values()
+            .any(|e| matches!(e, Entry::Ready(_, Some(at)) if at.elapsed() < FADE))
     }
 
     pub fn color(&self, art: &Art) -> Option<u32> {
@@ -95,7 +105,10 @@ impl ArtStore {
     }
 
     pub fn loading(&self) -> usize {
-        self.entries.values().filter(|e| matches!(e, Entry::Loading)).count()
+        self.entries
+            .values()
+            .filter(|e| matches!(e, Entry::Loading))
+            .count()
     }
 
     /// A load finished. `fade`: it took long enough that the slot was
@@ -125,13 +138,20 @@ pub fn fitted(img: &image::RgbaImage, px: u32) -> image::RgbaImage {
     if img.dimensions() == (px, px) {
         img.clone()
     } else {
-        image::DynamicImage::ImageRgba8(img.clone()).resize_to_fill(px, px, image::imageops::FilterType::Lanczos3).to_rgba8()
+        image::DynamicImage::ImageRgba8(img.clone())
+            .resize_to_fill(px, px, image::imageops::FilterType::Lanczos3)
+            .to_rgba8()
     }
 }
 
 /// Ready an RGBA cover for GPUI, with its dominant color (CPU only)
 pub fn decode(rgba: Option<image::RgbaImage>) -> Decoded {
-    let Some(rgba) = rgba else { return Decoded { image: None, color: None } };
+    let Some(rgba) = rgba else {
+        return Decoded {
+            image: None,
+            color: None,
+        };
+    };
     let color = hearth::art::dominant_color(rgba.as_raw());
     // GPUI wants BGRA
     let mut bgra = rgba;
@@ -139,7 +159,10 @@ pub fn decode(rgba: Option<image::RgbaImage>) -> Decoded {
         p.0.swap(0, 2);
     }
     let frame = image::Frame::new(bgra);
-    Decoded { image: Some(Arc::new(RenderImage::new(vec![frame]))), color }
+    Decoded {
+        image: Some(Arc::new(RenderImage::new(vec![frame]))),
+        color,
+    }
 }
 
 #[cfg(test)]

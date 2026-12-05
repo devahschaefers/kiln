@@ -36,14 +36,22 @@ impl Render for MarkifyApp {
         let main = if self.now_playing_covers(cx) {
             div().flex_1().into_any_element()
         } else if self.lyrics_open {
-            div().flex_1().min_h_0().child(self.render_lyrics(window, cx)).into_any_element()
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(self.render_lyrics(window, cx))
+                .into_any_element()
         } else {
             let sidebar = self.render_sidebar(cx);
             let page = self.render_page(window, cx);
             let mini_t = self.mini_header_t();
             let queue = self.queue_open.then(|| self.render_queue(cx));
             let selection = self.render_selection_bar(cx);
-            let toast_bottom = if selection.is_some() { 16. + 46. + 10. } else { 16. };
+            let toast_bottom = if selection.is_some() {
+                16. + 46. + 10.
+            } else {
+                16.
+            };
             let toast = self.render_toast(toast_bottom, cx);
             div()
                 .flex()
@@ -68,7 +76,11 @@ impl Render for MarkifyApp {
                                     .top_0()
                                     // Deeper and more solid under the mini header
                                     .h(px(DRAG_BAND + PAGE_TOP + 24. * mini_t))
-                                    .bg(linear_gradient(180., linear_color_stop(c(BG), 0.45 + 0.25 * mini_t), linear_color_stop(ca(BG, 0.), 1.))),
+                                    .bg(linear_gradient(
+                                        180.,
+                                        linear_color_stop(c(BG), 0.45 + 0.25 * mini_t),
+                                        linear_color_stop(ca(BG, 0.), 1.),
+                                    )),
                             )
                         })
                         // The page dissolves into the bar instead of being cut
@@ -79,11 +91,19 @@ impl Render for MarkifyApp {
                                 .right_0()
                                 .bottom_0()
                                 .h(px(28.))
-                                .bg(linear_gradient(180., linear_color_stop(ca(BG, 0.), 0.), linear_color_stop(c(BG), 1.))),
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(ca(BG, 0.), 0.),
+                                    linear_color_stop(c(BG), 1.),
+                                )),
                         )
                         .children(selection)
                         .children(toast)
-                        .children(self.dev_drag.clone().map(|d| div().absolute().top(px(260.)).left(px(420.)).child(d))),
+                        .children(
+                            self.dev_drag
+                                .clone()
+                                .map(|d| div().absolute().top(px(260.)).left(px(420.)).child(d)),
+                        ),
                 )
                 .children(queue)
                 .into_any_element()
@@ -112,21 +132,33 @@ impl Render for MarkifyApp {
         };
         let menu = self.render_context_menu(cx);
         let palette = self.render_palette(cx);
-        let nav = if self.lyrics_open || np_open { None } else { self.render_page_nav(cx) };
+        let nav = if self.lyrics_open || np_open {
+            None
+        } else {
+            self.render_page_nav(cx)
+        };
         let now_playing = self.render_now_playing(window, cx);
         self.now_playing_actions(self.register_actions(root, cx), cx)
             // A slider being dragged follows the pointer anywhere in the window
             .when(self.sliding.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                    let Some((slider, _)) = this.sliding else { return };
+                    let Some((slider, _)) = this.sliding else {
+                        return;
+                    };
                     if ev.pressed_button == Some(MouseButton::Left) {
                         this.slide_to(slider, ev.position.x, cx);
                     } else {
                         this.end_slide(cx);
                     }
                 }))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_slide(cx)))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_slide(cx)))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_slide(cx)),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_slide(cx)),
+                )
             })
             .relative()
             .size_full()
@@ -140,7 +172,16 @@ impl Render for MarkifyApp {
             // behind the sidebar too, scrolling away with the page
             .children({
                 let y = self.scroll.offset().y.min(px(0.));
-                wash.into_iter().map(move |(t, o)| div().absolute().left_0().right_0().top(y).h(px(WASH_H)).opacity(o).bg(t.header_fade()))
+                wash.into_iter().map(move |(t, o)| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(y)
+                        .h(px(WASH_H))
+                        .opacity(o)
+                        .bg(t.header_fade())
+                })
             })
             .child(main)
             .child(bar)
@@ -172,14 +213,20 @@ impl Render for MarkifyApp {
                         .absolute()
                         .inset_0()
                         .occlude()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                            this.context_menu = None;
-                            cx.notify();
-                        }))
-                        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
-                            this.context_menu = None;
-                            cx.notify();
-                        })),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.context_menu = None;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| {
+                                this.context_menu = None;
+                                cx.notify();
+                            }),
+                        ),
                 )
             })
             .children(menu)
@@ -215,8 +262,17 @@ impl MarkifyApp {
                 .rounded(px(7.))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(svg().path(icon).size(px(16.)).text_color(ca(INK, if on { 0.6 } else { 0.18 })))
-                .when(on, |d| d.cursor_pointer().hover(|s| s.bg(ca(INK, 0.07))).tooltip(tip(tooltip)))
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(16.))
+                        .text_color(ca(INK, if on { 0.6 } else { 0.18 })),
+                )
+                .when(on, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(ca(INK, 0.07)))
+                        .tooltip(tip(tooltip))
+                })
         };
         Some(
             div()
@@ -225,11 +281,19 @@ impl MarkifyApp {
                 .left(px(SIDEBAR + PAGE_X - 6.))
                 .flex()
                 .gap(px(2.))
-                .child(arrow("nav-back", "icons/chevron-left.svg", back, "Back  ⌘[").on_click(cx.listener(|this, _, _, cx| this.go_back(cx))))
+                .child(
+                    arrow("nav-back", "icons/chevron-left.svg", back, "Back  ⌘[")
+                        .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
+                )
                 .when(forward, |d| {
                     d.child(
-                        arrow("nav-forward", "icons/chevron-right.svg", true, "Forward  ⌘]")
-                            .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))),
+                        arrow(
+                            "nav-forward",
+                            "icons/chevron-right.svg",
+                            true,
+                            "Forward  ⌘]",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))),
                     )
                 })
                 .children(mini)
@@ -240,7 +304,10 @@ impl MarkifyApp {
     /// How far the mini header has faded in (0 to 1): from 240 pt of
     /// scroll over the next 60, on collection pages only
     fn mini_header_t(&self) -> f32 {
-        if !matches!(self.page, Page::Album(_) | Page::Playlist(_) | Page::Artist(_)) {
+        if !matches!(
+            self.page,
+            Page::Album(_) | Page::Playlist(_) | Page::Artist(_)
+        ) {
             return 0.;
         }
         let scrolled = -f32::from(self.scroll.offset().y);
@@ -257,9 +324,16 @@ impl MarkifyApp {
         }
         let (title, art, uri, round) = match &self.page {
             Page::Album(a) => (a.name.clone(), Some(a.art.clone()), a.uri.clone(), false),
-            Page::Playlist(p) if p.uri == LIKED_SONGS => (p.name.clone(), None, p.uri.clone(), false),
+            Page::Playlist(p) if p.uri == LIKED_SONGS => {
+                (p.name.clone(), None, p.uri.clone(), false)
+            }
             Page::Playlist(p) => (p.name.clone(), Some(p.art.clone()), p.uri.clone(), false),
-            Page::Artist(a) => (a.artist.name.clone(), Some(a.artist.art.clone()), a.artist.uri.clone(), true),
+            Page::Artist(a) => (
+                a.artist.name.clone(),
+                Some(a.artist.art.clone()),
+                a.artist.uri.clone(),
+                true,
+            ),
             _ => return None,
         };
         let cover = match art {
@@ -295,7 +369,15 @@ impl MarkifyApp {
                         })),
                 )
                 .child(cover)
-                .child(div().max_w(px(360.)).truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(c(INK)).child(title))
+                .child(
+                    div()
+                        .max_w(px(360.))
+                        .truncate()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(INK))
+                        .child(title),
+                )
                 .into_any_element(),
         )
     }
@@ -362,7 +444,9 @@ impl MarkifyApp {
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let route = self.route.clone();
         let playing_ctx = self.now.context_uri.clone();
-        let nav = |id: &'static str, icon: &'static str, label: &'static str, active: bool| nav_item(id, icon, label, active);
+        let nav = |id: &'static str, icon: &'static str, label: &'static str, active: bool| {
+            nav_item(id, icon, label, active)
+        };
         let is_lib = matches!(route, Route::Library(_));
         let mut playlists: Vec<AnyElement> = Vec::new();
         {
@@ -371,16 +455,24 @@ impl MarkifyApp {
             let cover = self.liked_cover(26., cx).0;
             playlists.push(
                 liked_row(active, playing, cover)
-                    .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Playlist(LIKED_SONGS.into()), cx)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.navigate(Route::Playlist(LIKED_SONGS.into()), cx)
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| this.card_menu(Route::Playlist(LIKED_SONGS.into()), ev.position, cx)),
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            this.card_menu(Route::Playlist(LIKED_SONGS.into()), ev.position, cx)
+                        }),
                     )
                     .into_any_element(),
             );
         }
-        let list: Vec<(String, String, Art)> =
-            self.library.playlists.iter().map(|p| (p.uri.clone(), p.name.clone(), p.art.clone())).collect();
+        let list: Vec<(String, String, Art)> = self
+            .library
+            .playlists
+            .iter()
+            .map(|p| (p.uri.clone(), p.name.clone(), p.art.clone()))
+            .collect();
         for (i, (uri, name, art)) in list.into_iter().enumerate() {
             let (image, color) = self.cover(&art, 26., cx);
             let active = route == Route::Playlist(uri.clone());
@@ -389,9 +481,13 @@ impl MarkifyApp {
                 sidebar_playlist(("sidebar-playlist", i), image, color, name, active, playing)
                     .on_mouse_down(MouseButton::Right, {
                         let route = Route::Playlist(uri.clone());
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.card_menu(route.clone(), ev.position, cx))
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.card_menu(route.clone(), ev.position, cx)
+                        })
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Playlist(uri.clone()), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate(Route::Playlist(uri.clone()), cx)
+                    }))
                     .into_any_element(),
             );
         }
@@ -410,16 +506,25 @@ impl MarkifyApp {
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Home, cx))),
             )
             .child(
-                nav("nav-search", "icons/search.svg", "Search", route == Route::Search)
-                    .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
+                nav(
+                    "nav-search",
+                    "icons/search.svg",
+                    "Search",
+                    route == Route::Search,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
             )
-            .child(nav("nav-library", "icons/library.svg", "Library", is_lib).on_click(cx.listener(|this, _, _, cx| {
-                let tab = match this.route {
-                    Route::Library(t) => t,
-                    _ => LibraryTab::Playlists,
-                };
-                this.navigate(Route::Library(tab), cx)
-            })))
+            .child(
+                nav("nav-library", "icons/library.svg", "Library", is_lib).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let tab = match this.route {
+                            Route::Library(t) => t,
+                            _ => LibraryTab::Playlists,
+                        };
+                        this.navigate(Route::Library(tab), cx)
+                    },
+                )),
+            )
             .child(div().px(px(6.)).child(section_label("Playlists")))
             .child(
                 div()
@@ -437,7 +542,9 @@ impl MarkifyApp {
                             .gap(px(2.))
                             .children(playlists)
                             // The rest of the list, before it has loaded
-                            .when(!self.library.loaded && self.signed_out().is_none(), |d| d.child(self.ghost_sidebar_rows())),
+                            .when(!self.library.loaded && self.signed_out().is_none(), |d| {
+                                d.child(self.ghost_sidebar_rows())
+                            }),
                     )
                     // A long list fades out at the foot instead of being
                     // cut flat (the wash ends well above, so BG it is)
@@ -448,7 +555,11 @@ impl MarkifyApp {
                             .right_0()
                             .bottom_0()
                             .h(px(24.))
-                            .bg(linear_gradient(180., linear_color_stop(ca(BG, 0.), 0.), linear_color_stop(c(BG), 1.))),
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(ca(BG, 0.), 0.),
+                                linear_color_stop(c(BG), 1.),
+                            )),
                     ),
             )
             // A sync under way: one quiet line at the foot
@@ -465,7 +576,13 @@ impl MarkifyApp {
                         .text_size(px(12.))
                         .font_features(tabular())
                         .text_color(c(META))
-                        .child(svg().path("icons/refresh-cw.svg").size(px(12.)).flex_none().text_color(c(HINT)))
+                        .child(
+                            svg()
+                                .path("icons/refresh-cw.svg")
+                                .size(px(12.))
+                                .flex_none()
+                                .text_color(c(HINT)),
+                        )
                         .child(div().min_w_0().truncate().child(status)),
                 )
             })
@@ -482,7 +599,13 @@ impl MarkifyApp {
                         .gap(px(8.))
                         .text_size(px(12.))
                         .text_color(c(META))
-                        .child(svg().path(icon).size(px(12.)).flex_none().text_color(c(HINT)))
+                        .child(
+                            svg()
+                                .path(icon)
+                                .size(px(12.))
+                                .flex_none()
+                                .text_color(c(HINT)),
+                        )
                         .child(div().min_w_0().truncate().child(line)),
                 )
             })
@@ -502,7 +625,10 @@ impl MarkifyApp {
             _ => "Offline",
         };
         let ago = super::states::since(super::states::now_ms().unwrap_or(at) - at);
-        Some((super::states::problem_icon(problem), format!("{what} · synced {ago}")))
+        Some((
+            super::states::problem_icon(problem),
+            format!("{what} · synced {ago}"),
+        ))
     }
 
     fn render_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -547,8 +673,15 @@ impl MarkifyApp {
                         .relative()
                         .group("bar-art")
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Album(album_uri.clone()), cx)))
-                        .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.now_menu(ev.position, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.navigate(Route::Album(album_uri.clone()), cx)
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                this.now_menu(ev.position, cx)
+                            }),
+                        )
                         .child(artwork(image.clone(), color, BAR_ART))
                         .child(crate::views::now_playing::now_playing_expand(cx)),
                 )
@@ -559,7 +692,12 @@ impl MarkifyApp {
                         .flex_col()
                         .min_w_0()
                         .gap(px(3.))
-                        .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.now_menu(ev.position, cx)))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                this.now_menu(ev.position, cx)
+                            }),
+                        )
                         // The title opens what it's playing from, with its row in view
                         .child(
                             div()
@@ -581,7 +719,9 @@ impl MarkifyApp {
                                 .cursor_pointer()
                                 .hover(|s| s.text_color(c(BODY)))
                                 .when_some(artist_uri, |d, uri| {
-                                    d.on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Artist(uri.clone()), cx)))
+                                    d.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.navigate(Route::Artist(uri.clone()), cx)
+                                    }))
                                 })
                                 .child(t.artist_names()),
                         ),
@@ -610,7 +750,13 @@ impl MarkifyApp {
                         .rounded(px(8.))
                         .cursor_pointer()
                         .hover(|s| s.bg(c(ROW)))
-                        .on_click(cx.listener(move |this, _, _, cx| if queued { this.resume(cx) } else { this.resume_recent(cx) }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if queued {
+                                this.resume(cx)
+                            } else {
+                                this.resume_recent(cx)
+                            }
+                        }))
                         .child(div().opacity(0.7).child(artwork(image, color, BAR_ART)))
                         .child(
                             div()
@@ -618,12 +764,32 @@ impl MarkifyApp {
                                 .flex_col()
                                 .min_w_0()
                                 .gap(px(3.))
-                                .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child(if queued { format!("Play “{}”", t.name) } else { format!("Resume “{}”", t.name) }))
-                                .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(format!(
-                                    "{} · {}",
-                                    t.artist_names(),
-                                    if queued { "next in queue" } else { "last played" }
-                                ))),
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(14.))
+                                        .text_color(c(STRONG))
+                                        .child(if queued {
+                                            format!("Play “{}”", t.name)
+                                        } else {
+                                            format!("Resume “{}”", t.name)
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .text_color(c(META))
+                                        .child(format!(
+                                            "{} · {}",
+                                            t.artist_names(),
+                                            if queued {
+                                                "next in queue"
+                                            } else {
+                                                "last played"
+                                            }
+                                        )),
+                                ),
                         ),
                 )
             }
@@ -648,33 +814,49 @@ impl MarkifyApp {
                     .items_center()
                     .gap(px(14.))
                     .child(
-                        (if dead { inert_button("bar-shuffle", "icons/shuffle.svg", 32.) } else { toggle_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle) })
-                            .when(idle && !dead, |d| d.opacity(0.35))
-                            .on_click(cx.listener(|this, _, _, _| {
-                                if this.now.track.is_some() || !this.library.recent.is_empty() {
-                                    this.send(Command::Shuffle(!this.now.shuffle))
-                                }
-                            })),
+                        (if dead {
+                            inert_button("bar-shuffle", "icons/shuffle.svg", 32.)
+                        } else {
+                            toggle_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle)
+                        })
+                        .when(idle && !dead, |d| d.opacity(0.35))
+                        .on_click(cx.listener(|this, _, _, _| {
+                            if this.now.track.is_some() || !this.library.recent.is_empty() {
+                                this.send(Command::Shuffle(!this.now.shuffle))
+                            }
+                        })),
                     )
                     .child(
-                        (if dead { inert_button("bar-prev", "icons/previous-fill.svg", 32.) } else { transport_button("bar-prev", "icons/previous-fill.svg", 32., false) })
-                            .when(idle && !dead, |d| d.opacity(0.35))
-                            .on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))),
+                        (if dead {
+                            inert_button("bar-prev", "icons/previous-fill.svg", 32.)
+                        } else {
+                            transport_button("bar-prev", "icons/previous-fill.svg", 32., false)
+                        })
+                        .when(idle && !dead, |d| d.opacity(0.35))
+                        .on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))),
                     )
                     .child(
-                        (if dead { inert_play_button("bar-play", 36.) } else { play_button("bar-play", now.playing, 36.) })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.now.track.is_none() {
-                                    this.resume(cx);
-                                } else {
-                                    this.send(Command::Toggle)
-                                }
-                            })),
+                        (if dead {
+                            inert_play_button("bar-play", 36.)
+                        } else {
+                            play_button("bar-play", now.playing, 36.)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.now.track.is_none() {
+                                this.resume(cx);
+                            } else {
+                                this.send(Command::Toggle)
+                            }
+                        })),
                     )
                     .child(
-                        (if dead { inert_button("bar-next", "icons/next-fill.svg", 32.) } else { transport_button("bar-next", "icons/next-fill.svg", 32., false) })
-                            .when(idle && !dead, |d| d.opacity(0.35))
-                            .on_click(cx.listener(|this, _, _, _| this.send(Command::Next))),
+                        (if dead {
+                            inert_button("bar-next", "icons/next-fill.svg", 32.)
+                        } else {
+                            transport_button("bar-next", "icons/next-fill.svg", 32., false)
+                        })
+                        .when(idle && !dead, |d| d.opacity(0.35))
+                        .on_click(cx.listener(|this, _, _, _| this.send(Command::Next))),
                     )
                     .child(
                         (if dead {
@@ -682,17 +864,21 @@ impl MarkifyApp {
                         } else {
                             toggle_button(
                                 "bar-repeat",
-                                if now.repeat == Repeat::One { "icons/repeat-1.svg" } else { "icons/repeat.svg" },
+                                if now.repeat == Repeat::One {
+                                    "icons/repeat-1.svg"
+                                } else {
+                                    "icons/repeat.svg"
+                                },
                                 32.,
                                 now.repeat != Repeat::Off,
                             )
                         })
                         .when(idle && !dead, |d| d.opacity(0.35))
                         .on_click(cx.listener(|this, _, _, _| {
-                                if this.now.track.is_some() || !this.library.recent.is_empty() {
-                                    this.send(Command::Repeat(this.now.repeat.cycle()))
-                                }
-                            })),
+                            if this.now.track.is_some() || !this.library.recent.is_empty() {
+                                this.send(Command::Repeat(this.now.repeat.cycle()))
+                            }
+                        })),
                     ),
             )
             .child(
@@ -710,13 +896,19 @@ impl MarkifyApp {
                     // Resting over the line, the clock reads where a click lands
                     .child({
                         let hover = self.seek_hover.filter(|_| scrub.is_none() && has_track);
-                        let shown = hover.map(|f| (f * duration as f32) as u64).unwrap_or(position);
+                        let shown = hover
+                            .map(|f| (f * duration as f32) as u64)
+                            .unwrap_or(position);
                         div()
                             .w(px(40.))
                             .flex()
                             .justify_end()
                             .when(hover.is_some(), |d| d.text_color(c(INK)))
-                            .child(if has_track { fmt_duration(shown) } else { String::new() })
+                            .child(if has_track {
+                                fmt_duration(shown)
+                            } else {
+                                String::new()
+                            })
                     })
                     .child(
                         div()
@@ -745,7 +937,9 @@ impl MarkifyApp {
                             .child(bounds_probe(self.progress_bounds.clone()))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, ev: &MouseDownEvent, _, cx| this.slide_to(Slider::Progress, ev.position.x, cx)),
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    this.slide_to(Slider::Progress, ev.position.x, cx)
+                                }),
                             )
                             // Resting over the line: where a click would land
                             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -765,7 +959,11 @@ impl MarkifyApp {
                                 }
                             })),
                     )
-                    .child(div().w(px(40.)).child(if has_track { fmt_duration(duration) } else { String::new() })),
+                    .child(div().w(px(40.)).child(if has_track {
+                        fmt_duration(duration)
+                    } else {
+                        String::new()
+                    })),
             );
 
         let right = div()
@@ -783,58 +981,72 @@ impl MarkifyApp {
                 } else {
                     transport_button("bar-lyrics", "icons/mic-vocal.svg", 32., self.lyrics_open)
                 })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.now.track.is_none() && !this.lyrics_open {
-                            return;
-                        }
-                        this.lyrics_open = !this.lyrics_open;
-                        cx.notify();
-                    })),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.now.track.is_none() && !this.lyrics_open {
+                        return;
+                    }
+                    this.lyrics_open = !this.lyrics_open;
+                    cx.notify();
+                })),
             )
             .child(
                 // Songs queued while the panel is shut: "+3" rises off the
                 // button and fades, so they visibly land somewhere
-                div().relative().flex_none().child(
-                transport_button("bar-queue", "icons/list-music.svg", 32., self.queue_open || self.queue_spring.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.queue_open = !this.queue_open;
-                        cx.notify();
-                    }))
-                    // Songs dragged here: the button lights, the panel springs
-                    // open after a moment, and a drop on the button queues them
-                    .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(ca(ACCENT, 0.14)))
-                    .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedTracks>, _, cx| {
-                        let inside = ev.bounds.contains(&ev.event.position);
-                        match (inside, this.queue_spring) {
-                            (true, None) => {
-                                let start = std::time::Instant::now();
-                                this.queue_spring = Some(start);
-                                cx.notify();
-                                cx.spawn(async move |this, cx| {
-                                    cx.background_executor().timer(SPRING).await;
-                                    this.update(cx, |this, cx| {
-                                        if this.queue_spring == Some(start) && !this.queue_open {
-                                            this.queue_open = true;
-                                            cx.notify();
-                                        }
-                                    })
-                                    .ok();
-                                })
-                                .detach();
-                            }
-                            (false, Some(_)) => {
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        transport_button(
+                            "bar-queue",
+                            "icons/list-music.svg",
+                            32.,
+                            self.queue_open || self.queue_spring.is_some(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.queue_open = !this.queue_open;
+                            cx.notify();
+                        }))
+                        // Songs dragged here: the button lights, the panel springs
+                        // open after a moment, and a drop on the button queues them
+                        .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(ca(ACCENT, 0.14)))
+                        .on_drag_move(cx.listener(
+                            |this, ev: &DragMoveEvent<DraggedTracks>, _, cx| {
+                                let inside = ev.bounds.contains(&ev.event.position);
+                                match (inside, this.queue_spring) {
+                                    (true, None) => {
+                                        let start = std::time::Instant::now();
+                                        this.queue_spring = Some(start);
+                                        cx.notify();
+                                        cx.spawn(async move |this, cx| {
+                                            cx.background_executor().timer(SPRING).await;
+                                            this.update(cx, |this, cx| {
+                                                if this.queue_spring == Some(start)
+                                                    && !this.queue_open
+                                                {
+                                                    this.queue_open = true;
+                                                    cx.notify();
+                                                }
+                                            })
+                                            .ok();
+                                        })
+                                        .detach();
+                                    }
+                                    (false, Some(_)) => {
+                                        this.queue_spring = None;
+                                        cx.notify();
+                                    }
+                                    _ => {}
+                                }
+                            },
+                        ))
+                        .on_drop(cx.listener(
+                            |this, d: &DraggedTracks, _, cx| {
                                 this.queue_spring = None;
-                                cx.notify();
-                            }
-                            _ => {}
-                        }
-                    }))
-                    .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| {
-                        this.queue_spring = None;
-                        this.place_tracks(d.0.clone(), Placement::Last, None, cx);
-                    })),
-                )
-                .children(self.queued_bubble()),
+                                this.place_tracks(d.0.clone(), Placement::Last, None, cx);
+                            },
+                        )),
+                    )
+                    .children(self.queued_bubble()),
             )
             .child(
                 transport_button(
@@ -868,7 +1080,9 @@ impl MarkifyApp {
                     .child(bounds_probe(self.volume_bounds.clone()))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| this.slide_to(Slider::Volume, ev.position.x, cx)),
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            this.slide_to(Slider::Volume, ev.position.x, cx)
+                        }),
                     ),
             );
 
@@ -883,7 +1097,11 @@ impl MarkifyApp {
             .gap(px(24.))
             .bg(c(BG))
             .relative()
-            .children(bar_layers.into_iter().map(|(t, o)| div().absolute().inset_0().opacity(o).bg(t.bar_fade())))
+            .children(
+                bar_layers
+                    .into_iter()
+                    .map(|(t, o)| div().absolute().inset_0().opacity(o).bg(t.bar_fade())),
+            )
             // The tint rises from the art corner: the bar's top edge is BG,
             // where the page's bottom fade ends, so no line is drawn
             .child(
@@ -893,7 +1111,11 @@ impl MarkifyApp {
                     .left_0()
                     .right_0()
                     .h(px(24.))
-                    .bg(linear_gradient(180., linear_color_stop(c(BG), 0.), linear_color_stop(ca(BG, 0.), 1.))),
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(c(BG), 0.),
+                        linear_color_stop(ca(BG, 0.), 1.),
+                    )),
             )
             .child(left)
             .child(center)
@@ -911,18 +1133,22 @@ impl MarkifyApp {
                 .h(px(TOP_ROW))
                 .child(page_title("Queue").flex_1())
                 .child(
-                    transport_button("queue-close", "icons/x.svg", 28., false).on_click(cx.listener(|this, _, _, cx| {
-                        this.queue_open = false;
-                        this.area = Area::Page;
-                        cx.notify();
-                    })),
+                    transport_button("queue-close", "icons/x.svg", 28., false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.queue_open = false;
+                            this.area = Area::Page;
+                            cx.notify();
+                        }),
+                    ),
                 )
                 .into_any_element(),
         );
         match &now.track {
             // Songs queued with nothing loaded start at once, so this is rare;
             // the queued songs still show below
-            None if now.manual > 0 => children.push(section_label("Nothing playing").into_any_element()),
+            None if now.manual > 0 => {
+                children.push(section_label("Nothing playing").into_any_element())
+            }
             None => children.push(
                 div()
                     .pt(px(24.))
@@ -958,15 +1184,35 @@ impl MarkifyApp {
             let rest: Vec<Track> = now.upcoming.iter().skip(now.manual).cloned().collect();
             if !rest.is_empty() {
                 let from = self.context_name(now.context_uri.as_deref());
-                children.push(section_row().child(div().min_w_0().truncate().child(format!("Next from {from}"))).into_any_element());
+                children.push(
+                    section_row()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("Next from {from}")),
+                        )
+                        .into_any_element(),
+                );
                 // From one album, the label already names it: rows drop the
                 // repeated cover and artist, and keep only featured artists
-                let album = now.context_uri.as_deref().filter(|u| u.starts_with("spotify:album:"));
+                let album = now
+                    .context_uri
+                    .as_deref()
+                    .filter(|u| u.starts_with("spotify:album:"));
                 let main = rest[0].artists.first().map(|a| a.uri.clone());
-                let compact = album.is_some() && rest.iter().all(|t| Some(&t.album.uri) == rest.first().map(|r| &r.album.uri));
+                let compact = album.is_some()
+                    && rest
+                        .iter()
+                        .all(|t| Some(&t.album.uri) == rest.first().map(|r| &r.album.uri));
                 for (k, t) in rest.into_iter().enumerate() {
                     let with = compact.then(|| {
-                        t.artists.iter().filter(|a| Some(&a.uri) != main.as_ref()).map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+                        t.artists
+                            .iter()
+                            .filter(|a| Some(&a.uri) != main.as_ref())
+                            .map(|a| a.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     });
                     children.push(self.queue_row(Some(now.manual + k), t, with, cx));
                 }
@@ -1015,7 +1261,9 @@ impl MarkifyApp {
             }))
             // Songs dragged from a page land at the end
             .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
-            .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.clone(), None, cx)))
+            .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| {
+                this.drop_tracks_on_queue(d.0.clone(), None, cx)
+            }))
             // The list fades out at its foot (above the keys, or the bar)
             // instead of being cut
             .child(
@@ -1033,7 +1281,11 @@ impl MarkifyApp {
                             .right_0()
                             .bottom_0()
                             .h(px(24.))
-                            .bg(linear_gradient(180., linear_color_stop(ca(PANEL, 0.), 0.), linear_color_stop(c(PANEL), 1.))),
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(ca(PANEL, 0.), 0.),
+                                linear_color_stop(c(PANEL), 1.),
+                            )),
                     ),
             )
             .children(footer)
@@ -1067,7 +1319,8 @@ impl MarkifyApp {
             return None;
         }
         let (at, uris) = self.flash.as_ref()?;
-        let t = (at.elapsed().as_secs_f32() * 1000. / crate::interact::FLASH_MS as f32).clamp(0., 1.);
+        let t =
+            (at.elapsed().as_secs_f32() * 1000. / crate::interact::FLASH_MS as f32).clamp(0., 1.);
         if t >= 1. {
             return None;
         }
@@ -1102,7 +1355,9 @@ impl MarkifyApp {
     }
 
     pub(crate) fn context_name(&self, uri: Option<&str>) -> String {
-        let Some(uri) = uri else { return "your selection".into() };
+        let Some(uri) = uri else {
+            return "your selection".into();
+        };
         if uri == LIKED_SONGS {
             return "Liked Songs".into();
         }
@@ -1127,7 +1382,13 @@ impl MarkifyApp {
     /// One song in the queue. `compact` (the featured artists, maybe none)
     /// draws a one-line row without art, for songs from the album the
     /// section label names.
-    fn queue_row(&mut self, index: Option<usize>, t: Track, compact: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    fn queue_row(
+        &mut self,
+        index: Option<usize>,
+        t: Track,
+        compact: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let current = index.is_none();
         // Only the songs the owner queued light up, not the context's copy
         let flash = match index {
@@ -1156,8 +1417,16 @@ impl MarkifyApp {
             .when(selected && several, |d| d.bg(ca(ACCENT, 0.11)))
             .when(selected && !several, |d| d.bg(c(HOVER_STRONG)))
             .when(!selected && flash > 0., |d| d.bg(ca(ACCENT, 0.2 * flash)))
-            .when(!selected, |d| d.hover(|s| s.bg(c(HOVER))));
-        let title = div().truncate().text_size(px(13.5)).text_color(c(if current { ACCENT } else { STRONG })).child(t.name.clone());
+            .when(!selected, |d| d.hover(|s| s.bg(c(HOVER))))
+            .when(
+                self.area == Area::Queue && index.is_some() && index == self.queue_sel.cursor,
+                |d| d.relative().child(bounds_probe(self.key_anchor.clone())),
+            );
+        let title = div()
+            .truncate()
+            .text_size(px(13.5))
+            .text_color(c(if current { ACCENT } else { STRONG }))
+            .child(t.name.clone());
         let row = match &compact {
             Some(with) => row.child(
                 div()
@@ -1168,7 +1437,15 @@ impl MarkifyApp {
                     .gap(px(6.))
                     .child(title.flex_shrink(1.).min_w_0())
                     .when(!with.is_empty(), |d| {
-                        d.child(div().flex_shrink(2.).min_w_0().truncate().text_size(px(12.)).text_color(c(META)).child(format!("with {with}")))
+                        d.child(
+                            div()
+                                .flex_shrink(2.)
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(c(META))
+                                .child(format!("with {with}")),
+                        )
                     }),
             ),
             None => {
@@ -1181,13 +1458,26 @@ impl MarkifyApp {
                         .min_w_0()
                         .gap(px(2.))
                         .child(title)
-                        .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(t.artist_names())),
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(c(META))
+                                .child(t.artist_names()),
+                        ),
                 )
             }
         };
         let Some(i) = index else {
             return row
-                .child(div().flex_none().text_size(px(12.5)).font_features(tabular()).text_color(c(QUIET)).child(fmt_duration(t.duration_ms)))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.5))
+                        .font_features(tabular())
+                        .text_color(c(QUIET))
+                        .child(fmt_duration(t.duration_ms)),
+                )
                 .into_any_element();
         };
         let drag = DraggedQueueItem(i, t.clone());
@@ -1242,8 +1532,15 @@ impl MarkifyApp {
                     cx.notify();
                 }
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.queue_menu(i, ev.position, cx)))
-            .on_drag(drag, |d: &DraggedQueueItem, _, _, cx| cx.new(|_| DragPreview::text(d.1.name.clone())))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.queue_menu(i, ev.position, cx)
+                }),
+            )
+            .on_drag(drag, |d: &DraggedQueueItem, _, _, cx| {
+                cx.new(|_| DragPreview::text(d.1.name.clone()))
+            })
             .drag_over::<DraggedQueueItem>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
             .drag_over::<DraggedTracks>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
             .on_drop(cx.listener(move |this, d: &DraggedQueueItem, _, cx| {
@@ -1275,9 +1572,24 @@ fn liked_row(active: bool, playing: bool, cover: AnyElement) -> Stateful<Div> {
         .when(active, |d| d.bg(veil(HOVER)))
         .hover(|s| s.bg(veil(HOVER)))
         .child(cover)
-        .child(div().flex_1().min_w_0().truncate().text_color(c(if active || playing { INK } else { MUTED })).child("Liked Songs"))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(c(if active || playing { INK } else { MUTED }))
+                .child("Liked Songs"),
+        )
         // Playing from Liked Songs: the speaker, as on the other playlists
-        .when(playing, |d| d.child(svg().path("icons/volume-2.svg").size(px(13.)).flex_none().text_color(c(ACCENT))))
+        .when(playing, |d| {
+            d.child(
+                svg()
+                    .path("icons/volume-2.svg")
+                    .size(px(13.))
+                    .flex_none()
+                    .text_color(c(ACCENT)),
+            )
+        })
 }
 
 /// The Liked Songs placeholder: a blue tile with a heart, for while there
@@ -1291,7 +1603,12 @@ pub fn liked_art(size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(svg().path("icons/heart.svg").size(px((size * 0.42).max(11.))).text_color(c(ACCENT_LIGHT)))
+        .child(
+            svg()
+                .path("icons/heart.svg")
+                .size(px((size * 0.42).max(11.)))
+                .text_color(c(ACCENT_LIGHT)),
+        )
 }
 
 impl MarkifyApp {
@@ -1329,7 +1646,9 @@ impl MarkifyApp {
             let (image, c0) = self.cover(art, half, cx);
             color = color.or(c0);
             let tile = corner(i, div().flex_none().size(px(half)));
-            let ground = c(c0.map(|f| hearth::art::mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG));
+            let ground = c(c0
+                .map(|f| hearth::art::mix(BG, f, 0.5))
+                .unwrap_or(HOVER_STRONG));
             tiles.push(match image {
                 hearth::art::Cover::Ready(image, fade) => tile
                     .bg(ground)
@@ -1361,7 +1680,12 @@ impl MarkifyApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(svg().path("icons/heart-fill.svg").size(px(d * 0.5)).text_color(c(ACCENT)))
+                .child(
+                    svg()
+                        .path("icons/heart-fill.svg")
+                        .size(px(d * 0.5))
+                        .text_color(c(ACCENT)),
+                )
         });
         let cover = div()
             .flex_none()
@@ -1379,6 +1703,7 @@ impl MarkifyApp {
 
 /// An invisible element that records its own bounds after layout
 pub fn bounds_probe(cell: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl IntoElement {
-    canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {}).absolute().inset_0()
+    canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {})
+        .absolute()
+        .inset_0()
 }
-

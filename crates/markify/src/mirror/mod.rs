@@ -44,9 +44,28 @@ mod tests {
 
     #[test]
     fn the_status_line_reads_as_words() {
-        let p = |phase, done, total: Option<u64>, detail: Option<&str>| SyncProgress { phase, done, total, detail: detail.map(str::to_string) };
-        assert_eq!(status_line(&p(SyncPhase::LikedSongs, 3000, Some(17000), None)), "Syncing Liked Songs · 3,000 of 17,000");
-        assert_eq!(status_line(&p(SyncPhase::PlaylistItems, 2, Some(40), Some("Deep Focus"))), "Syncing Deep Focus · 2 of 40");
-        assert_eq!(status_line(&p(SyncPhase::Playlists, 0, None, None)), "Syncing playlists");
+        let p = |phase, done, total: Option<u64>, detail: Option<&str>| SyncProgress {
+            phase,
+            done,
+            total,
+            detail: detail.map(str::to_string),
+        };
+        assert_eq!(
+            status_line(&p(SyncPhase::LikedSongs, 3000, Some(17000), None)),
+            "Syncing Liked Songs · 3,000 of 17,000"
+        );
+        assert_eq!(
+            status_line(&p(
+                SyncPhase::PlaylistItems,
+                2,
+                Some(40),
+                Some("Deep Focus")
+            )),
+            "Syncing Deep Focus · 2 of 40"
+        );
+        assert_eq!(
+            status_line(&p(SyncPhase::Playlists, 0, None, None)),
+            "Syncing playlists"
+        );
     }
 }

@@ -154,7 +154,12 @@ impl MirrorSource {
         if !self.is_ready() || query.trim().is_empty() {
             return None;
         }
-        let opts = markify_library::SearchOptions { tracks: limit, albums: 0, artists: 0, playlists: 0 };
+        let opts = markify_library::SearchOptions {
+            tracks: limit,
+            albums: 0,
+            artists: 0,
+            playlists: 0,
+        };
         match self.library().search(query, &opts) {
             Ok(r) => Some(r.tracks.into_iter().map(|h| track(h.item)).collect()),
             Err(e) => {
@@ -183,9 +188,13 @@ impl MirrorSource {
                 .into_iter()
                 .map(|e| match e.item {
                     markify_library::HomeItem::Album(a) => Played::Album(album(a, Vec::new())),
-                    markify_library::HomeItem::Playlist(p) => Played::Playlist(playlist(p, Vec::new())),
+                    markify_library::HomeItem::Playlist(p) => {
+                        Played::Playlist(playlist(p, Vec::new()))
+                    }
                     markify_library::HomeItem::Artist(a) => Played::Artist(artist(a)),
-                    markify_library::HomeItem::LikedSongs { count } => Played::Liked(count as usize),
+                    markify_library::HomeItem::LikedSongs { count } => {
+                        Played::Liked(count as usize)
+                    }
                 })
                 .collect(),
         )

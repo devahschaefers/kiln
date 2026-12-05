@@ -3,9 +3,9 @@
 
 use crate::app::*;
 use crate::interact::*;
+use crate::session::Problem;
 use crate::views::pages::{word_match, Card, CARD_GROUP};
 use crate::views::states::breathing;
-use crate::session::Problem;
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -43,7 +43,12 @@ impl LibSort {
     fn options(tab: LibraryTab) -> &'static [LibSort] {
         match tab {
             LibraryTab::Playlists => &[LibSort::Recent, LibSort::Az, LibSort::Creator],
-            LibraryTab::Albums => &[LibSort::Recent, LibSort::Az, LibSort::Creator, LibSort::Year],
+            LibraryTab::Albums => &[
+                LibSort::Recent,
+                LibSort::Az,
+                LibSort::Creator,
+                LibSort::Year,
+            ],
             LibraryTab::Artists => &[LibSort::Recent, LibSort::Az],
         }
     }
@@ -69,14 +74,24 @@ pub struct LibView {
 impl LibView {
     pub fn new(window: &mut Window, cx: &mut Context<MarkifyApp>) -> LibView {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
-        let sub = cx.subscribe_in(&filter, window, |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                this.lib_view.query = state.read(cx).value().trim().to_string();
-                this.sel.clear();
-                cx.notify();
-            }
-        });
-        LibView { sorts: [LibSort::Recent; 3], list: false, filter, query: String::new(), _sub: sub }
+        let sub = cx.subscribe_in(
+            &filter,
+            window,
+            |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.lib_view.query = state.read(cx).value().trim().to_string();
+                    this.sel.clear();
+                    cx.notify();
+                }
+            },
+        );
+        LibView {
+            sorts: [LibSort::Recent; 3],
+            list: false,
+            filter,
+            query: String::new(),
+            _sub: sub,
+        }
     }
 }
 
@@ -127,7 +142,11 @@ impl MarkifyApp {
                     creator: p.owner.to_lowercase(),
                     year: 0,
                     trail: hearth::music::fmt_count(p.track_count as usize, "song", "songs"),
-                    list_sub: Some(if p.owner == "Spotify" && !p.description.is_empty() { p.description.clone() } else { p.owner.clone() }),
+                    list_sub: Some(if p.owner == "Spotify" && !p.description.is_empty() {
+                        p.description.clone()
+                    } else {
+                        p.owner.clone()
+                    }),
                 })
                 .collect(),
             LibraryTab::Albums => lib
@@ -146,11 +165,22 @@ impl MarkifyApp {
                 .iter()
                 .map(|a| {
                     let card = self.artist_card(a);
-                    Entry { card, creator: String::new(), year: 0, trail: String::new(), list_sub: None }
+                    Entry {
+                        card,
+                        creator: String::new(),
+                        year: 0,
+                        trail: String::new(),
+                        list_sub: None,
+                    }
                 })
                 .collect(),
         };
-        let words: Vec<String> = self.lib_view.query.split_whitespace().map(str::to_lowercase).collect();
+        let words: Vec<String> = self
+            .lib_view
+            .query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
         if !words.is_empty() {
             entries.retain(|e| word_match(&words, &e.card.title, &e.creator).is_some());
         }
@@ -158,23 +188,37 @@ impl MarkifyApp {
         match self.lib_view.sorts[tab_index(tab)] {
             LibSort::Recent => {}
             LibSort::Az => entries.sort_by_key(az),
-            LibSort::Creator => entries.sort_by(|a, b| a.creator.cmp(&b.creator).then_with(|| az(a).cmp(&az(b)))),
-            LibSort::Year => entries.sort_by(|a, b| b.year.cmp(&a.year).then_with(|| az(a).cmp(&az(b)))),
+            LibSort::Creator => {
+                entries.sort_by(|a, b| a.creator.cmp(&b.creator).then_with(|| az(a).cmp(&az(b))))
+            }
+            LibSort::Year => {
+                entries.sort_by(|a, b| b.year.cmp(&a.year).then_with(|| az(a).cmp(&az(b))))
+            }
         }
         // Liked Songs leads the playlists (unless the filter leaves it out)
-        if tab == LibraryTab::Playlists && (words.is_empty() || word_match(&words, "Liked Songs", "").is_some()) {
-            entries.insert(0, Entry {
-                card: Card::liked(lib.liked_count),
-                creator: String::new(),
-                year: 0,
-                trail: hearth::music::fmt_count(lib.liked_count, "song", "songs"),
-                list_sub: Some("Your saved songs".into()),
-            });
+        if tab == LibraryTab::Playlists
+            && (words.is_empty() || word_match(&words, "Liked Songs", "").is_some())
+        {
+            entries.insert(
+                0,
+                Entry {
+                    card: Card::liked(lib.liked_count),
+                    creator: String::new(),
+                    year: 0,
+                    trail: hearth::music::fmt_count(lib.liked_count, "song", "songs"),
+                    list_sub: Some("Your saved songs".into()),
+                },
+            );
         }
         entries
     }
 
-    pub(crate) fn sort_menu(&mut self, tab: LibraryTab, position: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(crate) fn sort_menu(
+        &mut self,
+        tab: LibraryTab,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let current = self.lib_view.sorts[tab_index(tab)];
         let entries = LibSort::options(tab)
             .iter()
@@ -182,10 +226,14 @@ impl MarkifyApp {
                 MenuEntry::Choice(
                     sort.label(tab).to_string(),
                     sort == current,
-                    std::rc::Rc::new(move |this: &mut MarkifyApp, _: &mut Window, cx: &mut Context<MarkifyApp>| {
-                        this.lib_view.sorts[tab_index(tab)] = sort;
-                        cx.notify();
-                    }),
+                    std::rc::Rc::new(
+                        move |this: &mut MarkifyApp,
+                              _: &mut Window,
+                              cx: &mut Context<MarkifyApp>| {
+                            this.lib_view.sorts[tab_index(tab)] = sort;
+                            cx.notify();
+                        },
+                    ),
                 )
             })
             .collect();
@@ -193,8 +241,16 @@ impl MarkifyApp {
         cx.notify();
     }
 
-    pub fn render_library(&mut self, tab: LibraryTab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let tab_button = |id: &'static str, label: &'static str, this_tab: LibraryTab, cx: &mut Context<Self>| {
+    pub fn render_library(
+        &mut self,
+        tab: LibraryTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tab_button = |id: &'static str,
+                          label: &'static str,
+                          this_tab: LibraryTab,
+                          cx: &mut Context<Self>| {
             let active = tab == this_tab;
             div()
                 .id(id)
@@ -206,11 +262,21 @@ impl MarkifyApp {
                 .text_size(px(13.5))
                 .cursor_pointer()
                 .when(active, |d| d.bg(c(HOVER_STRONG)).text_color(c(INK)))
-                .when(!active, |d| d.text_color(c(DIM)).hover(|s| s.bg(c(HOVER)).text_color(c(BODY))))
-                .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Library(this_tab), cx)))
+                .when(!active, |d| {
+                    d.text_color(c(DIM))
+                        .hover(|s| s.bg(c(HOVER)).text_color(c(BODY)))
+                })
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.navigate(Route::Library(this_tab), cx)),
+                )
                 .child(label)
         };
-        let filter_focused = self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window);
+        let filter_focused = self
+            .lib_view
+            .filter
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let has_query = !self.lib_view.query.is_empty();
         let filter = div()
             .id("lib-filter")
@@ -225,12 +291,29 @@ impl MarkifyApp {
             .text_color(c(BODY))
             // A faint ground at rest so the field (and its "/") reads as one
             // thing; brighter while in use
-            .bg(c(if filter_focused || has_query { HOVER } else { PILL }))
-            .when(!filter_focused && !has_query, |d| d.hover(|s| s.bg(c(HOVER))))
+            .bg(c(if filter_focused || has_query {
+                HOVER
+            } else {
+                PILL
+            }))
+            .when(!filter_focused && !has_query, |d| {
+                d.hover(|s| s.bg(c(HOVER)))
+            })
             .cursor_text()
             .on_click(cx.listener(|this, _, window, cx| this.focus_library_filter(window, cx)))
-            .child(svg().path("icons/list-filter.svg").size(px(14.)).flex_none().text_color(c(if has_query { BODY } else { QUIET })))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.lib_view.filter)))
+            .child(
+                svg()
+                    .path("icons/list-filter.svg")
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(c(if has_query { BODY } else { QUIET })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.lib_view.filter)),
+            )
             .when(!filter_focused && !has_query, |d| d.child(key_hint("/")))
             .when(filter_focused, |d| d.child(key_hint("esc")));
         let sort = self.lib_view.sorts[tab_index(tab)];
@@ -251,10 +334,24 @@ impl MarkifyApp {
             .text_color(c(DIM))
             .cursor_pointer()
             .hover(|s| s.bg(c(BUTTON_HOVER)).text_color(c(INK)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.sort_menu(tab, ev.position, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.sort_menu(tab, ev.position, cx)
+                }),
+            )
             .child(sort.label(tab))
-            .child(svg().path("icons/chevron-down.svg").size(px(13.)).text_color(c(QUIET)));
-        let view_button = |id: &'static str, icon: &'static str, list: bool, tip_text: &'static str, cx: &mut Context<Self>| {
+            .child(
+                svg()
+                    .path("icons/chevron-down.svg")
+                    .size(px(13.))
+                    .text_color(c(QUIET)),
+            );
+        let view_button = |id: &'static str,
+                           icon: &'static str,
+                           list: bool,
+                           tip_text: &'static str,
+                           cx: &mut Context<Self>| {
             let on = self.lib_view.list == list;
             div()
                 .id(id)
@@ -271,32 +368,58 @@ impl MarkifyApp {
                     this.lib_view.list = list;
                     cx.notify();
                 }))
-                .child(svg().path(icon).size(px(15.)).text_color(c(if on { INK } else { QUIET })))
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(15.))
+                        .text_color(c(if on { INK } else { QUIET })),
+                )
         };
         let controls = div()
             .flex()
             .items_center()
             .gap(px(8.))
             .child(filter)
-            .child(div().flex().gap(px(2.)).child(view_button("lib-grid", "icons/layout-grid.svg", false, "Grid", cx)).child(view_button(
-                "lib-list",
-                "icons/list.svg",
-                true,
-                "List",
-                cx,
-            )))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .child(view_button(
+                        "lib-grid",
+                        "icons/layout-grid.svg",
+                        false,
+                        "Grid",
+                        cx,
+                    ))
+                    .child(view_button("lib-list", "icons/list.svg", true, "List", cx)),
+            )
             .child(sort_button);
         let header = vec![
-            div().flex().items_center().h(px(TOP_ROW)).child(page_title("Library")).into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .h(px(TOP_ROW))
+                .child(page_title("Library"))
+                .into_any_element(),
             div()
                 .mt(px(18.))
                 .mb(px(10.))
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(tab_button("lib-playlists", "Playlists", LibraryTab::Playlists, cx))
+                .child(tab_button(
+                    "lib-playlists",
+                    "Playlists",
+                    LibraryTab::Playlists,
+                    cx,
+                ))
                 .child(tab_button("lib-albums", "Albums", LibraryTab::Albums, cx))
-                .child(tab_button("lib-artists", "Artists", LibraryTab::Artists, cx))
+                .child(tab_button(
+                    "lib-artists",
+                    "Artists",
+                    LibraryTab::Artists,
+                    cx,
+                ))
                 .child(div().flex_1())
                 .child(controls)
                 .into_any_element(),
@@ -309,9 +432,14 @@ impl MarkifyApp {
         };
         let only_liked = tab == LibraryTab::Playlists && entries.len() == 1;
         let footer = if !self.library.loaded {
-            vec![breathing("lib-ghost", self.ghost_grid(3, tab == LibraryTab::Artists))]
+            vec![breathing(
+                "lib-ghost",
+                self.ghost_grid(3, tab == LibraryTab::Artists),
+            )]
         } else if failed_here && (entries.is_empty() || only_liked) {
-            let problem = self.library.problem.clone().unwrap_or(Problem::Other("Couldn't load this part of your library.".into()));
+            let problem = self.library.problem.clone().unwrap_or(Problem::Other(
+                "Couldn't load this part of your library.".into(),
+            ));
             let retry_at = self.library.retry_at;
             vec![self.problem_state(&problem, retry_at, |this, cx| this.load_library(cx), cx)]
         } else if entries.is_empty() && has_query {
@@ -325,13 +453,18 @@ impl MarkifyApp {
                 .text_color(c(LABEL))
                 .child(format!("Nothing here matches “{query}”."))
                 .child(
-                    text_action("lib-search-spotify", "Search Spotify", true, Box::new(cx.listener(move |this, _, window, cx| {
-                        let q = this.lib_view.query.clone();
-                        this.focus_search(window, cx);
-                        let input = this.search.input.clone();
-                        input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
-                        this.run_search(q, cx);
-                    })))
+                    text_action(
+                        "lib-search-spotify",
+                        "Search Spotify",
+                        true,
+                        Box::new(cx.listener(move |this, _, window, cx| {
+                            let q = this.lib_view.query.clone();
+                            this.focus_search(window, cx);
+                            let input = this.search.input.clone();
+                            input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                            this.run_search(q, cx);
+                        })),
+                    )
                     .ml(px(-2.)),
                 )
                 .into_any_element()]
@@ -341,7 +474,12 @@ impl MarkifyApp {
                 LibraryTab::Albums => "saved albums",
                 LibraryTab::Artists => "followed artists",
             };
-            vec![div().pt(px(40.)).text_size(px(13.5)).text_color(c(LABEL)).child(format!("No {what} yet.")).into_any_element()]
+            vec![div()
+                .pt(px(40.))
+                .text_size(px(13.5))
+                .text_color(c(LABEL))
+                .child(format!("No {what} yet."))
+                .into_any_element()]
         } else if self.lib_view.list {
             vec![self.library_list(
                 entries
@@ -356,7 +494,12 @@ impl MarkifyApp {
                 cx,
             )]
         } else {
-            vec![self.grid("lib-grid", entries.into_iter().map(|e| e.card).collect(), None, cx)]
+            vec![self.grid(
+                "lib-grid",
+                entries.into_iter().map(|e| e.card).collect(),
+                None,
+                cx,
+            )]
         };
         self.page_frame("page-library", header, vec![], footer, None)
     }
@@ -375,8 +518,12 @@ impl MarkifyApp {
                     artwork(image, color, 40.).into_any_element()
                 }
             };
-            let (route, menu_route, next_route, last_route) =
-                (card.route.clone(), card.route.clone(), card.route.clone(), card.route.clone());
+            let (route, menu_route, next_route, last_route) = (
+                card.route.clone(),
+                card.route.clone(),
+                card.route.clone(),
+                card.route.clone(),
+            );
             let (on, probe) = self.card_slot(&route);
             rows.push(
                 div()
@@ -396,7 +543,9 @@ impl MarkifyApp {
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.card_menu(menu_route.clone(), ev.position, cx)),
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.card_menu(menu_route.clone(), ev.position, cx)
+                        }),
                     )
                     .child(art)
                     .child(
@@ -406,8 +555,20 @@ impl MarkifyApp {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child(card.title))
-                            .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(card.subtitle)),
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(14.))
+                                    .text_color(c(STRONG))
+                                    .child(card.title),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .text_color(c(META))
+                                    .child(card.subtitle),
+                            ),
                     )
                     // The sort's value at rest; the queue verbs in its place on hover
                     .child(
@@ -426,18 +587,36 @@ impl MarkifyApp {
                             .group_hover(CARD_GROUP, |s| s.visible())
                             .text_size(px(13.))
                             .child(
-                                row_action(("lib-next", i), "Next", false, Box::new(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.place_collection(next_route.clone(), Placement::Next, cx)
-                                })))
+                                row_action(
+                                    ("lib-next", i),
+                                    "Next",
+                                    false,
+                                    Box::new(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.place_collection(
+                                            next_route.clone(),
+                                            Placement::Next,
+                                            cx,
+                                        )
+                                    })),
+                                )
                                 .text_color(c(DIM))
                                 .tooltip(tip("Play next")),
                             )
                             .child(
-                                row_action(("lib-queue", i), "Queue", false, Box::new(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.place_collection(last_route.clone(), Placement::Last, cx)
-                                })))
+                                row_action(
+                                    ("lib-queue", i),
+                                    "Queue",
+                                    false,
+                                    Box::new(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.place_collection(
+                                            last_route.clone(),
+                                            Placement::Last,
+                                            cx,
+                                        )
+                                    })),
+                                )
                                 .text_color(c(DIM))
                                 .tooltip(tip("Add to queue")),
                             ),
@@ -445,6 +624,11 @@ impl MarkifyApp {
                     .into_any_element(),
             );
         }
-        div().mx(px(-10.)).flex().flex_col().children(rows).into_any_element()
+        div()
+            .mx(px(-10.))
+            .flex()
+            .flex_col()
+            .children(rows)
+            .into_any_element()
     }
 }

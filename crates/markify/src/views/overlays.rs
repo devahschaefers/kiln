@@ -21,7 +21,11 @@ impl MarkifyApp {
             return None;
         }
         let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
-        let summary = format!("{} songs · {}", tracks.len(), hearth::music::fmt_total(total));
+        let summary = format!(
+            "{} songs · {}",
+            tracks.len(),
+            hearth::music::fmt_total(total)
+        );
         Some(
             div()
                 .absolute()
@@ -36,11 +40,25 @@ impl MarkifyApp {
                         .occlude()
                         .child(div().flex_none().text_color(c(INK)).child(summary))
                         .child(with_key(
-                            pill_button("sel-next", "Play next", true, Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Next, cx)))),
+                            pill_button(
+                                "sel-next",
+                                "Play next",
+                                true,
+                                Box::new(cx.listener(|this, _, _, cx| {
+                                    this.place_selection(Placement::Next, cx)
+                                })),
+                            ),
                             "⌥↩",
                         ))
                         .child(with_key(
-                            pill_button("sel-queue", "Add to queue", false, Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Last, cx)))),
+                            pill_button(
+                                "sel-queue",
+                                "Add to queue",
+                                false,
+                                Box::new(cx.listener(|this, _, _, cx| {
+                                    this.place_selection(Placement::Last, cx)
+                                })),
+                            ),
                             "⇧↩",
                         ))
                         // esc clears the selection; so does a click on it
@@ -113,9 +131,12 @@ impl MarkifyApp {
                         .when(action == ToastAction::None, |d| d.pr(px(18.)))
                         // Each new toast rises 8 pt into place as it fades in,
                         // so a quick run of them reads as a run
-                        .with_animation(("toast-in", seq), Animation::new(std::time::Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| {
-                            d.relative().top(px(8. * (1. - t))).opacity(t)
-                        }),
+                        .with_animation(
+                            ("toast-in", seq),
+                            Animation::new(std::time::Duration::from_millis(180))
+                                .with_easing(ease_out_quint()),
+                            |d, t| d.relative().top(px(8. * (1. - t))).opacity(t),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -124,7 +145,9 @@ impl MarkifyApp {
     pub fn render_context_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
         let max_h = self.viewport.height - px(24.);
-        let mut panel = bounded_popover_panel(220., max_h).text_size(px(13.5)).text_color(c(BODY));
+        let mut panel = bounded_popover_panel(220., max_h)
+            .text_size(px(13.5))
+            .text_color(c(BODY));
         let keyed = menu.selected;
         for (i, entry) in menu.entries.iter().enumerate() {
             let on = keyed == Some(i);
@@ -160,13 +183,27 @@ impl MarkifyApp {
                             })),
                         )
                         .when(on, |d| d.bg(c(HOVER_STRONG)))
-                        .child(div().flex_none().w(px(16.)).when(*chosen, |d| d.child(check())))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(16.))
+                                .when(*chosen, |d| d.child(check())),
+                        )
                         .child(div().flex_1().child(label.clone())),
                     )
                 }
             };
         }
-        Some(deferred(anchored().position(menu.position).snap_to_window_with_margin(px(8.)).child(panel)).with_priority(2).into_any_element())
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(panel),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
     }
 }
 
@@ -181,7 +218,11 @@ pub struct DragPreview {
 
 impl DragPreview {
     pub fn text(label: impl Into<SharedString>) -> DragPreview {
-        DragPreview { label: label.into(), covers: Vec::new(), count: 1 }
+        DragPreview {
+            label: label.into(),
+            covers: Vec::new(),
+            count: 1,
+        }
     }
 }
 
@@ -259,7 +300,14 @@ impl Render for DragPreview {
             .shadow(shadow())
             .text_size(px(13.))
             .text_color(c(STRONG))
-            .when(n == 0, |d| d.child(svg().path("icons/list-music.svg").size(px(14.)).text_color(c(ACCENT))))
+            .when(n == 0, |d| {
+                d.child(
+                    svg()
+                        .path("icons/list-music.svg")
+                        .size(px(14.))
+                        .text_color(c(ACCENT)),
+                )
+            })
             .children(stack)
             .child(div().max_w(px(240.)).truncate().child(self.label.clone()))
     }
@@ -268,5 +316,10 @@ impl Render for DragPreview {
 /// A pill's button with its key right after it, quiet, as one unit
 /// ("Undo ⌘Z"), instead of the key inside the button's accent label
 fn with_key(button: Stateful<Div>, key: &'static str) -> Div {
-    div().flex().flex_none().items_center().child(button).child(key_hint(key).ml(px(-6.)))
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .child(button)
+        .child(key_hint(key).ml(px(-6.)))
 }

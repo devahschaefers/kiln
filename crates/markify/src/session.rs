@@ -63,7 +63,10 @@ pub enum Playback {
     /// No playback engine is set up yet. Browsing, search and queueing
     /// still work; pressing play says what's needed. `steps` are shown on
     /// the "Set up playback" page, in order.
-    NeedsSetup { reason: String, steps: Vec<SetupStep> },
+    NeedsSetup {
+        reason: String,
+        steps: Vec<SetupStep>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +95,9 @@ pub struct Start {
 pub type EngineCheck = Box<dyn FnOnce() -> Playback + Send>;
 
 fn env_set(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty() && v != "0")
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.is_empty() && v != "0")
 }
 
 pub fn fixture_requested() -> bool {
@@ -107,14 +112,22 @@ pub fn start() -> Start {
         let fixture: Arc<dyn Source> = Arc::new(Fixture::generate(1));
         let staged = Staged {
             inner: fixture,
-            delay: env_set("MARKIFY_FIXTURE_DELAY").and_then(|v| v.parse().ok()).map(Duration::from_millis),
-            page_delay: env_set("MARKIFY_FIXTURE_PAGE_DELAY").and_then(|v| v.parse().ok()).map(Duration::from_millis),
+            delay: env_set("MARKIFY_FIXTURE_DELAY")
+                .and_then(|v| v.parse().ok())
+                .map(Duration::from_millis),
+            page_delay: env_set("MARKIFY_FIXTURE_PAGE_DELAY")
+                .and_then(|v| v.parse().ok())
+                .map(Duration::from_millis),
             fail: env_set("MARKIFY_FIXTURE_FAIL"),
             fail_part: env_set("MARKIFY_FIXTURE_FAIL_PART"),
             empty: env_set("MARKIFY_FIXTURE_EMPTY").is_some(),
             long: env_set("MARKIFY_FIXTURE_LONG").is_some(),
         };
-        let source: Arc<dyn Source> = if staged.is_plain() { staged.inner } else { Arc::new(staged) };
+        let source: Arc<dyn Source> = if staged.is_plain() {
+            staged.inner
+        } else {
+            Arc::new(staged)
+        };
         let (source, mirror) = fixture_mirror(source);
         let playback = match env_set("MARKIFY_FIXTURE_PLAYBACK").as_deref() {
             Some("setup") => example_setup(),
@@ -131,7 +144,10 @@ pub fn start() -> Start {
         };
     }
     // Only whether the file is there: its contents are librespot's alone
-    if !markify_core::session::support_dir().join("credentials.json").exists() {
+    if !markify_core::session::support_dir()
+        .join("credentials.json")
+        .exists()
+    {
         return signed_out();
     }
     live()
@@ -150,29 +166,49 @@ fn fixture_mirror(source: Arc<dyn Source>) -> (Arc<dyn Source>, Option<crate::mi
     // Earlier runs' mirrors (each run has its own)
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with("markify-fixture-mirror-") {
+            if e.file_name()
+                .to_string_lossy()
+                .starts_with("markify-fixture-mirror-")
+            {
                 let _ = std::fs::remove_file(e.path());
             }
         }
     }
-    let path = dir.join(format!("markify-fixture-mirror-{}.sqlite3", std::process::id()));
-    let Ok(m) = crate::mirror::MirrorSource::open(&path, source.clone()) else { return (source, None) };
+    let path = dir.join(format!(
+        "markify-fixture-mirror-{}.sqlite3",
+        std::process::id()
+    ));
+    let Ok(m) = crate::mirror::MirrorSource::open(&path, source.clone()) else {
+        return (source, None);
+    };
     let m = Arc::new(m);
     // MARKIFY_FIXTURE_SYNC_DELAY=<ms> holds the sync back, to see it under way
-    let delay = env_set("MARKIFY_FIXTURE_SYNC_DELAY").and_then(|v| v.parse().ok()).map(Duration::from_millis);
+    let delay = env_set("MARKIFY_FIXTURE_SYNC_DELAY")
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis);
     let start: Arc<dyn Fn() -> crate::mirror::SyncHandle + Send + Sync> = Arc::new(move || {
         let path = path.clone();
         crate::mirror::app_side::start_sync_from(path, move || {
             if let Some(d) = delay {
                 std::thread::sleep(d);
             }
-            let spec = SyntheticSpec { tracks: 600, playlists: 24, saved_albums: 12, followed_artists: 12, plays: 30, ..Default::default() };
+            let spec = SyntheticSpec {
+                tracks: 600,
+                playlists: 24,
+                saved_albums: 12,
+                followed_artists: 12,
+                plays: 30,
+                ..Default::default()
+            };
             // Lives as long as the run: the fake client borrows it
             let api: &'static FakeSpotify = Box::leak(Box::new(FakeSpotify::new(synthetic(&spec))));
             Ok(Box::new(FakeClient(api)) as Box<dyn markify_library::TypedLibrarySource>)
         })
     });
-    (m.clone() as Arc<dyn Source>, Some(crate::mirror::Mirror { source: m, start }))
+    (
+        m.clone() as Arc<dyn Source>,
+        Some(crate::mirror::Mirror { source: m, start }),
+    )
 }
 
 #[cfg(not(feature = "screenshots"))]
@@ -211,7 +247,10 @@ fn live() -> Start {
         move || -> anyhow::Result<(Session, engine::Status)> {
             let s = session.get()?;
             let st = status.get_or_init(|| engine::check(&s)).clone();
-            log::info!("[engine] {}", st.engine.map_or("none", engine::Engine::name));
+            log::info!(
+                "[engine] {}",
+                st.engine.map_or("none", engine::Engine::name)
+            );
             Ok((s, st))
         }
     };
@@ -241,14 +280,21 @@ fn live() -> Start {
     // The mirror: one handle for the UI, opened here on the main path
     // before any sync thread opens its own. Without it, everything is live.
     let live_source: Arc<dyn Source> = Arc::new(LiveSource { live: live.clone() });
-    let (source, mirror) = match crate::mirror::MirrorSource::open(&crate::mirror::library_path(), live_source.clone()) {
+    let (source, mirror) = match crate::mirror::MirrorSource::open(
+        &crate::mirror::library_path(),
+        live_source.clone(),
+    ) {
         Ok(m) => {
             let m = Arc::new(m);
-            let start: Arc<dyn Fn() -> crate::mirror::SyncHandle + Send + Sync> = Arc::new(move || {
-                let live = live.clone();
-                crate::mirror::start_sync(crate::mirror::library_path(), move || live.get())
-            });
-            (m.clone() as Arc<dyn Source>, Some(crate::mirror::Mirror { source: m, start }))
+            let start: Arc<dyn Fn() -> crate::mirror::SyncHandle + Send + Sync> =
+                Arc::new(move || {
+                    let live = live.clone();
+                    crate::mirror::start_sync(crate::mirror::library_path(), move || live.get())
+                });
+            (
+                m.clone() as Arc<dyn Source>,
+                Some(crate::mirror::Mirror { source: m, start }),
+            )
         }
         Err(e) => {
             log::warn!("library mirror unavailable, reading Spotify directly: {e}");
@@ -461,7 +507,9 @@ impl Problem {
     pub fn retry_in(&self) -> Option<Duration> {
         match self {
             Problem::Offline => Some(OFFLINE_RETRY),
-            Problem::RateLimited(secs) => Some(secs.map(Duration::from_secs).unwrap_or(RATE_LIMIT_RETRY)),
+            Problem::RateLimited(secs) => {
+                Some(secs.map(Duration::from_secs).unwrap_or(RATE_LIMIT_RETRY))
+            }
             Problem::SignedOut | Problem::Other(_) => None,
         }
     }
@@ -489,7 +537,10 @@ pub struct Shared<T: Clone> {
 #[allow(dead_code)]
 impl<T: Clone> Shared<T> {
     pub fn new(make: impl Fn() -> anyhow::Result<T> + Send + Sync + 'static) -> Shared<T> {
-        Shared { make: Box::new(make), value: Mutex::new(None) }
+        Shared {
+            make: Box::new(make),
+            value: Mutex::new(None),
+        }
     }
 
     /// The value, made now if needed (blocks; never call on the UI thread)
@@ -524,7 +575,12 @@ pub struct LazyBackend {
 #[allow(dead_code)]
 impl LazyBackend {
     pub fn new(sink: EventSink, connect: ConnectBackend) -> LazyBackend {
-        LazyBackend { connect, sink: Arc::new(sink), inner: None, volume: None }
+        LazyBackend {
+            connect,
+            sink: Arc::new(sink),
+            inner: None,
+            volume: None,
+        }
     }
 
     fn ensure(&mut self, track: &Track) -> Option<&mut Box<dyn Backend>> {
@@ -539,7 +595,10 @@ impl LazyBackend {
                 }
                 Err(e) => {
                     log::warn!("[player] connecting: {e:#}");
-                    (self.sink)(BackendEvent::Paused { uri: track.uri.clone(), position_ms: 0 });
+                    (self.sink)(BackendEvent::Paused {
+                        uri: track.uri.clone(),
+                        position_ms: 0,
+                    });
                     (self.sink)(BackendEvent::Error(Problem::classify(&e).short()));
                 }
             }
@@ -607,7 +666,9 @@ struct Staged {
 
 /// Stretch `s` with more words until it's `n` characters
 fn stretched(s: &str, n: usize) -> String {
-    const MORE: &[&str] = &["and", "the", "long", "way", "home", "through", "every", "quiet", "city", "at", "night"];
+    const MORE: &[&str] = &[
+        "and", "the", "long", "way", "home", "through", "every", "quiet", "city", "at", "night",
+    ];
     let mut out = s.to_string();
     let mut i = 0;
     while out.chars().count() < n {
@@ -620,7 +681,12 @@ fn stretched(s: &str, n: usize) -> String {
 
 impl Staged {
     fn is_plain(&self) -> bool {
-        self.delay.is_none() && self.page_delay.is_none() && self.fail.is_none() && self.fail_part.is_none() && !self.empty && !self.long
+        self.delay.is_none()
+            && self.page_delay.is_none()
+            && self.fail.is_none()
+            && self.fail_part.is_none()
+            && !self.empty
+            && !self.long
     }
 
     /// The playlist and album `MARKIFY_FIXTURE_LONG` stretches
@@ -628,8 +694,16 @@ impl Staged {
         if !self.long {
             return (None, None);
         }
-        let playlist = self.inner.playlists().ok().and_then(|p| p.get(1).map(|p| p.uri.clone()));
-        let album = self.inner.saved_albums().ok().and_then(|a| a.first().map(|a| a.uri.clone()));
+        let playlist = self
+            .inner
+            .playlists()
+            .ok()
+            .and_then(|p| p.get(1).map(|p| p.uri.clone()));
+        let album = self
+            .inner
+            .saved_albums()
+            .ok()
+            .and_then(|a| a.first().map(|a| a.uri.clone()));
         (playlist, album)
     }
 
@@ -645,9 +719,16 @@ impl Staged {
             return;
         }
         a.name = stretched(&a.name, 120);
-        let extra = ["Hollow Comets", "Felix Tamsin and the Late Arrivals", "Orchestra of the Quiet Hours"];
+        let extra = [
+            "Hollow Comets",
+            "Felix Tamsin and the Late Arrivals",
+            "Orchestra of the Quiet Hours",
+        ];
         for (k, name) in extra.iter().enumerate() {
-            a.artists.push(markify_core::ArtistRef { uri: format!("{}:extra{k}", a.uri), name: name.to_string() });
+            a.artists.push(markify_core::ArtistRef {
+                uri: format!("{}:extra{k}", a.uri),
+                name: name.to_string(),
+            });
         }
         if a.tracks.is_empty() {
             return;
@@ -693,7 +774,9 @@ impl Staged {
         }
         match self.fail.as_deref() {
             None => Ok(()),
-            Some("offline") => anyhow::bail!("logging in to Spotify: error trying to connect: dns error"),
+            Some("offline") => {
+                anyhow::bail!("logging in to Spotify: error trying to connect: dns error")
+            }
             Some("signedout") => anyhow::bail!("HTTP 401 Unauthorized"),
             Some("ratelimited") => anyhow::bail!("rate limited by Spotify; try again in 42s"),
             Some(other) => anyhow::bail!("{other}"),
@@ -798,7 +881,10 @@ impl Source for Empty {
         anyhow::bail!("not signed in")
     }
     fn search(&self, query: &str) -> anyhow::Result<markify_core::SearchResults> {
-        Ok(markify_core::SearchResults { query: query.into(), ..Default::default() })
+        Ok(markify_core::SearchResults {
+            query: query.into(),
+            ..Default::default()
+        })
     }
 }
 
@@ -810,17 +896,38 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn problems_read_from_messages() {
-        assert_eq!(Problem::from_message("rate limited by Spotify; try again in 42s"), Problem::RateLimited(Some(42)));
-        assert_eq!(Problem::from_message("HTTP 429 Too Many Requests"), Problem::RateLimited(None));
-        assert_eq!(Problem::from_message("HTTP 401 Unauthorized"), Problem::SignedOut);
-        assert_eq!(Problem::from_message("no cached Spotify credentials in /x (log in once)"), Problem::SignedOut);
-        assert_eq!(Problem::from_message("logging in to Spotify: error trying to connect: dns error"), Problem::Offline);
-        assert_eq!(Problem::from_message("operation timed out"), Problem::Offline);
+        assert_eq!(
+            Problem::from_message("rate limited by Spotify; try again in 42s"),
+            Problem::RateLimited(Some(42))
+        );
+        assert_eq!(
+            Problem::from_message("HTTP 429 Too Many Requests"),
+            Problem::RateLimited(None)
+        );
+        assert_eq!(
+            Problem::from_message("HTTP 401 Unauthorized"),
+            Problem::SignedOut
+        );
+        assert_eq!(
+            Problem::from_message("no cached Spotify credentials in /x (log in once)"),
+            Problem::SignedOut
+        );
+        assert_eq!(
+            Problem::from_message("logging in to Spotify: error trying to connect: dns error"),
+            Problem::Offline
+        );
+        assert_eq!(
+            Problem::from_message("operation timed out"),
+            Problem::Offline
+        );
         assert_eq!(
             Problem::from_message("not found: spotify:album:x\nmore"),
             Problem::Other("not found: spotify:album:x".into())
         );
-        assert_eq!(Problem::RateLimited(Some(5)).retry_in(), Some(Duration::from_secs(5)));
+        assert_eq!(
+            Problem::RateLimited(Some(5)).retry_in(),
+            Some(Duration::from_secs(5))
+        );
         assert_eq!(Problem::SignedOut.retry_in(), None);
     }
 
@@ -871,11 +978,19 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
-        player.send(Command::PlayContext { context_uri: None, tracks: tracks.clone(), index: 0 });
+        player.send(Command::PlayContext {
+            context_uri: None,
+            tracks: tracks.clone(),
+            index: 0,
+        });
         let s = wait(&|s| s.error.is_some());
         assert_eq!(s.error.as_deref(), Some("You're offline"));
         assert!(!s.playing);
-        player.send(Command::PlayContext { context_uri: None, tracks, index: 0 });
+        player.send(Command::PlayContext {
+            context_uri: None,
+            tracks,
+            index: 0,
+        });
         wait(&|s| s.playing && s.is_current(&first) && s.error.is_none());
         player.send(Command::Shutdown);
     }

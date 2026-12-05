@@ -3,16 +3,16 @@
 
 use crate::art::{self, ArtStore, Decoded};
 use crate::interact::*;
-use markify_macos::{NowPlaying, RemoteCommand as Remote};
 use crate::selection::Selection;
-use crate::views::palette::Palette;
 use crate::session::{Mode, Playback, Problem, Start};
-use hearth::art::Cover;
+use crate::views::palette::Palette;
 use futures::StreamExt;
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::*;
+use hearth::art::Cover;
 use markify_core::player::{Command, Player, PlayerState};
 use markify_core::*;
+use markify_macos::{NowPlaying, RemoteCommand as Remote};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,7 +80,10 @@ pub struct Library {
 impl Library {
     /// Nothing at all came back
     pub fn is_blank(&self) -> bool {
-        self.playlists.is_empty() && self.albums.is_empty() && self.artists.is_empty() && self.liked_count == 0
+        self.playlists.is_empty()
+            && self.albums.is_empty()
+            && self.artists.is_empty()
+            && self.liked_count == 0
     }
 }
 
@@ -152,6 +155,9 @@ pub struct MarkifyApp {
     /// Where the pointer rests over the seek line (0 to 1): a ghost to there
     /// and the time it would seek to
     pub seek_hover: Option<f32>,
+    /// Where the keyboard's row or card was last drawn (a menu opened from
+    /// the keyboard appears there)
+    pub key_anchor: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The volume before muting, for unmuting to
     pub unmute_to: Option<f32>,
     /// The cards the page drew last frame (Home, Library, search tiles), in
@@ -203,7 +209,15 @@ pub struct MarkifyApp {
 
 impl MarkifyApp {
     pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Start { mode, source, make_backend, playback, art: art_fetch, mirror, engine_check } = start;
+        let Start {
+            mode,
+            source,
+            make_backend,
+            playback,
+            art: art_fetch,
+            mirror,
+            engine_check,
+        } = start;
 
         // The player's worker pings this channel on every change
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -232,7 +246,9 @@ impl MarkifyApp {
         }));
         // The progress line and clock move while playing
         tasks.push(cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(500)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
             let alive = this.update(cx, |this, cx| {
                 if this.now.playing {
                     cx.notify();
@@ -262,20 +278,27 @@ impl MarkifyApp {
             None
         };
 
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Songs, albums, artists, playlists"));
-        let sub = cx.subscribe_in(&input, window, |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Focus | InputEvent::Blur) {
-                this.search.focused = matches!(ev, InputEvent::Focus);
-                cx.notify();
-            }
-            if matches!(ev, InputEvent::Change) {
-                let query = state.read(cx).value().trim().to_string();
-                this.search._debounce = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(150)).await;
-                    this.update(cx, |this, cx| this.run_search(query, cx)).ok();
-                }));
-            }
-        });
+        let input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Songs, albums, artists, playlists"));
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Focus | InputEvent::Blur) {
+                    this.search.focused = matches!(ev, InputEvent::Focus);
+                    cx.notify();
+                }
+                if matches!(ev, InputEvent::Change) {
+                    let query = state.read(cx).value().trim().to_string();
+                    this.search._debounce = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(150))
+                            .await;
+                        this.update(cx, |this, cx| this.run_search(query, cx)).ok();
+                    }));
+                }
+            },
+        );
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -309,6 +332,7 @@ impl MarkifyApp {
             sliding: None,
             seek_hover: None,
             unmute_to: None,
+            key_anchor: Default::default(),
             cards: Vec::new(),
             card_cursor: None,
             card_scroll: Default::default(),
@@ -322,7 +346,18 @@ impl MarkifyApp {
             palette: None,
             scroll: ScrollHandle::new(),
             lib_view: crate::views::library::LibView::new(window, cx),
-            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), focused: false, mine: None, seq: 0, _debounce: None, _sub: sub },
+            search: SearchState {
+                input,
+                results: None,
+                loading: false,
+                problem: None,
+                query: String::new(),
+                focused: false,
+                mine: None,
+                seq: 0,
+                _debounce: None,
+                _sub: sub,
+            },
             queue_open: false,
             lyrics_open: false,
             focus,
@@ -395,7 +430,11 @@ impl MarkifyApp {
             artist: t.artist_names(),
             album: t.album.name.clone(),
             duration_ms: t.duration_ms,
-            artwork: self.np_cover.as_ref().filter(|(uri, _)| *uri == t.uri).map(|(_, a)| a.clone()),
+            artwork: self
+                .np_cover
+                .as_ref()
+                .filter(|(uri, _)| *uri == t.uri)
+                .map(|(_, a)| a.clone()),
         };
         let (position, playing) = (self.now.position_ms(), self.now.playing);
         if let Some(np) = &mut self.now_playing {
@@ -416,7 +455,11 @@ impl MarkifyApp {
         let ready = markify_core::artwork::Artwork::global().get(&t.album.art, 600, done);
         let task = cx.spawn(async move |this, cx| {
             let art = match ready {
-                Some(img) => cx.background_executor().spawn(async move { markify_macos::Artwork::from_rgba(&img) }).await,
+                Some(img) => {
+                    cx.background_executor()
+                        .spawn(async move { markify_macos::Artwork::from_rgba(&img) })
+                        .await
+                }
                 None => rx.await.ok().flatten(),
             };
             if let Some(art) = art {
@@ -437,7 +480,9 @@ impl MarkifyApp {
         match remote {
             Remote::Play => self.send(Command::Play),
             Remote::Pause => self.send(Command::Pause),
-            Remote::Toggle if self.now.track.is_none() => self.play_row(self.sel.cursor.unwrap_or(0), cx),
+            Remote::Toggle if self.now.track.is_none() => {
+                self.play_row(self.sel.cursor.unwrap_or(0), cx)
+            }
             Remote::Toggle => self.send(Command::Toggle),
             Remote::Next => self.send(Command::Next),
             Remote::Previous => self.send(Command::Previous),
@@ -467,7 +512,10 @@ impl MarkifyApp {
             // The one call a synced mirror still makes to Spotify, so it's
             // also how an offline run finds out
             let user = source.me();
-            let synced_at = mirror.as_ref().filter(|m| m.is_ready()).and_then(|m| m.library().stats().ok()?.last_sync_at);
+            let synced_at = mirror
+                .as_ref()
+                .filter(|m| m.is_ready())
+                .and_then(|m| m.library().stats().ok()?.last_sync_at);
             let played = mirror.as_ref().and_then(|m| m.jump_back_in(8));
             let playlists = source.playlists();
             let albums = source.saved_albums();
@@ -476,10 +524,13 @@ impl MarkifyApp {
             let mixes = source.made_for_you();
             // A few first (the cover and the count); the rest after
             let liked = source.liked_preview(LIKED_FIRST);
-            (user, synced_at, played, playlists, albums, artists, recent, mixes, liked)
+            (
+                user, synced_at, played, playlists, albums, artists, recent, mixes, liked,
+            )
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let (user, synced_at, played, playlists, albums, artists, recent, mixes, liked) = task.await;
+            let (user, synced_at, played, playlists, albums, artists, recent, mixes, liked) =
+                task.await;
             this.update(cx, |this, cx| {
                 if this.library.seq != seq {
                     return;
@@ -532,7 +583,9 @@ impl MarkifyApp {
                 // of reach: keep the library, say so, and keep trying
                 lib.cached_since = None;
                 if lib.problem.is_none() {
-                    if let (Some(p @ (Problem::Offline | Problem::RateLimited(_))), Some(at)) = (me_problem, synced_at) {
+                    if let (Some(p @ (Problem::Offline | Problem::RateLimited(_))), Some(at)) =
+                        (me_problem, synced_at)
+                    {
                         log::info!("library: showing the mirror ({})", p.title());
                         lib.problem = Some(p);
                         lib.cached_since = Some(at);
@@ -555,7 +608,9 @@ impl MarkifyApp {
     /// The rest of the liked songs' preview (artist pages' "Your liked songs by")
     fn load_more_liked(&mut self, seq: u64, cx: &mut Context<Self>) {
         let source = self.source.clone();
-        let task = cx.background_executor().spawn(async move { source.liked_preview(LIKED_PREVIEW) });
+        let task = cx
+            .background_executor()
+            .spawn(async move { source.liked_preview(LIKED_PREVIEW) });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -668,7 +723,10 @@ impl MarkifyApp {
         }
         let load: Option<Task<anyhow::Result<Loaded>>> = match self.route.clone() {
             Route::Home | Route::Search | Route::Library(_) | Route::Setup => None,
-            Route::Album(uri) => Some(cx.background_executor().spawn(async move { source.album(&uri).map(Loaded::Album) })),
+            Route::Album(uri) => Some(
+                cx.background_executor()
+                    .spawn(async move { source.album(&uri).map(Loaded::Album) }),
+            ),
             Route::Playlist(uri) => {
                 let mirror = self.mirror.as_ref().map(|m| m.source.clone());
                 Some(cx.background_executor().spawn(async move {
@@ -685,7 +743,10 @@ impl MarkifyApp {
                     }
                 }))
             }
-            Route::Artist(uri) => Some(cx.background_executor().spawn(async move { source.artist(&uri).map(Loaded::Artist) })),
+            Route::Artist(uri) => Some(
+                cx.background_executor()
+                    .spawn(async move { source.artist(&uri).map(Loaded::Artist) }),
+            ),
         };
         match load {
             None => self.page = Page::Static,
@@ -699,13 +760,24 @@ impl MarkifyApp {
                         }
                         if let Ok(loaded) = &result {
                             let (route, title, kind, art) = match loaded {
-                                Loaded::Album(a) => (Route::Album(a.uri.clone()), a.name.clone(), "Album", a.art.clone()),
-                                Loaded::Playlist(p) | Loaded::StalePlaylist(p, _) => {
-                                    (Route::Playlist(p.uri.clone()), p.name.clone(), "Playlist", p.art.clone())
-                                }
-                                Loaded::Artist(a) => {
-                                    (Route::Artist(a.artist.uri.clone()), a.artist.name.clone(), "Artist", a.artist.art.clone())
-                                }
+                                Loaded::Album(a) => (
+                                    Route::Album(a.uri.clone()),
+                                    a.name.clone(),
+                                    "Album",
+                                    a.art.clone(),
+                                ),
+                                Loaded::Playlist(p) | Loaded::StalePlaylist(p, _) => (
+                                    Route::Playlist(p.uri.clone()),
+                                    p.name.clone(),
+                                    "Playlist",
+                                    p.art.clone(),
+                                ),
+                                Loaded::Artist(a) => (
+                                    Route::Artist(a.artist.uri.clone()),
+                                    a.artist.name.clone(),
+                                    "Artist",
+                                    a.artist.art.clone(),
+                                ),
                             };
                             this.visited.retain(|v| v.0 != route);
                             this.visited.insert(0, (route, title, kind, art));
@@ -717,8 +789,11 @@ impl MarkifyApp {
                                 // A playlist listed without art (no custom image) has a
                                 // cover now; the sidebar and grids take it too
                                 if !p.art.is_none() {
-                                    if let Some(listed) =
-                                        this.library.playlists.iter_mut().find(|l| l.uri == p.uri && l.art.is_none())
+                                    if let Some(listed) = this
+                                        .library
+                                        .playlists
+                                        .iter_mut()
+                                        .find(|l| l.uri == p.uri && l.art.is_none())
                                     {
                                         listed.art = p.art.clone();
                                     }
@@ -760,7 +835,9 @@ impl MarkifyApp {
         // The library first: local, so it lands before Spotify answers
         if let Some(m) = self.mirror.as_ref().map(|m| m.source.clone()) {
             let q = query.clone();
-            let local = cx.background_executor().spawn(async move { m.search_songs(&q, SEARCH_LIKED) });
+            let local = cx
+                .background_executor()
+                .spawn(async move { m.search_songs(&q, SEARCH_LIKED) });
             self._tasks.push(cx.spawn(async move |this, cx| {
                 let mine = local.await;
                 this.update(cx, |this, cx| {
@@ -774,7 +851,9 @@ impl MarkifyApp {
         }
         self.search.loading = true;
         let source = self.source.clone();
-        let task = cx.background_executor().spawn(async move { source.search(&query) });
+        let task = cx
+            .background_executor()
+            .spawn(async move { source.search(&query) });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -826,7 +905,9 @@ impl MarkifyApp {
                 async move {
                     let rgba = match pending {
                         Some((Some(now), _)) => Some(art::fitted(&now, px)),
-                        Some((None, later)) => later.await.ok().flatten().map(|img| art::fitted(&img, px)),
+                        Some((None, later)) => {
+                            later.await.ok().flatten().map(|img| art::fitted(&img, px))
+                        }
                         None => art::generated(&art, px),
                     };
                     art::decode(rgba)
@@ -858,7 +939,9 @@ impl MarkifyApp {
         }
         self.fade_pump = true;
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
             let more = this
                 .update(cx, |this, cx| {
                     cx.notify();
@@ -876,11 +959,21 @@ impl MarkifyApp {
 
     // Playback
 
-    pub fn play_tracks(&mut self, context_uri: Option<String>, tracks: Vec<Track>, index: usize, cx: &mut Context<Self>) {
+    pub fn play_tracks(
+        &mut self,
+        context_uri: Option<String>,
+        tracks: Vec<Track>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_play(cx) {
             return;
         }
-        self.player.send(Command::PlayContext { context_uri, tracks, index });
+        self.player.send(Command::PlayContext {
+            context_uri,
+            tracks,
+            index,
+        });
     }
 
     /// False (and the toast says why, with "Set up") when nothing can play
@@ -891,7 +984,11 @@ impl MarkifyApp {
             Playback::NeedsSetup { reason, .. } => {
                 let reason = reason.clone();
                 // A toast is a line, not a sentence: no full stop
-                self.show_toast_with(reason.trim_end_matches('.').to_string(), ToastAction::SetUp, cx);
+                self.show_toast_with(
+                    reason.trim_end_matches('.').to_string(),
+                    ToastAction::SetUp,
+                    cx,
+                );
                 false
             }
         }
@@ -904,7 +1001,12 @@ impl MarkifyApp {
     /// The songs a search lists: the owner's liked songs that match first
     /// (how many is the first value), then Spotify's, without repeats
     pub fn search_tracks(&self) -> (usize, Vec<Track>) {
-        let words: Vec<String> = self.search.query.split_whitespace().map(str::to_lowercase).collect();
+        let words: Vec<String> = self
+            .search
+            .query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
         let mut list: Vec<Track> = Vec::new();
         if let (false, Some(mine)) = (words.is_empty(), &self.search.mine) {
             list.extend(mine.iter().take(SEARCH_LIKED).cloned());
@@ -924,7 +1026,13 @@ impl MarkifyApp {
         }
         let n = list.len();
         if let Some(r) = &self.search.results {
-            let rest: Vec<Track> = r.tracks.iter().filter(|t| !list.iter().any(|l| l.uri == t.uri)).take(SEARCH_TRACKS).cloned().collect();
+            let rest: Vec<Track> = r
+                .tracks
+                .iter()
+                .filter(|t| !list.iter().any(|l| l.uri == t.uri))
+                .take(SEARCH_TRACKS)
+                .cloned()
+                .collect();
             list.extend(rest);
         }
         (n, list)
@@ -939,7 +1047,9 @@ impl MarkifyApp {
             }
             (_, Page::Playlist(p)) => Some((Some(p.uri.clone()), p.tracks.clone())),
             (_, Page::Artist(a)) => Some((Some(a.artist.uri.clone()), self.artist_tracks(a).1)),
-            (Route::Search, _) => Some((None, self.search_tracks().1)).filter(|(_, t)| !t.is_empty()),
+            (Route::Search, _) => {
+                Some((None, self.search_tracks().1)).filter(|(_, t)| !t.is_empty())
+            }
             _ => None,
         }
     }
@@ -1011,17 +1121,28 @@ impl MarkifyApp {
     /// `MARKIFY_NO_SYNC=1` skips it on a live run. The fixture's fake
     /// library never reaches Spotify, so it syncs either way.
     pub fn start_sync(&mut self, cx: &mut Context<Self>) {
-        let Some(mirror) = self.mirror.clone() else { return };
+        let Some(mirror) = self.mirror.clone() else {
+            return;
+        };
         let no_sync = std::env::var("MARKIFY_NO_SYNC").is_ok_and(|v| !v.is_empty() && v != "0");
         if self.sync.is_some() || (no_sync && matches!(self.mode, Mode::Live)) {
             return;
         }
-        let crate::mirror::SyncHandle { cancel, events, thread } = (mirror.start)();
-        self.sync = Some(SyncRun { cancel, thread: Some(thread) });
+        let crate::mirror::SyncHandle {
+            cancel,
+            events,
+            thread,
+        } = (mirror.start)();
+        self.sync = Some(SyncRun {
+            cancel,
+            thread: Some(thread),
+        });
         // Said at once; the first page can take a moment
         self.sync_status = Some("Syncing your library".into());
         let task = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(100)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
             let mut progress = None;
             let mut done = None;
             loop {
@@ -1058,7 +1179,11 @@ impl MarkifyApp {
         self.push_task(task);
     }
 
-    fn sync_done(&mut self, result: Result<markify_library::SyncReport, String>, cx: &mut Context<Self>) {
+    fn sync_done(
+        &mut self,
+        result: Result<markify_library::SyncReport, String>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(mut run) = self.sync.take() {
             if let Some(t) = run.thread.take() {
                 let _ = t.join();
@@ -1090,9 +1215,13 @@ impl MarkifyApp {
     /// Ask a running sync to stop at its next page and wait up to `wait`
     /// for it (quit). The database stays consistent either way.
     pub fn stop_sync(&mut self, wait: Duration) {
-        let Some(mut run) = self.sync.take() else { return };
+        let Some(mut run) = self.sync.take() else {
+            return;
+        };
         run.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        let Some(thread) = run.thread.take() else { return };
+        let Some(thread) = run.thread.take() else {
+            return;
+        };
         let start = std::time::Instant::now();
         while !thread.is_finished() && start.elapsed() < wait {
             std::thread::sleep(Duration::from_millis(20));
