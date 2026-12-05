@@ -22,6 +22,9 @@ owner's personal use with their own Premium account. Read PLAN.md before startin
   database.
 - **Clean up processes.** Quit every Markify or librespot process you start. Check with
   `pgrep -fl "markify|librespot"` before you finish.
+- **No library syncs from agents.** A live run starts a library sync, about 420 requests against
+  the owner's account the first time. Agents set `MARKIFY_NO_SYNC=1` on every live run unless the
+  owner asks for a sync. `script/shot` sets it for you.
 
 ## Workflow
 
