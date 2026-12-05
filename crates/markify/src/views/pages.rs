@@ -642,7 +642,7 @@ impl MarkifyApp {
             line = line.child(
                 div()
                     .id("facts-lead")
-                    .min_w(px(60.))
+                    .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c(STRONG))
@@ -663,7 +663,7 @@ impl MarkifyApp {
             // The lead gives way first; then a long fact (genres); short
             // ones (a year, the counts) last, with an ellipsis, never cut
             let shrink = if item.chars().count() > 24 { 0.5 } else { 0.02 };
-            line = line.child(div().flex_shrink(shrink).min_w(px(28.)).truncate().child(item));
+            line = line.child(div().flex_shrink(shrink).min_w_0().truncate().child(item));
         }
         line.into_any_element()
     }
