@@ -931,6 +931,8 @@ pub fn now_playing_expand(cx: &mut Context<MarkifyApp>) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
+        .invisible()
+        .group_hover("bar-art", |s| s.visible())
         .hover(|s| s.bg(ca(BG, 0.92)))
         .tooltip(tip("Now Playing  F"))
         .on_click(cx.listener(|this, _, window, cx| {
