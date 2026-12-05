@@ -1,0 +1,430 @@
+//! The app's state: where the owner is (route and back stack), what each page
+//! loaded, the player's snapshot, art, and the keyboard.
+
+use crate::art::{self, ArtStore, Decoded};
+use crate::interact::*;
+use crate::selection::Selection;
+use crate::views::palette::Palette;
+use crate::session::{Mode, Start};
+use futures::StreamExt;
+use gpui_kit::base::input::{InputEvent, InputState};
+use gpui_kit::*;
+use markify_core::player::{Command, Player, PlayerState};
+use markify_core::*;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub use crate::keys::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryTab {
+    Playlists,
+    Albums,
+    Artists,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Route {
+    Home,
+    Search,
+    Library(LibraryTab),
+    Album(String),
+    Playlist(String),
+    Artist(String),
+}
+
+pub enum Page {
+    /// Home, search and the library draw from `MarkifyApp::library`
+    Static,
+    Loading,
+    Failed(String),
+    Album(Rc<Album>),
+    Playlist(Rc<Playlist>),
+    Artist(Rc<ArtistPage>),
+}
+
+#[derive(Default)]
+pub struct Library {
+    pub user: Option<User>,
+    pub playlists: Vec<Playlist>,
+    pub albums: Vec<Album>,
+    pub artists: Vec<Artist>,
+    pub recent: Vec<Track>,
+    /// Personalized playlists (one quiet section on Home)
+    pub mixes: Vec<Playlist>,
+    pub loaded: bool,
+    pub error: Option<String>,
+}
+
+pub struct SearchState {
+    pub input: Entity<InputState>,
+    pub results: Option<Rc<SearchResults>>,
+    pub loading: bool,
+    seq: u64,
+    _debounce: Option<Task<()>>,
+    _sub: Subscription,
+}
+
+pub struct MarkifyApp {
+    pub mode: Mode,
+    pub source: Arc<dyn Source>,
+    pub player: Player,
+    pub now: PlayerState,
+    pub art: ArtStore,
+    pub library: Library,
+    pub route: Route,
+    pub history: Vec<Route>,
+    pub page: Page,
+    page_seq: u64,
+    /// Selection in the page's track list
+    pub sel: Selection,
+    /// Selection in the queue panel (indices into `now.upcoming`)
+    pub queue_sel: Selection,
+    /// Which list the keyboard works in
+    pub area: Area,
+    pub toast: Option<Toast>,
+    pub context_menu: Option<ContextMenu>,
+    pub palette: Option<Palette>,
+    pub scroll: ScrollHandle,
+    pub search: SearchState,
+    pub queue_open: bool,
+    /// The full-window lyrics view (views/lyrics.rs)
+    pub lyrics_open: bool,
+    pub focus: FocusHandle,
+    pub viewport: Size<Pixels>,
+    /// Children of the page's scroll container before its first track row
+    pub rows_start: usize,
+    /// Where the progress and volume lines were drawn (for click-to-seek)
+    pub progress_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub volume_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub dev_open: Option<String>,
+    pub dev_shot_scheduled: bool,
+    pub dev_running: bool,
+    _tasks: Vec<Task<()>>,
+}
+
+impl MarkifyApp {
+    pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Start { mode, source, make_backend } = start;
+
+        // The player's worker pings this channel on every change
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+        let player = Player::start(make_backend, move || {
+            let _ = tx.unbounded_send(());
+        });
+        let mut tasks = Vec::new();
+        tasks.push(cx.spawn(async move |this, cx| {
+            while rx.next().await.is_some() {
+                // Coalesce bursts
+                while rx.try_recv().is_ok() {}
+                if this.update(cx, |this, cx| this.player_changed(cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        // The progress line and clock move while playing
+        tasks.push(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let alive = this.update(cx, |this, cx| {
+                if this.now.playing {
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        }));
+
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Songs, albums, artists, playlists"));
+        let sub = cx.subscribe_in(&input, window, |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let query = state.read(cx).value().trim().to_string();
+                this.search._debounce = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                    this.update(cx, |this, cx| this.run_search(query, cx)).ok();
+                }));
+            }
+        });
+
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut app = MarkifyApp {
+            now: player.state(),
+            mode,
+            source,
+            player,
+            art: ArtStore::default(),
+            library: Library::default(),
+            route: Route::Home,
+            history: Vec::new(),
+            page: Page::Static,
+            page_seq: 0,
+            sel: Selection::default(),
+            queue_sel: Selection::default(),
+            area: Area::Page,
+            toast: None,
+            context_menu: None,
+            palette: None,
+            scroll: ScrollHandle::new(),
+            search: SearchState { input, results: None, loading: false, seq: 0, _debounce: None, _sub: sub },
+            queue_open: false,
+            lyrics_open: false,
+            focus,
+            viewport: window.viewport_size(),
+            rows_start: 0,
+            progress_bounds: Default::default(),
+            volume_bounds: Default::default(),
+            dev_open: crate::dev::open_request(),
+            dev_shot_scheduled: false,
+            dev_running: false,
+            _tasks: tasks,
+        };
+        app.load_library(cx);
+        #[cfg(feature = "screenshots")]
+        crate::dev::pump_frames(window, cx);
+        app
+    }
+
+    pub fn set_art_fetcher(&mut self, fetch: art::Fetch) {
+        self.art.fetch = Some(fetch);
+    }
+
+    fn player_changed(&mut self, cx: &mut Context<Self>) {
+        self.now = self.player.state();
+        self.queue_sel.clamp(self.now.upcoming.len());
+        cx.notify();
+    }
+
+    pub fn signed_out(&self) -> Option<&str> {
+        match &self.mode {
+            Mode::SignedOut(why) => Some(why),
+            _ => None,
+        }
+    }
+
+    // Data
+
+    fn load_library(&mut self, cx: &mut Context<Self>) {
+        let source = self.source.clone();
+        let task = cx.background_executor().spawn(async move {
+            let user = source.me().ok();
+            let playlists = source.playlists();
+            let albums = source.saved_albums();
+            let artists = source.followed_artists();
+            let recent = source.recently_played();
+            let mixes = source.made_for_you();
+            (user, playlists, albums, artists, recent, mixes)
+        });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let (user, playlists, albums, artists, recent, mixes) = task.await;
+            this.update(cx, |this, cx| {
+                let mut errors = Vec::new();
+                let lib = &mut this.library;
+                lib.user = user;
+                match playlists {
+                    Ok(p) => lib.playlists = p,
+                    Err(e) => errors.push(format!("playlists: {e:#}")),
+                }
+                match albums {
+                    Ok(a) => lib.albums = a,
+                    Err(e) => errors.push(format!("albums: {e:#}")),
+                }
+                match artists {
+                    Ok(a) => lib.artists = a,
+                    Err(e) => errors.push(format!("artists: {e:#}")),
+                }
+                match recent {
+                    Ok(r) => lib.recent = r,
+                    Err(e) => errors.push(format!("recently played: {e:#}")),
+                }
+                match mixes {
+                    Ok(m) => lib.mixes = m,
+                    Err(e) => errors.push(format!("made for you: {e:#}")),
+                }
+                for e in &errors {
+                    log::warn!("library: {e}");
+                }
+                lib.error = errors.into_iter().next();
+                lib.loaded = true;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        if route == self.route {
+            return;
+        }
+        let from = std::mem::replace(&mut self.route, route);
+        self.history.push(from);
+        if self.history.len() > 100 {
+            self.history.remove(0);
+        }
+        self.open_route(cx);
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(prev) = self.history.pop() {
+            self.route = prev;
+            self.open_route(cx);
+        }
+    }
+
+    fn open_route(&mut self, cx: &mut Context<Self>) {
+        self.sel.clear();
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.page_seq += 1;
+        let seq = self.page_seq;
+        let source = self.source.clone();
+        enum Loaded {
+            Album(Album),
+            Playlist(Playlist),
+            Artist(ArtistPage),
+        }
+        let load: Option<Task<Result<Loaded, String>>> = match self.route.clone() {
+            Route::Home | Route::Search | Route::Library(_) => None,
+            Route::Album(uri) => Some(cx.background_executor().spawn(async move {
+                source.album(&uri).map(Loaded::Album).map_err(|e| format!("{e:#}"))
+            })),
+            Route::Playlist(uri) => Some(cx.background_executor().spawn(async move {
+                source.playlist(&uri).map(Loaded::Playlist).map_err(|e| format!("{e:#}"))
+            })),
+            Route::Artist(uri) => Some(cx.background_executor().spawn(async move {
+                source.artist(&uri).map(Loaded::Artist).map_err(|e| format!("{e:#}"))
+            })),
+        };
+        match load {
+            None => self.page = Page::Static,
+            Some(task) => {
+                self.page = Page::Loading;
+                self._tasks.push(cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    this.update(cx, |this, cx| {
+                        if this.page_seq != seq {
+                            return;
+                        }
+                        this.page = match result {
+                            Ok(Loaded::Album(a)) => Page::Album(Rc::new(a)),
+                            Ok(Loaded::Playlist(p)) => Page::Playlist(Rc::new(p)),
+                            Ok(Loaded::Artist(a)) => Page::Artist(Rc::new(a)),
+                            Err(e) => Page::Failed(e),
+                        };
+                        cx.notify();
+                    })
+                    .ok();
+                }));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search.seq += 1;
+        let seq = self.search.seq;
+        if query.is_empty() {
+            self.search.results = None;
+            self.search.loading = false;
+            cx.notify();
+            return;
+        }
+        self.search.loading = true;
+        let source = self.source.clone();
+        let task = cx.background_executor().spawn(async move { source.search(&query) });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.search.seq != seq {
+                    return;
+                }
+                this.search.loading = false;
+                match result {
+                    Ok(r) => this.search.results = Some(Rc::new(r)),
+                    Err(e) => log::warn!("search: {e:#}"),
+                }
+                this.sel.clear();
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Cover art at `size` points, loading it if it isn't here yet; the
+    /// cover's dominant color comes along once known
+    pub fn cover(&mut self, art: &Art, size: f32, cx: &mut Context<Self>) -> (Option<Arc<RenderImage>>, Option<u32>) {
+        let (image, start) = self.art.lookup(art, size);
+        if start {
+            let art = art.clone();
+            let px = art::bucket(size);
+            let fetch = self.art.fetch.clone();
+            let task = cx.background_executor().spawn({
+                let art = art.clone();
+                async move { art::decode(&art, px, fetch.as_ref()) }
+            });
+            cx.spawn(async move |this, cx| {
+                let decoded: Decoded = task.await;
+                this.update(cx, |this, cx| {
+                    this.art.finish(art, px, decoded);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        (image, self.art.color(art))
+    }
+
+    // Playback
+
+    pub fn play_tracks(&mut self, context_uri: Option<String>, tracks: Vec<Track>, index: usize) {
+        self.player.send(Command::PlayContext { context_uri, tracks, index });
+    }
+
+    pub fn send(&self, command: Command) {
+        self.player.send(command);
+    }
+
+    /// The tracks the current page lists, and the context they play in
+    pub fn page_tracks(&self) -> Option<(Option<String>, Vec<Track>)> {
+        match (&self.route, &self.page) {
+            (_, Page::Album(a)) => {
+                // Album pages list tracks without their album; put it back for the player
+                Some((Some(a.uri.clone()), a.tracks.clone()))
+            }
+            (_, Page::Playlist(p)) => Some((Some(p.uri.clone()).filter(|u| u != LIKED_SONGS), p.tracks.clone())),
+            (_, Page::Artist(a)) => Some((Some(a.artist.uri.clone()), a.top_tracks.clone())),
+            (Route::Search, _) => self.search.results.as_ref().map(|r| (None, r.tracks.iter().take(SEARCH_TRACKS).cloned().collect())),
+            (Route::Home, _) => Some((None, self.library.recent.iter().take(HOME_RECENT_ROWS).cloned().collect())),
+            _ => None,
+        }
+    }
+
+    pub fn play_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some((context, tracks)) = self.page_tracks() {
+            if index < tracks.len() {
+                self.sel.single(index);
+                self.area = Area::Page;
+                self.play_tracks(context, tracks, index);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Fire and forget: the task holds only a weak handle to the app
+    pub fn push_task(&mut self, task: Task<()>) {
+        task.detach();
+    }
+}
+
+/// Songs listed on the search page
+pub const SEARCH_TRACKS: usize = 8;
+/// Recently played rows on Home
+pub const HOME_RECENT_ROWS: usize = 6;
+
+impl Drop for MarkifyApp {
+    fn drop(&mut self) {
+        self.player.send(Command::Shutdown);
+    }
+}

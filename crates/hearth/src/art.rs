@@ -81,7 +81,7 @@ pub fn dominant_color(rgba: &[u8]) -> Option<u32> {
     }
     // About 4,000 samples whatever the size
     let step = (pixels / 4096).max(1);
-    for px in rgba.chunks_exact(4).step_by(step) {
+    for px in rgba.as_chunks::<4>().0.iter().step_by(step) {
         if px[3] < 128 {
             continue;
         }
@@ -89,8 +89,8 @@ pub fn dominant_color(rgba: &[u8]) -> Option<u32> {
         let color = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32;
         let (_, s, l) = rgb_to_hsl(color);
         plain.0 += 1.;
-        for i in 0..3 {
-            plain.1[i] += rgb[i];
+        for (sum, v) in plain.1.iter_mut().zip(rgb) {
+            *sum += v;
         }
         if !(0.08..=0.92).contains(&l) {
             continue;
@@ -101,8 +101,8 @@ pub fn dominant_color(rgba: &[u8]) -> Option<u32> {
         let weight = 1.0 + 3.0 * s * (1.0 - (2.0 * l - 1.0).abs());
         let b = &mut buckets[key as usize];
         b.0 += weight;
-        for i in 0..3 {
-            b.1[i] += rgb[i] * weight;
+        for (sum, v) in b.1.iter_mut().zip(rgb) {
+            *sum += v * weight;
         }
     }
     let best = buckets.iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
