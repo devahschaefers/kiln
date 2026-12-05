@@ -606,6 +606,9 @@ impl MarkifyApp {
                     })),
             )
             .child(
+                // Songs queued while the panel is shut: "+3" rises off the
+                // button and fades, so they visibly land somewhere
+                div().relative().flex_none().child(
                 transport_button("bar-queue", "icons/list-music.svg", 32., self.queue_open || self.queue_spring.is_some())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.queue_open = !this.queue_open;
@@ -644,6 +647,8 @@ impl MarkifyApp {
                         this.queue_spring = None;
                         this.place_tracks(d.0.clone(), Placement::Last, None, cx);
                     })),
+                )
+                .children(self.queued_bubble()),
             )
             .child(
                 transport_button(
@@ -848,6 +853,47 @@ impl MarkifyApp {
     }
 
     /// What the queue calls the context it's playing from
+    /// "+N" over the queue button for a moment after songs are queued with
+    /// the panel shut: it rises 14 pt and fades out
+    fn queued_bubble(&self) -> Option<AnyElement> {
+        if self.queue_open {
+            return None;
+        }
+        let (at, uris) = self.flash.as_ref()?;
+        let t = (at.elapsed().as_secs_f32() * 1000. / crate::interact::FLASH_MS as f32).clamp(0., 1.);
+        if t >= 1. {
+            return None;
+        }
+        // Ease out: quick off the button, slow at the top
+        let rise = 1. - (1. - t) * (1. - t);
+        let fade = if t < 0.5 { 1. } else { 1. - (t - 0.5) * 2. };
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(30. + 14. * rise))
+                .flex()
+                .justify_center()
+                .opacity(fade)
+                .child(
+                    div()
+                        .px(px(6.))
+                        .h(px(18.))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(c(ACCENT))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(tabular())
+                        .text_color(c(ON_ACCENT))
+                        .child(format!("+{}", uris.len())),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn context_name(&self, uri: Option<&str>) -> String {
         let Some(uri) = uri else { return "your selection".into() };
         if uri == LIKED_SONGS {
