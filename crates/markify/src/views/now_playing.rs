@@ -212,8 +212,11 @@ pub struct NpState {
     amb: f32,
     last_frame: Option<Instant>,
     last_input: Instant,
-    /// Drift clock
+    /// When the view was first shown
     epoch: Instant,
+    /// Drift clock, seconds: it runs only while music plays, so a paused
+    /// view holds still (and draws nothing) and picks up where it stopped
+    drift: f64,
     /// Dev: hold ambient on (or off), and hold the drift still (stable screenshots)
     pin_ambient: Option<bool>,
     still: bool,
@@ -242,6 +245,7 @@ impl Default for NpState {
             last_frame: None,
             last_input: now,
             epoch: now,
+            drift: 0.,
             pin_ambient: None,
             still: false,
             ticking: false,
@@ -304,10 +308,14 @@ impl MarkifyApp {
     }
 
     pub fn close_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The view's own keys (esc, F, L) beat the app's Back, so a cover
+        // menu would be left floating over the page
+        self.context_menu = None;
         let st = state(cx);
         st.open = false;
         st.pin_ambient = None;
         st.still = false;
+        st._keys = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -318,10 +326,12 @@ impl MarkifyApp {
         if !self.now_playing_open(cx) {
             return;
         }
+        self.context_menu = None;
         let st = state(cx);
         st.open = false;
         st.pin_ambient = None;
         st.still = false;
+        st._keys = None;
         cx.notify();
     }
 
@@ -342,7 +352,14 @@ impl MarkifyApp {
             entries.push(MenuEntry::Separator);
         }
         let uri = track.uri.clone();
-        entries.push(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
+        entries.push(MenuEntry::Item(
+            "Copy song link".into(),
+            None,
+            Rc::new(move |this, _, cx| {
+                this.context_menu = None;
+                this.copy_link(&uri, cx)
+            }),
+        ));
         entries.push(MenuEntry::Separator);
         entries.push(MenuEntry::Item(
             "Lyrics".into(),
@@ -371,6 +388,9 @@ impl MarkifyApp {
         .on_action(cx.listener(|this, _: &CloseNowPlaying, window, cx| this.close_now_playing(window, cx)))
         .on_action(cx.listener(|_, _: &NowPlayingSwallow, _, _| {}))
         .on_action(cx.listener(|this, _: &NowPlayingLyrics, window, cx| {
+            if this.now.track.is_none() {
+                return;
+            }
             // The lyrics view is the existing entry point; it brings the bar
             this.close_now_playing(window, cx);
             this.lyrics_open = true;
@@ -395,12 +415,19 @@ impl MarkifyApp {
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(DRIFT_FRAME).await;
             let alive = this
-                .update(cx, |_, cx| {
+                .update(cx, |this, cx| {
+                    let playing = this.now.playing;
+                    let can_calm = this.now.track.is_some() && this.palette.is_none() && this.context_menu.is_none() && this.sliding.is_none();
                     let st = state(cx);
                     let alive = st.open || st.shown > 0.;
+                    // Frames only for the drift (while music plays) and for
+                    // the moment the view goes quiet; the fades ask for
+                    // their own. Paused and settled, it draws nothing.
+                    let idle = st.last_input.elapsed().as_secs_f32() >= IDLE;
+                    let calming = st.pin_ambient.is_none() && st.open && idle && can_calm && st.amb < 1.;
                     if !alive {
                         st.ticking = false;
-                    } else if !st.still || st.shown < 1. {
+                    } else if (playing && !st.still) || st.shown < 1. || calming {
                         cx.notify();
                     }
                     alive
@@ -524,9 +551,10 @@ impl MarkifyApp {
                 window.focus(&self.focus, cx);
             }
         }
-        let (open, shown, amb, still, epoch, focus) = {
+        let (open, shown, amb, still, drift, focus) = {
             let menus_up = self.palette.is_some() || self.context_menu.is_some() || self.sliding.is_some();
             let has_track = self.now.track.is_some();
+            let playing = self.now.playing;
             let st = state(cx);
             let dt = st.last_frame.map(|t| now.duration_since(t).as_secs_f32().min(0.1)).unwrap_or(0.);
             if !st.open && st.shown <= 0. {
@@ -535,6 +563,9 @@ impl MarkifyApp {
                 return None;
             }
             st.last_frame = Some(now);
+            if playing && !st.still {
+                st.drift += dt as f64;
+            }
             st.shown = approach(st.shown, if st.open { 1. } else { 0. }, dt, if st.open { OPEN_FADE } else { CLOSE_FADE });
             let idle = now.duration_since(st.last_input).as_secs_f32() >= IDLE;
             let calm = st.open && has_track && idle && !menus_up;
@@ -543,7 +574,7 @@ impl MarkifyApp {
             } else {
                 approach(st.amb, if calm { 1. } else { 0. }, dt, if calm { AMBIENT_OUT } else { AMBIENT_BACK })
             };
-            (st.open, st.shown, st.amb, st.still, st.epoch, st.focus.clone())
+            (st.open, st.shown, st.amb, st.still, st.drift, st.focus.clone())
         };
         let animating = shown > 0. && shown < 1. || amb > 0. && amb < 1.;
 
@@ -625,7 +656,7 @@ impl MarkifyApp {
             window.request_animation_frame();
         }
 
-        let drift_t = if still { 34.0 } else { now.duration_since(epoch).as_secs_f64() + 34.0 };
+        let drift_t = if still { 34.0 } else { drift + 34.0 };
         let ground_layer = |b: &Option<Backdrop>, opacity: f32| -> AnyElement {
             let Some(b) = b else {
                 return div().absolute().inset_0().bg(c(BG)).opacity(opacity).into_any_element();
@@ -932,15 +963,18 @@ impl MarkifyApp {
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(
-                button("np-lyrics", "icons/mic-vocal.svg", 36., false)
-                    .tooltip(tip("Lyrics  L"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_now_playing(window, cx);
-                        this.lyrics_open = true;
-                        cx.notify();
-                    })),
-            )
+            // Nothing playing: no words to show, so no Lyrics button
+            .when(track.is_some(), |d| {
+                d.child(
+                    button("np-lyrics", "icons/mic-vocal.svg", 36., false)
+                        .tooltip(tip("Lyrics  L"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_now_playing(window, cx);
+                            this.lyrics_open = true;
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 div()
                     .id("np-close")
