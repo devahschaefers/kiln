@@ -489,7 +489,8 @@ impl MarkifyApp {
         };
         let idle = !has_track;
         // Nothing playing and nothing to resume: the transport has nothing to act on
-        let dead = idle && resume.is_none() && self.page_tracks().is_none();
+        // (an empty playlist has nothing to play either)
+        let dead = idle && resume.is_none() && self.page_track_count() == 0;
 
         let center = div()
             .flex()

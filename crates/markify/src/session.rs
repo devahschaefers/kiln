@@ -19,6 +19,8 @@
 //! * `MARKIFY_FIXTURE_FAIL=offline|signedout|ratelimited|<text>`: every
 //!   library call fails this way; `firstrun` starts as if this Mac had
 //!   never signed in
+//! * `MARKIFY_FIXTURE_FAIL_PART=albums|artists`: only that part of the
+//!   library fails (offline), for the partial-failure line
 //! * `MARKIFY_FIXTURE_EMPTY=1`: a new account with nothing saved
 //! * `MARKIFY_FIXTURE_LONG=1`: the worst cases for layout: the second
 //!   playlist's name runs 200 characters, the first saved album runs four
@@ -102,6 +104,7 @@ pub fn start() -> Start {
             delay: env_set("MARKIFY_FIXTURE_DELAY").and_then(|v| v.parse().ok()).map(Duration::from_millis),
             page_delay: env_set("MARKIFY_FIXTURE_PAGE_DELAY").and_then(|v| v.parse().ok()).map(Duration::from_millis),
             fail: env_set("MARKIFY_FIXTURE_FAIL"),
+            fail_part: env_set("MARKIFY_FIXTURE_FAIL_PART"),
             empty: env_set("MARKIFY_FIXTURE_EMPTY").is_some(),
             long: env_set("MARKIFY_FIXTURE_LONG").is_some(),
         };
@@ -542,6 +545,8 @@ struct Staged {
     delay: Option<Duration>,
     page_delay: Option<Duration>,
     fail: Option<String>,
+    /// Only this part of the library fails (offline): `albums` or `artists`
+    fail_part: Option<String>,
     empty: bool,
     long: bool,
 }
@@ -561,7 +566,7 @@ fn stretched(s: &str, n: usize) -> String {
 
 impl Staged {
     fn is_plain(&self) -> bool {
-        self.delay.is_none() && self.page_delay.is_none() && self.fail.is_none() && !self.empty && !self.long
+        self.delay.is_none() && self.page_delay.is_none() && self.fail.is_none() && self.fail_part.is_none() && !self.empty && !self.long
     }
 
     /// The playlist and album `MARKIFY_FIXTURE_LONG` stretches
@@ -620,6 +625,14 @@ impl Staged {
         self.stage_after(self.page_delay)
     }
 
+    /// The one part `MARKIFY_FIXTURE_FAIL_PART` names fails as if offline
+    fn part(&self, name: &str) -> anyhow::Result<()> {
+        if self.fail_part.as_deref() == Some(name) {
+            anyhow::bail!("logging in to Spotify: error trying to connect: dns error");
+        }
+        Ok(())
+    }
+
     fn stage_after(&self, delay: Option<Duration>) -> anyhow::Result<()> {
         if let Some(d) = delay {
             std::thread::sleep(d);
@@ -654,11 +667,13 @@ impl Source for Staged {
         Ok(list)
     }
     fn saved_albums(&self) -> anyhow::Result<Vec<markify_core::Album>> {
+        self.part("albums")?;
         let mut list = self.list(|| self.inner.saved_albums())?;
         list.iter_mut().for_each(|a| self.stretch_album(a));
         Ok(list)
     }
     fn followed_artists(&self) -> anyhow::Result<Vec<markify_core::Artist>> {
+        self.part("artists")?;
         self.list(|| self.inner.followed_artists())
     }
     fn recently_played(&self) -> anyhow::Result<Vec<Track>> {

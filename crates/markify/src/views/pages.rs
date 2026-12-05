@@ -773,7 +773,12 @@ impl MarkifyApp {
         let total: u64 = playlist.tracks.iter().map(|t| t.duration_ms).sum();
         let facts = self.facts(
             Some((playlist.owner.clone(), None)),
-            vec![format!("{}, {}", fmt_count(playlist.tracks.len(), "song", "songs"), fmt_total(total))],
+            // Not "0 songs, 0 min"
+            vec![if playlist.tracks.is_empty() {
+                "No songs yet".to_string()
+            } else {
+                format!("{}, {}", fmt_count(playlist.tracks.len(), "song", "songs"), fmt_total(total))
+            }],
             cx,
         );
         let header = self.collection_header(
@@ -787,7 +792,9 @@ impl MarkifyApp {
         );
         let rows = self.track_rows("playlist-track", &playlist.tracks, Rows::List, cx);
         let footer = if playlist.tracks.is_empty() {
-            vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child("No songs here yet.").into_any_element()]
+            // The facts already say it's empty: say how that changes
+            let hint = if liked { "Songs you like in Spotify show up here." } else { "Songs added to this playlist in Spotify show up here." };
+            vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element()]
         } else {
             vec![]
         };
