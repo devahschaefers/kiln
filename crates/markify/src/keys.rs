@@ -636,12 +636,9 @@ impl MarkifyApp {
     /// ↓ / ↑: the palette's list while it's open; from the search field,
     /// down into the results; otherwise like j / k
     fn arrow(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_none() && !self.typing(window, cx) {
-            if let Some(menu) = self.context_menu.as_mut() {
-                menu.step(delta);
-                cx.notify();
-                return;
-            }
+        // An open menu takes ↑↓ even while a field has the keyboard
+        if self.palette.is_none() && self.menu_key(delta, window, cx) {
+            return;
         }
         match list_key(self.palette.is_some(), self.typing(window, cx), self.lyrics_open) {
             ListKey::Palette => {
@@ -672,14 +669,13 @@ impl MarkifyApp {
 
     /// ↩ / ⌥↩ / ⇧↩
     fn enter(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
-        // An open menu: ↩ runs the entry the keyboard is on
-        if placement == Placement::Now {
-            if let Some(action) = self.context_menu.as_ref().and_then(ContextMenu::chosen) {
-                self.context_menu = None;
-                action(self, window, cx);
-                cx.notify();
-                return;
+        // An open menu: ↩ runs the entry the keyboard is on, and no ↩ of
+        // any kind reaches the page under it (even with none picked yet)
+        if self.palette.is_none() && self.context_menu.is_some() {
+            if placement == Placement::Now {
+                self.menu_key(0, window, cx);
             }
+            return;
         }
         match list_key(self.palette.is_some(), self.typing(window, cx), self.lyrics_open) {
             ListKey::Palette => {
@@ -734,6 +730,20 @@ impl MarkifyApp {
                 self.place_selection(placement, cx);
             }
         }
+    }
+
+    /// A key for an open menu: ↑↓ (delta ±1) walk it, 0 runs the entry the
+    /// keyboard is on. False when no menu is open.
+    pub fn menu_key(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.context_menu.as_mut() else { return false };
+        if delta != 0 {
+            menu.step(delta);
+        } else if let Some(action) = menu.chosen() {
+            self.context_menu = None;
+            action(self, window, cx);
+        }
+        cx.notify();
+        true
     }
 
     /// ⌥⌘↑↓: open the sidebar's next playlist up or down, kept in view

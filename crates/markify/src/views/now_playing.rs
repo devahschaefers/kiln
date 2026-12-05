@@ -43,7 +43,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-gpui_kit::actions!(markify, [ToggleNowPlaying, CloseNowPlaying, NowPlayingLyrics, NowPlayingSwallow]);
+gpui_kit::actions!(markify, [ToggleNowPlaying, CloseNowPlaying, NowPlayingLyrics, NowPlayingSwallow, NpMenuDown, NpMenuUp, NpMenuRun]);
 
 /// The key context while the view has the keyboard
 pub const NP_CONTEXT: &str = "NowPlaying";
@@ -61,12 +61,20 @@ pub fn bind_keys(cx: &mut App) {
     // The page's list keys would act on the page hidden under the view:
     // they do nothing here
     cx.bind_keys(SWALLOWED.iter().map(|k| KeyBinding::new(k, NowPlayingSwallow, Some(NP_CONTEXT))));
+    // …except in the cover's menu, which they walk and run
+    cx.bind_keys([
+        KeyBinding::new("j", NpMenuDown, Some(NP_CONTEXT)),
+        KeyBinding::new("down", NpMenuDown, Some(NP_CONTEXT)),
+        KeyBinding::new("k", NpMenuUp, Some(NP_CONTEXT)),
+        KeyBinding::new("up", NpMenuUp, Some(NP_CONTEXT)),
+        KeyBinding::new("enter", NpMenuRun, Some(NP_CONTEXT)),
+    ]);
 }
 
 /// List keys that stand down while the view is open (selection, rows, the
 /// queue panel)
-const SWALLOWED: [&str; 21] = [
-    "j", "k", "down", "up", "shift-j", "shift-k", "shift-down", "shift-up", "enter", "alt-enter", "shift-enter", "q",
+const SWALLOWED: [&str; 16] = [
+    "shift-j", "shift-k", "shift-down", "shift-up", "alt-enter", "shift-enter", "q",
     "cmd-alt-q", "tab", "backspace", "delete", "cmd-a", "alt-up", "alt-down", "alt-shift-up", "alt-shift-down",
 ];
 /// Pointer movement smaller than this (points) doesn't wake ambient: a desk
@@ -387,6 +395,16 @@ impl MarkifyApp {
         }))
         .on_action(cx.listener(|this, _: &CloseNowPlaying, window, cx| this.close_now_playing(window, cx)))
         .on_action(cx.listener(|_, _: &NowPlayingSwallow, _, _| {}))
+        // With no menu open these do nothing, as the rest of SWALLOWED
+        .on_action(cx.listener(|this, _: &NpMenuDown, window, cx| {
+            this.menu_key(1, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &NpMenuUp, window, cx| {
+            this.menu_key(-1, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &NpMenuRun, window, cx| {
+            this.menu_key(0, window, cx);
+        }))
         .on_action(cx.listener(|this, _: &NowPlayingLyrics, window, cx| {
             if this.now.track.is_none() {
                 return;
