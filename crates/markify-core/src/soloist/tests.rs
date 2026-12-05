@@ -289,13 +289,17 @@ impl Rig {
 // Regressions found by the verifier (2026-12-05)
 
 /// B1: a load sent before Soloist's first answer waited for it instead of
-/// saying "not signed in" (which stayed on screen while the track played)
+/// saying "not signed in" (which stayed on screen while the track played).
+/// Deterministic: the connection is up, Soloist still silent, when the load
+/// goes out.
 #[test]
 fn a_load_before_soloists_first_answer_waits_for_it() {
     let mock = MockSoloist::start(true);
-    mock.answer_after(Duration::from_millis(400));
+    mock.answer_after(Duration::from_millis(1_500));
     let r = rig_on(mock, true);
     r.mock.set_duration("spotify:track:t0", 60_000);
+    // Connected (the WebSocket opens at once), nothing answered yet
+    std::thread::sleep(Duration::from_millis(600));
     r.play(vec![track(0, 60_000)]);
     let s = r.wait("playing", |s, m| s.playing && !s.loading && m.now_playing().1 == Status::Playing);
     assert_eq!(s.error, None);
@@ -393,4 +397,44 @@ fn silent_puts_an_outside_volume_change_back() {
     r.wait("playing", |s, m| s.playing && m.now_playing().1 == Status::Playing);
     r.mock.volume_from_elsewhere(60);
     r.wait("back to 0", |_, m| m.volume() == 0);
+}
+
+/// Next right after the preload went out, before Soloist confirmed it
+/// with queue_changed: Markify skips to the queued entry instead of playing
+/// the track and leaving the entry to play again
+#[test]
+fn next_right_after_the_preload_uses_the_queued_entry() {
+    let r = rig(true, true);
+    r.mock.quiet_queue();
+    r.mock.set_duration("spotify:track:t0", 1_500);
+    r.mock.set_duration("spotify:track:t1", 1_500);
+    r.mock.set_duration("spotify:track:t2", 1_500);
+    r.play((0..3).map(|i| track(i, 1_500)).collect());
+    r.wait("t1 queued", |s, _| s.playing && r.count("add_to_queue") == 1);
+    r.player.send(Command::Next);
+    r.wait("the end", |s, m| s.track.is_none() && !s.playing && m.starts().len() >= 3);
+    assert_eq!(r.mock.starts(), ["spotify:track:t0", "spotify:track:t1", "spotify:track:t2"]);
+    assert_eq!(r.count("skip_next"), 1, "{:?}", r.mock.commands());
+    assert_eq!(r.count("play"), 1, "{:?}", r.mock.commands());
+}
+
+/// After a reconnect, something else playing on Soloist is a takeover (not
+/// "Soloist restarted"), and Markify leaves it alone
+#[test]
+fn after_a_reconnect_another_apps_track_is_a_takeover() {
+    let r = rig(true, true);
+    r.mock.set_duration("spotify:track:t0", 60_000);
+    r.mock.set_duration("spotify:track:phone", 60_000);
+    r.play(vec![track(0, 60_000)]);
+    r.wait("playing", |s, m| s.playing && m.now_playing().1 == Status::Playing);
+    let plays = r.count("play");
+    // The connection drops; meanwhile the phone plays something on Soloist
+    r.mock.answer_after(Duration::from_millis(500));
+    r.mock.kick();
+    std::thread::sleep(Duration::from_millis(100));
+    r.mock.play_from_elsewhere("spotify:track:phone");
+    r.wait("the takeover", |s, _| s.error.as_deref() == Some(TAKEN_OVER) && !s.playing);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(r.count("play"), plays, "{:?}", r.mock.commands());
+    assert_eq!(r.mock.now_playing().0.as_deref(), Some("spotify:track:phone"));
 }

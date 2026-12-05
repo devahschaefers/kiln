@@ -161,7 +161,10 @@ pub fn today() -> (i32, u32, u32) {
     (y, m, d)
 }
 
+/// `soloist --version`. Runs the binary, so only once its signature checks
+/// out (see [`verify_signature`]).
 pub fn version(bin: &Path) -> Result<Version> {
+    verify_signature(bin)?;
     let out = Command::new(bin)
         .arg("--version")
         .stdin(Stdio::null())
@@ -933,6 +936,9 @@ while true; do sleep 0.1; done"#;
         assert!(e.contains("isn't signed by Spotify"), "{e}");
         // Signed, but by Apple, not Spotify
         assert!(verify_signature(Path::new("/bin/ls")).is_err());
+        // --version isn't run on an unsigned binary either
+        assert!(version(&dir.join("soloist")).is_err());
+        assert!(!dir.join("argv").exists(), "the fake was never run");
         if let Some(bin) = super::super::find_binary() {
             verify_signature(&bin).unwrap();
         }

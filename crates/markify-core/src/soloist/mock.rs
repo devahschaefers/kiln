@@ -40,6 +40,8 @@ struct State {
     outbox: Vec<Vec<String>>,
     /// Every playback start, in order (a repeat of the same track counts)
     starts: Vec<String>,
+    /// Don't announce queue changes (a Soloist whose queue_changed is late)
+    quiet_queue: bool,
 }
 
 pub struct MockSoloist {
@@ -110,6 +112,13 @@ impl State {
         json!({"type": "queue_changed", "previous": [], "upcoming": up})
     }
 
+    fn broadcast_queue(&mut self) {
+        if !self.quiet_queue {
+            let q = self.queue_json();
+            self.broadcast(q);
+        }
+    }
+
     fn set_status(&mut self, status: Status) {
         self.playing.position = self.position();
         self.playing.since = Some(Instant::now());
@@ -143,8 +152,7 @@ impl State {
         match self.queue.pop_front() {
             Some(next) => {
                 self.start(&next);
-                let q = self.queue_json();
-                self.broadcast(q);
+                self.broadcast_queue();
             }
             None => {
                 self.playing.position = self.duration(&uri) as f64;
@@ -199,8 +207,7 @@ impl State {
                 reply.push(ok);
                 if let Some(next) = self.queue.pop_front() {
                     self.start(&next);
-                    let q = self.queue_json();
-                    self.broadcast(q);
+                    self.broadcast_queue();
                 }
             }
             "set_volume" => match v["volume"].as_u64() {
@@ -215,8 +222,7 @@ impl State {
                 Some(uri) if uri.starts_with("spotify:track:") => {
                     reply.push(ok);
                     self.queue.push_back(uri.into());
-                    let q = self.queue_json();
-                    self.broadcast(q);
+                    self.broadcast_queue();
                 }
                 _ => reply.push(err("add_to_queue accepts only a Spotify track URI")),
             },
@@ -248,6 +254,7 @@ impl MockSoloist {
             log: Vec::new(),
             outbox: Vec::new(),
             starts: Vec::new(),
+            quiet_queue: false,
         }));
         let (stop, kick) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let slow = Arc::new(Mutex::new(Duration::ZERO));
@@ -320,6 +327,11 @@ impl MockSoloist {
     /// Answer a new connection only after `d` (Soloist still starting up)
     pub fn answer_after(&self, d: Duration) {
         *self.slow.lock().unwrap() = d;
+    }
+
+    /// Stop announcing queue changes (they're late, or lost)
+    pub fn quiet_queue(&self) {
+        self.state.lock().unwrap().quiet_queue = true;
     }
 
     /// Every playback start so far

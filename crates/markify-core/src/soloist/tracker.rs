@@ -259,7 +259,13 @@ impl Tracker {
             }
             return (vec![BackendEvent::Playing { uri: uri.into(), position_ms }], cmds);
         }
-        let next_in_queue = self.upcoming.first().is_some_and(|e| e.source == "queue" && e.item.uri == uri);
+        // Our own entry counts from the moment add_to_queue went out, before
+        // Soloist's queue_changed confirms it: commands arrive in order, so
+        // the skip finds it there. (We only preload when nothing was queued
+        // by hand, so ours is the next queued entry.)
+        let ours_next = self.preloaded.as_deref() == Some(uri);
+        let next_in_queue =
+            ours_next || self.upcoming.first().is_some_and(|e| e.source == "queue" && e.item.uri == uri);
         if next_in_queue && self.item.is_some() {
             cmds.push(Cmd::SkipNext);
             if self.preloaded.as_deref() == Some(uri) {
@@ -416,7 +422,9 @@ impl Tracker {
     fn new_playback(&mut self, prev_near_end: bool, same_item: bool, out: &mut Out) {
         let new = self.item.clone();
         self.expect_jump = false;
-        let took_preload = new.is_some() && self.preloaded == new;
+        // Soloist started our queued entry, unless we started the same track
+        // ourselves (then the entry is still queued)
+        let took_preload = new.is_some() && self.preloaded == new && self.switching != new;
         if took_preload {
             self.preloaded = None;
         }
@@ -475,18 +483,42 @@ impl Tracker {
         let start = match pending {
             Pending::Start => !on_ours,
             Pending::Resume { was_active } => {
-                if on_ours {
-                    false
-                } else if was_active && is_active && (self.item.is_none() || self.status == Status::Idle) {
-                    true
+                let others = self.item.is_some() && !self.wanted_is_current() && self.status != Status::Idle;
+                let why = if others {
+                    // Someone played something else on Soloist meanwhile
+                    Some(TAKEN_OVER)
+                } else if self.wanted_is_current() && !is_active {
+                    // Still ours, but playback went to another device
+                    Some(MOVED_AWAY)
+                } else if on_ours || was_active && is_active && (self.item.is_none() || self.status == Status::Idle) {
+                    // Still playing ours (carry on), or still the active
+                    // device with nothing playing (start it again)
+                    None
                 } else {
-                    // Soloist restarted, or something else plays now: don't take it back
-                    if let Some(want) = self.want.as_mut() {
-                        want.play = false;
+                    // Soloist restarted (a crash): nothing plays, and it isn't
+                    // the active device any more
+                    Some(RESTARTED)
+                };
+                match why {
+                    Some(why) => {
+                        // Don't take playback back: say why and wait for Play
+                        let position_ms = if self.wanted_is_current() {
+                            self.position(now_ms).unwrap_or(w.start_ms)
+                        } else {
+                            w.start_ms
+                        };
+                        if why == RESTARTED {
+                            if let Some(want) = self.want.as_mut() {
+                                want.play = false;
+                            }
+                        } else {
+                            self.want = None;
+                        }
+                        out.0.push(BackendEvent::Paused { uri: w.uri, position_ms });
+                        out.0.push(BackendEvent::Error(why.into()));
+                        return true;
                     }
-                    out.0.push(BackendEvent::Paused { uri: w.uri, position_ms: w.start_ms });
-                    out.0.push(BackendEvent::Error(RESTARTED.into()));
-                    return true;
+                    None => !on_ours,
                 }
             }
             Pending::None => false,
@@ -900,5 +932,65 @@ mod tests {
         assert!(t.preload(B).is_empty(), "already in Soloist's queue");
         // A repeat of the same item mid-way isn't a takeover
         assert!(t.event(Event::TrackChanged { item: Some(entity(A, 10_000)) }, 5_100.).0.is_empty());
+    }
+
+    #[test]
+    fn next_right_after_the_preload_skips_to_it() {
+        // Next pressed before Soloist's queue_changed confirmed our entry
+        let mut t = logged_in();
+        t.load(A, 10_000, true, 0, 0.);
+        soloist_plays(&mut t, A, 10_000, 0.);
+        t.tick(2_500.);
+        assert_eq!(t.preload(B), vec![Cmd::AddToQueue { uri: B.into() }]);
+        let (_, cmds) = t.load(B, 10_000, true, 0, 2_600.);
+        assert_eq!(cmds, vec![Cmd::SkipNext], "the queued B is used, not played a second time");
+        let ev = soloist_plays(&mut t, B, 10_000, 2_700.);
+        assert!(ev.iter().all(|e| !matches!(e, BackendEvent::EndOfTrack { .. } | BackendEvent::Error(_))), "{ev:?}");
+        // Nothing of ours is queued any more: the next preload goes out
+        t.tick(5_000.);
+        assert_eq!(t.preload(X), vec![Cmd::AddToQueue { uri: X.into() }]);
+    }
+
+    fn reconnect_to(t: &mut Tracker, status: Status, item: Option<&str>, is_active: bool) -> Out {
+        t.disconnected(1_000.);
+        t.connected();
+        t.event(Event::AuthState { logged_in: true, is_active, device_name: String::new() }, 1_000.);
+        t.event(
+            Event::PlaybackState {
+                status,
+                item: item.map(|u| entity(u, 100_000)),
+                context: None,
+                position: Some(Position { position_ms: 500., timestamp_ms: 1_000., speed: 0. }),
+                volume: None,
+                is_active,
+                options: None,
+            },
+            1_000.,
+        )
+    }
+
+    #[test]
+    fn after_a_reconnect_the_right_reason() {
+        let playing_a = || {
+            let mut t = logged_in();
+            t.load(A, 100_000, true, 0, 0.);
+            soloist_plays(&mut t, A, 100_000, 0.);
+            t
+        };
+        // Another app played something else on Soloist meanwhile
+        let (ev, cmds) = reconnect_to(&mut playing_a(), Status::Playing, Some(X), true);
+        assert!(cmds.iter().all(|c| !matches!(c, Cmd::Play { .. })), "{cmds:?}");
+        assert_eq!(ev.last(), Some(&BackendEvent::Error(TAKEN_OVER.into())));
+        // Still A, but another device has playback
+        let (ev, _) = reconnect_to(&mut playing_a(), Status::Paused, Some(A), false);
+        assert_eq!(ev.last(), Some(&BackendEvent::Error(MOVED_AWAY.into())));
+        // Soloist restarted: nothing, not active
+        let (ev, cmds) = reconnect_to(&mut playing_a(), Status::Idle, None, false);
+        assert!(cmds.iter().all(|c| !matches!(c, Cmd::Play { .. })));
+        assert_eq!(ev.last(), Some(&BackendEvent::Error(RESTARTED.into())));
+        // Still playing A: carry on, nothing said
+        let (ev, cmds) = reconnect_to(&mut playing_a(), Status::Playing, Some(A), true);
+        assert!(cmds.iter().all(|c| !matches!(c, Cmd::Play { .. })));
+        assert!(ev.iter().all(|e| !matches!(e, BackendEvent::Error(_))), "{ev:?}");
     }
 }

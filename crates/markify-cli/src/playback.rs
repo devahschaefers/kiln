@@ -282,16 +282,20 @@ fn status() -> Result<()> {
     match &setup.binary {
         Some(bin) => {
             println!("soloist:  {}", bin.display());
-            match process::version(bin) {
-                Ok(v) => {
-                    let left = v.days_left(process::today()).map(|d| format!(", {d} days left")).unwrap_or_default();
-                    println!("version:  {}{left}", v.text);
-                }
-                Err(e) => println!("version:  {e:#}"),
-            }
+            // The signature first: nothing unsigned is ever run, not even --version
             match process::verify_signature(bin) {
-                Ok(()) => println!("signed:   by Spotify (team {})", process::SPOTIFY_TEAM),
-                Err(e) => println!("signed:   NO: {e:#}"),
+                Ok(()) => {
+                    println!("signed:   by Spotify (team {})", process::SPOTIFY_TEAM);
+                    match process::version(bin) {
+                        Ok(v) => {
+                            let left =
+                                v.days_left(process::today()).map(|d| format!(", {d} days left")).unwrap_or_default();
+                            println!("version:  {}{left}", v.text);
+                        }
+                        Err(e) => println!("version:  {e:#}"),
+                    }
+                }
+                Err(e) => println!("signed:   NO, so it isn't run: {e:#}"),
             }
         }
         None => println!("soloist:  not installed (`markify-cli playback setup` gets it)"),
