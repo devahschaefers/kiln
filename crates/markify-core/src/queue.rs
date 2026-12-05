@@ -136,6 +136,27 @@ impl Queue {
         }
     }
 
+    /// Queue `tracks` by hand at `at` in the hand-made queue (clamped to
+    /// its end), in order: a drop between two queued songs
+    pub fn insert_manual(&mut self, at: usize, tracks: Vec<Track>) {
+        let at = at.min(self.manual.len());
+        for (k, t) in tracks.into_iter().enumerate() {
+            self.manual.insert(at + k, t);
+        }
+    }
+
+    /// Lift several upcoming tracks out (indices as [`Self::upcoming`] lists
+    /// them) and put them, in their order, at `to` in the hand-made queue
+    /// (clamped to its end, counted after they're lifted). Songs from the
+    /// album or playlist join the hand-made queue, so Clear takes them too.
+    pub fn move_many_to_manual(&mut self, mut from: Vec<usize>, to: usize) {
+        from.sort_unstable();
+        from.dedup();
+        let mut lifted: Vec<Track> = from.into_iter().rev().filter_map(|i| self.remove(i)).collect();
+        lifted.reverse();
+        self.insert_manual(to, lifted);
+    }
+
     /// Move the upcoming track at `from` so it ends up at `to` (both as
     /// [`Self::upcoming`] lists them)
     pub fn move_upcoming(&mut self, from: usize, to: usize) {
@@ -376,5 +397,26 @@ mod tests {
         q.set_shuffle(false);
         assert_eq!(name(q.current()), Some("T5".into()));
         assert_eq!(q.upcoming(1)[0].name, "T6");
+    }
+
+    #[test]
+    fn several_moves_and_a_mid_queue_insert_keep_order() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(6), 0);
+        q.add_to_queue(vec![tracks(9)[7].clone(), tracks(9)[8].clone()]);
+        let names = |q: &Queue| q.upcoming(10).iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&q), ["T7", "T8", "T1", "T2", "T3", "T4", "T5"]);
+        // A drop between T7 and T8
+        q.insert_manual(1, vec![tracks(1)[0].clone()]);
+        assert_eq!(names(&q), ["T7", "T0", "T8", "T1", "T2", "T3", "T4", "T5"]);
+        // ⇧↩ on T7 and T2: to the end of "Next in queue", in their order
+        q.move_many_to_manual(vec![4, 0], usize::MAX);
+        assert_eq!(names(&q), ["T0", "T8", "T7", "T2", "T1", "T3", "T4", "T5"]);
+        assert_eq!(q.manual_len(), 4, "T2 joined the hand-made queue");
+        // ⌥↩ on T1 and T5: to the very front, in their order
+        q.move_many_to_manual(vec![7, 4], 0);
+        assert_eq!(names(&q), ["T1", "T5", "T0", "T8", "T7", "T2", "T3", "T4"]);
+        q.clear_manual();
+        assert_eq!(names(&q), ["T3", "T4"]);
     }
 }
