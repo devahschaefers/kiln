@@ -726,16 +726,6 @@ impl MarkifyApp {
                 .flex_wrap()
                 .gap_x(px(14.))
                 .gap_y(px(4.))
-                // The list fades out above the keys instead of being cut
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(-24.))
-                        .h(px(24.))
-                        .bg(linear_gradient(180., linear_color_stop(ca(PANEL, 0.), 0.), linear_color_stop(c(PANEL), 1.))),
-                )
                 .children(["↩ play", "⌥↑/↓ move", "⌫ remove", "⌘Z undo"].map(key_hint))
         });
         let list = div()
@@ -764,7 +754,26 @@ impl MarkifyApp {
             // Songs dragged from a page land at the end
             .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
             .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.clone(), None, cx)))
-            .child(list)
+            // The list fades out at its foot (above the keys, or the bar)
+            // instead of being cut
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(24.))
+                            .bg(linear_gradient(180., linear_color_stop(ca(PANEL, 0.), 0.), linear_color_stop(c(PANEL), 1.))),
+                    ),
+            )
             .children(footer)
             .into_any_element()
     }
@@ -937,15 +946,35 @@ impl MarkifyApp {
         let half = size / 2.;
         let mut color = None;
         let mut tiles: Vec<AnyElement> = Vec::new();
-        for art in &arts {
+        // overflow_hidden clips to a rectangle, not the rounded corners, so
+        // each quadrant rounds its own outer corner
+        let r = px(art_radius(size));
+        let corner = move |i: usize, d: Div| match i {
+            0 => d.rounded_tl(r),
+            1 => d.rounded_tr(r),
+            2 => d.rounded_bl(r),
+            _ => d.rounded_br(r),
+        };
+        for (i, art) in arts.iter().enumerate() {
             let (image, c0) = self.cover(art, half, cx);
             color = color.or(c0);
-            let tile = div().flex_none().size(px(half));
+            let tile = corner(i, div().flex_none().size(px(half)));
             let ground = c(c0.map(|f| hearth::art::mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG));
             tiles.push(match image {
                 hearth::art::Cover::Ready(image, fade) => tile
                     .bg(ground)
-                    .child(img(image).size(px(half)).object_fit(ObjectFit::Cover).opacity(fade))
+                    .child(
+                        img(image)
+                            .size(px(half))
+                            .object_fit(ObjectFit::Cover)
+                            .opacity(fade)
+                            .map(|im| match i {
+                                0 => im.rounded_tl(r),
+                                1 => im.rounded_tr(r),
+                                2 => im.rounded_bl(r),
+                                _ => im.rounded_br(r),
+                            }),
+                    )
                     .into_any_element(),
                 _ => tile.bg(ground).into_any_element(),
             });

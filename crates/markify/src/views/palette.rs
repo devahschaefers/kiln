@@ -487,7 +487,17 @@ impl MarkifyApp {
                     .gap(px(12.))
                     .h(px(54.))
                     .px(px(20.))
-                    .child(svg().path("icons/search.svg").size(px(16.)).flex_none().text_color(c(QUIET)))
+                    // In a box as wide as a row's lead, so the glyph and the text line
+                    // up with the icons and titles below
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(svg().path("icons/search.svg").size(px(16.)).text_color(c(QUIET))),
+                    )
                     .child(div().flex_1().text_size(px(16.)).text_color(c(INK)).child(gpui_kit::base::Input::new(&input)))
                     .child(key_hint("esc")),
             )

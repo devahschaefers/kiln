@@ -492,7 +492,9 @@ impl MarkifyApp {
         let mut yours: Vec<Card> = vec![Card::liked(self.library.liked_count)];
         yours.extend(self.library.playlists.iter().map(Card::playlist));
         footer.push(self.shelf_title("home-playlists-all", "Your playlists", Some(Route::Library(LibraryTab::Playlists)), cx));
-        footer.push(self.grid("home-playlists", yours, Some(2), cx));
+        // One row: the sidebar lists them all, and the albums below should
+        // make the first screen
+        footer.push(self.grid("home-playlists", yours, Some(1), cx));
 
         if !self.library.albums.is_empty() {
             let cards = self.library.albums.iter().map(Card::album).collect();
@@ -644,10 +646,11 @@ impl MarkifyApp {
                 line = line.child(div().flex_none().px(px(7.)).text_color(c(HINT)).child("·"));
             }
             first = false;
-            // The lead gives way first; then a long fact (genres); short
-            // ones (a year, the counts) last, with an ellipsis, never cut
-            let shrink = if item.chars().count() > 24 { 0.5 } else { 0.02 };
-            line = line.child(div().flex_shrink(shrink).min_w_0().truncate().child(item));
+            // The lead gives way first, then a long fact (genres). Short
+            // ones (a year, the counts) never shrink: "4 hr 30…" says less
+            // than the artist list losing a name
+            let fact = div().child(item.clone());
+            line = line.child(if item.chars().count() > 24 { fact.flex_shrink(0.5).min_w_0().truncate() } else { fact.flex_none() });
         }
         line.into_any_element()
     }

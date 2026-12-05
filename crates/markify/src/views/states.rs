@@ -302,9 +302,10 @@ impl MarkifyApp {
     /// The sidebar's playlist list before it has loaded
     pub fn ghost_sidebar_rows(&self) -> AnyElement {
         let rows = (0..9).map(|i| {
+            // A sidebar_playlist's exact box: 36 tall, 6 in, 26 art
             div()
-                .h(px(34.))
-                .px(px(10.))
+                .h(px(36.))
+                .px(px(6.))
                 .flex()
                 .items_center()
                 .gap(px(10.))
