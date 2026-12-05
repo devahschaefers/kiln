@@ -105,7 +105,7 @@ impl Default for SourceCaps {
     }
 }
 
-/// The owner's library, typed and paged. See the [module docs](self).
+/// The owner's library, typed and paged. How sync uses it is described in [`crate::sync`].
 ///
 /// Paging: sync asks for [`PageAt::Start`], then passes each page's `next`
 /// back as [`PageAt::Cursor`] until it's `None`. `limit` is a hint.

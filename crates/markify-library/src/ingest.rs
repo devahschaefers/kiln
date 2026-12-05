@@ -6,8 +6,8 @@
 //! from core is mostly field moves. Times are milliseconds since 1970.
 //!
 //! Everything a sync writes goes through these types, whichever source it
-//! came from: [`crate::TypedLibrarySource`] pages carry them, and
-//! [`crate::Library::apply`] takes them directly.
+//! came from: [`crate::TypedLibrarySource`] pages carry them (the Web API's
+//! shapes convert with the `From` impls below).
 
 use crate::api;
 use crate::model::{ArtistRef, Image};

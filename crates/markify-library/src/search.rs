@@ -7,7 +7,7 @@
 //! (artists and album for a track, artists for an album, owner for a
 //! playlist), `compact` (punctuation-joined forms like `acdc`). All text is
 //! folded first ([`crate::normalize::fold`]). Sync marks changed items in
-//! `search_dirty` and [`reindex`] rewrites just those.
+//! `search_dirty` and `reindex` rewrites just those.
 //!
 //! **Matching.** Every query word is a prefix (`"wor"*`), all words must
 //! match somewhere. A word that matches nothing in the library is treated as

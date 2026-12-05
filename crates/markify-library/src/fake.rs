@@ -1090,7 +1090,12 @@ impl TypedLibrarySource for FakeClient<'_> {
         Ok(uris
             .iter()
             .filter_map(|u| lib.artists.get(u.rsplit(':').next()?))
-            .map(ingest::Artist::from)
+            // Core's artist metadata has no genres or follower counts
+            .map(|a| ingest::Artist {
+                genres: Vec::new(),
+                followers: None,
+                ..ingest::Artist::from(a)
+            })
             .collect())
     }
 
