@@ -232,7 +232,7 @@ impl MarkifyApp {
                 };
                 this.navigate(Route::Library(tab), cx)
             })))
-            .child(div().px(px(10.)).child(section_label("Playlists")))
+            .child(div().px(px(6.)).child(section_label("Playlists")))
             .child(
                 div()
                     .id("sidebar-playlists")

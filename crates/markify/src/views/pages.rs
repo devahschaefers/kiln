@@ -602,7 +602,9 @@ impl MarkifyApp {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .pb(px(4.))
+                    // The facts line's baseline sits on the art's bottom edge
+                    // (its 20 pt line box hangs ~4 pt below the baseline)
+                    .mb(px(-4.))
                     .when(!kind.is_empty(), |d| {
                         d.child(
                             div()
@@ -625,7 +627,7 @@ impl MarkifyApp {
                     .when_some(description.filter(|d| !d.is_empty()), |d, desc| {
                         d.child(div().mt(px(8.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(DIM)).line_clamp(2).child(desc))
                     })
-                    .child(div().mt(px(10.)).child(facts)),
+                    .child(div().mt(px(10.)).h(px(20.)).flex().items_center().child(facts)),
             );
         let actions = div()
             .mt(px(20.))
