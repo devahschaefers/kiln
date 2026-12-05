@@ -47,6 +47,13 @@ pub(crate) fn nudged(v: f32, delta: f32) -> f32 {
 /// player's state says so
 const EDIT_SETTLES: Duration = Duration::from_secs(1);
 
+/// A divider, unless the menu is empty or already ends in one
+pub(crate) fn push_separator(entries: &mut Vec<MenuEntry>) {
+    if !entries.is_empty() && !matches!(entries.last(), Some(MenuEntry::Separator)) {
+        entries.push(MenuEntry::Separator);
+    }
+}
+
 /// What ⌘Z does now
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum UndoNow {
@@ -628,7 +635,8 @@ impl MarkifyApp {
             let label = if t.artists.len() > 1 { format!("Go to {}", a.name) } else { "Go to artist".into() };
             entries.push(MenuEntry::Item(label, None, Rc::new(move |this, _, cx| this.navigate(Route::Artist(uri.clone()), cx))));
         }
-        entries.push(MenuEntry::Separator);
+        // No album or artists to go to (a bare track): one divider, not two
+        push_separator(&mut entries);
         let uri = t.uri.clone();
         entries.push(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
         self.show_context_menu(position, entries, cx);
@@ -964,9 +972,23 @@ mod queue_start_tests {
 
 #[cfg(test)]
 mod menu_tests {
-    use super::{ContextMenu, MenuEntry};
+    use super::{push_separator, ContextMenu, MenuEntry};
     use gpui_kit::{point, px};
     use std::rc::Rc;
+
+    #[test]
+    fn a_menu_never_shows_two_dividers_in_a_row() {
+        let item = |s: &str| MenuEntry::Item(s.into(), None, Rc::new(|_, _, _| {}));
+        let mut entries = Vec::new();
+        push_separator(&mut entries);
+        assert!(entries.is_empty(), "nothing to divide yet");
+        entries.push(item("Play next"));
+        push_separator(&mut entries);
+        // The bar's menu for a bare track: no album, no artists in between
+        push_separator(&mut entries);
+        entries.push(item("Copy song link"));
+        assert_eq!(entries.iter().filter(|e| matches!(e, MenuEntry::Separator)).count(), 1);
+    }
 
     #[test]
     fn the_keyboard_walks_a_menu_past_separators() {
