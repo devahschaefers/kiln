@@ -91,6 +91,9 @@ const APPEAR_S: f64 = 0.28;
 /// A new song's cover and title, and its words once they are there, come up
 /// over this long
 const ARRIVE_S: f64 = 0.36;
+/// A fetch that failed is tried again, quietly, this long after each
+/// failure, and then left alone until the song comes round again
+const RETRY_AFTER_S: [f64; 2] = [4.0, 12.0];
 /// A song has to have been on this long before the next one's lyrics are
 /// fetched ahead, so skipping through a queue asks for nothing extra
 const AHEAD_AFTER_S: f64 = 5.0;
@@ -452,6 +455,8 @@ pub struct LyricsView {
     load_seq: u64,
     /// Where the last keyboard step sent the song (ms), and when
     stepped: Option<(f64, f64)>,
+    /// How many times this song's lyrics have failed to load
+    failures: usize,
     /// The song whose lyrics were last fetched ahead
     ahead: Option<String>,
     loading_since: f64,
@@ -530,6 +535,7 @@ impl LyricsView {
             load: Load::Idle,
             load_seq: 0,
             stepped: None,
+            failures: 0,
             ahead: None,
             loading_since: 0.0,
             player: None,
@@ -728,6 +734,7 @@ impl LyricsView {
         let changed = self.track.as_ref().map(|t| &t.uri) != track.as_ref().map(|t| &t.uri);
         if changed {
             self.changed_at = now;
+            self.stepped = None;
             self.track = track.clone();
             self.clock.reset(now, position_ms, playing);
             self.page = None;
@@ -792,18 +799,25 @@ impl LyricsView {
     fn fetch(&mut self, track: &Track, fixture: bool, cx: &mut Context<Self>) {
         self.load = Load::Loading;
         self.loading_since = self.now();
+        self.failures = 0;
+        self.request(track.clone(), fixture, cx);
+    }
+
+    /// Ask the source for this track's lyrics. Called again, with the
+    /// failure message still up, when a try fails.
+    fn request(&mut self, track: Track, fixture: bool, cx: &mut Context<Self>) {
         let seq = self.load_seq;
         let source = cx.try_global::<SourceSlot>().map(|s| s.0.clone()).unwrap_or_else(|| default_source(fixture));
-        let query = query(track);
+        let query = query(&track);
         log::debug!("lyrics: {} ({} ms)", query.uri, query.duration_ms);
         let fetched = cx.background_executor().spawn(async move { source.fetch(&query) });
         cx.spawn(async move |this, cx| {
             let result = fetched.await;
-            this.update(cx, |this, cx| {
+            let retry = this.update(cx, |this, cx| {
                 if this.load_seq != seq {
-                    return;
+                    return None;
                 }
-                this.load = match result {
+                let load = match result {
                     Ok(Some(lyrics)) => {
                         let estimated = lyrics.lines.iter().filter(|l| l.estimated).count();
                         log::debug!("lyrics: {} lines from {}, {:?}, {estimated} with estimated word times", lyrics.lines.len(), lyrics.provider, lyrics.sync);
@@ -815,10 +829,25 @@ impl LyricsView {
                         Load::Failed
                     }
                 };
-                this.page = None;
-                this.snap = true;
-                this.arrived_at = this.now();
+                let failed = matches!(load, Load::Failed);
+                // A retry that fails too changes nothing on the page
+                if !(failed && matches!(this.load, Load::Failed)) {
+                    this.load = load;
+                    this.page = None;
+                    this.snap = true;
+                    this.arrived_at = this.now();
+                }
+                let retry = if failed { RETRY_AFTER_S.get(this.failures).copied() } else { None };
+                this.failures += failed as usize;
                 cx.notify();
+                retry
+            });
+            let Ok(Some(wait)) = retry else { return };
+            cx.background_executor().timer(Duration::from_secs_f64(wait)).await;
+            this.update(cx, |this, cx| {
+                if this.load_seq == seq && matches!(this.load, Load::Failed) {
+                    this.request(track, fixture, cx);
+                }
             })
             .ok();
         })
@@ -1208,6 +1237,8 @@ impl Render for LyricsView {
                 .into_any_element()
             }
             Load::Missing => self.poster("No lyrics for this song"),
+            // While a retry is still to come, say so
+            Load::Failed if self.failures <= RETRY_AFTER_S.len() => self.poster("Couldn't load the lyrics. Trying again in a moment."),
             Load::Failed => self.poster("Couldn't load the lyrics. They'll be tried again next time."),
         };
 
