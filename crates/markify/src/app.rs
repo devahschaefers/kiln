@@ -451,7 +451,6 @@ impl MarkifyApp {
             (_, Page::Playlist(p)) => Some((Some(p.uri.clone()).filter(|u| u != LIKED_SONGS), p.tracks.clone())),
             (_, Page::Artist(a)) => Some((Some(a.artist.uri.clone()), self.artist_tracks(a).1)),
             (Route::Search, _) => self.search.results.as_ref().map(|r| (None, r.tracks.iter().take(SEARCH_TRACKS).cloned().collect())),
-            (Route::Home, _) => Some((None, self.library.recent.iter().take(HOME_RECENT_ROWS).cloned().collect())),
             _ => None,
         }
     }
@@ -478,7 +477,6 @@ impl MarkifyApp {
 pub const LIKED_PREVIEW: usize = 500;
 pub const SEARCH_TRACKS: usize = 8;
 /// Recently played rows on Home
-pub const HOME_RECENT_ROWS: usize = 6;
 
 impl Drop for MarkifyApp {
     fn drop(&mut self) {

@@ -225,15 +225,92 @@ impl MarkifyApp {
         div().mx(px(-CARD_GAP / 2.)).flex().flex_wrap().children(items).into_any_element()
     }
 
+    /// Compact tiles (art 48, title over subtitle), four to a row: quick
+    /// ways back into things
+    fn tiles(&mut self, id: &'static str, cards: Vec<Card>, cx: &mut Context<Self>) -> AnyElement {
+        const COLUMNS: usize = 4;
+        const GAP: f32 = 12.;
+        let width = self.content_width();
+        let tile_w = ((width - GAP * (COLUMNS as f32 - 1.)) / COLUMNS as f32).floor();
+        let mut items: Vec<AnyElement> = Vec::new();
+        for (i, card) in cards.into_iter().enumerate() {
+            let (image, color) = self.cover(&card.art, 48., cx);
+            let (route, menu_route, next_route, last_route) = (card.route.clone(), card.route.clone(), card.route.clone(), card.route.clone());
+            items.push(
+                div()
+                    .id((id, i))
+                    .w(px(tile_w))
+                    .h(px(64.))
+                    .p(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .rounded(px(8.))
+                    .bg(c(PANEL))
+                    .hover(|s| s.bg(c(ROW)))
+                    .cursor_pointer()
+                    .group(CARD_GROUP)
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.card_menu(menu_route.clone(), ev.position, cx)),
+                    )
+                    .child(artwork(image, color, 48.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(div().truncate().text_size(px(13.5)).text_color(c(STRONG)).child(card.title))
+                            .child(
+                                div()
+                                    .relative()
+                                    .h(px(17.))
+                                    .child(div().truncate().text_size(px(12.)).text_color(c(META)).group_hover(CARD_GROUP, |s| s.invisible()).child(card.subtitle))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .ml(px(-BUTTON_PAD))
+                                            .text_size(px(12.))
+                                            .invisible()
+                                            .group_hover(CARD_GROUP, |s| s.visible())
+                                            .child(
+                                                row_action((id, 10_000 + i), "Next", false, Box::new(cx.listener(move |this, _, _, cx| {
+                                                    this.place_collection(next_route.clone(), Placement::Next, cx)
+                                                })))
+                                                .h(px(20.))
+                                                .text_color(c(DIM))
+                                                .tooltip(tip("Play next")),
+                                            )
+                                            .child(
+                                                row_action((id, 20_000 + i), "Queue", false, Box::new(cx.listener(move |this, _, _, cx| {
+                                                    this.place_collection(last_route.clone(), Placement::Last, cx)
+                                                })))
+                                                .h(px(20.))
+                                                .text_color(c(DIM))
+                                                .tooltip(tip("Add to queue")),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        div().flex().flex_wrap().gap(px(GAP)).children(items).into_any_element()
+    }
+
     /// A section heading over a shelf or list, with an optional "Show all"
     fn shelf_title(&mut self, id: &'static str, title: &str, all: Option<Route>, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .mt(px(36.))
-            .mb(px(6.))
-            .flex()
-            .items_center()
-            .h(px(TOP_ROW))
-            .child(div().flex_1().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(title.to_string()))
+        // Flint's section label: the covers and rows carry the weight
+        section_row()
+            .mt(px(32.))
+            .mb(px(8.))
+            .child(div().flex_1().child(title.to_string()))
             .when_some(all, |d, route| {
                 d.child(trailing_actions().child(text_action(
                     id,
@@ -344,20 +421,32 @@ impl MarkifyApp {
         if let Some(why) = self.signed_out().map(str::to_string) {
             return self.page_message("page-home", "Not connected to Spotify", Some(why));
         }
-        let hour = time_of_day();
-        let greeting = match hour {
-            5..=11 => "Good morning",
-            12..=17 => "Good afternoon",
-            _ => "Good evening",
-        };
-        let header = vec![div().flex().items_center().h(px(TOP_ROW)).child(page_title(greeting)).into_any_element()];
+        let header = vec![div().flex().items_center().h(px(TOP_ROW)).child(page_title("Home")).into_any_element()];
 
-        let recent: Vec<Track> = self.library.recent.iter().take(HOME_RECENT_ROWS).cloned().collect();
+        // Recently played, as the albums it came from: compact tiles, two rows
+        let mut recent: Vec<Card> = Vec::new();
+        for t in &self.library.recent {
+            let route = Route::Album(t.album.uri.clone());
+            if recent.iter().any(|c| c.route == route) {
+                continue;
+            }
+            recent.push(Card {
+                art: t.album.art.clone(),
+                liked: false,
+                round: false,
+                title: t.album.name.clone(),
+                subtitle: format!("Album · {}", t.artist_names()),
+                route,
+            });
+            if recent.len() == 8 {
+                break;
+            }
+        }
         let mut head = header;
-        let mut rows = Vec::new();
+        let rows = Vec::new();
         if !recent.is_empty() {
             head.push(self.shelf_title("home-recent-all", "Recently played", None, cx));
-            rows = self.track_rows("home-recent", &recent, Rows::List, cx);
+            head.push(self.tiles("home-recent", recent, cx));
         }
 
         let mut footer = Vec::new();
@@ -453,7 +542,8 @@ impl MarkifyApp {
     ) -> Vec<AnyElement> {
         let playing_here = context.is_some() && self.now.context_uri == context;
         let is_playing = playing_here && self.now.playing;
-        let title_size = if title.chars().count() > 28 { 32. } else { 44. };
+        // One hero size; long titles wrap to two lines
+        let title_size = 40.;
         let head = div()
             .flex()
             .items_end()
@@ -480,7 +570,7 @@ impl MarkifyApp {
                         div()
                             .mt(px(6.))
                             .text_size(px(title_size))
-                            .line_height(px(title_size * 1.15))
+                            .line_height(px(44.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(INK))
                             .line_clamp(2)
@@ -860,18 +950,6 @@ pub fn thousands(n: u64) -> String {
         out.push(ch);
     }
     out
-}
-
-/// The local hour, 0..24 (UTC offset from the TZ the OS reports; falls back to UTC)
-fn time_of_day() -> u32 {
-    static HOUR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *HOUR.get_or_init(|| {
-        if let Some(h) = std::env::var("MARKIFY_HOUR").ok().and_then(|h| h.parse().ok()) {
-            return h;
-        }
-        let out = std::process::Command::new("date").arg("+%H").output().ok();
-        out.and_then(|o| String::from_utf8(o.stdout).ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(20)
-    })
 }
 
 #[cfg(test)]
