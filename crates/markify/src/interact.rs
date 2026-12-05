@@ -43,6 +43,16 @@ pub(crate) fn nudged(v: f32, delta: f32) -> f32 {
     (((v + delta) * 10.).round() / 10.).clamp(0., 1.)
 }
 
+/// How long a queue edit just sent counts as undoable before the
+/// player's state says so
+const EDIT_SETTLES: Duration = Duration::from_secs(1);
+
+/// Whether ⌘Z has something to undo: the player says so, or an edit was
+/// sent a moment ago and its state hasn't come back
+pub(crate) fn undo_possible(can_undo: bool, just_edited: bool) -> bool {
+    can_undo || just_edited
+}
+
 /// Queueing from nothing starts the songs just placed: ⌥↩ puts them at
 /// the front, ⇧↩ only when nothing was queued before them
 pub(crate) fn starts_with_placed(placement: Placement, manual: usize) -> bool {
@@ -453,10 +463,13 @@ impl MarkifyApp {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        if !self.now.can_undo {
+        // An edit sent a moment ago may not have reached the player's state yet
+        let just_edited = self.edited_at.get().is_some_and(|t| t.elapsed() < EDIT_SETTLES);
+        if !undo_possible(self.now.can_undo, just_edited) {
             self.show_toast("Nothing to undo".into(), false, cx);
             return;
         }
+        self.edited_at.set(None);
         self.send(Command::Undo);
         self.show_toast("Undone".into(), false, cx);
     }
@@ -814,6 +827,16 @@ mod queue_start_tests {
         let s = wait_for(&player, |s| s.upcoming.len() == 3);
         assert_eq!(s.editable, 2, "2 and 3 are ahead; 0 is the wrap back to the start");
         player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn undo_right_after_an_edit_undoes_it() {
+        use super::undo_possible;
+        assert!(undo_possible(false, true), "⇧↩ then ⌘Z before the player reports");
+        assert!(undo_possible(true, false));
+        assert!(!undo_possible(false, false));
+        assert!(crate::app::is_queue_edit(&Command::ClearQueue));
+        assert!(!crate::app::is_queue_edit(&Command::Undo));
     }
 
     #[test]

@@ -162,6 +162,9 @@ pub struct MarkifyApp {
     pub starting: Option<std::time::Instant>,
     /// The last song put into the mirror's plays
     pub recorded: Option<String>,
+    /// When a queue edit was last sent (the player's can_undo may not
+    /// say so yet)
+    pub edited_at: std::cell::Cell<Option<std::time::Instant>>,
     /// The cards the page drew last frame (Home, Library, search tiles), in
     /// order: what j/k walk when the page has no song rows
     pub cards: Vec<Route>,
@@ -321,6 +324,7 @@ impl MarkifyApp {
             unmute_to: None,
             starting: None,
             recorded: None,
+            edited_at: Default::default(),
             key_anchor: Default::default(),
             cards: Vec::new(),
             card_cursor: None,
@@ -957,6 +961,9 @@ impl MarkifyApp {
     }
 
     pub fn send(&self, command: Command) {
+        if is_queue_edit(&command) {
+            self.edited_at.set(Some(std::time::Instant::now()));
+        }
         self.player.send(command);
     }
 
@@ -1045,6 +1052,20 @@ impl MarkifyApp {
     pub fn push_task(&mut self, task: Task<()>) {
         task.detach();
     }
+}
+
+/// The commands that leave an undo step
+pub fn is_queue_edit(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::PlayNext(_)
+            | Command::AddToQueue(_)
+            | Command::RemoveQueuedMany(_)
+            | Command::MoveQueued { .. }
+            | Command::InsertQueued { .. }
+            | Command::MoveQueuedMany { .. }
+            | Command::ClearQueue
+    )
 }
 
 /// How many liked songs the library keeps at hand
