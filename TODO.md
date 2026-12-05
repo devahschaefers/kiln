@@ -43,6 +43,11 @@ Still open:
 - Setup page controls ("Add key", "Pair") once Soloist's real steps are known (Opus P1-10, the owner's question 3).
 - Queue rows: Neon's note that a mouse-played row keeps its cursor slab. Music.app does the same (the clicked row stays selected), so left as is.
 - ~~Seek preview on hover (Neon delight 1).~~ Done: a ghost bar to the pointer, and the left clock reads the pointer's time. A floating time chip ran into the transport, so there isn't one.
+- ~~Toasts slide in (Neon delight 2).~~ Done (881ea2a).
+- ~~Mini header once the page header scrolls away (Neon delight 3).~~ Done (1cdfac7): play disc, cover and title beside the chevrons.
+- ~~Click the bar's title to find the song in its album or playlist (Neon delight 5, Opus "reveal").~~ Done (f4878c7), and ⌘J (30df498).
+- `/` filter inside a long album or playlist (Neon delight 4). Not done: play, select, queue and j/k all work on row indices into the full list, so a filtered view needs an index map through every one of them. Worth its own session.
+- A queued song flying to the queue button (Opus delight 1). The "+N" bubble covers the feedback; the flight is left.
 
 ## Library mirror (wired 2026-12-05, library 9bb58af)
 
