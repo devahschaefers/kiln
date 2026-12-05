@@ -929,6 +929,8 @@ while true; do sleep 0.1; done"#;
         }
     }
 
+    // codesign is macOS's: elsewhere there's no signature to check
+    #[cfg(target_os = "macos")]
     #[test]
     fn only_spotifys_signed_build_passes() {
         let dir = tempdir("unsigned");
