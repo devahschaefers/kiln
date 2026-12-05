@@ -22,6 +22,7 @@ pub const PAGE_X: f32 = 40.;
 impl Render for MarkifyApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.viewport = window.viewport_size();
+        self.drop_hidden_focus(window, cx);
         if self.dev_open.is_some() {
             self.dev_open_pending(window, cx);
         }

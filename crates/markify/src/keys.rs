@@ -156,6 +156,22 @@ pub(crate) fn moved_rows(indices: &[usize], manual: usize, front: bool) -> std::
     end - n..end
 }
 
+/// The page's text fields
+#[derive(Clone, Copy)]
+pub(crate) enum Field {
+    Search,
+    LibraryFilter,
+}
+
+/// Whether a field is on screen (and so may keep the keyboard)
+pub(crate) fn field_shown(field: Field, route: &Route, covered: bool) -> bool {
+    !covered
+        && match field {
+            Field::Search => *route == Route::Search,
+            Field::LibraryFilter => matches!(route, Route::Library(_)),
+        }
+}
+
 pub(crate) fn list_key(palette: bool, typing: bool, lyrics: bool) -> ListKey {
     if palette {
         ListKey::Palette
@@ -233,6 +249,19 @@ impl MarkifyApp {
             || self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window)
     }
 
+    /// A field that isn't on screen keeps the keyboard in gpui: lyrics or
+    /// Now Playing over Search, or a page change away from it, would leave
+    /// keys typing into it (and the app's keys dead). Hand it back.
+    pub fn drop_hidden_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let covered = self.lyrics_open || self.now_playing_open(cx);
+        let search = self.search.input.read(cx).focus_handle(cx).is_focused(window);
+        let filter = self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window);
+        let shown = |field| field_shown(field, &self.route, covered);
+        if (search && !shown(Field::Search)) || (filter && !shown(Field::LibraryFilter)) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     /// Hand the key back to the text field when typing
     fn stand_down(&self, window: &Window, cx: &mut Context<Self>) -> bool {
         if self.typing(window, cx) {
@@ -252,6 +281,8 @@ impl MarkifyApp {
     pub fn register_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
         let el = el.on_action(cx.listener(|this, _: &RevealPlaying, w, cx| {
             if !this.menu_holds(w, cx) {
+                // Like the other ways of going somewhere: the palette closes
+                this.close_overlays(w, cx);
                 this.reveal_playing(cx)
             }
         }));
@@ -576,12 +607,13 @@ impl MarkifyApp {
             cx.notify();
             return;
         }
-        if matches!(self.route, Route::Library(_)) && self.clear_library_filter(window, cx) {
-            return;
-        }
+        // Lyrics first: the filter under them isn't what esc is about
         if self.lyrics_open {
             self.lyrics_open = false;
             cx.notify();
+            return;
+        }
+        if matches!(self.route, Route::Library(_)) && self.clear_library_filter(window, cx) {
             return;
         }
         if self.queue_open && self.area == Area::Queue {
@@ -840,6 +872,17 @@ mod tests {
         // To the end of "Next in queue": 3 + 1 joining = 4 long, they're the last 3
         assert_eq!(moved_rows(&[0, 2, 5], 3, false), 1..4);
         assert_eq!(moved_rows(&[4, 6], 0, false), 0..2);
+    }
+
+    #[test]
+    fn a_field_off_screen_gives_up_the_keyboard() {
+        use super::{field_shown, Field};
+        use crate::app::{LibraryTab, Route};
+        assert!(field_shown(Field::Search, &Route::Search, false));
+        assert!(!field_shown(Field::Search, &Route::Search, true), "lyrics over Search");
+        assert!(!field_shown(Field::Search, &Route::Home, false), "⌘1 from Search");
+        assert!(field_shown(Field::LibraryFilter, &Route::Library(LibraryTab::Albums), false));
+        assert!(!field_shown(Field::LibraryFilter, &Route::Home, false), "⌘[ from Library");
     }
 
     #[test]
