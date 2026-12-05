@@ -1,0 +1,63 @@
+{
+  "href": "https://api.spotify.com/v1/playlists/3ddddddddddddddddddddd1/tracks?offset=0&limit=100",
+  "items": [
+    {
+      "added_at": "2025-08-01T20:00:00Z",
+      "added_by": { "external_urls": { "spotify": "https://open.spotify.com/user/testowner" }, "href": "https://api.spotify.com/v1/users/testowner", "id": "testowner", "type": "user", "uri": "spotify:user:testowner" },
+      "is_local": false,
+      "primary_color": null,
+      "track": {
+        "album": { "album_type": "single", "artists": [{ "id": "0aaaaaaaaaaaaaaaaaaaa2", "name": "XO/YZ", "type": "artist", "uri": "spotify:artist:0aaaaaaaaaaaaaaaaaaaa2" }], "id": "1bbbbbbbbbbbbbbbbbbbb2", "images": [{ "height": 640, "url": "https://i.example.invalid/image/b2-640", "width": 640 }], "name": "Highway Signal", "release_date": "1979", "release_date_precision": "year", "total_tracks": 2, "type": "album", "uri": "spotify:album:1bbbbbbbbbbbbbbbbbbbb2" },
+        "artists": [{ "id": "0aaaaaaaaaaaaaaaaaaaa2", "name": "XO/YZ", "type": "artist", "uri": "spotify:artist:0aaaaaaaaaaaaaaaaaaaa2" }],
+        "disc_number": 1, "duration_ms": 254000, "episode": false, "explicit": false, "id": "2ccccccccccccccccccccc5", "is_local": false, "is_playable": true,
+        "name": "Highway Signal", "popularity": 60, "preview_url": null, "track": true, "track_number": 2, "type": "track", "uri": "spotify:track:2ccccccccccccccccccccc5"
+      },
+      "video_thumbnail": { "url": null }
+    },
+    {
+      "added_at": "2025-08-02T20:00:00Z",
+      "added_by": { "id": "testowner", "type": "user", "uri": "spotify:user:testowner" },
+      "is_local": false,
+      "track": null
+    },
+    {
+      "added_at": "2025-08-03T20:00:00Z",
+      "added_by": { "id": "testowner", "type": "user", "uri": "spotify:user:testowner" },
+      "is_local": false,
+      "track": {
+        "audio_preview_url": null, "description": "A conversation", "duration_ms": 3600000, "episode": true, "explicit": false,
+        "id": "4eeeeeeeeeeeeeeeeeeee1", "images": [], "name": "Some Podcast Episode", "release_date": "2025-07-30",
+        "show": { "id": "5fffffffffffffffffffff1", "name": "Some Show", "type": "show", "uri": "spotify:show:5fffffffffffffffffffff1" },
+        "track": false, "type": "episode", "uri": "spotify:episode:4eeeeeeeeeeeeeeeeeeee1"
+      }
+    },
+    {
+      "added_at": "2025-08-04T20:00:00Z",
+      "added_by": { "id": "testowner", "type": "user", "uri": "spotify:user:testowner" },
+      "is_local": true,
+      "track": {
+        "album": { "album_type": null, "artists": [], "available_markets": [], "external_urls": {}, "href": null, "id": null, "images": [], "name": "", "release_date": null, "release_date_precision": null, "type": "album", "uri": null },
+        "artists": [{ "external_urls": {}, "href": null, "id": null, "name": "Garage Band", "type": "artist", "uri": null }],
+        "available_markets": [], "disc_number": 0, "duration_ms": 199000, "explicit": false, "external_ids": {}, "external_urls": {}, "href": null,
+        "id": null, "is_local": true, "name": "Demo Tape", "popularity": 0, "preview_url": null, "track_number": 0, "type": "track",
+        "uri": "spotify:local:Garage+Band::Demo+Tape:199"
+      }
+    },
+    {
+      "added_at": "2025-08-05T20:00:00Z",
+      "added_by": { "id": "afriend", "type": "user", "uri": "spotify:user:afriend" },
+      "is_local": false,
+      "track": {
+        "album": { "album_type": "album", "artists": [{ "id": "0aaaaaaaaaaaaaaaaaaaa1", "name": "Sigur Fós", "type": "artist", "uri": "spotify:artist:0aaaaaaaaaaaaaaaaaaaa1" }], "id": "1bbbbbbbbbbbbbbbbbbbb1", "images": [{ "height": 640, "url": "https://i.example.invalid/image/b1-640", "width": 640 }], "name": "Glacier Hymns", "release_date": "2008-06-23", "release_date_precision": "day", "total_tracks": 11, "type": "album", "uri": "spotify:album:1bbbbbbbbbbbbbbbbbbbb1" },
+        "artists": [{ "id": "0aaaaaaaaaaaaaaaaaaaa1", "name": "Sigur Fós", "type": "artist", "uri": "spotify:artist:0aaaaaaaaaaaaaaaaaaaa1" }],
+        "disc_number": 1, "duration_ms": 412000, "explicit": false, "id": "2ccccccccccccccccccccc1", "is_local": false, "is_playable": true,
+        "name": "Ísjaki", "popularity": 41, "preview_url": null, "track_number": 3, "type": "track", "uri": "spotify:track:2ccccccccccccccccccccc1"
+      }
+    }
+  ],
+  "limit": 100,
+  "next": null,
+  "offset": 0,
+  "previous": null,
+  "total": 5
+}
