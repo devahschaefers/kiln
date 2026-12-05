@@ -57,7 +57,8 @@ impl MarkifyApp {
     /// it floats in (the page column, or the window over lyrics)
     pub fn render_toast(&mut self, bottom: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let toast = self.toast.as_ref()?;
-        let undo = toast.undo;
+        let action = toast.action;
+        let undo = action == ToastAction::Undo;
         Some(
             div()
                 .absolute()
@@ -84,7 +85,19 @@ impl MarkifyApp {
                             ))
                             .child(key_hint("⌘Z").mr(px(8.)))
                         })
-                        .when(!undo, |d| d.pr(px(18.))),
+                        .when(action == ToastAction::SetUp, |d| {
+                            d.child(pill_button(
+                                "toast-setup",
+                                "Set up",
+                                true,
+                                Box::new(cx.listener(|this, _, _, cx| {
+                                    this.toast = None;
+                                    this.navigate(Route::Setup, cx);
+                                })),
+                            ))
+                            .mr(px(4.))
+                        })
+                        .when(action == ToastAction::None, |d| d.pr(px(18.))),
                 )
                 .into_any_element(),
         )
