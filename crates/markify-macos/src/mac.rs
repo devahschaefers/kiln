@@ -126,6 +126,8 @@ impl Drop for NowPlaying {
         unsafe {
             for (command, token) in &self.targets {
                 command.removeTarget(Some(token));
+                // Leave the system's buttons off, as before Markify took them
+                command.setEnabled(false);
             }
         }
         self.clear();
@@ -140,7 +142,15 @@ fn media_artwork(art: &Artwork) -> Option<Retained<MPMediaItemArtwork>> {
     if size.width <= 0. || size.height <= 0. {
         return None;
     }
-    // macOS asks for the cover at the size it draws; one image serves all
+    // macOS asks for the cover at the size it draws; one image serves all.
+    // MediaPlayer may call this block on one of its own background queues,
+    // not the main thread. That's safe here: the block only hands back a
+    // pointer to an NSImage it owns (the block's strong reference keeps it
+    // alive for as long as MediaPlayer keeps the block), it changes nothing,
+    // and the image is never mutated after it's made from immutable data;
+    // reading a finished NSImage from another thread is fine. The pointer
+    // goes back without a retain: the block returns +0, as its signature
+    // (a plain `NSImage *` return under ARC conventions) expects.
     let handler = RcBlock::new(move |_: CGSize| -> NonNull<NSImage> { NonNull::from(&*image) });
     Some(unsafe { MPMediaItemArtwork::initWithBoundsSize_requestHandler(MPMediaItemArtwork::alloc(), size, &handler) })
 }

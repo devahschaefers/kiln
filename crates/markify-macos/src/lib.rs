@@ -10,7 +10,7 @@
 //!
 //! | Call | Thread |
 //! |---|---|
-//! | [`NowPlaying::new`], [`NowPlaying::with_channel`] | main (returns `None` elsewhere) |
+//! | [`NowPlaying::new`], [`NowPlaying::with_channel`] | main (on macOS they return `None` on any other thread; elsewhere they always succeed and do nothing) |
 //! | [`NowPlaying::update`], [`NowPlaying::clear`], dropping it | main (enforced: `NowPlaying` is neither `Send` nor `Sync`) |
 //! | the `on_command` callback | runs on the main thread, called by macOS |
 //! | the [`with_channel`](NowPlaying::with_channel) `Receiver` | any thread |
@@ -161,8 +161,9 @@ pub fn entries(info: &TrackInfo, position_ms: u32, playing: bool) -> Vec<(Key, V
 
 /// Whether a new snapshot is worth pushing. macOS runs the clock itself
 /// from the elapsed time and rate, so a snapshot is due only when the song,
-/// its cover or play/pause changed, or the position jumped (a seek) more
-/// than [`Throttle::SLACK_MS`] from where that clock would be.
+/// its details (title, artist, album, duration), its cover or play/pause
+/// changed, or the position jumped (a seek) more than
+/// [`Throttle::SLACK_MS`] from where that clock would be.
 #[derive(Debug, Default)]
 pub struct Throttle {
     last: Option<Snapshot>,
@@ -171,10 +172,20 @@ pub struct Throttle {
 #[derive(Debug)]
 struct Snapshot {
     id: String,
+    /// Title, artist, album and duration, hashed
+    details: u64,
     artwork: Option<Artwork>,
     playing: bool,
     position_ms: u32,
     at: std::time::Instant,
+}
+
+/// What Control Center shows of the song, besides the cover and the clock
+fn details(info: &TrackInfo) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&info.title, &info.artist, &info.album, info.duration_ms).hash(&mut h);
+    h.finish()
 }
 
 impl Throttle {
@@ -199,14 +210,21 @@ impl Throttle {
                     _ => false,
                 };
                 s.id != info.id
+                    || s.details != details(info)
                     || !same_art
                     || s.playing != playing
                     || (expected - position_ms as i128).abs() > Self::SLACK_MS
             }
         };
         if due {
-            self.last =
-                Some(Snapshot { id: info.id.clone(), artwork: info.artwork.clone(), playing, position_ms, at: now });
+            self.last = Some(Snapshot {
+                id: info.id.clone(),
+                details: details(info),
+                artwork: info.artwork.clone(),
+                playing,
+                position_ms,
+                at: now,
+            });
         }
         due
     }
@@ -298,6 +316,14 @@ mod tests {
         // The cover came in
         info.artwork = Some(Artwork::from_encoded(vec![1, 2, 3]));
         assert!(t.due_at(&info, 60_000, false, t0 + Duration::from_secs(31)));
+        assert!(!t.due_at(&info, 60_000, false, t0 + Duration::from_secs(31)));
+        // Details that arrive later for the same song (metadata filled in)
+        info.duration_ms = 0;
+        assert!(t.due_at(&info, 60_000, false, t0 + Duration::from_secs(31)));
+        info.duration_ms = 200_000;
+        assert!(t.due_at(&info, 60_000, false, t0 + Duration::from_secs(31)), "the duration came in");
+        info.album = "The Album, remastered".into();
+        assert!(t.due_at(&info, 60_000, false, t0 + Duration::from_secs(31)), "the album changed");
         assert!(!t.due_at(&info, 60_000, false, t0 + Duration::from_secs(31)));
         // Another song
         info.id = "spotify:track:y".into();

@@ -12,6 +12,7 @@
 #                         build, bundle and sign only: target/Markify.app,
 #                         nothing installed, quit or launched; signed ad hoc
 #                         unless MARKIFY_SIGN_IDENTITY is set (what agents run)
+#                         (refused together with --install, --pull or --to)
 #   script/app --install  install (the default; spelled out for scripts)
 #
 # Signing: an "Apple Development" certificate in your keychain is used when
@@ -30,19 +31,31 @@ open_after=1
 install=1
 pull=0
 dest=/Applications
+bundle_only=0
+install_flags=()
 while (($#)); do
   case "$1" in
     --fast) profile=fast ;;
     --no-open) open_after=0 ;;
-    --bundle-only|--no-install) install=0; open_after=0 ;;
-    --install) install=1 ;;
-    --pull) pull=1 ;;
-    --to) dest="$2"; shift ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --bundle-only|--no-install) bundle_only=1 ;;
+    --install) install_flags+=("$1") ;;
+    --pull) pull=1; install_flags+=("$1") ;;
+    --to) [[ $# -ge 2 ]] || { echo "--to needs a directory" >&2; exit 1; }; dest="$2"; install_flags+=("$1"); shift ;;
+    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1 (see script/app --help)" >&2; exit 1 ;;
   esac
   shift
 done
+# --bundle-only touches nothing outside target/: it can't be combined with
+# anything that installs, opens or pulls
+if ((bundle_only)); then
+  if ((${#install_flags[@]})); then
+    echo "--bundle-only builds and bundles only; it can't be combined with ${install_flags[*]}" >&2
+    exit 1
+  fi
+  install=0
+  open_after=0
+fi
 if ((install)); then
   if [[ "$dest" == /Applications && ! -w /Applications ]]; then
     dest="$HOME/Applications"
@@ -67,6 +80,8 @@ echo "==> cargo build ($profile)"
 MARKIFY_BUILD="$build_id" cargo build -p markify --profile "$profile"
 
 target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+# Never let an empty path turn the rm -rf below into one on /Markify.app
+: "${target_dir:?couldn't find cargo's target directory}"
 app="$target_dir/$profile/Markify.app"
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
 
