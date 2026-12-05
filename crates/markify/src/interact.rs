@@ -195,13 +195,11 @@ impl DraggedCollection {
     }
 }
 
-/// Where a dragged collection lands: on the queue's first row, at the
-/// front (as ⌥↩); anywhere else on the queue, at the back (as ⇧↩)
-pub(crate) fn collection_drop(at: Option<usize>) -> Placement {
-    if at == Some(0) {
-        Placement::Next
-    } else {
-        Placement::Last
+/// A collection with no song that can play: what the toast says
+pub(crate) fn nothing_to_place(name: &str, placement: Placement) -> String {
+    match placement {
+        Placement::Now => format!("“{name}” has no songs to play"),
+        _ => format!("“{name}” has no songs to queue"),
     }
 }
 
@@ -476,6 +474,18 @@ impl MarkifyApp {
     /// Queue (or play) a whole album, playlist or artist's top songs; their
     /// tracks load first when the page isn't open
     pub fn place_collection(&mut self, route: Route, placement: Placement, cx: &mut Context<Self>) {
+        self.with_collection(route, placement, move |this, tracks, context, cx| this.place_tracks(tracks, placement, context, cx), cx)
+    }
+
+    /// Load a collection's songs, then hand the ones that can play to
+    /// `then`; none (an empty playlist) says so instead of doing nothing
+    fn with_collection(
+        &mut self,
+        route: Route,
+        placement: Placement,
+        then: impl FnOnce(&mut Self, Vec<Track>, Option<String>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let source = self.source.clone();
         let mirror = self.mirror.as_ref().map(|m| m.source.clone());
         let context = match &route {
@@ -496,7 +506,11 @@ impl MarkifyApp {
         let t = cx.spawn(async move |this, cx| {
             let tracks = task.await;
             this.update(cx, |this, cx| match tracks {
-                Ok(tracks) => this.place_tracks(tracks, placement, context, cx),
+                Ok(tracks) if !tracks.iter().any(|t| t.playable) => {
+                    let name = this.context_name(context.as_deref());
+                    this.show_toast(nothing_to_place(&name, placement), false, cx)
+                }
+                Ok(tracks) => then(this, tracks, context, cx),
                 Err(e) => this.show_toast(format!("Couldn't load: {e:#}"), false, cx),
             })
             .ok();
@@ -859,10 +873,12 @@ impl MarkifyApp {
     /// Dropped onto the queue panel: `at` is the queue row it landed on (the
     /// tracks go before it), or the end
     /// A collection dropped on the queue (panel, row or the bar's button):
-    /// queued as ⌥↩ / ⇧↩ would, with the same toast and ⌘Z
+    /// its songs land as dropped songs do (at that row, or at the end),
+    /// with the same toast and ⌘Z
     pub fn drop_collection_on_queue(&mut self, route: Route, at: Option<usize>, cx: &mut Context<Self>) {
         self.queue_spring = None;
-        self.place_collection(route, collection_drop(at), cx);
+        let placement = if at == Some(0) { Placement::Next } else { Placement::Last };
+        self.with_collection(route, placement, move |this, tracks, _, cx| this.drop_tracks_on_queue(tracks, at, cx), cx);
     }
 
     pub fn drop_tracks_on_queue(&mut self, tracks: Vec<Track>, at: Option<usize>, cx: &mut Context<Self>) {
@@ -1015,11 +1031,11 @@ mod menu_tests {
     use std::rc::Rc;
 
     #[test]
-    fn a_dropped_collection_goes_to_the_front_only_on_the_first_row() {
-        use super::{collection_drop, Placement};
-        assert_eq!(collection_drop(Some(0)), Placement::Next);
-        assert_eq!(collection_drop(Some(3)), Placement::Last);
-        assert_eq!(collection_drop(None), Placement::Last, "the panel or the bar's button");
+    fn an_empty_collection_says_so() {
+        use super::{nothing_to_place, Placement};
+        assert_eq!(nothing_to_place("Road Trip", Placement::Last), "“Road Trip” has no songs to queue");
+        assert_eq!(nothing_to_place("Road Trip", Placement::Next), "“Road Trip” has no songs to queue");
+        assert_eq!(nothing_to_place("Road Trip", Placement::Now), "“Road Trip” has no songs to play");
     }
 
     #[test]

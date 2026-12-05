@@ -5,7 +5,7 @@
 //!   Steps are comma-separated and run in order:
 //!   `home`, `search:<query>`, `library[:playlists|albums|artists]`,
 //!   `album:<n>`, `playlist:<n>`, `artist:<n>` (nth in the library),
-//!   `liked`, `mix:<n>`, `setup` (Set up playback), `dragpreview` (the selection's drag ghost, drawn in place), `playlistdrag:<i>` / `playlistdrop:<i>` / `playlistdropfront:<i>` (a sidebar playlist's drag ghost; dropped on the queue panel, or its first row), `liblist`, `libsort:<az|creator|year>`,
+//!   `liked`, `mix:<n>`, `setup` (Set up playback), `dragpreview` (the selection's drag ghost, drawn in place), `playlistdrag:<i>` / `playlistdrop:<i>` / `playlistdropfront:<i>` / `playlistdropsecond:<i>` (a sidebar playlist's drag ghost; dropped on the queue panel, its first row or its second), `likeddrop` (Liked Songs dropped on the queue), `liblist`, `libsort:<az|creator|year>`,
 //!   `libfilter:<text>`, `play` (play the page's songs from the first),
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
@@ -120,12 +120,17 @@ impl MarkifyApp {
                     self.dev_drag = Some(cx.new(|_| d.preview()));
                 }
             }
-            "playlistdrop" | "playlistdropfront" => {
+            "playlistdrop" | "playlistdropfront" | "playlistdropsecond" => {
                 if let Some(p) = self.library.playlists.get(n).cloned() {
-                    let at = (name == "playlistdropfront").then_some(0);
+                    let at = match name {
+                        "playlistdropfront" => Some(0),
+                        "playlistdropsecond" => Some(1),
+                        _ => None,
+                    };
                     self.drop_collection_on_queue(Route::Playlist(p.uri.clone()), at, cx);
                 }
             }
+            "likeddrop" => self.drop_collection_on_queue(Route::Playlist(markify_core::model::LIKED_SONGS.into()), None, cx),
             "liblist" => {
                 self.lib_view.list = true;
                 cx.notify();
