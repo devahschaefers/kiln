@@ -267,10 +267,12 @@ impl MarkifyApp {
         if self.now.can_undo {
             out.push(cmd("icons/undo-2.svg", "Undo queue change", Some("⌘Z"), Rc::new(|this, _, cx| this.undo(cx))));
         }
-        out.push(cmd("icons/mic-vocal.svg", if self.lyrics_open { "Hide lyrics" } else { "Show lyrics" }, Some("l"), Rc::new(|this, _, cx| {
-            this.lyrics_open = !this.lyrics_open;
-            cx.notify();
-        })));
+        // No song, no lyrics to show (as the bar's button)
+        if self.now.track.is_some() || self.lyrics_open {
+            out.push(cmd("icons/mic-vocal.svg", if self.lyrics_open { "Hide lyrics" } else { "Show lyrics" }, Some("l"), Rc::new(|this, _, cx| {
+                this.toggle_lyrics(cx);
+            })));
+        }
         if !self.sel.is_empty() || self.sel.cursor.is_some() {
             out.push(cmd("icons/list-start.svg", "Play selected songs next", Some("⌥↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))));
             out.push(cmd("icons/list-end.svg", "Add selected songs to queue", Some("⇧↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))));

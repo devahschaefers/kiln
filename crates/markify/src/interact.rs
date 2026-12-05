@@ -589,6 +589,19 @@ impl MarkifyApp {
         self.show_context_menu(position, entries, cx);
     }
 
+    /// l, ⌘K or the bar's button: lyrics open over the page (Now Playing
+    /// steps aside), or close. With no song there's nothing to show.
+    pub fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
+        if self.now.track.is_none() && !self.lyrics_open {
+            return;
+        }
+        self.lyrics_open = !self.lyrics_open;
+        if self.lyrics_open {
+            self.dismiss_now_playing(cx);
+        }
+        cx.notify();
+    }
+
     /// Right-click on an album, playlist or artist card
     pub fn card_menu(&mut self, route: Route, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.collection_menu(route, position, true, cx)

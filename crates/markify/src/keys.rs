@@ -464,8 +464,7 @@ impl MarkifyApp {
                 return;
             }
             if !this.stand_down(w, cx) {
-                this.lyrics_open = !this.lyrics_open;
-                cx.notify();
+                this.toggle_lyrics(cx);
             }
         }))
         .on_action(cx.listener(|this, _: &RowDown, w, cx| {

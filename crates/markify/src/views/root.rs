@@ -785,13 +785,7 @@ impl MarkifyApp {
                 } else {
                     transport_button("bar-lyrics", "icons/mic-vocal.svg", 32., self.lyrics_open)
                 })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.now.track.is_none() && !this.lyrics_open {
-                            return;
-                        }
-                        this.lyrics_open = !this.lyrics_open;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_lyrics(cx))),
             )
             .child(
                 // Songs queued while the panel is shut: "+3" rises off the
