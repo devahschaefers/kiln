@@ -55,6 +55,9 @@ pub struct Library {
     pub albums: Vec<Album>,
     pub artists: Vec<Artist>,
     pub recent: Vec<Track>,
+    /// What those songs were played from (the mirror's plays with their
+    /// context); None without a synced mirror, when Home shows albums
+    pub played: Option<Vec<crate::mirror::Played>>,
     /// Personalized playlists (one quiet section on Home)
     pub mixes: Vec<Playlist>,
     /// Liked songs, most recent first (up to LIKED_PREVIEW), and the total
@@ -464,7 +467,8 @@ impl MarkifyApp {
             // The one call a synced mirror still makes to Spotify, so it's
             // also how an offline run finds out
             let user = source.me();
-            let synced_at = mirror.filter(|m| m.is_ready()).and_then(|m| m.library().stats().ok()?.last_sync_at);
+            let synced_at = mirror.as_ref().filter(|m| m.is_ready()).and_then(|m| m.library().stats().ok()?.last_sync_at);
+            let played = mirror.as_ref().and_then(|m| m.jump_back_in(8));
             let playlists = source.playlists();
             let albums = source.saved_albums();
             let artists = source.followed_artists();
@@ -472,10 +476,10 @@ impl MarkifyApp {
             let mixes = source.made_for_you();
             // A few first (the cover and the count); the rest after
             let liked = source.liked_preview(LIKED_FIRST);
-            (user, synced_at, playlists, albums, artists, recent, mixes, liked)
+            (user, synced_at, played, playlists, albums, artists, recent, mixes, liked)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let (user, synced_at, playlists, albums, artists, recent, mixes, liked) = task.await;
+            let (user, synced_at, played, playlists, albums, artists, recent, mixes, liked) = task.await;
             this.update(cx, |this, cx| {
                 if this.library.seq != seq {
                     return;
@@ -501,6 +505,7 @@ impl MarkifyApp {
                     Ok(a) => lib.artists = a,
                     Err(e) => errors.push(("artists", e)),
                 }
+                lib.played = played;
                 match recent {
                     Ok(r) => lib.recent = r,
                     Err(e) => errors.push(("recently played", e)),

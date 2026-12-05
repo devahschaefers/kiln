@@ -520,9 +520,20 @@ impl MarkifyApp {
             header.push(line);
         }
 
-        // Recently played, as the albums it came from: compact tiles, two rows
+        // Recently played, as what it was played from (albums, playlists,
+        // artists, Liked Songs; with the mirror), or the albums the songs
+        // came from: compact tiles, two rows
         let mut recent: Vec<Card> = Vec::new();
-        for t in &self.library.recent {
+        for p in self.library.played.clone().unwrap_or_default() {
+            recent.push(match &p {
+                crate::mirror::Played::Album(a) => Card::album(a),
+                crate::mirror::Played::Playlist(pl) => self.playlist_card(pl),
+                crate::mirror::Played::Artist(a) => Card::artist(a),
+                crate::mirror::Played::Liked(n) => Card::liked(*n),
+            });
+        }
+        let from_songs = if recent.is_empty() { self.library.recent.as_slice() } else { &[] };
+        for t in from_songs {
             let route = Route::Album(t.album.uri.clone());
             if recent.iter().any(|c| c.route == route) {
                 continue;

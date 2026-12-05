@@ -102,6 +102,16 @@ pub fn start_sync_from(
 /// Liked Songs, saved albums and stored playlists come from SQLite in
 /// microseconds, offline. Catalog search, artist pages, and anything the
 /// mirror doesn't have yet (or before the first sync finishes) go to `live`.
+/// Something the owner played from lately (Home's "Recently played")
+#[derive(Clone, Debug)]
+pub enum Played {
+    Album(core::Album),
+    Playlist(core::Playlist),
+    Artist(core::Artist),
+    /// Liked Songs, with its count
+    Liked(usize),
+}
+
 pub struct MirrorSource {
     lib: Mutex<Library>,
     live: Arc<dyn Source>,
@@ -152,6 +162,33 @@ impl MirrorSource {
                 None
             }
         }
+    }
+
+    /// What the owner played lately, as the things it was played from
+    /// (albums, playlists, artists, Liked Songs), newest first. None until
+    /// the mirror has synced once.
+    pub fn jump_back_in(&self, limit: u32) -> Option<Vec<Played>> {
+        if !self.is_ready() {
+            return None;
+        }
+        let entries = match self.library().jump_back_in(limit) {
+            Ok(e) => e,
+            Err(e) => {
+                log::warn!("library: jump back in: {e:#}");
+                return None;
+            }
+        };
+        Some(
+            entries
+                .into_iter()
+                .map(|e| match e.item {
+                    markify_library::HomeItem::Album(a) => Played::Album(album(a, Vec::new())),
+                    markify_library::HomeItem::Playlist(p) => Played::Playlist(playlist(p, Vec::new())),
+                    markify_library::HomeItem::Artist(a) => Played::Artist(artist(a)),
+                    markify_library::HomeItem::LikedSongs { count } => Played::Liked(count as usize),
+                })
+                .collect(),
+        )
     }
 
     /// For what the trait doesn't cover: the palette's library search,

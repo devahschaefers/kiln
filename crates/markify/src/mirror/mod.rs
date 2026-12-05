@@ -7,7 +7,7 @@
 pub mod app_side;
 pub mod live_source;
 
-pub use app_side::{library_path, start_sync, MirrorSource, SyncEvent, SyncHandle};
+pub use app_side::{library_path, start_sync, MirrorSource, Played, SyncEvent, SyncHandle};
 use markify_library::{SyncPhase, SyncProgress};
 use std::sync::Arc;
 
