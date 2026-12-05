@@ -28,6 +28,7 @@ impl Render for MarkifyApp {
         #[cfg(feature = "screenshots")]
         self.dev_schedule_shot(window, cx);
 
+        self.page_tint = None;
         let main = if self.lyrics_open {
             div().flex_1().min_h_0().child(self.render_lyrics(window, cx)).into_any_element()
         } else {
@@ -81,6 +82,12 @@ impl Render for MarkifyApp {
             .font_family(FONT)
             .text_size(px(14.))
             .text_color(c(STRONG))
+            // The cover's wash: a light across the top of the whole window,
+            // behind the sidebar too, scrolling away with the page
+            .when_some(self.page_tint.filter(|_| !self.lyrics_open), |d, t| {
+                let y = self.scroll.offset().y.min(px(0.));
+                d.child(div().absolute().left_0().right_0().top(y).h(px(WASH_H)).bg(t.header_fade()))
+            })
             .child(main)
             .child(bar)
             // No title bar: this band along the top drags the window
@@ -123,6 +130,9 @@ impl Render for MarkifyApp {
     }
 }
 
+/// How far down the cover's wash reaches (it fades into BG by then)
+const WASH_H: f32 = 440.;
+
 impl MarkifyApp {
     /// The scroll container every page sits in. Its direct children are the
     /// header pieces, then one per track row (so the keyboard can scroll a
@@ -137,18 +147,13 @@ impl MarkifyApp {
         tint: Option<Tint>,
     ) -> AnyElement {
         self.rows_start = header.len();
+        // The wash is drawn behind the whole window (sidebar too), see render
+        self.page_tint = tint;
         let pad = |el: AnyElement| div().px(px(PAGE_X)).child(el).into_any_element();
         let mut children: Vec<AnyElement> = Vec::new();
         for (i, el) in header.into_iter().enumerate() {
             if i == 0 {
-                children.push(
-                    div()
-                        .px(px(PAGE_X))
-                        .pt(px(DRAG_BAND + PAGE_TOP))
-                        .when_some(tint, |d, t| d.bg(t.header_fade()))
-                        .child(el)
-                        .into_any_element(),
-                );
+                children.push(div().px(px(PAGE_X)).pt(px(DRAG_BAND + PAGE_TOP)).child(el).into_any_element());
             } else {
                 children.push(pad(el));
             }
@@ -730,6 +735,64 @@ pub fn liked_art(size: f32) -> Div {
         .items_center()
         .justify_center()
         .child(svg().path("icons/heart.svg").size(px((size * 0.42).max(11.))).text_color(c(ACCENT_LIGHT)))
+}
+
+impl MarkifyApp {
+    /// Liked Songs' cover: the four latest liked songs' covers as a 2×2
+    /// mosaic, so it changes as the owner's taste does. The heart tile stands
+    /// in at small sizes and until there are four covers. Returns the
+    /// mosaic's color too (for the page's wash).
+    pub fn liked_cover(&mut self, size: f32, cx: &mut Context<Self>) -> (AnyElement, Option<u32>) {
+        let mut arts: Vec<Art> = Vec::new();
+        for t in &self.library.liked {
+            if !t.album.art.is_none() && !arts.contains(&t.album.art) {
+                arts.push(t.album.art.clone());
+                if arts.len() == 4 {
+                    break;
+                }
+            }
+        }
+        if size < 64. || arts.len() < 4 {
+            return (liked_art(size).into_any_element(), None);
+        }
+        let half = size / 2.;
+        let mut color = None;
+        let mut tiles: Vec<AnyElement> = Vec::new();
+        for art in &arts {
+            let (image, c0) = self.cover(art, half, cx);
+            color = color.or(c0);
+            let tile = div().flex_none().size(px(half));
+            tiles.push(match image {
+                Some(image) => tile.child(img(image).size(px(half)).object_fit(ObjectFit::Cover)).into_any_element(),
+                None => tile.bg(c(c0.map(|f| hearth::art::mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG))).into_any_element(),
+            });
+        }
+        let heart = (size >= 120.).then(|| {
+            let d = (size * 0.16).clamp(26., 40.);
+            div()
+                .absolute()
+                .left(px(size * 0.05))
+                .bottom(px(size * 0.05))
+                .size(px(d))
+                .rounded_full()
+                .bg(ca(0x000000, 0.55))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(svg().path("icons/heart-fill.svg").size(px(d * 0.5)).text_color(c(ACCENT)))
+        });
+        let cover = div()
+            .flex_none()
+            .relative()
+            .size(px(size))
+            .rounded(px(art_radius(size)))
+            .overflow_hidden()
+            .flex()
+            .flex_wrap()
+            .children(tiles)
+            .children(heart);
+        (cover.into_any_element(), color)
+    }
 }
 
 /// An invisible element that records its own bounds after layout

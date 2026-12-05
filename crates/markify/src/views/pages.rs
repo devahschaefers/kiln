@@ -4,7 +4,6 @@
 use crate::app::*;
 use crate::interact::*;
 use crate::views::overlays::DragPreview;
-use crate::views::root::liked_art;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use hearth::art::{art_tint, artist_picture, artwork};
@@ -144,7 +143,8 @@ impl MarkifyApp {
         for (i, card) in cards.into_iter().take(limit).enumerate() {
             let route = card.route.clone();
             let el = if card.liked {
-                liked_card((id, i), art, card.title, card.subtitle)
+                let (cover, _) = self.liked_cover(art, cx);
+                liked_card((id, i), cover, card.title, card.subtitle)
             } else {
                 let (image, color) = self.cover(&card.art, art, cx);
                 cover_card((id, i), image, color, art, card.round, card.title, card.subtitle)
@@ -361,7 +361,7 @@ impl MarkifyApp {
         }
 
         let mut footer = Vec::new();
-        let mut yours: Vec<Card> = vec![Card::liked(0)];
+        let mut yours: Vec<Card> = vec![Card::liked(self.library.liked_count)];
         yours.extend(self.library.playlists.iter().map(Card::playlist));
         footer.push(self.shelf_title("home-playlists-all", "Your playlists", Some(Route::Library(LibraryTab::Playlists)), cx));
         footer.push(self.grid("home-playlists", yours, Some(2), cx));
@@ -417,7 +417,7 @@ impl MarkifyApp {
         ];
         let cards: Vec<Card> = match tab {
             LibraryTab::Playlists => {
-                let mut cards = vec![Card::liked(0)];
+                let mut cards = vec![Card::liked(self.library.liked_count)];
                 cards.extend(self.library.playlists.iter().map(Card::playlist));
                 cards
             }
@@ -467,13 +467,15 @@ impl MarkifyApp {
                     .flex_1()
                     .min_w_0()
                     .pb(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(c(MUTED))
-                            .child(kind.to_uppercase()),
-                    )
+                    .when(!kind.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(MUTED))
+                                .child(kind.to_uppercase()),
+                        )
+                    })
                     .child(
                         div()
                             .mt(px(6.))
@@ -601,7 +603,8 @@ impl MarkifyApp {
     fn render_playlist(&mut self, playlist: Rc<Playlist>, cx: &mut Context<Self>) -> AnyElement {
         let liked = playlist.uri == LIKED_SONGS;
         let (art, tint) = if liked {
-            (liked_art(HEADER).into_any_element(), Some(art_tint(ACCENT)))
+            let (cover, color) = self.liked_cover(HEADER, cx);
+            (cover, Some(art_tint(color.unwrap_or(ACCENT))))
         } else {
             let (image, color) = self.cover(&playlist.art, HEADER, cx);
             (artwork(image, color, HEADER).into_any_element(), color.map(art_tint))
@@ -614,7 +617,7 @@ impl MarkifyApp {
         );
         let header = self.collection_header(
             art,
-            "Playlist",
+            if liked { "" } else { "Playlist" },
             &playlist.name,
             facts,
             Some(playlist.description.clone()),
@@ -634,12 +637,29 @@ impl MarkifyApp {
         let a = &page.artist;
         let (image, color) = self.cover(&a.art, HEADER, cx);
         let tint = color.map(art_tint);
+        // The owner's relation to the artist first; Spotify's numbers only
+        // when there is none
+        let (liked_n, list) = self.artist_tracks(&page);
+        let liked_total = self.library.liked.iter().filter(|t| t.artists.iter().any(|x| x.uri == a.uri)).count();
+        let saved = self.library.albums.iter().filter(|al| al.artists.iter().any(|x| x.uri == a.uri)).count();
+        let following = self.library.artists.iter().any(|x| x.uri == a.uri);
         let mut rest = Vec::new();
-        if let Some(f) = a.followers {
-            rest.push(format!("{} followers", thousands(f)));
+        if liked_total > 0 {
+            rest.push(fmt_count(liked_total, "liked song", "liked songs"));
         }
-        if !a.genres.is_empty() {
-            rest.push(a.genres.join(", "));
+        if saved > 0 {
+            rest.push(fmt_count(saved, "saved album", "saved albums"));
+        }
+        if following {
+            rest.push("Following".into());
+        }
+        if rest.is_empty() {
+            if let Some(f) = a.followers {
+                rest.push(format!("{} followers", thousands(f)));
+            }
+            if !a.genres.is_empty() {
+                rest.push(a.genres.join(", "));
+            }
         }
         let facts = self.facts(None, rest, cx);
         let mut header = self.collection_header(
@@ -651,11 +671,18 @@ impl MarkifyApp {
             Some(a.uri.clone()),
             cx,
         );
-        let top: Vec<Track> = page.top_tracks.iter().take(10).cloned().collect();
-        let mut rows = Vec::new();
-        if !top.is_empty() {
+        // Your liked songs by them, then Popular: one list, so the keyboard
+        // and the queue verbs walk both; Popular's label rides on its first row
+        let mut rows = self.track_rows("artist-top", &list, Rows::Artist(vec![a.uri.clone()]), cx);
+        if liked_n > 0 {
+            header.push(self.shelf_title("artist-liked", &format!("Your liked songs by {}", a.name), None, cx));
+        } else if !rows.is_empty() {
             header.push(self.shelf_title("artist-popular", "Popular", None, cx));
-            rows = self.track_rows("artist-top", &top, Rows::Artist(vec![a.uri.clone()]), cx);
+        }
+        if liked_n > 0 && rows.len() > liked_n {
+            let first = rows.remove(liked_n);
+            let label = self.shelf_title("artist-popular", "Popular", None, cx);
+            rows.insert(liked_n, div().child(label).child(first).into_any_element());
         }
         let mut footer = Vec::new();
         if !page.albums.is_empty() {
@@ -669,6 +696,19 @@ impl MarkifyApp {
             footer.push(self.grid("artist-singles", cards, None, cx));
         }
         self.page_frame("page-artist", header, rows, footer, tint)
+    }
+
+    /// An artist page's songs: the owner's liked songs by them (up to 5),
+    /// then their popular songs not already listed (5, or 10 when there
+    /// are no liked ones). Returns how many are liked ones.
+    pub fn artist_tracks(&self, page: &ArtistPage) -> (usize, Vec<Track>) {
+        let uri = &page.artist.uri;
+        let liked: Vec<Track> = self.library.liked.iter().filter(|t| t.artists.iter().any(|x| &x.uri == uri)).take(5).cloned().collect();
+        let n = liked.len();
+        let popular = if n > 0 { 5 } else { 10 };
+        let mut list = liked;
+        list.extend(page.top_tracks.iter().filter(|t| !list.iter().any(|l| l.uri == t.uri)).take(popular).cloned().collect::<Vec<_>>());
+        (n, list)
     }
 
     // Search
@@ -771,7 +811,7 @@ impl MarkifyApp {
         let mut found: Vec<(u8, Card)> = Vec::new();
         let lib = &self.library;
         if hit("Liked Songs", "").is_some() {
-            found.push((0, Card::liked(0)));
+            found.push((0, Card::liked(self.library.liked_count)));
         }
         for p in &lib.playlists {
             if let Some(r) = hit(&p.name, &p.owner) {
@@ -794,7 +834,7 @@ impl MarkifyApp {
 }
 
 /// Liked Songs as a grid card
-fn liked_card(id: impl Into<ElementId>, size: f32, title: String, subtitle: String) -> Stateful<Div> {
+fn liked_card(id: impl Into<ElementId>, cover: AnyElement, title: String, subtitle: String) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -804,7 +844,7 @@ fn liked_card(id: impl Into<ElementId>, size: f32, title: String, subtitle: Stri
         .rounded(px(10.))
         .cursor_pointer()
         .hover(|s| s.bg(c(ROW)))
-        .child(div().mb(px(9.)).child(liked_art(size)))
+        .child(div().mb(px(9.)).child(cover))
         .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child(title))
         .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(subtitle))
 }

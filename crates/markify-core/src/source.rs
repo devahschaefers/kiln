@@ -29,4 +29,14 @@ pub trait Source: Send + Sync {
     fn made_for_you(&self) -> Result<Vec<Playlist>> {
         Ok(Vec::new())
     }
+    /// The owner's liked songs, most recently liked first, at most `limit`
+    /// of them, and how many there are in all. Feeds the Liked Songs cover
+    /// (the latest four covers), its count, and an artist page's "Your liked
+    /// songs by …". The default reads the whole Liked Songs playlist; a live
+    /// source can stop after `limit`.
+    fn liked_preview(&self, limit: usize) -> Result<(usize, Vec<Track>)> {
+        let all = self.playlist(crate::model::LIKED_SONGS)?.tracks;
+        let count = all.len();
+        Ok((count, all.into_iter().take(limit).collect()))
+    }
 }
