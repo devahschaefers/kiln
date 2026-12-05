@@ -425,7 +425,7 @@ fn dots(window: &mut Window, frame: &Frame, line: &Line, block: &Block, top: f32
     // The whole group breathes, a slow in and out
     let breath = 1.0 + 0.05 * (seconds * std::f32::consts::TAU / 2.25).sin();
     let group = open.min(1.12) * breath;
-    let d = block.size * 0.30;
+    let d = block.size * 0.36;
     let pitch = d * 1.7;
     let cy = top + block.height * 0.5 * open.min(1.0);
     for k in 0..3 {

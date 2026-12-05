@@ -72,7 +72,7 @@ own implementation is tuned against.
 | Source | Reachable with | Timing | Notes |
 |---|---|---|---|
 | Spotify `color-lyrics/v2` (spclient) | the owner's session | line (start per line) or none | what the official clients show; licensed from Musixmatch and others |
-| LRCLIB (`lrclib.net`) | nobody's account: open and keyless | line (LRC); a few records word-level | community database |
+| LRCLIB (`lrclib.net`) | nobody's account: open and keyless | line (LRC); word-level on many well-known songs (`lyricsfile`) | community database |
 | Beautiful Lyrics' server | a Spotify token | syllable | **not used**: another project's private backend |
 | Musixmatch "richsync", Apple Music TTML | their own accounts / tokens | word / syllable | **not used**: not reachable with the owner's Spotify session |
 
@@ -97,9 +97,9 @@ own implementation is tuned against.
 - `GET /api/get?track_name=&artist_name=&album_name=&duration=`: the record whose length is
   within ±2 s. `GET /api/search?track_name=&artist_name=` returns up to 20 candidates.
 - Record: `plainLyrics`, `syncedLyrics` (LRC, `[mm:ss.xx] text` per line), `instrumental`,
-  `hasWordSync`, and `lyricsfile` (a YAML document; word-level timing lives there, under
-  `lines[].words`, for the records that have it). The YAML's exact field names aren't in the
-  docs; see §4.
+  `hasWordSync`, and `lyricsfile`, a YAML document. Records with `hasWordSync: true` time every
+  word there. The docs don't describe the YAML. §4 has what the live check saw, and
+  `markify_lyrics::lyricsfile` reads it.
 - No key. "We require you to identify your client": a `User-Agent` with the application's name,
   version and a link or email. About 45 requests a minute per IP without one, 90 with one.
   A 429 carries `Retry-After`, which clients must honor.
@@ -108,11 +108,16 @@ own implementation is tuned against.
 
 ### Order and privacy
 
-Spotify first: it is the owner's own session and what the official client would show. LRCLIB is
-asked only when Spotify has nothing synced for the track, so a second service hears about a song
-only when it has to (`Chain::enough`, default line timing). Asking LRCLIB for every track, to
-catch the few word-timed records, is one setting away (`enough(SyncKind::Word)`) and is a question
-for the owner (§5).
+Spotify first: it is the owner's own session and what the official client would show. Then
+LRCLIB, for word timing. The chain keeps Spotify's lines unless LRCLIB's are finer and at
+least 60% of them start within 0.7 s of one of Spotify's, so a radio edit or a remaster with
+a longer intro can't replace the right timing with a precise wrong one.
+
+This means LRCLIB hears the title, artist, album and length of every track whose lyrics the
+owner opens. Nothing else goes out: no account, no id, a generic `User-Agent`. Two switches:
+`MARKIFY_LRCLIB=fallback` asks LRCLIB only when Spotify has nothing synced, and
+`MARKIFY_LRCLIB=0` never asks it. Which one should be the default is a question for the owner
+(see the report).
 
 ## 3. Timing when the source only times lines
 
@@ -134,8 +139,43 @@ the fill is soft-edged, and the credit line says when word timing is estimated.
 
 ## 4. What the live check found
 
-See `reports/2026-12-05-lyrics.md` for the run itself.
+`MARKIFY_LIVE=1 cargo run -p markify-lyrics --features live --example live_check`, run
+2026-12-05 against four well-known tracks. It plays nothing, registers no Connect device and
+prints counts and shapes only, never text.
+
+### Spotify
+
+- All four came back `LINE_SYNCED` from Musixmatch, 40 to 60 lines each.
+- No line had a filled `syllables` array and no line had an end time. Spotify's own lyrics
+  give line starts and nothing finer, on every track tried.
+- Both routes work and return the same bytes: librespot's `spclient().get_lyrics` and plain
+  HTTPS with the session's login5 token plus `App-Platform: WebPlayer`.
+- Top-level keys seen: `alternatives`, `capStatus`, `isDenseTypeface`, `isRtlLanguage`,
+  `language`, `lines`, `previewLines`, `provider`, `providerDisplayName`, `providerLyricsId`,
+  `syncLyricsUri`, `syncType`, `translationLanguages`. Line keys: `startTimeMs`, `endTimeMs`,
+  `words`, `syllables`, `transliteratedWords`.
+- The Web API (`api.spotify.com/v1/tracks`) answered 429 all night, so the check carries the
+  four tracks' titles and lengths itself.
+
+### LRCLIB
+
+- All four had an exact match on `/api/get`. Three of the four records had
+  `hasWordSync: true` with real word times in `lyricsfile`. The fourth had line times only.
+- The file's shape: `version: '1.0'`, `metadata` (`title`, `artist`, `album`, `duration_ms`,
+  `instrumental`, `language`), sometimes `plain`, and `lines[]` with `text`, `start_ms`,
+  `end_ms` and `words[]`. A word has `text` (with its trailing space) and `start_ms`. Some
+  records add `end_ms` per word, some don't.
+- No record used inline `<mm:ss.xx>` stamps in `syncedLyrics`. Word timing lives only in the
+  lyricsfile.
+- No field marks a second voice or a background vocal. A trailing `(…)` is the only hint, and
+  the reader turns that into a background line with the words' own times.
+- Quality varies inside one record. On one track, 2 of 49 lines pinned the first word to the
+  line's start and crammed the rest into the last half second, which looks like machine
+  alignment gone wrong. `assemble::plausible` catches that pattern and estimates those lines.
+  I could not listen, so nothing here checks the times against the audio.
+- All three word-timed records passed the same-recording check against Spotify's lines. The
+  line-timed fourth did not, and Spotify's lines were kept for it.
 
 ## 5. Open questions for the owner
 
-Collected in the report.
+Collected in `reports/2026-12-05-lyrics.md`.

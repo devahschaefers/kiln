@@ -429,8 +429,14 @@ impl LyricsView {
             // The wave: lines at and above the focus go now, the ones below
             // follow one after another
             let from = focus.unwrap_or(0);
+            let mut rank = 0;
             for (i, a) in self.anims.iter_mut().enumerate() {
-                let behind = i.saturating_sub(from).min(STAGGER_MAX_LINES);
+                // A background vocal travels with the line it belongs to
+                let own = page.blocks.get(i).is_none_or(|b| b.kind != markify_lyrics::LineKind::Background);
+                if i > from && own {
+                    rank += 1;
+                }
+                let behind = rank.min(STAGGER_MAX_LINES);
                 if behind == 0 {
                     a.offset.target = target;
                     a.pending = None;
