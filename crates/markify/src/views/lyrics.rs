@@ -151,12 +151,9 @@ static SESSION: OnceLock<Arc<Shared<Session>>> = OnceLock::new();
 /// tidied once and not for every song.
 static LIVE: OnceLock<Arc<dyn LyricsSource>> = OnceLock::new();
 
-/// Lyrics come through the owner's session from now on: Spotify's own
-/// first, then LRCLIB. The live start calls this once (`session.rs`); the
-/// session still connects only when something first needs it.
-/// ↓ and ↑ while the lyrics are open: jump to the next sung line, or back to
-/// the start of this one (and from there to the one before). Text without
-/// times scrolls a few lines instead.
+/// j / ↓ and k / ↑ while the lyrics are open: jump to the next sung line, or
+/// back to the start of this one (and from there to the one before). Text
+/// without times scrolls a few lines instead.
 pub fn step_line(forward: bool, cx: &mut App) {
     if let Some(view) = cx.try_global::<ViewSlot>().map(|slot| slot.0.clone()) {
         view.update(cx, |view, cx| {
@@ -166,6 +163,9 @@ pub fn step_line(forward: bool, cx: &mut App) {
     }
 }
 
+/// Lyrics come through the owner's session from now on: Spotify's own
+/// first, then LRCLIB. The live start calls this once (`session.rs`); the
+/// session still connects only when something first needs it.
 pub fn use_session(session: Arc<Shared<Session>>) {
     let _ = SESSION.set(session);
 }
