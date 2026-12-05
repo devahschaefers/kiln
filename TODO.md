@@ -23,8 +23,8 @@ Features and ideas. Milestones live in PLAN.md.
 
 ## From design review round 1, Gemini (Neon), still open
 
-- Row states (N-P1-3): check playing, hover, keyboard cursor and multi-select never share one fill, and dim the cursor in the pane that doesn't have the keyboard.
-- Track rows at wide windows (N-P1-4): cap the row width or give the album column a fixed share, so title, album and duration stay one line for the eye.
+- ~~Row states (N-P1-3): playing, hover, keyboard cursor and multi-select never share one fill; the cursor shows only in the pane with the keyboard.~~ Already so: playing has no ground, hover is ROW, the cursor HOVER_STRONG (page cursor only when the page has the keyboard, queue selection only when the queue has it), several selected the accent tint.
+- Track rows at wide windows (N-P1-4): not changed. At 1440 the content is about 1130 pt, which is the cap Neon suggests; capping wider windows would leave an empty band on the right. Owner's call (see the report).
 - ~~Search field (N-P1-13): an × to clear while there's a query, in place of ⌘F.~~ Done. The caret and focus ring come from the input as before.
 - Songs in your playlists in search (N-P0-5, rest): liked songs lead search now; songs that are only in playlists need the library store.
 - ~~Bar weight (N-P2-2): volume fill quiet at rest (accent on hover), inactive shuffle and repeat a step dimmer than previous and next.~~ Done.
