@@ -671,7 +671,8 @@ impl MarkifyApp {
             .id("now-playing")
             .flex_none()
             .h(px(BAR_HEIGHT))
-            .px(px(16.))
+            // 20: the cover lines up with the sidebar's art above it
+            .px(px(20.))
             .flex()
             .items_center()
             .gap(px(24.))

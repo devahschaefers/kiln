@@ -368,12 +368,12 @@ impl MarkifyApp {
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .when(step.done, |d| d.bg(ca(ACCENT, 0.16)).child(svg().path("icons/check.svg").size(px(14.)).text_color(c(ACCENT))))
-                .when(!step.done, |d| d.border_1().border_color(c(LINE_STRONG)).text_color(c(DIM)).child(format!("{}", i + 1)));
+                .when(!step.done, |d| d.bg(veil(HOVER)).text_color(c(DIM)).child(format!("{}", i + 1)));
             div()
                 .flex()
                 .gap(px(16.))
-                .py(px(14.))
-                .when(i > 0, |d| d.border_t_1().border_color(c(LINE)))
+                // Space between the steps, not rules
+                .py(px(10.))
                 .child(mark)
                 .child(
                     div()
@@ -388,10 +388,10 @@ impl MarkifyApp {
                                 .text_color(if step.done { c(DIM) } else { c(INK) })
                                 .child(step.title.clone()),
                         )
-                        .child(div().text_size(px(13.)).line_height(px(20.)).text_color(c(LABEL)).child(step.detail.clone())),
+                        .child(div().text_size(px(13.)).line_height(px(20.)).text_color(c(QUIET)).child(step.detail.clone())),
                 )
         });
-        let steps_el = div().mt(px(26.)).max_w(px(560.)).flex().flex_col().children(step_rows);
+        let steps_el = div().mt(px(22.)).max_w(px(560.)).flex().flex_col().gap(px(8.)).children(step_rows);
         let note = div()
             .mt(px(22.))
             .max_w(px(560.))
