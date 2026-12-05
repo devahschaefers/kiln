@@ -36,9 +36,16 @@ Features and ideas. Milestones live in PLAN.md.
 ## Lyrics
 
 - Wire the live source when the app has a session: `views::lyrics::set_source(cx, live_source(api))`. See `reports/2026-12-05-lyrics.md`.
-- Keyboard inside the lyrics view: up and down to move between lines, Return to seek.
-- An immersive mode that hides the now-playing bar and shows the cover and title in the view.
+- Look at the view on an awake display: the line handoff, the drift, the bar's fade. All of it was judged from stills.
+- Measure CPU on an awake display at 60 and 120 Hz. If 120 Hz is too dear, hold the view to 60 frames a second while a synced song plays.
+- Keyboard inside the lyrics view: up and down to move between lines, Return to seek. Any key should wake the bar.
+- The bar repeats the cover and title while it shows over a wide lyrics page. Dropping them from the bar is the lead's file and the owner's call.
+- A close button that appears with the bar. Today it is the mic button, `l` or Esc.
+- A quiet "back to the song" pill while the wheel has moved the page away, and a thin scroll thumb for unsynced text.
+- The seek time on a hovered line.
+- Ease the fill and glow to rest on pause instead of freezing them.
 - Translations and romanization. Spotify's reply carries `transliteratedWords` and `translationLanguages`.
-- Glide to the new line after a seek instead of snapping.
 - Duet sides for real songs. LRCLIB's lyricsfile has no voice field today.
 - Check LRCLIB word times by ear on a few songs and tune `assemble::plausible`.
+- Letter spacing for the large type, once GPUI can do it.
+- Screenshots of the lyrics ground are 2 MB each because of the grain. Trade them for JPEG if the repo weight matters more than the gradients.
