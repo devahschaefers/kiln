@@ -18,4 +18,9 @@ pub trait Source: Send + Sync {
     fn album(&self, uri: &str) -> Result<Album>;
     fn artist(&self, uri: &str) -> Result<ArtistPage>;
     fn search(&self, query: &str) -> Result<SearchResults>;
+    /// The owner's personalized playlists (Daily Mixes, Discover Weekly,
+    /// Release Radar...), without tracks. Sources without them return none.
+    fn made_for_you(&self) -> Result<Vec<Playlist>> {
+        Ok(Vec::new())
+    }
 }

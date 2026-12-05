@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/hearth", "crates/markify-core", "crates/markify"]
-default-members = ["crates/hearth", "crates/markify-core", "crates/markify"]
+members = ["crates/hearth", "crates/markify-core", "crates/markify", "crates/markify-cli"]
+default-members = ["crates/hearth", "crates/markify-core", "crates/markify", "crates/markify-cli"]
 
 [workspace.package]
 edition = "2021"

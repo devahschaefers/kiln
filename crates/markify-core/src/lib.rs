@@ -1,11 +1,15 @@
-//! Markify's core, with no UI: the data model, the fixture library, and (in
-//! later milestones) the librespot session, the player and the Web API.
+//! Markify's core, with no UI: the data model, the fixture library, the
+//! queue and player, and the live layer (librespot session, live player
+//! backend, Web API, artwork cache).
 
+pub mod api;
 pub mod fixture;
 pub mod model;
 pub mod player;
 pub mod queue;
+pub mod session;
 pub mod source;
+pub mod token;
 
 pub use model::*;
 pub use source::Source;
