@@ -578,7 +578,13 @@ impl MarkifyApp {
             });
 
         // Nothing loaded: offer the last song played instead of dead controls
-        let resume = if has_track { None } else { self.library.recent.first().cloned() };
+        // (songs queued come first: they're what plays)
+        let queued = !has_track && self.now.manual > 0;
+        let resume = match () {
+            _ if has_track => None,
+            _ if queued => self.now.upcoming.first().cloned(),
+            _ => self.library.recent.first().cloned(),
+        };
         let left = match resume.clone() {
             Some(t) => {
                 let (image, color) = self.cover(&t.album.art, BAR_ART, cx);
@@ -593,7 +599,7 @@ impl MarkifyApp {
                         .rounded(px(8.))
                         .cursor_pointer()
                         .hover(|s| s.bg(c(ROW)))
-                        .on_click(cx.listener(|this, _, _, cx| this.resume_recent(cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| if queued { this.resume(cx) } else { this.resume_recent(cx) }))
                         .child(div().opacity(0.7).child(artwork(image, color, BAR_ART)))
                         .child(
                             div()
@@ -601,8 +607,12 @@ impl MarkifyApp {
                                 .flex_col()
                                 .min_w_0()
                                 .gap(px(3.))
-                                .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child(format!("Resume “{}”", t.name)))
-                                .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(format!("{} · last played", t.artist_names()))),
+                                .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child(if queued { format!("Play “{}”", t.name) } else { format!("Resume “{}”", t.name) }))
+                                .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(format!(
+                                    "{} · {}",
+                                    t.artist_names(),
+                                    if queued { "next in queue" } else { "last played" }
+                                ))),
                         ),
                 )
             }
@@ -902,6 +912,9 @@ impl MarkifyApp {
                 .into_any_element(),
         );
         match &now.track {
+            // Songs queued with nothing loaded start at once, so this is rare;
+            // the queued songs still show below
+            None if now.manual > 0 => children.push(section_label("Nothing playing").into_any_element()),
             None => children.push(
                 div()
                     .pt(px(24.))
@@ -914,38 +927,40 @@ impl MarkifyApp {
             Some(t) => {
                 children.push(section_label("Now playing").into_any_element());
                 children.push(self.queue_row(None, t.clone(), None, cx));
-                if now.manual > 0 {
-                    // "Clear" lives with what it clears, away from the panel's ×
-                    children.push(
-                        section_row()
-                            .child(div().flex_1().child("Next in queue"))
-                            .child(trailing_actions().child(text_action(
-                                "queue-clear",
-                                "Clear",
-                                false,
-                                Box::new(cx.listener(|this, _, _, cx| this.clear_queue(cx))),
-                            )))
-                            .into_any_element(),
-                    );
-                    for (i, t) in now.upcoming.iter().take(now.manual).enumerate() {
-                        children.push(self.queue_row(Some(i), t.clone(), None, cx));
-                    }
-                }
-                let rest: Vec<Track> = now.upcoming.iter().skip(now.manual).cloned().collect();
-                if !rest.is_empty() {
-                    let from = self.context_name(now.context_uri.as_deref());
-                    children.push(section_row().child(div().min_w_0().truncate().child(format!("Next from {from}"))).into_any_element());
-                    // From one album, the label already names it: rows drop the
-                    // repeated cover and artist, and keep only featured artists
-                    let album = now.context_uri.as_deref().filter(|u| u.starts_with("spotify:album:"));
-                    let main = rest[0].artists.first().map(|a| a.uri.clone());
-                    let compact = album.is_some() && rest.iter().all(|t| Some(&t.album.uri) == rest.first().map(|r| &r.album.uri));
-                    for (k, t) in rest.into_iter().enumerate() {
-                        let with = compact.then(|| {
-                            t.artists.iter().filter(|a| Some(&a.uri) != main.as_ref()).map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
-                        });
-                        children.push(self.queue_row(Some(now.manual + k), t, with, cx));
-                    }
+            }
+        }
+        if now.manual > 0 {
+            // "Clear" lives with what it clears, away from the panel's ×
+            children.push(
+                section_row()
+                    .child(div().flex_1().child("Next in queue"))
+                    .child(trailing_actions().child(text_action(
+                        "queue-clear",
+                        "Clear",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| this.clear_queue(cx))),
+                    )))
+                    .into_any_element(),
+            );
+            for (i, t) in now.upcoming.iter().take(now.manual).enumerate() {
+                children.push(self.queue_row(Some(i), t.clone(), None, cx));
+            }
+        }
+        if now.track.is_some() {
+            let rest: Vec<Track> = now.upcoming.iter().skip(now.manual).cloned().collect();
+            if !rest.is_empty() {
+                let from = self.context_name(now.context_uri.as_deref());
+                children.push(section_row().child(div().min_w_0().truncate().child(format!("Next from {from}"))).into_any_element());
+                // From one album, the label already names it: rows drop the
+                // repeated cover and artist, and keep only featured artists
+                let album = now.context_uri.as_deref().filter(|u| u.starts_with("spotify:album:"));
+                let main = rest[0].artists.first().map(|a| a.uri.clone());
+                let compact = album.is_some() && rest.iter().all(|t| Some(&t.album.uri) == rest.first().map(|r| &r.album.uri));
+                for (k, t) in rest.into_iter().enumerate() {
+                    let with = compact.then(|| {
+                        t.artists.iter().filter(|a| Some(&a.uri) != main.as_ref()).map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+                    });
+                    children.push(self.queue_row(Some(now.manual + k), t, with, cx));
                 }
             }
         }
