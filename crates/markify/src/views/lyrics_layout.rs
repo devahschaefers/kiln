@@ -148,6 +148,44 @@ pub fn wrap(edges: &[(f32, f32)], max: f32) -> Vec<usize> {
     best
 }
 
+/// A line that wraps into two rows breaks at its comma, if it has one
+/// near enough the middle: "And the radio, / does it still drift at night?"
+/// reads the way it is sung, where the even split ("And the radio, does /
+/// it still drift at night?") only looks tidy. `pause[i]` says word `i` ends
+/// a phrase. The shorter row keeps at least [`PHRASE_SHARE`] of the line.
+pub fn wrap_phrases(edges: &[(f32, f32)], max: f32, pause: &[bool]) -> Vec<usize> {
+    let rows = wrap(edges, max);
+    if rows.len() != 2 {
+        return rows;
+    }
+    let (start, end) = (edges[0].0, edges[edges.len() - 1].1);
+    let total = end - start;
+    let mut best: Option<(f32, usize)> = None;
+    for at in 1..edges.len() {
+        if !pause.get(at - 1).copied().unwrap_or(false) {
+            continue;
+        }
+        let (first, second) = (edges[at - 1].1 - start, end - edges[at].0);
+        if first > max || second > max || first.min(second) < total * PHRASE_SHARE {
+            continue;
+        }
+        let uneven = (first - second).abs();
+        if best.is_none_or(|(u, _)| uneven < u) {
+            best = Some((uneven, at));
+        }
+    }
+    match best {
+        Some((_, at)) => vec![0, at],
+        None => rows,
+    }
+}
+
+const PHRASE_SHARE: f32 = 0.3;
+
+fn ends_phrase(word: &str) -> bool {
+    word.trim_end_matches(['"', '”', '’', ')']).ends_with([',', ';', ':', '?', '!', '—', '–', '…'])
+}
+
 fn block(line: &Line, synced: bool, estimated: bool, set: &Setting, window: &Window) -> Block {
     let (size, font, row_h, max) = (set.size, set.font.clone(), set.row_h, set.max);
 
@@ -194,7 +232,8 @@ fn block(line: &Line, synced: bool, estimated: bool, set: &Setting, window: &Win
     };
     let edges: Vec<(f32, f32)> = spans.iter().map(|(s, e)| (x_at(*s), x_at(*e))).collect();
 
-    let starts = wrap(&edges, max);
+    let pause: Vec<bool> = pieces.iter().map(|p| ends_phrase(&p.text)).collect();
+    let starts = wrap_phrases(&edges, max, &pause);
     let mut rows = Vec::with_capacity(starts.len());
     for (r, &from) in starts.iter().enumerate() {
         let to = starts.get(r + 1).copied().unwrap_or(pieces.len());
@@ -370,6 +409,31 @@ mod tests {
                 assert!(e[to - 1].1 - e[from].0 <= max + 0.01, "max {max}: row {r}");
             }
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn two_rows_break_at_the_comma() {
+        // Ten words of equal width with gaps: "a b c, d e f g h i j"
+        let edges: Vec<(f32, f32)> = (0..10).map(|i| (i as f32 * 60.0, i as f32 * 60.0 + 50.0)).collect();
+        let mut pause = vec![false; 10];
+        assert_eq!(wrap_phrases(&edges, 400.0, &pause), vec![0, 5], "no comma: the even split");
+        // A comma after the fourth word is near enough the middle
+        pause[3] = true;
+        assert_eq!(wrap_phrases(&edges, 400.0, &pause), vec![0, 4]);
+        // Unless the longer row would no longer fit
+        assert_eq!(wrap_phrases(&edges, 330.0, &pause), vec![0, 5]);
+        // A comma after the first word would strand it
+        let mut pause = vec![false; 10];
+        pause[0] = true;
+        assert_eq!(wrap_phrases(&edges, 500.0, &pause), vec![0, 5]);
+        // Of two commas the one nearer the middle wins
+        pause[3] = true;
+        pause[6] = true;
+        assert_eq!(wrap_phrases(&edges, 500.0, &pause), vec![0, 4]);
+        // One row and three rows are left alone
+        assert_eq!(wrap_phrases(&edges, 1000.0, &pause), vec![0]);
+        assert_eq!(wrap_phrases(&edges, 230.0, &pause).len(), 3);
+        assert!(ends_phrase("radio,") && ends_phrase("night?”") && !ends_phrase("radio"));
     }
 
     #[::core::prelude::v1::test]

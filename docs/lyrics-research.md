@@ -45,27 +45,62 @@ own implementation is tuned against.
 ### Where Markify can do better
 
 - **Scroll.** A CSS smooth scroll moves every line as one rigid block. Markify gives each line
-  its own spring and starts the lines below the active one a few hundredths of a second later
-  each, so the page moves like a wave (Apple Music does this; Beautiful Lyrics doesn't).
+  its own spring and starts the lines below the active one 32 ms later each (the lines above,
+  12 ms), so the page moves like a wave (Apple Music does this; Beautiful Lyrics doesn't).
+- **Depth.** Beautiful Lyrics blurs by distance and stops there. In Markify a line also dims
+  and shrinks with distance, lines already sung sit further back than lines to come, and all
+  three ride the scroll's spring, so a line comes into focus as it arrives.
+- **Handoff.** The next line lights to its unsung tone 250 ms before its first word. Nothing
+  in Beautiful Lyrics tells the eye where to go before the line starts.
 - **Word timing for line-timed lyrics.** Beautiful Lyrics sweeps one gradient across a line-timed
   line at constant speed. Markify estimates when each word is sung (syllables, breaths at commas,
-  the song's own pace; see §3) and fills word by word.
+  the song's own pace; see §3) and fills word by word, with a wider edge and no lift so the
+  page doesn't look surer than it is.
 - **Position.** Interpolated on a monotonic clock between player reports and eased toward the
   player when they drift apart, so the fill never jumps or runs backwards.
-- **Contrast.** The backdrop is darkened toward Flint's ink with a ceiling on its luminance, so
-  white text always clears WCAG contrast, whatever the cover (a white cover stays dark).
+- **Ground.** Blurred copies of the cover average to mud when the cover has two strong colors.
+  Markify takes three distinct colors from the cover in OKLab, caps their lightness at 0.30
+  (white text clears 10:1 on any cover) and floats them as separate pools on a dark field.
+- **The stage.** The now-playing bar fades away after 2.5 s without input and the page takes
+  the whole window, with the cover, title and artist beside the words on a wide window.
 
 ### What GPUI can't do the way a browser does, and the stand-ins
 
-- No blur filter on text → distance from the active line is shown by opacity and a slightly
-  smaller size instead of blur.
+- No blur filter on text → a far line is painted twelve times on two small rings around its
+  place (radius up to 2.4 pt), each copy at the alpha that makes them add up to the line's own.
+  At these radii it reads as a soft focus, not as doubled text.
 - No gradient-clipped text → the fill is painted as the bright text clipped to the sung part,
   with a soft edge made of strips one or two device pixels wide.
-- No text-shadow → the glow is the word painted again around itself at low opacity.
+- No text-shadow → the glow is the whole word painted again on three rings around itself at
+  low opacity, in white with a fifth of the cover's liveliest color.
 - No per-glyph transform → the lift is a y offset per word (per letter for held words); scale is
-  per line, in half-pixel font-size steps.
-- No rotation for images → the backdrop is three blurred copies of the cover (two of them
-  turned), larger than the window, drifting on slow paths and breathing in opacity.
+  per line, in half-point font-size steps.
+- No letter-spacing → display type keeps the font's own tracking. Both critiques asked for
+  tighter tracking at these sizes; it needs per-glyph positioning that would give up kerning.
+- No rotation or radial gradients → each pool of the ground is a 96 px texture of one color
+  with a radial alpha falloff, stretched over more than the window and moved on a slow path
+  (periods 47, 61 and 73 s). A vignette texture and a tile of grain lie over them.
+- A stretched texture's outermost texel blends with its neighbor in the GPU atlas, which showed
+  as a bright seam along the top of the window. Stretched images are drawn one texel larger all
+  round and clipped.
+
+### The values, after two design critiques (2026-12-05)
+
+| Piece | Value |
+|---|---|
+| Line alpha by distance, to come | 0.50 at the focus, then 0.46, 0.36, 0.30, 0.26 |
+| Line alpha by distance, sung | 0.34, 0.30, 0.22, 0.18 |
+| Active line | unsung 0.58, sung 1.0, size 1.04 of resting; far lines 0.97 |
+| Soft focus | 0 for the neighbors, 0.9 pt at two lines, 1.6 at three, 2.4 from four (at 48 pt type) |
+| Fill edge | 0.35 em or 12% of the word, whichever is wider; 0.9 em on estimated lines |
+| Lift | starts 0.010 em low, peaks 0.017 em up at 85%, settles; held letters 1.9 times that |
+| Glow | rings at 0.042, 0.083 and 0.146 em, eight copies each; a word peaks at 35% of a held letter's |
+| Background vocals | 0.72 of the lead size, Medium; resting 0.62 of a lead line, unsung 0.42, sung 0.78 |
+| Leading and gaps | rows 1.12, 0.72 em between lines, measure 780 pt, type 28 to 48 pt |
+| Dots | 0.36 em, 0.26 em apart, breathing 5% every 2.25 s; gaps of 6 s or more dim the lines to 60% |
+| Scroll | spring 1.5 Hz, damping 0.84; anchor at 36% of the height; starts 180 ms early |
+| Line light | on in about 250 ms (2.3 Hz), off in about 500 ms (1.3 Hz) |
+| Ground | OKLab L at most 0.30, pools' chroma 0.045 to 0.095, vignette to #151515 |
 
 ## 2. Sources
 
