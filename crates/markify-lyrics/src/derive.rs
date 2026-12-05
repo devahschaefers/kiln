@@ -96,6 +96,23 @@ pub fn is_spaceless(c: char) -> bool {
     )
 }
 
+/// True for a letter of a script written right to left (Hebrew, Arabic,
+/// Syriac, Thaana, N'Ko and their presentation forms)
+pub fn is_rtl(c: char) -> bool {
+    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
+}
+
+/// True when any of the text is written right to left
+pub fn has_rtl(text: &str) -> bool {
+    text.chars().any(is_rtl)
+}
+
+/// True when the text reads right to left: its first letter is of such a
+/// script (the rule the Unicode bidi algorithm uses for a paragraph)
+pub fn reads_rtl(text: &str) -> bool {
+    text.chars().find(|c| c.is_alphabetic()).is_some_and(is_rtl)
+}
+
 /// One piece of a line: its text, and whether a space came before it
 #[derive(Clone, Debug, PartialEq)]
 pub struct Token {

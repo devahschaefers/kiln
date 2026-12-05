@@ -215,6 +215,10 @@ fn sanitize(lines: &mut Vec<RawLine>, duration_ms: Option<u32>) {
 /// Build the finished lyrics. `duration_ms` is the track's length when known.
 pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
     let Raw { sync, lines: mut raw_lines, provider, language, rtl, instrumental, colors } = raw;
+    // Only Spotify says which way a song reads. For the rest, the lines
+    // say it themselves: most of them start with a right-to-left letter.
+    let worded = raw_lines.iter().filter(|l| l.text.chars().any(char::is_alphabetic)).count();
+    let rtl = rtl || (worded > 0 && raw_lines.iter().filter(|l| crate::derive::reads_rtl(&l.text)).count() * 2 > worded);
     let mut out = Lyrics { sync, lines: Vec::new(), provider, language, rtl, estimated_words: false, instrumental, colors };
 
     // Typographic quotes: at display sizes a straight apostrophe is a stick
@@ -422,6 +426,20 @@ mod tests {
         let mut raw = Raw::new(SyncKind::Line, "test");
         raw.lines = lines.iter().map(|(s, t)| raw_line(*s, t)).collect();
         assemble(raw, Some(200_000))
+    }
+
+    #[test]
+    fn a_song_says_which_way_it_reads() {
+        // No source flag: most lines start with a right-to-left letter
+        let hebrew = line_synced(&[(1000, "אור הבוקר"), (4000, "I count the steps"), (8000, "“נחזור” בדרך הארוכה"), (12000, "♪")]);
+        assert!(hebrew.rtl);
+        // One borrowed line doesn't turn an English song round
+        let english = line_synced(&[(1000, "Morning light"), (4000, "حبيبي"), (8000, "On the window")]);
+        assert!(!english.rtl);
+        // Nothing to go by
+        assert!(!line_synced(&[(1000, "♪ ♪"), (4000, "123")]).rtl);
+        assert!(crate::derive::has_rtl("baby, כל הלילה") && !crate::derive::reads_rtl("baby, כל הלילה"));
+        assert!(!crate::derive::has_rtl("朝の光 and café"));
     }
 
     #[test]

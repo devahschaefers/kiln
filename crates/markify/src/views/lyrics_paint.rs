@@ -290,6 +290,9 @@ fn paint_line(window: &mut Window, cx: &mut App, frame: &Frame, line: &Line, blo
         if emph <= 0.003 || !frame.synced {
             // Not being sung: one tone, the whole row at once
             soft(window, cx, &row.text, &ink, x0, row_top, dim, blur * (1.0 - emph));
+        } else if row.words.is_empty() {
+            // Right-to-left text lights a row at a time (see the layout)
+            soft(window, cx, &row.text, &ink, x0, row_top, bright, 0.0);
         } else {
             paint_row(window, cx, frame, line, row, &ink, x0, row_top, emph, dim, bright, if background { BACKGROUND_GLOW } else { 1.0 });
         }

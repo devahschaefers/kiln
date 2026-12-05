@@ -48,5 +48,6 @@ Features and ideas. Milestones live in PLAN.md.
 - Translations and romanization. Spotify's reply carries `transliteratedWords` and `translationLanguages`.
 - Duet sides for real songs. LRCLIB's lyricsfile has no voice field today.
 - Check LRCLIB word times by ear on a few songs and tune `assemble::plausible`.
+- Word-by-word fill for right-to-left lines (Arabic, Hebrew). Today the whole line lights.
 - Letter spacing for the large type, once GPUI can do it.
 - Screenshots of the lyrics ground are 2 MB each because of the grain. Trade them for JPEG if the repo weight matters more than the gradients.

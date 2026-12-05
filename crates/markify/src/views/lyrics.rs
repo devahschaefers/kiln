@@ -179,7 +179,26 @@ pub fn live_source(spotify: impl SpotifyApi + 'static) -> Arc<dyn LyricsSource> 
     cached(Chain::new(sources).enough(enough()))
 }
 
+/// `MARKIFY_LYRICS_FILE=<file.lrc>`: every song shows this file's lyrics.
+/// For trying a layout, a script or a timing the fixture songs don't have.
+struct FileLyrics(std::path::PathBuf);
+
+impl LyricsSource for FileLyrics {
+    fn name(&self) -> &str {
+        "File"
+    }
+
+    fn fetch(&self, query: &TrackQuery) -> anyhow::Result<Option<Lyrics>> {
+        let text = std::fs::read_to_string(&self.0)?;
+        let raw = markify_lyrics::lrc::parse(&text, "a local file");
+        Ok(Some(markify_lyrics::assemble::assemble(raw, Some(query.duration_ms).filter(|d| *d > 0))))
+    }
+}
+
 fn default_source(fixture: bool) -> Arc<dyn LyricsSource> {
+    if let Some(path) = std::env::var_os("MARKIFY_LYRICS_FILE").filter(|p| !p.is_empty()) {
+        return Arc::new(FileLyrics(path.into()));
+    }
     if fixture {
         let force = std::env::var("MARKIFY_LYRICS_FIXTURE").ok().and_then(|v| Variant::parse(&v));
         return Arc::new(FixtureLyrics { force });

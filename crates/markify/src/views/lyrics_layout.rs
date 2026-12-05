@@ -73,6 +73,7 @@ pub struct WordBox {
 }
 
 pub struct Row {
+    /// Empty for a row that is painted whole (right-to-left text)
     pub words: Vec<WordBox>,
     /// The whole row as one string, for when no word needs its own paint
     pub text: SharedString,
@@ -187,7 +188,21 @@ fn ends_phrase(word: &str) -> bool {
 }
 
 fn block(line: &Line, synced: bool, estimated: bool, set: &Setting, window: &Window) -> Block {
-    let (size, font, row_h, max) = (set.size, set.font.clone(), set.row_h, set.max);
+    let block = block_at(line, synced, estimated, set, set.size, window);
+    let widest = block.rows.iter().map(|r| r.width).fold(0.0, f32::max);
+    if widest > set.max * 1.01 {
+        // One word longer than the measure: this line alone is set smaller
+        let size = (set.size * set.max / widest * 0.99).max(set.size * SMALLEST);
+        return block_at(line, synced, estimated, set, size, window);
+    }
+    block
+}
+
+/// A line with a word too long for the measure shrinks to fit, this far
+const SMALLEST: f32 = 0.4;
+
+fn block_at(line: &Line, synced: bool, estimated: bool, set: &Setting, size: f32, window: &Window) -> Block {
+    let (font, row_h, max) = (set.font.clone(), set.row_h, set.max);
 
     // The words: the line's own, or pieces of its text when it has none
     struct Piece {
@@ -230,7 +245,27 @@ fn block(line: &Line, synced: bool, estimated: bool, set: &Setting, window: &Win
             shaped.x_for_index(i).into()
         }
     };
-    let edges: Vec<(f32, f32)> = spans.iter().map(|(s, e)| (x_at(*s), x_at(*e))).collect();
+    // Right-to-left text is laid out by the shaper, from the other side and
+    // with any Latin in it turned round, so a word's place on the unbroken
+    // line says nothing about its place in a row. Such a line is wrapped by
+    // its words' widths and painted a row at a time, never word by word.
+    let whole = derive::has_rtl(&text);
+    let edges: Vec<(f32, f32)> = if whole {
+        let space: f32 = shape(window, " ".into(), &font, size, Hsla::default()).width().into();
+        let mut x = 0.0;
+        let mut edges = Vec::with_capacity(spans.len());
+        for p in &pieces {
+            if p.space_before && x > 0.0 {
+                x += space;
+            }
+            let w: f32 = shape(window, p.text.clone().into(), &font, size, Hsla::default()).width().into();
+            edges.push((x, x + w));
+            x += w;
+        }
+        edges
+    } else {
+        spans.iter().map(|(s, e)| (x_at(*s), x_at(*e))).collect()
+    };
 
     let pause: Vec<bool> = pieces.iter().map(|p| ends_phrase(&p.text)).collect();
     let starts = wrap_phrases(&edges, max, &pause);
@@ -238,6 +273,12 @@ fn block(line: &Line, synced: bool, estimated: bool, set: &Setting, window: &Win
     for (r, &from) in starts.iter().enumerate() {
         let to = starts.get(r + 1).copied().unwrap_or(pieces.len());
         if from >= to {
+            continue;
+        }
+        let row_text: SharedString = text[spans[from].0..spans[to - 1].1].to_string().into();
+        if whole {
+            let width: f32 = shape(window, row_text.clone(), &font, size, Hsla::default()).width().into();
+            rows.push(Row { width, text: row_text, words: Vec::new() });
             continue;
         }
         let row_x = edges[from].0;
@@ -258,7 +299,6 @@ fn block(line: &Line, synced: bool, estimated: bool, set: &Setting, window: &Win
             }
             words.push(WordBox { index: pieces[i].index, text: pieces[i].text.clone().into(), x: left - row_x, w: right - left, letters });
         }
-        let row_text: SharedString = text[spans[from].0..spans[to - 1].1].to_string().into();
         rows.push(Row { width: edges[to - 1].1 - row_x, text: row_text, words });
     }
     Block { height: row_h * rows.len().max(1) as f32, rows, font, size, row_h, gap: 0.0, side: line.side, kind: line.kind }
