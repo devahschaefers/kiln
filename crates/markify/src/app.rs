@@ -140,7 +140,7 @@ pub struct MarkifyApp {
 
 impl MarkifyApp {
     pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Start { mode, source, make_backend, playback } = start;
+        let Start { mode, source, make_backend, playback, art: art_fetch } = start;
 
         // The player's worker pings this channel on every change
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -211,7 +211,7 @@ impl MarkifyApp {
             told_error: None,
             source,
             player,
-            art: ArtStore::default(),
+            art: ArtStore::with_fetch(art_fetch),
             library: Library::default(),
             route: Route::Home,
             history: Vec::new(),
@@ -242,10 +242,6 @@ impl MarkifyApp {
         #[cfg(feature = "screenshots")]
         crate::dev::pump_frames(window, cx);
         app
-    }
-
-    pub fn set_art_fetcher(&mut self, fetch: art::Fetch) {
-        self.art.fetch = Some(fetch);
     }
 
     fn player_changed(&mut self, cx: &mut Context<Self>) {
@@ -301,7 +297,8 @@ impl MarkifyApp {
             let artists = source.followed_artists();
             let recent = source.recently_played();
             let mixes = source.made_for_you();
-            let liked = source.liked_preview(LIKED_PREVIEW);
+            // A few first (the cover and the count); the rest after
+            let liked = source.liked_preview(LIKED_FIRST);
             (user, playlists, albums, artists, recent, mixes, liked)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
@@ -335,8 +332,10 @@ impl MarkifyApp {
                     Ok(m) => lib.mixes = m,
                     Err(e) => errors.push(("made for you", e)),
                 }
+                let mut more_liked = false;
                 match liked {
                     Ok((count, tracks)) => {
+                        more_liked = count > tracks.len();
                         lib.liked_count = count;
                         lib.liked = tracks;
                     }
@@ -349,10 +348,36 @@ impl MarkifyApp {
                 lib.failed = errors.iter().map(|(what, _)| *what).collect();
                 lib.loaded = true;
                 let retry = lib.problem.as_ref().and_then(Problem::retry_in);
+                if more_liked {
+                    this.load_more_liked(seq, cx);
+                }
                 if let Some(wait) = retry {
                     this.retry_library(wait, cx);
                 }
                 cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The rest of the liked songs' preview (artist pages' "Your liked songs by")
+    fn load_more_liked(&mut self, seq: u64, cx: &mut Context<Self>) {
+        let source = self.source.clone();
+        let task = cx.background_executor().spawn(async move { source.liked_preview(LIKED_PREVIEW) });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.library.seq != seq {
+                    return;
+                }
+                match result {
+                    Ok((count, tracks)) => {
+                        this.library.liked_count = count;
+                        this.library.liked = tracks;
+                        cx.notify();
+                    }
+                    Err(e) => log::warn!("library: more liked songs: {e:#}"),
+                }
             })
             .ok();
         }));
@@ -502,9 +527,28 @@ impl MarkifyApp {
             let px = art::bucket(size);
             let fetch = self.art.fetch.clone();
             let asked = std::time::Instant::now();
+            // Real covers: ask the cache and await its callback (no thread
+            // waits on the network); generated ones are drawn here
+            let pending = match (&art, fetch) {
+                (Art::Urls(_), Some(fetch)) => {
+                    let (tx, rx) = futures::channel::oneshot::channel();
+                    let done: art::Done = Box::new(move |img| {
+                        let _ = tx.send(img);
+                    });
+                    Some((fetch(&art, px, done), rx))
+                }
+                _ => None,
+            };
             let task = cx.background_executor().spawn({
                 let art = art.clone();
-                async move { art::decode(&art, px, fetch.as_ref()) }
+                async move {
+                    let rgba = match pending {
+                        Some((Some(now), _)) => Some(art::fitted(&now, px)),
+                        Some((None, later)) => later.await.ok().flatten().map(|img| art::fitted(&img, px)),
+                        None => art::generated(&art, px),
+                    };
+                    art::decode(rgba)
+                }
             });
             cx.spawn(async move |this, cx| {
                 let decoded: Decoded = task.await;
@@ -607,6 +651,9 @@ impl MarkifyApp {
 
 /// How many liked songs the library keeps at hand
 pub const LIKED_PREVIEW: usize = 500;
+/// How many liked songs the first load reads (the Liked Songs cover needs four
+/// distinct albums)
+pub const LIKED_FIRST: usize = 24;
 /// Songs listed on the search page
 pub const SEARCH_TRACKS: usize = 8;
 
