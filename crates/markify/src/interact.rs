@@ -30,6 +30,14 @@ pub(crate) fn editable_rows(picked: Vec<usize>, editable: usize) -> Vec<usize> {
     picked.into_iter().filter(|&i| i < editable).collect()
 }
 
+/// Spotify's songs, or when it fails the ones the mirror stored (if any)
+pub(crate) fn or_stored<T>(fresh: anyhow::Result<Vec<T>>, stored: impl FnOnce() -> Option<Vec<T>>) -> anyhow::Result<Vec<T>> {
+    match fresh {
+        Ok(v) => Ok(v),
+        Err(e) => stored().filter(|v| !v.is_empty()).ok_or(e),
+    }
+}
+
 /// Queueing from nothing starts the songs just placed: ⌥↩ puts them at
 /// the front, ⇧↩ only when nothing was queued before them
 pub(crate) fn starts_with_placed(placement: Placement, manual: usize) -> bool {
@@ -403,6 +411,7 @@ impl MarkifyApp {
     /// tracks load first when the page isn't open
     pub fn place_collection(&mut self, route: Route, placement: Placement, cx: &mut Context<Self>) {
         let source = self.source.clone();
+        let mirror = self.mirror.as_ref().map(|m| m.source.clone());
         let context = match &route {
             Route::Album(u) | Route::Artist(u) | Route::Playlist(u) => Some(u.clone()),
             _ => None,
@@ -410,7 +419,10 @@ impl MarkifyApp {
         let task = cx.background_executor().spawn(async move {
             match route {
                 Route::Album(uri) => source.album(&uri).map(|a| a.tracks),
-                Route::Playlist(uri) => source.playlist(&uri).map(|p| p.tracks),
+                // As opening it does: the mirror's songs when Spotify won't refresh it
+                Route::Playlist(uri) => {
+                    or_stored(source.playlist(&uri).map(|p| p.tracks), || mirror.and_then(|m| m.stored_playlist(&uri)).map(|p| p.tracks))
+                }
                 Route::Artist(uri) => source.artist(&uri).map(|a| a.top_tracks),
                 _ => Ok(Vec::new()),
             }
@@ -780,6 +792,16 @@ mod queue_start_tests {
         let s = wait_for(&player, |s| s.upcoming.len() == 3);
         assert_eq!(s.editable, 2, "2 and 3 are ahead; 0 is the wrap back to the start");
         player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn a_playlist_spotify_wont_refresh_plays_from_the_mirror() {
+        use super::or_stored;
+        let fail = || Err(anyhow::anyhow!("offline"));
+        assert_eq!(or_stored(fail(), || Some(vec![1, 2])).unwrap(), vec![1, 2]);
+        assert!(or_stored::<i32>(fail(), || Some(vec![])).is_err(), "nothing stored: Spotify's error");
+        assert!(or_stored::<i32>(fail(), || None).is_err());
+        assert_eq!(or_stored(Ok(vec![3]), || Some(vec![1])).unwrap(), vec![3]);
     }
 
     #[test]
