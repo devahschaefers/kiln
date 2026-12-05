@@ -415,6 +415,26 @@ impl MarkifyApp {
                 )
         });
         let steps_el = div().mt(px(22.)).max_w(px(560.)).flex().flex_col().gap(px(8.)).children(step_rows);
+        // One command does every step that's left: it asks for the key, then
+        // waits while you pair
+        let command = div()
+            .mt(px(18.))
+            .max_w(px(560.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(div().text_size(px(13.)).text_color(c(LABEL)).child("In Terminal, in the Markify folder:"))
+            .child(
+                div()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(8.))
+                    .bg(veil(HOVER))
+                    .font_family(hearth::theme::MONO)
+                    .text_size(px(12.5))
+                    .text_color(c(INK))
+                    .child("cargo run -p markify-cli -- playback setup"),
+            );
         let note = div()
             .mt(px(22.))
             .max_w(px(560.))
@@ -423,14 +443,22 @@ impl MarkifyApp {
             .gap(px(8.))
             .text_size(px(12.5))
             .text_color(c(META))
-            .child(svg().path("icons/info.svg").size(px(14.)).text_color(c(META)))
-            .child("Markify never plays on, or takes over, your other devices.");
+            .child(svg().path("icons/info.svg").size(px(14.)).flex_none().text_color(c(META)))
+            // Pairing is the one exception: choosing Markify moves what's playing
+            .child("Pairing moves what's playing to Markify once, at volume 0. Markify never takes over your other devices.");
         let back = text_action("setup-back", "Back to your library", true, Box::new(cx.listener(|this, _, _, cx| this.go_back(cx))))
             .ml(px(-BUTTON_PAD))
             .mt(px(18.));
         self.page_frame(
             "page-setup",
-            vec![header.into_any_element(), intro.into_any_element(), steps_el.into_any_element(), note.into_any_element(), back.into_any_element()],
+            vec![
+                header.into_any_element(),
+                intro.into_any_element(),
+                steps_el.into_any_element(),
+                command.into_any_element(),
+                note.into_any_element(),
+                back.into_any_element(),
+            ],
             vec![],
             vec![],
             None,
