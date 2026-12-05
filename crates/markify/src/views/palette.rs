@@ -242,7 +242,7 @@ impl MarkifyApp {
         };
         out.push(collection("Playlist", "Liked Songs".into(), None, None, Route::Playlist(LIKED_SONGS.into())));
         for p in self.library.playlists.iter().chain(&self.library.mixes) {
-            let mine = p.owner == "You" || self.library.user.as_ref().is_some_and(|u| u.name == p.owner);
+            let mine = self.is_mine(p);
             let owner = (!mine).then(|| p.owner.clone());
             out.push(collection("Playlist", p.name.clone(), owner, Some(p.art.clone()), Route::Playlist(p.uri.clone())));
         }

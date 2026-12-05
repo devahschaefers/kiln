@@ -438,6 +438,8 @@ impl MarkifyApp {
             None => left,
         };
         let idle = !has_track;
+        // Nothing playing and nothing to resume: the transport has nothing to act on
+        let dead = idle && resume.is_none() && self.page_tracks().is_none();
 
         let center = div()
             .flex()
@@ -453,18 +455,21 @@ impl MarkifyApp {
                     .items_center()
                     .gap(px(14.))
                     .child(
-                        toggle_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle)
-                            .when(idle, |d| d.opacity(0.35))
-                            .on_click(cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle)))),
+                        (if dead { inert_button("bar-shuffle", "icons/shuffle.svg", 32.) } else { toggle_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle) })
+                            .when(idle && !dead, |d| d.opacity(0.35))
+                            .on_click(cx.listener(|this, _, _, _| {
+                                if this.now.track.is_some() || !this.library.recent.is_empty() {
+                                    this.send(Command::Shuffle(!this.now.shuffle))
+                                }
+                            })),
                     )
                     .child(
-                        transport_button("bar-prev", "icons/previous-fill.svg", 32., false)
-                            .when(idle, |d| d.opacity(0.35))
+                        (if dead { inert_button("bar-prev", "icons/previous-fill.svg", 32.) } else { transport_button("bar-prev", "icons/previous-fill.svg", 32., false) })
+                            .when(idle && !dead, |d| d.opacity(0.35))
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))),
                     )
                     .child(
-                        play_button("bar-play", now.playing, 36.)
-                            .when(idle && resume.is_none(), |d| d.bg(c(LINE_STRONG)).opacity(0.6))
+                        (if dead { inert_play_button("bar-play", 36.) } else { play_button("bar-play", now.playing, 36.) })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.now.track.is_none() {
                                     this.resume(cx);
@@ -474,19 +479,27 @@ impl MarkifyApp {
                             })),
                     )
                     .child(
-                        transport_button("bar-next", "icons/next-fill.svg", 32., false)
-                            .when(idle, |d| d.opacity(0.35))
+                        (if dead { inert_button("bar-next", "icons/next-fill.svg", 32.) } else { transport_button("bar-next", "icons/next-fill.svg", 32., false) })
+                            .when(idle && !dead, |d| d.opacity(0.35))
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Next))),
                     )
                     .child(
-                        toggle_button(
-                            "bar-repeat",
-                            if now.repeat == Repeat::One { "icons/repeat-1.svg" } else { "icons/repeat.svg" },
-                            32.,
-                            now.repeat != Repeat::Off,
-                        )
-                        .when(idle, |d| d.opacity(0.35))
-                        .on_click(cx.listener(|this, _, _, _| this.send(Command::Repeat(this.now.repeat.cycle())))),
+                        (if dead {
+                            inert_button("bar-repeat", "icons/repeat.svg", 32.)
+                        } else {
+                            toggle_button(
+                                "bar-repeat",
+                                if now.repeat == Repeat::One { "icons/repeat-1.svg" } else { "icons/repeat.svg" },
+                                32.,
+                                now.repeat != Repeat::Off,
+                            )
+                        })
+                        .when(idle && !dead, |d| d.opacity(0.35))
+                        .on_click(cx.listener(|this, _, _, _| {
+                                if this.now.track.is_some() || !this.library.recent.is_empty() {
+                                    this.send(Command::Repeat(this.now.repeat.cycle()))
+                                }
+                            })),
                     ),
             )
             .child(
@@ -498,8 +511,9 @@ impl MarkifyApp {
                     .text_size(px(11.5))
                     .font_features(tabular())
                     .text_color(c(QUIET))
-                    // Nothing loaded: keep the bar's height, but show no empty track
-                    .when(!has_track, |d| d.invisible())
+                    // Nothing loaded: no empty track, and out of the flow so
+                    // the buttons sit on the bar's centre line
+                    .when(!has_track, |d| d.invisible().absolute())
                     .child(div().w(px(40.)).flex().justify_end().child(if has_track { fmt_duration(position) } else { String::new() }))
                     .child(
                         div()
@@ -542,10 +556,19 @@ impl MarkifyApp {
             .justify_end()
             .gap(px(8.))
             .child(
-                transport_button("bar-lyrics", "icons/mic-vocal.svg", 32., self.lyrics_open).on_click(cx.listener(|this, _, _, cx| {
-                    this.lyrics_open = !this.lyrics_open;
-                    cx.notify();
-                })),
+                // No song, no lyrics
+                (if !has_track && !self.lyrics_open {
+                    inert_button("bar-lyrics", "icons/mic-vocal.svg", 32.)
+                } else {
+                    transport_button("bar-lyrics", "icons/mic-vocal.svg", 32., self.lyrics_open)
+                })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.now.track.is_none() && !this.lyrics_open {
+                            return;
+                        }
+                        this.lyrics_open = !this.lyrics_open;
+                        cx.notify();
+                    })),
             )
             .child(
                 transport_button("bar-queue", "icons/list-music.svg", 32., self.queue_open || self.queue_spring.is_some())
@@ -1061,3 +1084,4 @@ impl MarkifyApp {
 pub fn bounds_probe(cell: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl IntoElement {
     canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {}).absolute().inset_0()
 }
+

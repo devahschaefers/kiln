@@ -312,7 +312,7 @@ impl MarkifyApp {
                 .child(ghost(26., 26.).rounded(px(4.)))
                 .child(ghost([96., 120., 80., 108., 72., 116., 90., 100., 84.][i], 8.))
         });
-        breathing("sidebar-ghost", div().flex().flex_col().children(rows))
+        breathing("sidebar-ghost", div().flex().flex_col().gap(px(2.)).children(rows))
     }
 
     /// Home with nothing saved yet
