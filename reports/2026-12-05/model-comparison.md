@@ -40,6 +40,20 @@ of missing states for round 2 (305 lines, about 46 KB).
 was tighter, with a better sense of what to leave out. Both reviews went to the UI lead, which reports
 back which of Neon's claims hold up.
 
+**The UI lead's check (04:0x, head 12e3163):**
+- **None of Neon's claims turned out wrong.**
+- Five were still real and were fixed tonight because of Neon's review:
+  - Clear visibility (72cbaf1)
+  - search putting the owner's own liked songs first (29ec80b)
+  - the scrubber sliver at 0:00
+  - back and forward navigation (b8a67c7)
+  - the Popular list on artist pages (ef2121f)
+- The rest had already been fixed between the screenshots and the review, mostly from Opus's earlier review.
+- What Neon got wrong was taste, not facts: hairline rules (against Flint's whitespace style), and a
+  suggestion to drop a Home row.
+- **Updated verdict:** for design review, Neon was at least as accurate as Opus and had more unique finds.
+  Opus was more concise and more in tune with Flint's restraint. Running both was worth it.
+
 ## 2. Full-screen Now Playing view (a hard standalone build)
 
 Started 03:05, identical brief. Neon (xhigh) on the Mac → `night/2026-12-05-nowplaying-neon`, screenshots
@@ -51,12 +65,60 @@ would have stopped to ask for approvals overnight.
 Its worktree has moved to inside its workspace (`~/.t3/scratch/…/markify-nowplaying-neon`) and it was restarted.
 When comparing the two, count Neon's working time from 03:40.
 
-**Gemini 4 Neon:** _pending_
+**Gemini 4 Neon:** done at about 04:40, about 60 minutes of real work after the 03:40 restart. Head `67207bf`.
+- **Layout:** symmetric and centred. A 408 pt cover, centred title, then artist · album, a seek line and
+  the transport.
+- **Up next:** a horizontal row of three songs along the bottom.
+- **Top right:** a "Lyrics" label with its key hint `L` (very Flint) and a collapse icon.
+- **Background:** dithered and two-layered, with a WCAG contrast clamp. In the vivid-cover shot it reads
+  almost neutral: the cover's tint barely shows.
+- **Track change:** a 650 ms cross-fade.
+- **Ambient mode:** after 3 s.
+- **Checks:** 8 new unit tests (contrast, hue, blur, drift overscan, geometry, easing). Build, tests and
+  clippy are clean.
+- **Instruction-following:** it did **not** merge the latest integration branch (still based on 67be8fb),
+  so landing it costs more. It touched 5 shared files (+72/−11), the same as Opus.
 
-**Opus 5.5:** _pending_
+**Opus 5.5:** done at 03:52, about 47 minutes in. Head `f6ae911` on `night/2026-12-05-nowplaying-opus`.
+- **Layout:** a large centred cover (498 pt) with title, artist · album, a seek line and the transport.
+  "Playing from" sits top left and the next three songs bottom right.
+- **Background:** made from the cover and drifting. A test checks that text stays readable on any cover.
+- **Track change:** the cover cross-fades in 0.75 s and the background in 1.8 s, and the next song's art
+  is loaded ahead of time.
+- **Ambient mode:** after 3 s without input the controls fade out. `F`/esc toggle the view, `L` hands
+  over to lyrics.
+- It merged the latest integration branch itself, so the build, tests and clippy pass on the merged result.
+- It touched only a few lines outside its own files and listed 8 honest limits and questions.
+- I checked its view and ambient screenshots myself (Linux renderer): clean, calm, Flint-like.
 
-**Verdict:** _pending_ (an independent Opus verifier will build, test and screenshot both before
-one is chosen or the best of both merged)
+**Verdict (independent Opus judge on lemonstuff, built and rendered both): Opus won this one.**
+
+| | Opus (A) | Neon (B) |
+|---|---|---|
+| Visual quality | **8** | 7 |
+| Motion design | **8** | 6 |
+| Spec fit | 7.5 | **8** |
+| Code and safety | **8** | 7 |
+| Integration cost (10 = free) | **9** | 5 |
+
+- **Opus:** it lands with one trivial conflict and passes all 125 tests on the current integration branch.
+  - Its background carries more of the cover while staying dark.
+  - Its whole column moves together in ambient mode.
+  - One real bug: navigating (⌘F, ⌘L, ⌘1) leaves the view covering the new page.
+- **Neon:** it **doesn't compile** on the current integration branch, with 4 errors from the changed cover
+  API and a renamed command. That's because it never merged the integration branch, which was an
+  instruction-following miss.
+  - Its background goes nearly grey on dark covers.
+  - Its title slides through the artist line in every ambient transition.
+  - But it had **more of the spec's "hidden power"**: drag scrubbing, a right-click menu on the cover,
+    toasts over the view, navigation that closes the view, hiding "Playing from" when it's the song's own
+    album, a jitter threshold, and a Resume state.
+- **Result:** Opus's view is the base. Six of Neon's interaction details are being ported onto it by the
+  Opus agent. Takeaway: on a large build, Opus was the more reliable engineer, and Neon the better
+  source of product ideas.
+- **Outcome:** Opus ported all six Neon ideas (fe0704b). The Mac verifier passed it with every claim
+  holding up and real macOS renders. The lead merged it into night/2026-12-05 as **08e3acb**, with
+  merge-time fixes in 40d6b25.
 
 ## 3. Lyrics design critique (10 lyrics screenshots vs Beautiful Lyrics + spec)
 
@@ -84,3 +146,46 @@ with the song's loudness needs decoded audio, which Soloist won't provide. Forwa
 right away.
 
 **Verdict:** _pending_
+
+## 4. Design review round 2 (34 current screenshots at 26310cc, after the round-1 fixes)
+
+Started at about 04:15 with an identical brief (`/private/tmp/claude-501/round2-brief.md`), read only. Neon (xhigh) →
+`neon-reviews/round-2-neon.md` inside its workspace, so no approval stall this time. Opus 5.5 (high) →
+`_reviews/round-2/review-opus.md`. The real-data screenshots with friends' names in playlist titles were
+kept out; only the cropped live album page was included.
+
+**Gemini 4 Neon:** done at 04:13, **before Opus** (about 04:30). No harness stall this time.
+- Its 8 regressions overlap with Opus on the "E" gap, the duplicated song counts in the library list and
+  the floating "/" hint.
+- **It found functional bugs by reading the code that Opus missed:**
+  - **P0-1:** the new back/forward chevrons sit mostly *under* the window drag band (`root.rs:95-110`),
+    so clicking them drags the window. They also scroll away with the page.
+  - **P0-2:** "Resume ‘Tide’" in the idle bar plays the row under the cursor instead of Tide, because
+    `resume()` prefers `sel.cursor`.
+  - **P0-3:** the progress and volume bars are click-only, with no drag.
+  - The Liked Songs mosaic loses its rounded corners, because GPUI's overflow clipping doesn't round
+    child images.
+  - The unfocused queue panel lost its bottom fade.
+  - The sidebar loading ghosts are offset 4 pt from the real rows.
+- It also covers Home density, ⌘K alignment, the states audit, and time estimates for each top-5 item.
+- **The lead checked its claims against the code: all three functional bugs were real** and are fixed in
+  c2a9088. The other items were real too and are fixed in 6f12df7: mosaic corners, facts truncation,
+  queue fade, ghost offset, ⌘K alignment and Home density. **Again, none of Neon's claims were wrong.**
+
+**Opus 5.5:** done at about 04:30 (about 15 minutes).
+- Verdict: every round-1 P0 is really fixed, and the main screens read as Flint.
+- It lists 6 regressions or new seams:
+  - a gap in the header facts line
+  - a hard top edge on the playing bar
+  - two different Liked Songs covers
+  - the "E" mark drifting away from short titles (it found the cause in the code)
+  - the library toolbar shifting between tabs
+  - a `quiet_button` name clash with Flint's widget
+- Also dead ends in the states and 5 motion ideas that GPUI can do.
+- It was careful about what it couldn't see in the shots, and it skipped items fixed after the screenshot
+  head. Forwarded to the lead right away.
+
+**Verdict:** **Neon won round 2.** It was faster (04:13 vs about 04:30) and found three real, user-facing
+functional bugs that Opus missed: back/forward buttons that drag the window, Resume playing the wrong
+song, and sliders that can't be dragged. Every claim held up. Opus contributed the state-screen dead
+ends and the Liked Songs cover inconsistency. Both were worth running, but Neon carried the round.
