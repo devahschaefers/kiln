@@ -168,6 +168,15 @@ impl MarkifyApp {
         let player = Player::start(make_backend, move || {
             let _ = tx.unbounded_send(());
         });
+        // On quit, stop playback and drop the engine (a Soloist process
+        // must not outlive the app)
+        cx.on_app_quit(|this, _| {
+            if !this.player.shutdown(Duration::from_secs(2)) {
+                log::warn!("the player didn't stop within 2 s of quitting");
+            }
+            async {}
+        })
+        .detach();
         let mut tasks = Vec::new();
         tasks.push(cx.spawn(async move |this, cx| {
             while rx.next().await.is_some() {
@@ -673,7 +682,8 @@ impl MarkifyApp {
             Playback::Ready => true,
             Playback::NeedsSetup { reason, .. } => {
                 let reason = reason.clone();
-                self.show_toast_with(reason, ToastAction::SetUp, cx);
+                // A toast is a line, not a sentence: no full stop
+                self.show_toast_with(reason.trim_end_matches('.').to_string(), ToastAction::SetUp, cx);
                 false
             }
         }

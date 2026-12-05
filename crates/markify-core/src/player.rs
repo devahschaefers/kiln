@@ -137,6 +137,8 @@ enum Input {
 pub struct Player {
     tx: Sender<Input>,
     state: Arc<Mutex<PlayerState>>,
+    /// Hears once the worker has stopped and dropped its backend
+    stopped: Arc<Mutex<Receiver<()>>>,
 }
 
 impl Player {
@@ -153,14 +155,27 @@ impl Player {
             let _ = events.send(Input::Backend(e));
         });
         let worker_state = state.clone();
+        let (stopped_tx, stopped) = channel();
         std::thread::Builder::new()
             .name("markify-player".into())
             .spawn(move || {
                 let backend = make_backend(sink);
-                Worker { backend, queue: Queue::new(seed()), undo: Vec::new(), state: worker_state, on_change: Box::new(on_change) }.run(rx)
+                // run() takes the worker, so the backend is dropped (an engine
+                // process stopped) before this says so
+                Worker { backend, queue: Queue::new(seed()), undo: Vec::new(), state: worker_state, on_change: Box::new(on_change) }.run(rx);
+                let _ = stopped_tx.send(());
             })
             .expect("spawn player");
-        Player { tx, state }
+        Player { tx, state, stopped: Arc::new(Mutex::new(stopped)) }
+    }
+
+    /// Stop playback and drop the backend, waiting up to `wait` for it.
+    /// The app calls this on quit, so an engine process doesn't outlive
+    /// it. True when the backend is gone.
+    pub fn shutdown(&self, wait: Duration) -> bool {
+        self.send(Command::Shutdown);
+        let stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        stopped.recv_timeout(wait).is_ok()
     }
 
     pub fn send(&self, command: Command) {
@@ -615,5 +630,49 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert!(player.state().error.is_some());
         player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn shutdown_drops_the_backend_before_returning() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Watched(SimBackend, Arc<AtomicBool>);
+        impl Drop for Watched {
+            fn drop(&mut self) {
+                self.1.store(true, Ordering::SeqCst);
+            }
+        }
+        impl Backend for Watched {
+            fn load(&mut self, track: &Track, play: bool, position_ms: u32) {
+                self.0.load(track, play, position_ms)
+            }
+            fn preload(&mut self, track: &Track) {
+                self.0.preload(track)
+            }
+            fn play(&mut self) {
+                self.0.play()
+            }
+            fn pause(&mut self) {
+                self.0.pause()
+            }
+            fn seek(&mut self, position_ms: u32) {
+                self.0.seek(position_ms)
+            }
+            fn stop(&mut self) {
+                self.0.stop()
+            }
+            fn set_volume(&mut self, volume: f32) {
+                self.0.set_volume(volume)
+            }
+            fn tick(&mut self) {
+                self.0.tick()
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = dropped.clone();
+        let player = Player::start(move |sink| Box::new(Watched(SimBackend::new(sink), flag)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: vec![track(0, 60_000)], index: 0 });
+        wait_for(&player, |s| s.playing);
+        assert!(player.shutdown(Duration::from_secs(2)));
+        assert!(dropped.load(Ordering::SeqCst));
     }
 }

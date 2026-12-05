@@ -1,7 +1,8 @@
 //! ⌘K: one field that reaches everything. Every playlist, saved album and
 //! followed artist, the pages, and every player and queue command. ↩ runs
-//! the highlighted entry; on a playlist, album or artist ⌥↩ plays it next
-//! and ⇧↩ adds it to the queue.
+//! the highlighted entry; on a playlist, album, artist or liked song ⌥↩
+//! plays it next and ⇧↩ adds it to the queue. Every query ends with
+//! "Search Spotify for …", on to the catalog.
 
 use crate::app::*;
 use crate::interact::*;
@@ -21,7 +22,7 @@ const LIMIT: usize = 10;
 const PER_GROUP: usize = 3;
 /// The order of the groups, and their labels
 const GROUPS: &[(&str, &str)] =
-    &[("Playlist", "Playlists"), ("Album", "Albums"), ("Artist", "Artists"), ("Page", "Go to"), ("Command", "Commands")];
+    &[("Playlist", "Playlists"), ("Album", "Albums"), ("Artist", "Artists"), ("Song", "Liked songs"), ("Page", "Go to"), ("Command", "Commands")];
 
 /// A match a person would recognize: at most two pieces, or every piece
 /// starting a word ("lnd" in Late Night Drive), not letters strewn through
@@ -67,6 +68,8 @@ pub struct PaletteItem {
     pub art: Option<Art>,
     /// A collection: ⌥↩ / ⇧↩ queue it
     pub route: Option<Route>,
+    /// A song: ⌥↩ / ⇧↩ queue it
+    pub track: Option<Track>,
     pub run: MenuAction,
 }
 
@@ -156,6 +159,7 @@ impl MarkifyApp {
             hint,
             art: None,
             route: None,
+            track: None,
             run,
         };
         let playing = self.now.playing;
@@ -219,6 +223,7 @@ impl MarkifyApp {
             hint,
             art: None,
             route: None,
+            track: None,
             run: Rc::new(move |this, _, cx| this.navigate(route.clone(), cx)),
         };
         out.push(page("icons/house.svg", "Home", Route::Home, Some("⌘1")));
@@ -233,12 +238,13 @@ impl MarkifyApp {
             hint: Some("⌘F"),
             art: None,
             route: None,
+            track: None,
             run: Rc::new(|this, w, cx| this.focus_search(w, cx)),
         });
 
         let collection = |kind: &'static str, title: String, subtitle: Option<String>, art: Option<Art>, route: Route| {
             let r = route.clone();
-            PaletteItem { kind, icon: "", title, subtitle, hint: None, art, route: Some(route), run: Rc::new(move |this, _, cx| this.navigate(r.clone(), cx)) }
+            PaletteItem { kind, icon: "", title, subtitle, hint: None, art, route: Some(route), track: None, run: Rc::new(move |this, _, cx| this.navigate(r.clone(), cx)) }
         };
         out.push(collection("Playlist", "Liked Songs".into(), None, None, Route::Playlist(LIKED_SONGS.into())));
         for p in self.library.playlists.iter().chain(&self.library.mixes) {
@@ -252,7 +258,46 @@ impl MarkifyApp {
         for a in &self.library.artists {
             out.push(collection("Artist", a.name.clone(), None, Some(a.art.clone()), Route::Artist(a.uri.clone())));
         }
+        // Liked songs: local, so instant. ↩ plays Liked Songs from that song
+        for (i, t) in self.library.liked.iter().enumerate() {
+            out.push(PaletteItem {
+                kind: "Song",
+                icon: "",
+                title: t.name.clone(),
+                subtitle: Some(t.artist_names()),
+                hint: None,
+                art: Some(t.album.art.clone()),
+                route: None,
+                track: Some(t.clone()),
+                run: Rc::new(move |this, _, cx| {
+                    let liked = this.library.liked.clone();
+                    this.play_tracks(Some(LIKED_SONGS.into()), liked, i, cx);
+                }),
+            });
+        }
         out
+    }
+
+    /// The last row of every query: on to Spotify's catalog
+    fn palette_search_row(&self, query: &str) -> PaletteItem {
+        let q = query.trim().to_string();
+        PaletteItem {
+            kind: "Search",
+            icon: "icons/search.svg",
+            title: format!("Search Spotify for “{q}”"),
+            subtitle: None,
+            hint: None,
+            art: None,
+            route: None,
+            track: None,
+            run: Rc::new(move |this, window, cx| {
+                this.focus_search(window, cx);
+                let input = this.search.input.clone();
+                let q = q.clone();
+                input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                this.run_search(q, cx);
+            }),
+        }
     }
 
     /// The selection, or the page on screen, to the front or back of the queue
@@ -265,6 +310,7 @@ impl MarkifyApp {
             hint: Some(hint),
             art: None,
             route: None,
+            track: None,
             run,
         };
         let selected = self.selected_tracks();
@@ -306,6 +352,7 @@ impl MarkifyApp {
                     hint: None,
                     art: Some(art.clone()),
                     route: Some(route.clone()),
+                    track: None,
                     run: Rc::new(move |this, _, cx| this.navigate(r.clone(), cx)),
                 }
             })
@@ -324,7 +371,8 @@ impl MarkifyApp {
             let mut out: Vec<PaletteRow> = context.into_iter().map(|e| row(here, e, vec![])).collect();
             let recent = self.palette_recent();
             if recent.is_empty() {
-                out.extend(entries.iter().filter(|e| e.kind == "Playlist").take(4).cloned().map(|e| row("Playlists", e, vec![])));
+                let here = Some(self.route.clone());
+                out.extend(entries.iter().filter(|e| e.kind == "Playlist" && e.route != here).take(4).cloned().map(|e| row("Playlists", e, vec![])));
             } else {
                 out.extend(recent.into_iter().map(|e| row("Recent", e, vec![])));
             }
@@ -349,14 +397,15 @@ impl MarkifyApp {
             out.push(row("Top result", item, m));
         }
         let rest: Vec<_> = rest.collect();
-        for (kind, group) in GROUPS {
+        'groups: for (kind, group) in GROUPS {
             for (_, item, m) in rest.iter().filter(|e| e.1.kind == *kind).take(PER_GROUP) {
                 if out.len() >= LIMIT {
-                    return out;
+                    break 'groups;
                 }
                 out.push(row(group, item.clone(), m.clone()));
             }
         }
+        out.push(row("Spotify", self.palette_search_row(query), vec![]));
         out
     }
 
@@ -365,9 +414,19 @@ impl MarkifyApp {
         let results = self.palette_results(&p.query);
         let Some(item) = results.into_iter().nth(p.selected).map(|r| r.item) else { return };
         self.close_overlays(window, cx);
-        match (placement, &item.route) {
-            (Placement::Now, _) | (_, None) => (item.run)(self, window, cx),
-            (placement, Some(route)) => self.place_collection(route.clone(), placement, cx),
+        match (placement, &item.route, &item.track) {
+            (Placement::Now, _, _) => (item.run)(self, window, cx),
+            (placement, Some(route), _) => self.place_collection(route.clone(), placement, cx),
+            (placement, None, Some(t)) => self.place_tracks(vec![t.clone()], placement, None, cx),
+            // ⌥↩ / ⇧↩ on a command row: what's in front of you (the
+            // selection or the page), whichever row is highlighted
+            (placement, None, None) => {
+                let (_, context) = self.palette_context();
+                let i = if placement == Placement::Next { 0 } else { 1 };
+                if let Some(entry) = context.into_iter().nth(i) {
+                    (entry.run)(self, window, cx);
+                }
+            }
         }
     }
 
@@ -418,6 +477,7 @@ impl MarkifyApp {
             };
             let run = item.run.clone();
             let route = item.route.clone();
+            let track = item.track.clone();
             rows.push(
                 div()
                     .id(("palette-item", i))
@@ -434,9 +494,11 @@ impl MarkifyApp {
                     .on_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
                         let m = ev.modifiers();
                         this.close_overlays(w, cx);
-                        match (&route, m.alt, m.shift) {
-                            (Some(r), true, _) => this.place_collection(r.clone(), Placement::Next, cx),
-                            (Some(r), _, true) => this.place_collection(r.clone(), Placement::Last, cx),
+                        let placement = if m.alt { Placement::Next } else if m.shift { Placement::Last } else { Placement::Now };
+                        match (&route, &track, placement) {
+                            (_, _, Placement::Now) => run(this, w, cx),
+                            (Some(r), _, p) => this.place_collection(r.clone(), p, cx),
+                            (None, Some(t), p) => this.place_tracks(vec![t.clone()], p, None, cx),
                             _ => run(this, w, cx),
                         }
                     }))
@@ -456,9 +518,10 @@ impl MarkifyApp {
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(c(LABEL))
-                            .child(match (active, item.route.is_some(), item.hint) {
-                                (true, true, _) => "↩ open   ⌥↩ next   ⇧↩ queue".to_string(),
-                                (_, _, Some(h)) => h.to_string(),
+                            .child(match (active, item.route.is_some(), item.track.is_some(), item.hint) {
+                                (true, true, _, _) => "↩ open   ⌥↩ next   ⇧↩ queue".to_string(),
+                                (true, _, true, _) => "↩ play   ⌥↩ next   ⇧↩ queue".to_string(),
+                                (_, _, _, Some(h)) => h.to_string(),
                                 _ => String::new(),
                             }),
                     )
@@ -503,7 +566,11 @@ impl MarkifyApp {
             )
             .child(
                 div()
+                    .id("palette-results")
                     .pb(px(8.))
+                    // A short window scrolls the results instead of clipping them
+                    .max_h(self.viewport.height / hearth::zoom::zoom() - px(220.))
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .children(rows)
