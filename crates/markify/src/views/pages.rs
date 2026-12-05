@@ -1,0 +1,632 @@
+//! The pages: Home (the owner's own library first), Library, an album, a
+//! playlist, an artist, and Search.
+
+use crate::app::*;
+use crate::views::root::liked_art;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use hearth::art::{art_tint, artist_picture, artwork};
+use hearth::music::*;
+use hearth::px;
+use hearth::theme::*;
+use hearth::widgets::*;
+use markify_core::*;
+use std::rc::Rc;
+
+/// Smallest cover in a grid; columns are as many as fit
+const MIN_CARD: f32 = 156.;
+/// Space between grid covers (each card pads by half of it)
+const CARD_GAP: f32 = 24.;
+/// Header art (album, playlist, artist)
+const HEADER: f32 = HEADER_ART;
+
+/// One card in a grid or shelf
+pub struct Card {
+    pub art: Art,
+    pub liked: bool,
+    pub round: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub route: Route,
+}
+
+impl Card {
+    pub fn album(a: &Album) -> Card {
+        let year = a.year.map(|y| y.to_string());
+        let subtitle = match (year, a.kind) {
+            (Some(y), AlbumKind::Album) => format!("{y} · {}", a.artist_names()),
+            (Some(y), kind) => format!("{y} · {}", kind.label()),
+            (None, _) => a.artist_names(),
+        };
+        Card { art: a.art.clone(), liked: false, round: false, title: a.name.clone(), subtitle, route: Route::Album(a.uri.clone()) }
+    }
+
+    pub fn playlist(p: &Playlist) -> Card {
+        let subtitle = if p.description.is_empty() || p.owner != "Spotify" {
+            format!("{} · {}", p.owner, fmt_count(p.track_count as usize, "song", "songs"))
+        } else {
+            p.description.clone()
+        };
+        Card {
+            art: p.art.clone(),
+            liked: p.uri == LIKED_SONGS,
+            round: false,
+            title: p.name.clone(),
+            subtitle,
+            route: Route::Playlist(p.uri.clone()),
+        }
+    }
+
+    pub fn artist(a: &Artist) -> Card {
+        Card { art: a.art.clone(), liked: false, round: true, title: a.name.clone(), subtitle: "Artist".into(), route: Route::Artist(a.uri.clone()) }
+    }
+
+    pub fn liked(count: usize) -> Card {
+        Card {
+            art: Art::None,
+            liked: true,
+            round: false,
+            title: "Liked Songs".into(),
+            subtitle: if count > 0 { fmt_count(count, "song", "songs") } else { "Your saved songs".into() },
+            route: Route::Playlist(LIKED_SONGS.into()),
+        }
+    }
+}
+
+impl MarkifyApp {
+    pub fn render_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match (&self.page, self.route.clone()) {
+            (Page::Loading, _) => self.page_message("page-loading", "", None),
+            (Page::Failed(e), _) => {
+                let e = e.clone();
+                self.page_message("page-failed", "Couldn't load this page", Some(e))
+            }
+            (Page::Album(a), _) => {
+                let a = a.clone();
+                self.render_album(a, cx)
+            }
+            (Page::Playlist(p), _) => {
+                let p = p.clone();
+                self.render_playlist(p, cx)
+            }
+            (Page::Artist(a), _) => {
+                let a = a.clone();
+                self.render_artist(a, cx)
+            }
+            (Page::Static, Route::Search) => self.render_search(cx),
+            (Page::Static, Route::Library(tab)) => self.render_library(tab, cx),
+            (Page::Static, _) => self.render_home(cx),
+        }
+    }
+
+    fn page_message(&mut self, id: &'static str, title: &str, detail: Option<String>) -> AnyElement {
+        let body = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .pt(px(180.))
+            .when(!title.is_empty(), |d| {
+                d.child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(title.to_string()))
+            })
+            .when_some(detail, |d, detail| {
+                d.child(div().max_w(px(420.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(c(LABEL)).child(detail))
+            });
+        self.page_frame(id, vec![body.into_any_element()], vec![], vec![], None)
+    }
+
+    /// A grid of cards that fills the page width; `rows` limits it (a shelf is one row)
+    fn grid(&mut self, id: &'static str, cards: Vec<Card>, rows: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let width = self.content_width() + CARD_GAP;
+        let columns = ((width / (MIN_CARD + CARD_GAP)).floor() as usize).max(2);
+        let card_w = width / columns as f32;
+        let art = (card_w - CARD_GAP).floor();
+        let limit = rows.map(|r| r * columns).unwrap_or(usize::MAX);
+        let mut items: Vec<AnyElement> = Vec::new();
+        for (i, card) in cards.into_iter().take(limit).enumerate() {
+            let route = card.route.clone();
+            let el = if card.liked {
+                liked_card((id, i), art, card.title, card.subtitle)
+            } else {
+                let (image, color) = self.cover(&card.art, art, cx);
+                cover_card((id, i), image, color, art, card.round, card.title, card.subtitle)
+            };
+            items.push(
+                el.w(px(card_w))
+                    .p(px(CARD_GAP / 2.))
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
+                    .into_any_element(),
+            );
+        }
+        div().mx(px(-CARD_GAP / 2.)).flex().flex_wrap().children(items).into_any_element()
+    }
+
+    /// A section heading over a shelf or list, with an optional "Show all"
+    fn shelf_title(&mut self, id: &'static str, title: &str, all: Option<Route>, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .mt(px(36.))
+            .mb(px(6.))
+            .flex()
+            .items_center()
+            .h(px(TOP_ROW))
+            .child(div().flex_1().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(title.to_string()))
+            .when_some(all, |d, route| {
+                d.child(trailing_actions().child(text_action(
+                    id,
+                    "Show all",
+                    false,
+                    Box::new(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx))),
+                )))
+            })
+            .into_any_element()
+    }
+
+    /// Track rows for `tracks`, numbered (an album) or with art
+    pub fn track_rows(&mut self, id: &'static str, tracks: &[Track], numbered: bool, show_album: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::with_capacity(tracks.len());
+        for (i, t) in tracks.iter().enumerate() {
+            let lead = if numbered {
+                Lead::Number(t.track_number as usize)
+            } else {
+                let (image, color) = self.cover(&t.album.art, ROW_ART, cx);
+                Lead::Art(image, color)
+            };
+            let playing = self.now.is_current(&t.uri);
+            let album_uri = t.album.uri.clone();
+            let row = TrackRow {
+                lead,
+                title: t.name.clone().into(),
+                artists: t.artist_names().into(),
+                album: show_album.then(|| t.album.name.clone().into()),
+                duration_ms: t.duration_ms,
+                explicit: t.explicit,
+                playing,
+                selected: self.selected == Some(i),
+                unavailable: !t.playable,
+            };
+            rows.push(
+                track_row((id, i), row)
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        if ev.click_count() >= 2 {
+                            this.play_row(i, cx);
+                        } else {
+                            this.selected = Some(i);
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+            );
+            let _ = album_uri;
+        }
+        rows
+    }
+
+    // Home: the owner's own things, nothing promoted
+
+    fn render_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(why) = self.signed_out().map(str::to_string) {
+            return self.page_message("page-home", "Not connected to Spotify", Some(why));
+        }
+        let hour = time_of_day();
+        let greeting = match hour {
+            5..=11 => "Good morning",
+            12..=17 => "Good afternoon",
+            _ => "Good evening",
+        };
+        let header = vec![div().flex().items_center().h(px(TOP_ROW)).child(page_title(greeting)).into_any_element()];
+
+        let recent: Vec<Track> = self.library.recent.iter().take(HOME_RECENT_ROWS).cloned().collect();
+        let mut head = header;
+        let mut rows = Vec::new();
+        if !recent.is_empty() {
+            head.push(self.shelf_title("home-recent-all", "Recently played", None, cx));
+            rows = self.track_rows("home-recent", &recent, false, true, cx);
+        }
+
+        let mut footer = Vec::new();
+        let mut yours: Vec<Card> = vec![Card::liked(0)];
+        yours.extend(self.library.playlists.iter().map(Card::playlist));
+        footer.push(self.shelf_title("home-playlists-all", "Your playlists", Some(Route::Library(LibraryTab::Playlists)), cx));
+        footer.push(self.grid("home-playlists", yours, Some(2), cx));
+
+        if !self.library.albums.is_empty() {
+            let cards = self.library.albums.iter().map(Card::album).collect();
+            footer.push(self.shelf_title("home-albums-all", "Saved albums", Some(Route::Library(LibraryTab::Albums)), cx));
+            footer.push(self.grid("home-albums", cards, Some(1), cx));
+        }
+        if !self.library.artists.is_empty() {
+            let cards = self.library.artists.iter().map(Card::artist).collect();
+            footer.push(self.shelf_title("home-artists-all", "Artists you follow", Some(Route::Library(LibraryTab::Artists)), cx));
+            footer.push(self.grid("home-artists", cards, Some(1), cx));
+        }
+        if !self.library.mixes.is_empty() {
+            let cards = self.library.mixes.iter().map(Card::playlist).collect();
+            footer.push(self.shelf_title("home-mixes-all", "Made for you", None, cx));
+            footer.push(self.grid("home-mixes", cards, Some(1), cx));
+        }
+        self.page_frame("page-home", head, rows, footer, None)
+    }
+
+    // Library
+
+    fn render_library(&mut self, tab: LibraryTab, cx: &mut Context<Self>) -> AnyElement {
+        let tab_button = |id: &'static str, label: &'static str, this_tab: LibraryTab, cx: &mut Context<Self>| {
+            let active = tab == this_tab;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(BUTTON_SMALL))
+                .px(px(14.))
+                .rounded_full()
+                .text_size(px(13.5))
+                .cursor_pointer()
+                .when(active, |d| d.bg(c(HOVER_STRONG)).text_color(c(INK)))
+                .when(!active, |d| d.text_color(c(DIM)).hover(|s| s.bg(c(HOVER)).text_color(c(BODY))))
+                .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Library(this_tab), cx)))
+                .child(label)
+        };
+        let header = vec![
+            div().flex().items_center().h(px(TOP_ROW)).child(page_title("Library")).into_any_element(),
+            div()
+                .mt(px(18.))
+                .mb(px(10.))
+                .flex()
+                .gap(px(6.))
+                .child(tab_button("lib-playlists", "Playlists", LibraryTab::Playlists, cx))
+                .child(tab_button("lib-albums", "Albums", LibraryTab::Albums, cx))
+                .child(tab_button("lib-artists", "Artists", LibraryTab::Artists, cx))
+                .into_any_element(),
+        ];
+        let cards: Vec<Card> = match tab {
+            LibraryTab::Playlists => {
+                let mut cards = vec![Card::liked(0)];
+                cards.extend(self.library.playlists.iter().map(Card::playlist));
+                cards
+            }
+            LibraryTab::Albums => self.library.albums.iter().map(Card::album).collect(),
+            LibraryTab::Artists => self.library.artists.iter().map(Card::artist).collect(),
+        };
+        let footer = if cards.is_empty() {
+            let what = match tab {
+                LibraryTab::Playlists => "playlists",
+                LibraryTab::Albums => "saved albums",
+                LibraryTab::Artists => "followed artists",
+            };
+            vec![div().pt(px(40.)).text_size(px(13.5)).text_color(c(LABEL)).child(format!("No {what} yet.")).into_any_element()]
+        } else {
+            vec![self.grid("lib-grid", cards, None, cx)]
+        };
+        self.page_frame("page-library", header, vec![], footer, None)
+    }
+
+    // Album, playlist and artist pages share a header: art, a small kind
+    // label, the title, and a line of facts
+
+    #[allow(clippy::too_many_arguments)]
+    fn collection_header(
+        &mut self,
+        art: AnyElement,
+        kind: &str,
+        title: &str,
+        facts: AnyElement,
+        description: Option<String>,
+        context: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let playing_here = context.is_some() && self.now.context_uri == context;
+        let is_playing = playing_here && self.now.playing;
+        let title_size = if title.chars().count() > 28 { 32. } else { 44. };
+        let head = div()
+            .flex()
+            .items_end()
+            .gap(px(28.))
+            .pb(px(4.))
+            .child(art)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .pb(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(MUTED))
+                            .child(kind.to_uppercase()),
+                    )
+                    .child(
+                        div()
+                            .mt(px(6.))
+                            .text_size(px(title_size))
+                            .line_height(px(title_size * 1.15))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(INK))
+                            .line_clamp(2)
+                            .child(title.to_string()),
+                    )
+                    .when_some(description.filter(|d| !d.is_empty()), |d, desc| {
+                        d.child(div().mt(px(8.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(DIM)).line_clamp(2).child(desc))
+                    })
+                    .child(div().mt(px(10.)).child(facts)),
+            );
+        let actions = div()
+            .mt(px(24.))
+            .mb(px(14.))
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .child(play_button("page-play", is_playing, 48.).on_click(cx.listener(move |this, _, _, cx| {
+                if playing_here {
+                    this.send(markify_core::player::Command::Toggle);
+                } else {
+                    this.play_row(0, cx);
+                }
+            })))
+            .child(
+                transport_button("page-shuffle", "icons/shuffle.svg", 36., self.now.shuffle).on_click(cx.listener(|this, _, _, _| {
+                    this.send(markify_core::player::Command::Shuffle(!this.now.shuffle))
+                })),
+            );
+        vec![head.into_any_element(), actions.into_any_element()]
+    }
+
+    /// "Artist · 2019 · 12 songs, 47 min": the artist links to their page
+    fn facts(&mut self, lead: Option<(String, Option<String>)>, rest: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
+        let mut line = div().flex().flex_wrap().items_center().text_size(px(13.5)).text_color(c(DIM));
+        let mut first = true;
+        if let Some((name, uri)) = lead {
+            line = line.child(
+                div()
+                    .id("facts-lead")
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(STRONG))
+                    .when_some(uri, |d, uri| {
+                        d.cursor_pointer()
+                            .hover(|s| s.text_color(c(INK)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Artist(uri.clone()), cx)))
+                    })
+                    .child(name),
+            );
+            first = false;
+        }
+        for item in rest {
+            if !first {
+                line = line.child(div().px(px(7.)).text_color(c(HINT)).child("·"));
+            }
+            first = false;
+            line = line.child(item);
+        }
+        line.into_any_element()
+    }
+
+    fn render_album(&mut self, album: Rc<Album>, cx: &mut Context<Self>) -> AnyElement {
+        let (image, color) = self.cover(&album.art, HEADER, cx);
+        let tint = color.map(art_tint);
+        let total: u64 = album.tracks.iter().map(|t| t.duration_ms).sum();
+        let mut rest = Vec::new();
+        if let Some(y) = album.year {
+            rest.push(y.to_string());
+        }
+        rest.push(format!("{}, {}", fmt_count(album.tracks.len(), "song", "songs"), fmt_total(total)));
+        let lead = album.artists.first().map(|a| (album.artist_names(), Some(a.uri.clone())));
+        let facts = self.facts(lead, rest, cx);
+        let header = self.collection_header(
+            artwork(image, color, HEADER).into_any_element(),
+            album.kind.label(),
+            &album.name,
+            facts,
+            None,
+            Some(album.uri.clone()),
+            cx,
+        );
+        // Several artists on one album: show who's on each track
+        let various = album.tracks.iter().any(|t| t.artists != album.artists);
+        let _ = various;
+        let rows = self.track_rows("album-track", &album.tracks, true, false, cx);
+        let footer = album
+            .label
+            .clone()
+            .map(|l| {
+                vec![div()
+                    .mt(px(28.))
+                    .text_size(px(12.))
+                    .text_color(c(HINT))
+                    .child(match album.year {
+                        Some(y) => format!("℗ {y} {l}"),
+                        None => l,
+                    })
+                    .into_any_element()]
+            })
+            .unwrap_or_default();
+        self.page_frame("page-album", header, rows, footer, tint)
+    }
+
+    fn render_playlist(&mut self, playlist: Rc<Playlist>, cx: &mut Context<Self>) -> AnyElement {
+        let liked = playlist.uri == LIKED_SONGS;
+        let (art, tint) = if liked {
+            (liked_art(HEADER).into_any_element(), Some(art_tint(ACCENT)))
+        } else {
+            let (image, color) = self.cover(&playlist.art, HEADER, cx);
+            (artwork(image, color, HEADER).into_any_element(), color.map(art_tint))
+        };
+        let total: u64 = playlist.tracks.iter().map(|t| t.duration_ms).sum();
+        let facts = self.facts(
+            Some((playlist.owner.clone(), None)),
+            vec![format!("{}, {}", fmt_count(playlist.tracks.len(), "song", "songs"), fmt_total(total))],
+            cx,
+        );
+        let header = self.collection_header(
+            art,
+            "Playlist",
+            &playlist.name,
+            facts,
+            Some(playlist.description.clone()),
+            Some(playlist.uri.clone()),
+            cx,
+        );
+        let rows = self.track_rows("playlist-track", &playlist.tracks, false, true, cx);
+        let footer = if playlist.tracks.is_empty() {
+            vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child("No songs here yet.").into_any_element()]
+        } else {
+            vec![]
+        };
+        self.page_frame("page-playlist", header, rows, footer, tint)
+    }
+
+    fn render_artist(&mut self, page: Rc<ArtistPage>, cx: &mut Context<Self>) -> AnyElement {
+        let a = &page.artist;
+        let (image, color) = self.cover(&a.art, HEADER, cx);
+        let tint = color.map(art_tint);
+        let mut rest = Vec::new();
+        if let Some(f) = a.followers {
+            rest.push(format!("{} followers", thousands(f)));
+        }
+        if !a.genres.is_empty() {
+            rest.push(a.genres.join(", "));
+        }
+        let facts = self.facts(None, rest, cx);
+        let mut header = self.collection_header(
+            artist_picture(image, color, HEADER).into_any_element(),
+            "Artist",
+            &a.name,
+            facts,
+            None,
+            Some(a.uri.clone()),
+            cx,
+        );
+        let top: Vec<Track> = page.top_tracks.iter().take(10).cloned().collect();
+        let mut rows = Vec::new();
+        if !top.is_empty() {
+            header.push(self.shelf_title("artist-popular", "Popular", None, cx));
+            rows = self.track_rows("artist-top", &top, false, true, cx);
+        }
+        let mut footer = Vec::new();
+        if !page.albums.is_empty() {
+            footer.push(self.shelf_title("artist-albums-title", "Albums", None, cx));
+            let cards = page.albums.iter().map(Card::album).collect();
+            footer.push(self.grid("artist-albums", cards, None, cx));
+        }
+        if !page.singles.is_empty() {
+            footer.push(self.shelf_title("artist-singles-title", "Singles and EPs", None, cx));
+            let cards = page.singles.iter().map(Card::album).collect();
+            footer.push(self.grid("artist-singles", cards, None, cx));
+        }
+        self.page_frame("page-artist", header, rows, footer, tint)
+    }
+
+    // Search
+
+    fn render_search(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let input = self.search.input.clone();
+        let field = div()
+            .mt(px(18.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .h(px(46.))
+            .px(px(16.))
+            .rounded(px(10.))
+            .bg(c(ROW))
+            .child(svg().path("icons/search.svg").size(px(16.)).flex_none().text_color(c(QUIET)))
+            .child(div().flex_1().text_size(px(15.)).text_color(c(INK)).child(gpui_kit::base::Input::new(&input)))
+            .child(key_hint("⌘F"));
+        let mut header = vec![
+            div().flex().items_center().h(px(TOP_ROW)).child(page_title("Search")).into_any_element(),
+            field.into_any_element(),
+        ];
+        let Some(results) = self.search.results.clone() else {
+            let hint = if self.search.loading { "" } else { "Find songs, albums, artists and playlists." };
+            header.push(div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element());
+            return self.page_frame("page-search", header, vec![], vec![], None);
+        };
+        if results.is_empty() {
+            header.push(
+                div()
+                    .pt(px(28.))
+                    .text_size(px(13.5))
+                    .text_color(c(LABEL))
+                    .child(format!("Nothing found for “{}”.", results.query))
+                    .into_any_element(),
+            );
+            return self.page_frame("page-search", header, vec![], vec![], None);
+        }
+        let mut rows = Vec::new();
+        if !results.tracks.is_empty() {
+            header.push(self.shelf_title("search-songs", "Songs", None, cx));
+            let tracks: Vec<Track> = results.tracks.iter().take(SEARCH_TRACKS).cloned().collect();
+            rows = self.track_rows("search-track", &tracks, false, true, cx);
+        }
+        let mut footer = Vec::new();
+        if !results.artists.is_empty() {
+            footer.push(self.shelf_title("search-artists", "Artists", None, cx));
+            let cards = results.artists.iter().map(Card::artist).collect();
+            footer.push(self.grid("search-artist", cards, Some(1), cx));
+        }
+        if !results.albums.is_empty() {
+            footer.push(self.shelf_title("search-albums", "Albums", None, cx));
+            let cards = results.albums.iter().map(Card::album).collect();
+            footer.push(self.grid("search-album", cards, Some(1), cx));
+        }
+        if !results.playlists.is_empty() {
+            footer.push(self.shelf_title("search-playlists", "Playlists", None, cx));
+            let cards = results.playlists.iter().map(Card::playlist).collect();
+            footer.push(self.grid("search-playlist", cards, Some(1), cx));
+        }
+        self.page_frame("page-search", header, rows, footer, None)
+    }
+}
+
+/// Liked Songs as a grid card
+fn liked_card(id: impl Into<ElementId>, size: f32, title: String, subtitle: String) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .rounded(px(10.))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(ROW)))
+        .child(div().mb(px(9.)).child(liked_art(size)))
+        .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child(title))
+        .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(subtitle))
+}
+
+/// 1234567 → "1,234,567"
+pub fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The local hour, 0..24 (UTC offset from the TZ the OS reports; falls back to UTC)
+fn time_of_day() -> u32 {
+    static HOUR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *HOUR.get_or_init(|| {
+        if let Some(h) = std::env::var("MARKIFY_HOUR").ok().and_then(|h| h.parse().ok()) {
+            return h;
+        }
+        let out = std::process::Command::new("date").arg("+%H").output().ok();
+        out.and_then(|o| String::from_utf8(o.stdout).ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(20)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[::core::prelude::v1::test]
+    fn thousands_separators() {
+        assert_eq!(super::thousands(0), "0");
+        assert_eq!(super::thousands(999), "999");
+        assert_eq!(super::thousands(1000), "1,000");
+        assert_eq!(super::thousands(1234567), "1,234,567");
+    }
+}
