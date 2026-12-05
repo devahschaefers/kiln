@@ -121,11 +121,22 @@ impl MarkifyApp {
         )
     }
 
+    /// The pointer over an entry picks it, as ↑↓ would: one highlight,
+    /// never a keyed one and a hovered one at once
+    fn menu_hovered(&mut self, i: usize, hovered: bool, cx: &mut Context<Self>) {
+        if let Some(menu) = self.context_menu.as_mut().filter(|m| hovered && m.selected != Some(i)) {
+            menu.selected = Some(i);
+            cx.notify();
+        }
+    }
+
     pub fn render_context_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
         let max_h = self.viewport.height - px(24.);
         let mut panel = bounded_popover_panel(220., max_h).text_size(px(13.5)).text_color(c(BODY));
+        let keyed = menu.selected;
         for (i, entry) in menu.entries.iter().enumerate() {
+            let on = keyed == Some(i);
             panel = match entry {
                 MenuEntry::Separator => panel.child(popover_divider()),
                 MenuEntry::Item(label, hint, action) => {
@@ -133,13 +144,15 @@ impl MarkifyApp {
                     panel.child(
                         popover_item(
                             ("ctx", i),
-                            false,
+                            on,
                             Box::new(cx.listener(move |this, _, window, cx| {
                                 this.context_menu = None;
                                 action(this, window, cx);
                                 cx.notify();
                             })),
                         )
+                        .when(on, |d| d.bg(c(HOVER_STRONG)))
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.menu_hovered(i, *hovered, cx)))
                         .child(div().flex_1().child(label.clone()))
                         .children(hint.map(key_hint)),
                     )
@@ -149,13 +162,15 @@ impl MarkifyApp {
                     panel.child(
                         popover_item(
                             ("ctx", i),
-                            false,
+                            on,
                             Box::new(cx.listener(move |this, _, window, cx| {
                                 this.context_menu = None;
                                 action(this, window, cx);
                                 cx.notify();
                             })),
                         )
+                        .when(on, |d| d.bg(c(HOVER_STRONG)))
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.menu_hovered(i, *hovered, cx)))
                         .child(div().flex_none().w(px(16.)).when(*chosen, |d| d.child(check())))
                         .child(div().flex_1().child(label.clone())),
                     )

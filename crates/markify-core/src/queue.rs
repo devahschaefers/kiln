@@ -25,7 +25,7 @@ impl Repeat {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Queue {
     /// Where the context came from (an album or playlist URI), if anywhere
     pub context_uri: Option<String>,
@@ -91,6 +91,28 @@ impl Queue {
         }
     }
 
+    /// Undo put this snapshot back: take shuffle and repeat from the queue
+    /// it replaces (`live`). When the edit left the context's rows as they
+    /// were, the live play order comes too, so the songs shown don't
+    /// reshuffle; an edit to the context's rows gets them back in a fresh
+    /// order instead.
+    pub fn keep_modes_of(&mut self, live: &Queue) {
+        self.repeat = live.repeat;
+        let rows = |q: &Queue| {
+            let mut o = q.order.clone();
+            o.sort_unstable();
+            o
+        };
+        if self.context == live.context && self.pos < self.order.len() && rows(self) == rows(live) {
+            self.order = live.order.clone();
+            self.pos = live.pos;
+            self.seed = live.seed;
+            self.shuffle = live.shuffle;
+        } else if self.shuffle != live.shuffle {
+            self.set_shuffle(live.shuffle);
+        }
+    }
+
     /// Queue a track by hand, after any others queued by hand
     pub fn enqueue(&mut self, track: Track) {
         self.manual.push_back(track);
@@ -109,7 +131,9 @@ impl Queue {
     }
 
     /// How many entries [`Self::upcoming`] can address without wrapping
-    fn upcoming_len(&self) -> usize {
+    /// How many of [`Self::upcoming`]'s entries edits reach: the rest are
+    /// repeat's wrap back to the start, which can be played but not moved
+    pub fn upcoming_len(&self) -> usize {
         self.manual.len() + self.order.len().saturating_sub(self.pos + 1)
     }
 

@@ -4,6 +4,7 @@
 use anyhow::{anyhow, Result};
 
 pub const SERVICE: &str = "markify.soloist-api-key";
+#[cfg(target_os = "macos")]
 const ACCOUNT: &str = "soloist";
 
 /// Where the key comes from (the Keychain; tests use their own)

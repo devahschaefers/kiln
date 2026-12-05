@@ -55,6 +55,9 @@ pub struct Library {
     pub albums: Vec<Album>,
     pub artists: Vec<Artist>,
     pub recent: Vec<Track>,
+    /// What those songs were played from (the mirror's plays with their
+    /// context); None without a synced mirror, when Home shows albums
+    pub played: Option<Vec<crate::mirror::Played>>,
     /// Personalized playlists (one quiet section on Home)
     pub mixes: Vec<Playlist>,
     /// Liked songs, most recent first (up to LIKED_PREVIEW), and the total
@@ -90,6 +93,10 @@ pub struct SearchState {
     pub query: String,
     /// The field has the keyboard: ↩ acts on the first song, so it shows
     pub focused: bool,
+    /// The library's own songs that match (the mirror's full-text search,
+    /// every song in every playlist); None without a synced mirror, when
+    /// the liked songs in memory stand in
+    pub mine: Option<Vec<Track>>,
     seq: u64,
     _debounce: Option<Task<()>>,
     _sub: Subscription,
@@ -129,6 +136,9 @@ pub struct MarkifyApp {
     pub artist_more: bool,
     /// Every liked song by the artist, not just the first three
     pub artist_liked_all: bool,
+    /// The page on screen is the mirror's copy: Spotify couldn't be asked
+    /// for a fresh one (why, for the quiet note under the header)
+    pub page_stale: Option<Problem>,
     /// A drag of songs has hovered the bar's queue button since then (the
     /// panel springs open after `SPRING`)
     pub queue_spring: Option<std::time::Instant>,
@@ -142,6 +152,28 @@ pub struct MarkifyApp {
     /// Where the pointer rests over the seek line (0 to 1): a ghost to there
     /// and the time it would seek to
     pub seek_hover: Option<f32>,
+    /// Where the keyboard's row or card was last drawn (a menu opened from
+    /// the keyboard appears there)
+    pub key_anchor: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// The volume before muting, for unmuting to
+    pub unmute_to: Option<f32>,
+    /// When queueing last started playback from nothing (until the player
+    /// says a song is loaded, a second press queues instead of restarting)
+    pub starting: Option<std::time::Instant>,
+    /// The last song put into the mirror's plays
+    pub recorded: Option<String>,
+    /// When a queue edit was last sent (the player's can_undo may not
+    /// say so yet)
+    pub edited_at: std::cell::Cell<Option<std::time::Instant>>,
+    /// The cards the page drew last frame (Home, Library, search tiles), in
+    /// order: what j/k walk when the page has no song rows
+    pub cards: Vec<Route>,
+    /// The keyboard's card, an index into `cards`
+    pub card_cursor: Option<usize>,
+    /// How many of `cards` are drawn above the song rows (Search's tiles)
+    pub cards_above: usize,
+    /// The cursor just moved by key: its card scrolls into view once drawn
+    pub card_scroll: std::rc::Rc<std::cell::Cell<bool>>,
     pub page: Page,
     page_seq: u64,
     /// Selection in the page's track list
@@ -154,6 +186,8 @@ pub struct MarkifyApp {
     pub context_menu: Option<ContextMenu>,
     pub palette: Option<Palette>,
     pub scroll: ScrollHandle,
+    /// The sidebar's playlist list (⌥⌘↑↓ keeps the open one in view)
+    pub sidebar_scroll: ScrollHandle,
     pub search: SearchState,
     /// The library page's sort, view and filter
     pub lib_view: crate::views::library::LibView,
@@ -282,12 +316,22 @@ impl MarkifyApp {
             forward: Vec::new(),
             artist_more: false,
             artist_liked_all: false,
+            page_stale: None,
             queue_spring: None,
             mirror,
             sync: None,
             sync_status: None,
             sliding: None,
             seek_hover: None,
+            unmute_to: None,
+            starting: None,
+            recorded: None,
+            edited_at: Default::default(),
+            key_anchor: Default::default(),
+            cards: Vec::new(),
+            card_cursor: None,
+            cards_above: 0,
+            card_scroll: Default::default(),
             page: Page::Static,
             page_seq: 0,
             sel: Selection::default(),
@@ -297,8 +341,9 @@ impl MarkifyApp {
             context_menu: None,
             palette: None,
             scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
             lib_view: crate::views::library::LibView::new(window, cx),
-            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), focused: false, seq: 0, _debounce: None, _sub: sub },
+            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), focused: false, mine: None, seq: 0, _debounce: None, _sub: sub },
             queue_open: false,
             lyrics_open: false,
             focus,
@@ -333,8 +378,35 @@ impl MarkifyApp {
         app
     }
 
+    /// Note a play in the mirror (off the main thread), then refresh Home's
+    /// Recently played from it
+    fn record_play(&mut self, uri: String, context: Option<String>, cx: &mut Context<Self>) {
+        let Some(m) = self.mirror.as_ref().map(|m| m.source.clone()) else { return };
+        let task = cx.background_executor().spawn(async move { m.record_play(&uri, context.as_deref()).then(|| m.jump_back_in(8)).flatten() });
+        self.push_task(cx.spawn(async move |this, cx| {
+            if let Some(played) = task.await {
+                this.update(cx, |this, cx| {
+                    this.library.played = Some(played);
+                    cx.notify();
+                })
+                .ok();
+            }
+        }));
+    }
+
     fn player_changed(&mut self, cx: &mut Context<Self>) {
         self.now = self.player.state();
+        if self.now.track.is_some() || self.now.error.is_some() {
+            self.starting = None;
+        }
+        // A song that started playing goes into the mirror's plays (once)
+        if let Some(t) = self.now.track.as_ref().filter(|_| self.now.playing && !self.now.loading) {
+            if self.recorded.as_deref() != Some(t.uri.as_str()) {
+                self.recorded = Some(t.uri.clone());
+                let (uri, context) = (t.uri.clone(), self.now.context_uri.clone());
+                self.record_play(uri, context, cx);
+            }
+        }
         // A playback failure is told once, quietly, in the toast
         if self.now.error != self.told_error {
             self.told_error = self.now.error.clone();
@@ -343,7 +415,8 @@ impl MarkifyApp {
             }
         }
         self.update_system_now_playing(cx);
-        self.queue_sel.clamp(self.now.upcoming.len());
+        // Repeat's wrap-around rows can't be edited, so they can't be picked
+        self.queue_sel.clamp(self.now.editable);
         cx.notify();
     }
 
@@ -411,9 +484,11 @@ impl MarkifyApp {
     /// A media key, AirPods or Control Center
     fn remote(&mut self, remote: Remote, cx: &mut Context<Self>) {
         match remote {
+            // Nothing loaded: what space does (the queue, the cursor's row,
+            // or the songs played last)
+            Remote::Play | Remote::Toggle if self.now.track.is_none() => self.resume(cx),
             Remote::Play => self.send(Command::Play),
             Remote::Pause => self.send(Command::Pause),
-            Remote::Toggle if self.now.track.is_none() => self.play_row(self.sel.cursor.unwrap_or(0), cx),
             Remote::Toggle => self.send(Command::Toggle),
             Remote::Next => self.send(Command::Next),
             Remote::Previous => self.send(Command::Previous),
@@ -443,7 +518,8 @@ impl MarkifyApp {
             // The one call a synced mirror still makes to Spotify, so it's
             // also how an offline run finds out
             let user = source.me();
-            let synced_at = mirror.filter(|m| m.is_ready()).and_then(|m| m.library().stats().ok()?.last_sync_at);
+            let synced_at = mirror.as_ref().filter(|m| m.is_ready()).and_then(|m| m.library().stats().ok()?.last_sync_at);
+            let played = mirror.as_ref().and_then(|m| m.jump_back_in(8));
             let playlists = source.playlists();
             let albums = source.saved_albums();
             let artists = source.followed_artists();
@@ -451,10 +527,10 @@ impl MarkifyApp {
             let mixes = source.made_for_you();
             // A few first (the cover and the count); the rest after
             let liked = source.liked_preview(LIKED_FIRST);
-            (user, synced_at, playlists, albums, artists, recent, mixes, liked)
+            (user, synced_at, played, playlists, albums, artists, recent, mixes, liked)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let (user, synced_at, playlists, albums, artists, recent, mixes, liked) = task.await;
+            let (user, synced_at, played, playlists, albums, artists, recent, mixes, liked) = task.await;
             this.update(cx, |this, cx| {
                 if this.library.seq != seq {
                     return;
@@ -479,6 +555,10 @@ impl MarkifyApp {
                 match artists {
                     Ok(a) => lib.artists = a,
                     Err(e) => errors.push(("artists", e)),
+                }
+                // A failed read keeps what Home shows
+                if played.is_some() {
+                    lib.played = played;
                 }
                 match recent {
                     Ok(r) => lib.recent = r,
@@ -627,6 +707,8 @@ impl MarkifyApp {
         self.sel.clear();
         self.artist_more = false;
         self.artist_liked_all = false;
+        self.page_stale = None;
+        self.card_cursor = None;
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.page_seq += 1;
         let seq = self.page_seq;
@@ -634,13 +716,28 @@ impl MarkifyApp {
         enum Loaded {
             Album(Album),
             Playlist(Playlist),
+            /// The mirror's copy, after Spotify failed
+            StalePlaylist(Playlist, Problem),
             Artist(ArtistPage),
         }
         let load: Option<Task<anyhow::Result<Loaded>>> = match self.route.clone() {
             Route::Home | Route::Search | Route::Library(_) | Route::Setup => None,
             Route::Album(uri) => Some(cx.background_executor().spawn(async move { source.album(&uri).map(Loaded::Album) })),
             Route::Playlist(uri) => {
-                Some(cx.background_executor().spawn(async move { source.playlist(&uri).map(Loaded::Playlist) }))
+                let mirror = self.mirror.as_ref().map(|m| m.source.clone());
+                Some(cx.background_executor().spawn(async move {
+                    match source.playlist(&uri) {
+                        Ok(p) => Ok(Loaded::Playlist(p)),
+                        // Spotify failed too: what the mirror has beats an error page
+                        Err(e) => match mirror.and_then(|m| m.stored_playlist(&uri)) {
+                            Some(p) => {
+                                log::warn!("page: {e:#}; showing the mirror's copy");
+                                Ok(Loaded::StalePlaylist(p, Problem::classify(&e)))
+                            }
+                            None => Err(e),
+                        },
+                    }
+                }))
             }
             Route::Artist(uri) => Some(cx.background_executor().spawn(async move { source.artist(&uri).map(Loaded::Artist) })),
         };
@@ -657,7 +754,9 @@ impl MarkifyApp {
                         if let Ok(loaded) = &result {
                             let (route, title, kind, art) = match loaded {
                                 Loaded::Album(a) => (Route::Album(a.uri.clone()), a.name.clone(), "Album", a.art.clone()),
-                                Loaded::Playlist(p) => (Route::Playlist(p.uri.clone()), p.name.clone(), "Playlist", p.art.clone()),
+                                Loaded::Playlist(p) | Loaded::StalePlaylist(p, _) => {
+                                    (Route::Playlist(p.uri.clone()), p.name.clone(), "Playlist", p.art.clone())
+                                }
                                 Loaded::Artist(a) => {
                                     (Route::Artist(a.artist.uri.clone()), a.artist.name.clone(), "Artist", a.artist.art.clone())
                                 }
@@ -678,6 +777,10 @@ impl MarkifyApp {
                                         listed.art = p.art.clone();
                                     }
                                 }
+                                Page::Playlist(Rc::new(p))
+                            }
+                            Ok(Loaded::StalePlaylist(p, why)) => {
+                                this.page_stale = Some(why);
                                 Page::Playlist(Rc::new(p))
                             }
                             Ok(Loaded::Artist(a)) => Page::Artist(Rc::new(a)),
@@ -702,20 +805,45 @@ impl MarkifyApp {
         self.search.query = query.clone();
         if query.is_empty() {
             self.search.results = None;
+            self.search.mine = None;
             self.search.loading = false;
             self.search.problem = None;
             cx.notify();
             return;
         }
+        // The last query's library songs would list under this one, and a
+        // cursor on them would point at a different song once they go
+        self.search.mine = None;
+        self.sel.clear();
+        self.card_cursor = None;
+        // The library first: local, so it lands before Spotify answers
+        if let Some(m) = self.mirror.as_ref().map(|m| m.source.clone()) {
+            let q = query.clone();
+            let local = cx.background_executor().spawn(async move { m.search_songs(&q, SEARCH_LIKED) });
+            // Detached, not kept: each checks its seq, and every keystroke makes two
+            self.push_task(cx.spawn(async move |this, cx| {
+                let mine = local.await;
+                this.update(cx, |this, cx| {
+                    if this.search.seq == seq {
+                        let at = this.search_pick();
+                        this.search.mine = mine;
+                        this.keep_search_pick(at);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
+        }
         self.search.loading = true;
         let source = self.source.clone();
         let task = cx.background_executor().spawn(async move { source.search(&query) });
-        self._tasks.push(cx.spawn(async move |this, cx| {
+        self.push_task(cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 if this.search.seq != seq {
                     return;
                 }
+                let at = this.search_pick();
                 this.search.loading = false;
                 match result {
                     Ok(r) => {
@@ -725,9 +853,12 @@ impl MarkifyApp {
                     Err(e) => {
                         log::warn!("search: {e:#}");
                         this.search.problem = Some(Problem::classify(&e));
+                        // The last query's catalog songs don't belong under this one
+                        this.search.results = None;
                     }
                 }
-                this.sel.clear();
+                // The list grew or reordered under the cursor: keep it on its song
+                this.keep_search_pick(at);
                 cx.notify();
             })
             .ok();
@@ -833,7 +964,28 @@ impl MarkifyApp {
     }
 
     pub fn send(&self, command: Command) {
+        if is_queue_edit(&command) {
+            self.edited_at.set(Some(std::time::Instant::now()));
+        }
         self.player.send(command);
+    }
+
+    /// The song the search page's cursor is on
+    fn search_pick(&self) -> SearchPick {
+        let list = self.search_tracks().1;
+        let uri = |i: usize| list.get(i).map(|t| t.uri.clone());
+        let picked = if self.sel.is_empty() { Vec::new() } else { self.sel.indices().into_iter().filter_map(uri).collect() };
+        (picked, self.sel.cursor.and_then(uri))
+    }
+
+    /// Put the search cursor back on `uri` in the list as it is now (or
+    /// drop it if the song's gone), so ↩ plays what it showed
+    fn keep_search_pick(&mut self, (picked, cursor): SearchPick) {
+        let list = self.search_tracks().1;
+        let uris: Vec<&str> = list.iter().map(|t| t.uri.as_str()).collect();
+        let rows: Vec<usize> = picked.iter().filter_map(|u| crate::selection::position_of(uris.iter().copied(), Some(u))).collect();
+        let cursor = crate::selection::position_of(uris.iter().copied(), cursor.as_deref());
+        self.sel.restore(rows, cursor);
     }
 
     /// The songs a search lists: the owner's liked songs that match first
@@ -841,7 +993,9 @@ impl MarkifyApp {
     pub fn search_tracks(&self) -> (usize, Vec<Track>) {
         let words: Vec<String> = self.search.query.split_whitespace().map(str::to_lowercase).collect();
         let mut list: Vec<Track> = Vec::new();
-        if !words.is_empty() {
+        if let (false, Some(mine)) = (words.is_empty(), &self.search.mine) {
+            list.extend(mine.iter().take(SEARCH_LIKED).cloned());
+        } else if !words.is_empty() {
             let mut liked: Vec<(u8, &Track)> = self
                 .library
                 .liked
@@ -877,6 +1031,27 @@ impl MarkifyApp {
         }
     }
 
+    /// Search lists cards (albums, artists, playlists) after its songs, and
+    /// j / k walks on from the last song into them
+    pub fn cards_follow_rows(&self) -> bool {
+        matches!(self.route, Route::Search)
+    }
+
+    /// A song row has the keyboard's cursor: elsewhere on the page the
+    /// card cursor goes dark (pages with songs and no walk into their cards
+    /// keep the keys on the songs)
+    pub fn rows_hold_keys(&self) -> bool {
+        self.page_track_count() > 0 && !(self.cards_follow_rows() && self.sel.cursor.is_none())
+    }
+
+    /// The card the keyboard is on, when one is
+    pub fn keyed_card(&self) -> Option<Route> {
+        if self.rows_hold_keys() {
+            return None;
+        }
+        self.card_cursor.and_then(|k| self.cards.get(k).cloned())
+    }
+
     /// How many tracks `page_tracks` would give, without copying them
     pub fn page_track_count(&self) -> usize {
         match (&self.route, &self.page) {
@@ -905,6 +1080,23 @@ impl MarkifyApp {
     }
 }
 
+/// The search page's picked songs and the cursor's, by URI
+type SearchPick = (Vec<String>, Option<String>);
+
+/// The commands that leave an undo step
+pub fn is_queue_edit(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::PlayNext(_)
+            | Command::AddToQueue(_)
+            | Command::RemoveQueuedMany(_)
+            | Command::MoveQueued { .. }
+            | Command::InsertQueued { .. }
+            | Command::MoveQueuedMany { .. }
+            | Command::ClearQueue
+    )
+}
+
 /// How many liked songs the library keeps at hand
 pub const LIKED_PREVIEW: usize = 500;
 /// How many liked songs the first load reads (the Liked Songs cover needs four
@@ -912,7 +1104,8 @@ pub const LIKED_PREVIEW: usize = 500;
 pub const LIKED_FIRST: usize = 24;
 /// Songs listed on the search page
 pub const SEARCH_TRACKS: usize = 8;
-/// Liked songs that match a search, listed before Spotify's
+/// The owner's songs that match a search (liked ones, or with the mirror
+/// anything in the library), listed before Spotify's
 pub const SEARCH_LIKED: usize = 5;
 
 impl Drop for MarkifyApp {

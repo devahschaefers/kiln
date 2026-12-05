@@ -17,6 +17,93 @@ pub enum Area {
     Queue,
 }
 
+/// Where `key` is now in a list that may have moved on: the copy nearest
+/// `was` (a song can be queued twice), or none if it's gone
+pub(crate) fn nearest<'a>(keys: impl IntoIterator<Item = &'a str>, key: Option<&str>, was: usize) -> Option<usize> {
+    let key = key?;
+    keys.into_iter().enumerate().filter(|(_, k)| *k == key).map(|(i, _)| i).min_by_key(|&i| i.abs_diff(was))
+}
+
+/// The picked queue rows an edit can reach (repeat's wrap-around rows,
+/// at `editable` and past, can only be played), so the toast counts true
+pub(crate) fn editable_rows(picked: Vec<usize>, editable: usize) -> Vec<usize> {
+    picked.into_iter().filter(|&i| i < editable).collect()
+}
+
+/// Spotify's songs, or when it fails the ones the mirror stored (if any)
+pub(crate) fn or_stored<T>(fresh: anyhow::Result<Vec<T>>, stored: impl FnOnce() -> Option<Vec<T>>) -> anyhow::Result<Vec<T>> {
+    match fresh {
+        Ok(v) => Ok(v),
+        Err(e) => stored().filter(|v| !v.is_empty()).ok_or(e),
+    }
+}
+
+/// A tenth up or down from `v`, on the tenths, within 0 to 1
+pub(crate) fn nudged(v: f32, delta: f32) -> f32 {
+    (((v + delta) * 10.).round() / 10.).clamp(0., 1.)
+}
+
+/// How long a queue edit just sent counts as undoable before the
+/// player's state says so
+const EDIT_SETTLES: Duration = Duration::from_secs(1);
+
+/// A divider, unless the menu is empty or already ends in one
+pub(crate) fn push_separator(entries: &mut Vec<MenuEntry>) {
+    if !entries.is_empty() && !matches!(entries.last(), Some(MenuEntry::Separator)) {
+        entries.push(MenuEntry::Separator);
+    }
+}
+
+/// What ⌘Z does now
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UndoNow {
+    /// The player has a step: undo it
+    Undo,
+    /// An edit was sent a moment ago and its state hasn't come back: let
+    /// the player's answer decide (an edit can leave no step to undo)
+    Wait,
+    Nothing,
+}
+
+pub(crate) fn undo_now(can_undo: bool, just_edited: bool) -> UndoNow {
+    match (can_undo, just_edited) {
+        (true, _) => UndoNow::Undo,
+        (false, true) => UndoNow::Wait,
+        (false, false) => UndoNow::Nothing,
+    }
+}
+
+/// Queueing from nothing starts the songs just placed: ⌥↩ puts them at
+/// the front, ⇧↩ only when nothing was queued before them
+pub(crate) fn starts_with_placed(placement: Placement, manual: usize) -> bool {
+    placement == Placement::Next || manual == 0
+}
+
+/// How long a start from nothing counts as under way without the player
+/// saying so
+const STARTING: Duration = Duration::from_secs(3);
+
+/// What queueing a song does with what's loaded
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum QueueStart {
+    /// Something plays (or is starting): just queue
+    Queue,
+    /// Nothing loaded: queue, and start the queue
+    Start,
+    /// Nothing loaded and playback isn't set up: queue, and ask for setup
+    AskSetUp,
+}
+
+pub(crate) fn queue_start(loaded: bool, starting: bool, ready: bool) -> QueueStart {
+    if loaded || starting {
+        QueueStart::Queue
+    } else if ready {
+        QueueStart::Start
+    } else {
+        QueueStart::AskSetUp
+    }
+}
+
 /// How long a just-queued row stays lit
 pub const FLASH_MS: u64 = 900;
 
@@ -50,11 +137,71 @@ pub enum MenuEntry {
 pub struct ContextMenu {
     pub position: Point<Pixels>,
     pub entries: Vec<MenuEntry>,
+    /// The entry the keyboard is on (↑↓ or j/k, ↩ runs it)
+    pub selected: Option<usize>,
+}
+
+impl ContextMenu {
+    pub fn new(position: Point<Pixels>, entries: Vec<MenuEntry>) -> ContextMenu {
+        ContextMenu { position, entries, selected: None }
+    }
+
+    /// Move the keyboard's entry, skipping separators, stopping at the ends
+    pub fn step(&mut self, delta: i32) {
+        let items: Vec<usize> = self.entries.iter().enumerate().filter(|(_, e)| !matches!(e, MenuEntry::Separator)).map(|(i, _)| i).collect();
+        if items.is_empty() {
+            return;
+        }
+        let at = self.selected.and_then(|s| items.iter().position(|&i| i == s));
+        let next = match at {
+            None if delta > 0 => 0,
+            None => items.len() - 1,
+            Some(k) => (k as i64 + delta as i64).clamp(0, items.len() as i64 - 1) as usize,
+        };
+        self.selected = Some(items[next]);
+    }
+
+    /// The keyboard entry's action
+    pub fn chosen(&self) -> Option<MenuAction> {
+        match self.entries.get(self.selected?)? {
+            MenuEntry::Item(_, _, a) | MenuEntry::Choice(_, _, a) => Some(a.clone()),
+            MenuEntry::Separator => None,
+        }
+    }
 }
 
 /// Tracks dragged out of a page (onto the queue panel)
 #[derive(Clone)]
 pub struct DraggedTracks(pub Vec<Track>);
+
+/// An album, playlist or artist card (or a sidebar playlist) being
+/// dragged: dropped on the queue, the whole collection is queued
+#[derive(Clone)]
+pub struct DraggedCollection {
+    pub route: Route,
+    pub name: String,
+    /// The cover already on screen (a drag never starts loads)
+    pub cover: (Option<std::sync::Arc<RenderImage>>, Option<u32>),
+}
+
+impl DraggedCollection {
+    pub fn new(app: &MarkifyApp, route: Route, name: String, art: &Art) -> Self {
+        let cover = (app.art.peek(art, hearth::theme::ROW_ART), app.art.color(art));
+        DraggedCollection { route, name, cover }
+    }
+
+    pub fn preview(&self) -> crate::views::overlays::DragPreview {
+        crate::views::overlays::DragPreview { label: self.name.clone().into(), covers: vec![self.cover.clone()], count: 1 }
+    }
+}
+
+/// A collection with no song that can play: what the toast says
+pub(crate) fn nothing_to_place(name: &str, placement: Placement) -> String {
+    match placement {
+        Placement::Now => format!("“{name}” has no songs to play"),
+        _ => format!("“{name}” has no songs to queue"),
+    }
+}
 
 /// A queue row being dragged to a new place
 #[derive(Clone)]
@@ -127,15 +274,38 @@ impl MarkifyApp {
         let what = describe(&tracks);
         // Nothing loaded: queueing starts playing (the first queued song),
         // rather than filling a queue nothing will reach
-        if self.now.track.is_none() && placement != Placement::Now {
-            self.flash_queue(&tracks, cx);
+        let starting = self.starting.is_some_and(|t| t.elapsed() < STARTING);
+        let ready = matches!(self.playback, crate::session::Playback::Ready);
+        let start = queue_start(self.now.track.is_some(), starting, ready);
+        if placement != Placement::Now && start != QueueStart::Queue {
+            if start == QueueStart::AskSetUp {
+                self.flash_queue(&tracks, cx);
+                self.send(match placement {
+                    Placement::Next => Command::PlayNext(tracks),
+                    _ => Command::AddToQueue(tracks),
+                });
+                // Queued, but nothing can play yet: the same prompt as ↩
+                self.can_play(cx);
+                return;
+            }
+            // What starts: these songs, or (added behind songs already
+            // queued) the first of those
+            let placed_first = starts_with_placed(placement, self.now.manual);
+            let playing = if placed_first { what.clone() } else { self.now.upcoming.first().map(|t| format!("“{}”", t.name)).unwrap_or_default() };
+            // Only the songs that stay queued light up (not the one starting)
+            let stays = if placed_first { &tracks[1..] } else { &tracks[..] };
+            if !stays.is_empty() {
+                self.flash_queue(stays, cx);
+            }
             self.send(match placement {
                 Placement::Next => Command::PlayNext(tracks),
                 _ => Command::AddToQueue(tracks),
             });
             self.send(Command::PlayQueued(0));
+            self.starting = Some(std::time::Instant::now());
             // No undo: it can't bring "nothing playing" back
-            self.show_toast(format!("Playing {what}"), false, cx);
+            let text = if placed_first { format!("Playing {playing}") } else { format!("Playing {playing} · added {what} to the queue") };
+            self.show_toast(text, false, cx);
             return;
         }
         match placement {
@@ -190,7 +360,9 @@ impl MarkifyApp {
     pub fn resume(&mut self, cx: &mut Context<Self>) {
         // Songs queued come first: that's what "next" promised
         if self.now.manual > 0 {
-            self.send(Command::PlayQueued(0));
+            if self.can_play(cx) {
+                self.send(Command::PlayQueued(0));
+            }
             return;
         }
         if let (Some(i), Some(_)) = (self.sel.cursor, self.page_tracks()) {
@@ -224,7 +396,7 @@ impl MarkifyApp {
         }
         let f = ((x - b.origin.x) / b.size.width).clamp(0., 1.);
         if slider == Slider::Volume {
-            self.send(Command::Volume(f));
+            self.set_volume(f);
         }
         self.sliding = Some((slider, f));
         cx.notify();
@@ -302,7 +474,20 @@ impl MarkifyApp {
     /// Queue (or play) a whole album, playlist or artist's top songs; their
     /// tracks load first when the page isn't open
     pub fn place_collection(&mut self, route: Route, placement: Placement, cx: &mut Context<Self>) {
+        self.with_collection(route, placement, move |this, tracks, context, cx| this.place_tracks(tracks, placement, context, cx), cx)
+    }
+
+    /// Load a collection's songs, then hand the ones that can play to
+    /// `then`; none (an empty playlist) says so instead of doing nothing
+    fn with_collection(
+        &mut self,
+        route: Route,
+        placement: Placement,
+        then: impl FnOnce(&mut Self, Vec<Track>, Option<String>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let source = self.source.clone();
+        let mirror = self.mirror.as_ref().map(|m| m.source.clone());
         let context = match &route {
             Route::Album(u) | Route::Artist(u) | Route::Playlist(u) => Some(u.clone()),
             _ => None,
@@ -310,7 +495,10 @@ impl MarkifyApp {
         let task = cx.background_executor().spawn(async move {
             match route {
                 Route::Album(uri) => source.album(&uri).map(|a| a.tracks),
-                Route::Playlist(uri) => source.playlist(&uri).map(|p| p.tracks),
+                // As opening it does: the mirror's songs when Spotify won't refresh it
+                Route::Playlist(uri) => {
+                    or_stored(source.playlist(&uri).map(|p| p.tracks), || mirror.and_then(|m| m.stored_playlist(&uri)).map(|p| p.tracks))
+                }
                 Route::Artist(uri) => source.artist(&uri).map(|a| a.top_tracks),
                 _ => Ok(Vec::new()),
             }
@@ -318,7 +506,11 @@ impl MarkifyApp {
         let t = cx.spawn(async move |this, cx| {
             let tracks = task.await;
             this.update(cx, |this, cx| match tracks {
-                Ok(tracks) => this.place_tracks(tracks, placement, context, cx),
+                Ok(tracks) if !tracks.iter().any(|t| t.playable) => {
+                    let name = this.context_name(context.as_deref());
+                    this.show_toast(nothing_to_place(&name, placement), false, cx)
+                }
+                Ok(tracks) => then(this, tracks, context, cx),
                 Err(e) => this.show_toast(format!("Couldn't load: {e:#}"), false, cx),
             })
             .ok();
@@ -336,12 +528,51 @@ impl MarkifyApp {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
+        // An edit sent a moment ago may not have reached the player's state yet
+        let since = self.edited_at.get().map(|t| t.elapsed()).filter(|e| *e < EDIT_SETTLES);
+        match undo_now(self.now.can_undo, since.is_some()) {
+            UndoNow::Undo => self.undo_step(cx),
+            UndoNow::Nothing => self.show_toast("Nothing to undo".into(), false, cx),
+            UndoNow::Wait => {
+                // Look again as the player's state comes in, until the edit
+                // has settled: a step shows up as can_undo, or never does
+                let left = EDIT_SETTLES - since.unwrap_or_default();
+                let t = cx.spawn(async move |this, cx| {
+                    let start = std::time::Instant::now();
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(40)).await;
+                        let settled = start.elapsed() >= left;
+                        let done = this
+                            .update(cx, |this, cx| {
+                                if this.now.can_undo {
+                                    this.undo_step(cx);
+                                    true
+                                } else if settled {
+                                    this.show_toast("Nothing to undo".into(), false, cx);
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(true);
+                        if done {
+                            break;
+                        }
+                    }
+                });
+                self.push_task(t);
+            }
+        }
+    }
+
+    fn undo_step(&mut self, cx: &mut Context<Self>) {
+        self.edited_at.set(None);
         self.send(Command::Undo);
         self.show_toast("Undone".into(), false, cx);
     }
 
     pub fn show_context_menu(&mut self, position: Point<Pixels>, entries: Vec<MenuEntry>, cx: &mut Context<Self>) {
-        self.context_menu = Some(ContextMenu { position, entries });
+        self.context_menu = Some(ContextMenu::new(position, entries));
         cx.notify();
     }
 
@@ -395,18 +626,104 @@ impl MarkifyApp {
         self.show_context_menu(position, entries, cx);
     }
 
+    /// Mute, or back to the volume before muting
+    pub fn toggle_mute(&mut self) {
+        if self.now.volume > 0.001 {
+            let before = self.now.volume;
+            self.set_volume(0.);
+            self.unmute_to = Some(before);
+        } else {
+            let v = self.unmute_to.take().unwrap_or(0.7);
+            self.set_volume(v);
+        }
+    }
+
+    /// ⌘↑ / ⌘↓: a tenth up or down
+    pub fn nudge_volume(&mut self, delta: f32) {
+        self.set_volume(nudged(self.now.volume, delta));
+    }
+
+    /// Every volume change by hand. The UI's copy moves at once, so quick
+    /// ⌘↑ ⌘↑ steps twice before the player reports; and a level set by hand
+    /// replaces the one unmute would go back to.
+    pub fn set_volume(&mut self, v: f32) {
+        let v = v.clamp(0., 1.);
+        self.unmute_to = None;
+        self.now.volume = v;
+        self.send(Command::Volume(v));
+    }
+
+    /// Right-click on the bar's song: where it plays from, its album and
+    /// artists, its link
+    pub fn now_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(t) = self.now.track.clone() else { return };
+        // ⌘J opens the context, or the album when there's none
+        let context = self.now.context_uri.clone();
+        let show = match context.as_deref() {
+            Some(u) if u != t.album.uri => Some(format!("Show in {}", self.context_name(Some(u)))),
+            // No album to show it in (a local file, a bare track): no entry
+            _ if t.album.uri.is_empty() => None,
+            _ => Some("Show in album".into()),
+        };
+        let mut entries: Vec<MenuEntry> = show.map(|s| MenuEntry::Item(s, Some("⌘J"), Rc::new(|this, _, cx| this.reveal_playing(cx)))).into_iter().collect();
+        // As every song's menu has them: hear it again next, or later
+        let (again_next, again_last) = (t.clone(), t.clone());
+        entries.push(MenuEntry::Item("Play next".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_next.clone()], Placement::Next, None, cx))));
+        entries.push(MenuEntry::Item("Add to queue".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_last.clone()], Placement::Last, None, cx))));
+        entries.push(MenuEntry::Separator);
+        let album = t.album.uri.clone();
+        if !album.is_empty() && context.is_some_and(|c| c != album) {
+            entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(album.clone()), cx))));
+        }
+        for a in t.artists.iter().take(3) {
+            let uri = a.uri.clone();
+            let label = if t.artists.len() > 1 { format!("Go to {}", a.name) } else { "Go to artist".into() };
+            entries.push(MenuEntry::Item(label, None, Rc::new(move |this, _, cx| this.navigate(Route::Artist(uri.clone()), cx))));
+        }
+        // No album or artists to go to (a bare track): one divider, not two
+        push_separator(&mut entries);
+        let uri = t.uri.clone();
+        entries.push(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
+        self.show_context_menu(position, entries, cx);
+    }
+
+    /// l, ⌘K or the bar's button: lyrics open over the page (Now Playing
+    /// steps aside), or close. With no song there's nothing to show.
+    pub fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
+        if self.now.track.is_none() && !self.lyrics_open {
+            return;
+        }
+        self.lyrics_open = !self.lyrics_open;
+        if self.lyrics_open {
+            self.dismiss_now_playing(cx);
+        }
+        cx.notify();
+    }
+
     /// Right-click on an album, playlist or artist card
     pub fn card_menu(&mut self, route: Route, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.collection_menu(route, position, true, cx)
+    }
+
+    /// Right-click on a sidebar playlist: the card's menu without the key
+    /// hints, since ⌥↩ and ⇧↩ don't reach the sidebar
+    pub fn sidebar_menu(&mut self, route: Route, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.collection_menu(route, position, false, cx)
+    }
+
+    fn collection_menu(&mut self, route: Route, position: Point<Pixels>, keyed: bool, cx: &mut Context<Self>) {
         let (r1, r2, r3, r4) = (route.clone(), route.clone(), route.clone(), route.clone());
         let open = match &route {
             Route::Artist(_) => "Go to artist",
             Route::Album(_) => "Go to album",
+            Route::Playlist(uri) if uri == LIKED_SONGS => "Open Liked Songs",
             _ => "Open playlist",
         };
+        let hint = |h: &'static str| keyed.then_some(h);
         let entries = vec![
             MenuEntry::Item("Play".into(), None, Rc::new(move |this, _, cx| this.place_collection(r1.clone(), Placement::Now, cx))),
-            MenuEntry::Item("Play next".into(), Some("⌥↩"), Rc::new(move |this, _, cx| this.place_collection(r2.clone(), Placement::Next, cx))),
-            MenuEntry::Item("Add to queue".into(), Some("⇧↩"), Rc::new(move |this, _, cx| this.place_collection(r3.clone(), Placement::Last, cx))),
+            MenuEntry::Item("Play next".into(), hint("⌥↩"), Rc::new(move |this, _, cx| this.place_collection(r2.clone(), Placement::Next, cx))),
+            MenuEntry::Item("Add to queue".into(), hint("⇧↩"), Rc::new(move |this, _, cx| this.place_collection(r3.clone(), Placement::Last, cx))),
             MenuEntry::Separator,
             MenuEntry::Item(open.into(), None, Rc::new(move |this, _, cx| this.navigate(r4.clone(), cx))),
         ];
@@ -422,24 +739,35 @@ impl MarkifyApp {
     /// Right-click on queue row `i` (index into `now.upcoming`)
     pub fn queue_menu(&mut self, i: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.area = Area::Queue;
-        if !self.queue_sel.contains(i) {
+        // Repeat's wrap-around rows: play them or go to them, no edits
+        let editable = i < self.now.editable;
+        if !editable {
+            self.queue_sel.clear();
+        } else if !self.queue_sel.contains(i) {
             self.queue_sel.single(i);
         }
-        let n = self.queue_sel.len().max(1);
-        let mut entries = vec![
-            MenuEntry::Item("Play".into(), Some("↩"), Rc::new(move |this, _, cx| this.play_upcoming(i, cx))),
-            MenuEntry::Item("Move to top".into(), Some("⌥⇧↑"), Rc::new(move |this, _, cx| this.move_queue_item(i, 0, cx))),
-            MenuEntry::Item("Move to bottom".into(), Some("⌥⇧↓"), Rc::new(move |this, _, cx| {
-                let last = this.now.upcoming.len().saturating_sub(1);
-                this.move_queue_item(i, last, cx)
-            })),
-            MenuEntry::Separator,
-            MenuEntry::Item(
-                if n > 1 { format!("Remove {n} songs") } else { "Remove from queue".into() },
-                Some("⌫"),
-                Rc::new(|this, _, cx| this.remove_queue_selection(cx)),
-            ),
-        ];
+        let n = if editable { self.queue_sel.len().max(1) } else { 1 };
+        // The song, not its row: the queue can move on while the menu is open
+        let uri = self.now.upcoming.get(i).map(|t| t.uri.clone());
+        let play: MenuAction = Rc::new(move |this, _, cx| {
+            if let Some(at) = nearest(this.now.upcoming.iter().map(|t| t.uri.as_str()), uri.as_deref(), i) {
+                this.play_upcoming(at, cx)
+            }
+        });
+        let mut entries = vec![MenuEntry::Item("Play".into(), Some("↩"), play)];
+        if editable {
+            // The picked rows, as ⌥↩ / ⇧↩ move them
+            entries.extend([
+                MenuEntry::Item(if n > 1 { format!("Move {n} songs to top") } else { "Move to top".into() }, Some("⌥↩"), Rc::new(|this, _, cx| this.move_queue_rows(true, cx))),
+                MenuEntry::Item(if n > 1 { format!("Move {n} songs to bottom") } else { "Move to bottom".into() }, Some("⇧↩"), Rc::new(|this, _, cx| this.move_queue_rows(false, cx))),
+                MenuEntry::Separator,
+                MenuEntry::Item(
+                    if n > 1 { format!("Remove {n} songs") } else { "Remove from queue".into() },
+                    Some("⌫"),
+                    Rc::new(|this, _, cx| this.remove_queue_selection(cx)),
+                ),
+            ]);
+        }
         // Only when there's something queued by hand to clear
         if self.now.manual > 0 {
             entries.push(MenuEntry::Item("Clear queue".into(), None, Rc::new(|this, _, cx| this.clear_queue(cx))));
@@ -492,8 +820,23 @@ impl MarkifyApp {
         cx.notify();
     }
 
+    /// The picked queue rows (nothing picked: the cursor's) re-queued in
+    /// their order, as one edit (one ⌘Z): to the very front, or the end of
+    /// "Next in queue" (so Clear still takes them)
+    pub fn move_queue_rows(&mut self, front: bool, cx: &mut Context<Self>) {
+        let picked = self.queue_sel.indices();
+        let Some(indices) = crate::keys::queue_rows(picked, self.queue_sel.cursor, self.now.editable) else { return };
+        let to = crate::keys::moved_rows(&indices, self.now.manual, front);
+        self.send(Command::MoveQueuedMany { from: indices, to: if front { 0 } else { usize::MAX } });
+        self.queue_sel.select_range(to);
+        let text = if front { "Moved to the top of the queue" } else { "Moved to the end of Next in queue" };
+        self.show_toast(text.into(), true, cx);
+    }
+
     pub fn move_queue_item(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from == to {
+        // Repeat's wrap-around rows don't move (the player would skip them)
+        let to = to.min(self.now.editable.saturating_sub(1));
+        if from == to || from >= self.now.editable {
             return;
         }
         self.send(Command::MoveQueued { from, to });
@@ -502,7 +845,7 @@ impl MarkifyApp {
     }
 
     pub fn remove_queue_selection(&mut self, cx: &mut Context<Self>) {
-        let indices = self.queue_sel.indices();
+        let indices = editable_rows(self.queue_sel.indices(), self.now.editable);
         if indices.is_empty() {
             return;
         }
@@ -512,7 +855,7 @@ impl MarkifyApp {
         self.queue_sel.clear();
         if let Some(c) = cursor {
             // Keep the keyboard where it was
-            self.queue_sel.single(c.min(self.now.upcoming.len().saturating_sub(n + 1)));
+            self.queue_sel.single(c.min(self.now.editable.saturating_sub(n + 1)));
         }
         self.show_toast(if n == 1 { "Removed from queue".into() } else { format!("Removed {n} songs from queue") }, true, cx);
     }
@@ -529,17 +872,29 @@ impl MarkifyApp {
 
     /// Dropped onto the queue panel: `at` is the queue row it landed on (the
     /// tracks go before it), or the end
+    /// A collection dropped on the queue (panel, row or the bar's button):
+    /// its songs land as dropped songs do (at that row, or at the end),
+    /// with the same toast and ⌘Z
+    pub fn drop_collection_on_queue(&mut self, route: Route, at: Option<usize>, cx: &mut Context<Self>) {
+        self.queue_spring = None;
+        let placement = if at == Some(0) { Placement::Next } else { Placement::Last };
+        self.with_collection(route, placement, move |this, tracks, _, cx| this.drop_tracks_on_queue(tracks, at, cx), cx);
+    }
+
     pub fn drop_tracks_on_queue(&mut self, tracks: Vec<Track>, at: Option<usize>, cx: &mut Context<Self>) {
         match at {
             Some(0) => self.place_tracks(tracks, Placement::Next, None, cx),
-            Some(at) if at <= self.now.manual => {
-                // Into the hand-made queue, at that spot: add at the back, then move up
-                let n = tracks.len();
-                let manual = self.now.manual;
-                self.place_tracks(tracks, Placement::Last, None, cx);
-                for k in 0..n {
-                    self.send(Command::MoveQueued { from: manual + k, to: at + k });
+            Some(at) if at <= self.now.manual && self.now.track.is_some() => {
+                // Into the hand-made queue at that spot, as one edit (one ⌘Z).
+                // Only songs that can play, as place_tracks would queue them.
+                let tracks: Vec<Track> = tracks.into_iter().filter(|t| t.playable).collect();
+                if tracks.is_empty() {
+                    return;
                 }
+                let what = describe(&tracks);
+                self.flash_queue(&tracks, cx);
+                self.send(Command::InsertQueued { tracks, at });
+                self.show_toast(format!("Added to queue: {what}"), true, cx);
             }
             _ => self.place_tracks(tracks, Placement::Last, None, cx),
         }
@@ -578,6 +933,83 @@ mod queue_start_tests {
         }
     }
 
+    #[test]
+    fn a_menus_song_is_found_where_it_went() {
+        use super::nearest;
+        // The song at row 2 when the menu opened; the queue moved on by one
+        assert_eq!(nearest(["b", "c", "d"], Some("c"), 2), Some(1));
+        assert_eq!(nearest(["c", "x", "y", "c"], Some("c"), 2), Some(3), "queued twice: the nearer copy");
+        assert_eq!(nearest(["x"], Some("c"), 0), None, "gone: nothing plays");
+    }
+
+    #[test]
+    fn edits_skip_repeats_wrap_around_rows_and_count_true() {
+        use super::editable_rows;
+        // Four rows reach the end of the album; rows 4 and 5 are repeat's wrap
+        assert_eq!(editable_rows(vec![1, 4, 5], 4), vec![1], "\"Removed 1 song\", not 3");
+        assert!(editable_rows(vec![4, 5], 4).is_empty());
+    }
+
+    #[test]
+    fn repeat_all_lists_wrapped_rows_past_the_editable_ones() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: (0..4).map(track).collect(), index: 1 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        player.send(Command::Repeat(markify_core::queue::Repeat::All));
+        let s = wait_for(&player, |s| s.upcoming.len() == 3);
+        assert_eq!(s.editable, 2, "2 and 3 are ahead; 0 is the wrap back to the start");
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn undo_right_after_an_edit_undoes_it() {
+        use super::{undo_now, UndoNow};
+        // ⇧↩ then ⌘Z before the player reports: its answer decides, so an
+        // edit that left no step (queueing from nothing) isn't "Undone"
+        assert_eq!(undo_now(false, true), UndoNow::Wait);
+        assert_eq!(undo_now(true, false), UndoNow::Undo);
+        assert_eq!(undo_now(true, true), UndoNow::Undo);
+        assert_eq!(undo_now(false, false), UndoNow::Nothing);
+        assert!(crate::app::is_queue_edit(&Command::ClearQueue));
+        assert!(!crate::app::is_queue_edit(&Command::Undo));
+    }
+
+    #[test]
+    fn volume_steps_land_on_tenths_and_stop_at_the_ends() {
+        use super::nudged;
+        assert_eq!(nudged(0.34, 0.1), 0.4);
+        assert_eq!(nudged(nudged(0.3, 0.1), 0.1), 0.5, "two quick steps are two steps");
+        assert_eq!(nudged(0.95, 0.1), 1.0);
+        assert_eq!(nudged(0.0, -0.1), 0.0);
+    }
+
+    #[test]
+    fn a_playlist_spotify_wont_refresh_plays_from_the_mirror() {
+        use super::or_stored;
+        let fail = || Err(anyhow::anyhow!("offline"));
+        assert_eq!(or_stored(fail(), || Some(vec![1, 2])).unwrap(), vec![1, 2]);
+        assert!(or_stored::<i32>(fail(), || Some(vec![])).is_err(), "nothing stored: Spotify's error");
+        assert!(or_stored::<i32>(fail(), || None).is_err());
+        assert_eq!(or_stored(Ok(vec![3]), || Some(vec![1])).unwrap(), vec![3]);
+    }
+
+    #[test]
+    fn what_starts_when_queueing_from_nothing() {
+        use super::{starts_with_placed, Placement};
+        assert!(starts_with_placed(Placement::Next, 3), "⌥↩ goes ahead of songs already queued");
+        assert!(starts_with_placed(Placement::Last, 0));
+        assert!(!starts_with_placed(Placement::Last, 2), "⇧↩ behind queued songs: the first of those plays");
+    }
+
+    #[test]
+    fn queueing_from_nothing_starts_once_and_only_when_playback_is_set_up() {
+        use super::{queue_start, QueueStart};
+        assert_eq!(queue_start(false, false, true), QueueStart::Start);
+        assert_eq!(queue_start(false, true, true), QueueStart::Queue, "a second quick press doesn't restart");
+        assert_eq!(queue_start(false, false, false), QueueStart::AskSetUp, "the setup prompt, as ↩ shows");
+        assert_eq!(queue_start(true, false, false), QueueStart::Queue);
+    }
+
     /// What `place_tracks` and `resume` send with nothing loaded: the
     /// queued songs play, first one first, and the rest stay queued
     #[test]
@@ -589,5 +1021,52 @@ mod queue_start_tests {
         assert_eq!(s.manual, 1);
         assert_eq!(s.upcoming[0].uri, "spotify:track:2");
         player.send(Command::Shutdown);
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::{push_separator, ContextMenu, MenuEntry};
+    use gpui_kit::{point, px};
+    use std::rc::Rc;
+
+    #[test]
+    fn an_empty_collection_says_so() {
+        use super::{nothing_to_place, Placement};
+        assert_eq!(nothing_to_place("Road Trip", Placement::Last), "“Road Trip” has no songs to queue");
+        assert_eq!(nothing_to_place("Road Trip", Placement::Next), "“Road Trip” has no songs to queue");
+        assert_eq!(nothing_to_place("Road Trip", Placement::Now), "“Road Trip” has no songs to play");
+    }
+
+    #[test]
+    fn a_menu_never_shows_two_dividers_in_a_row() {
+        let item = |s: &str| MenuEntry::Item(s.into(), None, Rc::new(|_, _, _| {}));
+        let mut entries = Vec::new();
+        push_separator(&mut entries);
+        assert!(entries.is_empty(), "nothing to divide yet");
+        entries.push(item("Play next"));
+        push_separator(&mut entries);
+        // The bar's menu for a bare track: no album, no artists in between
+        push_separator(&mut entries);
+        entries.push(item("Copy song link"));
+        assert_eq!(entries.iter().filter(|e| matches!(e, MenuEntry::Separator)).count(), 1);
+    }
+
+    #[test]
+    fn the_keyboard_walks_a_menu_past_separators() {
+        let item = |s: &str| MenuEntry::Item(s.into(), None, Rc::new(|_, _, _| {}));
+        let mut m = ContextMenu::new(point(px(0.), px(0.)), vec![item("Play"), item("Play next"), MenuEntry::Separator, item("Copy link")]);
+        assert!(m.chosen().is_none(), "nothing until a key moves");
+        m.step(1);
+        assert_eq!(m.selected, Some(0));
+        m.step(1);
+        m.step(1);
+        assert_eq!(m.selected, Some(3), "the separator is skipped");
+        m.step(1);
+        assert_eq!(m.selected, Some(3), "and it stops at the end");
+        assert!(m.chosen().is_some());
+        let mut m = ContextMenu::new(point(px(0.), px(0.)), vec![item("A"), item("B")]);
+        m.step(-1);
+        assert_eq!(m.selected, Some(1), "up from nothing starts at the bottom");
     }
 }

@@ -73,6 +73,8 @@ impl LibView {
             if matches!(ev, InputEvent::Change) {
                 this.lib_view.query = state.read(cx).value().trim().to_string();
                 this.sel.clear();
+                // The cards reflow: the cursor's index would point at another
+                this.card_cursor = None;
                 cx.notify();
             }
         });
@@ -112,6 +114,7 @@ impl MarkifyApp {
         let filter = self.lib_view.filter.clone();
         filter.update(cx, |s, cx| s.set_value("", window, cx));
         self.lib_view.query.clear();
+        self.card_cursor = None;
         cx.notify();
         true
     }
@@ -184,12 +187,13 @@ impl MarkifyApp {
                     sort == current,
                     std::rc::Rc::new(move |this: &mut MarkifyApp, _: &mut Window, cx: &mut Context<MarkifyApp>| {
                         this.lib_view.sorts[tab_index(tab)] = sort;
+                        this.card_cursor = None;
                         cx.notify();
                     }),
                 )
             })
             .collect();
-        self.context_menu = Some(ContextMenu { position, entries });
+        self.context_menu = Some(ContextMenu::new(position, entries));
         cx.notify();
     }
 
@@ -377,10 +381,15 @@ impl MarkifyApp {
             };
             let (route, menu_route, next_route, last_route) =
                 (card.route.clone(), card.route.clone(), card.route.clone(), card.route.clone());
+            let (on, probe) = self.card_slot(&route);
+            let dragged = crate::interact::DraggedCollection::new(self, route.clone(), card.title.clone(), &card.art);
             rows.push(
                 div()
                     .id(("lib-row", i))
+                    .on_drag(dragged, |d: &crate::interact::DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
                     .relative()
+                    .when(on, |d| d.bg(veil(HOVER)))
+                    .children(probe)
                     .h(px(56.))
                     .px(px(10.))
                     .flex()
@@ -390,6 +399,7 @@ impl MarkifyApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(c(ROW)))
                     .group(CARD_GROUP)
+                    .when(on, |d| d.child(super::pages::cursor_ring(8.)))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,

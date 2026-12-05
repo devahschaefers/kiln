@@ -224,7 +224,7 @@ fn live() -> Start {
             // Not signed in or offline: the local answer stands
             Err(e) => {
                 log::warn!("[engine] couldn't check: {e:#}");
-                playback_for(&engine::decide(engine::SoloistSetup::read()))
+                live_setup()
             }
         })
     };
@@ -363,7 +363,7 @@ pub fn example_setup() -> Playback {
             },
             SetupStep {
                 title: "Pair this Mac".into(),
-                detail: "Confirm the pairing once in Spotify. Nothing changes on your other devices.".into(),
+                detail: "Confirm the pairing once in Spotify. It moves what's playing to Markify once, at volume 0.".into(),
                 done: false,
             },
         ],
@@ -465,6 +465,15 @@ impl Problem {
             Problem::Offline => Some(OFFLINE_RETRY),
             Problem::RateLimited(secs) => Some(secs.map(Duration::from_secs).unwrap_or(RATE_LIMIT_RETRY)),
             Problem::SignedOut | Problem::Other(_) => None,
+        }
+    }
+
+    /// The problem inside a sentence: "you're offline", but proper
+    /// nouns kept ("Spotify signed Markify out")
+    pub fn in_sentence(&self) -> String {
+        match self {
+            Problem::Offline => "you're offline".into(),
+            p => p.short(),
         }
     }
 
@@ -809,6 +818,13 @@ mod tests {
     use super::*;
     use markify_core::player::{Command, Player, PlayerState};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[::core::prelude::v1::test]
+    fn a_problem_in_a_sentence_keeps_its_proper_nouns() {
+        assert_eq!(Problem::Offline.in_sentence(), "you're offline");
+        assert_eq!(Problem::SignedOut.in_sentence(), "Spotify signed Markify out");
+        assert_eq!(Problem::RateLimited(None).in_sentence(), "Spotify asked Markify to slow down");
+    }
 
     #[::core::prelude::v1::test]
     fn problems_read_from_messages() {

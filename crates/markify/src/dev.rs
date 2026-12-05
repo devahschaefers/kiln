@@ -5,13 +5,13 @@
 //!   Steps are comma-separated and run in order:
 //!   `home`, `search:<query>`, `library[:playlists|albums|artists]`,
 //!   `album:<n>`, `playlist:<n>`, `artist:<n>` (nth in the library),
-//!   `liked`, `mix:<n>`, `setup` (Set up playback), `dragpreview` (the selection's drag ghost, drawn in place), `liblist`, `libsort:<az|creator|year>`,
+//!   `liked`, `mix:<n>`, `setup` (Set up playback), `dragpreview` (the selection's drag ghost, drawn in place), `playlistdrag:<i>` / `playlistdrop:<i>` / `playlistdropfront:<i>` / `playlistdropsecond:<i>` (a sidebar playlist's drag ghost; dropped on the queue panel, its first row or its second), `likeddrop` (Liked Songs dropped on the queue), `liblist`, `libsort:<az|creator|year>`,
 //!   `libfilter:<text>`, `play` (play the page's songs from the first),
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
 //!   front / back), `lyrics`, `nowplaying[:<album>]` / `nowplaying-ambient` / `nowplaying-menu`
 //!   (the full-window Now Playing view, playing if nothing does), `palette[:<query>]`, `menu:<n>` (a row's
-//!   context menu), `qmenu:<n>`, `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
+//!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
 //!   the real key dispatcher), `wait:<ms>`.
 //! - `MARKIFY_SHOT=<file.png>` saves the window's frame once the screen is up
 //!   and its art has loaded, then quits (`--features screenshots`).
@@ -112,6 +112,25 @@ impl MarkifyApp {
                 let count = tracks.len();
                 self.dev_drag = Some(cx.new(|_| crate::views::overlays::DragPreview { label: label.into(), covers, count }));
             }
+            // A sidebar playlist's drag ghost (drawn in place), and dropping
+            // it on the queue panel or onto the queue's first row
+            "playlistdrag" => {
+                if let Some(p) = self.library.playlists.get(n).cloned() {
+                    let d = crate::interact::DraggedCollection::new(self, Route::Playlist(p.uri.clone()), p.name.clone(), &p.art);
+                    self.dev_drag = Some(cx.new(|_| d.preview()));
+                }
+            }
+            "playlistdrop" | "playlistdropfront" | "playlistdropsecond" => {
+                if let Some(p) = self.library.playlists.get(n).cloned() {
+                    let at = match name {
+                        "playlistdropfront" => Some(0),
+                        "playlistdropsecond" => Some(1),
+                        _ => None,
+                    };
+                    self.drop_collection_on_queue(Route::Playlist(p.uri.clone()), at, cx);
+                }
+            }
+            "likeddrop" => self.drop_collection_on_queue(Route::Playlist(markify_core::model::LIKED_SONGS.into()), None, cx),
             "liblist" => {
                 self.lib_view.list = true;
                 cx.notify();
@@ -211,10 +230,7 @@ impl MarkifyApp {
                         let q = arg.to_string();
                         input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
                         // set_value doesn't emit a change: tell the palette too
-                        if let Some(p) = self.palette.as_mut() {
-                            p.query = q;
-                            p.selected = 0;
-                        }
+                        self.palette_query(q, cx);
                     }
                 }
             }
@@ -225,6 +241,14 @@ impl MarkifyApp {
             "sortmenu" => {
                 if let Route::Library(tab) = self.route.clone() {
                     self.sort_menu(tab, point(px(1100.), px(110.)), cx);
+                }
+            }
+            // The bar's song menu, and a sidebar playlist's (sidemenu:<i>)
+            "nowmenu" => self.now_menu(point(px(120.), px(760.)), cx),
+            "sidemenu" => {
+                if let Some(p) = self.library.playlists.get(n) {
+                    let route = Route::Playlist(p.uri.clone());
+                    self.sidebar_menu(route, point(px(140.), px(240. + 34. * n as f32)), cx);
                 }
             }
             "qmenu" => {

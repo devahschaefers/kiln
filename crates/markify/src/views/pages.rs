@@ -130,6 +130,9 @@ impl MarkifyApp {
         // Read here, where the window is at hand (the input's focus events
         // don't come for every way focus arrives)
         self.search.focused = self.search.input.read(cx).focus_handle(cx).is_focused(window);
+        // The cards are noted again as they're drawn
+        self.cards.clear();
+        self.cards_above = 0;
         match (&self.page, self.route.clone()) {
             (Page::Loading, route) => self.render_page_loading(matches!(route, Route::Artist(_))),
             (Page::Failed(problem), _) => {
@@ -166,6 +169,8 @@ impl MarkifyApp {
         let mut items: Vec<AnyElement> = Vec::new();
         for (i, card) in cards.into_iter().take(limit).enumerate() {
             let route = card.route.clone();
+            let (on, probe) = self.card_slot(&route);
+            let dragged = DraggedCollection::new(self, route.clone(), card.title.clone(), &card.art);
             let el = if card.liked {
                 let (cover, _) = self.liked_cover(art, cx);
                 liked_card((id, i), cover, card.title, card.subtitle)
@@ -195,7 +200,7 @@ impl MarkifyApp {
                     spread_radius: px(0.),
                     inset: false,
                 }])
-                .when(!playing, |d| d.invisible().group_hover(CARD_GROUP, |s| s.visible()))
+                .when(!playing && !on, |d| d.invisible().group_hover(CARD_GROUP, |s| s.visible()))
                 .tooltip(tip(if playing { "Pause" } else { "Play" }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -242,8 +247,13 @@ impl MarkifyApp {
                     .p(px(CARD_GAP / 2.))
                     .relative()
                     .group(CARD_GROUP)
+                    .rounded(px(10.))
+                    .when(on, |d| d.bg(veil(HOVER)))
+                    .children(probe)
                     .child(play)
                     .child(verbs)
+                    .when(on, |d| d.child(cursor_ring(10.)))
+                    .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -274,9 +284,14 @@ impl MarkifyApp {
                 if card.round { artist_picture(image, color, 48.).into_any_element() } else { artwork(image, color, 48.).into_any_element() }
             };
             let (route, menu_route, next_route, last_route) = (card.route.clone(), card.route.clone(), card.route.clone(), card.route.clone());
+            let (on, probe) = self.card_slot(&route);
+            let dragged = DraggedCollection::new(self, route.clone(), card.title.clone(), &card.art);
             items.push(
                 div()
                     .id((id, i))
+                    .relative()
+                    .children(probe)
+                    .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
                     .w(px(tile_w))
                     .h(px(64.))
                     .p(px(8.))
@@ -285,10 +300,11 @@ impl MarkifyApp {
                     .gap(px(12.))
                     .rounded(px(8.))
                     // Light at rest: eight filled slabs were the heaviest thing on Home
-                    .bg(c(PILL))
+                    .bg(c(if on { HOVER } else { PILL }))
                     .hover(|s| s.bg(c(ROW)))
                     .cursor_pointer()
                     .group(CARD_GROUP)
+                    .when(on, |d| d.child(cursor_ring(8.)))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -436,8 +452,11 @@ impl MarkifyApp {
             } else {
                 vec![t.clone()]
             };
+            let anchor = cursor.then(|| crate::views::root::bounds_probe(self.key_anchor.clone()));
             rows.push(
                 track_row((id, i), row)
+                    .relative()
+                    .children(anchor)
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         this.area = Area::Page;
                         if ev.click_count() >= 2 {
@@ -512,9 +531,20 @@ impl MarkifyApp {
             header.push(line);
         }
 
-        // Recently played, as the albums it came from: compact tiles, two rows
+        // Recently played, as what it was played from (albums, playlists,
+        // artists, Liked Songs; with the mirror), or the albums the songs
+        // came from: compact tiles, two rows
         let mut recent: Vec<Card> = Vec::new();
-        for t in &self.library.recent {
+        for p in self.library.played.clone().unwrap_or_default() {
+            recent.push(match &p {
+                crate::mirror::Played::Album(a) => Card::album(a),
+                crate::mirror::Played::Playlist(pl) => self.playlist_card(pl),
+                crate::mirror::Played::Artist(a) => self.artist_card(a),
+                crate::mirror::Played::Liked(n) => Card::liked(*n),
+            });
+        }
+        let from_songs = if recent.is_empty() { self.library.recent.as_slice() } else { &[] };
+        for t in from_songs {
             let route = Route::Album(t.album.uri.clone());
             if recent.iter().any(|c| c.route == route) {
                 continue;
@@ -781,7 +811,7 @@ impl MarkifyApp {
             }],
             cx,
         );
-        let header = self.collection_header(
+        let mut header = self.collection_header(
             art,
             if liked { "" } else { "Playlist" },
             &playlist.name,
@@ -790,10 +820,38 @@ impl MarkifyApp {
             Some(playlist.uri.clone()),
             cx,
         );
+        // The mirror's copy: say so quietly, with a way to ask again
+        let stale = self.page_stale.clone();
+        if let Some(why) = &stale {
+            let reason = match why {
+                crate::session::Problem::Other(_) => String::new(),
+                p => format!(" ({})", p.in_sentence()),
+            };
+            header.push(
+                div()
+                    .mt(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(13.))
+                    .text_color(c(LABEL))
+                    .child(svg().path(super::states::problem_icon(why)).size(px(14.)).flex_none().text_color(c(META)))
+                    .child(div().truncate().child(format!("Couldn't refresh from Spotify{reason}")))
+                    .child(text_action("stale-retry", "Try again", true, Box::new(cx.listener(|this, _, _, cx| this.reload_page(cx)))).ml(px(-2.)))
+                    .into_any_element(),
+            );
+        }
         let rows = self.track_rows("playlist-track", &playlist.tracks, Rows::List, cx);
         let footer = if playlist.tracks.is_empty() {
-            // The facts already say it's empty: say how that changes
-            let hint = if liked { "Songs you like in Spotify show up here." } else { "Songs added to this playlist in Spotify show up here." };
+            // The facts already say it's empty: say how that changes (or,
+            // from the mirror with nothing in it, that Spotify won't say)
+            let hint = if let Some(why) = &stale {
+                stale_empty_hint(why)
+            } else if liked {
+                "Songs you like in Spotify show up here."
+            } else {
+                "Songs added to this playlist in Spotify show up here."
+            };
             vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element()]
         } else {
             vec![]
@@ -979,6 +1037,8 @@ impl MarkifyApp {
             header.push(self.shelf_title("search-library", "In your library", None, cx));
             header.push(self.tiles("search-local", local.into_iter().take(8).collect(), cx));
         }
+        // The tiles come before the songs; the cards after them
+        self.cards_above = self.cards.len();
         if let Some(problem) = self.search.problem.clone().filter(|_| !query.is_empty()) {
             // What's in the library still shows; the catalog part says why it's missing
             let line = div()
@@ -988,7 +1048,7 @@ impl MarkifyApp {
                 .gap(px(8.))
                 .text_size(px(13.5))
                 .text_color(c(LABEL))
-                .child(format!("Couldn't search Spotify: {}", problem.short().to_lowercase().trim_start_matches("you're ")))
+                .child(format!("Couldn't search Spotify: {}", problem.in_sentence().trim_start_matches("you're ")))
                 .child(
                     text_action("search-retry", "Try again", true, Box::new(cx.listener(move |this, _, _, cx| {
                         let q = this.search.input.read(cx).value().trim().to_string();
@@ -996,14 +1056,22 @@ impl MarkifyApp {
                     })))
                     .ml(px(-2.)),
                 );
-            header.push(line.into_any_element());
-            return self.page_frame("page-search", header, vec![], vec![], None);
+            // The library's songs still list (↩ and ↓ reach them), with
+            // the note under them
+            let (liked_n, tracks) = self.search_tracks();
+            if liked_n == 0 {
+                header.push(line.into_any_element());
+                return self.page_frame("page-search", header, vec![], vec![], None);
+            }
+            header.push(self.shelf_title("search-liked", self.search_mine_label(), None, cx));
+            let rows = self.track_rows("search-track", &tracks[..liked_n], Rows::List, cx);
+            return self.page_frame("page-search", header, rows, vec![line.into_any_element()], None);
         }
         // Liked songs that match come first, then Spotify's
         let (liked_n, tracks) = self.search_tracks();
         let Some(results) = self.search.results.clone() else {
             if liked_n > 0 {
-                header.push(self.shelf_title("search-liked", "Your liked songs", None, cx));
+                header.push(self.shelf_title("search-liked", self.search_mine_label(), None, cx));
                 let rows = self.track_rows("search-track", &tracks, Rows::List, cx);
                 // Spotify's part is on its way, under its own label
                 let mut footer = Vec::new();
@@ -1038,7 +1106,7 @@ impl MarkifyApp {
         let mut rows = Vec::new();
         if !tracks.is_empty() {
             let spotify = if has_local || liked_n > 0 { "From Spotify" } else { "Songs" };
-            header.push(self.shelf_title("search-songs", if liked_n > 0 { "Your liked songs" } else { spotify }, None, cx));
+            header.push(self.shelf_title("search-songs", if liked_n > 0 { self.search_mine_label() } else { spotify }, None, cx));
             rows = self.track_rows("search-track", &tracks, Rows::List, cx);
             // Spotify's part gets its own label, above its first row
             if liked_n > 0 && rows.len() > liked_n {
@@ -1068,6 +1136,68 @@ impl MarkifyApp {
 }
 
 impl MarkifyApp {
+    /// Note a card as it's drawn (j/k walk them in this order). True when
+    /// it holds the keyboard's cursor, with a probe that scrolls it into
+    /// view after a key moved the cursor there.
+    pub fn card_slot(&mut self, route: &Route) -> (bool, Option<AnyElement>) {
+        let k = self.cards.len();
+        self.cards.push(route.clone());
+        // Cards have the keys only on a page without song rows (j/k walk
+        // those otherwise): no ghost highlight once a search's songs land
+        let on = card_has_keys(self.card_cursor, k, self.area == Area::Page, self.rows_hold_keys());
+        if !on {
+            return (false, None);
+        }
+        let (pending, scroll, anchor) = (self.card_scroll.clone(), self.scroll.clone(), self.key_anchor.clone());
+        let probe = canvas(
+            move |bounds, window, _| {
+                anchor.set(bounds);
+                if !pending.replace(false) {
+                    return;
+                }
+                let view = scroll.bounds();
+                // Clear of the top band (and the mini header) and the foot fade
+                let (top, bottom) = (view.top() + px(DRAG_BAND + PAGE_TOP + 40.), view.bottom() - px(32.));
+                let mut offset = scroll.offset();
+                if bounds.bottom() > bottom {
+                    offset.y -= bounds.bottom() - bottom;
+                } else if bounds.top() < top {
+                    offset.y = (offset.y + (top - bounds.top())).min(px(0.));
+                } else {
+                    return;
+                }
+                scroll.set_offset(offset);
+                window.refresh();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element();
+        (true, Some(probe))
+    }
+
+    /// j / k on a page of cards (no song rows): move the card cursor
+    pub fn step_card(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let n = self.cards.len();
+        if n == 0 {
+            return;
+        }
+        self.card_cursor = Some(next_card(self.card_cursor, delta, n));
+        self.card_scroll.set(true);
+        cx.notify();
+    }
+
+    /// Over the owner's songs in search: the mirror searches the whole
+    /// library, the fallback only the liked songs in memory
+    fn search_mine_label(&self) -> &'static str {
+        if self.search.mine.is_some() {
+            "Your songs"
+        } else {
+            "Your liked songs"
+        }
+    }
+
     /// The owner's playlists, saved albums and followed artists that match a
     /// search: every word of the query starts a word of the name (or of the
     /// album's artists / the playlist's owner)
@@ -1099,6 +1229,25 @@ impl MarkifyApp {
         }
         found.sort_by_key(|(r, _)| *r);
         found.into_iter().map(|(_, c)| c).collect()
+    }
+}
+
+/// The keyboard cursor on a card: the accent ring Flint draws round
+/// focus, laid over the card so it doesn't shift the layout
+pub fn cursor_ring(radius: f32) -> Div {
+    div().absolute().inset_0().rounded(px(radius)).border_2().border_color(c(ACCENT))
+}
+
+/// Where j (`delta` 1) or k (-1) takes the card cursor among `n` cards: in
+/// from the first or the last, then one at a time, stopping at the ends
+pub fn next_card(cursor: Option<usize>, delta: i32, n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    match cursor {
+        None if delta > 0 => 0,
+        None => n.saturating_sub(1),
+        Some(k) => (k as i64 + delta as i64).clamp(0, n as i64 - 1) as usize,
     }
 }
 
@@ -1199,8 +1348,102 @@ pub fn word_marks(words: &[String], text: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// Whether card `k` wears the keyboard's cursor (not while a song row
+/// holds it)
+pub(crate) fn card_has_keys(cursor: Option<usize>, k: usize, on_page: bool, rows_hold: bool) -> bool {
+    cursor == Some(k) && on_page && !rows_hold
+}
+
+/// Where j / k goes on a page whose cards follow its song rows (Search)
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Walk {
+    /// Among the rows, as on any page
+    Rows,
+    /// Back up from the first card onto this row
+    Row(usize),
+    Card(usize),
+}
+
+/// `cards` in all, the first `above` drawn above the rows (Search's "In
+/// your library" tiles) and the rest below; `row` is the row cursor,
+/// `card` the card cursor when no row has it. Down from the last song
+/// goes into the cards below, up from the first into those above.
+pub(crate) fn walk(rows: usize, above: usize, cards: usize, row: Option<usize>, card: Option<usize>, delta: i32) -> Walk {
+    let above = above.min(cards);
+    // A card cursor left over from cards no longer drawn counts for nothing
+    let card = card.filter(|&k| k < cards);
+    match (card, row) {
+        // Above the songs: back down onto the first one past the last tile
+        (Some(k), _) if k < above => match k as i64 + delta as i64 {
+            next if next >= above as i64 && rows > 0 => Walk::Row(0),
+            next => Walk::Card(next.clamp(0, above as i64 - 1) as usize),
+        },
+        // Below them: back up onto the last one past the first card
+        (Some(k), _) => match k as i64 + delta as i64 {
+            next if next < above as i64 && rows > 0 => Walk::Row(rows - 1),
+            next => Walk::Card(next.clamp(above as i64, cards as i64 - 1) as usize),
+        },
+        (None, Some(i)) if delta > 0 && i + 1 >= rows && cards > above => Walk::Card(above),
+        (None, Some(0)) if delta < 0 && above > 0 => Walk::Card(above - 1),
+        _ => Walk::Rows,
+    }
+}
+
+/// An empty playlist from the mirror while Spotify can't be asked: why
+/// there are no songs depends on why Spotify didn't answer
+pub(crate) fn stale_empty_hint(why: &crate::session::Problem) -> &'static str {
+    use crate::session::Problem;
+    match why {
+        Problem::Offline | Problem::RateLimited(_) | Problem::SignedOut => "Its songs show up once Spotify can be reached.",
+        _ => "Spotify doesn't list this playlist's tracks here.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_card_cursor_goes_dark_once_song_rows_have_the_keys() {
+        use super::card_has_keys;
+        assert!(card_has_keys(Some(0), 0, true, false));
+        assert!(!card_has_keys(Some(0), 0, true, true), "a song row has the cursor");
+        assert!(!card_has_keys(Some(0), 0, false, false), "the queue has the keys");
+        assert!(!card_has_keys(Some(1), 0, true, false));
+    }
+
+    #[test]
+    fn search_walks_from_its_songs_into_its_cards_and_back() {
+        use super::{walk, Walk};
+        // 3 songs, 4 cards below them
+        assert_eq!(walk(3, 0, 4, Some(1), None, 1), Walk::Rows, "among the songs");
+        assert_eq!(walk(3, 0, 4, Some(2), None, 1), Walk::Card(0), "past the last song: the first card");
+        assert_eq!(walk(3, 0, 4, None, Some(0), 1), Walk::Card(1));
+        assert_eq!(walk(3, 0, 4, None, Some(3), 1), Walk::Card(3), "stops at the last card");
+        assert_eq!(walk(3, 0, 4, None, Some(2), -1), Walk::Card(1));
+        assert_eq!(walk(3, 0, 4, None, Some(0), -1), Walk::Row(2), "up from the first card: the last song");
+        assert_eq!(walk(3, 0, 0, Some(2), None, 1), Walk::Rows, "no cards: stay on the songs");
+        assert_eq!(walk(3, 0, 4, Some(0), None, -1), Walk::Rows, "nothing above: stay on the first song");
+        // Two library tiles above the 3 songs, 4 cards below
+        assert_eq!(walk(3, 2, 6, Some(0), None, -1), Walk::Card(1), "up from the first song: the last tile");
+        assert_eq!(walk(3, 2, 6, None, Some(1), -1), Walk::Card(0));
+        assert_eq!(walk(3, 2, 6, None, Some(0), -1), Walk::Card(0), "stops at the first tile");
+        assert_eq!(walk(3, 2, 6, None, Some(1), 1), Walk::Row(0), "down from the last tile: the first song");
+        assert_eq!(walk(3, 2, 6, Some(2), None, 1), Walk::Card(2), "past the last song: the first card below");
+        assert_eq!(walk(3, 2, 6, None, Some(2), -1), Walk::Row(2));
+        assert_eq!(walk(3, 2, 2, Some(2), None, 1), Walk::Rows, "tiles only: down stays on the songs");
+        // A card cursor with no cards drawn (or fewer than it points at)
+        assert_eq!(walk(3, 0, 0, None, Some(0), 1), Walk::Rows);
+        assert_eq!(walk(3, 0, 0, None, Some(2), -1), Walk::Rows);
+        assert_eq!(walk(3, 1, 2, None, Some(5), 1), Walk::Rows);
+    }
+
+    #[test]
+    fn an_empty_stale_playlist_says_why_by_the_problem() {
+        use crate::session::Problem;
+        assert!(super::stale_empty_hint(&Problem::Offline).contains("once Spotify can be reached"));
+        assert!(super::stale_empty_hint(&Problem::RateLimited(None)).contains("once Spotify can be reached"));
+        assert!(super::stale_empty_hint(&Problem::Other("403".into())).contains("doesn't list"));
+    }
+
     #[::core::prelude::v1::test]
     fn an_album_says_explicit_once_only_when_every_song_is() {
         use markify_core::model::{AlbumRef, Art, Track};
@@ -1227,6 +1470,21 @@ mod tests {
         assert_eq!(super::thousands(999), "999");
         assert_eq!(super::thousands(1000), "1,000");
         assert_eq!(super::thousands(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn the_card_cursor_walks_and_stops_at_the_ends() {
+        use super::next_card;
+        assert_eq!(next_card(None, 1, 5), 0);
+        assert_eq!(next_card(None, -1, 5), 4);
+        assert_eq!(next_card(Some(3), 1, 5), 4);
+        assert_eq!(next_card(Some(4), 1, 5), 4);
+        assert_eq!(next_card(Some(0), -1, 5), 0);
+        // The filter shrank the list under the cursor
+        assert_eq!(next_card(Some(9), 1, 5), 4);
+        // No cards at all: no panic
+        assert_eq!(next_card(Some(0), 1, 0), 0);
+        assert_eq!(next_card(None, -1, 0), 0);
     }
 
     #[test]

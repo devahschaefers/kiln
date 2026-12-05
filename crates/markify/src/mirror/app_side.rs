@@ -102,6 +102,16 @@ pub fn start_sync_from(
 /// Liked Songs, saved albums and stored playlists come from SQLite in
 /// microseconds, offline. Catalog search, artist pages, and anything the
 /// mirror doesn't have yet (or before the first sync finishes) go to `live`.
+/// Something the owner played from lately (Home's "Recently played")
+#[derive(Clone, Debug)]
+pub enum Played {
+    Album(core::Album),
+    Playlist(core::Playlist),
+    Artist(core::Artist),
+    /// Liked Songs, with its count
+    Liked(usize),
+}
+
 pub struct MirrorSource {
     lib: Mutex<Library>,
     live: Arc<dyn Source>,
@@ -127,6 +137,79 @@ impl MirrorSource {
 
     pub fn is_ready(&self) -> bool {
         self.ready.load(Ordering::Relaxed)
+    }
+
+    /// Whatever the mirror holds for a playlist, complete or not: the page
+    /// to show when Spotify can't be asked for a fresh one
+    /// None before the first sync has finished: until then an empty page
+    /// would only mean "not fetched yet".
+    pub fn stored_playlist(&self, uri: &str) -> Option<core::Playlist> {
+        if !self.is_ready() {
+            return None;
+        }
+        let page = self.library().playlist_page(uri, u32::MAX).ok()??;
+        let tracks = page.tracks.into_iter().map(track).collect();
+        Some(playlist(page.playlist, tracks))
+    }
+
+    /// Songs anywhere in the library (liked, in a playlist, on a saved
+    /// album) that match, best first, typo-tolerant. None until the mirror
+    /// has synced once (the UI falls back to the liked songs it holds).
+    pub fn search_songs(&self, query: &str, limit: usize) -> Option<Vec<core::Track>> {
+        if !self.is_ready() || query.trim().is_empty() {
+            return None;
+        }
+        let opts = markify_library::SearchOptions { tracks: limit, albums: 0, artists: 0, playlists: 0 };
+        match self.library().search(query, &opts) {
+            Ok(r) => Some(r.tracks.into_iter().map(|h| track(h.item)).collect()),
+            Err(e) => {
+                log::warn!("library search: {e:#}");
+                None
+            }
+        }
+    }
+
+    /// A song Markify started, into the mirror's plays, so Home's Recently
+    /// played (and search's ranking) has it before the next sync. Local
+    /// only: nothing goes to Spotify. False when the song isn't stored.
+    pub fn record_play(&self, track_uri: &str, context_uri: Option<&str>) -> bool {
+        if !self.is_ready() {
+            return false;
+        }
+        match self.library().record_play(track_uri, markify_library::time::now_ms(), context_uri) {
+            Ok(new) => new,
+            Err(e) => {
+                log::warn!("library: record play: {e:#}");
+                false
+            }
+        }
+    }
+
+    /// What the owner played lately, as the things it was played from
+    /// (albums, playlists, artists, Liked Songs), newest first. None until
+    /// the mirror has synced once.
+    pub fn jump_back_in(&self, limit: u32) -> Option<Vec<Played>> {
+        if !self.is_ready() {
+            return None;
+        }
+        let entries = match self.library().jump_back_in(limit) {
+            Ok(e) => e,
+            Err(e) => {
+                log::warn!("library: jump back in: {e:#}");
+                return None;
+            }
+        };
+        Some(
+            entries
+                .into_iter()
+                .map(|e| match e.item {
+                    markify_library::HomeItem::Album(a) => Played::Album(album(a, Vec::new())),
+                    markify_library::HomeItem::Playlist(p) => Played::Playlist(playlist(p, Vec::new())),
+                    markify_library::HomeItem::Artist(a) => Played::Artist(artist(a)),
+                    markify_library::HomeItem::LikedSongs { count } => Played::Liked(count as usize),
+                })
+                .collect(),
+        )
     }
 
     /// For what the trait doesn't cover: the palette's library search,
@@ -426,6 +509,10 @@ mod tests {
             api.lib().followed.len()
         );
         assert!(!ui.recently_played().unwrap().is_empty());
+        // A song Markify plays shows on Home right away, from where it played
+        assert!(ui.record_play(&liked.tracks[0].uri, Some(LIKED_SONGS)));
+        assert!(matches!(ui.jump_back_in(8).unwrap().first(), Some(Played::Liked(_))));
+        assert!(!ui.record_play("spotify:track:not-stored", None));
         // Not in the mirror: Spotify
         assert!(ui.album("spotify:album:notsaved").is_err());
         assert!(ui.search("x").is_err());

@@ -6,6 +6,7 @@
 //! | space | play / pause |
 //! | ⌘→ ⌘← | next / previous |
 //! | ⇧→ ⇧← | seek ±10 s |
+//! | ⌘↑ ⌘↓ | volume up / down |
 //! | j k ↓ ↑ | move through rows (⇧ extends the selection); over lyrics, the next / previous line |
 //! | ↩ | play the row (in the queue: jump to it) |
 //! | ⌥↩ | play next (front of the queue) |
@@ -15,15 +16,18 @@
 //! | ⌫ | remove selected songs from the queue (queue panel) |
 //! | ⌥↑ ⌥↓ | move a queued song up / down |
 //! | q | open the queue (and work in it); again to close |
-//! | tab | switch between the page and the queue |
+//! | tab | switch between the page and the queue (opens it if shut) |
 //! | l | lyrics |
 //! | f | Now Playing (full window; f or esc closes) |
+//! | ⌃↩ ⇧F10 | the menu for the row or card the keyboard is on (↑↓ ↩ in it) |
 //! | ⌘K | the command palette |
 //! | ⌘F | search |
 //! | / | filter the library |
 //! | ⌘J | go to the playing song in its album or playlist |
-//! | ⌘L ⌘1 | library / home |
-//! | esc ⌘[ | close what's open, else back |
+//! | ⌘1 ⌘2 ⌘3 | home / search / library (the sidebar's order); ⌘L library |
+//! | esc | close what's open, else back |
+//! | ⌘[ ⌘] | back / forward |
+//! | ⌥⌘↑ ⌥⌘↓ | the playlist above / below in the sidebar (from elsewhere: the first / last) |
 
 use crate::app::*;
 use crate::interact::*;
@@ -68,6 +72,12 @@ gpui_kit::actions!(
         ZoomOut,
         ZoomReset,
         RevealPlaying,
+        GoBack,
+        VolumeUp,
+        VolumeDown,
+        OpenMenu,
+        SidebarUp,
+        SidebarDown,
     ]
 );
 
@@ -85,6 +95,81 @@ pub(crate) enum ListKey {
     Hidden,
     /// The page's rows or the queue's, whichever has the keyboard
     List,
+}
+
+/// The sidebar row ⌥⌘↑↓ goes to: the next one up or down (none past the
+/// ends), or from a page that isn't in the sidebar the first or last
+pub(crate) fn sidebar_next(len: usize, at: Option<usize>, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    match at {
+        None => Some(if delta > 0 { 0 } else { len - 1 }),
+        Some(i) => i.checked_add_signed(delta).filter(|&j| j < len),
+    }
+}
+
+/// What a menu opened from the keyboard is for
+#[derive(Debug, PartialEq)]
+pub(crate) enum MenuTarget {
+    Queued(usize),
+    Row(usize),
+    Card(usize),
+}
+
+/// The queue's cursor row when the queue has the keys, else the page's
+/// cursor row, else its cursor card
+pub(crate) fn menu_target(
+    on_queue: bool,
+    queue_cursor: Option<usize>,
+    cursor: Option<usize>,
+    tracks: usize,
+    card: Option<usize>,
+) -> Option<MenuTarget> {
+    if on_queue {
+        return queue_cursor.map(MenuTarget::Queued);
+    }
+    match cursor.filter(|&i| i < tracks) {
+        Some(i) => Some(MenuTarget::Row(i)),
+        None => card.map(MenuTarget::Card),
+    }
+}
+
+/// Where queue rows land after ⌥↩ (`front`) or ⇧↩ moves them into "Next
+/// in queue" (`manual` long before the move), so they stay selected
+/// The queued rows ⌥↩ / ⇧↩ act on: the picked ones, else the cursor's
+/// (when it's still in the queue), else none
+pub(crate) fn queue_rows(picked: Vec<usize>, cursor: Option<usize>, len: usize) -> Option<Vec<usize>> {
+    let rows: Vec<usize> = if picked.is_empty() { cursor.into_iter().collect() } else { picked };
+    let rows: Vec<usize> = rows.into_iter().filter(|&i| i < len).collect();
+    (!rows.is_empty()).then_some(rows)
+}
+
+pub(crate) fn moved_rows(indices: &[usize], manual: usize, front: bool) -> std::ops::Range<usize> {
+    let n = indices.len();
+    if front {
+        return 0..n;
+    }
+    // Rows from the album or playlist join the hand-made queue
+    let joining = indices.iter().filter(|&&i| i >= manual).count();
+    let end = manual + joining;
+    end - n..end
+}
+
+/// The page's text fields
+#[derive(Clone, Copy)]
+pub(crate) enum Field {
+    Search,
+    LibraryFilter,
+}
+
+/// Whether a field is on screen (and so may keep the keyboard)
+pub(crate) fn field_shown(field: Field, route: &Route, covered: bool) -> bool {
+    !covered
+        && match field {
+            Field::Search => *route == Route::Search,
+            Field::LibraryFilter => matches!(route, Route::Library(_)),
+        }
 }
 
 pub(crate) fn list_key(palette: bool, typing: bool, lyrics: bool) -> ListKey {
@@ -111,7 +196,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-l", GoLibrary, k),
         KeyBinding::new("cmd-j", RevealPlaying, k),
         KeyBinding::new("cmd-1", GoHome, k),
-        KeyBinding::new("cmd-[", Back, k),
+        // The sidebar's order: Home, Search, Library
+        KeyBinding::new("cmd-2", FocusSearch, k),
+        KeyBinding::new("cmd-3", GoLibrary, k),
+        KeyBinding::new("cmd-[", GoBack, k),
+        KeyBinding::new("cmd-up", VolumeUp, k),
+        KeyBinding::new("ctrl-enter", OpenMenu, k),
+        KeyBinding::new("cmd-alt-up", SidebarUp, k),
+        KeyBinding::new("cmd-alt-down", SidebarDown, k),
+        KeyBinding::new("shift-f10", OpenMenu, k),
+        KeyBinding::new("cmd-down", VolumeDown, k),
         KeyBinding::new("cmd-]", Forward, k),
         KeyBinding::new("escape", Back, k),
         KeyBinding::new("q", ToggleQueue, k),
@@ -155,6 +249,19 @@ impl MarkifyApp {
             || self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window)
     }
 
+    /// A field that isn't on screen keeps the keyboard in gpui: lyrics or
+    /// Now Playing over Search, or a page change away from it, would leave
+    /// keys typing into it (and the app's keys dead). Hand it back.
+    pub fn drop_hidden_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let covered = self.lyrics_open || self.now_playing_open(cx);
+        let search = self.search.input.read(cx).focus_handle(cx).is_focused(window);
+        let filter = self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window);
+        let shown = |field| field_shown(field, &self.route, covered);
+        if (search && !shown(Field::Search)) || (filter && !shown(Field::LibraryFilter)) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     /// Hand the key back to the text field when typing
     fn stand_down(&self, window: &Window, cx: &mut Context<Self>) -> bool {
         if self.typing(window, cx) {
@@ -165,15 +272,33 @@ impl MarkifyApp {
         }
     }
 
+    /// An open menu holds the keys (but a text field's typing): only its
+    /// own (↑↓ j k ↩, esc) reach it, none the page or the queue under it
+    fn menu_holds(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.context_menu.is_some() && !self.typing(window, cx)
+    }
+
     pub fn register_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
-        let el = el.on_action(cx.listener(|this, _: &RevealPlaying, _, cx| this.reveal_playing(cx)));
+        let el = el.on_action(cx.listener(|this, _: &RevealPlaying, w, cx| {
+            if !this.menu_holds(w, cx) {
+                // Like the other ways of going somewhere: the palette closes
+                this.close_overlays(w, cx);
+                this.reveal_playing(cx)
+            }
+        }));
         let el = el.on_action(cx.listener(|this, _: &FilterLibrary, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if this.stand_down(w, cx) {
                 return;
             }
             this.focus_library_filter(w, cx);
         }));
         el.on_action(cx.listener(|this, _: &TogglePlay, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if this.stand_down(w, cx) {
                 return;
             }
@@ -184,38 +309,110 @@ impl MarkifyApp {
             }
         }))
         .on_action(cx.listener(|this, _: &NextTrack, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.send(Command::Next)
             }
         }))
         .on_action(cx.listener(|this, _: &PreviousTrack, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.send(Command::Previous)
             }
         }))
         .on_action(cx.listener(|this, _: &SeekForward, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.send(Command::Seek(this.now.position_ms().saturating_add(10_000)))
             }
         }))
         .on_action(cx.listener(|this, _: &SeekBackward, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.send(Command::Seek(this.now.position_ms().saturating_sub(10_000)))
             }
         }))
+        .on_action(cx.listener(|this, _: &SidebarUp, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
+            if !this.stand_down(w, cx) {
+                this.sidebar_step(-1, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &SidebarDown, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
+            if !this.stand_down(w, cx) {
+                this.sidebar_step(1, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &OpenMenu, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
+            if !this.stand_down(w, cx) && !this.lyrics_open && this.palette.is_none() {
+                this.open_menu_by_key(cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &VolumeUp, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
+            if !this.stand_down(w, cx) {
+                this.nudge_volume(0.1)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &VolumeDown, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
+            if !this.stand_down(w, cx) {
+                this.nudge_volume(-0.1)
+            }
+        }))
+        // ⌘[ is history only (esc closes what's open first): like ⌘]
+        .on_action(cx.listener(|this, _: &GoBack, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
+            this.close_overlays(w, cx);
+            this.go_back(cx)
+        }))
         .on_action(cx.listener(|this, _: &Forward, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             this.close_overlays(w, cx);
             this.go_forward(cx)
         }))
         .on_action(cx.listener(|this, _: &FocusSearch, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             this.close_overlays(w, cx);
             this.focus_search(w, cx)
         }))
         .on_action(cx.listener(|this, _: &GoHome, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             this.close_overlays(w, cx);
             this.navigate(Route::Home, cx)
         }))
         .on_action(cx.listener(|this, _: &GoLibrary, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             this.close_overlays(w, cx);
             let tab = match this.route {
                 Route::Library(tab) => tab,
@@ -225,6 +422,9 @@ impl MarkifyApp {
         }))
         .on_action(cx.listener(Self::on_back))
         .on_action(cx.listener(|this, _: &ToggleQueue, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             // The queue panel is hidden under lyrics, as the page is
             if this.stand_down(w, cx) || this.lyrics_open {
                 return;
@@ -242,8 +442,16 @@ impl MarkifyApp {
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &SwitchArea, w, cx| {
-            if this.stand_down(w, cx) || this.lyrics_open || !this.queue_open {
+            if this.menu_holds(w, cx) {
                 return;
+            }
+            if this.stand_down(w, cx) || this.lyrics_open {
+                return;
+            }
+            // Shut: tab opens it and goes there (as q does)
+            if !this.queue_open {
+                this.queue_open = true;
+                this.area = Area::Page;
             }
             this.area = if this.area == Area::Page { Area::Queue } else { Area::Page };
             if this.area == Area::Queue && this.queue_sel.cursor.is_none() && !this.now.upcoming.is_empty() {
@@ -252,9 +460,11 @@ impl MarkifyApp {
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &ToggleLyrics, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
-                this.lyrics_open = !this.lyrics_open;
-                cx.notify();
+                this.toggle_lyrics(cx);
             }
         }))
         .on_action(cx.listener(|this, _: &RowDown, w, cx| {
@@ -268,11 +478,17 @@ impl MarkifyApp {
             }
         }))
         .on_action(cx.listener(|this, _: &ExtendDown, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.step(1, true, w, cx)
             }
         }))
         .on_action(cx.listener(|this, _: &ExtendUp, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.step(-1, true, w, cx)
             }
@@ -280,14 +496,25 @@ impl MarkifyApp {
         .on_action(cx.listener(|this, _: &ArrowDown, w, cx| this.arrow(1, w, cx)))
         .on_action(cx.listener(|this, _: &ArrowUp, w, cx| this.arrow(-1, w, cx)))
         .on_action(cx.listener(|this, _: &PlayRow, w, cx| this.enter(Placement::Now, w, cx)))
-        .on_action(cx.listener(|this, _: &PlayNextKey, w, cx| this.enter(Placement::Next, w, cx)))
-        .on_action(cx.listener(|this, _: &AddToQueueKey, w, cx| this.enter(Placement::Last, w, cx)))
+        .on_action(cx.listener(|this, _: &PlayNextKey, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.enter(Placement::Next, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &AddToQueueKey, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.enter(Placement::Last, w, cx)
+            }
+        }))
         .on_action(cx.listener(|this, _: &SelectAll, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if this.stand_down(w, cx) || this.lyrics_open {
                 return;
             }
             match this.area {
-                Area::Queue => this.queue_sel.all(this.now.upcoming.len()),
+                Area::Queue => this.queue_sel.all(this.now.editable),
                 Area::Page => {
                     let n = this.page_track_count();
                     this.sel.all(n);
@@ -296,11 +523,17 @@ impl MarkifyApp {
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &UndoQueue, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.undo(cx)
             }
         }))
         .on_action(cx.listener(|this, _: &RemoveSelected, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if this.stand_down(w, cx) || this.lyrics_open {
                 return;
             }
@@ -308,10 +541,26 @@ impl MarkifyApp {
                 this.remove_queue_selection(cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &MoveItemUp, w, cx| this.move_queue_key(-1, w, cx)))
-        .on_action(cx.listener(|this, _: &MoveItemDown, w, cx| this.move_queue_key(1, w, cx)))
-        .on_action(cx.listener(|this, _: &MoveItemTop, w, cx| this.move_queue_key(i32::MIN / 2, w, cx)))
-        .on_action(cx.listener(|this, _: &MoveItemBottom, w, cx| this.move_queue_key(i32::MAX / 2, w, cx)))
+        .on_action(cx.listener(|this, _: &MoveItemUp, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.move_queue_key(-1, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &MoveItemDown, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.move_queue_key(1, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &MoveItemTop, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.move_queue_key(i32::MIN / 2, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &MoveItemBottom, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.move_queue_key(i32::MAX / 2, w, cx)
+            }
+        }))
         .on_action(cx.listener(|this, _: &OpenPalette, w, cx| this.toggle_palette(w, cx)))
         .on_action(cx.listener(|_, _: &ZoomIn, _, cx| {
             hearth::zoom::step(1);
@@ -357,12 +606,13 @@ impl MarkifyApp {
             cx.notify();
             return;
         }
-        if matches!(self.route, Route::Library(_)) && self.clear_library_filter(window, cx) {
-            return;
-        }
+        // Lyrics first: the filter under them isn't what esc is about
         if self.lyrics_open {
             self.lyrics_open = false;
             cx.notify();
+            return;
+        }
+        if matches!(self.route, Route::Library(_)) && self.clear_library_filter(window, cx) {
             return;
         }
         if self.queue_open && self.area == Area::Queue {
@@ -381,6 +631,12 @@ impl MarkifyApp {
 
     /// j / k (and ⇧ to extend) in whichever list the keyboard is in
     fn step(&mut self, delta: i32, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // An open menu takes j / k (and ↑↓) first
+        if let Some(menu) = self.context_menu.as_mut() {
+            menu.step(delta);
+            cx.notify();
+            return;
+        }
         if self.lyrics_open {
             return;
         }
@@ -394,13 +650,41 @@ impl MarkifyApp {
         }
         match self.area {
             Area::Queue if self.queue_open => {
-                self.queue_sel.step(delta, self.now.upcoming.len(), extend);
+                self.queue_sel.step(delta, self.now.editable, extend);
             }
             _ => {
                 self.area = Area::Page;
                 let n = self.page_track_count();
                 if n == 0 {
+                    // Home, Library: the cards
+                    self.step_card(delta, cx);
                     return;
+                }
+                // ⇧J / ⇧K with a Search card under the cursor: there are no
+                // songs to extend over, so nothing moves
+                if self.cards_follow_rows() && extend && self.sel.cursor.is_none() && self.card_cursor.is_some_and(|k| k < self.cards.len()) {
+                    return;
+                }
+                // Search: on from the last song into the cards below, and back
+                if self.cards_follow_rows() && !extend {
+                    let card = self.card_cursor.filter(|_| self.sel.cursor.is_none());
+                    match crate::views::pages::walk(n, self.cards_above, self.cards.len(), self.sel.cursor, card, delta) {
+                        crate::views::pages::Walk::Card(k) => {
+                            self.sel.clear();
+                            self.card_cursor = Some(k);
+                            self.card_scroll.set(true);
+                            cx.notify();
+                            return;
+                        }
+                        crate::views::pages::Walk::Row(i) => {
+                            self.card_cursor = None;
+                            self.sel.single(i);
+                            self.scroll.scroll_to_item(self.rows_start + i);
+                            cx.notify();
+                            return;
+                        }
+                        crate::views::pages::Walk::Rows => {}
+                    }
                 }
                 self.sel.step(delta, n, extend);
                 if let Some(c) = self.sel.cursor {
@@ -414,6 +698,10 @@ impl MarkifyApp {
     /// ↓ / ↑: the palette's list while it's open; from the search field,
     /// down into the results; otherwise like j / k
     fn arrow(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        // An open menu takes ↑↓ even while a field has the keyboard
+        if self.palette.is_none() && self.menu_key(delta, window, cx) {
+            return;
+        }
         match list_key(self.palette.is_some(), self.typing(window, cx), self.lyrics_open) {
             ListKey::Palette => {
                 if let Some(p) = self.palette.as_mut() {
@@ -443,6 +731,14 @@ impl MarkifyApp {
 
     /// ↩ / ⌥↩ / ⇧↩
     fn enter(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
+        // An open menu: ↩ runs the entry the keyboard is on, and no ↩ of
+        // any kind reaches the page under it (even with none picked yet)
+        if self.palette.is_none() && self.context_menu.is_some() {
+            if placement == Placement::Now {
+                self.menu_key(0, window, cx);
+            }
+            return;
+        }
         match list_key(self.palette.is_some(), self.typing(window, cx), self.lyrics_open) {
             ListKey::Palette => {
                 self.run_palette(placement, window, cx);
@@ -463,33 +759,33 @@ impl MarkifyApp {
             return;
         }
         match self.area {
-            Area::Queue if self.queue_open => {
-                let indices = self.queue_sel.indices();
-                match placement {
-                    Placement::Now => {
-                        if let Some(i) = self.queue_sel.cursor {
-                            self.play_upcoming(i, cx);
-                        }
-                    }
-                    // Re-queue: move them to the very front / the end
-                    Placement::Next => {
-                        for (k, i) in indices.into_iter().enumerate() {
-                            self.send(Command::MoveQueued { from: i, to: k });
-                        }
-                        self.show_toast("Moved to the top of the queue".into(), true, cx);
-                    }
-                    Placement::Last => {
-                        let last = self.now.upcoming.len().saturating_sub(1);
-                        for i in indices.into_iter().rev() {
-                            self.send(Command::MoveQueued { from: i, to: last });
-                        }
-                        self.show_toast("Moved to the end of the queue".into(), true, cx);
+            Area::Queue if self.queue_open => match placement {
+                Placement::Now => {
+                    if let Some(i) = self.queue_sel.cursor {
+                        self.play_upcoming(i, cx);
                     }
                 }
-            }
+                Placement::Next => self.move_queue_rows(true, cx),
+                Placement::Last => self.move_queue_rows(false, cx),
+            },
             _ => {
+                // A card has the cursor (Home, Library, Search's cards): ↩
+                // opens it, ⌥↩ / ⇧↩ queue it
+                if let Some(route) = self.keyed_card() {
+                    match placement {
+                        Placement::Now => self.navigate(route, cx),
+                        p => self.place_collection(route, p, cx),
+                    }
+                    return;
+                }
                 if self.sel.cursor.is_none() {
-                    cx.propagate();
+                    // No row picked on an album, playlist or artist page:
+                    // ⌥↩ / ⇧↩ queue the whole page, like its header's buttons
+                    if placement != Placement::Now && matches!(self.page, Page::Album(_) | Page::Playlist(_) | Page::Artist(_)) {
+                        self.place_page(placement, cx);
+                    } else {
+                        cx.propagate();
+                    }
                     return;
                 }
                 self.place_selection(placement, cx);
@@ -497,12 +793,59 @@ impl MarkifyApp {
         }
     }
 
+    /// A key for an open menu: ↑↓ (delta ±1) walk it, 0 runs the entry the
+    /// keyboard is on. False when no menu is open.
+    pub fn menu_key(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.context_menu.as_mut() else { return false };
+        if delta != 0 {
+            menu.step(delta);
+        } else if let Some(action) = menu.chosen() {
+            self.context_menu = None;
+            action(self, window, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// ⌥⌘↑↓: open the sidebar's next playlist up or down, kept in view
+    fn sidebar_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let mut list = vec![Route::Playlist(markify_core::model::LIKED_SONGS.into())];
+        list.extend(self.library.playlists.iter().map(|p| Route::Playlist(p.uri.clone())));
+        let Some(i) = sidebar_next(list.len(), list.iter().position(|r| *r == self.route), delta) else {
+            return;
+        };
+        self.sidebar_scroll.scroll_to_item(i);
+        self.navigate(list[i].clone(), cx);
+    }
+
+    /// ⌃↩: the right-click menu of the keyboard's row (page or queue) or
+    /// card, opened beside it, with its first entry picked
+    fn open_menu_by_key(&mut self, cx: &mut Context<Self>) {
+        let b = self.key_anchor.get();
+        let at = point(b.origin.x + px(48.), b.origin.y + b.size.height - px(4.));
+        let on_queue = self.area == Area::Queue && self.queue_open;
+        let target = menu_target(on_queue, self.queue_sel.cursor, self.sel.cursor, self.page_track_count(), self.card_cursor.filter(|_| !self.rows_hold_keys()));
+        match target {
+            Some(MenuTarget::Queued(i)) => self.queue_menu(i, at, cx),
+            Some(MenuTarget::Row(i)) => self.row_menu(i, at, cx),
+            Some(MenuTarget::Card(k)) => match self.cards.get(k).cloned() {
+                Some(route) => self.card_menu(route, at, cx),
+                None => return,
+            },
+            None => return,
+        }
+        if let Some(menu) = self.context_menu.as_mut() {
+            menu.step(1);
+        }
+        cx.notify();
+    }
+
     fn move_queue_key(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
         if self.stand_down(window, cx) || self.lyrics_open || self.area != Area::Queue {
             return;
         }
         let Some(i) = self.queue_sel.cursor else { return };
-        let n = self.now.upcoming.len();
+        let n = self.now.editable;
         let to = (i as i64 + delta as i64).clamp(0, n.saturating_sub(1) as i64) as usize;
         self.move_queue_item(i, to, cx);
     }
@@ -510,7 +853,66 @@ impl MarkifyApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{list_key, ListKey};
+    use super::{list_key, moved_rows, ListKey};
+
+    #[test]
+    fn queue_keys_with_nothing_picked_use_the_cursor_or_do_nothing() {
+        use super::{moved_rows, queue_rows};
+        use crate::selection::Selection;
+        // ↩ on a queue row clears the pick; ⌥↩ then takes the cursor's row
+        assert_eq!(queue_rows(vec![], Some(2), 5), Some(vec![2]));
+        assert_eq!(queue_rows(vec![], None, 5), None);
+        assert_eq!(queue_rows(vec![], Some(5), 5), None, "a cursor past the queue's end");
+        assert_eq!(queue_rows(vec![1, 3], Some(0), 5), Some(vec![1, 3]));
+        // An empty move reselects nothing instead of underflowing
+        let mut sel = Selection::default();
+        sel.single(1);
+        sel.select_range(moved_rows(&[], 3, false));
+        assert_eq!(sel.indices(), vec![1]);
+        sel.select_range(moved_rows(&[4], 3, false));
+        assert_eq!(sel.indices(), vec![3]);
+    }
+
+    #[test]
+    fn the_sidebar_steps_and_stops_at_its_ends() {
+        use super::sidebar_next;
+        assert_eq!(sidebar_next(5, None, 1), Some(0), "from Home: Liked Songs");
+        assert_eq!(sidebar_next(5, None, -1), Some(4), "from Home, upward: the last playlist");
+        assert_eq!(sidebar_next(5, Some(2), 1), Some(3));
+        assert_eq!(sidebar_next(5, Some(0), -1), None);
+        assert_eq!(sidebar_next(5, Some(4), 1), None);
+        assert_eq!(sidebar_next(0, None, 1), None);
+    }
+
+    #[test]
+    fn the_menu_key_opens_the_menu_of_what_the_keys_are_on() {
+        use super::{menu_target, MenuTarget};
+        assert_eq!(menu_target(true, Some(2), Some(5), 10, None), Some(MenuTarget::Queued(2)));
+        assert_eq!(menu_target(true, None, Some(5), 10, None), None, "no queue cursor opens nothing");
+        assert_eq!(menu_target(false, Some(2), Some(5), 10, Some(1)), Some(MenuTarget::Row(5)));
+        assert_eq!(menu_target(false, None, Some(5), 0, Some(1)), Some(MenuTarget::Card(1)), "a card page");
+        assert_eq!(menu_target(false, None, None, 10, None), None);
+    }
+
+    #[test]
+    fn moved_rows_stay_selected_where_they_land() {
+        // Two hand-queued songs and one from the album, 3 queued by hand before
+        assert_eq!(moved_rows(&[0, 2, 5], 3, true), 0..3);
+        // To the end of "Next in queue": 3 + 1 joining = 4 long, they're the last 3
+        assert_eq!(moved_rows(&[0, 2, 5], 3, false), 1..4);
+        assert_eq!(moved_rows(&[4, 6], 0, false), 0..2);
+    }
+
+    #[test]
+    fn a_field_off_screen_gives_up_the_keyboard() {
+        use super::{field_shown, Field};
+        use crate::app::{LibraryTab, Route};
+        assert!(field_shown(Field::Search, &Route::Search, false));
+        assert!(!field_shown(Field::Search, &Route::Search, true), "lyrics over Search");
+        assert!(!field_shown(Field::Search, &Route::Home, false), "⌘1 from Search");
+        assert!(field_shown(Field::LibraryFilter, &Route::Library(LibraryTab::Albums), false));
+        assert!(!field_shown(Field::LibraryFilter, &Route::Home, false), "⌘[ from Library");
+    }
 
     #[test]
     fn list_keys_stand_down_under_lyrics() {

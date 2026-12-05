@@ -4,6 +4,12 @@
 
 use std::collections::BTreeSet;
 
+/// Where `key` sits in a list that changed under a cursor
+pub fn position_of<'a>(keys: impl IntoIterator<Item = &'a str>, key: Option<&str>) -> Option<usize> {
+    let key = key?;
+    keys.into_iter().position(|k| k == key)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Selection {
     pub cursor: Option<usize>,
@@ -43,6 +49,32 @@ impl Selection {
         }
         self.cursor = Some(i);
         self.anchor = Some(i);
+    }
+
+    /// Picked rows and a cursor found again after their list changed
+    /// (rows gone from it are simply not there); nothing left clears it
+    pub fn restore(&mut self, rows: Vec<usize>, cursor: Option<usize>) {
+        let cursor = cursor.or_else(|| rows.last().copied());
+        if cursor.is_none() {
+            self.clear();
+            return;
+        }
+        self.set = rows.into_iter().collect();
+        if self.set.is_empty() {
+            self.set.extend(cursor);
+        }
+        self.cursor = cursor;
+        self.anchor = cursor;
+    }
+
+    /// Exactly the rows in `range` (cursor on its last); an empty range
+    /// leaves the selection as it was
+    pub fn select_range(&mut self, range: std::ops::Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        self.single(range.start);
+        self.extend_to(range.end - 1);
     }
 
     /// ⇧-click: everything from the anchor to `i`
@@ -117,6 +149,30 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::Selection;
+
+    #[test]
+    fn a_selection_keeps_every_row_still_there() {
+        let mut s = Selection::default();
+        s.restore(vec![3, 4, 6], Some(6));
+        assert_eq!(s.indices(), vec![3, 4, 6]);
+        assert_eq!(s.cursor, Some(6));
+        s.restore(vec![], Some(2));
+        assert_eq!(s.indices(), vec![2]);
+        s.restore(vec![], None);
+        assert!(s.is_empty() && s.cursor.is_none());
+    }
+
+    #[test]
+    fn a_cursor_follows_its_song_when_the_list_shifts() {
+        use super::position_of;
+        // Spotify's songs listed; then the library's land on top of them
+        let before = ["s:a", "s:b", "s:c"];
+        let after = ["s:mine1", "s:mine2", "s:a", "s:b", "s:c"];
+        let at = before.get(1).copied();
+        assert_eq!(position_of(after, at), Some(3), "still on s:b, not on whatever is at row 1");
+        assert_eq!(position_of(["s:x"], at), None, "gone: no cursor rather than a wrong one");
+        assert_eq!(position_of(after, None), None);
+    }
 
     #[::core::prelude::v1::test]
     fn clicks() {

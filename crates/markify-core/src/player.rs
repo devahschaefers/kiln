@@ -67,6 +67,12 @@ pub struct PlayerState {
     pub upcoming: Vec<Track>,
     /// How many of `upcoming` were queued by hand
     pub manual: usize,
+    /// How many of `upcoming` can be moved or removed; with repeat on, the
+    /// rows past it are the context wrapping back to its start
+    pub editable: usize,
+    /// ⌘Z would change something: there's an edit to undo, made while this
+    /// song was playing (undo never changes the song)
+    pub can_undo: bool,
     pub error: Option<String>,
 }
 
@@ -242,6 +248,8 @@ impl Worker {
         s.context_uri = self.queue.context_uri.clone();
         s.upcoming = self.queue.upcoming(50);
         s.manual = self.queue.manual_len();
+        s.editable = self.queue.upcoming_len().min(s.upcoming.len());
+        s.can_undo = self.undo.last().is_some_and(|q| same_spot(q, &self.queue));
     }
 
     fn load_current(&mut self, play: bool) {
@@ -270,11 +278,16 @@ impl Worker {
 
     /// A queue edit the owner can undo
     fn edit_queue(&mut self, f: impl FnOnce(&mut Queue)) {
-        self.undo.push(self.queue.clone());
-        if self.undo.len() > 30 {
-            self.undo.remove(0);
-        }
+        let before = self.queue.clone();
         f(&mut self.queue);
+        // An edit that changed nothing (a move onto itself, rows it can't
+        // reach) leaves no undo step: ⌘Z would say "Undone" and do nothing
+        if self.queue != before {
+            self.undo.push(before);
+            if self.undo.len() > 30 {
+                self.undo.remove(0);
+            }
+        }
         self.publish_queue();
     }
 
@@ -289,6 +302,9 @@ impl Worker {
     fn command(&mut self, command: Command) {
         match command {
             Command::PlayContext { context_uri, tracks, index } => {
+                // Edits made around the old context can't come back over
+                // the new one (even when it starts on the same song)
+                self.undo.clear();
                 self.queue.start(context_uri, tracks, index);
                 self.load_current(true);
             }
@@ -367,17 +383,22 @@ impl Worker {
             Command::Undo => {
                 if let Some(mut previous) = self.undo.pop() {
                     // The track playing now stays: undo is about what's next
-                    if previous.current().map(|t| &t.uri) == self.queue.current().map(|t| &t.uri) {
+                    if same_spot(&previous, &self.queue) {
                         std::mem::swap(&mut self.queue, &mut previous);
+                        // Undo is about what's next, not the modes: shuffle
+                        // and repeat set since the edit stay as they are
+                        self.queue.keep_modes_of(&previous);
                         self.publish_queue();
                     } else {
                         self.undo.clear();
+                        self.publish_queue();
                     }
                 }
             }
             Command::Stop => {
                 self.backend.stop();
                 self.queue.clear();
+                self.undo.clear();
                 self.update(|s| {
                     s.track = None;
                     s.playing = false;
@@ -385,6 +406,8 @@ impl Worker {
                     s.position_ms = 0;
                     s.upcoming.clear();
                     s.manual = 0;
+                    s.editable = 0;
+                    s.can_undo = false;
                 });
             }
             Command::Shutdown => {}
@@ -529,6 +552,13 @@ impl Backend for SimBackend {
     }
 }
 
+/// Whether an undo snapshot belongs where the queue is now: the same song
+/// in the same context
+fn same_spot(a: &Queue, b: &Queue) -> bool {
+    // Nothing playing is no spot: an edit made then can't come back later
+    a.current().is_some() && a.current().map(|t| &t.uri) == b.current().map(|t| &t.uri) && a.context_uri == b.context_uri
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,11 +639,131 @@ mod tests {
         player.send(Command::Undo);
         wait_for(&player, |s| s.upcoming[0].name == "T8" && s.manual == 4);
         player.send(Command::Undo);
-        wait_for(&player, |s| s.upcoming[0].name == "T8" && s.manual == 2);
+        let s = wait_for(&player, |s| s.upcoming[0].name == "T8" && s.manual == 2);
+        assert!(s.can_undo, "the add and play-next are still there to undo");
         player.send(Command::PlayQueued(1));
         wait_for(&player, |s| s.is_current("spotify:track:7") && s.manual == 0);
+        // A new song: the edits made under the old one can't be undone
+        assert!(!player.state().can_undo);
         player.send(Command::Volume(1.5));
         wait_for(&player, |s| s.volume == 1.0);
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn undo_keeps_the_repeat_and_shuffle_set_since() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: (1..6).map(|i| track(i, 60_000)).collect(), index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        player.send(Command::AddToQueue(vec![track(9, 1000)]));
+        wait_for(&player, |s| s.manual == 1);
+        player.send(Command::Repeat(Repeat::All));
+        player.send(Command::Shuffle(true));
+        wait_for(&player, |s| s.shuffle && s.repeat == Repeat::All);
+        player.send(Command::Undo);
+        let s = wait_for(&player, |s| s.manual == 0);
+        assert_eq!(s.repeat, Repeat::All);
+        assert!(s.shuffle);
+        player.send(Command::Shutdown);
+    }
+
+    /// Shuffle toggled `flips` times after an edit, then ⌘Z: the songs
+    /// shown before the undo are the songs after it, in the same order
+    fn undo_after_shuffling(flips: usize) {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: (1..15).map(|i| track(i, 60_000)).collect(), index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        player.send(Command::AddToQueue(vec![track(99, 1000)]));
+        wait_for(&player, |s| s.manual == 1);
+        for i in 0..flips {
+            let on = i % 2 == 0;
+            player.send(Command::Shuffle(on));
+            wait_for(&player, |s| s.shuffle == on);
+        }
+        let before = wait_for(&player, |s| s.manual == 1);
+        let shown: Vec<String> = before.upcoming.iter().skip(1).map(|t| t.uri.clone()).collect();
+        player.send(Command::Undo);
+        let after = wait_for(&player, |s| s.manual == 0);
+        let now: Vec<String> = after.upcoming.iter().map(|t| t.uri.clone()).collect();
+        assert_eq!(shown, now, "undo after {flips} shuffle toggles reordered what's next");
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn undo_keeps_the_order_shuffle_showed() {
+        for flips in [1, 2, 3, 5] {
+            undo_after_shuffling(flips);
+        }
+    }
+
+    #[test]
+    fn undoing_a_removed_context_song_brings_it_back_under_shuffle() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: (1..8).map(|i| track(i, 60_000)).collect(), index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        let full = wait_for(&player, |s| s.upcoming.len() == 6).upcoming.len();
+        player.send(Command::RemoveQueuedMany(vec![2]));
+        wait_for(&player, |s| s.upcoming.len() == full - 1);
+        player.send(Command::Shuffle(true));
+        wait_for(&player, |s| s.shuffle);
+        player.send(Command::Undo);
+        let s = wait_for(&player, |s| s.upcoming.len() == full);
+        assert!(s.shuffle);
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_leaves_nothing_to_undo() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: vec![track(1, 60_000), track(2, 60_000)], index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        player.send(Command::MoveQueued { from: 0, to: 0 });
+        player.send(Command::MoveQueuedMany { from: vec![], to: 0 });
+        player.send(Command::RemoveQueuedMany(vec![7]));
+        player.send(Command::Volume(0.5));
+        let s = wait_for(&player, |s| s.volume == 0.5);
+        assert!(!s.can_undo);
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn nothing_playing_has_nothing_to_undo() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        // Queued with nothing loaded, played, and let run out
+        player.send(Command::PlayNext(vec![track(1, 200)]));
+        player.send(Command::PlayQueued(0));
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        let s = wait_for(&player, |s| s.track.is_none() && !s.playing);
+        assert!(!s.can_undo, "nothing == nothing isn't an edit to undo");
+        // Stop drops the edits too
+        player.send(Command::PlayContext { context_uri: None, tracks: vec![track(2, 60_000)], index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:2"));
+        player.send(Command::AddToQueue(vec![track(3, 1000)]));
+        wait_for(&player, |s| s.can_undo);
+        player.send(Command::Stop);
+        let s = wait_for(&player, |s| s.track.is_none());
+        assert!(!s.can_undo);
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn a_new_context_starting_on_the_same_song_drops_the_old_undo() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        let album = Some("spotify:album:a".to_string());
+        player.send(Command::PlayContext { context_uri: album, tracks: vec![track(1, 60_000), track(2, 60_000)], index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        player.send(Command::AddToQueue(vec![track(7, 1000)]));
+        wait_for(&player, |s| s.manual == 1 && s.can_undo);
+        // The same song again, from Liked Songs
+        let liked = Some("spotify:collection:tracks".to_string());
+        player.send(Command::PlayContext { context_uri: liked.clone(), tracks: vec![track(1, 60_000), track(3, 60_000)], index: 0 });
+        let s = wait_for(&player, |s| s.context_uri == liked && s.is_current("spotify:track:1"));
+        assert!(!s.can_undo);
+        player.send(Command::Undo);
+        player.send(Command::Volume(0.5));
+        let s = wait_for(&player, |s| s.volume == 0.5);
+        assert_eq!(s.context_uri, liked, "⌘Z doesn't bring the album back");
+        assert!(s.upcoming.iter().all(|t| t.name != "T2"), "the album's songs don't come back as next");
         player.send(Command::Shutdown);
     }
 
