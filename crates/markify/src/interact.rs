@@ -17,6 +17,13 @@ pub enum Area {
     Queue,
 }
 
+/// Where `key` is now in a list that may have moved on: the copy nearest
+/// `was` (a song can be queued twice), or none if it's gone
+pub(crate) fn nearest<'a>(keys: impl IntoIterator<Item = &'a str>, key: Option<&str>, was: usize) -> Option<usize> {
+    let key = key?;
+    keys.into_iter().enumerate().filter(|(_, k)| *k == key).map(|(i, _)| i).min_by_key(|&i| i.abs_diff(was))
+}
+
 /// The picked queue rows an edit can reach (repeat's wrap-around rows,
 /// at `editable` and past, can only be played), so the toast counts true
 pub(crate) fn editable_rows(picked: Vec<usize>, editable: usize) -> Vec<usize> {
@@ -550,7 +557,14 @@ impl MarkifyApp {
             self.queue_sel.single(i);
         }
         let n = if editable { self.queue_sel.len().max(1) } else { 1 };
-        let mut entries = vec![MenuEntry::Item("Play".into(), Some("↩"), Rc::new(move |this, _, cx| this.play_upcoming(i, cx)))];
+        // The song, not its row: the queue can move on while the menu is open
+        let uri = self.now.upcoming.get(i).map(|t| t.uri.clone());
+        let play: MenuAction = Rc::new(move |this, _, cx| {
+            if let Some(at) = nearest(this.now.upcoming.iter().map(|t| t.uri.as_str()), uri.as_deref(), i) {
+                this.play_upcoming(at, cx)
+            }
+        });
+        let mut entries = vec![MenuEntry::Item("Play".into(), Some("↩"), play)];
         if editable {
             // The picked rows, as ⌥↩ / ⇧↩ move them
             entries.extend([
@@ -718,6 +732,15 @@ mod queue_start_tests {
             assert!(start.elapsed() < Duration::from_secs(5), "timed out; state: {s:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_menus_song_is_found_where_it_went() {
+        use super::nearest;
+        // The song at row 2 when the menu opened; the queue moved on by one
+        assert_eq!(nearest(["b", "c", "d"], Some("c"), 2), Some(1));
+        assert_eq!(nearest(["c", "x", "y", "c"], Some("c"), 2), Some(3), "queued twice: the nearer copy");
+        assert_eq!(nearest(["x"], Some("c"), 0), None, "gone: nothing plays");
     }
 
     #[test]

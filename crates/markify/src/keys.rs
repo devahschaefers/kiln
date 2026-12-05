@@ -243,15 +243,31 @@ impl MarkifyApp {
         }
     }
 
+    /// An open menu holds the keys (but a text field's typing): only its
+    /// own (↑↓ j k ↩, esc) reach it, none the page or the queue under it
+    fn menu_holds(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.context_menu.is_some() && !self.typing(window, cx)
+    }
+
     pub fn register_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
-        let el = el.on_action(cx.listener(|this, _: &RevealPlaying, _, cx| this.reveal_playing(cx)));
+        let el = el.on_action(cx.listener(|this, _: &RevealPlaying, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.reveal_playing(cx)
+            }
+        }));
         let el = el.on_action(cx.listener(|this, _: &FilterLibrary, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if this.stand_down(w, cx) {
                 return;
             }
             this.focus_library_filter(w, cx);
         }));
         el.on_action(cx.listener(|this, _: &TogglePlay, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if this.stand_down(w, cx) {
                 return;
             }
@@ -262,68 +278,110 @@ impl MarkifyApp {
             }
         }))
         .on_action(cx.listener(|this, _: &NextTrack, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.send(Command::Next)
             }
         }))
         .on_action(cx.listener(|this, _: &PreviousTrack, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.send(Command::Previous)
             }
         }))
         .on_action(cx.listener(|this, _: &SeekForward, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.send(Command::Seek(this.now.position_ms().saturating_add(10_000)))
             }
         }))
         .on_action(cx.listener(|this, _: &SeekBackward, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.send(Command::Seek(this.now.position_ms().saturating_sub(10_000)))
             }
         }))
         .on_action(cx.listener(|this, _: &SidebarUp, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.sidebar_step(-1, cx)
             }
         }))
         .on_action(cx.listener(|this, _: &SidebarDown, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.sidebar_step(1, cx)
             }
         }))
         .on_action(cx.listener(|this, _: &OpenMenu, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) && !this.lyrics_open && this.palette.is_none() {
                 this.open_menu_by_key(cx)
             }
         }))
         .on_action(cx.listener(|this, _: &VolumeUp, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.nudge_volume(0.1)
             }
         }))
         .on_action(cx.listener(|this, _: &VolumeDown, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.nudge_volume(-0.1)
             }
         }))
         // ⌘[ is history only (esc closes what's open first): like ⌘]
         .on_action(cx.listener(|this, _: &GoBack, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             this.close_overlays(w, cx);
             this.go_back(cx)
         }))
         .on_action(cx.listener(|this, _: &Forward, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             this.close_overlays(w, cx);
             this.go_forward(cx)
         }))
         .on_action(cx.listener(|this, _: &FocusSearch, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             this.close_overlays(w, cx);
             this.focus_search(w, cx)
         }))
         .on_action(cx.listener(|this, _: &GoHome, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             this.close_overlays(w, cx);
             this.navigate(Route::Home, cx)
         }))
         .on_action(cx.listener(|this, _: &GoLibrary, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             this.close_overlays(w, cx);
             let tab = match this.route {
                 Route::Library(tab) => tab,
@@ -333,6 +391,9 @@ impl MarkifyApp {
         }))
         .on_action(cx.listener(Self::on_back))
         .on_action(cx.listener(|this, _: &ToggleQueue, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             // The queue panel is hidden under lyrics, as the page is
             if this.stand_down(w, cx) || this.lyrics_open {
                 return;
@@ -350,6 +411,9 @@ impl MarkifyApp {
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &SwitchArea, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if this.stand_down(w, cx) || this.lyrics_open {
                 return;
             }
@@ -365,6 +429,9 @@ impl MarkifyApp {
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &ToggleLyrics, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.lyrics_open = !this.lyrics_open;
                 cx.notify();
@@ -381,11 +448,17 @@ impl MarkifyApp {
             }
         }))
         .on_action(cx.listener(|this, _: &ExtendDown, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.step(1, true, w, cx)
             }
         }))
         .on_action(cx.listener(|this, _: &ExtendUp, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.step(-1, true, w, cx)
             }
@@ -393,9 +466,20 @@ impl MarkifyApp {
         .on_action(cx.listener(|this, _: &ArrowDown, w, cx| this.arrow(1, w, cx)))
         .on_action(cx.listener(|this, _: &ArrowUp, w, cx| this.arrow(-1, w, cx)))
         .on_action(cx.listener(|this, _: &PlayRow, w, cx| this.enter(Placement::Now, w, cx)))
-        .on_action(cx.listener(|this, _: &PlayNextKey, w, cx| this.enter(Placement::Next, w, cx)))
-        .on_action(cx.listener(|this, _: &AddToQueueKey, w, cx| this.enter(Placement::Last, w, cx)))
+        .on_action(cx.listener(|this, _: &PlayNextKey, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.enter(Placement::Next, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &AddToQueueKey, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.enter(Placement::Last, w, cx)
+            }
+        }))
         .on_action(cx.listener(|this, _: &SelectAll, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if this.stand_down(w, cx) || this.lyrics_open {
                 return;
             }
@@ -409,11 +493,17 @@ impl MarkifyApp {
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &UndoQueue, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if !this.stand_down(w, cx) {
                 this.undo(cx)
             }
         }))
         .on_action(cx.listener(|this, _: &RemoveSelected, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
             if this.stand_down(w, cx) || this.lyrics_open {
                 return;
             }
@@ -421,10 +511,26 @@ impl MarkifyApp {
                 this.remove_queue_selection(cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &MoveItemUp, w, cx| this.move_queue_key(-1, w, cx)))
-        .on_action(cx.listener(|this, _: &MoveItemDown, w, cx| this.move_queue_key(1, w, cx)))
-        .on_action(cx.listener(|this, _: &MoveItemTop, w, cx| this.move_queue_key(i32::MIN / 2, w, cx)))
-        .on_action(cx.listener(|this, _: &MoveItemBottom, w, cx| this.move_queue_key(i32::MAX / 2, w, cx)))
+        .on_action(cx.listener(|this, _: &MoveItemUp, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.move_queue_key(-1, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &MoveItemDown, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.move_queue_key(1, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &MoveItemTop, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.move_queue_key(i32::MIN / 2, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &MoveItemBottom, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.move_queue_key(i32::MAX / 2, w, cx)
+            }
+        }))
         .on_action(cx.listener(|this, _: &OpenPalette, w, cx| this.toggle_palette(w, cx)))
         .on_action(cx.listener(|_, _: &ZoomIn, _, cx| {
             hearth::zoom::step(1);
