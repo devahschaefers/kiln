@@ -315,6 +315,22 @@ pub fn cover_card(
 
 /// A transport glyph (previous, next, shuffle, queue). `active` lights it in
 /// the accent (shuffle on, the queue open).
+/// Shuffle and repeat: accent when on, a step quieter than previous and
+/// next when off, so the two kinds of control read apart
+pub fn toggle_button(id: impl Into<ElementId>, icon: &'static str, size: f32, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(HOVER)))
+        .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if on { ACCENT } else { QUIET })))
+}
+
 pub fn transport_button(id: impl Into<ElementId>, icon: &'static str, size: f32, active: bool) -> Stateful<Div> {
     div()
         .id(id)
@@ -352,6 +368,16 @@ pub fn play_button(id: impl Into<ElementId>, playing: bool, size: f32) -> Statef
 
 /// A thin progress line: the played part in the accent
 pub fn progress_line(fraction: f32, height: f32) -> Div {
+    line_with_fill(fraction, height, None)
+}
+
+/// A line whose fill rests in a quiet grey and takes the accent while
+/// `group` is hovered (the volume: present, not shouting)
+pub fn quiet_seek_line(fraction: f32, height: f32, group: &'static str) -> Div {
+    with_knob(line_with_fill(fraction, height, Some(group)), fraction, height, group)
+}
+
+fn line_with_fill(fraction: f32, height: f32, quiet: Option<&'static str>) -> Div {
     let f = fraction.clamp(0., 1.);
     div()
         .relative()
@@ -362,15 +388,23 @@ pub fn progress_line(fraction: f32, height: f32) -> Div {
         // Nothing filled at the very start: an empty fill's rounded ends
         // still draw a sliver of accent
         .when(f > 0.001, |d| {
-            d.child(div().absolute().left_0().top_0().h_full().w(relative(f)).rounded_full().bg(c(ACCENT)))
+            let fill = div().absolute().left_0().top_0().h_full().w(relative(f)).rounded_full();
+            d.child(match quiet {
+                None => fill.bg(c(ACCENT)),
+                Some(group) => fill.bg(c(DIM)).group_hover(group, |s| s.bg(c(ACCENT))),
+            })
         })
 }
 
 /// A progress line that shows its knob while `group` is hovered (the bar's
 /// seek line, the volume)
 pub fn seek_line(fraction: f32, height: f32, group: &'static str) -> Div {
+    with_knob(progress_line(fraction, height), fraction, height, group)
+}
+
+fn with_knob(line: Div, fraction: f32, height: f32, group: &'static str) -> Div {
     let f = fraction.clamp(0., 1.);
-    progress_line(f, height).child(
+    line.child(
         div()
             .absolute()
             .top(px(height / 2. - 5.))

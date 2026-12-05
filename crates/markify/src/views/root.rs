@@ -386,7 +386,7 @@ impl MarkifyApp {
                     .items_center()
                     .gap(px(14.))
                     .child(
-                        transport_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle)
+                        toggle_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle)
                             .when(idle, |d| d.opacity(0.35))
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle)))),
                     )
@@ -412,7 +412,7 @@ impl MarkifyApp {
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Next))),
                     )
                     .child(
-                        transport_button(
+                        toggle_button(
                             "bar-repeat",
                             if now.repeat == Repeat::One { "icons/repeat-1.svg" } else { "icons/repeat.svg" },
                             32.,
@@ -517,7 +517,7 @@ impl MarkifyApp {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .child(seek_line(now.volume, 4., "bar-volume"))
+                    .child(quiet_seek_line(now.volume, 4., "bar-volume"))
                     .child(bounds_probe(volume_bounds.clone()))
                     .on_mouse_down(
                         MouseButton::Left,

@@ -25,9 +25,9 @@ Features and ideas. Milestones live in PLAN.md.
 
 - Row states (N-P1-3): check playing, hover, keyboard cursor and multi-select never share one fill, and dim the cursor in the pane that doesn't have the keyboard.
 - Track rows at wide windows (N-P1-4): cap the row width or give the album column a fixed share, so title, album and duration stay one line for the eye.
-- Search field (N-P1-13): an × to clear while there's a query, in place of ⌘F, and a visible caret and focus.
+- ~~Search field (N-P1-13): an × to clear while there's a query, in place of ⌘F.~~ Done. The caret and focus ring come from the input as before.
 - Songs in your playlists in search (N-P0-5, rest): liked songs lead search now; songs that are only in playlists need the library store.
-- Bar weight (N-P2-2): volume fill quiet at rest (accent on hover), inactive shuffle and repeat a step dimmer than previous and next.
+- ~~Bar weight (N-P2-2): volume fill quiet at rest (accent on hover), inactive shuffle and repeat a step dimmer than previous and next.~~ Done.
 - Queue panel (N-P2-4): keep the key footer whenever the queue has the keyboard, "⌥↑/↓ move".
 - Menus (N-P2-5): Flint's popover padding (py 7), one verb ("Play"), "Go to album / artist" in the queue menu.
 - Unavailable songs (N-P2-8): a touch more legible, and a tooltip saying why.
