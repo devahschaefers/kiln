@@ -113,6 +113,8 @@ pub struct MarkifyApp {
     pub history: Vec<Route>,
     /// Where Back came from, for Forward (cleared by any other navigation)
     pub forward: Vec<Route>,
+    /// The artist page shows ten popular songs instead of five
+    pub artist_more: bool,
     pub page: Page,
     page_seq: u64,
     /// Selection in the page's track list
@@ -229,6 +231,7 @@ impl MarkifyApp {
             route: Route::Home,
             history: Vec::new(),
             forward: Vec::new(),
+            artist_more: false,
             page: Page::Static,
             page_seq: 0,
             sel: Selection::default(),
@@ -462,6 +465,7 @@ impl MarkifyApp {
 
     fn open_route(&mut self, cx: &mut Context<Self>) {
         self.sel.clear();
+        self.artist_more = false;
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.page_seq += 1;
         let seq = self.page_seq;

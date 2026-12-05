@@ -777,6 +777,27 @@ impl MarkifyApp {
             rows.insert(liked_n, div().child(label).child(first).into_any_element());
         }
         let mut footer = Vec::new();
+        // More popular songs, when there are more
+        let popular_shown = list.len() - liked_n;
+        let popular_all = page.top_tracks.iter().filter(|t| !list[..liked_n].iter().any(|l| l.uri == t.uri)).count();
+        if self.artist_more || popular_all > popular_shown {
+            let more = self.artist_more;
+            footer.push(
+                div()
+                    .pt(px(6.))
+                    .ml(px(-BUTTON_PAD))
+                    .child(text_action(
+                        "artist-more",
+                        if more { "Show less" } else { "Show more" },
+                        false,
+                        Box::new(cx.listener(move |this, _, _, cx| {
+                            this.artist_more = !more;
+                            cx.notify();
+                        })),
+                    ))
+                    .into_any_element(),
+            );
+        }
         if !page.albums.is_empty() {
             footer.push(self.shelf_title("artist-albums-title", "Albums", None, cx));
             let cards = page.albums.iter().map(Card::album).collect();
@@ -791,13 +812,14 @@ impl MarkifyApp {
     }
 
     /// An artist page's songs: the owner's liked songs by them (up to 5),
-    /// then their popular songs not already listed (5, or 10 when there
-    /// are no liked ones). Returns how many are liked ones.
+    /// then their popular songs not already listed (5, or 10 after "Show
+    /// more"), so the discography shows without scrolling far. Returns how
+    /// many are liked ones.
     pub fn artist_tracks(&self, page: &ArtistPage) -> (usize, Vec<Track>) {
         let uri = &page.artist.uri;
         let liked: Vec<Track> = self.library.liked.iter().filter(|t| t.artists.iter().any(|x| &x.uri == uri)).take(5).cloned().collect();
         let n = liked.len();
-        let popular = if n > 0 { 5 } else { 10 };
+        let popular = if self.artist_more { 10 } else { 5 };
         let mut list = liked;
         list.extend(page.top_tracks.iter().filter(|t| !list.iter().any(|l| l.uri == t.uri)).take(popular).cloned().collect::<Vec<_>>());
         (n, list)
