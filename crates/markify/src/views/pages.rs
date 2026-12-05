@@ -1031,7 +1031,7 @@ impl MarkifyApp {
         let (liked_n, tracks) = self.search_tracks();
         let Some(results) = self.search.results.clone() else {
             if liked_n > 0 {
-                header.push(self.shelf_title("search-liked", "Your liked songs", None, cx));
+                header.push(self.shelf_title("search-liked", self.search_mine_label(), None, cx));
                 let rows = self.track_rows("search-track", &tracks, Rows::List, cx);
                 // Spotify's part is on its way, under its own label
                 let mut footer = Vec::new();
@@ -1066,7 +1066,7 @@ impl MarkifyApp {
         let mut rows = Vec::new();
         if !tracks.is_empty() {
             let spotify = if has_local || liked_n > 0 { "From Spotify" } else { "Songs" };
-            header.push(self.shelf_title("search-songs", if liked_n > 0 { "Your liked songs" } else { spotify }, None, cx));
+            header.push(self.shelf_title("search-songs", if liked_n > 0 { self.search_mine_label() } else { spotify }, None, cx));
             rows = self.track_rows("search-track", &tracks, Rows::List, cx);
             // Spotify's part gets its own label, above its first row
             if liked_n > 0 && rows.len() > liked_n {
@@ -1096,6 +1096,16 @@ impl MarkifyApp {
 }
 
 impl MarkifyApp {
+    /// Over the owner's songs in search: the mirror searches the whole
+    /// library, the fallback only the liked songs in memory
+    fn search_mine_label(&self) -> &'static str {
+        if self.search.mine.is_some() {
+            "Your songs"
+        } else {
+            "Your liked songs"
+        }
+    }
+
     /// The owner's playlists, saved albums and followed artists that match a
     /// search: every word of the query starts a word of the name (or of the
     /// album's artists / the playlist's owner)

@@ -20,9 +20,11 @@ use std::rc::Rc;
 
 const LIMIT: usize = 10;
 const PER_GROUP: usize = 3;
+/// Songs the mirror's search hands the palette per query
+const PALETTE_SONGS: usize = 12;
 /// The order of the groups, and their labels
 const GROUPS: &[(&str, &str)] =
-    &[("Playlist", "Playlists"), ("Album", "Albums"), ("Artist", "Artists"), ("Song", "Liked songs"), ("Page", "Go to"), ("Command", "Commands")];
+    &[("Playlist", "Playlists"), ("Album", "Albums"), ("Artist", "Artists"), ("Song", "Your songs"), ("Page", "Go to"), ("Command", "Commands")];
 
 /// A match a person would recognize: at most two pieces, or every piece
 /// starting a word ("lnd" in Late Night Drive), not letters strewn through
@@ -45,6 +47,10 @@ pub struct Palette {
     pub selected: usize,
     /// How many entries the last render listed
     shown: usize,
+    /// Songs anywhere in the library that match `query` (the mirror's
+    /// search), beyond the liked songs in memory
+    songs: Vec<Track>,
+    _search: Option<Task<()>>,
     _sub: Subscription,
 }
 
@@ -127,6 +133,29 @@ pub fn fuzzy_match(query: &str, text: &str) -> Option<(i32, Vec<std::ops::Range<
 }
 
 impl MarkifyApp {
+    /// The palette's text changed: list again from the top, and ask the
+    /// mirror for the library's songs that match (replacing the last ask)
+    pub fn palette_query(&mut self, query: String, cx: &mut Context<Self>) {
+        let mirror = self.mirror.as_ref().map(|m| m.source.clone());
+        let Some(p) = self.palette.as_mut() else { return };
+        p.query = query.clone();
+        p.selected = 0;
+        p._search = mirror.map(|m| {
+            let task = cx.background_executor().spawn(async move { m.search_songs(&query, PALETTE_SONGS).unwrap_or_default() });
+            cx.spawn(async move |this, cx| {
+                let songs = task.await;
+                this.update(cx, |this, cx| {
+                    if let Some(p) = this.palette.as_mut() {
+                        p.songs = songs;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+        });
+        cx.notify();
+    }
+
     pub fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             self.close_overlays(window, cx);
@@ -136,15 +165,12 @@ impl MarkifyApp {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Go to, play, queue…"));
         let sub = cx.subscribe_in(&input, window, |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
-                if let Some(p) = this.palette.as_mut() {
-                    p.query = state.read(cx).value().to_string();
-                    p.selected = 0;
-                }
-                cx.notify();
+                let query = state.read(cx).value().to_string();
+                this.palette_query(query, cx);
             }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        self.palette = Some(Palette { input, query: String::new(), selected: 0, shown: 0, _sub: sub });
+        self.palette = Some(Palette { input, query: String::new(), selected: 0, shown: 0, songs: Vec::new(), _search: None, _sub: sub });
         cx.notify();
     }
 
@@ -396,6 +422,32 @@ impl MarkifyApp {
                 Some((s + if e.kind == "Command" { 0 } else { 2 }, e, m))
             })
             .collect();
+        // The library's other songs that match (by title, artist or album, typos
+        // forgiven): after the liked ones the palette already lists
+        if let Some(p) = &self.palette {
+            for t in &p.songs {
+                if scored.iter().any(|(_, e, _)| e.track.as_ref().is_some_and(|x| x.uri == t.uri)) {
+                    continue;
+                }
+                let (s, m) = fuzzy_match(query, &t.name).unwrap_or((0, Vec::new()));
+                let one = t.clone();
+                scored.push((
+                    s + 1,
+                    PaletteItem {
+                        kind: "Song",
+                        icon: "",
+                        title: t.name.clone(),
+                        subtitle: Some(t.artist_names()),
+                        hint: None,
+                        art: Some(t.album.art.clone()),
+                        route: None,
+                        track: Some(t.clone()),
+                        run: Rc::new(move |this, _, cx| this.play_tracks(None, vec![one.clone()], 0, cx)),
+                    },
+                    m,
+                ));
+            }
+        }
         scored.sort_by_key(|e| std::cmp::Reverse(e.0));
         let mut out = Vec::new();
         let mut rest = scored.into_iter();

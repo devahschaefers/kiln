@@ -90,6 +90,10 @@ pub struct SearchState {
     pub query: String,
     /// The field has the keyboard: ↩ acts on the first song, so it shows
     pub focused: bool,
+    /// The library's own songs that match (the mirror's full-text search,
+    /// every song in every playlist); None without a synced mirror, when
+    /// the liked songs in memory stand in
+    pub mine: Option<Vec<Track>>,
     seq: u64,
     _debounce: Option<Task<()>>,
     _sub: Subscription,
@@ -302,7 +306,7 @@ impl MarkifyApp {
             palette: None,
             scroll: ScrollHandle::new(),
             lib_view: crate::views::library::LibView::new(window, cx),
-            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), focused: false, seq: 0, _debounce: None, _sub: sub },
+            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), focused: false, mine: None, seq: 0, _debounce: None, _sub: sub },
             queue_open: false,
             lyrics_open: false,
             focus,
@@ -728,10 +732,26 @@ impl MarkifyApp {
         self.search.query = query.clone();
         if query.is_empty() {
             self.search.results = None;
+            self.search.mine = None;
             self.search.loading = false;
             self.search.problem = None;
             cx.notify();
             return;
+        }
+        // The library first: local, so it lands before Spotify answers
+        if let Some(m) = self.mirror.as_ref().map(|m| m.source.clone()) {
+            let q = query.clone();
+            let local = cx.background_executor().spawn(async move { m.search_songs(&q, SEARCH_LIKED) });
+            self._tasks.push(cx.spawn(async move |this, cx| {
+                let mine = local.await;
+                this.update(cx, |this, cx| {
+                    if this.search.seq == seq {
+                        this.search.mine = mine;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
         }
         self.search.loading = true;
         let source = self.source.clone();
@@ -867,7 +887,9 @@ impl MarkifyApp {
     pub fn search_tracks(&self) -> (usize, Vec<Track>) {
         let words: Vec<String> = self.search.query.split_whitespace().map(str::to_lowercase).collect();
         let mut list: Vec<Track> = Vec::new();
-        if !words.is_empty() {
+        if let (false, Some(mine)) = (words.is_empty(), &self.search.mine) {
+            list.extend(mine.iter().take(SEARCH_LIKED).cloned());
+        } else if !words.is_empty() {
             let mut liked: Vec<(u8, &Track)> = self
                 .library
                 .liked
@@ -938,7 +960,8 @@ pub const LIKED_PREVIEW: usize = 500;
 pub const LIKED_FIRST: usize = 24;
 /// Songs listed on the search page
 pub const SEARCH_TRACKS: usize = 8;
-/// Liked songs that match a search, listed before Spotify's
+/// The owner's songs that match a search (liked ones, or with the mirror
+/// anything in the library), listed before Spotify's
 pub const SEARCH_LIKED: usize = 5;
 
 impl Drop for MarkifyApp {

@@ -211,10 +211,7 @@ impl MarkifyApp {
                         let q = arg.to_string();
                         input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
                         // set_value doesn't emit a change: tell the palette too
-                        if let Some(p) = self.palette.as_mut() {
-                            p.query = q;
-                            p.selected = 0;
-                        }
+                        self.palette_query(q, cx);
                     }
                 }
             }

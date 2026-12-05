@@ -137,6 +137,23 @@ impl MirrorSource {
         Some(playlist(page.playlist, tracks))
     }
 
+    /// Songs anywhere in the library (liked, in a playlist, on a saved
+    /// album) that match, best first, typo-tolerant. None until the mirror
+    /// has synced once (the UI falls back to the liked songs it holds).
+    pub fn search_songs(&self, query: &str, limit: usize) -> Option<Vec<core::Track>> {
+        if !self.is_ready() || query.trim().is_empty() {
+            return None;
+        }
+        let opts = markify_library::SearchOptions { tracks: limit, albums: 0, artists: 0, playlists: 0 };
+        match self.library().search(query, &opts) {
+            Ok(r) => Some(r.tracks.into_iter().map(|h| track(h.item)).collect()),
+            Err(e) => {
+                log::warn!("library search: {e:#}");
+                None
+            }
+        }
+    }
+
     /// For what the trait doesn't cover: the palette's library search,
     /// `liked_uris` for heart columns, `home()`, `record_play`
     pub fn library(&self) -> MutexGuard<'_, Library> {
