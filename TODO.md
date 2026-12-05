@@ -47,6 +47,8 @@ Still open:
 - ~~Mini header once the page header scrolls away (Neon delight 3).~~ Done (1cdfac7): play disc, cover and title beside the chevrons.
 - ~~Click the bar's title to find the song in its album or playlist (Neon delight 5, Opus "reveal").~~ Done (f4878c7), and ⌘J (30df498).
 - `/` filter inside a long album or playlist (Neon delight 4). Not done: play, select, queue and j/k all work on row indices into the full list, so a filtered view needs an index map through every one of them. Worth its own session.
+- Offline and rate limited with a synced mirror (Opus P1-9): the library stays, Home says "You're offline · your library, last synced 2 hr ago", the sidebar foot says it on other pages (355955a). Still open: artist pages and catalog search show the full-page message offline. They could show the mirror's own songs by that artist and a library-only search, with a "Needs a connection" line for the rest.
+- "Resume shows where you stopped" (Opus delight 5): not done. Resume starts the song at 0:00 and recently played has no position, so a bookmark on the line would be wrong. Needs Spotify Connect's last position (a read-only `/me/player` call) first.
 - A queued song flying to the queue button (Opus delight 1). The "+N" bubble covers the feedback; the flight is left.
 
 ## Library mirror (wired 2026-12-05, library 9bb58af)
