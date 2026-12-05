@@ -8,8 +8,8 @@
 use crate::api::{self, Image, Paging, PublicUser};
 use crate::ingest;
 use crate::source::{SourceError, SourceResult, WebApi};
-use crate::typed::{Page, PageAt, SourceCaps, TypedLibrarySource};
 use crate::time::{format_timestamp, Millis};
+use crate::typed::{Page, PageAt, SourceCaps, TypedLibrarySource};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard};
@@ -119,6 +119,15 @@ pub struct FakeLibrary {
     /// URIs removed from a saved collection; [`FakeClient`]'s collection
     /// pages carry them as removal markers, as Spotify's collection pager does
     pub tombstones: Vec<String>,
+    /// Every URI saved or removed, in order: [`FakeClient`] answers "changes
+    /// since" from it (if `serve_changes`)
+    pub change_log: Vec<String>,
+    pub serve_changes: bool,
+    /// Track ids [`FakeClient`]'s lookups relink: asking for the key returns
+    /// the value's track, with `linked_from` set
+    pub relinked: BTreeMap<String, String>,
+    /// Folders by playlist id, outermost first (served by [`FakeClient`]'s rootlist)
+    pub folders: BTreeMap<String, Vec<String>>,
     next_id: u64,
 }
 
@@ -250,8 +259,10 @@ impl FakeLibrary {
 
     /// Like a track at `at` (moves it to its place by time if already liked)
     pub fn like(&mut self, track_id: &str, at: Millis) {
+        self.change_log.push(format!("spotify:track:{track_id}"));
         self.liked.retain(|(t, _)| t != track_id);
-        self.tombstones.retain(|u| *u != format!("spotify:track:{track_id}"));
+        self.tombstones
+            .retain(|u| *u != format!("spotify:track:{track_id}"));
         let pos = self
             .liked
             .iter()
@@ -261,6 +272,7 @@ impl FakeLibrary {
     }
 
     pub fn unlike(&mut self, track_id: &str) {
+        self.change_log.push(format!("spotify:track:{track_id}"));
         if self.liked.iter().any(|(t, _)| t == track_id) {
             self.tombstones.push(format!("spotify:track:{track_id}"));
         }
@@ -268,8 +280,10 @@ impl FakeLibrary {
     }
 
     pub fn save_album(&mut self, album_id: &str, at: Millis) {
+        self.change_log.push(format!("spotify:album:{album_id}"));
         self.saved_albums.retain(|(a, _)| a != album_id);
-        self.tombstones.retain(|u| *u != format!("spotify:album:{album_id}"));
+        self.tombstones
+            .retain(|u| *u != format!("spotify:album:{album_id}"));
         let pos = self
             .saved_albums
             .iter()
@@ -279,6 +293,7 @@ impl FakeLibrary {
     }
 
     pub fn unsave_album(&mut self, album_id: &str) {
+        self.change_log.push(format!("spotify:album:{album_id}"));
         if self.saved_albums.iter().any(|(a, _)| a == album_id) {
             self.tombstones.push(format!("spotify:album:{album_id}"));
         }
@@ -286,13 +301,16 @@ impl FakeLibrary {
     }
 
     pub fn follow(&mut self, artist_id: &str) {
-        self.tombstones.retain(|u| *u != format!("spotify:artist:{artist_id}"));
+        self.change_log.push(format!("spotify:artist:{artist_id}"));
+        self.tombstones
+            .retain(|u| *u != format!("spotify:artist:{artist_id}"));
         if !self.followed.iter().any(|a| a == artist_id) {
             self.followed.push(artist_id.into());
         }
     }
 
     pub fn unfollow(&mut self, artist_id: &str) {
+        self.change_log.push(format!("spotify:artist:{artist_id}"));
         if self.followed.iter().any(|a| a == artist_id) {
             self.tombstones.push(format!("spotify:artist:{artist_id}"));
         }
@@ -740,7 +758,6 @@ impl<T: WebApi + ?Sized> WebApi for &T {
     }
 }
 
-
 // ---- The same library, the way Spotify's own client endpoints serve it ----
 
 /// [`FakeSpotify`]'s library served the way `markify_core::api::Live` reads
@@ -790,7 +807,48 @@ impl FakeClient<'_> {
         let token = match at {
             PageAt::Start => "",
             PageAt::Cursor(c) => c,
-            _ => return Err(SourceError::Unsupported),
+            PageAt::ChangesSince(since) => {
+                let lib = self.hit(format!("collection {set} changes {since}"))?;
+                if !lib.serve_changes {
+                    return Err(SourceError::Unsupported);
+                }
+                let from: usize = since
+                    .rsplit('-')
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .ok_or(SourceError::NotFound)?;
+                let (list, prefix) = entries(&lib);
+                let dates: BTreeMap<&str, Millis> =
+                    list.iter().map(|(u, at)| (u.as_str(), *at)).collect();
+                // The latest state of each URI touched since, in the order last touched
+                let mut touched: Vec<&String> = Vec::new();
+                for u in lib
+                    .change_log
+                    .iter()
+                    .skip(from)
+                    .filter(|u| u.starts_with(prefix))
+                {
+                    touched.retain(|t| *t != u);
+                    touched.push(u);
+                }
+                let items = touched
+                    .into_iter()
+                    .map(|u| match dates.get(u.as_str()) {
+                        Some(at) => ingest::Saved::new(u.clone(), Some(at / 1000 * 1000)),
+                        None => ingest::Saved {
+                            removed: true,
+                            ..ingest::Saved::new(u.clone(), None)
+                        },
+                    })
+                    .collect();
+                return Ok(Page {
+                    items,
+                    next: None,
+                    total: None,
+                    sync_token: Some(format!("sync-{set}-{}", lib.change_log.len())),
+                });
+            }
+            PageAt::Offset(_) => return Err(SourceError::Unsupported),
         };
         let lib = self.hit(format!("collection {set} {token}"))?;
         let (mut list, prefix) = entries(&lib);
@@ -819,7 +877,7 @@ impl FakeClient<'_> {
             items,
             next: (end < len).then(|| format!("tok{end}")),
             total: None,
-            sync_token: Some(format!("sync-{set}")),
+            sync_token: Some(format!("sync-{set}-{}", lib.change_log.len())),
         })
     }
 
@@ -847,8 +905,12 @@ impl FakeClient<'_> {
                 ..Default::default()
             });
         }
-        let id = uri.strip_prefix("spotify:track:")?;
+        let asked = uri.strip_prefix("spotify:track:")?;
+        let id = lib.relinked.get(asked).map_or(asked, |s| s.as_str());
         let mut t = lib.tracks.get(id)?.to_ingest()?;
+        if id != asked {
+            t.linked_from = Some(uri.to_string());
+        }
         // Core's track metadata carries only the album's URI, name and cover
         if let Some(al) = &mut t.album {
             *al = ingest::AlbumRef {
@@ -875,13 +937,19 @@ impl FakeClient<'_> {
     }
 
     fn core_playlist(lib: &FakeLibrary, p: &FakePlaylist) -> ingest::Playlist {
-        ingest::Playlist::from(&lib.simplified_playlist(p))
+        ingest::Playlist {
+            folders: Some(lib.folders.get(&p.id).cloned().unwrap_or_default()),
+            ..ingest::Playlist::from(&lib.simplified_playlist(p))
+        }
     }
 }
 
 impl TypedLibrarySource for FakeClient<'_> {
     fn caps(&self) -> SourceCaps {
-        SourceCaps::default()
+        SourceCaps {
+            saved_changes: self.0.lib().serve_changes,
+            ..SourceCaps::default()
+        }
     }
 
     fn me(&self) -> SourceResult<ingest::Profile> {
@@ -892,16 +960,27 @@ impl TypedLibrarySource for FakeClient<'_> {
         })
     }
 
-    fn liked_tracks(&self, at: PageAt<'_>, _: u32) -> SourceResult<Page<ingest::Saved<ingest::Track>>> {
+    fn liked_tracks(
+        &self,
+        at: PageAt<'_>,
+        _: u32,
+    ) -> SourceResult<Page<ingest::Saved<ingest::Track>>> {
         self.collection("liked", at, |l| {
             (
-                l.liked.iter().map(|(id, at)| (format!("spotify:track:{id}"), *at)).collect(),
+                l.liked
+                    .iter()
+                    .map(|(id, at)| (format!("spotify:track:{id}"), *at))
+                    .collect(),
                 "spotify:track:",
             )
         })
     }
 
-    fn saved_albums(&self, at: PageAt<'_>, _: u32) -> SourceResult<Page<ingest::Saved<ingest::Album>>> {
+    fn saved_albums(
+        &self,
+        at: PageAt<'_>,
+        _: u32,
+    ) -> SourceResult<Page<ingest::Saved<ingest::Album>>> {
         self.collection("albums", at, |l| {
             (
                 l.saved_albums
@@ -913,7 +992,11 @@ impl TypedLibrarySource for FakeClient<'_> {
         })
     }
 
-    fn followed_artists(&self, at: PageAt<'_>, _: u32) -> SourceResult<Page<ingest::Saved<ingest::Artist>>> {
+    fn followed_artists(
+        &self,
+        at: PageAt<'_>,
+        _: u32,
+    ) -> SourceResult<Page<ingest::Saved<ingest::Artist>>> {
         self.collection("artists", at, |l| {
             // Follow order stands in for follow dates (the Web API fake has none)
             let n = l.followed.len() as Millis;
@@ -921,7 +1004,12 @@ impl TypedLibrarySource for FakeClient<'_> {
                 l.followed
                     .iter()
                     .enumerate()
-                    .map(|(i, id)| (format!("spotify:artist:{id}"), 1_600_000_000_000 + (n - i as Millis) * 1000))
+                    .map(|(i, id)| {
+                        (
+                            format!("spotify:artist:{id}"),
+                            1_600_000_000_000 + (n - i as Millis) * 1000,
+                        )
+                    })
                     .collect(),
                 "spotify:artist:",
             )
@@ -934,7 +1022,10 @@ impl TypedLibrarySource for FakeClient<'_> {
             return Ok(Page::default());
         }
         Ok(Page::all(
-            lib.playlists.iter().map(|p| Self::core_playlist(&lib, p)).collect(),
+            lib.playlists
+                .iter()
+                .map(|p| Self::core_playlist(&lib, p))
+                .collect(),
         ))
     }
 
@@ -980,7 +1071,10 @@ impl TypedLibrarySource for FakeClient<'_> {
 
     fn tracks(&self, uris: &[String]) -> SourceResult<Vec<ingest::Track>> {
         let lib = self.hit(format!("metadata tracks {}", uris.len()))?;
-        Ok(uris.iter().filter_map(|u| Self::core_track(&lib, u)).collect())
+        Ok(uris
+            .iter()
+            .filter_map(|u| Self::core_track(&lib, u))
+            .collect())
     }
 
     fn albums(&self, uris: &[String]) -> SourceResult<Vec<ingest::Album>> {
@@ -1000,7 +1094,11 @@ impl TypedLibrarySource for FakeClient<'_> {
             .collect())
     }
 
-    fn recently_played(&self, _after: Option<Millis>, _: u32) -> SourceResult<Vec<ingest::RecentPlay>> {
+    fn recently_played(
+        &self,
+        _after: Option<Millis>,
+        _: u32,
+    ) -> SourceResult<Vec<ingest::RecentPlay>> {
         let lib = self.hit("recently played".into())?;
         let mut seen = std::collections::HashSet::new();
         Ok(lib

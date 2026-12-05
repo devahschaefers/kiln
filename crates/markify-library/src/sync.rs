@@ -1122,25 +1122,26 @@ impl<'a> Syncer<'a> {
         }
         let mut total;
         loop {
-            let page = match self.fetch_saved(kind, page_at(offsets, offset, &cursor), offset, false) {
-                Ok(p) => p,
-                // An interrupted read's cursor that no longer works: start over
-                Err(Error::Source { error, .. })
-                    if cursor.is_some()
-                        && !error.is_transient()
-                        && error != SourceError::Unauthorized =>
-                {
-                    log::info!(
-                        "library sync: {}: resuming failed ({error}); from the top",
-                        kind.key()
-                    );
-                    cursor = None;
-                    offset = 0;
-                    st.skipped = 0;
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
+            let page =
+                match self.fetch_saved(kind, page_at(offsets, offset, &cursor), offset, false) {
+                    Ok(p) => p,
+                    // An interrupted read's cursor that no longer works: start over
+                    Err(Error::Source { error, .. })
+                        if cursor.is_some()
+                            && !error.is_transient()
+                            && error != SourceError::Unauthorized =>
+                    {
+                        log::info!(
+                            "library sync: {}: resuming failed ({error}); from the top",
+                            kind.key()
+                        );
+                        cursor = None;
+                        offset = 0;
+                        st.skipped = 0;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
             total = page.total;
             let raw_len = page.raw_len;
             let mut items = page.items;

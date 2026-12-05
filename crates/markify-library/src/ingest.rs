@@ -108,8 +108,9 @@ pub struct Playlist {
     pub revision: String,
     pub collaborative: bool,
     pub public: Option<bool>,
-    /// The folders it sits in, outermost first
-    pub folders: Vec<String>,
+    /// The folders it sits in, outermost first (`Some(vec![])`: at the top
+    /// level). `None` when the source doesn't know folders (the Web API).
+    pub folders: Option<Vec<String>>,
     /// Spotify made it for this listener. `Some(true)` from a real "Made for
     /// you" feed, `Some(false)` when the source knows it isn't, `None` to let
     /// the library decide (owner, id range, name and description heuristics).
@@ -346,7 +347,7 @@ impl From<&api::SimplifiedPlaylist> for Playlist {
             revision: p.snapshot_id.clone(),
             collaborative: p.collaborative,
             public: p.public,
-            folders: Vec::new(),
+            folders: None,
             personalized: None,
         }
     }

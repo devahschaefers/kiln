@@ -379,9 +379,7 @@ pub(crate) fn upsert_playlist(
     };
     let description = clean_description(&p.description);
     let images = images_json(&p.images);
-    let folders = (!p.folders.is_empty())
-        .then(|| serde_json::to_string(&p.folders))
-        .transpose()?;
+    let folders = p.folders.as_ref().map(serde_json::to_string).transpose()?;
     let existing: Option<(i64, String, String)> = c
         .prepare_cached("SELECT id, name, owner_name FROM playlists WHERE uri = ?1")?
         .query_row([&p.uri], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
