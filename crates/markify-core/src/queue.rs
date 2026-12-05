@@ -25,7 +25,7 @@ impl Repeat {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Queue {
     /// Where the context came from (an album or playlist URI), if anywhere
     pub context_uri: Option<String>,

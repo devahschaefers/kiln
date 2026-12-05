@@ -278,11 +278,16 @@ impl Worker {
 
     /// A queue edit the owner can undo
     fn edit_queue(&mut self, f: impl FnOnce(&mut Queue)) {
-        self.undo.push(self.queue.clone());
-        if self.undo.len() > 30 {
-            self.undo.remove(0);
-        }
+        let before = self.queue.clone();
         f(&mut self.queue);
+        // An edit that changed nothing (a move onto itself, rows it can't
+        // reach) leaves no undo step: ⌘Z would say "Undone" and do nothing
+        if self.queue != before {
+            self.undo.push(before);
+            if self.undo.len() > 30 {
+                self.undo.remove(0);
+            }
+        }
         self.publish_queue();
     }
 
@@ -639,6 +644,20 @@ mod tests {
         assert!(!player.state().can_undo);
         player.send(Command::Volume(1.5));
         wait_for(&player, |s| s.volume == 1.0);
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_leaves_nothing_to_undo() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: vec![track(1, 60_000), track(2, 60_000)], index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        player.send(Command::MoveQueued { from: 0, to: 0 });
+        player.send(Command::MoveQueuedMany { from: vec![], to: 0 });
+        player.send(Command::RemoveQueuedMany(vec![7]));
+        player.send(Command::Volume(0.5));
+        let s = wait_for(&player, |s| s.volume == 0.5);
+        assert!(!s.can_undo);
         player.send(Command::Shutdown);
     }
 
