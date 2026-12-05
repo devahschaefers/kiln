@@ -959,10 +959,23 @@ impl MarkifyApp {
             if liked_n > 0 {
                 header.push(self.shelf_title("search-liked", "Your liked songs", None, cx));
                 let rows = self.track_rows("search-track", &tracks, Rows::List, cx);
-                return self.page_frame("page-search", header, rows, vec![], None);
+                // Spotify's part is on its way, under its own label
+                let mut footer = Vec::new();
+                if self.search.loading {
+                    footer.push(self.shelf_title("search-spotify", "From Spotify", None, cx));
+                    footer.push(super::states::breathing("search-ghost", self.ghost_rows(true)));
+                }
+                return self.page_frame("page-search", header, rows, footer, None);
             }
-            let hint = if self.search.loading { "" } else { "Find songs, albums, artists and playlists." };
-            header.push(div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element());
+            if self.search.loading && !query.is_empty() {
+                // Spotify's answer is on its way: rows in their shapes
+                let ghosts = div().pt(px(if has_local { 32. } else { 28. })).child(self.ghost_rows(true));
+                header.push(super::states::breathing("search-ghost", ghosts));
+            } else if !self.search.loading {
+                header.push(
+                    div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child("Find songs, albums, artists and playlists.").into_any_element(),
+                );
+            }
             return self.page_frame("page-search", header, vec![], vec![], None);
         };
         if results.is_empty() && !has_local && liked_n == 0 {

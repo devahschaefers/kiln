@@ -248,7 +248,8 @@ impl MarkifyApp {
                 .flex()
                 .items_center()
                 .gap(px(14.))
-                .child(div().w(px(24.)).flex().justify_end().child(ghost(10., 8.)))
+                // Art leads a list's rows, a number an album's (as in track_row)
+                .when(!art, |d| d.child(div().w(px(24.)).flex().justify_end().child(ghost(10., 8.))))
                 .when(art, |d| d.child(ghost(ROW_ART, ROW_ART)))
                 .child(
                     div()
