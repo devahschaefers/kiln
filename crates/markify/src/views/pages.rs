@@ -837,8 +837,8 @@ impl MarkifyApp {
         let footer = if playlist.tracks.is_empty() {
             // The facts already say it's empty: say how that changes (or,
             // from the mirror with nothing in it, that Spotify won't say)
-            let hint = if stale.is_some() {
-                "Spotify doesn't list this playlist's tracks here."
+            let hint = if let Some(why) = &stale {
+                stale_empty_hint(why)
             } else if liked {
                 "Songs you like in Spotify show up here."
             } else {
@@ -1319,8 +1319,26 @@ pub fn word_marks(words: &[String], text: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// An empty playlist from the mirror while Spotify can't be asked: why
+/// there are no songs depends on why Spotify didn't answer
+pub(crate) fn stale_empty_hint(why: &crate::session::Problem) -> &'static str {
+    use crate::session::Problem;
+    match why {
+        Problem::Offline | Problem::RateLimited(_) | Problem::SignedOut => "Its songs show up once Spotify can be reached.",
+        _ => "Spotify doesn't list this playlist's tracks here.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_empty_stale_playlist_says_why_by_the_problem() {
+        use crate::session::Problem;
+        assert!(super::stale_empty_hint(&Problem::Offline).contains("once Spotify can be reached"));
+        assert!(super::stale_empty_hint(&Problem::RateLimited(None)).contains("once Spotify can be reached"));
+        assert!(super::stale_empty_hint(&Problem::Other("403".into())).contains("doesn't list"));
+    }
+
     #[::core::prelude::v1::test]
     fn an_album_says_explicit_once_only_when_every_song_is() {
         use markify_core::model::{AlbumRef, Art, Track};

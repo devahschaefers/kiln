@@ -141,7 +141,12 @@ impl MirrorSource {
 
     /// Whatever the mirror holds for a playlist, complete or not: the page
     /// to show when Spotify can't be asked for a fresh one
+    /// None before the first sync has finished: until then an empty page
+    /// would only mean "not fetched yet".
     pub fn stored_playlist(&self, uri: &str) -> Option<core::Playlist> {
+        if !self.is_ready() {
+            return None;
+        }
         let page = self.library().playlist_page(uri, u32::MAX).ok()??;
         let tracks = page.tracks.into_iter().map(track).collect();
         Some(playlist(page.playlist, tracks))

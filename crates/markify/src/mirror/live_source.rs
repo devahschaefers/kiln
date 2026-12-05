@@ -1066,6 +1066,11 @@ mod tests {
         let mut lib = Library::open(&path).unwrap();
         let report = lib.sync_typed(&LiveLibrarySource::new(core), &opts(NOW), &mut |_| {}).unwrap();
         assert!(!report.warnings.is_empty(), "the 404 is a warning");
+        // Before a first sync has finished, the mirror has nothing to stand
+        // in with (Liked Songs would come back as an empty page)
+        let fresh = MirrorSource::open(&dir.path().join("fresh.sqlite3"), Arc::new(Spotify)).unwrap();
+        assert!(!fresh.is_ready());
+        assert!(fresh.stored_playlist(markify_core::model::LIKED_SONGS).is_none());
         let ui = MirrorSource::open(&path, Arc::new(Spotify)).unwrap();
         ui.mark_synced();
         assert_eq!(ui.playlist("spotify:playlist:gone").unwrap().name, "From Spotify");
