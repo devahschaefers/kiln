@@ -3,6 +3,53 @@
 A native Spotify client for macOS (Linux builds come free with GPUI). It should fully replace the
 Spotify app for its owner, who pays for Premium, and share one design language with Flint.
 
+## Product spec (from the owner, binding)
+
+The bar is "amazing": nothing half done, nothing placeholder-looking. Powerful features sit behind
+a plain, quiet UI that doesn't push itself at you.
+
+- **Music only.** No podcasts, audiobooks, videos or shows anywhere.
+- **The owner's library comes first, not Spotify's advertising.** Home is *their* stuff: recently
+  played (from their own listening), Liked Songs, their playlists, saved albums, followed artists.
+  Personalized playlists (Daily Mixes, Discover Weekly, Release Radar, other "Made for you" mixes)
+  are welcome in one quiet section. Never show editorial or promoted playlists, browse
+  categories, "trending", charts, ads or upsells. Search looks in the owner's library first
+  (instant, local), with Spotify's catalog below it.
+- **Queue in one gesture, front or back.** Everywhere a track, album or playlist appears:
+  - `⌥↩` / "Play next" puts it at the **front** of the queue, `⇧↩` / "Add to queue" at the
+    **back**, `↩` plays now.
+  - Right-click menu with the same actions. Hovering a row shows small, quiet buttons.
+  - Multi-select (⇧-click, ⌘-click, ⇧j/k) queues many tracks at once. Dragging onto the queue
+    panel also works.
+  - The queue panel reorders by drag and by `⌥↑/⌥↓`, removes with `⌫`, and has "Clear".
+  - A short, quiet confirmation ("Playing next: …") with undo (`⌘Z`).
+- **Lyrics as good as Spicetify's "Beautiful Lyrics" or better.** A full-window lyrics view:
+  - Background from the album art, blurred and slowly moving, still dark enough for Flint's ink
+    feel.
+  - Large type. The active line is bright, with word-by-word (or syllable) highlighting when the
+    data has it, and smoothly interpolated otherwise. Past and future lines fade.
+  - Spring-smooth scrolling. Clicking a line seeks to it. Instrumental gaps show as softly
+    breathing dots. Background vocals are smaller. Duets align left and right when the data
+    supports it.
+  - Opens with `L` or a small button in the now-playing bar. When lyrics are open the rest of the
+    UI gets out of the way.
+- **Hidden power, plain surface.** A ⌘K command palette that reaches everything (go to any
+  playlist, album or artist, every queue action, every setting). Full keyboard navigation.
+  Context menus. Hover-revealed actions. No permanent clutter or badge noise.
+
+## Who owns what tonight
+
+Parallel agents work in separate worktrees and branches. Stay inside the files you own, so
+merging stays easy. If you need something from another area, write it down in your report or
+add a small, clearly named function to your own crate.
+
+| Workstream | Branch | Owns |
+|---|---|---|
+| UI lead (integration branch) | `night/2026-12-05` | `crates/markify` (views, app, dev hooks), `crates/hearth`, merging the other branches |
+| Playback + Spotify data | `night/2026-12-05-core` | `crates/markify-core/src/{session,live_player,api,token,artwork}*` and the live backend behind the existing player/library traits |
+| Lyrics | `night/2026-12-05-lyrics` | new crate `crates/markify-lyrics` (fetch, parse, timing) and `crates/markify/src/views/lyrics*.rs` |
+| Library store + search (on lemonstuff) | `night/2026-12-05-library` | new crate `crates/markify-library` (local SQLite mirror of the owner's library, incremental sync, instant search) |
+
 ## Architecture
 
 ```
