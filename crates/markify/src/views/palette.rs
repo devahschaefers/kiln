@@ -356,6 +356,32 @@ impl MarkifyApp {
             track: None,
             run,
         };
+        // Rows picked in the queue (it has the keyboard): the queue's own verbs
+        if self.queue_open && self.area == Area::Queue && !self.queue_sel.is_empty() {
+            let picked: Vec<&Track> = self.queue_sel.indices().into_iter().filter_map(|i| self.now.upcoming.get(i)).collect();
+            let what = match picked.as_slice() {
+                [one] => format!("“{}”", one.name),
+                many => format!("{} songs", many.len()),
+            };
+            let mut items = Vec::new();
+            if let (Some(i), [_]) = (self.queue_sel.cursor, picked.as_slice()) {
+                items.push(item("icons/play-fill.svg", format!("Play now: {what}"), "↩", Rc::new(move |this, _, cx| this.play_upcoming(i, cx))));
+            }
+            items.push(item("icons/list-start.svg", format!("Move to the top: {what}"), "⌥↩", Rc::new(|this, _, cx| {
+                let from = this.queue_sel.indices();
+                this.send(Command::MoveQueuedMany { from, to: 0 });
+                this.queue_sel.clear();
+                cx.notify();
+            })));
+            items.push(item("icons/list-end.svg", format!("Move to the end: {what}"), "⇧↩", Rc::new(|this, _, cx| {
+                let from = this.queue_sel.indices();
+                this.send(Command::MoveQueuedMany { from, to: usize::MAX });
+                this.queue_sel.clear();
+                cx.notify();
+            })));
+            items.push(item("icons/x.svg", format!("Remove from queue: {what}"), "⌫", Rc::new(|this, _, cx| this.remove_queue_selection(cx))));
+            return ("In the queue", items);
+        }
         let selected = self.selected_tracks();
         if !self.sel.is_empty() && !selected.is_empty() {
             let what = match selected.as_slice() {
