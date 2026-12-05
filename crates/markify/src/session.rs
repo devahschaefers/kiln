@@ -466,7 +466,6 @@ impl Problem {
         }
     }
 
-    /// Short, for a toast or a line: "You're offline"
     /// The problem inside a sentence: "you're offline", but proper
     /// nouns kept ("Spotify signed Markify out")
     pub fn in_sentence(&self) -> String {
@@ -476,6 +475,7 @@ impl Problem {
         }
     }
 
+    /// Short, for a toast or a line: "You're offline"
     pub fn short(&self) -> String {
         match self {
             Problem::Other(why) => why.clone(),

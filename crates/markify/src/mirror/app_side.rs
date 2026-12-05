@@ -169,9 +169,6 @@ impl MirrorSource {
         }
     }
 
-    /// What the owner played lately, as the things it was played from
-    /// (albums, playlists, artists, Liked Songs), newest first. None until
-    /// the mirror has synced once.
     /// A song Markify started, into the mirror's plays, so Home's Recently
     /// played (and search's ranking) has it before the next sync. Local
     /// only: nothing goes to Spotify. False when the song isn't stored.
@@ -188,6 +185,9 @@ impl MirrorSource {
         }
     }
 
+    /// What the owner played lately, as the things it was played from
+    /// (albums, playlists, artists, Liked Songs), newest first. None until
+    /// the mirror has synced once.
     pub fn jump_back_in(&self, limit: u32) -> Option<Vec<Played>> {
         if !self.is_ready() {
             return None;

@@ -1225,14 +1225,14 @@ impl MarkifyApp {
     }
 }
 
-/// Where j (`delta` 1) or k (-1) takes the card cursor among `n` cards: in
-/// from the first or the last, then one at a time, stopping at the ends
 /// The keyboard cursor on a card: the accent ring Flint draws round
 /// focus, laid over the card so it doesn't shift the layout
 pub fn cursor_ring(radius: f32) -> Div {
     div().absolute().inset_0().rounded(px(radius)).border_2().border_color(c(ACCENT))
 }
 
+/// Where j (`delta` 1) or k (-1) takes the card cursor among `n` cards: in
+/// from the first or the last, then one at a time, stopping at the ends
 pub fn next_card(cursor: Option<usize>, delta: i32, n: usize) -> usize {
     if n == 0 {
         return 0;
