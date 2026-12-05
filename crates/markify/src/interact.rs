@@ -399,6 +399,32 @@ impl MarkifyApp {
         self.show_context_menu(position, entries, cx);
     }
 
+    /// Right-click on the bar's song: where it plays from, its album and
+    /// artists, its link
+    pub fn now_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(t) = self.now.track.clone() else { return };
+        // ⌘J opens the context, or the album when there's none
+        let context = self.now.context_uri.clone();
+        let show = match context.as_deref() {
+            Some(u) if u != t.album.uri => format!("Show in {}", self.context_name(Some(u))),
+            _ => "Show in album".into(),
+        };
+        let mut entries = vec![MenuEntry::Item(show, Some("⌘J"), Rc::new(|this, _, cx| this.reveal_playing(cx)))];
+        let album = t.album.uri.clone();
+        if !album.is_empty() && context.is_some_and(|c| c != album) {
+            entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(album.clone()), cx))));
+        }
+        for a in t.artists.iter().take(3) {
+            let uri = a.uri.clone();
+            let label = if t.artists.len() > 1 { format!("Go to {}", a.name) } else { "Go to artist".into() };
+            entries.push(MenuEntry::Item(label, None, Rc::new(move |this, _, cx| this.navigate(Route::Artist(uri.clone()), cx))));
+        }
+        entries.push(MenuEntry::Separator);
+        let uri = t.uri.clone();
+        entries.push(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
+        self.show_context_menu(position, entries, cx);
+    }
+
     /// Right-click on an album, playlist or artist card
     pub fn card_menu(&mut self, route: Route, position: Point<Pixels>, cx: &mut Context<Self>) {
         let (r1, r2, r3, r4) = (route.clone(), route.clone(), route.clone(), route.clone());

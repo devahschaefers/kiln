@@ -372,6 +372,10 @@ impl MarkifyApp {
             playlists.push(
                 liked_row(active, playing, cover)
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Playlist(LIKED_SONGS.into()), cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| this.card_menu(Route::Playlist(LIKED_SONGS.into()), ev.position, cx)),
+                    )
                     .into_any_element(),
             );
         }
@@ -383,6 +387,10 @@ impl MarkifyApp {
             let playing = playing_ctx.as_deref() == Some(uri.as_str());
             playlists.push(
                 sidebar_playlist(("sidebar-playlist", i), image, color, name, active, playing)
+                    .on_mouse_down(MouseButton::Right, {
+                        let route = Route::Playlist(uri.clone());
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.card_menu(route.clone(), ev.position, cx))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Playlist(uri.clone()), cx)))
                     .into_any_element(),
             );
@@ -540,15 +548,18 @@ impl MarkifyApp {
                         .group("bar-art")
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Album(album_uri.clone()), cx)))
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.now_menu(ev.position, cx)))
                         .child(artwork(image.clone(), color, BAR_ART))
                         .child(crate::views::now_playing::now_playing_expand(cx)),
                 )
                 .child(
                     div()
+                        .id("bar-song")
                         .flex()
                         .flex_col()
                         .min_w_0()
                         .gap(px(3.))
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.now_menu(ev.position, cx)))
                         // The title opens what it's playing from, with its row in view
                         .child(
                             div()
@@ -1093,7 +1104,7 @@ impl MarkifyApp {
         )
     }
 
-    fn context_name(&self, uri: Option<&str>) -> String {
+    pub(crate) fn context_name(&self, uri: Option<&str>) -> String {
         let Some(uri) = uri else { return "your selection".into() };
         if uri == LIKED_SONGS {
             return "Liked Songs".into();

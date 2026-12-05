@@ -11,7 +11,7 @@
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
 //!   front / back), `lyrics`, `nowplaying[:<album>]` / `nowplaying-ambient` / `nowplaying-menu`
 //!   (the full-window Now Playing view, playing if nothing does), `palette[:<query>]`, `menu:<n>` (a row's
-//!   context menu), `qmenu:<n>`, `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
+//!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
 //!   the real key dispatcher), `wait:<ms>`.
 //! - `MARKIFY_SHOT=<file.png>` saves the window's frame once the screen is up
 //!   and its art has loaded, then quits (`--features screenshots`).
@@ -222,6 +222,14 @@ impl MarkifyApp {
             "sortmenu" => {
                 if let Route::Library(tab) = self.route.clone() {
                     self.sort_menu(tab, point(px(1100.), px(110.)), cx);
+                }
+            }
+            // The bar's song menu, and a sidebar playlist's (sidemenu:<i>)
+            "nowmenu" => self.now_menu(point(px(120.), px(760.)), cx),
+            "sidemenu" => {
+                if let Some(p) = self.library.playlists.get(n) {
+                    let route = Route::Playlist(p.uri.clone());
+                    self.card_menu(route, point(px(140.), px(240. + 34. * n as f32)), cx);
                 }
             }
             "qmenu" => {
