@@ -82,8 +82,10 @@ impl MarkifyApp {
         let seq = self.toast.as_ref().map(|t| t.seq + 1).unwrap_or(1);
         self.toast = Some(Toast { text, action, seq });
         cx.notify();
+        // One that asks for something stays long enough to act on
+        let ms = if action == ToastAction::SetUp { 8000 } else { 4500 };
         let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(4500)).await;
+            cx.background_executor().timer(Duration::from_millis(ms)).await;
             this.update(cx, |this, cx| {
                 if this.toast.as_ref().is_some_and(|t| t.seq == seq) {
                     this.toast = None;
@@ -398,6 +400,9 @@ impl MarkifyApp {
                     let uri = a.uri.clone();
                     entries.push(MenuEntry::Item("Go to artist".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Artist(uri.clone()), cx))));
                 }
+                // As a page's row menu has it
+                let uri = t.uri.clone();
+                entries.push(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
                 if matches!(entries.last(), Some(MenuEntry::Separator)) {
                     entries.pop();
                 }

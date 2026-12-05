@@ -682,7 +682,8 @@ impl MarkifyApp {
             Playback::Ready => true,
             Playback::NeedsSetup { reason, .. } => {
                 let reason = reason.clone();
-                self.show_toast_with(reason, ToastAction::SetUp, cx);
+                // A toast is a line, not a sentence: no full stop
+                self.show_toast_with(reason.trim_end_matches('.').to_string(), ToastAction::SetUp, cx);
                 false
             }
         }
