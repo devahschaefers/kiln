@@ -92,6 +92,8 @@ pub struct MarkifyApp {
     pub mode: Mode,
     /// Whether anything can play (browsing and the queue work regardless)
     pub playback: Playback,
+    /// Pages opened lately, newest first: route, title, kind, art (⌘K's "Recent")
+    pub visited: Vec<(Route, String, &'static str, Art)>,
     /// The player error already told (a new one gets a toast)
     told_error: Option<String>,
     /// The wash of the page on screen (set while the page renders)
@@ -208,6 +210,7 @@ impl MarkifyApp {
             page_tint: None,
             mode,
             playback,
+            visited: Vec::new(),
             told_error: None,
             source,
             player,
@@ -461,6 +464,18 @@ impl MarkifyApp {
                     this.update(cx, |this, cx| {
                         if this.page_seq != seq {
                             return;
+                        }
+                        if let Ok(loaded) = &result {
+                            let (route, title, kind, art) = match loaded {
+                                Loaded::Album(a) => (Route::Album(a.uri.clone()), a.name.clone(), "Album", a.art.clone()),
+                                Loaded::Playlist(p) => (Route::Playlist(p.uri.clone()), p.name.clone(), "Playlist", p.art.clone()),
+                                Loaded::Artist(a) => {
+                                    (Route::Artist(a.artist.uri.clone()), a.artist.name.clone(), "Artist", a.artist.art.clone())
+                                }
+                            };
+                            this.visited.retain(|v| v.0 != route);
+                            this.visited.insert(0, (route, title, kind, art));
+                            this.visited.truncate(8);
                         }
                         this.page = match result {
                             Ok(Loaded::Album(a)) => Page::Album(Rc::new(a)),
