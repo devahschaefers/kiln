@@ -262,6 +262,9 @@ impl MarkifyApp {
             if matches!(entries.last(), Some(MenuEntry::Separator)) {
                 entries.pop();
             }
+            entries.push(MenuEntry::Separator);
+            let uri = first.uri.clone();
+            entries.push(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
         }
         self.show_context_menu(position, entries, cx);
     }
@@ -269,7 +272,7 @@ impl MarkifyApp {
     /// Right-click on an album, playlist or artist card
     pub fn card_menu(&mut self, route: Route, position: Point<Pixels>, cx: &mut Context<Self>) {
         let (r1, r2, r3, r4) = (route.clone(), route.clone(), route.clone(), route.clone());
-        let open = match route {
+        let open = match &route {
             Route::Artist(_) => "Go to artist",
             Route::Album(_) => "Go to album",
             _ => "Open playlist",
@@ -281,6 +284,12 @@ impl MarkifyApp {
             MenuEntry::Separator,
             MenuEntry::Item(open.into(), None, Rc::new(move |this, _, cx| this.navigate(r4.clone(), cx))),
         ];
+        let mut entries = entries;
+        if let Route::Album(uri) | Route::Playlist(uri) | Route::Artist(uri) = route {
+            if uri != LIKED_SONGS {
+                entries.push(MenuEntry::Item("Copy link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
+            }
+        }
         self.show_context_menu(position, entries, cx);
     }
 
@@ -292,9 +301,9 @@ impl MarkifyApp {
         }
         let n = self.queue_sel.len().max(1);
         let entries = vec![
-            MenuEntry::Item("Play now".into(), Some("↩"), Rc::new(move |this, _, cx| this.play_upcoming(i, cx))),
-            MenuEntry::Item("Move to top".into(), None, Rc::new(move |this, _, cx| this.move_queue_item(i, 0, cx))),
-            MenuEntry::Item("Move to bottom".into(), None, Rc::new(move |this, _, cx| {
+            MenuEntry::Item("Play".into(), Some("↩"), Rc::new(move |this, _, cx| this.play_upcoming(i, cx))),
+            MenuEntry::Item("Move to top".into(), Some("⌥⇧↑"), Rc::new(move |this, _, cx| this.move_queue_item(i, 0, cx))),
+            MenuEntry::Item("Move to bottom".into(), Some("⌥⇧↓"), Rc::new(move |this, _, cx| {
                 let last = this.now.upcoming.len().saturating_sub(1);
                 this.move_queue_item(i, last, cx)
             })),
@@ -307,6 +316,14 @@ impl MarkifyApp {
             MenuEntry::Item("Clear queue".into(), None, Rc::new(|this, _, cx| this.clear_queue(cx))),
         ];
         self.show_context_menu(position, entries, cx);
+    }
+
+    /// Put a song's (album's, playlist's, artist's) open.spotify.com link on the clipboard
+    pub fn copy_link(&mut self, uri: &str, cx: &mut Context<Self>) {
+        let kind = uri.split(':').nth(1).unwrap_or("track");
+        let link = format!("https://open.spotify.com/{kind}/{}", uri_id(uri));
+        cx.write_to_clipboard(ClipboardItem::new_string(link));
+        self.show_toast("Link copied".into(), false, cx);
     }
 
     pub fn play_upcoming(&mut self, i: usize, cx: &mut Context<Self>) {

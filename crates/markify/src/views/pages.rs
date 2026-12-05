@@ -49,11 +49,10 @@ const CARD_PLAY: f32 = 44.;
 
 impl Card {
     pub fn album(a: &Album) -> Card {
-        let year = a.year.map(|y| y.to_string());
-        let subtitle = match (year, a.kind) {
-            (Some(y), AlbumKind::Album) => format!("{y} · {}", a.artist_names()),
-            (Some(y), kind) => format!("{y} · {}", kind.label()),
-            (None, _) => a.artist_names(),
+        // The artist first; the kind only when it isn't an album
+        let subtitle = match a.kind {
+            AlbumKind::Album => a.artist_names(),
+            kind => format!("{} · {}", a.artist_names(), kind.label()),
         };
         Card { art: a.art.clone(), liked: false, round: false, title: a.name.clone(), subtitle, route: Route::Album(a.uri.clone()) }
     }
@@ -234,7 +233,12 @@ impl MarkifyApp {
         let tile_w = ((width - GAP * (COLUMNS as f32 - 1.)) / COLUMNS as f32).floor();
         let mut items: Vec<AnyElement> = Vec::new();
         for (i, card) in cards.into_iter().enumerate() {
-            let (image, color) = self.cover(&card.art, 48., cx);
+            let art = if card.liked {
+                self.liked_cover(48., cx).0
+            } else {
+                let (image, color) = self.cover(&card.art, 48., cx);
+                if card.round { artist_picture(image, color, 48.).into_any_element() } else { artwork(image, color, 48.).into_any_element() }
+            };
             let (route, menu_route, next_route, last_route) = (card.route.clone(), card.route.clone(), card.route.clone(), card.route.clone());
             items.push(
                 div()
@@ -255,7 +259,7 @@ impl MarkifyApp {
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.card_menu(menu_route.clone(), ev.position, cx)),
                     )
-                    .child(artwork(image, color, 48.))
+                    .child(art)
                     .child(
                         div()
                             .flex()
@@ -805,29 +809,32 @@ impl MarkifyApp {
 
     fn render_search(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let input = self.search.input.clone();
+        // The field is the page's title row: the query at title size, no box
         let field = div()
-            .mt(px(18.))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .h(px(46.))
-            .px(px(16.))
-            .rounded(px(10.))
-            .bg(c(ROW))
-            .child(svg().path("icons/search.svg").size(px(16.)).flex_none().text_color(c(QUIET)))
-            .child(div().flex_1().text_size(px(15.)).text_color(c(INK)).child(gpui_kit::base::Input::new(&input)))
-            .child(key_hint("⌘F"));
-        let mut header = vec![
-            div().flex().items_center().h(px(TOP_ROW)).child(page_title("Search")).into_any_element(),
-            field.into_any_element(),
-        ];
+            .gap(px(14.))
+            .h(px(TOP_ROW))
+            .child(svg().path("icons/search.svg").size(px(20.)).flex_none().text_color(c(QUIET)))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(24.))
+                    .line_height(px(30.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(INK))
+                    .child(gpui_kit::base::Input::new(&input)),
+            )
+            .child(key_hint("⌘F"))
+            .child(key_hint("esc"));
+        let mut header = vec![field.into_any_element()];
         // The owner's library first, as they type, before the catalog answers
         let query = self.search.input.read(cx).value().trim().to_string();
         let local = self.library_matches(&query);
         let has_local = !local.is_empty();
         if has_local {
             header.push(self.shelf_title("search-library", "In your library", None, cx));
-            header.push(self.grid("search-local", local, Some(1), cx));
+            header.push(self.tiles("search-local", local.into_iter().take(8).collect(), cx));
         }
         let Some(results) = self.search.results.clone() else {
             let hint = if self.search.loading { "" } else { "Find songs, albums, artists and playlists." };
@@ -847,7 +854,7 @@ impl MarkifyApp {
         }
         let mut rows = Vec::new();
         if !results.tracks.is_empty() {
-            let title = if has_local { "Songs on Spotify" } else { "Songs" };
+            let title = if has_local { "From Spotify" } else { "Songs" };
             header.push(self.shelf_title("search-songs", title, None, cx));
             let tracks: Vec<Track> = results.tracks.iter().take(SEARCH_TRACKS).cloned().collect();
             rows = self.track_rows("search-track", &tracks, Rows::List, cx);

@@ -405,7 +405,8 @@ impl MarkifyApp {
                             .flex()
                             .items_center()
                             .cursor_pointer()
-                            .child(progress_line(now.fraction(), 4.))
+                            .group("bar-progress")
+                            .child(seek_line(now.fraction(), 4., "bar-progress"))
                             .child(bounds_probe(progress_bounds.clone()))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -465,13 +466,14 @@ impl MarkifyApp {
             .child(
                 div()
                     .id("bar-volume")
+                    .group("bar-volume")
                     .relative()
                     .w(px(96.))
                     .h(px(14.))
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .child(progress_line(now.volume, 4.))
+                    .child(seek_line(now.volume, 4., "bar-volume"))
                     .child(bounds_probe(volume_bounds.clone()))
                     .on_mouse_down(
                         MouseButton::Left,

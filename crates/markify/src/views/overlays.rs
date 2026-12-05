@@ -93,7 +93,7 @@ impl MarkifyApp {
     pub fn render_context_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
         let max_h = self.viewport.height - px(24.);
-        let mut panel = bounded_popover_panel(220., max_h).text_color(c(BODY));
+        let mut panel = bounded_popover_panel(220., max_h).text_size(px(13.5)).text_color(c(BODY));
         for (i, entry) in menu.entries.iter().enumerate() {
             panel = match entry {
                 MenuEntry::Separator => panel.child(popover_divider()),

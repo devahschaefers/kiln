@@ -367,6 +367,24 @@ pub fn progress_line(fraction: f32, height: f32) -> Div {
         )
 }
 
+/// A progress line that shows its knob while `group` is hovered (the bar's
+/// seek line, the volume)
+pub fn seek_line(fraction: f32, height: f32, group: &'static str) -> Div {
+    let f = fraction.clamp(0., 1.);
+    progress_line(f, height).child(
+        div()
+            .absolute()
+            .top(px(height / 2. - 5.))
+            .left(relative(f))
+            .ml(px(-5.))
+            .size(px(10.))
+            .rounded_full()
+            .bg(c(INK))
+            .invisible()
+            .group_hover(group, |s| s.visible()),
+    )
+}
+
 /// A sidebar destination ("Home", "Search", "Library")
 pub fn nav_item(id: impl Into<ElementId>, icon: &'static str, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
     div()
