@@ -464,7 +464,18 @@ impl MarkifyApp {
                         }
                         this.page = match result {
                             Ok(Loaded::Album(a)) => Page::Album(Rc::new(a)),
-                            Ok(Loaded::Playlist(p)) => Page::Playlist(Rc::new(p)),
+                            Ok(Loaded::Playlist(p)) => {
+                                // A playlist listed without art (no custom image) has a
+                                // cover now; the sidebar and grids take it too
+                                if !p.art.is_none() {
+                                    if let Some(listed) =
+                                        this.library.playlists.iter_mut().find(|l| l.uri == p.uri && l.art.is_none())
+                                    {
+                                        listed.art = p.art.clone();
+                                    }
+                                }
+                                Page::Playlist(Rc::new(p))
+                            }
                             Ok(Loaded::Artist(a)) => Page::Artist(Rc::new(a)),
                             Err(e) => {
                                 log::warn!("page: {e:#}");

@@ -233,7 +233,7 @@ impl MarkifyApp {
             // Steps run only once the library is in; until then, shoot what's there
             self.library.loaded && self.dev_open.is_some()
         } else {
-            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading)
+            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading) || self.search.loading
         };
         if self.dev_shot_scheduled || waiting {
             return;
