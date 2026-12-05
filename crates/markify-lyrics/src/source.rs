@@ -466,11 +466,14 @@ mod tests {
         }
     }
 
+    /// A request as the fake saw it: the URL and its headers
+    type Asked = (String, Vec<(String, String)>);
+
     /// Answers by URL prefix and records what was asked
     #[derive(Default)]
     struct FakeHttp {
         routes: Vec<(&'static str, u16, &'static str)>,
-        asked: Mutex<Vec<(String, Vec<(String, String)>)>>,
+        asked: Mutex<Vec<Asked>>,
     }
 
     impl Http for &FakeHttp {

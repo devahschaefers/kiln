@@ -5,9 +5,10 @@
 use crate::derive;
 use crate::model::*;
 
-/// A gap this long between timed vocals is an interlude (Beautiful Lyrics
-/// uses the same two seconds)
-const INTERLUDE_MIN_MS: u32 = 2000;
+/// A gap this long between timed vocals is an interlude. (Beautiful Lyrics
+/// uses two seconds; dots that come and go in a second and a half fidget,
+/// so the bar here is a little higher.)
+const INTERLUDE_MIN_MS: u32 = 3000;
 /// With estimated word times a gap has to be longer before it is trusted
 const INTERLUDE_MIN_ESTIMATED_MS: u32 = 4500;
 /// Dots leave a little before the next line starts
@@ -364,7 +365,7 @@ mod tests {
         let mut raw = Raw::new(SyncKind::Word, "test");
         raw.lines = vec![
             RawLine { start: Some(500), words: vec![Word::new("Low", 500, 900), Word::new("tide", 900, 1600)], ..Default::default() },
-            RawLine { start: Some(4200), words: vec![Word::new("High", 4200, 4600), Word::new("noon", 4600, 5200)], ..Default::default() },
+            RawLine { start: Some(5200), words: vec![Word::new("High", 5200, 5600), Word::new("noon", 5600, 6200)], ..Default::default() },
         ];
         let l = assemble(raw, None);
         assert!(!l.estimated_words);
@@ -372,7 +373,7 @@ mod tests {
         assert_eq!(kinds, [LineKind::Lead, LineKind::Interlude, LineKind::Lead]);
         assert_eq!(l.lines[0].text, "Low tide");
         assert_eq!(l.lines[0].end, 1600);
-        assert_eq!((l.lines[1].start, l.lines[1].end), (1900, 3950));
+        assert_eq!((l.lines[1].start, l.lines[1].end), (1900, 4950));
     }
 
     #[test]

@@ -1,0 +1,141 @@
+# Lyrics research
+
+What Beautiful Lyrics does, which sources Markify can use, and what follows for the design.
+Written 2026-12-05. Facts marked "source" were read from code or docs that night. Facts marked
+"live" come from `examples/live_check.rs` against the owner's own session.
+
+## 1. Beautiful Lyrics (Spicetify extension by surfbryce)
+
+Read from the public repo `github.com/surfbryce/beautiful-lyrics` (branch `main`). The repo has
+no license file, so nothing is copied from it: the numbers below are observations that Markify's
+own implementation is tuned against.
+
+### Data model (source: `Universal/Types/Lyrics.ts`, `LyricUtilities.ts`)
+
+- Three kinds of lyrics: `Static` (text only), `Line` (start and end per line), `Syllable`
+  (start and end per syllable, `IsPartOfWord` joins syllables into written words).
+- A syllable-timed vocal group has a `Lead` and optional `Background` vocals, each with its own
+  syllables and times. `OppositeAligned` puts a group on the other side (duets).
+- Interludes are added on the client: a gap of at least 2 s between vocal groups (and before
+  the first one) becomes an interlude that ends 0.25 s before the next line.
+- The words come from the author's own server (`beautiful-lyrics.socalifornian.live/lyrics/<id>`,
+  called with the user's Spotify token). Its code isn't public and nothing says where its
+  syllable timing comes from. **Markify does not use it**: it is another project's private
+  backend.
+
+### Look and motion (source: `SyllableVocals.ts`, `LineVocals.ts`, `Interlude.ts`, `Lyrics.scss`)
+
+| Piece | What it does |
+|---|---|
+| Line states | idle 0.51 opacity, active 1, sung 0.497; 0.25 s ease between them |
+| Distance blur | lines blur by 1.25 px per line of distance from the active one, up to 5 px (done with `text-shadow`, the text itself is transparent) |
+| Fill | a moving gradient clipped to the text: white 0.85 behind the edge, white 0.5 ahead, the edge about 20% of the syllable wide |
+| Syllable scale | 0.95 → 1.025 (at 70% of the syllable) → 1, through a spring (0.7 Hz, damping 0.6) |
+| Syllable lift | starts 1/100 of the font size low, rises to 1/60 above at 90%, back to 0; spring 1.25 Hz, damping 0.4 |
+| Glow | text-shadow 4–6 px, opacity up to 35%, rising in the first 15% and gone by the end |
+| Held syllables | ≥ 1 s and ≤ 12 characters: split into letters, each lifting twice as far with a glow up to 100% |
+| Line-timed lyrics | the whole line scales to 1.05 and glows (4–12 px, up to 50%) while the gradient crosses it |
+| Interlude | three dots, each taking about a third of the gap to rise (scale 0.75 → 1, opacity 0.35 → 1); the group pulses every 2.25 s between 0.95 and 1.05 and shrinks away before the next line |
+| Background vocals | 0.75 of the lead size, weight 500, dimmer (idle ≈ 0.28, active 0.8) |
+| Duets | opposite-aligned groups hug the other edge; every line then gets 75% of the width instead of 95% |
+| Type | bold, `clamp(1.85rem, 7% of the container width, 3.5rem)`, line-height 1.18 |
+| Scroll | sets `scrollTop` with CSS `scroll-behavior: smooth`, active line centered; manual scrolling pauses auto-scroll for 0.75 s |
+| Background | WebGL: the cover, cropped to a circle and blurred 40 px, drawn four times (one large, three smaller in the center and two corners), each rotating at its own slow speed |
+
+### Where Markify can do better
+
+- **Scroll.** A CSS smooth scroll moves every line as one rigid block. Markify gives each line
+  its own spring and starts the lines below the active one a few hundredths of a second later
+  each, so the page moves like a wave (Apple Music does this; Beautiful Lyrics doesn't).
+- **Word timing for line-timed lyrics.** Beautiful Lyrics sweeps one gradient across a line-timed
+  line at constant speed. Markify estimates when each word is sung (syllables, breaths at commas,
+  the song's own pace; see §3) and fills word by word.
+- **Position.** Interpolated on a monotonic clock between player reports and eased toward the
+  player when they drift apart, so the fill never jumps or runs backwards.
+- **Contrast.** The backdrop is darkened toward Flint's ink with a ceiling on its luminance, so
+  white text always clears WCAG contrast, whatever the cover (a white cover stays dark).
+
+### What GPUI can't do the way a browser does, and the stand-ins
+
+- No blur filter on text → distance from the active line is shown by opacity and a slightly
+  smaller size instead of blur.
+- No gradient-clipped text → the fill is painted as the bright text clipped to the sung part,
+  with a soft edge made of strips one or two device pixels wide.
+- No text-shadow → the glow is the word painted again around itself at low opacity.
+- No per-glyph transform → the lift is a y offset per word (per letter for held words); scale is
+  per line, in half-pixel font-size steps.
+- No rotation for images → the backdrop is three blurred copies of the cover (two of them
+  turned), larger than the window, drifting on slow paths and breathing in opacity.
+
+## 2. Sources
+
+| Source | Reachable with | Timing | Notes |
+|---|---|---|---|
+| Spotify `color-lyrics/v2` (spclient) | the owner's session | line (start per line) or none | what the official clients show; licensed from Musixmatch and others |
+| LRCLIB (`lrclib.net`) | nobody's account: open and keyless | line (LRC); a few records word-level | community database |
+| Beautiful Lyrics' server | a Spotify token | syllable | **not used**: another project's private backend |
+| Musixmatch "richsync", Apple Music TTML | their own accounts / tokens | word / syllable | **not used**: not reachable with the owner's Spotify session |
+
+### Spotify (source: librespot 0.8 `spclient.rs`, `librespot-metadata/src/lyrics.rs`)
+
+- `GET /color-lyrics/v2/track/<base62 id>` on the spclient host, as JSON. librespot's session
+  calls it with `session.spclient().get_lyrics(&id)`; over plain HTTPS it needs
+  `Authorization: Bearer <token>` and `App-Platform: WebPlayer`.
+- Reply: `lyrics.syncType` (`LINE_SYNCED` or `UNSYNCED`), `lyrics.lines[]` with `startTimeMs`
+  (a string), `words`, `syllables` (an array), `endTimeMs` (usually `"0"`), plus `provider`,
+  `providerDisplayName`, `language`, `isRtlLanguage`, and `colors` (`background`, `text`,
+  `highlightText` as signed ARGB). 404 when Spotify has no lyrics.
+- Instrumental passages come as a line whose text is `♪`; the song usually ends with an empty
+  line that marks the end of the last sung one.
+- Word or syllable timing: librespot's own type has only `Unsynced` and `LineSynced` and a TODO
+  for `syllables`. No public client documents a filled `syllables` array. The parser accepts one
+  if it ever shows up (`SYLLABLE_SYNCED`), and falls back to line timing when the label is there
+  but the data isn't. See §4 for what the live check saw.
+
+### LRCLIB (source: `lrclib.net/docs.md`)
+
+- `GET /api/get?track_name=&artist_name=&album_name=&duration=`: the record whose length is
+  within ±2 s. `GET /api/search?track_name=&artist_name=` returns up to 20 candidates.
+- Record: `plainLyrics`, `syncedLyrics` (LRC, `[mm:ss.xx] text` per line), `instrumental`,
+  `hasWordSync`, and `lyricsfile` (a YAML document; word-level timing lives there, under
+  `lines[].words`, for the records that have it). The YAML's exact field names aren't in the
+  docs; see §4.
+- No key. "We require you to identify your client": a `User-Agent` with the application's name,
+  version and a link or email. About 45 requests a minute per IP without one, 90 with one.
+  A 429 carries `Retry-After`, which clients must honor.
+- The docs give no license for the lyrics themselves. Markify treats what it fetches as
+  copyrighted: cached under `~/Library/Caches/markify/lyrics`, never committed.
+
+### Order and privacy
+
+Spotify first: it is the owner's own session and what the official client would show. LRCLIB is
+asked only when Spotify has nothing synced for the track, so a second service hears about a song
+only when it has to (`Chain::enough`, default line timing). Asking LRCLIB for every track, to
+catch the few word-timed records, is one setting away (`enough(SyncKind::Word)`) and is a question
+for the owner (§5).
+
+## 3. Timing when the source only times lines
+
+`markify_lyrics::derive` spreads a line's span over its words:
+
+- A word's weight is its syllable count (vowel groups for Latin script, one per character for
+  CJK and kana) plus a small onset, so short words pass quickly and long ones take their time.
+- A comma, dash or full stop inside the line leaves a breath. The last word is held 1.5× longer.
+- Lines are timed start to next start, so a line before a pause looks slow. The song's median
+  pace (ms per syllable) is the yardstick: a line more than 1.5× slower than the median is sung at
+  about the median pace and the rest of its span is the pause.
+- A pause of 4.5 s or more after the estimated end becomes an interlude (3 s when the times come
+  from the source: shorter gaps made the dots fidget). `♪` lines become interludes directly.
+- A trailing `(…)` on a line becomes a background vocal that follows its lead.
+
+This is an estimate. It is right about order and roughly right about pace, and wrong wherever a
+singer holds a note mid-line or rushes a phrase. The page marks nothing as certain that isn't:
+the fill is soft-edged, and the credit line says when word timing is estimated.
+
+## 4. What the live check found
+
+See `reports/2026-12-05-lyrics.md` for the run itself.
+
+## 5. Open questions for the owner
+
+Collected in the report.
