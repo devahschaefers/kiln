@@ -875,6 +875,23 @@ impl MarkifyApp {
             let px = art::bucket(size);
             let fetch = self.art.fetch.clone();
             let asked = std::time::Instant::now();
+            // A mosaic asks for its four covers at half size and puts them
+            // together once they're all here
+            let tile_px = px.div_ceil(2);
+            let tiles = match (&art, fetch.as_ref()) {
+                (Art::Mosaic(urls), Some(fetch)) => Some(
+                    urls.iter()
+                        .map(|url| {
+                            let (tx, rx) = futures::channel::oneshot::channel();
+                            let done: art::Done = Box::new(move |img| {
+                                let _ = tx.send(img);
+                            });
+                            (fetch(&Art::Urls(vec![(url.clone(), 0)]), tile_px, done), rx)
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            };
             // Real covers: ask the cache and await its callback (no thread
             // waits on the network); generated ones are drawn here
             let pending = match (&art, fetch) {
@@ -890,10 +907,21 @@ impl MarkifyApp {
             let task = cx.background_executor().spawn({
                 let art = art.clone();
                 async move {
-                    let rgba = match pending {
-                        Some((Some(now), _)) => Some(art::fitted(&now, px)),
-                        Some((None, later)) => later.await.ok().flatten().map(|img| art::fitted(&img, px)),
-                        None => art::generated(&art, px),
+                    let rgba = match (pending, tiles) {
+                        (Some((Some(now), _)), _) => Some(art::fitted(&now, px)),
+                        (Some((None, later)), _) => later.await.ok().flatten().map(|img| art::fitted(&img, px)),
+                        (None, Some(tiles)) => {
+                            let mut got = Vec::with_capacity(tiles.len());
+                            for (now, later) in tiles {
+                                let img = match now {
+                                    Some(img) => Some(img),
+                                    None => later.await.ok().flatten(),
+                                };
+                                got.push(img.map(|img| art::fitted(&img, tile_px)));
+                            }
+                            art::mosaic(&got, px)
+                        }
+                        (None, None) => art::generated(&art, px),
                     };
                     art::decode(rgba)
                 }

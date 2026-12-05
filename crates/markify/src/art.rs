@@ -120,6 +120,24 @@ pub fn generated(art: &Art, px: u32) -> Option<image::RgbaImage> {
     }
 }
 
+/// Up to four `tiles` (each about `px / 2` square) as a 2×2 grid,
+/// `px`×`px`, left to right and top to bottom. A tile that didn't load is
+/// left dark; nothing loaded at all gives `None` (the slot's placeholder).
+pub fn mosaic(tiles: &[Option<image::RgbaImage>], px: u32) -> Option<image::RgbaImage> {
+    if tiles.iter().all(Option::is_none) {
+        return None;
+    }
+    let half = px / 2;
+    let mut out = image::RgbaImage::from_pixel(px, px, image::Rgba([40, 40, 40, 255]));
+    for (i, tile) in tiles.iter().take(4).enumerate() {
+        if let Some(tile) = tile {
+            let (x, y) = ((i as u32 % 2) * half, (i as u32 / 2) * half);
+            image::imageops::replace(&mut out, tile, i64::from(x), i64::from(y));
+        }
+    }
+    Some(out)
+}
+
 /// A fetched cover, at exactly `px`×`px`
 pub fn fitted(img: &image::RgbaImage, px: u32) -> image::RgbaImage {
     if img.dimensions() == (px, px) {
@@ -144,6 +162,18 @@ pub fn decode(rgba: Option<image::RgbaImage>) -> Decoded {
 
 #[cfg(test)]
 mod tests {
+    #[::core::prelude::v1::test]
+    fn a_mosaic_puts_four_covers_in_a_grid() {
+        let tile = |v: u8| Some(image::RgbaImage::from_pixel(5, 5, image::Rgba([v, v, v, 255])));
+        let m = super::mosaic(&[tile(10), tile(20), None, tile(90)], 9).unwrap();
+        assert_eq!(m.dimensions(), (9, 9));
+        assert_eq!(m.get_pixel(0, 0).0[0], 10);
+        assert_eq!(m.get_pixel(8, 0).0[0], 20);
+        assert_eq!(m.get_pixel(0, 8).0[0], 40, "a tile that didn't load stays dark");
+        assert_eq!(m.get_pixel(8, 8).0[0], 90);
+        assert!(super::mosaic(&[None, None, None, None], 9).is_none());
+    }
+
     #[::core::prelude::v1::test]
     fn buckets() {
         assert_eq!(super::bucket(26.), 64);

@@ -132,6 +132,10 @@ pub struct PlaylistSummary {
     pub owner_id: String,
     pub owner_name: String,
     pub images: Vec<Image>,
+    /// When `images` is empty: the covers of the first (up to four)
+    /// different albums in playlist order, which Spotify's apps draw as the
+    /// playlist's cover (a 2×2 mosaic from four, else the first one)
+    pub cover_albums: Vec<Vec<Image>>,
     pub total_tracks: u32,
     pub kind: PlaylistKind,
     /// The owner made it (same as `kind == Own`, kept for convenience)

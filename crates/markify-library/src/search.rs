@@ -837,6 +837,7 @@ fn liked_songs(c: &Connection) -> Result<Option<PlaylistSummary>> {
         owner_id,
         owner_name,
         images: Vec::new(),
+        cover_albums: Vec::new(),
         total_tracks: count,
         kind: PlaylistKind::LikedSongs,
         owned: true,

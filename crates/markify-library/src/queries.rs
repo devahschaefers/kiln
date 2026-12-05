@@ -83,7 +83,16 @@ pub(crate) fn artist_row(r: &Row) -> rusqlite::Result<ArtistSummary> {
 
 pub(crate) const PLAYLIST_SELECT: &str = "SELECT p.id, p.uri, p.name, p.description, p.owner_id, p.owner_name,
     p.images, p.total_tracks, p.kind, p.collaborative, (p.library_rank IS NOT NULL), p.snapshot_id, p.modified_at,
-    p.folders FROM playlists p";
+    p.folders,
+    CASE WHEN p.images IS NULL OR p.images IN ('', '[]', 'null') THEN (
+        SELECT json_group_array(json(images)) FROM (
+            SELECT al.images FROM playlist_items pi
+            JOIN tracks t ON t.id = pi.track_id
+            JOIN albums al ON al.id = t.album_id
+            WHERE pi.playlist_id = p.id AND al.images IS NOT NULL AND al.images NOT IN ('', '[]', 'null')
+            GROUP BY al.id ORDER BY MIN(pi.position) LIMIT 4)
+    ) END
+    FROM playlists p";
 
 pub(crate) fn playlist_row(r: &Row) -> rusqlite::Result<PlaylistSummary> {
     let kind = PlaylistKind::from_db(r.get(8)?);
@@ -94,6 +103,14 @@ pub(crate) fn playlist_row(r: &Row) -> rusqlite::Result<PlaylistSummary> {
         owner_id: r.get(4)?,
         owner_name: r.get(5)?,
         images: parse_images(r.get(6)?),
+        cover_albums: r
+            .get::<_, Option<String>>(14)?
+            .and_then(|j| serde_json::from_str::<Vec<serde_json::Value>>(&j).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| parse_images(Some(v.to_string())))
+            .filter(|i| !i.is_empty())
+            .collect(),
         total_tracks: r.get(7)?,
         kind,
         owned: kind == PlaylistKind::Own,
@@ -482,6 +499,7 @@ impl Library {
             owner_id,
             owner_name,
             images: Vec::new(),
+            cover_albums: Vec::new(),
             total_tracks: self.liked_count()?,
             kind: PlaylistKind::LikedSongs,
             owned: true,

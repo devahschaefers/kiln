@@ -12,6 +12,9 @@ pub enum Art {
     Urls(Vec<(String, u32)>),
     /// A fixture cover, drawn from this seed
     Generated(u64),
+    /// Four album covers in a 2×2 grid (left to right, top to bottom): a
+    /// playlist with no cover of its own, the way Spotify's apps draw one
+    Mosaic(Vec<String>),
 }
 
 impl Art {

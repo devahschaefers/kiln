@@ -412,9 +412,27 @@ pub fn artist(a: ArtistSummary) -> core::Artist {
     }
 }
 
+/// A playlist's own cover, else what Spotify's apps draw: a 2×2 mosaic of
+/// its first four albums' covers, or the first album's cover when it has
+/// fewer than four
+fn playlist_art(p: &PlaylistSummary) -> Art {
+    if !p.images.is_empty() {
+        return art(&p.images);
+    }
+    if p.cover_albums.len() >= 4 {
+        // Each tile is drawn at most ~150 pt, so the ~300 px image is plenty
+        let tiles: Vec<String> =
+            p.cover_albums.iter().take(4).filter_map(|i| art(i).url_for(300).map(str::to_string)).collect();
+        if tiles.len() == 4 {
+            return Art::Mosaic(tiles);
+        }
+    }
+    p.cover_albums.first().map_or(Art::None, |i| art(i))
+}
+
 pub fn playlist(p: PlaylistSummary, tracks: Vec<core::Track>) -> core::Playlist {
     core::Playlist {
-        art: art(&p.images),
+        art: playlist_art(&p),
         owner: p.owner_name,
         description: p.description,
         track_count: p.total_tracks,
@@ -427,6 +445,40 @@ pub fn playlist(p: PlaylistSummary, tracks: Vec<core::Track>) -> core::Playlist 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn coverless(albums: usize) -> PlaylistSummary {
+        PlaylistSummary {
+            uri: "spotify:playlist:x".into(),
+            name: "x".into(),
+            description: String::new(),
+            owner_id: String::new(),
+            owner_name: String::new(),
+            images: Vec::new(),
+            cover_albums: (0..albums)
+                .map(|i| vec![Image { url: format!("big{i}"), width: 640 }, Image { url: format!("mid{i}"), width: 300 }])
+                .collect(),
+            total_tracks: 9,
+            kind: markify_library::PlaylistKind::Own,
+            owned: true,
+            collaborative: false,
+            in_library: true,
+            snapshot_id: String::new(),
+            folders: Vec::new(),
+            modified_at: None,
+        }
+    }
+
+    #[test]
+    fn a_playlist_without_a_cover_borrows_its_albums_covers() {
+        assert_eq!(
+            playlist_art(&coverless(5)),
+            Art::Mosaic(vec!["mid0".into(), "mid1".into(), "mid2".into(), "mid3".into()])
+        );
+        assert_eq!(playlist_art(&coverless(3)), Art::Urls(vec![("big0".into(), 640), ("mid0".into(), 300)]));
+        assert_eq!(playlist_art(&coverless(0)), Art::None);
+        let own = PlaylistSummary { images: vec![Image { url: "own".into(), width: 0 }], ..coverless(4) };
+        assert_eq!(playlist_art(&own), Art::Urls(vec![("own".into(), 0)]));
+    }
     use markify_library::fake::{synthetic, FakeClient, FakeSpotify, SyntheticSpec};
     use markify_library::LIKED_SONGS;
 
