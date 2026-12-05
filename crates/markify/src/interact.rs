@@ -18,7 +18,7 @@ pub enum Area {
 }
 
 /// How long a just-queued row stays lit
-const FLASH_MS: u64 = 900;
+pub const FLASH_MS: u64 = 900;
 
 pub struct Toast {
     pub text: String,
@@ -140,13 +140,15 @@ impl MarkifyApp {
         }
     }
 
-    /// Light up the rows just queued in the queue panel, fading out
+    /// Light up the rows just queued in the queue panel, fading out (with the
+    /// panel shut, a "+N" rises off its button instead)
     fn flash_queue(&mut self, tracks: &[Track], cx: &mut Context<Self>) {
         self.flash = Some((std::time::Instant::now(), tracks.iter().map(|t| t.uri.clone()).collect()));
         let task = cx.spawn(async move |this, cx| {
             for _ in 0..(FLASH_MS / 16 + 2) {
                 cx.background_executor().timer(Duration::from_millis(16)).await;
-                if this.update(cx, |this, cx| if this.queue_open { cx.notify() }).is_err() {
+                // Frames for the panel's rows, or the bubble on the button
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }
             }

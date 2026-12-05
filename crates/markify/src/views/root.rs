@@ -33,7 +33,9 @@ impl Render for MarkifyApp {
         if self.queue_spring.is_some() && !cx.has_active_drag() {
             self.queue_spring = None;
         }
-        let main = if self.lyrics_open {
+        let main = if self.now_playing_covers(cx) {
+            div().flex_1().into_any_element()
+        } else if self.lyrics_open {
             div().flex_1().min_h_0().child(self.render_lyrics(window, cx)).into_any_element()
         } else {
             let sidebar = self.render_sidebar(cx);
@@ -98,12 +100,21 @@ impl Render for MarkifyApp {
         let wash = self.wash.layers();
 
         let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
-        // Over lyrics the toast floats over the window, above the bar
-        let toast = if self.lyrics_open { self.render_toast(BAR_HEIGHT + 16., cx) } else { None };
+        // Over lyrics the toast floats over the window, above the bar; over
+        // Now Playing, near the window's foot
+        let np_open = self.now_playing_open(cx);
+        let toast = if np_open {
+            self.render_toast(24., cx)
+        } else if self.lyrics_open {
+            self.render_toast(BAR_HEIGHT + 16., cx)
+        } else {
+            None
+        };
         let menu = self.render_context_menu(cx);
         let palette = self.render_palette(cx);
-        let nav = if self.lyrics_open { None } else { self.render_page_nav(cx) };
-        self.register_actions(root, cx)
+        let nav = if self.lyrics_open || np_open { None } else { self.render_page_nav(cx) };
+        let now_playing = self.render_now_playing(window, cx);
+        self.now_playing_actions(self.register_actions(root, cx), cx)
             // A slider being dragged follows the pointer anywhere in the window
             .when(self.sliding.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -133,6 +144,7 @@ impl Render for MarkifyApp {
             })
             .child(main)
             .child(bar)
+            .children(now_playing)
             // No title bar: this band along the top drags the window
             .child(
                 div()
@@ -416,9 +428,12 @@ impl MarkifyApp {
                 d.child(
                     div()
                         .id("bar-art")
+                        .relative()
+                        .group("bar-art")
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Album(album_uri.clone()), cx)))
-                        .child(artwork(image.clone(), color, BAR_ART)),
+                        .child(artwork(image.clone(), color, BAR_ART))
+                        .child(crate::views::now_playing::now_playing_expand(cx)),
                 )
                 .child(
                     div()
@@ -608,6 +623,9 @@ impl MarkifyApp {
                     })),
             )
             .child(
+                // Songs queued while the panel is shut: "+3" rises off the
+                // button and fades, so they visibly land somewhere
+                div().relative().flex_none().child(
                 transport_button("bar-queue", "icons/list-music.svg", 32., self.queue_open || self.queue_spring.is_some())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.queue_open = !this.queue_open;
@@ -646,6 +664,8 @@ impl MarkifyApp {
                         this.queue_spring = None;
                         this.place_tracks(d.0.clone(), Placement::Last, None, cx);
                     })),
+                )
+                .children(self.queued_bubble()),
             )
             .child(
                 transport_button(
@@ -853,6 +873,47 @@ impl MarkifyApp {
     }
 
     /// What the queue calls the context it's playing from
+    /// "+N" over the queue button for a moment after songs are queued with
+    /// the panel shut: it rises 14 pt and fades out
+    fn queued_bubble(&self) -> Option<AnyElement> {
+        if self.queue_open {
+            return None;
+        }
+        let (at, uris) = self.flash.as_ref()?;
+        let t = (at.elapsed().as_secs_f32() * 1000. / crate::interact::FLASH_MS as f32).clamp(0., 1.);
+        if t >= 1. {
+            return None;
+        }
+        // Ease out: quick off the button, slow at the top
+        let rise = 1. - (1. - t) * (1. - t);
+        let fade = if t < 0.5 { 1. } else { 1. - (t - 0.5) * 2. };
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(30. + 14. * rise))
+                .flex()
+                .justify_center()
+                .opacity(fade)
+                .child(
+                    div()
+                        .px(px(6.))
+                        .h(px(18.))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(c(ACCENT))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(tabular())
+                        .text_color(c(ON_ACCENT))
+                        .child(format!("+{}", uris.len())),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn context_name(&self, uri: Option<&str>) -> String {
         let Some(uri) = uri else { return "your selection".into() };
         if uri == LIKED_SONGS {

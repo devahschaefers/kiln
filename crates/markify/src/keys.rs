@@ -17,6 +17,7 @@
 //! | q | open the queue (and work in it); again to close |
 //! | tab | switch between the page and the queue |
 //! | l | lyrics |
+//! | f | Now Playing (full window; f or esc closes) |
 //! | ⌘K | the command palette |
 //! | ⌘F | search |
 //! | / | filter the library |
@@ -114,6 +115,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", ZoomReset, None),
     ]);
+    crate::views::now_playing::bind_keys(cx);
 }
 
 impl MarkifyApp {
