@@ -1,0 +1,265 @@
+//! The play queue: a context (an album, a playlist, search results) played in
+//! order or shuffled, with tracks the owner queued by hand ahead of it.
+
+use crate::fixture::Rng;
+use crate::model::Track;
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Repeat {
+    #[default]
+    Off,
+    /// The whole context, from the top
+    All,
+    /// The current track
+    One,
+}
+
+impl Repeat {
+    pub fn cycle(self) -> Self {
+        match self {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Queue {
+    /// Where the context came from (an album or playlist URI), if anywhere
+    pub context_uri: Option<String>,
+    context: Vec<Track>,
+    /// Indices into `context` in play order
+    order: Vec<usize>,
+    /// Position in `order` of the context's current track
+    pos: usize,
+    /// Queued by hand: played next, before the context resumes
+    manual: VecDeque<Track>,
+    current: Option<Track>,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    seed: u64,
+}
+
+impl Queue {
+    pub fn new(seed: u64) -> Self {
+        Queue { seed, ..Default::default() }
+    }
+
+    pub fn current(&self) -> Option<&Track> {
+        self.current.as_ref()
+    }
+
+    /// Play `tracks` from `index` (shuffled after it, when shuffle is on)
+    pub fn start(&mut self, context_uri: Option<String>, tracks: Vec<Track>, index: usize) -> Option<&Track> {
+        self.context_uri = context_uri;
+        self.context = tracks;
+        let index = index.min(self.context.len().saturating_sub(1));
+        self.order = (0..self.context.len()).collect();
+        self.pos = index;
+        if self.shuffle {
+            self.reshuffle(index);
+        }
+        self.current = self.context.get(index).cloned();
+        self.current.as_ref()
+    }
+
+    /// Put `first` at the head of the order and shuffle the rest behind it
+    fn reshuffle(&mut self, first: usize) {
+        self.seed = self.seed.wrapping_add(1);
+        let mut rng = Rng::new(self.seed);
+        let mut rest: Vec<usize> = (0..self.context.len()).filter(|&i| i != first).collect();
+        for i in (1..rest.len()).rev() {
+            rest.swap(i, rng.below(i + 1));
+        }
+        self.order = std::iter::once(first).chain(rest).filter(|&i| i < self.context.len()).collect();
+        self.pos = 0;
+    }
+
+    pub fn set_shuffle(&mut self, on: bool) {
+        if on == self.shuffle {
+            return;
+        }
+        self.shuffle = on;
+        let at = self.order.get(self.pos).copied().unwrap_or(0);
+        if on {
+            self.reshuffle(at);
+        } else {
+            self.order = (0..self.context.len()).collect();
+            self.pos = at;
+        }
+    }
+
+    /// Queue a track by hand, after any others queued by hand
+    pub fn enqueue(&mut self, track: Track) {
+        self.manual.push_back(track);
+    }
+
+    /// Move on. `auto` is true when the last track ended by itself (repeat-one
+    /// replays it then; a press of Next skips anyway). `None` at the end.
+    pub fn advance(&mut self, auto: bool) -> Option<&Track> {
+        if auto && self.repeat == Repeat::One && self.current.is_some() {
+            return self.current.as_ref();
+        }
+        if let Some(t) = self.manual.pop_front() {
+            self.current = Some(t);
+            return self.current.as_ref();
+        }
+        if self.pos + 1 < self.order.len() {
+            self.pos += 1;
+        } else if self.repeat != Repeat::Off && !self.order.is_empty() {
+            self.pos = 0;
+        } else {
+            self.current = None;
+            return None;
+        }
+        self.current = self.context.get(self.order[self.pos]).cloned();
+        self.current.as_ref()
+    }
+
+    /// Back one in the context (the first track stays first)
+    pub fn back(&mut self) -> Option<&Track> {
+        if self.pos > 0 {
+            self.pos -= 1;
+        } else if self.repeat == Repeat::All && !self.order.is_empty() {
+            self.pos = self.order.len() - 1;
+        }
+        self.current = self.order.get(self.pos).and_then(|&i| self.context.get(i)).cloned();
+        self.current.as_ref()
+    }
+
+    /// What plays next, in order: tracks queued by hand, then the context
+    pub fn upcoming(&self, limit: usize) -> Vec<Track> {
+        let mut out: Vec<Track> = self.manual.iter().take(limit).cloned().collect();
+        let mut i = self.pos + 1;
+        let mut wrapped = false;
+        while out.len() < limit && !self.order.is_empty() {
+            if i >= self.order.len() {
+                if self.repeat == Repeat::Off || wrapped {
+                    break;
+                }
+                i = 0;
+                wrapped = true;
+            }
+            if wrapped && i >= self.pos {
+                break;
+            }
+            out.push(self.context[self.order[i]].clone());
+            i += 1;
+        }
+        out
+    }
+
+    /// How many were queued by hand (the first entries of [`Self::upcoming`])
+    pub fn manual_len(&self) -> usize {
+        self.manual.len()
+    }
+
+    /// The next track, for preloading
+    pub fn peek_next(&self) -> Option<Track> {
+        if self.repeat == Repeat::One {
+            return self.current.clone();
+        }
+        self.upcoming(1).into_iter().next()
+    }
+
+    pub fn clear(&mut self) {
+        let (shuffle, repeat, seed) = (self.shuffle, self.repeat, self.seed);
+        *self = Queue { shuffle, repeat, seed, ..Default::default() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{AlbumRef, Art};
+
+    fn tracks(n: usize) -> Vec<Track> {
+        (0..n)
+            .map(|i| Track {
+                uri: format!("spotify:track:{i}"),
+                name: format!("T{i}"),
+                artists: vec![],
+                album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None },
+                duration_ms: 1000,
+                explicit: false,
+                track_number: i as u32 + 1,
+                disc_number: 1,
+                playable: true,
+            })
+            .collect()
+    }
+
+    fn name(t: Option<&Track>) -> Option<String> {
+        t.map(|t| t.name.clone())
+    }
+
+    #[test]
+    fn plays_in_order_and_stops_at_the_end() {
+        let mut q = Queue::new(1);
+        assert_eq!(name(q.start(None, tracks(3), 1)), Some("T1".into()));
+        assert_eq!(q.upcoming(10).len(), 1);
+        assert_eq!(name(q.advance(true)), Some("T2".into()));
+        assert_eq!(q.advance(true), None);
+        assert!(q.current().is_none());
+    }
+
+    #[test]
+    fn back_stays_at_the_top() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(3), 1);
+        assert_eq!(name(q.back()), Some("T0".into()));
+        assert_eq!(name(q.back()), Some("T0".into()));
+    }
+
+    #[test]
+    fn repeat_modes() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(2), 1);
+        q.repeat = Repeat::One;
+        assert_eq!(name(q.advance(true)), Some("T1".into()));
+        // Next skips even on repeat-one; repeat-one wraps like repeat-all
+        assert_eq!(name(q.advance(false)), Some("T0".into()));
+        q.repeat = Repeat::All;
+        q.advance(false);
+        assert_eq!(name(q.advance(true)), Some("T0".into()));
+        assert_eq!(q.upcoming(5).iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["T1"]);
+        assert_eq!(Repeat::Off.cycle().cycle().cycle(), Repeat::Off);
+    }
+
+    #[test]
+    fn manual_queue_goes_first() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(3), 0);
+        let extra = tracks(10).pop().unwrap();
+        q.enqueue(extra);
+        assert_eq!(q.manual_len(), 1);
+        let up: Vec<_> = q.upcoming(10).into_iter().map(|t| t.name).collect();
+        assert_eq!(up, vec!["T9", "T1", "T2"]);
+        assert_eq!(name(q.advance(false)), Some("T9".into()));
+        // The context resumes where it was
+        assert_eq!(name(q.advance(false)), Some("T1".into()));
+    }
+
+    #[test]
+    fn shuffle_keeps_the_current_track_and_covers_everything() {
+        let mut q = Queue::new(7);
+        q.shuffle = true;
+        q.start(None, tracks(20), 5);
+        assert_eq!(name(q.current()), Some("T5".into()));
+        let mut seen: Vec<String> = q.upcoming(100).into_iter().map(|t| t.name).collect();
+        assert_eq!(seen.len(), 19);
+        assert!(!seen.contains(&"T5".to_string()));
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 19);
+        // Not just the original order
+        let in_order: Vec<String> = (6..20).map(|i| format!("T{i}")).collect();
+        assert_ne!(q.upcoming(14).into_iter().map(|t| t.name).collect::<Vec<_>>(), in_order);
+        // Turning it off resumes the album order after the current track
+        q.set_shuffle(false);
+        assert_eq!(name(q.current()), Some("T5".into()));
+        assert_eq!(q.upcoming(1)[0].name, "T6");
+    }
+}
