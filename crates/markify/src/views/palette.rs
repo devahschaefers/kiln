@@ -63,6 +63,20 @@ impl Palette {
     }
 }
 
+/// How long typing in ⌘K pauses before the library is asked
+const PALETTE_SETTLE_MS: u64 = 120;
+
+/// A library song's place among ⌘K's results: by its title when the
+/// title matches tidily, else below every title match (it was found by
+/// its artist or album)
+fn song_score(query: &str, title: &str) -> (i32, Vec<std::ops::Range<usize>>) {
+    match fuzzy_match(query, title) {
+        Some((s, m)) if tidy(title, &m) => (s, m),
+        _ => (NOT_BY_TITLE, Vec::new()),
+    }
+}
+const NOT_BY_TITLE: i32 = -10_000;
+
 /// What a palette row is, for finding it again in a list that changed
 fn palette_key(item: &PaletteItem) -> String {
     match (&item.track, &item.route) {
@@ -157,10 +171,12 @@ impl MarkifyApp {
         p.selected = 0;
         // The last query's songs don't belong under this one
         p.songs.clear();
-        p._search = mirror.map(|m| {
-            let task = cx.background_executor().spawn(async move { m.search_songs(&query, PALETTE_SONGS).unwrap_or_default() });
+        // Nothing typed asks nothing; typing asks once it pauses (a newer
+        // keystroke drops this task before it reaches the mirror)
+        p._search = mirror.filter(|_| !query.trim().is_empty()).map(|m| {
             cx.spawn(async move |this, cx| {
-                let songs = task.await;
+                cx.background_executor().timer(std::time::Duration::from_millis(PALETTE_SETTLE_MS)).await;
+                let songs = cx.background_executor().spawn(async move { m.search_songs(&query, PALETTE_SONGS).unwrap_or_default() }).await;
                 this.update(cx, |this, cx| {
                     let Some(query) = this.palette.as_ref().map(|p| p.query.clone()) else { return };
                     // Keep the highlight on the row it was on as the songs land
@@ -385,8 +401,9 @@ impl MarkifyApp {
             run,
         };
         // Rows picked in the queue (it has the keyboard): the queue's own verbs
-        if self.queue_open && self.area == Area::Queue && !self.queue_sel.is_empty() {
-            let picked: Vec<&Track> = self.queue_sel.indices().into_iter().filter_map(|i| self.now.upcoming.get(i)).collect();
+        // (Not under lyrics: the queue isn't on screen)
+        let picked: Vec<&Track> = self.queue_sel.indices().into_iter().filter(|&i| i < self.now.editable).filter_map(|i| self.now.upcoming.get(i)).collect();
+        if self.queue_open && self.area == Area::Queue && !self.lyrics_open && !picked.is_empty() {
             let what = match picked.as_slice() {
                 [one] => format!("“{}”", one.name),
                 many => format!("{} songs", many.len()),
@@ -397,18 +414,9 @@ impl MarkifyApp {
                 let i = *i;
                 items.push((None, item("icons/play-fill.svg", format!("Play now: {what}"), "↩", Rc::new(move |this, _, cx| this.play_upcoming(i, cx)))));
             }
-            items.push((Some(Placement::Next), item("icons/list-start.svg", format!("Move to the top: {what}"), "⌥↩", Rc::new(|this, _, cx| {
-                let from = this.queue_sel.indices();
-                this.send(Command::MoveQueuedMany { from, to: 0 });
-                this.queue_sel.clear();
-                cx.notify();
-            }))));
-            items.push((Some(Placement::Last), item("icons/list-end.svg", format!("Move to the end: {what}"), "⇧↩", Rc::new(|this, _, cx| {
-                let from = this.queue_sel.indices();
-                this.send(Command::MoveQueuedMany { from, to: usize::MAX });
-                this.queue_sel.clear();
-                cx.notify();
-            }))));
+            // As ⌥↩ / ⇧↩ in the queue: one edit, the rows stay picked, a toast with Undo
+            items.push((Some(Placement::Next), item("icons/list-start.svg", format!("Move to the top: {what}"), "⌥↩", Rc::new(|this, _, cx| this.move_queue_rows(true, cx)))));
+            items.push((Some(Placement::Last), item("icons/list-end.svg", format!("Move to the end: {what}"), "⇧↩", Rc::new(|this, _, cx| this.move_queue_rows(false, cx)))));
             items.push((None, item("icons/x.svg", format!("Remove from queue: {what}"), "⌫", Rc::new(|this, _, cx| this.remove_queue_selection(cx)))));
             return ("In the queue", items);
         }
@@ -496,7 +504,9 @@ impl MarkifyApp {
                 if scored.iter().any(|(_, e, _)| e.track.as_ref().is_some_and(|x| x.uri == t.uri)) {
                     continue;
                 }
-                let (s, m) = fuzzy_match(query, &t.name).unwrap_or((0, Vec::new()));
+                // A title that matches ranks as one; a song found by its
+                // artist or album (no tidy title match) goes below those
+                let (s, m) = song_score(query, &t.name);
                 let one = t.clone();
                 scored.push((
                     s + 1,
@@ -720,6 +730,15 @@ impl MarkifyApp {
 #[cfg(test)]
 mod tests {
     use super::fuzzy_score;
+
+    #[::core::prelude::v1::test]
+    fn library_songs_found_by_title_outrank_ones_found_by_artist() {
+        use super::song_score;
+        let long = song_score("love", "Love Is a Very Long Title That Goes On and On and On (Live at Somewhere, 1998)");
+        let by_artist = song_score("love", "Something Else");
+        assert!(long.0 > by_artist.0, "{} vs {}", long.0, by_artist.0);
+        assert!(by_artist.1.is_empty(), "no marks on a title that didn't match");
+    }
 
     #[::core::prelude::v1::test]
     fn option_return_finds_the_entry_tagged_for_it_not_the_first() {
