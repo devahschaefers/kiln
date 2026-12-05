@@ -3,6 +3,7 @@
 
 use crate::art::{self, ArtStore, Decoded};
 use crate::interact::*;
+use crate::now_playing::{NowPlaying, Remote};
 use crate::selection::Selection;
 use crate::views::palette::Palette;
 use crate::session::{Mode, Start};
@@ -68,6 +69,8 @@ pub struct SearchState {
 
 pub struct MarkifyApp {
     pub mode: Mode,
+    /// macOS Now Playing and the media keys (live runs only)
+    now_playing: Option<NowPlaying>,
     pub source: Arc<dyn Source>,
     pub player: Player,
     pub now: PlayerState,
@@ -136,6 +139,24 @@ impl MarkifyApp {
             }
         }));
 
+        // The media keys and Control Center, in a live run only (never an
+        // agent's fixture or screenshot run)
+        let now_playing = if matches!(mode, Mode::Live) && !crate::dev::shot_requested() {
+            let (remote_tx, mut remote_rx) = futures::channel::mpsc::unbounded::<Remote>();
+            tasks.push(cx.spawn(async move |this, cx| {
+                while let Some(r) = remote_rx.next().await {
+                    if this.update(cx, |this, cx| this.remote(r, cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+            Some(NowPlaying::new(move |r| {
+                let _ = remote_tx.unbounded_send(r);
+            }))
+        } else {
+            None
+        };
+
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Songs, albums, artists, playlists"));
         let sub = cx.subscribe_in(&input, window, |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -151,6 +172,7 @@ impl MarkifyApp {
         window.focus(&focus, cx);
         let mut app = MarkifyApp {
             now: player.state(),
+            now_playing,
             mode,
             source,
             player,
@@ -192,8 +214,24 @@ impl MarkifyApp {
 
     fn player_changed(&mut self, cx: &mut Context<Self>) {
         self.now = self.player.state();
+        if let Some(np) = &mut self.now_playing {
+            np.update(&self.now);
+        }
         self.queue_sel.clamp(self.now.upcoming.len());
         cx.notify();
+    }
+
+    /// A media key, AirPods or Control Center
+    fn remote(&mut self, remote: Remote, cx: &mut Context<Self>) {
+        match remote {
+            Remote::Play => self.send(Command::Play),
+            Remote::Pause => self.send(Command::Pause),
+            Remote::Toggle if self.now.track.is_none() => self.play_row(self.sel.cursor.unwrap_or(0), cx),
+            Remote::Toggle => self.send(Command::Toggle),
+            Remote::Next => self.send(Command::Next),
+            Remote::Previous => self.send(Command::Previous),
+            Remote::Seek(ms) => self.send(Command::Seek(ms)),
+        }
     }
 
     pub fn signed_out(&self) -> Option<&str> {
