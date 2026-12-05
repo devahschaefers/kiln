@@ -125,6 +125,19 @@ impl MarkifyApp {
             return;
         }
         let what = describe(&tracks);
+        // Nothing loaded: queueing starts playing (the first queued song),
+        // rather than filling a queue nothing will reach
+        if self.now.track.is_none() && placement != Placement::Now {
+            self.flash_queue(&tracks, cx);
+            self.send(match placement {
+                Placement::Next => Command::PlayNext(tracks),
+                _ => Command::AddToQueue(tracks),
+            });
+            self.send(Command::PlayQueued(0));
+            // No undo: it can't bring "nothing playing" back
+            self.show_toast(format!("Playing {what}"), false, cx);
+            return;
+        }
         match placement {
             Placement::Now => self.play_tracks(context, tracks, 0, cx),
             Placement::Next => {
@@ -172,9 +185,14 @@ impl MarkifyApp {
         }
     }
 
-    /// Play with nothing loaded: the page's cursor row if there is one,
-    /// else pick up the songs played last
+    /// Play with nothing loaded: the songs queued, else the page's cursor
+    /// row if there is one, else pick up the songs played last
     pub fn resume(&mut self, cx: &mut Context<Self>) {
+        // Songs queued come first: that's what "next" promised
+        if self.now.manual > 0 {
+            self.send(Command::PlayQueued(0));
+            return;
+        }
         if let (Some(i), Some(_)) = (self.sel.cursor, self.page_tracks()) {
             self.play_row(i, cx);
             return;
@@ -236,6 +254,7 @@ impl MarkifyApp {
             None => Route::Album(t.album.uri.clone()),
         };
         self.reveal = Some(t.uri);
+        self.uncover(cx);
         if route == self.route && !matches!(self.page, Page::Loading) {
             self.apply_reveal();
             cx.notify();
@@ -524,5 +543,51 @@ impl MarkifyApp {
             }
             _ => self.place_tracks(tracks, Placement::Last, None, cx),
         }
+    }
+}
+
+#[cfg(test)]
+mod queue_start_tests {
+    use markify_core::model::{AlbumRef, Art, Track};
+    use markify_core::player::{Command, Player, PlayerState, SimBackend};
+    use std::time::{Duration, Instant};
+
+    fn track(i: usize) -> Track {
+        Track {
+            uri: format!("spotify:track:{i}"),
+            name: format!("T{i}"),
+            artists: vec![],
+            album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None },
+            duration_ms: 60_000,
+            explicit: false,
+            track_number: 1,
+            disc_number: 1,
+            playable: true,
+        }
+    }
+
+    fn wait_for(player: &Player, what: impl Fn(&PlayerState) -> bool) -> PlayerState {
+        let start = Instant::now();
+        loop {
+            let s = player.state();
+            if what(&s) {
+                return s;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "timed out; state: {s:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// What `place_tracks` and `resume` send with nothing loaded: the
+    /// queued songs play, first one first, and the rest stay queued
+    #[test]
+    fn queueing_with_nothing_loaded_plays_the_queue() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        player.send(Command::PlayNext(vec![track(1), track(2)]));
+        player.send(Command::PlayQueued(0));
+        let s = wait_for(&player, |s| s.playing && s.is_current("spotify:track:1"));
+        assert_eq!(s.manual, 1);
+        assert_eq!(s.upcoming[0].uri, "spotify:track:2");
+        player.send(Command::Shutdown);
     }
 }

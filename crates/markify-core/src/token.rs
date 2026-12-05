@@ -1,9 +1,13 @@
-//! Web API access tokens, from the librespot session: no developer app.
+//! Access tokens from the librespot session (no developer app).
 //!
-//! The first choice is Spotify's keymaster token, asked for with read-only
-//! scopes only ([`READ_SCOPES`]), so even a bug can't write to the owner's
-//! library with it. If keymaster refuses, the login5 token (the one Spotify's
-//! own clients use) is the fallback. Tokens are kept until shortly before
+//! The default is the login5 token, the one Spotify's own clients use. It
+//! carries the account's full scope, so it could write. Markify stays
+//! read-only because of the transport, not the token: the live layer only
+//! sends GETs, plus POSTs to a fixed list of read endpoints
+//! ([`crate::api::spclient::ReadEndpoint`] and pathfinder `query`
+//! operations, never mutations). Keymaster tokens, asked for with
+//! [`READ_SCOPES`] only, are a fallback; Spotify answers 403 to keymaster
+//! for librespot's client id today. Tokens are kept until shortly before
 //! they expire and are never logged.
 
 use crate::session::Session;
@@ -11,7 +15,7 @@ use anyhow::{anyhow, Result};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Everything the library, search and artwork need, and nothing that writes
+/// The scopes asked for when the keymaster fallback is used (read-only)
 pub const READ_SCOPES: &str = "user-read-private,user-read-email,user-library-read,user-follow-read,\
 user-read-recently-played,user-top-read,playlist-read-private,playlist-read-collaborative,\
 user-read-playback-state,user-read-currently-playing";

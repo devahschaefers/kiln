@@ -1,4 +1,4 @@
-//! `markify-cli play <uri> [--seconds N] [--volume 0-100] [--exercise] [--force]`
+//! `markify-cli play <uri> [--seconds N] [--volume 0-100] [--exercise] [--force] [--engine auto|librespot|soloist]`
 //!
 //! Plays a track, album, playlist or Liked Songs through the live player
 //! and logs every player event. Silent (the null sink) unless
@@ -6,14 +6,21 @@
 //! (0 unless given). `--exercise` pauses, resumes, seeks and skips on a
 //! fixed schedule to show each produces the right events.
 //!
+//! The engine is librespot when Spotify grants it audio keys, else Spotify
+//! Soloist once it's set up (`markify-cli playback setup`); `--engine`
+//! picks one.
+//!
 //! It won't start if the owner played something in the last few minutes
 //! (they may be listening on another device) unless `--force`.
 
 use crate::mmss;
 use anyhow::{anyhow, bail, Result};
 use markify_core::api::Live;
-use markify_core::live_player::{self, LiveConfig, Output};
+use markify_core::engine::{self, Engine};
+use markify_core::live_player::{self, LiveConfig, Output, SinkStats};
 use markify_core::player::{BackendEvent, Command};
+use markify_core::soloist::backend::{Endpoint, SoloistBackend, SoloistOptions};
+use markify_core::soloist::process::{ProcessConfig, Supervisor};
 use markify_core::{uri_kind, Source, Track, UriKind};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -28,10 +35,11 @@ struct Args {
     volume: Option<f32>,
     exercise: bool,
     force: bool,
+    engine: Option<Engine>,
 }
 
 fn parse(args: &[String]) -> Result<Args> {
-    let mut out = Args { uri: String::new(), seconds: 10., volume: None, exercise: false, force: false };
+    let mut out = Args { uri: String::new(), seconds: 10., volume: None, exercise: false, force: false, engine: None };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -42,6 +50,14 @@ fn parse(args: &[String]) -> Result<Args> {
             }
             "--exercise" => out.exercise = true,
             "--force" => out.force = true,
+            "--engine" => {
+                out.engine = match it.next().map(String::as_str) {
+                    Some("auto") => None,
+                    Some("librespot") => Some(Engine::Librespot),
+                    Some("soloist") => Some(Engine::Soloist),
+                    _ => bail!("--engine takes auto, librespot or soloist"),
+                }
+            }
             other if other.starts_with("spotify:") => out.uri = other.to_string(),
             other => bail!("unexpected argument {other}"),
         }
@@ -124,8 +140,48 @@ pub fn run(live: &Live, args: &[String]) -> Result<()> {
     let tap: live_player::EventTap = Arc::new(move |e: &BackendEvent| {
         println!("[{:>6.2}s] {}", started.elapsed().as_secs_f32(), describe(e));
     });
-    let config = LiveConfig { output, volume, tap: Some(tap), ..Default::default() };
-    let (player, stats) = live_player::start(live.session(), config, || {});
+    let engine = match args.engine {
+        Some(e) => e,
+        None => {
+            let status = engine::check(live.session());
+            match status.engine {
+                Some(e) => e,
+                None => {
+                    let todo: Vec<String> = status
+                        .steps
+                        .iter()
+                        .filter(|s| !s.done)
+                        .map(|s| format!("  - {}: {}", s.title, s.detail))
+                        .collect();
+                    bail!("{}\n{}\nRun `markify-cli playback setup`.", status.reason, todo.join("\n"));
+                }
+            }
+        }
+    };
+    println!("engine: {}", engine.name());
+    let (player, stats, supervisor): (_, Option<Arc<SinkStats>>, Option<Supervisor>) = match engine {
+        Engine::Librespot => {
+            let config = LiveConfig { output, volume, tap: Some(tap), ..Default::default() };
+            let (player, stats) = live_player::start(live.session(), config, || {});
+            (player, Some(stats), None)
+        }
+        Engine::Soloist => {
+            let bin = markify_core::soloist::find_binary()
+                .ok_or_else(|| anyhow!("Soloist isn't installed: run `markify-cli playback setup`"))?;
+            let mut config = ProcessConfig::markify(bin);
+            config.initial_volume = if output == Output::Device { (volume * 100.).round() as u8 } else { 0 };
+            let sup = Supervisor::start(config);
+            let options = SoloistOptions {
+                endpoint: Endpoint::Supervised(sup.clone()),
+                silent: output == Output::Null,
+                volume,
+                tap: Some(tap),
+            };
+            let player =
+                markify_core::player::Player::start(move |sink| Box::new(SoloistBackend::new(options, sink)), || {});
+            (player, None, Some(sup))
+        }
+    };
     player.send(Command::Volume(volume));
     player.send(Command::PlayContext { context_uri: context, tracks, index: 0 });
 
@@ -143,6 +199,11 @@ pub fn run(live: &Live, args: &[String]) -> Result<()> {
     script.reverse();
     while started.elapsed().as_secs_f64() < args.seconds {
         std::thread::sleep(Duration::from_millis(50));
+        // A failed play won't recover by waiting: stop now
+        if let Some(e) = player.state().error {
+            say(&format!("stopping early: {}", e.split('.').next().unwrap_or(&e)));
+            break;
+        }
         if script.last().is_some_and(|(at, _, _)| started.elapsed().as_secs_f64() >= *at) {
             let (_, what, cmd) = script.pop().expect("checked");
             say(what);
@@ -168,6 +229,18 @@ pub fn run(live: &Live, args: &[String]) -> Result<()> {
     if let Some(e) = &s.error {
         println!("player error: {e}");
     }
+    if let Some(sup) = &supervisor {
+        sup.shutdown();
+        if let Some(days) = sup.expires_in_days() {
+            println!("soloist: build expires in {days} days");
+        }
+        return match s.error {
+            Some(e) => bail!("playback failed: {e}"),
+            None if s.track.is_none() || s.position_ms() == 0 => bail!("Soloist didn't play anything"),
+            None => Ok(()),
+        };
+    }
+    let stats = stats.expect("librespot has sink stats");
     let kind = *stats.kind.lock().unwrap_or_else(|e| e.into_inner());
     let (audio, running) = (stats.audio_seconds(), stats.running_seconds());
     println!(

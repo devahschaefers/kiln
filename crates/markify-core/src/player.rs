@@ -117,6 +117,12 @@ pub enum Command {
     RemoveQueuedMany(Vec<usize>),
     /// Reorder `PlayerState::upcoming`: the track at `from` ends up at `to`
     MoveQueued { from: usize, to: usize },
+    /// Queue by hand at `at` in "Next in queue" (a drop between two rows):
+    /// one edit, so one undo
+    InsertQueued { tracks: Vec<Track>, at: usize },
+    /// Lift these out of `PlayerState::upcoming` and put them, in order, at
+    /// `to` in "Next in queue" (0: the front; usize::MAX: its end). One edit.
+    MoveQueuedMany { from: Vec<usize>, to: usize },
     /// Jump to `PlayerState::upcoming[i]`, dropping what came before it
     PlayQueued(usize),
     /// Empty "Next in queue", what was queued by hand (the current track,
@@ -347,6 +353,8 @@ impl Worker {
             Command::AddToQueue(tracks) => self.edit_queue(|q| q.add_to_queue(tracks)),
             Command::RemoveQueuedMany(indices) => self.edit_queue(|q| q.remove_many(indices)),
             Command::MoveQueued { from, to } => self.edit_queue(|q| q.move_upcoming(from, to)),
+            Command::InsertQueued { tracks, at } => self.edit_queue(|q| q.insert_manual(at, tracks)),
+            Command::MoveQueuedMany { from, to } => self.edit_queue(|q| q.move_many_to_manual(from, to)),
             Command::ClearQueue => self.edit_queue(|q| q.clear_manual()),
             Command::PlayQueued(i) => {
                 for _ in 0..=i {
@@ -591,6 +599,17 @@ mod tests {
         wait_for(&player, |s| s.manual == 0 && s.upcoming.len() == rest);
         player.send(Command::Undo);
         wait_for(&player, |s| s.upcoming.len() == 3 && s.manual == 2);
+        // A drop mid-queue and a multi-row move are one undo each
+        player.send(Command::InsertQueued { tracks: vec![track(5, 1000), track(6, 1000)], at: 1 });
+        let s = wait_for(&player, |s| s.manual == 4);
+        assert_eq!(s.upcoming.iter().take(4).map(|t| t.name.as_str()).collect::<Vec<_>>(), ["T8", "T5", "T6", "T7"]);
+        player.send(Command::MoveQueuedMany { from: vec![0, 3], to: usize::MAX });
+        let s = wait_for(&player, |s| s.upcoming[0].name == "T5");
+        assert_eq!(s.upcoming.iter().take(4).map(|t| t.name.as_str()).collect::<Vec<_>>(), ["T5", "T6", "T8", "T7"]);
+        player.send(Command::Undo);
+        wait_for(&player, |s| s.upcoming[0].name == "T8" && s.manual == 4);
+        player.send(Command::Undo);
+        wait_for(&player, |s| s.upcoming[0].name == "T8" && s.manual == 2);
         player.send(Command::PlayQueued(1));
         wait_for(&player, |s| s.is_current("spotify:track:7") && s.manual == 0);
         player.send(Command::Volume(1.5));

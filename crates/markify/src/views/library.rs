@@ -95,6 +95,7 @@ struct Entry {
 impl MarkifyApp {
     /// `/`: filter the library (from anywhere)
     pub fn focus_library_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.uncover(cx);
         if !matches!(self.route, Route::Library(_)) {
             self.navigate(Route::Library(LibraryTab::Playlists), cx);
         }
