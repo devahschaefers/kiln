@@ -813,7 +813,8 @@ impl MarkifyApp {
         if let Some(m) = self.mirror.as_ref().map(|m| m.source.clone()) {
             let q = query.clone();
             let local = cx.background_executor().spawn(async move { m.search_songs(&q, SEARCH_LIKED) });
-            self._tasks.push(cx.spawn(async move |this, cx| {
+            // Detached, not kept: each checks its seq, and every keystroke makes two
+            self.push_task(cx.spawn(async move |this, cx| {
                 let mine = local.await;
                 this.update(cx, |this, cx| {
                     if this.search.seq == seq {
@@ -829,7 +830,7 @@ impl MarkifyApp {
         self.search.loading = true;
         let source = self.source.clone();
         let task = cx.background_executor().spawn(async move { source.search(&query) });
-        self._tasks.push(cx.spawn(async move |this, cx| {
+        self.push_task(cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 if this.search.seq != seq {
