@@ -198,9 +198,33 @@ impl LyricsSource for FileLyrics {
     }
 }
 
+/// `MARKIFY_LYRICS_TRACK=<id>`: the lyrics Spotify has for this one track,
+/// whatever the player says is on. For looking at real lyrics over the silent
+/// fixture player. One read-only call through the owner's stored session;
+/// nothing plays and nothing is kept on disk.
+struct OneTrack(String);
+
+impl LyricsSource for OneTrack {
+    fn name(&self) -> &str {
+        "Spotify"
+    }
+
+    fn fetch(&self, _: &TrackQuery) -> anyhow::Result<Option<Lyrics>> {
+        let session = Session::connect_default()?;
+        // No duration: the song on the fixture player is another song
+        let query = TrackQuery { uri: format!("spotify:track:{}", self.0), ..Default::default() };
+        let found = Spotify(|id: &str| session_lyrics(&session, id)).fetch(&query);
+        session.shutdown();
+        found
+    }
+}
+
 fn default_source(fixture: bool) -> Arc<dyn LyricsSource> {
     if let Some(path) = std::env::var_os("MARKIFY_LYRICS_FILE").filter(|p| !p.is_empty()) {
         return Arc::new(FileLyrics(path.into()));
+    }
+    if let Some(id) = std::env::var("MARKIFY_LYRICS_TRACK").ok().filter(|id| !id.is_empty()) {
+        return Arc::new(OneTrack(id));
     }
     if fixture {
         let force = std::env::var("MARKIFY_LYRICS_FIXTURE").ok().and_then(|v| Variant::parse(&v));
