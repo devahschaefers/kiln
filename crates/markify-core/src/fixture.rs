@@ -246,7 +246,7 @@ impl Fixture {
             playlists.push(Playlist {
                 uri: format!("spotify:playlist:fx{n:04}"),
                 name: name.to_string(),
-                owner: if n % 4 == 3 { "Markify".into() } else { "You".into() },
+                owner: if n % 4 == 3 { "Noor Haddad".into() } else { "You".into() },
                 description,
                 art: Art::Generated(rng.next_u64()),
                 track_count: tracks.len() as u32,
