@@ -822,9 +822,9 @@ impl MarkifyApp {
                 let mine = local.await;
                 this.update(cx, |this, cx| {
                     if this.search.seq == seq {
-                        let at = this.search_cursor_uri();
+                        let at = this.search_pick();
                         this.search.mine = mine;
-                        this.keep_search_cursor(at);
+                        this.keep_search_pick(at);
                         cx.notify();
                     }
                 })
@@ -840,7 +840,7 @@ impl MarkifyApp {
                 if this.search.seq != seq {
                     return;
                 }
-                let at = this.search_cursor_uri();
+                let at = this.search_pick();
                 this.search.loading = false;
                 match result {
                     Ok(r) => {
@@ -855,7 +855,7 @@ impl MarkifyApp {
                     }
                 }
                 // The list grew or reordered under the cursor: keep it on its song
-                this.keep_search_cursor(at);
+                this.keep_search_pick(at);
                 cx.notify();
             })
             .ok();
@@ -968,19 +968,21 @@ impl MarkifyApp {
     }
 
     /// The song the search page's cursor is on
-    fn search_cursor_uri(&self) -> Option<String> {
-        let c = self.sel.cursor?;
-        self.search_tracks().1.get(c).map(|t| t.uri.clone())
+    fn search_pick(&self) -> SearchPick {
+        let list = self.search_tracks().1;
+        let uri = |i: usize| list.get(i).map(|t| t.uri.clone());
+        let picked = if self.sel.is_empty() { Vec::new() } else { self.sel.indices().into_iter().filter_map(uri).collect() };
+        (picked, self.sel.cursor.and_then(uri))
     }
 
     /// Put the search cursor back on `uri` in the list as it is now (or
     /// drop it if the song's gone), so ↩ plays what it showed
-    fn keep_search_cursor(&mut self, uri: Option<String>) {
+    fn keep_search_pick(&mut self, (picked, cursor): SearchPick) {
         let list = self.search_tracks().1;
-        match crate::selection::position_of(list.iter().map(|t| t.uri.as_str()), uri.as_deref()) {
-            Some(i) => self.sel.single(i),
-            None => self.sel.clear(),
-        }
+        let uris: Vec<&str> = list.iter().map(|t| t.uri.as_str()).collect();
+        let rows: Vec<usize> = picked.iter().filter_map(|u| crate::selection::position_of(uris.iter().copied(), Some(u))).collect();
+        let cursor = crate::selection::position_of(uris.iter().copied(), cursor.as_deref());
+        self.sel.restore(rows, cursor);
     }
 
     /// The songs a search lists: the owner's liked songs that match first
@@ -1053,6 +1055,9 @@ impl MarkifyApp {
         task.detach();
     }
 }
+
+/// The search page's picked songs and the cursor's, by URI
+type SearchPick = (Vec<String>, Option<String>);
 
 /// The commands that leave an undo step
 pub fn is_queue_edit(command: &Command) -> bool {

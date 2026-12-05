@@ -51,6 +51,22 @@ impl Selection {
         self.anchor = Some(i);
     }
 
+    /// Picked rows and a cursor found again after their list changed
+    /// (rows gone from it are simply not there); nothing left clears it
+    pub fn restore(&mut self, rows: Vec<usize>, cursor: Option<usize>) {
+        let cursor = cursor.or_else(|| rows.last().copied());
+        if cursor.is_none() {
+            self.clear();
+            return;
+        }
+        self.set = rows.into_iter().collect();
+        if self.set.is_empty() {
+            self.set.extend(cursor);
+        }
+        self.cursor = cursor;
+        self.anchor = cursor;
+    }
+
     /// Exactly the rows in `range` (cursor on its last); an empty range
     /// leaves the selection as it was
     pub fn select_range(&mut self, range: std::ops::Range<usize>) {
@@ -133,6 +149,18 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::Selection;
+
+    #[test]
+    fn a_selection_keeps_every_row_still_there() {
+        let mut s = Selection::default();
+        s.restore(vec![3, 4, 6], Some(6));
+        assert_eq!(s.indices(), vec![3, 4, 6]);
+        assert_eq!(s.cursor, Some(6));
+        s.restore(vec![], Some(2));
+        assert_eq!(s.indices(), vec![2]);
+        s.restore(vec![], None);
+        assert!(s.is_empty() && s.cursor.is_none());
+    }
 
     #[test]
     fn a_cursor_follows_its_song_when_the_list_shifts() {
