@@ -375,7 +375,7 @@ impl MarkifyApp {
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Playlist(LIKED_SONGS.into()), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| this.card_menu(Route::Playlist(LIKED_SONGS.into()), ev.position, cx)),
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| this.sidebar_menu(Route::Playlist(LIKED_SONGS.into()), ev.position, cx)),
                     )
                     .into_any_element(),
             );
@@ -390,7 +390,7 @@ impl MarkifyApp {
                 sidebar_playlist(("sidebar-playlist", i), image, color, name, active, playing)
                     .on_mouse_down(MouseButton::Right, {
                         let route = Route::Playlist(uri.clone());
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.card_menu(route.clone(), ev.position, cx))
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.sidebar_menu(route.clone(), ev.position, cx))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Playlist(uri.clone()), cx)))
                     .into_any_element(),

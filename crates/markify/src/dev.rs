@@ -229,7 +229,7 @@ impl MarkifyApp {
             "sidemenu" => {
                 if let Some(p) = self.library.playlists.get(n) {
                     let route = Route::Playlist(p.uri.clone());
-                    self.card_menu(route, point(px(140.), px(240. + 34. * n as f32)), cx);
+                    self.sidebar_menu(route, point(px(140.), px(240. + 34. * n as f32)), cx);
                 }
             }
             "qmenu" => {

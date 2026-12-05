@@ -591,16 +591,28 @@ impl MarkifyApp {
 
     /// Right-click on an album, playlist or artist card
     pub fn card_menu(&mut self, route: Route, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.collection_menu(route, position, true, cx)
+    }
+
+    /// Right-click on a sidebar playlist: the card's menu without the key
+    /// hints, since ⌥↩ and ⇧↩ don't reach the sidebar
+    pub fn sidebar_menu(&mut self, route: Route, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.collection_menu(route, position, false, cx)
+    }
+
+    fn collection_menu(&mut self, route: Route, position: Point<Pixels>, keyed: bool, cx: &mut Context<Self>) {
         let (r1, r2, r3, r4) = (route.clone(), route.clone(), route.clone(), route.clone());
         let open = match &route {
             Route::Artist(_) => "Go to artist",
             Route::Album(_) => "Go to album",
+            Route::Playlist(uri) if uri == LIKED_SONGS => "Open Liked Songs",
             _ => "Open playlist",
         };
+        let hint = |h: &'static str| keyed.then_some(h);
         let entries = vec![
             MenuEntry::Item("Play".into(), None, Rc::new(move |this, _, cx| this.place_collection(r1.clone(), Placement::Now, cx))),
-            MenuEntry::Item("Play next".into(), Some("⌥↩"), Rc::new(move |this, _, cx| this.place_collection(r2.clone(), Placement::Next, cx))),
-            MenuEntry::Item("Add to queue".into(), Some("⇧↩"), Rc::new(move |this, _, cx| this.place_collection(r3.clone(), Placement::Last, cx))),
+            MenuEntry::Item("Play next".into(), hint("⌥↩"), Rc::new(move |this, _, cx| this.place_collection(r2.clone(), Placement::Next, cx))),
+            MenuEntry::Item("Add to queue".into(), hint("⇧↩"), Rc::new(move |this, _, cx| this.place_collection(r3.clone(), Placement::Last, cx))),
             MenuEntry::Separator,
             MenuEntry::Item(open.into(), None, Rc::new(move |this, _, cx| this.navigate(r4.clone(), cx))),
         ];
