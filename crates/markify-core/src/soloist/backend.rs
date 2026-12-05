@@ -192,7 +192,9 @@ fn run_link(shared: Arc<Shared>, fixed_port: Option<u16>) {
         let events = shared.clone();
         let result = super::client::run(port, &rx, &shared.stop, &mut |event| {
             if std::env::var_os("MARKIFY_SOLOIST_TRACE").is_some() {
-                eprintln!("[soloist] < {event:?}");
+                log::info!("[soloist] < {event:?}");
+            } else {
+                log::debug!("[soloist] < {event:?}");
             }
             let logged_in = events.with(|t| {
                 let (e, c) = t.event(event, now());

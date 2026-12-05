@@ -7,7 +7,9 @@ owner's personal use with their own Premium account. Read PLAN.md before startin
 ## Hard rules
 
 - **Silent by default.** Every run an agent starts uses the null audio sink. Sound only plays
-  when `MARKIFY_AUDIO=1` is set, and agents never set it. The owner may be asleep.
+  when `MARKIFY_AUDIO=1` is set or in the installed app (`/Applications/Markify.app`, which
+  plays sound because Finder can't pass it variables). Agents never set `MARKIFY_AUDIO=1` and
+  never launch the installed app. The owner may be asleep.
 - **Never take over the owner's playback.** Don't transfer playback away from their other devices
   through Spotify Connect, and don't change their queue, volume or devices. Keep live playback tests
   short (at most 15 seconds of one track) and few, because they show up in the owner's listening history.

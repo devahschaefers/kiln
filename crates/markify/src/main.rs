@@ -4,7 +4,8 @@
 //! - `MARKIFY_FIXTURE=1`: the generated library, no network, no account, no sound
 //! - `MARKIFY_OPEN=<screen>`: open a screen at start (debug aid)
 //! - `MARKIFY_SHOT=<file.png>`: save the window's frame and quit (`screenshots` feature)
-//! - `MARKIFY_AUDIO=1`: real sound; without it every run uses the null sink
+//! - `MARKIFY_AUDIO=1`: real sound; without it only the installed app plays
+//!   sound (`MARKIFY_AUDIO=0` silences that too) and every other run uses the null sink
 
 // Fields and hooks only the `screenshots` feature or later milestones use
 #![cfg_attr(not(feature = "screenshots"), allow(dead_code))]
@@ -24,7 +25,7 @@ use app::MarkifyApp;
 use gpui_kit::*;
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,librespot=warn")).init();
+    init_logging();
 
     let start = session::start();
 
@@ -61,4 +62,30 @@ fn main() {
         .expect("open window");
         cx.activate(true);
     });
+}
+
+/// Logs go to stderr, except in the installed app opened from Finder,
+/// Spotlight or `open` (stderr isn't a terminal there and goes nowhere):
+/// that one writes `~/Library/Logs/Markify/markify.log`, keeping the previous
+/// launch's as `markify.previous.log`. Soloist's events are logged there too
+/// until its protocol has been checked against a real session.
+fn init_logging() {
+    use std::io::IsTerminal;
+    let installed = std::env::current_exe().is_ok_and(|exe| markify_core::live_player::is_installed_app(&exe));
+    let filter = if installed { "info,librespot=warn,markify_core::soloist=debug" } else { "info,librespot=warn" };
+    let mut builder = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(filter));
+    if installed && !std::io::stderr().is_terminal() {
+        if let Some(file) = log_file() {
+            builder.target(env_logger::Target::Pipe(Box::new(file)));
+        }
+    }
+    builder.init();
+}
+
+fn log_file() -> Option<std::fs::File> {
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs/Markify");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("markify.log");
+    let _ = std::fs::rename(&path, dir.join("markify.previous.log"));
+    std::fs::File::create(path).ok()
 }

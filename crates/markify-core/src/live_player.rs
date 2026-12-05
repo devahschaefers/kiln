@@ -46,14 +46,34 @@ pub enum Output {
 }
 
 impl Output {
-    /// [`Output::Device`] only when `MARKIFY_AUDIO=1`
+    /// `MARKIFY_AUDIO=1` plays sound and `MARKIFY_AUDIO=0` doesn't. Unset, only
+    /// the installed app plays sound (see [`is_installed_app`]): `cargo run`,
+    /// tests, `script/shot` and bundle-only builds all run from `target/` and
+    /// stay silent.
     pub fn from_env() -> Output {
-        if std::env::var("MARKIFY_AUDIO").as_deref() == Ok("1") {
-            Output::Device
-        } else {
-            Output::Null
+        let exe = std::env::current_exe().ok();
+        Output::decide(std::env::var("MARKIFY_AUDIO").ok().as_deref(), exe.as_deref())
+    }
+
+    fn decide(var: Option<&str>, exe: Option<&std::path::Path>) -> Output {
+        match var {
+            Some("1") => Output::Device,
+            Some(_) => Output::Null,
+            None if exe.is_some_and(is_installed_app) => Output::Device,
+            None => Output::Null,
         }
     }
+}
+
+/// Is `exe` the installed app: inside a `.app` bundle that isn't under a
+/// `target/` build directory? (`open` and Finder don't pass environment
+/// variables, so the installed app can't be told `MARKIFY_AUDIO=1`.)
+pub fn is_installed_app(exe: &std::path::Path) -> bool {
+    let in_bundle = exe.parent().is_some_and(|macos| {
+        macos.ends_with("Contents/MacOS")
+            && macos.parent().and_then(|c| c.parent()).is_some_and(|app| app.extension().is_some_and(|e| e == "app"))
+    });
+    in_bundle && !exe.components().any(|c| c.as_os_str() == "target")
 }
 
 /// Something that wants to see every event the backend reports (logs, tests)
@@ -776,5 +796,29 @@ mod tests {
         assert_eq!(mixer_volume(1.0), u16::MAX);
         assert_eq!(mixer_volume(2.0), u16::MAX);
         assert_eq!(mixer_volume(-1.0), 0);
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::{is_installed_app, Output};
+    use std::path::Path;
+
+    #[test]
+    fn only_the_installed_app_plays_without_markify_audio() {
+        let installed = Path::new("/Applications/Markify.app/Contents/MacOS/markify");
+        let home = Path::new("/Users/me/Applications/Markify.app/Contents/MacOS/markify");
+        let bundle_only = Path::new("/Users/me/src/Markify/target/release/Markify.app/Contents/MacOS/markify");
+        let cargo_run = Path::new("/Users/me/src/Markify/target/debug/markify");
+        assert!(is_installed_app(installed));
+        assert!(is_installed_app(home));
+        assert!(!is_installed_app(bundle_only));
+        assert!(!is_installed_app(cargo_run));
+        assert_eq!(Output::decide(None, Some(installed)), Output::Device);
+        assert_eq!(Output::decide(None, Some(bundle_only)), Output::Null);
+        assert_eq!(Output::decide(None, Some(cargo_run)), Output::Null);
+        assert_eq!(Output::decide(None, None), Output::Null);
+        assert_eq!(Output::decide(Some("0"), Some(installed)), Output::Null);
+        assert_eq!(Output::decide(Some("1"), Some(cargo_run)), Output::Device);
     }
 }
