@@ -21,6 +21,7 @@
 //! | ⌘K | the command palette |
 //! | ⌘F | search |
 //! | / | filter the library |
+//! | ⌘J | go to the playing song in its album or playlist |
 //! | ⌘L ⌘1 | library / home |
 //! | esc ⌘[ | close what's open, else back |
 
@@ -66,6 +67,7 @@ gpui_kit::actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        RevealPlaying,
     ]
 );
 
@@ -81,6 +83,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-left", SeekBackward, k),
         KeyBinding::new("cmd-f", FocusSearch, k),
         KeyBinding::new("cmd-l", GoLibrary, k),
+        KeyBinding::new("cmd-j", RevealPlaying, k),
         KeyBinding::new("cmd-1", GoHome, k),
         KeyBinding::new("cmd-[", Back, k),
         KeyBinding::new("cmd-]", Forward, k),
@@ -137,6 +140,7 @@ impl MarkifyApp {
     }
 
     pub fn register_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
+        let el = el.on_action(cx.listener(|this, _: &RevealPlaying, _, cx| this.reveal_playing(cx)));
         let el = el.on_action(cx.listener(|this, _: &FilterLibrary, w, cx| {
             if this.stand_down(w, cx) {
                 return;
