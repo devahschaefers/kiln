@@ -42,6 +42,26 @@ enum Inverse {
     MovedContext { index: usize, from: usize },
     /// Put these back at the front of the hand-made queue
     Cleared(Vec<Queued>),
+    /// A jump ahead: put the dropped hand-queued entries back in front, and
+    /// the skipped context tracks (play-order positions `at..`) back after
+    /// the current track
+    Jumped { dropped: Vec<Queued>, skipped: Vec<usize>, at: usize },
+    /// Several edits as one, taken back last first
+    Many(Vec<Inverse>),
+}
+
+impl Inverse {
+    /// Touches only the hand-made queue (so it survives a new context)
+    fn manual_only(&self) -> bool {
+        match self {
+            Inverse::Added(_) | Inverse::RemovedManual { .. } | Inverse::MovedManual { .. } | Inverse::Cleared(_) => {
+                true
+            }
+            Inverse::Jumped { skipped, .. } => skipped.is_empty(),
+            Inverse::Many(all) => all.iter().all(Inverse::manual_only),
+            Inverse::RemovedContext { .. } | Inverse::Promoted { .. } | Inverse::MovedContext { .. } => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -106,7 +126,7 @@ impl Queue {
     pub fn start(&mut self, context_uri: Option<String>, tracks: Vec<Track>, index: usize) -> Option<&Track> {
         self.context_uri = context_uri;
         self.context = Arc::new(tracks);
-        self.edits.retain(|e| matches!(e.inverse, Inverse::Added(_) | Inverse::RemovedManual { .. } | Inverse::MovedManual { .. } | Inverse::Cleared(_)));
+        self.edits.retain(|e| e.inverse.manual_only());
         let index = index.min(self.context.len().saturating_sub(1));
         self.order = (0..self.context.len()).collect();
         self.pos = index;
@@ -274,6 +294,65 @@ impl Queue {
         Some(track)
     }
 
+    /// Take several upcoming tracks out as one edit (indices into
+    /// [`Self::upcoming`], any order; repeats and wrapped context tracks are
+    /// ignored). Returns what was removed, in queue order.
+    pub fn remove_upcoming_many(&mut self, indices: &[usize]) -> Vec<Track> {
+        let mut indices = indices.to_vec();
+        indices.sort_unstable();
+        indices.dedup();
+        let mut removed = Vec::new();
+        let mut inverses = Vec::new();
+        // From the back, so the indices still to go stay valid
+        for &index in indices.iter().rev() {
+            if index < self.manual.len() {
+                let entry = self.manual.remove(index).expect("checked");
+                removed.push(entry.track.clone());
+                inverses.push(Inverse::RemovedManual { entry, at: index });
+            } else if let Some(at) = self.order_slot(index) {
+                let i = self.order.remove(at);
+                removed.push(self.context[i].clone());
+                inverses.push(Inverse::RemovedContext { index: i, at });
+            }
+        }
+        removed.reverse();
+        match removed.len() {
+            0 => {}
+            1 => {
+                let label = format!("Remove “{}”", removed[0].name);
+                self.log(label, inverses.pop().expect("one"));
+            }
+            n => self.log(format!("Remove {n} tracks"), Inverse::Many(inverses)),
+        }
+        removed
+    }
+
+    /// Play the upcoming track at `index` now, dropping the ones before it
+    /// the way Next would. Undo puts the dropped tracks back after the
+    /// current one (it doesn't change what's playing). `None` when there's
+    /// no such track (or it's only upcoming because repeat wraps around).
+    pub fn jump(&mut self, index: usize) -> Option<&Track> {
+        let m = self.manual.len();
+        let (dropped, skipped, at, track) = if index < m {
+            let dropped: Vec<Queued> = self.manual.drain(..index).collect();
+            let entry = self.manual.pop_front().expect("checked");
+            (dropped, Vec::new(), self.pos + 1, entry.track)
+        } else {
+            let slot = self.order_slot(index)?;
+            let dropped: Vec<Queued> = self.manual.drain(..).collect();
+            let at = self.pos + 1;
+            let skipped = self.order[at..slot].to_vec();
+            self.pos = slot;
+            (dropped, skipped, at, self.context[self.order[slot]].clone())
+        };
+        if !dropped.is_empty() || !skipped.is_empty() {
+            let label = format!("Skip to “{}”", track.name);
+            self.log(label, Inverse::Jumped { dropped, skipped, at });
+        }
+        self.current = Some(track);
+        self.current.as_ref()
+    }
+
     /// Empty the hand-made queue (the context plays on)
     pub fn clear_manual(&mut self) {
         if self.manual.is_empty() {
@@ -291,10 +370,15 @@ impl Queue {
     /// Take back the latest edit; returns what it was
     pub fn undo(&mut self) -> Option<String> {
         let edit = self.edits.pop()?;
+        self.apply(edit.inverse);
+        Some(edit.label)
+    }
+
+    fn apply(&mut self, inverse: Inverse) {
         let manual_at = |q: &Queue, id: u64| q.manual.iter().position(|e| e.id == id);
         // Context positions must stay ahead of the current track
         let upcoming_at = |q: &Queue, at: usize| at.clamp(q.pos + 1, q.order.len().max(q.pos + 1)).min(q.order.len());
-        match edit.inverse {
+        match inverse {
             Inverse::Added(ids) => self.manual.retain(|e| !ids.contains(&e.id)),
             Inverse::RemovedManual { entry, at } => {
                 let at = at.min(self.manual.len());
@@ -331,8 +415,26 @@ impl Queue {
                     self.manual.push_front(e);
                 }
             }
+            Inverse::Jumped { dropped, skipped, at } => {
+                for e in dropped.into_iter().rev() {
+                    self.manual.push_front(e);
+                }
+                let n = skipped.len();
+                // Only while they're still where the jump left them (behind
+                // the current track; a shuffle toggle reorders everything)
+                if n > 0 && at + n <= self.pos && self.order[at..at + n] == skipped[..] {
+                    self.order.drain(at..at + n);
+                    self.pos -= n;
+                    let next = self.pos + 1;
+                    self.order.splice(next..next, skipped);
+                }
+            }
+            Inverse::Many(inverses) => {
+                for inverse in inverses.into_iter().rev() {
+                    self.apply(inverse);
+                }
+            }
         }
-        Some(edit.label)
     }
 
     /// Move on. `auto` is true when the last track ended by itself (repeat-one
@@ -637,5 +739,74 @@ mod tests {
         }
         assert_eq!(n, UNDO_DEPTH);
         assert_eq!(q.manual_len(), 10);
+    }
+
+    #[test]
+    fn remove_many_is_one_edit() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(5), 0);
+        q.add_to_end(extra(&["A", "B", "C"]));
+        let gone: Vec<String> = q.remove_upcoming_many(&[5, 0, 2, 2, 99]).into_iter().map(|t| t.name).collect();
+        assert_eq!(gone, ["A", "C", "T3"]);
+        assert_eq!(up(&q), ["B", "T1", "T2", "T4"]);
+        assert_eq!(q.undo_label(), Some("Remove 3 tracks"));
+        q.undo();
+        assert_eq!(up(&q), ["A", "B", "C", "T1", "T2", "T3", "T4"]);
+        assert_eq!(q.undo_label(), Some("Add 3 tracks"));
+        // One track reads like a single remove; none logs nothing
+        q.remove_upcoming_many(&[1]);
+        assert_eq!(q.undo_label(), Some("Remove “B”"));
+        q.remove_upcoming_many(&[]);
+        assert_eq!(q.undo_label(), Some("Remove “B”"));
+    }
+
+    #[test]
+    fn jump_into_the_manual_queue_and_undo() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(3), 0);
+        q.add_to_end(extra(&["A", "B", "C"]));
+        assert_eq!(name(q.jump(2)), Some("C".into()));
+        assert_eq!(up(&q), ["T1", "T2"]);
+        assert_eq!(q.undo().as_deref(), Some("Skip to “C”"));
+        assert_eq!(name(q.current()), Some("C".into()), "undo doesn't change what's playing");
+        assert_eq!(up(&q), ["A", "B", "T1", "T2"]);
+        // The next one in line: nothing skipped, nothing to undo
+        let before = q.undo_label().map(str::to_string);
+        assert_eq!(name(q.jump(0)), Some("A".into()));
+        assert_eq!(q.undo_label().map(str::to_string), before);
+    }
+
+    #[test]
+    fn jump_into_the_context_and_undo() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(6), 0);
+        q.enqueue(extra(&["A"]).remove(0));
+        assert_eq!(name(q.jump(3)), Some("T3".into()));
+        assert_eq!(up(&q), ["T4", "T5"]);
+        q.undo();
+        assert_eq!(name(q.current()), Some("T3".into()));
+        assert_eq!(up(&q), ["A", "T1", "T2", "T4", "T5"]);
+        q.advance(false);
+        assert_eq!(name(q.advance(false)), Some("T1".into()));
+        assert!(q.jump(40).is_none());
+    }
+
+    #[test]
+    fn undo_a_jump_after_playing_on() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(6), 0);
+        q.jump(2);
+        q.advance(true);
+        assert_eq!(name(q.current()), Some("T4".into()));
+        q.undo();
+        assert_eq!(up(&q), ["T1", "T2", "T5"]);
+        // Shuffle reordered everything: the skipped tracks aren't put back
+        let mut q = Queue::new(1);
+        q.start(None, tracks(6), 0);
+        q.jump(2);
+        q.set_shuffle(true);
+        let before = up(&q);
+        q.undo();
+        assert_eq!(up(&q), before);
     }
 }
