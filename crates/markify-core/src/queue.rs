@@ -109,7 +109,9 @@ impl Queue {
     }
 
     /// How many entries [`Self::upcoming`] can address without wrapping
-    fn upcoming_len(&self) -> usize {
+    /// How many of [`Self::upcoming`]'s entries edits reach: the rest are
+    /// repeat's wrap back to the start, which can be played but not moved
+    pub fn upcoming_len(&self) -> usize {
         self.manual.len() + self.order.len().saturating_sub(self.pos + 1)
     }
 

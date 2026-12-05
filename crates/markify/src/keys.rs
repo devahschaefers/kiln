@@ -400,7 +400,7 @@ impl MarkifyApp {
                 return;
             }
             match this.area {
-                Area::Queue => this.queue_sel.all(this.now.upcoming.len()),
+                Area::Queue => this.queue_sel.all(this.now.editable),
                 Area::Page => {
                     let n = this.page_track_count();
                     this.sel.all(n);
@@ -508,7 +508,7 @@ impl MarkifyApp {
         }
         match self.area {
             Area::Queue if self.queue_open => {
-                self.queue_sel.step(delta, self.now.upcoming.len(), extend);
+                self.queue_sel.step(delta, self.now.editable, extend);
             }
             _ => {
                 self.area = Area::Page;
@@ -595,35 +595,15 @@ impl MarkifyApp {
             return;
         }
         match self.area {
-            Area::Queue if self.queue_open => {
-                // Nothing picked (↩ clears the pick): the cursor's row
-                let Some(indices) = queue_rows(self.queue_sel.indices(), self.queue_sel.cursor, self.now.upcoming.len())
-                else {
-                    return;
-                };
-                match placement {
-                    Placement::Now => {
-                        if let Some(i) = self.queue_sel.cursor {
-                            self.play_upcoming(i, cx);
-                        }
-                    }
-                    // Re-queue, in their order, as one edit (one ⌘Z): to the
-                    // very front, or the end of "Next in queue" (so Clear
-                    // still takes them)
-                    Placement::Next => {
-                        let to = moved_rows(&indices, self.now.manual, true);
-                        self.send(Command::MoveQueuedMany { from: indices, to: 0 });
-                        self.queue_sel.select_range(to);
-                        self.show_toast("Moved to the top of the queue".into(), true, cx);
-                    }
-                    Placement::Last => {
-                        let to = moved_rows(&indices, self.now.manual, false);
-                        self.send(Command::MoveQueuedMany { from: indices, to: usize::MAX });
-                        self.queue_sel.select_range(to);
-                        self.show_toast("Moved to the end of Next in queue".into(), true, cx);
+            Area::Queue if self.queue_open => match placement {
+                Placement::Now => {
+                    if let Some(i) = self.queue_sel.cursor {
+                        self.play_upcoming(i, cx);
                     }
                 }
-            }
+                Placement::Next => self.move_queue_rows(true, cx),
+                Placement::Last => self.move_queue_rows(false, cx),
+            },
             _ => {
                 // A card has the cursor (Home, Library): ↩ opens it, ⌥↩ / ⇧↩ queue it
                 if self.page_track_count() == 0 {
@@ -688,7 +668,7 @@ impl MarkifyApp {
             return;
         }
         let Some(i) = self.queue_sel.cursor else { return };
-        let n = self.now.upcoming.len();
+        let n = self.now.editable;
         let to = (i as i64 + delta as i64).clamp(0, n.saturating_sub(1) as i64) as usize;
         self.move_queue_item(i, to, cx);
     }

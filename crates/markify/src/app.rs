@@ -381,7 +381,8 @@ impl MarkifyApp {
             }
         }
         self.update_system_now_playing(cx);
-        self.queue_sel.clamp(self.now.upcoming.len());
+        // Repeat's wrap-around rows can't be edited, so they can't be picked
+        self.queue_sel.clamp(self.now.editable);
         cx.notify();
     }
 

@@ -67,6 +67,9 @@ pub struct PlayerState {
     pub upcoming: Vec<Track>,
     /// How many of `upcoming` were queued by hand
     pub manual: usize,
+    /// How many of `upcoming` can be moved or removed; with repeat on, the
+    /// rows past it are the context wrapping back to its start
+    pub editable: usize,
     /// ⌘Z would change something: there's an edit to undo, made while this
     /// song was playing (undo never changes the song)
     pub can_undo: bool,
@@ -245,6 +248,7 @@ impl Worker {
         s.context_uri = self.queue.context_uri.clone();
         s.upcoming = self.queue.upcoming(50);
         s.manual = self.queue.manual_len();
+        s.editable = self.queue.upcoming_len().min(s.upcoming.len());
         s.can_undo = self.undo.last().is_some_and(|q| same_spot(q, &self.queue));
     }
 
@@ -393,6 +397,7 @@ impl Worker {
                     s.position_ms = 0;
                     s.upcoming.clear();
                     s.manual = 0;
+                    s.editable = 0;
                 });
             }
             Command::Shutdown => {}

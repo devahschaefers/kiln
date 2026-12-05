@@ -1195,6 +1195,7 @@ impl MarkifyApp {
                 .into_any_element();
         };
         let drag = DraggedQueueItem(i, t.clone());
+        let editable = i < self.now.editable;
         row.cursor_pointer()
             // The × takes the duration's place on hover, so titles get the
             // whole width at rest (and line up with "Now playing")
@@ -1211,10 +1212,11 @@ impl MarkifyApp {
                             .text_size(px(12.5))
                             .font_features(tabular())
                             .text_color(c(QUIET))
-                            .group_hover(ROW_GROUP, |s| s.invisible())
+                            .when(editable, |d| d.group_hover(ROW_GROUP, |s| s.invisible()))
                             .child(fmt_duration(t.duration_ms)),
                     )
-                    .child(
+                    // Repeat's wrap-around rows can't be removed: no ×
+                    .when(editable, |d| d.child(
                         div()
                             .absolute()
                             .right(px(-4.))
@@ -1233,7 +1235,7 @@ impl MarkifyApp {
                                         this.remove_queue_selection(cx);
                                     })),
                             ),
-                    ),
+                    )),
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -1241,8 +1243,11 @@ impl MarkifyApp {
                 if ev.click_count() >= 2 {
                     this.play_upcoming(i, cx);
                 } else {
-                    let m = ev.modifiers();
-                    this.queue_sel.click(i, m.shift, m.platform);
+                    // Repeat's wrap-around rows can be played, not picked
+                    if i < this.now.editable {
+                        let m = ev.modifiers();
+                        this.queue_sel.click(i, m.shift, m.platform);
+                    }
                     cx.notify();
                 }
             }))

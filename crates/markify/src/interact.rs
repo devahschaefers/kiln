@@ -17,6 +17,12 @@ pub enum Area {
     Queue,
 }
 
+/// The picked queue rows an edit can reach (repeat's wrap-around rows,
+/// at `editable` and past, can only be played), so the toast counts true
+pub(crate) fn editable_rows(picked: Vec<usize>, editable: usize) -> Vec<usize> {
+    picked.into_iter().filter(|&i| i < editable).collect()
+}
+
 /// How long a start from nothing counts as under way without the player
 /// saying so
 const STARTING: Duration = Duration::from_secs(3);
@@ -536,24 +542,28 @@ impl MarkifyApp {
     /// Right-click on queue row `i` (index into `now.upcoming`)
     pub fn queue_menu(&mut self, i: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.area = Area::Queue;
-        if !self.queue_sel.contains(i) {
+        // Repeat's wrap-around rows: play them or go to them, no edits
+        let editable = i < self.now.editable;
+        if !editable {
+            self.queue_sel.clear();
+        } else if !self.queue_sel.contains(i) {
             self.queue_sel.single(i);
         }
-        let n = self.queue_sel.len().max(1);
-        let mut entries = vec![
-            MenuEntry::Item("Play".into(), Some("↩"), Rc::new(move |this, _, cx| this.play_upcoming(i, cx))),
-            MenuEntry::Item("Move to top".into(), Some("⌥⇧↑"), Rc::new(move |this, _, cx| this.move_queue_item(i, 0, cx))),
-            MenuEntry::Item("Move to bottom".into(), Some("⌥⇧↓"), Rc::new(move |this, _, cx| {
-                let last = this.now.upcoming.len().saturating_sub(1);
-                this.move_queue_item(i, last, cx)
-            })),
-            MenuEntry::Separator,
-            MenuEntry::Item(
-                if n > 1 { format!("Remove {n} songs") } else { "Remove from queue".into() },
-                Some("⌫"),
-                Rc::new(|this, _, cx| this.remove_queue_selection(cx)),
-            ),
-        ];
+        let n = if editable { self.queue_sel.len().max(1) } else { 1 };
+        let mut entries = vec![MenuEntry::Item("Play".into(), Some("↩"), Rc::new(move |this, _, cx| this.play_upcoming(i, cx)))];
+        if editable {
+            // The picked rows, as ⌥↩ / ⇧↩ move them
+            entries.extend([
+                MenuEntry::Item(if n > 1 { format!("Move {n} songs to top") } else { "Move to top".into() }, Some("⌥↩"), Rc::new(|this, _, cx| this.move_queue_rows(true, cx))),
+                MenuEntry::Item(if n > 1 { format!("Move {n} songs to bottom") } else { "Move to bottom".into() }, Some("⇧↩"), Rc::new(|this, _, cx| this.move_queue_rows(false, cx))),
+                MenuEntry::Separator,
+                MenuEntry::Item(
+                    if n > 1 { format!("Remove {n} songs") } else { "Remove from queue".into() },
+                    Some("⌫"),
+                    Rc::new(|this, _, cx| this.remove_queue_selection(cx)),
+                ),
+            ]);
+        }
         // Only when there's something queued by hand to clear
         if self.now.manual > 0 {
             entries.push(MenuEntry::Item("Clear queue".into(), None, Rc::new(|this, _, cx| this.clear_queue(cx))));
@@ -606,8 +616,23 @@ impl MarkifyApp {
         cx.notify();
     }
 
+    /// The picked queue rows (nothing picked: the cursor's) re-queued in
+    /// their order, as one edit (one ⌘Z): to the very front, or the end of
+    /// "Next in queue" (so Clear still takes them)
+    pub fn move_queue_rows(&mut self, front: bool, cx: &mut Context<Self>) {
+        let picked = self.queue_sel.indices();
+        let Some(indices) = crate::keys::queue_rows(picked, self.queue_sel.cursor, self.now.editable) else { return };
+        let to = crate::keys::moved_rows(&indices, self.now.manual, front);
+        self.send(Command::MoveQueuedMany { from: indices, to: if front { 0 } else { usize::MAX } });
+        self.queue_sel.select_range(to);
+        let text = if front { "Moved to the top of the queue" } else { "Moved to the end of Next in queue" };
+        self.show_toast(text.into(), true, cx);
+    }
+
     pub fn move_queue_item(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from == to {
+        // Repeat's wrap-around rows don't move (the player would skip them)
+        let to = to.min(self.now.editable.saturating_sub(1));
+        if from == to || from >= self.now.editable {
             return;
         }
         self.send(Command::MoveQueued { from, to });
@@ -616,7 +641,7 @@ impl MarkifyApp {
     }
 
     pub fn remove_queue_selection(&mut self, cx: &mut Context<Self>) {
-        let indices = self.queue_sel.indices();
+        let indices = editable_rows(self.queue_sel.indices(), self.now.editable);
         if indices.is_empty() {
             return;
         }
@@ -626,7 +651,7 @@ impl MarkifyApp {
         self.queue_sel.clear();
         if let Some(c) = cursor {
             // Keep the keyboard where it was
-            self.queue_sel.single(c.min(self.now.upcoming.len().saturating_sub(n + 1)));
+            self.queue_sel.single(c.min(self.now.editable.saturating_sub(n + 1)));
         }
         self.show_toast(if n == 1 { "Removed from queue".into() } else { format!("Removed {n} songs from queue") }, true, cx);
     }
@@ -693,6 +718,25 @@ mod queue_start_tests {
             assert!(start.elapsed() < Duration::from_secs(5), "timed out; state: {s:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn edits_skip_repeats_wrap_around_rows_and_count_true() {
+        use super::editable_rows;
+        // Four rows reach the end of the album; rows 4 and 5 are repeat's wrap
+        assert_eq!(editable_rows(vec![1, 4, 5], 4), vec![1], "\"Removed 1 song\", not 3");
+        assert!(editable_rows(vec![4, 5], 4).is_empty());
+    }
+
+    #[test]
+    fn repeat_all_lists_wrapped_rows_past_the_editable_ones() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: (0..4).map(track).collect(), index: 1 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        player.send(Command::Repeat(markify_core::queue::Repeat::All));
+        let s = wait_for(&player, |s| s.upcoming.len() == 3);
+        assert_eq!(s.editable, 2, "2 and 3 are ahead; 0 is the wrap back to the start");
+        player.send(Command::Shutdown);
     }
 
     #[test]
