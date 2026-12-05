@@ -190,6 +190,23 @@ impl MarkifyApp {
     }
 }
 
+/// In a screenshot run, draw frames on a timer instead of the display's
+/// clock, so screenshots work with the display asleep (or on a machine
+/// without one). The window still opens; it just doesn't wait for vsync.
+#[cfg(feature = "screenshots")]
+pub fn pump_frames(window: &mut Window, cx: &mut Context<MarkifyApp>) {
+    if !shot_requested() {
+        return;
+    }
+    cx.spawn_in(window, async move |_, cx| loop {
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+        if cx.update(|window, cx| window.draw(cx).clear(cx)).is_err() {
+            break;
+        }
+    })
+    .detach();
+}
+
 #[cfg(feature = "screenshots")]
 impl MarkifyApp {
     /// MARKIFY_SHOT=<path>: once the MARKIFY_OPEN steps ran and the art on
@@ -211,8 +228,10 @@ impl MarkifyApp {
                 }
             }
             cx.background_executor().timer(Duration::from_millis(delay)).await;
-            this.update_in(cx, |_, window, cx| {
-                window.refresh();
+            // Draw here rather than wait for the display: a sleeping display
+            // sends no frames, and this needs none
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
                 match window.render_to_image() {
                     Ok(img) => match img.save(&path) {
                         Ok(()) => log::info!("screenshot saved to {path}"),

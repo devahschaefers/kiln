@@ -181,6 +181,8 @@ impl MarkifyApp {
             _tasks: tasks,
         };
         app.load_library(cx);
+        #[cfg(feature = "screenshots")]
+        crate::dev::pump_frames(window, cx);
         app
     }
 
