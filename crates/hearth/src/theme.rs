@@ -107,3 +107,19 @@ pub fn art_radius(size: f32) -> f32 {
         8.
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_veil_over_bg_is_the_grey_it_stands_for() {
+        let bg = (BG & 0xff) as f32 / 255.;
+        for grey in [ROW, PANEL, HOVER, HOVER_STRONG] {
+            let v = veil(grey);
+            let over = v.r * v.a + bg * (1. - v.a);
+            let want = (grey & 0xff) as f32 / 255.;
+            assert!((over - want).abs() < 1.5 / 255., "{grey:06x}: {over} vs {want}");
+        }
+    }
+}
