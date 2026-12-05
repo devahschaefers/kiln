@@ -399,6 +399,23 @@ impl MarkifyApp {
         self.show_context_menu(position, entries, cx);
     }
 
+    /// Mute, or back to the volume before muting
+    pub fn toggle_mute(&mut self) {
+        if self.now.volume > 0.001 {
+            self.unmute_to = Some(self.now.volume);
+            self.send(Command::Volume(0.));
+        } else {
+            let v = self.unmute_to.take().unwrap_or(0.7);
+            self.send(Command::Volume(v));
+        }
+    }
+
+    /// ⌘↑ / ⌘↓: a tenth up or down
+    pub fn nudge_volume(&mut self, delta: f32) {
+        let v = ((self.now.volume + delta) * 10.).round() / 10.;
+        self.send(Command::Volume(v.clamp(0., 1.)));
+    }
+
     /// Right-click on the bar's song: where it plays from, its album and
     /// artists, its link
     pub fn now_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {

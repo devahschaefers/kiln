@@ -849,10 +849,7 @@ impl MarkifyApp {
                     32.,
                     false,
                 )
-                .on_click(cx.listener(|this, _, _, _| {
-                    let v = if this.now.volume > 0. { 0. } else { 0.7 };
-                    this.send(Command::Volume(v));
-                })),
+                .on_click(cx.listener(|this, _, _, _| this.toggle_mute())),
             )
             .child(
                 div()

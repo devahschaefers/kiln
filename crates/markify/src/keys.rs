@@ -6,6 +6,7 @@
 //! | space | play / pause |
 //! | ⌘→ ⌘← | next / previous |
 //! | ⇧→ ⇧← | seek ±10 s |
+//! | ⌘↑ ⌘↓ | volume up / down |
 //! | j k ↓ ↑ | move through rows (⇧ extends the selection) |
 //! | ↩ | play the row (in the queue: jump to it) |
 //! | ⌥↩ | play next (front of the queue) |
@@ -70,6 +71,8 @@ gpui_kit::actions!(
         ZoomReset,
         RevealPlaying,
         GoBack,
+        VolumeUp,
+        VolumeDown,
     ]
 );
 
@@ -130,6 +133,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-2", FocusSearch, k),
         KeyBinding::new("cmd-3", GoLibrary, k),
         KeyBinding::new("cmd-[", GoBack, k),
+        KeyBinding::new("cmd-up", VolumeUp, k),
+        KeyBinding::new("cmd-down", VolumeDown, k),
         KeyBinding::new("cmd-]", Forward, k),
         KeyBinding::new("escape", Back, k),
         KeyBinding::new("q", ToggleQueue, k),
@@ -219,6 +224,16 @@ impl MarkifyApp {
         .on_action(cx.listener(|this, _: &SeekBackward, w, cx| {
             if !this.stand_down(w, cx) {
                 this.send(Command::Seek(this.now.position_ms().saturating_sub(10_000)))
+            }
+        }))
+        .on_action(cx.listener(|this, _: &VolumeUp, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.nudge_volume(0.1)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &VolumeDown, w, cx| {
+            if !this.stand_down(w, cx) {
+                this.nudge_volume(-0.1)
             }
         }))
         // ⌘[ is history only (esc closes what's open first): like ⌘]

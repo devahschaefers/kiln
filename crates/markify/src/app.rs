@@ -149,6 +149,8 @@ pub struct MarkifyApp {
     /// Where the pointer rests over the seek line (0 to 1): a ghost to there
     /// and the time it would seek to
     pub seek_hover: Option<f32>,
+    /// The volume before muting, for unmuting to
+    pub unmute_to: Option<f32>,
     /// The cards the page drew last frame (Home, Library, search tiles), in
     /// order: what j/k walk when the page has no song rows
     pub cards: Vec<Route>,
@@ -303,6 +305,7 @@ impl MarkifyApp {
             sync_status: None,
             sliding: None,
             seek_hover: None,
+            unmute_to: None,
             cards: Vec::new(),
             card_cursor: None,
             card_scroll: Default::default(),
