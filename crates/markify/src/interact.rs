@@ -349,6 +349,23 @@ impl MarkifyApp {
         if self.now.manual > 0 {
             entries.push(MenuEntry::Item("Clear queue".into(), None, Rc::new(|this, _, cx| this.clear_queue(cx))));
         }
+        // Where the song lives, for one song
+        if n == 1 {
+            if let Some(t) = self.now.upcoming.get(i).cloned() {
+                entries.push(MenuEntry::Separator);
+                if !t.album.uri.is_empty() {
+                    let album = t.album.uri.clone();
+                    entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(album.clone()), cx))));
+                }
+                if let Some(a) = t.artists.first() {
+                    let uri = a.uri.clone();
+                    entries.push(MenuEntry::Item("Go to artist".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Artist(uri.clone()), cx))));
+                }
+                if matches!(entries.last(), Some(MenuEntry::Separator)) {
+                    entries.pop();
+                }
+            }
+        }
         self.show_context_menu(position, entries, cx);
     }
 
