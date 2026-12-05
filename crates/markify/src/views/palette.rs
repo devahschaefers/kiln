@@ -534,8 +534,11 @@ impl MarkifyApp {
             out.push(row("Top result", item, m));
         }
         let rest: Vec<_> = rest.collect();
-        'groups: for (kind, group) in GROUPS {
-            for (_, item, m) in rest.iter().filter(|e| e.1.kind == *kind).take(PER_GROUP) {
+        // Without the mirror's songs only the liked ones list: say so
+        let mirrored = self.palette.as_ref().is_some_and(|p| !p.songs.is_empty());
+        'groups: for &(kind, group) in GROUPS {
+            let group = if kind == "Song" && !mirrored { "Your liked songs" } else { group };
+            for (_, item, m) in rest.iter().filter(|e| e.1.kind == kind).take(PER_GROUP) {
                 if out.len() >= LIMIT {
                     break 'groups;
                 }
