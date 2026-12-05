@@ -163,7 +163,12 @@ impl MarkifyApp {
                 let pos = point(px(1100.), px(300.));
                 self.queue_menu(n, pos, cx);
             }
-            "toast" => self.show_toast(if arg.is_empty() { "Playing next: “Under the Heart”".into() } else { arg.to_string() }, true, cx),
+            // toast:n plays row n next for real (the toast and the queue's flash
+            // come from the edit); toast:<text> shows just a note
+            "toast" => match arg.parse::<usize>() {
+                Ok(i) => self.row_place(i, Placement::Next, cx),
+                Err(_) => self.show_toast(if arg.is_empty() { "Added to queue".into() } else { arg.to_string() }, false, cx),
+            },
             "shuffle" => self.send(Command::Shuffle(true)),
             "queue" => {
                 self.queue_open = true;

@@ -69,6 +69,8 @@ pub struct SearchState {
 
 pub struct MarkifyApp {
     pub mode: Mode,
+    /// The rows just queued, and when (the queue panel lights them)
+    pub flash: Option<(std::time::Instant, Vec<String>)>,
     /// macOS Now Playing and the media keys (live runs only)
     now_playing: Option<NowPlaying>,
     pub source: Arc<dyn Source>,
@@ -173,6 +175,7 @@ impl MarkifyApp {
         let mut app = MarkifyApp {
             now: player.state(),
             now_playing,
+            flash: None,
             mode,
             source,
             player,

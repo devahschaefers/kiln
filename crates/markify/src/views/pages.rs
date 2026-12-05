@@ -175,12 +175,45 @@ impl MarkifyApp {
                         this.place_collection(play_route.clone(), Placement::Now, cx);
                     }
                 }));
+            // Hover: the subtitle line gives way to the queue verbs
+            let (next_route, last_route) = (route.clone(), route.clone());
+            let verbs = div()
+                .absolute()
+                .left(px(CARD_GAP / 2.))
+                .right(px(CARD_GAP / 2.))
+                .bottom(px(CARD_GAP / 2. - 2.))
+                .h(px(22.))
+                .bg(c(ROW))
+                .flex()
+                .items_center()
+                .when(card.round, |d| d.justify_center())
+                .text_size(px(12.5))
+                .invisible()
+                .group_hover(CARD_GROUP, |s| s.visible())
+                .child(
+                    row_action((id, 20_000 + i), "Next", false, Box::new(cx.listener(move |this, _, _, cx| {
+                        this.place_collection(next_route.clone(), Placement::Next, cx)
+                    })))
+                    .h(px(22.))
+                    .when(!card.round, |d| d.ml(px(-BUTTON_PAD)))
+                    .text_color(c(DIM))
+                    .tooltip(tip("Play next")),
+                )
+                .child(
+                    row_action((id, 30_000 + i), "Queue", false, Box::new(cx.listener(move |this, _, _, cx| {
+                        this.place_collection(last_route.clone(), Placement::Last, cx)
+                    })))
+                    .h(px(22.))
+                    .text_color(c(DIM))
+                    .tooltip(tip("Add to queue")),
+                );
             items.push(
                 el.w(px(card_w))
                     .p(px(CARD_GAP / 2.))
                     .relative()
                     .group(CARD_GROUP)
                     .child(play)
+                    .child(verbs)
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -457,8 +490,8 @@ impl MarkifyApp {
                     .child(div().mt(px(10.)).child(facts)),
             );
         let actions = div()
-            .mt(px(24.))
-            .mb(px(14.))
+            .mt(px(20.))
+            .mb(px(22.))
             .flex()
             .items_center()
             .gap(px(14.))
@@ -473,6 +506,22 @@ impl MarkifyApp {
                 transport_button("page-shuffle", "icons/shuffle.svg", 36., self.now.shuffle).on_click(cx.listener(|this, _, _, _| {
                     this.send(markify_core::player::Command::Shuffle(!this.now.shuffle))
                 })),
+            )
+            // The whole page to the front or back of the queue
+            .child(
+                div()
+                    .ml(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        text_action("page-next", "Play next", false, Box::new(cx.listener(|this, _, _, cx| this.place_page(Placement::Next, cx))))
+                            .tooltip(tip("Play all next")),
+                    )
+                    .child(
+                        text_action("page-queue", "Add to queue", false, Box::new(cx.listener(|this, _, _, cx| this.place_page(Placement::Last, cx))))
+                            .tooltip(tip("Add all to the queue")),
+                    ),
             );
         vec![head.into_any_element(), actions.into_any_element()]
     }

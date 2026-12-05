@@ -611,7 +611,14 @@ impl MarkifyApp {
     fn queue_row(&mut self, index: Option<usize>, t: Track, cx: &mut Context<Self>) -> AnyElement {
         let (image, color) = self.cover(&t.album.art, 40., cx);
         let current = index.is_none();
-        let selected = index.is_some_and(|i| self.queue_sel.contains(i)) && (self.area == Area::Queue || self.queue_sel.len() > 1);
+        // Only the songs the owner queued light up, not the context's copy
+        let flash = match index {
+            Some(i) if i < self.now.manual => self.flash_level(&t.uri),
+            _ => 0.,
+        };
+        let several = self.queue_sel.len() > 1;
+        let in_sel = index.is_some_and(|i| self.queue_sel.contains(i));
+        let selected = in_sel && (self.area == Area::Queue || several);
         let id: ElementId = match index {
             Some(i) => ("queue-row", i).into(),
             None => "queue-now".into(),
@@ -621,12 +628,16 @@ impl MarkifyApp {
             .mx(px(-8.))
             .px(px(8.))
             .h(px(52.))
+            // A fixed pitch: the list's column must not squeeze rows
+            .flex_none()
             .flex()
             .items_center()
             .gap(px(12.))
             .rounded(px(8.))
             .group(ROW_GROUP)
-            .when(selected, |d| d.bg(c(HOVER_STRONG)))
+            .when(selected && several, |d| d.bg(ca(ACCENT, 0.11)))
+            .when(selected && !several, |d| d.bg(c(HOVER_STRONG)))
+            .when(!selected && flash > 0., |d| d.bg(ca(ACCENT, 0.2 * flash)))
             .when(!selected, |d| d.hover(|s| s.bg(c(HOVER))))
             .child(artwork(image, color, 40.))
             .child(

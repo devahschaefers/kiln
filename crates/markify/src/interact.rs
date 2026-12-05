@@ -17,6 +17,9 @@ pub enum Area {
     Queue,
 }
 
+/// How long a just-queued row stays lit
+const FLASH_MS: u64 = 900;
+
 pub struct Toast {
     pub text: String,
     /// Offer Undo (⌘Z) for a queue edit
@@ -89,13 +92,45 @@ impl MarkifyApp {
         match placement {
             Placement::Now => self.play_tracks(context, tracks, 0),
             Placement::Next => {
+                self.flash_queue(&tracks, cx);
                 self.send(Command::PlayNext(tracks));
                 self.show_toast(format!("Playing next: {what}"), true, cx);
             }
             Placement::Last => {
+                self.flash_queue(&tracks, cx);
                 self.send(Command::AddToQueue(tracks));
                 self.show_toast(format!("Added to queue: {what}"), true, cx);
             }
+        }
+    }
+
+    /// Light up the rows just queued in the queue panel, fading out
+    fn flash_queue(&mut self, tracks: &[Track], cx: &mut Context<Self>) {
+        self.flash = Some((std::time::Instant::now(), tracks.iter().map(|t| t.uri.clone()).collect()));
+        let task = cx.spawn(async move |this, cx| {
+            for _ in 0..(FLASH_MS / 16 + 2) {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                if this.update(cx, |this, cx| if this.queue_open { cx.notify() }).is_err() {
+                    return;
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.flash = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.push_task(task);
+    }
+
+    /// How lit a queue row is (0 to 1) after being queued
+    pub fn flash_level(&self, uri: &str) -> f32 {
+        match &self.flash {
+            Some((at, uris)) if uris.iter().any(|u| u == uri) => {
+                let t = at.elapsed().as_millis() as f32 / FLASH_MS as f32;
+                (1. - t).clamp(0., 1.)
+            }
+            _ => 0.,
         }
     }
 
@@ -109,6 +144,13 @@ impl MarkifyApp {
         let recent = self.library.recent.clone();
         if !recent.is_empty() {
             self.play_tracks(None, recent, 0);
+        }
+    }
+
+    /// The whole page (album, playlist, artist's songs) to the front or back
+    pub fn place_page(&mut self, placement: Placement, cx: &mut Context<Self>) {
+        if let Some((context, tracks)) = self.page_tracks() {
+            self.place_tracks(tracks, placement, context, cx);
         }
     }
 
