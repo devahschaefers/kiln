@@ -15,7 +15,6 @@ mod dev;
 mod interact;
 mod keys;
 mod mirror;
-mod now_playing;
 mod selection;
 mod session;
 mod views;
