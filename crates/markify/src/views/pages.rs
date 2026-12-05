@@ -356,6 +356,8 @@ impl MarkifyApp {
     pub fn track_rows(&mut self, id: &'static str, tracks: &[Track], style: Rows, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::with_capacity(tracks.len());
         let several = self.sel.len() > 1;
+        // An album that's explicit throughout says so once, in its header
+        let marks = !(matches!(style, Rows::Album(_)) && all_explicit(tracks));
         for (i, t) in tracks.iter().enumerate() {
             let lead = if matches!(style, Rows::Album(_)) {
                 Lead::Number(t.track_number as usize)
@@ -395,7 +397,7 @@ impl MarkifyApp {
                 artists,
                 album: matches!(style, Rows::List | Rows::Artist(_)).then(|| t.album.name.clone().into()),
                 duration_ms: t.duration_ms,
-                explicit: t.explicit,
+                explicit: t.explicit && marks,
                 playing,
                 animate: playing && self.now.playing,
                 cursor,
@@ -697,6 +699,9 @@ impl MarkifyApp {
             rest.push(y.to_string());
         }
         rest.push(format!("{}, {}", fmt_count(album.tracks.len(), "song", "songs"), fmt_total(total)));
+        if all_explicit(&album.tracks) {
+            rest.push("Explicit".into());
+        }
         let lead = album.artists.first().map(|a| (album.artist_names(), Some(a.uri.clone())));
         let facts = self.facts(lead, rest, cx);
         let header = self.collection_header(
@@ -1060,6 +1065,11 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
+/// Every song explicit (and more than one): the album says it once
+pub fn all_explicit(tracks: &[Track]) -> bool {
+    tracks.len() > 1 && tracks.iter().all(|t| t.explicit)
+}
+
 /// Every query word starts a word of `name` or of `also` (the artist or
 /// owner). `Some(0)` when the name alone matches, `Some(1)` when it took
 /// `also`; names that match outright rank first.
@@ -1082,6 +1092,26 @@ pub fn word_match(words: &[String], name: &str, also: &str) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[::core::prelude::v1::test]
+    fn an_album_says_explicit_once_only_when_every_song_is() {
+        use markify_core::model::{AlbumRef, Art, Track};
+        let t = |explicit| Track {
+            uri: String::new(),
+            name: String::new(),
+            artists: vec![],
+            album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None },
+            duration_ms: 1,
+            explicit,
+            track_number: 1,
+            disc_number: 1,
+            playable: true,
+        };
+        assert!(super::all_explicit(&[t(true), t(true)]));
+        assert!(!super::all_explicit(&[t(true), t(false)]));
+        // A single keeps its mark on the row
+        assert!(!super::all_explicit(&[t(true)]));
+    }
+
     #[::core::prelude::v1::test]
     fn thousands_separators() {
         assert_eq!(super::thousands(0), "0");
