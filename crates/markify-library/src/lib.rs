@@ -35,6 +35,7 @@ mod db;
 mod error;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+pub mod ingest;
 mod model;
 mod normalize;
 mod queries;
@@ -43,6 +44,7 @@ mod source;
 mod store;
 pub mod sync;
 pub mod time;
+mod typed;
 
 pub use db::SCHEMA_VERSION;
 pub use error::{Error, Result};
@@ -51,9 +53,10 @@ pub use normalize::{edit_distance, fold};
 pub use queries::{LibraryStats, Play};
 pub use search::{Hit, MatchKind, SearchItem, SearchKind, SearchOptions, SearchResults};
 pub use source::{LibrarySource, SourceError, SourceResult, WebApi, WebApiSource};
-pub use store::classify_playlist;
+pub use store::{classify_playlist, is_personal_mix_id};
 pub use sync::{SyncOptions, SyncPhase, SyncProgress, SyncReport};
 pub use time::Millis;
+pub use typed::{Page, PageAt, SourceCaps, TypedLibrarySource, WebShaped};
 
 use rusqlite::Connection;
 use std::path::Path;
@@ -92,11 +95,22 @@ impl Library {
         db::schema_version(&self.conn)
     }
 
-    /// Bring the store up to date with `source`. Commits page by page; if it
-    /// fails or is cancelled, the next call resumes where this one stopped.
+    /// Bring the store up to date with a Web-API-shaped `source` (e.g.
+    /// [`WebApiSource`]). Same as [`Library::sync_typed`] with [`WebShaped`].
     pub fn sync(
         &mut self,
         source: &dyn LibrarySource,
+        opts: &SyncOptions,
+        progress: &mut dyn FnMut(&SyncProgress),
+    ) -> Result<SyncReport> {
+        self.sync_typed(&WebShaped(source), opts, progress)
+    }
+
+    /// Bring the store up to date with `source`. Commits page by page; if it
+    /// fails or is cancelled, the next call resumes where this one stopped.
+    pub fn sync_typed(
+        &mut self,
+        source: &dyn TypedLibrarySource,
         opts: &SyncOptions,
         progress: &mut dyn FnMut(&SyncProgress),
     ) -> Result<SyncReport> {

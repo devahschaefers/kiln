@@ -197,10 +197,19 @@ CREATE TRIGGER search_terms_ad AFTER DELETE ON search_terms BEGIN
 END;
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1)];
+/// Version 2: for sources other than the Web API (Spotify's own client
+/// endpoints): playlist folders from the rootlist, and when a playlist's
+/// items were last fetched (to refresh mixes whose revision the source
+/// doesn't report).
+const V2: &str = r#"
+ALTER TABLE playlists ADD COLUMN folders TEXT;
+ALTER TABLE playlists ADD COLUMN items_fetched_at INTEGER;
+"#;
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
 
 /// The newest schema this build knows
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Switch to WAL (persistent: a file already in WAL mode needs nothing).
 ///
