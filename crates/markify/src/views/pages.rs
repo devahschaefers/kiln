@@ -37,6 +37,9 @@ pub struct Card {
 pub const CARD_GROUP: &str = "card";
 
 /// How a list of tracks reads
+/// Liked songs an artist page shows before "Show all"
+const ARTIST_LIKED: usize = 3;
+
 pub enum Rows {
     /// Art, title over artists, album, duration (playlists, search, home)
     List,
@@ -827,7 +830,25 @@ impl MarkifyApp {
         // and the queue verbs walk both; Popular's label rides on its first row
         let mut rows = self.track_rows("artist-top", &list, Rows::Artist(vec![a.uri.clone()]), cx);
         if liked_n > 0 {
-            header.push(self.shelf_title("artist-liked", &format!("Your liked songs by {}", a.name), None, cx));
+            let heading = format!("Your liked songs by {}", a.name);
+            // The rest of them, in place
+            let all = self.artist_liked_all;
+            if all || liked_total > liked_n {
+                let label = if all { "Show fewer".to_string() } else { format!("Show all {liked_total}") };
+                let action = text_action(
+                    "artist-liked-all",
+                    label,
+                    false,
+                    Box::new(cx.listener(move |this, _, _, cx| {
+                        this.artist_liked_all = !all;
+                        this.sel.clear();
+                        cx.notify();
+                    })),
+                );
+                header.push(section_row().mt(px(32.)).mb(px(8.)).child(div().flex_1().child(heading)).child(trailing_actions().child(action)).into_any_element());
+            } else {
+                header.push(self.shelf_title("artist-liked", &heading, None, cx));
+            }
         } else if !rows.is_empty() {
             header.push(self.shelf_title("artist-popular", "Popular", None, cx));
         }
@@ -877,7 +898,9 @@ impl MarkifyApp {
     /// many are liked ones.
     pub fn artist_tracks(&self, page: &ArtistPage) -> (usize, Vec<Track>) {
         let uri = &page.artist.uri;
-        let liked: Vec<Track> = self.library.liked.iter().filter(|t| t.artists.iter().any(|x| &x.uri == uri)).take(5).cloned().collect();
+        // Three liked songs at first, so Popular and the albums stay near
+        let cap = if self.artist_liked_all { usize::MAX } else { ARTIST_LIKED };
+        let liked: Vec<Track> = self.library.liked.iter().filter(|t| t.artists.iter().any(|x| &x.uri == uri)).take(cap).cloned().collect();
         let n = liked.len();
         let popular = if self.artist_more { 10 } else { 5 };
         let mut list = liked;

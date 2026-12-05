@@ -118,6 +118,8 @@ pub struct MarkifyApp {
     pub forward: Vec<Route>,
     /// The artist page shows ten popular songs instead of five
     pub artist_more: bool,
+    /// Every liked song by the artist, not just the first three
+    pub artist_liked_all: bool,
     /// A drag of songs has hovered the bar's queue button since then (the
     /// panel springs open after `SPRING`)
     pub queue_spring: Option<std::time::Instant>,
@@ -256,6 +258,7 @@ impl MarkifyApp {
             history: Vec::new(),
             forward: Vec::new(),
             artist_more: false,
+            artist_liked_all: false,
             queue_spring: None,
             mirror,
             sync: None,
@@ -495,6 +498,7 @@ impl MarkifyApp {
     fn open_route(&mut self, cx: &mut Context<Self>) {
         self.sel.clear();
         self.artist_more = false;
+        self.artist_liked_all = false;
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.page_seq += 1;
         let seq = self.page_seq;
