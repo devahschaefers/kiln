@@ -252,10 +252,14 @@ impl MarkifyApp {
     }
 
     pub fn open_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.now.track.is_none() && self.dev_open.is_none() {
+        if self.now.track.is_none() {
             self.show_toast("Nothing is playing".into(), false, cx);
             return;
         }
+        self.np_show(window, cx);
+    }
+
+    fn np_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lyrics_open = false;
         self.context_menu = None;
         let focus = cx.focus_handle();
@@ -360,7 +364,8 @@ impl MarkifyApp {
                 self.send(Command::Seek((duration as f64 * 0.37) as u32));
             }
         }
-        self.open_now_playing(window, cx);
+        // The player answers on its own thread: open without waiting for it
+        self.np_show(window, cx);
         let st = state(cx);
         st.still = true;
         st.pin_ambient = Some(ambient);
@@ -497,9 +502,17 @@ impl MarkifyApp {
                     None => {}
                 }
             }
-            let cover_t = st.art.progress(now, ART_FADE);
-            let ground_t = st.ground.progress(now, GROUND_FADE);
-            let words_t = (now.duration_since(words_since).as_secs_f32() / WORDS_FADE).min(1.);
+            // Dev: MARKIFY_NP_FADE=<0..1> holds a song change's cross-fade
+            // there (screenshots of the fade itself)
+            let hold = st.still.then(|| std::env::var("MARKIFY_NP_FADE").ok()?.parse::<f32>().ok()).flatten();
+            let (cover_t, ground_t) = match hold {
+                Some(t) if st.art.since.is_some() => (t, if st.ground.since.is_some() { t } else { st.ground.progress(now, GROUND_FADE) }),
+                _ => (st.art.progress(now, ART_FADE), st.ground.progress(now, GROUND_FADE)),
+            };
+            let words_t = match hold {
+                Some(t) if st.art.since.is_some() => t,
+                _ => (now.duration_since(words_since).as_secs_f32() / WORDS_FADE).min(1.),
+            };
             (
                 cover_t,
                 ground_t,
