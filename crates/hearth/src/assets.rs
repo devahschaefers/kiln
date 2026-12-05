@@ -1,0 +1,58 @@
+//! Hearth's glyphs: transport controls drawn for Markify (the `-fill` ones)
+//! and a few Lucide icons (ISC, see `assets/LICENSE-LUCIDE`), with GPUI Kit's
+//! icon set behind them for anything the components ask for.
+
+use gpui_kit::{AssetSource, Result, SharedString};
+use std::borrow::Cow;
+
+pub struct Assets;
+
+const OWN: &[(&str, &[u8])] = &[
+    ("icons/chevron-left.svg", include_bytes!("../assets/icons/chevron-left.svg")),
+    ("icons/chevron-right.svg", include_bytes!("../assets/icons/chevron-right.svg")),
+    ("icons/clock.svg", include_bytes!("../assets/icons/clock.svg")),
+    ("icons/disc-3.svg", include_bytes!("../assets/icons/disc-3.svg")),
+    ("icons/heart.svg", include_bytes!("../assets/icons/heart.svg")),
+    ("icons/house.svg", include_bytes!("../assets/icons/house.svg")),
+    ("icons/library.svg", include_bytes!("../assets/icons/library.svg")),
+    ("icons/list-music.svg", include_bytes!("../assets/icons/list-music.svg")),
+    ("icons/music.svg", include_bytes!("../assets/icons/music.svg")),
+    ("icons/next-fill.svg", include_bytes!("../assets/icons/next-fill.svg")),
+    ("icons/pause-fill.svg", include_bytes!("../assets/icons/pause-fill.svg")),
+    ("icons/play-fill.svg", include_bytes!("../assets/icons/play-fill.svg")),
+    ("icons/previous-fill.svg", include_bytes!("../assets/icons/previous-fill.svg")),
+    ("icons/repeat-1.svg", include_bytes!("../assets/icons/repeat-1.svg")),
+    ("icons/repeat.svg", include_bytes!("../assets/icons/repeat.svg")),
+    ("icons/search.svg", include_bytes!("../assets/icons/search.svg")),
+    ("icons/shuffle.svg", include_bytes!("../assets/icons/shuffle.svg")),
+    ("icons/user.svg", include_bytes!("../assets/icons/user.svg")),
+    ("icons/volume-1.svg", include_bytes!("../assets/icons/volume-1.svg")),
+    ("icons/volume-2.svg", include_bytes!("../assets/icons/volume-2.svg")),
+    ("icons/volume-x.svg", include_bytes!("../assets/icons/volume-x.svg")),
+    ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
+];
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = OWN.iter().find(|(p, _)| *p == path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut out: Vec<SharedString> = OWN.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| (*p).into()).collect();
+        out.extend(gpui_kit::assets::Assets.list(path)?);
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_glyph_is_an_svg() {
+        for (path, bytes) in super::OWN {
+            assert!(std::str::from_utf8(bytes).unwrap().contains("<svg"), "{path}");
+        }
+    }
+}

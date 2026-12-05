@@ -1,0 +1,319 @@
+//! Music pieces in Flint's language: the track row (Flint's conversation row
+//! with art or a number in the avatar's place), cover cards, transport
+//! buttons, the progress line, sidebar items and time formatting.
+
+use crate::art::{artist_picture, artwork};
+use crate::theme::*;
+use crate::zoom::px;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::sync::Arc;
+
+/// Tabular figures, so durations and track numbers line up in a column
+pub fn tabular() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
+/// What leads a track row: its number on an album, its art elsewhere
+pub enum Lead {
+    Number(usize),
+    Art(Option<Arc<RenderImage>>, Option<u32>),
+}
+
+/// One track row's content; [`track_row`] lays it out
+pub struct TrackRow {
+    pub lead: Lead,
+    pub title: SharedString,
+    pub artists: SharedString,
+    /// Hidden on an album's own page
+    pub album: Option<SharedString>,
+    pub duration_ms: u64,
+    pub explicit: bool,
+    /// The track the player is on: title in the accent
+    pub playing: bool,
+    /// Keyboard selection (j / k)
+    pub selected: bool,
+    /// Greyed out: not playable in the owner's market
+    pub unavailable: bool,
+}
+
+/// Flint's conversation row for a track: number or art, title (STRONG) over
+/// artist (META), album (DIM), duration right-aligned (QUIET, tabular
+/// figures). The playing row shows its title in the accent; hover is `HOVER`.
+pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
+    let lead = match row.lead {
+        Lead::Number(n) => div()
+            .flex_none()
+            .w(px(28.))
+            .flex()
+            .justify_end()
+            .text_size(px(13.5))
+            .font_features(tabular())
+            .text_color(c(if row.playing { ACCENT } else { QUIET }))
+            .when(row.playing, |d| d.child(svg().path("icons/volume-2.svg").size(px(15.)).text_color(c(ACCENT))))
+            .when(!row.playing, |d| d.child(n.to_string())),
+        Lead::Art(image, fallback) => artwork(image, fallback, ROW_ART),
+    };
+    let title = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .min_w_0()
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(14.5))
+                .line_height(px(19.))
+                .text_color(c(if row.playing { ACCENT } else { STRONG }))
+                .child(row.title),
+        )
+        .when(row.explicit, |d| d.child(explicit_badge()));
+    div()
+        .id(id)
+        .mx(px(-12.))
+        .px(px(12.))
+        .h(px(TRACK_ROW))
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .when(row.unavailable, |d| d.opacity(0.45))
+        .when(row.selected, |d| d.bg(c(ROW)))
+        .hover(|s| s.bg(c(HOVER)))
+        .child(lead)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(title)
+                .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).text_color(c(META)).child(row.artists)),
+        )
+        .when_some(row.album, |d, album| {
+            d.child(
+                div()
+                    .flex_none()
+                    .w(relative(0.28))
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.5))
+                    .text_color(c(DIM))
+                    .child(album),
+            )
+        })
+        .child(
+            div()
+                .flex_none()
+                .w(px(52.))
+                .flex()
+                .justify_end()
+                .text_size(px(13.5))
+                .font_features(tabular())
+                .text_color(c(QUIET))
+                .child(fmt_duration(row.duration_ms)),
+        )
+}
+
+/// The small "E" a track gets when it is explicit
+pub fn explicit_badge() -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(15.))
+        .rounded(px(3.))
+        .bg(c(OFF))
+        .text_size(px(9.5))
+        .font_weight(FontWeight::BOLD)
+        .text_color(c(MUTED))
+        .child("E")
+}
+
+/// A cover in a grid (home shelves, the library): art over title (STRONG)
+/// over a subtitle (META)
+pub fn cover_card(
+    id: impl Into<ElementId>,
+    image: Option<Arc<RenderImage>>,
+    fallback: Option<u32>,
+    size: f32,
+    round: bool,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(size + 24.))
+        .p(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .rounded(px(10.))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(ROW)))
+        .child(div().mb(px(9.)).child(if round { artist_picture(image, fallback, size) } else { artwork(image, fallback, size) }))
+        .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).when(round, |d| d.text_center()).child(title.into()))
+        .child(div().truncate().text_size(px(12.5)).text_color(c(META)).when(round, |d| d.text_center()).child(subtitle.into()))
+}
+
+/// A transport glyph (previous, next, shuffle, queue). `active` lights it in
+/// the accent (shuffle on, the queue open).
+pub fn transport_button(id: impl Into<ElementId>, icon: &'static str, size: f32, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(HOVER)))
+        .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if active { ACCENT } else { MUTED })))
+}
+
+/// The round play / pause button: the accent, like every control
+pub fn play_button(id: impl Into<ElementId>, playing: bool, size: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(c(ACCENT))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(ACCENT_HOVER)))
+        .child(
+            svg()
+                .path(if playing { "icons/pause-fill.svg" } else { "icons/play-fill.svg" })
+                .size(px(size * 0.42))
+                .text_color(c(ON_ACCENT)),
+        )
+}
+
+/// A thin progress line: the played part in the accent
+pub fn progress_line(fraction: f32, height: f32) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .h(px(height))
+        .rounded_full()
+        .bg(c(STACK))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .h_full()
+                .w(relative(fraction.clamp(0., 1.)))
+                .rounded_full()
+                .bg(c(ACCENT)),
+        )
+}
+
+/// A sidebar destination ("Home", "Search", "Library")
+pub fn nav_item(id: impl Into<ElementId>, icon: &'static str, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .h(px(36.))
+        .px(px(10.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .text_size(px(14.))
+        .when(active, |d| d.bg(c(HOVER)).text_color(c(INK)).font_weight(FontWeight::MEDIUM))
+        .when(!active, |d| d.text_color(c(DIM)))
+        .hover(|s| s.bg(c(HOVER)).text_color(c(INK)))
+        .child(svg().path(icon).size(px(17.)).text_color(c(if active { INK } else { QUIET })))
+        .child(label.into())
+}
+
+/// A playlist in the sidebar: small art and a truncated name
+pub fn sidebar_playlist(
+    id: impl Into<ElementId>,
+    image: Option<Arc<RenderImage>>,
+    fallback: Option<u32>,
+    name: impl Into<SharedString>,
+    active: bool,
+    playing: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .h(px(36.))
+        .px(px(6.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .text_size(px(13.5))
+        .when(active, |d| d.bg(c(HOVER)))
+        .hover(|s| s.bg(c(HOVER)))
+        .child(artwork(image, fallback, 26.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(c(if playing {
+                    ACCENT
+                } else if active {
+                    INK
+                } else {
+                    MUTED
+                }))
+                .child(name.into()),
+        )
+}
+
+/// "3:07", or "1:02:03" past an hour
+pub fn fmt_duration(ms: u64) -> String {
+    let s = ms / 1000;
+    let (h, m, s) = (s / 3600, (s / 60) % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// A collection's running time: "47 min", "2 hr 5 min"
+pub fn fmt_total(ms: u64) -> String {
+    let min = (ms + 30_000) / 60_000;
+    match (min / 60, min % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} hr"),
+        (h, m) => format!("{h} hr {m} min"),
+    }
+}
+
+/// "1 song", "12 songs"
+pub fn fmt_count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fmt_count, fmt_duration, fmt_total};
+
+    #[test]
+    fn durations() {
+        assert_eq!(fmt_duration(0), "0:00");
+        assert_eq!(fmt_duration(187_400), "3:07");
+        assert_eq!(fmt_duration(3_723_000), "1:02:03");
+        assert_eq!(fmt_total(47 * 60_000 + 10_000), "47 min");
+        assert_eq!(fmt_total(125 * 60_000), "2 hr 5 min");
+        assert_eq!(fmt_total(120 * 60_000), "2 hr");
+        assert_eq!(fmt_count(1, "song", "songs"), "1 song");
+        assert_eq!(fmt_count(12, "song", "songs"), "12 songs");
+    }
+}

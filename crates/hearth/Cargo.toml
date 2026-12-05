@@ -1,0 +1,9 @@
+[package]
+name = "hearth"
+description = "Flint's design language as a GPUI kit: tokens, widgets, and music pieces"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
