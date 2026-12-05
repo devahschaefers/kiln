@@ -106,6 +106,10 @@ impl<A: SpotifyApi> LyricsSource for Spotify<A> {
     fn fetch(&self, query: &TrackQuery) -> Result<Option<Lyrics>> {
         let Some(id) = query.track_id() else { return Ok(None) };
         let Some(body) = self.0.color_lyrics(id)? else { return Ok(None) };
+        // Spotify's reply is one document, and is held to a document's size
+        if too_large(&body, crate::limits::DOC_BYTES as u64, "Spotify") {
+            return Ok(None);
+        }
         let raw = spotify::parse(&body)?;
         let lyrics = assemble(raw, Some(query.duration_ms).filter(|d| *d > 0));
         Ok(Some(lyrics).filter(|l| !l.lines.is_empty() || l.instrumental))
@@ -125,10 +129,23 @@ pub trait Http: Send + Sync {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response>;
 }
 
-/// The most that is read of a reply. A record with plain, synced and
-/// word-timed lyrics for a long song is well under 200 KB; each of the three
-/// has its own, smaller limit when it is parsed.
+/// The longest reply that is read as an answer. A record with plain, synced
+/// and word-timed lyrics for a long song is well under 200 KB; each of the
+/// three has its own, smaller limit when it is parsed. A longer reply is
+/// not lyrics, and counts as the source having none (see [`too_large`]).
 pub const MAX_BODY: u64 = 1024 * 1024;
+
+/// Whether a reply is past `limit` bytes. Such a reply is an answer, "no
+/// lyrics here", and is remembered like any other: read as far as the limit
+/// it was JSON cut off mid-way, which failed to parse, was remembered by
+/// nobody, and was downloaded again in full by every retry.
+fn too_large(body: &[u8], limit: u64, source: &str) -> bool {
+    let over = body.len() as u64 > limit;
+    if over {
+        log::warn!("lyrics: {source}: a reply over {} KB is not read", limit / 1024);
+    }
+    over
+}
 
 /// A blocking HTTPS client with short timeouts
 #[cfg(feature = "http")]
@@ -162,7 +179,8 @@ impl Http for Ureq {
         let status = resp.status().as_u16();
         let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
         let mut body = Vec::new();
-        resp.body_mut().as_reader().take(MAX_BODY).read_to_end(&mut body)?;
+        // One byte past the limit says the reply was longer, without reading the rest
+        resp.body_mut().as_reader().take(MAX_BODY + 1).read_to_end(&mut body)?;
         Ok(Response { status, body, retry_after })
     }
 }
@@ -237,6 +255,39 @@ struct LrclibRecord {
     has_word_sync: Option<bool>,
     #[serde(default)]
     lyricsfile: Option<String>,
+}
+
+/// A search is answered with at most this many records (LRCLIB sends 20)
+const SEARCH_RECORDS: usize = 50;
+
+/// The records of a search reply: the first [`SEARCH_RECORDS`] are read and
+/// the rest passed over, so a megabyte of `{}` is not 350,000 records
+struct Records(Vec<LrclibRecord>);
+
+impl<'de> Deserialize<'de> for Records {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Records;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a list of records")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Records, A::Error> {
+                let mut records = Vec::new();
+                while records.len() < SEARCH_RECORDS {
+                    match seq.next_element()? {
+                        Some(record) => records.push(record),
+                        None => return Ok(Records(records)),
+                    }
+                }
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(Records(records))
+            }
+        }
+        deserializer.deserialize_seq(Visitor)
+    }
 }
 
 impl LrclibRecord {
@@ -333,6 +384,9 @@ impl<H: Http> LyricsSource for Lrclib<H> {
             path.push_str(&format!("&duration={secs}"));
         }
         if let Some(body) = self.get(&path)? {
+            if too_large(&body, MAX_BODY, "LRCLIB") {
+                return Ok(None);
+            }
             let record: LrclibRecord = serde_json::from_slice(&body).context("LRCLIB: unexpected reply")?;
             return Ok(self.lyrics_of(record, query));
         }
@@ -340,7 +394,10 @@ impl<H: Http> LyricsSource for Lrclib<H> {
         // only a record of the same length
         let path = format!("/api/search?track_name={}&artist_name={}", encode(&query.title), encode(&query.artist));
         let Some(body) = self.get(&path)? else { return Ok(None) };
-        let records: Vec<LrclibRecord> = serde_json::from_slice(&body).context("LRCLIB: unexpected search reply")?;
+        if too_large(&body, MAX_BODY, "LRCLIB") {
+            return Ok(None);
+        }
+        let Records(records) = serde_json::from_slice(&body).context("LRCLIB: unexpected search reply")?;
         let want = query.duration_ms as f64 / 1000.0;
         let best = records
             .into_iter()
@@ -371,12 +428,16 @@ pub fn same_recording(reference: &Lyrics, other: &Lyrics) -> bool {
     if !reference.is_synced() || !other.is_synced() {
         return true;
     }
-    let starts: Vec<u32> = reference.lines.iter().filter(|l| !l.is_interlude()).map(|l| l.start).collect();
+    let mut starts: Vec<u32> = reference.lines.iter().filter(|l| !l.is_interlude()).map(|l| l.start).collect();
+    starts.sort_unstable();
     let mut total = 0;
     let mut near = 0;
     for l in other.lines.iter().filter(|l| l.kind == LineKind::Lead) {
         total += 1;
-        near += starts.iter().any(|s| s.abs_diff(l.start) <= SAME_LINE_MS) as usize;
+        // The first start not too early is the one to look at: two songs
+        // of 2,000 lines are not compared line against line
+        let from = starts.partition_point(|s| *s < l.start.saturating_sub(SAME_LINE_MS));
+        near += starts.get(from).is_some_and(|s| *s <= l.start.saturating_add(SAME_LINE_MS)) as usize;
     }
     total == 0 || starts.is_empty() || near * 10 >= total * 6
 }
@@ -461,6 +522,11 @@ struct CacheFile {
 /// either, the oldest files go first. A word-timed song is about 20 KB, so
 /// the byte budget is the one that binds: roughly three thousand songs.
 pub const CACHE_LIMITS: Limits = Limits { files: 5000, bytes: 64 * 1024 * 1024 };
+/// One track's file is at most this large. A long word-timed song is about
+/// 200 KB; lyrics that come out larger are not written (they are asked for
+/// again next time), and a larger file found in the cache is neither read
+/// nor kept.
+pub const CACHE_ENTRY_BYTES: u64 = 512 * 1024;
 /// A miss is a file this small (`{"version":…,"fetched":…,"lyrics":null}`)
 const MISS_BYTES: u64 = 200;
 /// The cache is tidied when a process first uses it and then every this
@@ -481,7 +547,8 @@ pub struct Limits {
 pub struct Pruned {
     /// Files past their time (a day for a miss, a month for lyrics)
     pub expired: usize,
-    /// Files removed, oldest first, to get under the limits
+    /// Files removed, oldest first, to get under the limits, and files
+    /// over [`CACHE_ENTRY_BYTES`]
     pub evicted: usize,
     pub kept: usize,
     pub kept_bytes: u64,
@@ -514,6 +581,13 @@ pub fn prune(dir: &Path, now: SystemTime, limits: Limits) -> Pruned {
             continue;
         }
         if !name.ends_with(".json") {
+            continue;
+        }
+        // Too large to be one song: nothing reads it
+        if meta.len() > CACHE_ENTRY_BYTES {
+            if std::fs::remove_file(&path).is_ok() {
+                out.evicted += 1;
+            }
             continue;
         }
         let ttl = if meta.len() <= MISS_BYTES { MISS_TTL } else { HIT_TTL };
@@ -603,7 +677,12 @@ impl<S: LyricsSource> Cached<S> {
     }
 
     fn read(&self, query: &TrackQuery) -> Option<Option<Lyrics>> {
-        let bytes = std::fs::read(self.path(query)?).ok()?;
+        let path = self.path(query)?;
+        // Looked at before it is read: a file this large is not one song
+        if std::fs::metadata(&path).ok()?.len() > CACHE_ENTRY_BYTES {
+            return None;
+        }
+        let bytes = std::fs::read(path).ok()?;
         let file: CacheFile = serde_json::from_slice(&bytes).ok()?;
         if file.version != CACHE_VERSION {
             return None;
@@ -616,9 +695,14 @@ impl<S: LyricsSource> Cached<S> {
     fn write(&self, query: &TrackQuery, lyrics: &Option<Lyrics>) {
         let Some(path) = self.path(query) else { return };
         let file = CacheFile { version: CACHE_VERSION, fetched: now_secs(), lyrics: lyrics.clone() };
+        let bytes = serde_json::to_vec(&file).unwrap_or_default();
+        if bytes.len() as u64 > CACHE_ENTRY_BYTES {
+            log::warn!("lyrics cache: {} KB for one track is not kept ({})", bytes.len() / 1024, query.uri);
+            return;
+        }
         let result = std::fs::create_dir_all(&self.dir).and_then(|_| {
             let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec(&file).unwrap_or_default())?;
+            std::fs::write(&tmp, bytes)?;
             std::fs::rename(&tmp, &path)
         });
         if let Err(e) = result {
@@ -851,6 +935,23 @@ mod tests {
     }
 
     #[test]
+    fn a_search_reads_its_first_records_only() {
+        let record = |id: usize| format!(r#"{{"id":{id},"duration":181,"plainLyrics":"Record {id}","syncedLyrics":null}}"#);
+        let reply = |n: usize| -> &'static str { Box::leak(format!("[{}]", (0..n).map(record).collect::<Vec<_>>().join(",")).into_boxed_str()) };
+        let first = |body: &'static str| {
+            let http = FakeHttp { routes: vec![("api/search", 200, body)], ..Default::default() };
+            Lrclib::new(&http, "t").fetch(&query()).unwrap().map(|l| l.lines[0].text.clone())
+        };
+        // Equal records: the last of them wins, so which were read shows
+        assert_eq!(first(reply(3)).as_deref(), Some("Record 2"));
+        assert_eq!(first(reply(SEARCH_RECORDS + 30)).as_deref(), Some(format!("Record {}", SEARCH_RECORDS - 1).as_str()));
+        assert_eq!(first("[]"), None);
+        // What follows the records that are read still has to be JSON
+        let http = FakeHttp { routes: vec![("api/search", 200, "[{},")], ..Default::default() };
+        assert!(Lrclib::new(&http, "t").fetch(&query()).is_err());
+    }
+
+    #[test]
     fn lrclib_plain_instrumental_and_nothing() {
         let plain = FakeHttp { routes: vec![("api/get", 200, r#"{"duration":181,"instrumental":false,"plainLyrics":"One\nTwo","syncedLyrics":null}"#)], ..Default::default() };
         assert_eq!(Lrclib::new(&plain, "t").fetch(&query()).unwrap().unwrap().sync, SyncKind::Unsynced);
@@ -1042,6 +1143,130 @@ mod tests {
         assert_eq!(cached.at_hand(&other), Some(None));
         // A chain of network sources has nothing at hand
         assert!(Chain::new(Vec::new()).at_hand(&query()).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_reply_over_the_limit_is_no_lyrics_and_is_remembered() {
+        // Valid JSON, and too long to be a song's record
+        let long: &'static str = Box::leak(format!(r#"{{"duration":181,"plainLyrics":"{}"}}"#, "la ".repeat(MAX_BODY as usize / 3 + 1)).into_boxed_str());
+        assert!(long.len() as u64 > MAX_BODY);
+        let dir = scratch_dir("too-large");
+        for route in ["api/get", "api/search"] {
+            let http = FakeHttp { routes: vec![(route, 200, long)], ..Default::default() };
+            let track = TrackQuery { uri: format!("spotify:track:{}", route.replace('/', "")), ..query() };
+            let cached = Cached::new(Lrclib::new(&http, "t"), &dir);
+            assert!(cached.fetch(&track).unwrap().is_none(), "{route}: an answer, not an error");
+            let asked = http.asked.lock().unwrap().len();
+            // The second time nobody is asked: the miss was written down
+            assert!(cached.fetch(&track).unwrap().is_none());
+            assert_eq!(cached.at_hand(&track), Some(None));
+            assert_eq!(http.asked.lock().unwrap().len(), asked, "{route}: downloaded again");
+        }
+        // The same from Spotify, whichever way the body came
+        let calls = AtomicUsize::new(0);
+        let api = |_: &str| -> Result<Option<Vec<u8>>> {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(vec![b' '; MAX_BODY as usize + 1]))
+        };
+        let cached = Cached::new(Spotify(api), &dir);
+        let track = TrackQuery { uri: "spotify:track:fromspotify".into(), ..query() };
+        assert!(cached.fetch(&track).unwrap().is_none());
+        assert!(cached.fetch(&track).unwrap().is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // For Spotify the limit is a document's; a reply of exactly that
+        // is still read (and here, is not JSON)
+        let api = |_: &str| -> Result<Option<Vec<u8>>> { Ok(Some(vec![b' '; crate::limits::DOC_BYTES + 1])) };
+        assert!(Spotify(api).fetch(&query()).unwrap().is_none());
+        let api = |_: &str| -> Result<Option<Vec<u8>>> { Ok(Some(vec![b' '; crate::limits::DOC_BYTES])) };
+        assert!(Spotify(api).fetch(&query()).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_worst_record_is_answered_within_the_bound() {
+        // Everything one reply can hold at once: a word-timed lyricsfile
+        // with as much structure as is read, every line of it past the end
+        // of the track, so the synced text is read as well, and that is one
+        // line of 300 words under 32 stamps for as long as it may go on
+        let file = format!("lines:\n- text: a\n  start_ms: 900000\n  words:\n{}", "  - {text: a, start_ms: 900000}\n".repeat(crate::limits::LYRICSFILE_MARKS / 7 - 8));
+        let stamped = format!("{}{}\n", "[1:1]".repeat(crate::limits::STAMPS_PER_LINE), "a ".repeat(crate::limits::WORDS_PER_LINE));
+        let synced = stamped.repeat((crate::limits::DOC_BYTES - 1024) / stamped.len());
+        let plain = "la ".repeat(130_000);
+        let record = serde_json::json!({"duration": 181, "hasWordSync": true, "lyricsfile": file, "syncedLyrics": synced, "plainLyrics": plain}).to_string();
+        assert!(record.len() as u64 > MAX_BODY * 3 / 4 && record.len() as u64 <= MAX_BODY, "{} KB", record.len() / 1024);
+        assert_eq!(crate::lyricsfile::parse(&file, "t").unwrap().sync, SyncKind::Word, "the lyricsfile is read");
+        let http = FakeHttp { routes: vec![("api/get", 200, Box::leak(record.into_boxed_str()))], ..Default::default() };
+        let source = Lrclib::new(&http, "t");
+
+        // 50 ms in a release build, ten times that in a debug one; the
+        // quickest of three runs, since tests share the machine
+        let bound = Duration::from_millis(if cfg!(debug_assertions) { 500 } else { 50 });
+        let mut quickest = Duration::MAX;
+        for _ in 0..3 {
+            let started = Instant::now();
+            let lyrics = source.fetch(&query()).unwrap().expect("the synced text");
+            quickest = quickest.min(started.elapsed());
+            let words: usize = lyrics.lines.iter().map(|l| l.words.len()).sum();
+            assert!(lyrics.lines.len() <= crate::limits::LINES && words <= crate::limits::WORDS, "{} lines, {words} words", lyrics.lines.len());
+            assert_eq!(words, crate::limits::WORDS / crate::limits::WORDS_PER_LINE * crate::limits::WORDS_PER_LINE);
+        }
+        println!("the worst record: {quickest:?}");
+        assert!(quickest <= bound, "took {quickest:?}");
+    }
+
+    /// Lyrics of `lines` lines of ten words
+    fn song(lines: usize) -> Lyrics {
+        let mut raw = crate::assemble::Raw::new(SyncKind::Line, "x");
+        raw.lines = (0..lines as u32).map(|i| crate::assemble::RawLine { start: Some(i * 3000), text: "one two three four five six seven eight nine ten".into(), ..Default::default() }).collect();
+        assemble(raw, None)
+    }
+
+    struct Has(Lyrics, Arc<AtomicUsize>);
+
+    impl LyricsSource for Has {
+        fn name(&self) -> &str {
+            "has"
+        }
+        fn fetch(&self, _: &TrackQuery) -> Result<Option<Lyrics>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(self.0.clone()))
+        }
+    }
+
+    #[test]
+    fn lyrics_too_large_for_one_file_are_not_cached() {
+        let dir = scratch_dir("entry-size");
+        let calls = Arc::new(AtomicUsize::new(0));
+        // A long song is kept: 300 lines of ten words
+        let long = song(300);
+        let cached = Cached::new(Has(long.clone(), calls.clone()), &dir);
+        assert_eq!(cached.fetch(&query()).unwrap().as_ref(), Some(&long));
+        let size = std::fs::metadata(dir.join("0abcDEF123.json")).unwrap().len();
+        assert!(size > 100 * 1024 && size <= CACHE_ENTRY_BYTES, "{size}");
+        assert_eq!(cached.at_hand(&query()), Some(Some(long)));
+
+        // As much as a song may hold is past what one file may: handed on, not written
+        let huge = song(crate::limits::LINES);
+        assert!(serde_json::to_vec(&huge).unwrap().len() as u64 > CACHE_ENTRY_BYTES);
+        let other = TrackQuery { uri: "spotify:track:huge1".into(), ..query() };
+        let cached = Cached::new(Has(huge.clone(), calls.clone()), &dir);
+        assert_eq!(cached.fetch(&other).unwrap().as_ref(), Some(&huge));
+        assert!(!dir.join("huge1.json").exists() && !dir.join("huge1.json.tmp").exists());
+        assert!(cached.at_hand(&other).is_none());
+
+        // A file that large left by an earlier version is not read, and the
+        // next tidy removes it whatever its age
+        let left = dir.join("huge1.json");
+        std::fs::write(&left, serde_json::to_vec(&CacheFile { version: CACHE_VERSION, fetched: now_secs(), lyrics: Some(huge) }).unwrap()).unwrap();
+        assert!(cached.at_hand(&other).is_none());
+        let before = calls.load(Ordering::SeqCst);
+        cached.fetch(&other).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1, "asked again, not read back");
+        std::fs::write(&left, vec![b' '; CACHE_ENTRY_BYTES as usize + 1]).unwrap();
+        let done = prune(&dir, SystemTime::now(), CACHE_LIMITS);
+        assert_eq!((done.evicted, done.kept), (1, 1));
+        assert!(!left.exists() && dir.join("0abcDEF123.json").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 
