@@ -132,6 +132,7 @@ impl MarkifyApp {
         self.search.focused = self.search.input.read(cx).focus_handle(cx).is_focused(window);
         // The cards are noted again as they're drawn
         self.cards.clear();
+        self.cards_above = 0;
         match (&self.page, self.route.clone()) {
             (Page::Loading, route) => self.render_page_loading(matches!(route, Route::Artist(_))),
             (Page::Failed(problem), _) => {
@@ -1032,6 +1033,8 @@ impl MarkifyApp {
             header.push(self.shelf_title("search-library", "In your library", None, cx));
             header.push(self.tiles("search-local", local.into_iter().take(8).collect(), cx));
         }
+        // The tiles come before the songs; the cards after them
+        self.cards_above = self.cards.len();
         if let Some(problem) = self.search.problem.clone().filter(|_| !query.is_empty()) {
             // What's in the library still shows; the catalog part says why it's missing
             let line = div()
@@ -1137,7 +1140,7 @@ impl MarkifyApp {
         self.cards.push(route.clone());
         // Cards have the keys only on a page without song rows (j/k walk
         // those otherwise): no ghost highlight once a search's songs land
-        let on = card_has_keys(self.card_cursor, k, self.area == Area::Page, self.page_track_count());
+        let on = card_has_keys(self.card_cursor, k, self.area == Area::Page, self.rows_hold_keys());
         if !on {
             return (false, None);
         }
@@ -1341,9 +1344,43 @@ pub fn word_marks(words: &[String], text: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// Whether card `k` wears the keyboard's cursor
-pub(crate) fn card_has_keys(cursor: Option<usize>, k: usize, on_page: bool, song_rows: usize) -> bool {
-    cursor == Some(k) && on_page && song_rows == 0
+/// Whether card `k` wears the keyboard's cursor (not while a song row
+/// holds it)
+pub(crate) fn card_has_keys(cursor: Option<usize>, k: usize, on_page: bool, rows_hold: bool) -> bool {
+    cursor == Some(k) && on_page && !rows_hold
+}
+
+/// Where j / k goes on a page whose cards follow its song rows (Search)
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Walk {
+    /// Among the rows, as on any page
+    Rows,
+    /// Back up from the first card onto this row
+    Row(usize),
+    Card(usize),
+}
+
+/// `cards` in all, the first `above` drawn above the rows (Search's "In
+/// your library" tiles) and the rest below; `row` is the row cursor,
+/// `card` the card cursor when no row has it. Down from the last song
+/// goes into the cards below, up from the first into those above.
+pub(crate) fn walk(rows: usize, above: usize, cards: usize, row: Option<usize>, card: Option<usize>, delta: i32) -> Walk {
+    let above = above.min(cards);
+    match (card, row) {
+        // Above the songs: back down onto the first one past the last tile
+        (Some(k), _) if k < above => match k as i64 + delta as i64 {
+            next if next >= above as i64 && rows > 0 => Walk::Row(0),
+            next => Walk::Card(next.clamp(0, above as i64 - 1) as usize),
+        },
+        // Below them: back up onto the last one past the first card
+        (Some(k), _) => match k as i64 + delta as i64 {
+            next if next < above as i64 && rows > 0 => Walk::Row(rows - 1),
+            next => Walk::Card(next.clamp(above as i64, cards as i64 - 1) as usize),
+        },
+        (None, Some(i)) if delta > 0 && i + 1 >= rows && cards > above => Walk::Card(above),
+        (None, Some(0)) if delta < 0 && above > 0 => Walk::Card(above - 1),
+        _ => Walk::Rows,
+    }
 }
 
 /// An empty playlist from the mirror while Spotify can't be asked: why
@@ -1361,10 +1398,32 @@ mod tests {
     #[test]
     fn a_card_cursor_goes_dark_once_song_rows_have_the_keys() {
         use super::card_has_keys;
-        assert!(card_has_keys(Some(0), 0, true, 0));
-        assert!(!card_has_keys(Some(0), 0, true, 12), "a search's songs landed under a card cursor");
-        assert!(!card_has_keys(Some(0), 0, false, 0), "the queue has the keys");
-        assert!(!card_has_keys(Some(1), 0, true, 0));
+        assert!(card_has_keys(Some(0), 0, true, false));
+        assert!(!card_has_keys(Some(0), 0, true, true), "a song row has the cursor");
+        assert!(!card_has_keys(Some(0), 0, false, false), "the queue has the keys");
+        assert!(!card_has_keys(Some(1), 0, true, false));
+    }
+
+    #[test]
+    fn search_walks_from_its_songs_into_its_cards_and_back() {
+        use super::{walk, Walk};
+        // 3 songs, 4 cards below them
+        assert_eq!(walk(3, 0, 4, Some(1), None, 1), Walk::Rows, "among the songs");
+        assert_eq!(walk(3, 0, 4, Some(2), None, 1), Walk::Card(0), "past the last song: the first card");
+        assert_eq!(walk(3, 0, 4, None, Some(0), 1), Walk::Card(1));
+        assert_eq!(walk(3, 0, 4, None, Some(3), 1), Walk::Card(3), "stops at the last card");
+        assert_eq!(walk(3, 0, 4, None, Some(2), -1), Walk::Card(1));
+        assert_eq!(walk(3, 0, 4, None, Some(0), -1), Walk::Row(2), "up from the first card: the last song");
+        assert_eq!(walk(3, 0, 0, Some(2), None, 1), Walk::Rows, "no cards: stay on the songs");
+        assert_eq!(walk(3, 0, 4, Some(0), None, -1), Walk::Rows, "nothing above: stay on the first song");
+        // Two library tiles above the 3 songs, 4 cards below
+        assert_eq!(walk(3, 2, 6, Some(0), None, -1), Walk::Card(1), "up from the first song: the last tile");
+        assert_eq!(walk(3, 2, 6, None, Some(1), -1), Walk::Card(0));
+        assert_eq!(walk(3, 2, 6, None, Some(0), -1), Walk::Card(0), "stops at the first tile");
+        assert_eq!(walk(3, 2, 6, None, Some(1), 1), Walk::Row(0), "down from the last tile: the first song");
+        assert_eq!(walk(3, 2, 6, Some(2), None, 1), Walk::Card(2), "past the last song: the first card below");
+        assert_eq!(walk(3, 2, 6, None, Some(2), -1), Walk::Row(2));
+        assert_eq!(walk(3, 2, 2, Some(2), None, 1), Walk::Rows, "tiles only: down stays on the songs");
     }
 
     #[test]

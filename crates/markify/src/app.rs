@@ -170,6 +170,8 @@ pub struct MarkifyApp {
     pub cards: Vec<Route>,
     /// The keyboard's card, an index into `cards`
     pub card_cursor: Option<usize>,
+    /// How many of `cards` are drawn above the song rows (Search's tiles)
+    pub cards_above: usize,
     /// The cursor just moved by key: its card scrolls into view once drawn
     pub card_scroll: std::rc::Rc<std::cell::Cell<bool>>,
     pub page: Page,
@@ -328,6 +330,7 @@ impl MarkifyApp {
             key_anchor: Default::default(),
             cards: Vec::new(),
             card_cursor: None,
+            cards_above: 0,
             card_scroll: Default::default(),
             page: Page::Static,
             page_seq: 0,
@@ -1026,6 +1029,27 @@ impl MarkifyApp {
             (Route::Search, _) => Some((None, self.search_tracks().1)).filter(|(_, t)| !t.is_empty()),
             _ => None,
         }
+    }
+
+    /// Search lists cards (albums, artists, playlists) after its songs, and
+    /// j / k walks on from the last song into them
+    pub fn cards_follow_rows(&self) -> bool {
+        matches!(self.route, Route::Search)
+    }
+
+    /// A song row has the keyboard's cursor: elsewhere on the page the
+    /// card cursor goes dark (pages with songs and no walk into their cards
+    /// keep the keys on the songs)
+    pub fn rows_hold_keys(&self) -> bool {
+        self.page_track_count() > 0 && !(self.cards_follow_rows() && self.sel.cursor.is_none())
+    }
+
+    /// The card the keyboard is on, when one is
+    pub fn keyed_card(&self) -> Option<Route> {
+        if self.rows_hold_keys() {
+            return None;
+        }
+        self.card_cursor.and_then(|k| self.cards.get(k).cloned())
     }
 
     /// How many tracks `page_tracks` would give, without copying them

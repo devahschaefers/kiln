@@ -655,6 +655,27 @@ impl MarkifyApp {
                     self.step_card(delta, cx);
                     return;
                 }
+                // Search: on from the last song into the cards below, and back
+                if self.cards_follow_rows() && !extend {
+                    let card = self.card_cursor.filter(|_| self.sel.cursor.is_none());
+                    match crate::views::pages::walk(n, self.cards_above, self.cards.len(), self.sel.cursor, card, delta) {
+                        crate::views::pages::Walk::Card(k) => {
+                            self.sel.clear();
+                            self.card_cursor = Some(k);
+                            self.card_scroll.set(true);
+                            cx.notify();
+                            return;
+                        }
+                        crate::views::pages::Walk::Row(i) => {
+                            self.card_cursor = None;
+                            self.sel.single(i);
+                            self.scroll.scroll_to_item(self.rows_start + i);
+                            cx.notify();
+                            return;
+                        }
+                        crate::views::pages::Walk::Rows => {}
+                    }
+                }
                 self.sel.step(delta, n, extend);
                 if let Some(c) = self.sel.cursor {
                     self.scroll.scroll_to_item(self.rows_start + c);
@@ -738,15 +759,14 @@ impl MarkifyApp {
                 Placement::Last => self.move_queue_rows(false, cx),
             },
             _ => {
-                // A card has the cursor (Home, Library): ↩ opens it, ⌥↩ / ⇧↩ queue it
-                if self.page_track_count() == 0 {
-                    if let Some(route) = self.card_cursor.and_then(|k| self.cards.get(k).cloned()) {
-                        match placement {
-                            Placement::Now => self.navigate(route, cx),
-                            p => self.place_collection(route, p, cx),
-                        }
-                        return;
+                // A card has the cursor (Home, Library, Search's cards): ↩
+                // opens it, ⌥↩ / ⇧↩ queue it
+                if let Some(route) = self.keyed_card() {
+                    match placement {
+                        Placement::Now => self.navigate(route, cx),
+                        p => self.place_collection(route, p, cx),
                     }
+                    return;
                 }
                 if self.sel.cursor.is_none() {
                     // No row picked on an album, playlist or artist page:
@@ -794,7 +814,7 @@ impl MarkifyApp {
         let b = self.key_anchor.get();
         let at = point(b.origin.x + px(48.), b.origin.y + b.size.height - px(4.));
         let on_queue = self.area == Area::Queue && self.queue_open;
-        let target = menu_target(on_queue, self.queue_sel.cursor, self.sel.cursor, self.page_track_count(), self.card_cursor);
+        let target = menu_target(on_queue, self.queue_sel.cursor, self.sel.cursor, self.page_track_count(), self.card_cursor.filter(|_| !self.rows_hold_keys()));
         match target {
             Some(MenuTarget::Queued(i)) => self.queue_menu(i, at, cx),
             Some(MenuTarget::Row(i)) => self.row_menu(i, at, cx),
