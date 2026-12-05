@@ -146,7 +146,12 @@ impl MarkifyApp {
                     if let Some(p) = &self.palette {
                         let input = p.input.clone();
                         let q = arg.to_string();
-                        input.update(cx, |s, cx| s.set_value(q, window, cx));
+                        input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                        // set_value doesn't emit a change: tell the palette too
+                        if let Some(p) = self.palette.as_mut() {
+                            p.query = q;
+                            p.selected = 0;
+                        }
                     }
                 }
             }
@@ -178,9 +183,10 @@ impl MarkifyApp {
                 for k in arg.split_whitespace() {
                     let k: &'static str = Box::leak(k.to_string().into_boxed_str());
                     match Keystroke::parse(k) {
-                        Ok(ks) => {
+                        // After this update: the key's action updates the app again
+                        Ok(ks) => window.defer(cx, move |window, cx| {
                             window.dispatch_keystroke(ks, cx);
-                        }
+                        }),
                         Err(e) => log::warn!("MARKIFY_OPEN keys: {k}: {e}"),
                     }
                 }
