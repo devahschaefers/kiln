@@ -41,6 +41,9 @@ pub type MenuAction = Rc<dyn Fn(&mut MarkifyApp, &mut Window, &mut Context<Marki
 pub enum MenuEntry {
     /// Label, key hint, what it does
     Item(String, Option<&'static str>, MenuAction),
+    /// One of a set of choices (a sort order): label, chosen, what it does.
+    /// The chosen one carries a check in a fixed column
+    Choice(String, bool, MenuAction),
     Separator,
 }
 

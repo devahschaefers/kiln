@@ -138,6 +138,22 @@ impl MarkifyApp {
                         .children(hint.map(key_hint)),
                     )
                 }
+                MenuEntry::Choice(label, chosen, action) => {
+                    let action = action.clone();
+                    panel.child(
+                        popover_item(
+                            ("ctx", i),
+                            false,
+                            Box::new(cx.listener(move |this, _, window, cx| {
+                                this.context_menu = None;
+                                action(this, window, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(div().flex_none().w(px(16.)).when(*chosen, |d| d.child(check())))
+                        .child(div().flex_1().child(label.clone())),
+                    )
+                }
             };
         }
         Some(deferred(anchored().position(menu.position).snap_to_window_with_margin(px(8.)).child(panel)).with_priority(2).into_any_element())
