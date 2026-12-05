@@ -42,7 +42,7 @@ Still open:
 - Search icon in the accent while the field has focus (Neon P2-10). `render_search` gets no `Window`, so the focus check needs plumbing.
 - Setup page controls ("Add key", "Pair") once Soloist's real steps are known (Opus P1-10, the owner's question 3).
 - Queue rows: Neon's note that a mouse-played row keeps its cursor slab. Music.app does the same (the clicked row stays selected), so left as is.
-- Seek preview on hover (Neon delight 1): a ghost bar to the pointer and a time chip.
+- ~~Seek preview on hover (Neon delight 1).~~ Done: a ghost bar to the pointer, and the left clock reads the pointer's time. A floating time chip ran into the transport, so there isn't one.
 
 ## Library mirror (wired 2026-12-05, library 9bb58af)
 

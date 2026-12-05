@@ -130,6 +130,9 @@ pub struct MarkifyApp {
     pub sync_status: Option<String>,
     /// The bar's seek or volume line being dragged, and where it's at
     pub sliding: Option<(Slider, f32)>,
+    /// Where the pointer rests over the seek line (0 to 1): a ghost to there
+    /// and the time it would seek to
+    pub seek_hover: Option<f32>,
     pub page: Page,
     page_seq: u64,
     /// Selection in the page's track list
@@ -264,6 +267,7 @@ impl MarkifyApp {
             sync: None,
             sync_status: None,
             sliding: None,
+            seek_hover: None,
             page: Page::Static,
             page_seq: 0,
             sel: Selection::default(),

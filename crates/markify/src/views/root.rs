@@ -564,7 +564,17 @@ impl MarkifyApp {
                     // Nothing loaded: no empty track, and out of the flow so
                     // the buttons sit on the bar's centre line
                     .when(!has_track, |d| d.invisible().absolute())
-                    .child(div().w(px(40.)).flex().justify_end().child(if has_track { fmt_duration(position) } else { String::new() }))
+                    // Resting over the line, the clock reads where a click lands
+                    .child({
+                        let hover = self.seek_hover.filter(|_| scrub.is_none() && has_track);
+                        let shown = hover.map(|f| (f * duration as f32) as u64).unwrap_or(position);
+                        div()
+                            .w(px(40.))
+                            .flex()
+                            .justify_end()
+                            .when(hover.is_some(), |d| d.text_color(c(INK)))
+                            .child(if has_track { fmt_duration(shown) } else { String::new() })
+                    })
                     .child(
                         div()
                             .id("bar-progress")
@@ -588,11 +598,29 @@ impl MarkifyApp {
                                 false,
                                 scrub.is_some(),
                             ))
+                            .children(self.seek_ghost(scrub, now.fraction()))
                             .child(bounds_probe(self.progress_bounds.clone()))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, ev: &MouseDownEvent, _, cx| this.slide_to(Slider::Progress, ev.position.x, cx)),
-                            ),
+                            )
+                            // Resting over the line: where a click would land
+                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                                let b = this.progress_bounds.get();
+                                if b.size.width <= px(0.) || this.now.track.is_none() {
+                                    return;
+                                }
+                                let f = ((ev.position.x - b.origin.x) / b.size.width).clamp(0., 1.);
+                                if this.seek_hover.is_none_or(|h| (h - f).abs() > 0.001) {
+                                    this.seek_hover = Some(f);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if !hovered && this.seek_hover.take().is_some() {
+                                    cx.notify();
+                                }
+                            })),
                     )
                     .child(div().w(px(40.)).child(if has_track { fmt_duration(duration) } else { String::new() })),
             );
@@ -868,6 +896,25 @@ impl MarkifyApp {
     }
 
     /// What the queue calls the context it's playing from
+    /// Over the seek line: a faint ghost from the fill to the pointer (the
+    /// clock on the left reads the pointer's time meanwhile)
+    fn seek_ghost(&self, scrub: Option<f32>, played: f32) -> Option<AnyElement> {
+        let f = self.seek_hover.filter(|_| scrub.is_none())?;
+        let width = f32::from(self.progress_bounds.get().size.width);
+        // Only ahead of the fill: behind it the line is already lit
+        (width > 0. && f > played).then(|| {
+            div()
+                .absolute()
+                .left(px(played * width))
+                .w(px((f - played) * width))
+                .top(px(5.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(ca(INK, 0.22))
+                .into_any_element()
+        })
+    }
+
     /// "+N" over the queue button for a moment after songs are queued with
     /// the panel shut: it rises 14 pt and fades out
     fn queued_bubble(&self) -> Option<AnyElement> {
