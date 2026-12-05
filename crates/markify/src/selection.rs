@@ -4,6 +4,12 @@
 
 use std::collections::BTreeSet;
 
+/// Where `key` sits in a list that changed under a cursor
+pub fn position_of<'a>(keys: impl IntoIterator<Item = &'a str>, key: Option<&str>) -> Option<usize> {
+    let key = key?;
+    keys.into_iter().position(|k| k == key)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Selection {
     pub cursor: Option<usize>,
@@ -127,6 +133,18 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::Selection;
+
+    #[test]
+    fn a_cursor_follows_its_song_when_the_list_shifts() {
+        use super::position_of;
+        // Spotify's songs listed; then the library's land on top of them
+        let before = ["s:a", "s:b", "s:c"];
+        let after = ["s:mine1", "s:mine2", "s:a", "s:b", "s:c"];
+        let at = before.get(1).copied();
+        assert_eq!(position_of(after, at), Some(3), "still on s:b, not on whatever is at row 1");
+        assert_eq!(position_of(["s:x"], at), None, "gone: no cursor rather than a wrong one");
+        assert_eq!(position_of(after, None), None);
+    }
 
     #[::core::prelude::v1::test]
     fn clicks() {

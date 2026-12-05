@@ -771,6 +771,10 @@ impl MarkifyApp {
             cx.notify();
             return;
         }
+        // The last query's library songs would list under this one, and a
+        // cursor on them would point at a different song once they go
+        self.search.mine = None;
+        self.sel.clear();
         // The library first: local, so it lands before Spotify answers
         if let Some(m) = self.mirror.as_ref().map(|m| m.source.clone()) {
             let q = query.clone();
@@ -779,7 +783,9 @@ impl MarkifyApp {
                 let mine = local.await;
                 this.update(cx, |this, cx| {
                     if this.search.seq == seq {
+                        let at = this.search_cursor_uri();
                         this.search.mine = mine;
+                        this.keep_search_cursor(at);
                         cx.notify();
                     }
                 })
@@ -795,6 +801,7 @@ impl MarkifyApp {
                 if this.search.seq != seq {
                     return;
                 }
+                let at = this.search_cursor_uri();
                 this.search.loading = false;
                 match result {
                     Ok(r) => {
@@ -806,7 +813,8 @@ impl MarkifyApp {
                         this.search.problem = Some(Problem::classify(&e));
                     }
                 }
-                this.sel.clear();
+                // The list grew or reordered under the cursor: keep it on its song
+                this.keep_search_cursor(at);
                 cx.notify();
             })
             .ok();
@@ -913,6 +921,22 @@ impl MarkifyApp {
 
     pub fn send(&self, command: Command) {
         self.player.send(command);
+    }
+
+    /// The song the search page's cursor is on
+    fn search_cursor_uri(&self) -> Option<String> {
+        let c = self.sel.cursor?;
+        self.search_tracks().1.get(c).map(|t| t.uri.clone())
+    }
+
+    /// Put the search cursor back on `uri` in the list as it is now (or
+    /// drop it if the song's gone), so ↩ plays what it showed
+    fn keep_search_cursor(&mut self, uri: Option<String>) {
+        let list = self.search_tracks().1;
+        match crate::selection::position_of(list.iter().map(|t| t.uri.as_str()), uri.as_deref()) {
+            Some(i) => self.sel.single(i),
+            None => self.sel.clear(),
+        }
     }
 
     /// The songs a search lists: the owner's liked songs that match first

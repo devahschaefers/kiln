@@ -63,6 +63,15 @@ impl Palette {
     }
 }
 
+/// What a palette row is, for finding it again in a list that changed
+fn palette_key(item: &PaletteItem) -> String {
+    match (&item.track, &item.route) {
+        (Some(t), _) => t.uri.clone(),
+        (None, Some(r)) => format!("{r:?}"),
+        (None, None) => format!("{}:{}", item.kind, item.title),
+    }
+}
+
 /// The context entry that stands for `placement` (looked up by its tag,
 /// never by its position: the queue's list leads with "Play now")
 fn placed<T>(entries: Vec<(Option<Placement>, T)>, placement: Placement) -> Option<T> {
@@ -146,15 +155,26 @@ impl MarkifyApp {
         let Some(p) = self.palette.as_mut() else { return };
         p.query = query.clone();
         p.selected = 0;
+        // The last query's songs don't belong under this one
+        p.songs.clear();
         p._search = mirror.map(|m| {
             let task = cx.background_executor().spawn(async move { m.search_songs(&query, PALETTE_SONGS).unwrap_or_default() });
             cx.spawn(async move |this, cx| {
                 let songs = task.await;
                 this.update(cx, |this, cx| {
+                    let Some(query) = this.palette.as_ref().map(|p| p.query.clone()) else { return };
+                    // Keep the highlight on the row it was on as the songs land
+                    let keys = |this: &MarkifyApp| this.palette_results(&query).iter().map(|r| palette_key(&r.item)).collect::<Vec<_>>();
+                    let before = keys(this);
+                    let at = this.palette.as_ref().and_then(|p| before.get(p.selected).cloned());
                     if let Some(p) = this.palette.as_mut() {
                         p.songs = songs;
-                        cx.notify();
                     }
+                    let after = keys(this);
+                    if let Some(p) = this.palette.as_mut() {
+                        p.selected = crate::selection::position_of(after.iter().map(String::as_str), at.as_deref()).unwrap_or(0);
+                    }
+                    cx.notify();
                 })
                 .ok();
             })
