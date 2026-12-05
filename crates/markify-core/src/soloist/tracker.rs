@@ -87,6 +87,11 @@ impl Tracker {
         self.status
     }
 
+    /// The track Markify wants playing
+    pub fn wanted(&self) -> Option<&str> {
+        self.want.as_ref().map(|w| w.uri.as_str())
+    }
+
     /// What Soloist is playing now
     pub fn item(&self) -> Option<&str> {
         self.item.as_deref()
