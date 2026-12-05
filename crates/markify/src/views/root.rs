@@ -234,8 +234,9 @@ impl MarkifyApp {
         let mut playlists: Vec<AnyElement> = Vec::new();
         {
             let active = route == Route::Playlist(LIKED_SONGS.into());
+            let cover = self.liked_cover(26., cx).0;
             playlists.push(
-                liked_row(active)
+                liked_row(active, cover)
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Playlist(LIKED_SONGS.into()), cx)))
                     .into_any_element(),
             );
@@ -803,8 +804,8 @@ impl MarkifyApp {
     }
 }
 
-/// Liked Songs in the sidebar: the accent tile and a heart
-fn liked_row(active: bool) -> Stateful<Div> {
+/// Liked Songs in the sidebar, with its cover (the same mosaic as everywhere)
+fn liked_row(active: bool, cover: AnyElement) -> Stateful<Div> {
     div()
         .id("sidebar-liked")
         .flex()
@@ -817,11 +818,12 @@ fn liked_row(active: bool) -> Stateful<Div> {
         .text_size(px(13.5))
         .when(active, |d| d.bg(c(HOVER)))
         .hover(|s| s.bg(c(HOVER)))
-        .child(liked_art(26.))
+        .child(cover)
         .child(div().flex_1().min_w_0().truncate().text_color(c(if active { INK } else { MUTED })).child("Liked Songs"))
 }
 
-/// The Liked Songs cover: a blue tile with a heart, at any size
+/// The Liked Songs placeholder: a blue tile with a heart, for while there
+/// aren't four liked covers yet (empty, or still loading)
 pub fn liked_art(size: f32) -> Div {
     div()
         .flex_none()
@@ -836,9 +838,10 @@ pub fn liked_art(size: f32) -> Div {
 
 impl MarkifyApp {
     /// Liked Songs' cover: the four latest liked songs' covers as a 2×2
-    /// mosaic, so it changes as the owner's taste does. The heart tile stands
-    /// in at small sizes and until there are four covers. Returns the
-    /// mosaic's color too (for the page's wash).
+    /// mosaic, so it changes as the owner's taste does, at every size (the
+    /// sidebar, lists, ⌘K, cards, the header). The heart tile stands in until
+    /// there are four covers; the heart disc rides on it from 120 pt up.
+    /// Returns the mosaic's color too (for the page's wash).
     pub fn liked_cover(&mut self, size: f32, cx: &mut Context<Self>) -> (AnyElement, Option<u32>) {
         let mut arts: Vec<Art> = Vec::new();
         for t in &self.library.liked {
@@ -849,7 +852,7 @@ impl MarkifyApp {
                 }
             }
         }
-        if size < 64. || arts.len() < 4 {
+        if arts.len() < 4 {
             return (liked_art(size).into_any_element(), None);
         }
         let half = size / 2.;

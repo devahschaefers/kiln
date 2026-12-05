@@ -404,7 +404,7 @@ impl MarkifyApp {
                         artwork(image, color, 28.).into_any_element()
                     }
                 }
-                (None, "Playlist") => crate::views::root::liked_art(28.).into_any_element(),
+                (None, "Playlist") => self.liked_cover(28., cx).0,
                 (None, _) => div()
                     .flex_none()
                     .size(px(28.))
