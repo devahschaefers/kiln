@@ -799,6 +799,19 @@ impl<'a> Syncer<'a> {
             &st.skipped.to_string(),
         )?;
         tx.commit()?;
+        // A resumed read keeps what it stored before the pause, including items
+        // removed since; find those the cheap way
+        let expected = total.saturating_sub(st.skipped);
+        if self.local_count(kind)? > expected {
+            self.reconcile(kind, expected)?;
+        }
+        let local = self.local_count(kind)?;
+        if local != expected {
+            self.report.warnings.push(format!(
+                "{}: {local} stored after a full read, Spotify says {expected}",
+                kind.key()
+            ));
+        }
         Ok(())
     }
 
@@ -810,7 +823,15 @@ impl<'a> Syncer<'a> {
     /// item by item.
     fn reconcile(&mut self, kind: Saved, total: u32) -> Result<()> {
         let ps = self.opts.page_size.max(1);
-        let budget = 12.max(total / ps / 2);
+        // Never spend more than a full read would; if bisecting each removal
+        // (~log2(pages) probes plus a leaf) is likely to cost more, don't start
+        let pages = total.div_ceil(ps).max(1);
+        let removed = self.local_count(kind)?.saturating_sub(total);
+        let per_removal = pages.ilog2() + 2;
+        if removed.saturating_mul(per_removal) > pages {
+            return Ok(());
+        }
+        let budget = pages;
         let start = self.report.requests;
         let mut stack = vec![(
             Boundary {

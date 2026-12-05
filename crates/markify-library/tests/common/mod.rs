@@ -16,7 +16,8 @@ pub fn opts(now: Millis) -> SyncOptions {
 }
 
 pub fn sync(lib: &mut Library, api: &FakeSpotify, now: Millis) -> SyncReport {
-    lib.sync(&FakeSource(api), &opts(now), &mut |_| {}).expect("sync")
+    lib.sync(&FakeSource(api), &opts(now), &mut |_| {})
+        .expect("sync")
 }
 
 pub fn small_spec(tracks: usize, seed: u64) -> SyntheticSpec {
@@ -38,7 +39,10 @@ pub fn fake(tracks: usize, seed: u64) -> FakeSpotify {
 
 /// Requests whose path starts with `prefix`
 pub fn count(api: &FakeSpotify, prefix: &str) -> usize {
-    api.requests().iter().filter(|r| r.starts_with(prefix)).count()
+    api.requests()
+        .iter()
+        .filter(|r| r.starts_with(prefix))
+        .count()
 }
 
 /// The store holds exactly what the fake API serves
@@ -52,7 +56,11 @@ pub fn assert_mirrors(lib: &Library, api: &FakeSpotify) {
         .into_iter()
         .map(|t| t.uri)
         .collect();
-    let expected: Vec<String> = remote.liked.iter().map(|(id, _)| format!("spotify:track:{id}")).collect();
+    let expected: Vec<String> = remote
+        .liked
+        .iter()
+        .map(|(id, _)| format!("spotify:track:{id}"))
+        .collect();
     assert_eq!(liked.len(), expected.len(), "liked count");
     assert_eq!(liked, expected, "liked order");
     for (t, (_, at)) in lib
@@ -65,37 +73,66 @@ pub fn assert_mirrors(lib: &Library, api: &FakeSpotify) {
     }
 
     // Saved albums, in order
-    let saved: Vec<String> =
-        lib.saved_albums(AlbumSort::DateAdded, 0, 100_000).unwrap().into_iter().map(|a| a.uri).collect();
-    let expected: Vec<String> = remote.saved_albums.iter().map(|(id, _)| format!("spotify:album:{id}")).collect();
+    let saved: Vec<String> = lib
+        .saved_albums(AlbumSort::DateAdded, 0, 100_000)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.uri)
+        .collect();
+    let expected: Vec<String> = remote
+        .saved_albums
+        .iter()
+        .map(|(id, _)| format!("spotify:album:{id}"))
+        .collect();
     assert_eq!(saved, expected, "saved albums");
     for (id, _) in &remote.saved_albums {
-        let page = lib.album(&format!("spotify:album:{id}")).unwrap().expect("saved album page");
+        let page = lib
+            .album(&format!("spotify:album:{id}"))
+            .unwrap()
+            .expect("saved album page");
         assert!(page.complete, "saved album complete");
-        let want: Vec<String> = remote.albums[id].track_ids.iter().map(|t| format!("spotify:track:{t}")).collect();
+        let want: Vec<String> = remote.albums[id]
+            .track_ids
+            .iter()
+            .map(|t| format!("spotify:track:{t}"))
+            .collect();
         let got: Vec<String> = page.tracks.iter().map(|t| t.uri.clone()).collect();
         assert_eq!(got, want, "album tracks");
     }
 
     // Playlists, sidebar order, names, items
     let pls = lib.library_playlists().unwrap();
-    let names: Vec<(String, String)> = pls.iter().map(|p| (p.uri.clone(), p.name.clone())).collect();
-    let expected: Vec<(String, String)> =
-        remote.playlists.iter().map(|p| (format!("spotify:playlist:{}", p.id), p.name.clone())).collect();
+    let names: Vec<(String, String)> = pls
+        .iter()
+        .map(|p| (p.uri.clone(), p.name.clone()))
+        .collect();
+    let expected: Vec<(String, String)> = remote
+        .playlists
+        .iter()
+        .map(|p| (format!("spotify:playlist:{}", p.id), p.name.clone()))
+        .collect();
     assert_eq!(names, expected, "playlists");
     for p in &remote.playlists {
         let uri = format!("spotify:playlist:{}", p.id);
         let tracks = lib.playlist_tracks(&uri, 0, 100_000).unwrap();
-        let got: Vec<(u32, String)> = tracks.iter().map(|t| (t.position.unwrap(), t.uri.clone())).collect();
+        let got: Vec<(u32, String)> = tracks
+            .iter()
+            .map(|t| (t.position.unwrap(), t.uri.clone()))
+            .collect();
         let want: Vec<(u32, String)> = p
             .items
             .iter()
             .enumerate()
             .filter_map(|(i, it)| match &it.content {
                 FakeContent::Track(id) => Some((i as u32, format!("spotify:track:{id}"))),
-                FakeContent::Local { name, artist } => {
-                    Some((i as u32, format!("spotify:local:{}::{}:200", artist.replace(' ', "+"), name.replace(' ', "+"))))
-                }
+                FakeContent::Local { name, artist } => Some((
+                    i as u32,
+                    format!(
+                        "spotify:local:{}::{}:200",
+                        artist.replace(' ', "+"),
+                        name.replace(' ', "+")
+                    ),
+                )),
                 _ => None,
             })
             .collect();
@@ -106,8 +143,17 @@ pub fn assert_mirrors(lib: &Library, api: &FakeSpotify) {
     }
 
     // Followed artists
-    let mut got: Vec<String> = lib.followed_artists().unwrap().into_iter().map(|a| a.uri).collect();
-    let mut want: Vec<String> = remote.followed.iter().map(|a| format!("spotify:artist:{a}")).collect();
+    let mut got: Vec<String> = lib
+        .followed_artists()
+        .unwrap()
+        .into_iter()
+        .map(|a| a.uri)
+        .collect();
+    let mut want: Vec<String> = remote
+        .followed
+        .iter()
+        .map(|a| format!("spotify:artist:{a}"))
+        .collect();
     got.sort();
     want.sort();
     assert_eq!(got, want, "followed artists");
