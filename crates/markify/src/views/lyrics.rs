@@ -1383,11 +1383,6 @@ impl Render for LyricsView {
 mod tests {
     use super::*;
 
-    /// A live, read-only check of the session path: it signs in with the
-    /// owner's stored session, asks Spotify for the lyrics of one well-known
-    /// track and a made-up one, and prints counts. It plays nothing and
-    /// registers no device. Run by hand:
-    /// `cargo test -p markify session_lyrics_live -- --ignored --nocapture`
     #[::core::prelude::v1::test]
     fn a_song_that_just_started_waits_before_it_is_asked_about() {
         // Skipping through a queue: every song is at its start
@@ -1410,6 +1405,11 @@ mod tests {
         assert!(ahead_due(true, 30.0, "c", Some("b")));
     }
 
+    /// A live, read-only check of the session path: it signs in with the
+    /// owner's stored session, asks Spotify for the lyrics of one well-known
+    /// track and a made-up one, and prints counts. It plays nothing and
+    /// registers no device. Run by hand:
+    /// `cargo test -p markify session_lyrics_live -- --ignored --nocapture`
     #[::core::prelude::v1::test]
     #[ignore = "needs the owner's Spotify session and the network"]
     fn session_lyrics_live() {
