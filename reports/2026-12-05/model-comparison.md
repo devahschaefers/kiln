@@ -138,14 +138,26 @@ polish pass.
   - **a scaling bug** in background-vocal lift and glow
 - Agreed with Opus on the backdrop and letterbox, the bar staying visible, depth falloff, the dev label,
   the empty state, unsynced lyrics shouting, and apostrophes and tracking.
-- The lyrics agent (Fable) is checking each bug claim against the code and will report which hold up.
+- **The lyrics agent (Fable 5.2) checked each bug claim against the code: all six were real, one only
+  half.** All are fixed in bf0a65e.
+  - The contrast inversion was real: 0.40 against 0.46, now 0.58 against 0.46.
+  - The jump when a held word ends was real: lift dropped from 0.032 to 0.016 em and glow from 0.40 to
+    0.25 in one frame. It's now continuous.
+  - Text re-shaped for every glow ring was **half right**. There were about 300 calls per word, but they
+    hit a layout cache, so the performance cost was overstated. It now uses 3 rings with one shaped line
+    each.
+  - The letter fill on held words was real.
+  - The background-vocal lift and glow scaling was real.
+  - The boolean hover snaps were real; hover is now a spring.
 
 **Opus 5.5:** done first: 4 P0, 9 P1, 8 P2, with values GPUI can draw (it knew GPUI has no
 text blur or shadow and specified ring-repaint fakes). One suggestion couldn't apply: breathing
 with the song's loudness needs decoded audio, which Soloist won't provide. Forwarded to Fable
 right away.
 
-**Verdict:** _pending_
+**Verdict:** **Neon won this one.** Opus's critique was earlier and stronger on what GPUI can and can't draw.
+But Neon read the paint code and found **six concrete bugs, 5½ of them real**, that Opus's critique didn't
+name. They are now fixed. Neon was a better code-reading critic than Opus on this task.
 
 ## 4. Design review round 2 (34 current screenshots at 26310cc, after the round-1 fixes)
 
@@ -189,3 +201,20 @@ kept out; only the cropped live album page was included.
 functional bugs that Opus missed: back/forward buttons that drag the window, Resume playing the wrong
 song, and sliders that can't be dragged. Every claim held up. Opus contributed the state-screen dead
 ends and the Liked Songs cover inconsistency. Both were worth running, but Neon carried the round.
+
+## Pair 5: review of the spec-audit fixes (9078eba, 44 commits)
+- **Opus** finished first. Its review found 9 issues: 2 high, 2 medium, 1 medium-low and 4 low.
+  - I checked both highs against the code and both are real:
+    - ⌥↩ in the queue with nothing picked underflows (dev panic, release hang).
+    - ⌘K ⌥↩ on one queue row runs "Play now", because placement is chosen by position.
+  - It also checked that the FTS escaping and undo for the atomic queue ops are sound.
+- **Neon** finished at about 06:20, about 15 minutes after Opus.
+  - It found 23 issues: 1 critical, 5 high, 10 medium and 7 low.
+  - All 7 of Opus's real issues are in Neon's list, including both highs. Neon also found about 14 more.
+  - I checked 3 of the new ones against the code, and all 3 are real:
+    - `NoEngine` sends Error then Paused, so the first-launch setup error gets wiped.
+    - `stored_playlist` doesn't check `is_ready`, so Liked Songs shows a fake empty page offline before the first sync.
+    - `record_play` is never called, so Recently played lags.
+  - It ran clippy; Opus skipped it.
+  - Its findings are denser and sometimes bundle several claims into one line, which makes them harder to act on one by one.
+- **Verdict:** Neon wins this round on coverage. Opus was faster and its findings were tidier, but it missed the first-launch engine bug, which is the most important new one. Both reviews were sent to the lead. The final count of real findings comes after the lead's triage.
