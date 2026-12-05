@@ -202,7 +202,7 @@ functional bugs that Opus missed: back/forward buttons that drag the window, Res
 song, and sliders that can't be dragged. Every claim held up. Opus contributed the state-screen dead
 ends and the Liked Songs cover inconsistency. Both were worth running, but Neon carried the round.
 
-## Pair 5: review of the spec-audit fixes (9078eba, 44 commits)
+## 5. Code review of the spec-audit fixes (9078eba, 44 commits)
 - **Opus** finished first. Its review found 9 issues: 2 high, 2 medium, 1 medium-low and 4 low.
   - I checked both highs against the code and both are real:
     - ⌥↩ in the queue with nothing picked underflows (dev panic, release hang).
@@ -217,4 +217,24 @@ ends and the Liked Songs cover inconsistency. Both were worth running, but Neon 
     - `record_play` is never called, so Recently played lags.
   - It ran clippy; Opus skipped it.
   - Its findings are denser and sometimes bundle several claims into one line, which makes them harder to act on one by one.
-- **Verdict:** Neon wins this round on coverage. Opus was faster and its findings were tidier, but it missed the first-launch engine bug, which is the most important new one. Both reviews were sent to the lead. The final count of real findings comes after the lead's triage.
+- **Verdict:** Neon wins this round on coverage. Opus was faster and its findings were tidier, but it missed the first-launch engine bug, which is the most important new one. Both reviews were sent to the lead. After the lead's triage, Neon's findings all turned out to be real. The lead acted on every one and dropped none. An independent verifier re-checked every fix.
+
+## Summary
+
+| # | Task | Winner | Why |
+|---|---|---|---|
+| 1 | Design review round 1 | Even | Both found the big items. Neon found more real defects that Opus missed. The approval stall was a harness problem, not Neon's. |
+| 2 | Full-screen Now Playing build | **Opus** | Opus's build compiled, scored higher with the judge, and was merged. Neon's didn't compile on the integration branch. Six of Neon's ideas were ported onto Opus's build. |
+| 3 | Lyrics critique | **Neon** | Sharper code-level bug claims, and 5½ of 6 held up. |
+| 4 | Design review round 2 | **Neon** | Finished first, with 3 real functional bugs Opus missed. |
+| 5 | Code review of 44 audit commits | **Neon** | 23 findings against Opus's 9. It caught all of Opus's, plus the important first-launch engine bug. Opus was about 15 minutes faster and its write-up was easier to act on. |
+
+**Score: Neon 3, Opus 1, 1 even.**
+
+- Neon (Gemini 4 Neon, xhigh) is the better critic. It reads code more deeply, and its claims hold up when checked.
+- Opus 5.5 is the more dependable builder on large, multi-file work. It follows the brief more closely, merges the branch it's told to, and reports more tidily.
+- Neon's weak spots tonight:
+  - Harness friction: Antigravity's approval prompts outside its workspace cost it about 50 minutes in round 1.
+  - On the one build task, it didn't integrate with the branch it was told to build on.
+
+Suggested split from here: Neon for reviews and critiques (cheap, and high value per call), Opus for building and verifying. Pair them only on builds that are both hard and high-stakes.
