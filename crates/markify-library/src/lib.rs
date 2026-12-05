@@ -33,6 +33,7 @@
 pub mod api;
 mod db;
 mod error;
+#[cfg(any(test, feature = "fake"))]
 pub mod fake;
 mod model;
 mod normalize;
