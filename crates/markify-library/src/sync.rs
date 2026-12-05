@@ -244,18 +244,27 @@ struct SavedPage {
     items: Vec<SavedItem>,
     /// Entries in the response, including unusable ones
     raw_len: u32,
+    /// Removal markers left out of a read that isn't a changes read
+    tombstones: u32,
     total: Option<u32>,
     next: Option<String>,
     sync_token: Option<String>,
 }
 
-fn saved_page<T>(p: Page<Saved<T>>, base: u32, wrap: fn(T) -> Obj) -> SavedPage {
+/// `changes`: a read of changes since a sync token keeps removal entries;
+/// any other read drops them (a collection page may carry tombstones)
+fn saved_page<T>(p: Page<Saved<T>>, base: u32, wrap: fn(T) -> Obj, changes: bool) -> SavedPage {
     let raw_len = p.items.len() as u32;
+    let tombstones = if changes {
+        0
+    } else {
+        p.items.iter().filter(|s| s.removed).count() as u32
+    };
     let items = p
         .items
         .into_iter()
         .enumerate()
-        .filter(|(_, s)| !s.uri.is_empty())
+        .filter(|(_, s)| !s.uri.is_empty() && (changes || !s.removed))
         .map(|(j, s)| SavedItem {
             uri: s.uri,
             at: s.added_at,
@@ -267,6 +276,7 @@ fn saved_page<T>(p: Page<Saved<T>>, base: u32, wrap: fn(T) -> Obj) -> SavedPage 
     SavedPage {
         items,
         raw_len,
+        tombstones,
         total: p.total,
         next: p.next,
         sync_token: p.sync_token,
@@ -740,23 +750,34 @@ impl<'a> Syncer<'a> {
 
     // ---- Saved collections ------------------------------------------------
 
-    fn fetch_saved(&mut self, kind: SavedSet, at: PageAt<'_>, base: u32) -> Result<SavedPage> {
+    /// One page of a saved collection. `changes`: this is (a continuation of)
+    /// a changes read, whose removal entries matter.
+    fn fetch_saved(
+        &mut self,
+        kind: SavedSet,
+        at: PageAt<'_>,
+        base: u32,
+        changes: bool,
+    ) -> Result<SavedPage> {
         let limit = self.opts.page_size;
         Ok(match kind {
             SavedSet::LikedSongs => saved_page(
                 self.call("liked songs", |s| s.liked_tracks(at, limit))?,
                 base,
                 Obj::Track,
+                changes,
             ),
             SavedSet::SavedAlbums => saved_page(
                 self.call("saved albums", |s| s.saved_albums(at, limit))?,
                 base,
                 Obj::Album,
+                changes,
             ),
             SavedSet::FollowedArtists => saved_page(
                 self.call("followed artists", |s| s.followed_artists(at, limit))?,
                 base,
                 Obj::Artist,
+                changes,
             ),
         })
     }
@@ -911,7 +932,7 @@ impl<'a> Syncer<'a> {
         let mut cursor: Option<String> = None;
         let total;
         loop {
-            let page = self.fetch_saved(kind, page_at(offsets, offset, &cursor), offset)?;
+            let page = self.fetch_saved(kind, page_at(offsets, offset, &cursor), offset, false)?;
             let mut reached_known = false;
             for item in page.items {
                 if self.is_known(kind, &item)? {
@@ -987,7 +1008,7 @@ impl<'a> Syncer<'a> {
                 None => PageAt::ChangesSince(token),
                 Some(c) => PageAt::Cursor(c),
             };
-            let page = match self.fetch_saved(kind, at, 0) {
+            let page = match self.fetch_saved(kind, at, 0, true) {
                 Ok(p) => p,
                 Err(Error::Source { error, .. })
                     if cursor.is_none()
@@ -1079,7 +1100,7 @@ impl<'a> Syncer<'a> {
         let mut cursor = if offsets { None } else { st.cursor.clone() };
         if offsets && offset > 0 {
             let back = offset.saturating_sub(self.opts.page_size);
-            let page = self.fetch_saved(kind, PageAt::Offset(back), back)?;
+            let page = self.fetch_saved(kind, PageAt::Offset(back), back, false)?;
             let found = st
                 .last_uri
                 .as_ref()
@@ -1101,7 +1122,7 @@ impl<'a> Syncer<'a> {
         }
         let mut total;
         loop {
-            let page = match self.fetch_saved(kind, page_at(offsets, offset, &cursor), offset) {
+            let page = match self.fetch_saved(kind, page_at(offsets, offset, &cursor), offset, false) {
                 Ok(p) => p,
                 // An interrupted read's cursor that no longer works: start over
                 Err(Error::Source { error, .. })
@@ -1134,7 +1155,7 @@ impl<'a> Syncer<'a> {
                     None => st.skipped += 1,
                 }
             }
-            st.skipped += raw_len - usable;
+            st.skipped += raw_len - usable - page.tombstones;
             offset += raw_len;
             st.next_offset = offset;
             st.cursor = page.next.clone();
@@ -1252,7 +1273,7 @@ impl<'a> Syncer<'a> {
                 continue;
             }
             let mid = a.r + (b.r - a.r) / 2;
-            let page = self.fetch_saved(kind, PageAt::Offset(mid), mid)?;
+            let page = self.fetch_saved(kind, PageAt::Offset(mid), mid, false)?;
             let mut split = None;
             for w in page.items.windows(2) {
                 if w[1].at() < w[0].at() {
@@ -1280,7 +1301,7 @@ impl<'a> Syncer<'a> {
         let mut remote: Vec<SavedItem> = Vec::new();
         let mut off = a.r;
         while off < b.r {
-            let page = self.fetch_saved(kind, PageAt::Offset(off), off)?;
+            let page = self.fetch_saved(kind, PageAt::Offset(off), off, false)?;
             if page.raw_len == 0 {
                 break;
             }

@@ -843,6 +843,7 @@ fn liked_songs(c: &Connection) -> Result<Option<PlaylistSummary>> {
         collaborative: false,
         in_library: true,
         snapshot_id: String::new(),
+        folders: Vec::new(),
         modified_at: None,
     }))
 }

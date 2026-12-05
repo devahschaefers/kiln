@@ -6,7 +6,9 @@
 //! Nothing here touches the network or a real account.
 
 use crate::api::{self, Image, Paging, PublicUser};
+use crate::ingest;
 use crate::source::{SourceError, SourceResult, WebApi};
+use crate::typed::{Page, PageAt, SourceCaps, TypedLibrarySource};
 use crate::time::{format_timestamp, Millis};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -114,6 +116,9 @@ pub struct FakeLibrary {
     pub plays: Vec<(String, Millis, Option<api::Context>)>,
     /// Serve playlists with the 2026 field names (`items` / `item`) instead of `tracks` / `track`
     pub new_playlist_shape: bool,
+    /// URIs removed from a saved collection; [`FakeClient`]'s collection
+    /// pages carry them as removal markers, as Spotify's collection pager does
+    pub tombstones: Vec<String>,
     next_id: u64,
 }
 
@@ -246,6 +251,7 @@ impl FakeLibrary {
     /// Like a track at `at` (moves it to its place by time if already liked)
     pub fn like(&mut self, track_id: &str, at: Millis) {
         self.liked.retain(|(t, _)| t != track_id);
+        self.tombstones.retain(|u| *u != format!("spotify:track:{track_id}"));
         let pos = self
             .liked
             .iter()
@@ -255,11 +261,15 @@ impl FakeLibrary {
     }
 
     pub fn unlike(&mut self, track_id: &str) {
+        if self.liked.iter().any(|(t, _)| t == track_id) {
+            self.tombstones.push(format!("spotify:track:{track_id}"));
+        }
         self.liked.retain(|(t, _)| t != track_id);
     }
 
     pub fn save_album(&mut self, album_id: &str, at: Millis) {
         self.saved_albums.retain(|(a, _)| a != album_id);
+        self.tombstones.retain(|u| *u != format!("spotify:album:{album_id}"));
         let pos = self
             .saved_albums
             .iter()
@@ -269,16 +279,23 @@ impl FakeLibrary {
     }
 
     pub fn unsave_album(&mut self, album_id: &str) {
+        if self.saved_albums.iter().any(|(a, _)| a == album_id) {
+            self.tombstones.push(format!("spotify:album:{album_id}"));
+        }
         self.saved_albums.retain(|(a, _)| a != album_id);
     }
 
     pub fn follow(&mut self, artist_id: &str) {
+        self.tombstones.retain(|u| *u != format!("spotify:artist:{artist_id}"));
         if !self.followed.iter().any(|a| a == artist_id) {
             self.followed.push(artist_id.into());
         }
     }
 
     pub fn unfollow(&mut self, artist_id: &str) {
+        if self.followed.iter().any(|a| a == artist_id) {
+            self.tombstones.push(format!("spotify:artist:{artist_id}"));
+        }
         self.followed.retain(|a| a != artist_id);
     }
 
@@ -720,6 +737,309 @@ impl crate::LibrarySource for FakeSource<'_> {
 impl<T: WebApi + ?Sized> WebApi for &T {
     fn get(&self, path: &str) -> SourceResult<Vec<u8>> {
         (**self).get(path)
+    }
+}
+
+
+// ---- The same library, the way Spotify's own client endpoints serve it ----
+
+/// [`FakeSpotify`]'s library served the way `markify_core::api::Live` reads
+/// the owner's Spotify (spclient's collection pager, batched metadata, the
+/// playlist service, recently played contexts, the pathfinder home feed),
+/// already mapped into the library's types the way an adapter over `Live`
+/// maps them (`docs/library-integration.md`):
+///
+/// - Liked Songs, saved albums, followed artists: cursor pages of 300 URIs,
+///   oldest first, dates in whole seconds, no totals, removal markers for
+///   things removed lately; objects only through the lookups
+/// - lookups: tracks whose album is a bare reference (URI, name, art), local
+///   files answered from the URI, unknown URIs left out; albums with all
+///   their tracks; artists with images and genres
+/// - playlists: the rootlist with revisions; items as bare references
+///   (unavailable tracks are URIs metadata doesn't know)
+/// - recently played: the last track of each recent context
+/// - made for you: from a feed, without revisions
+///
+/// Requests go into the same log as the Web API fake's (as `client:<what>`),
+/// and [`FakeSpotify::fail_in`] works the same way.
+pub struct FakeClient<'a>(pub &'a FakeSpotify);
+
+/// Page size of Spotify's collection pager
+pub const CLIENT_PAGE: usize = 300;
+
+impl FakeClient<'_> {
+    fn hit(&self, what: String) -> SourceResult<MutexGuard<'_, FakeLibrary>> {
+        let n = {
+            let mut log = self.0.log.lock().unwrap();
+            log.push(format!("client:{what}"));
+            log.len() as u32
+        };
+        if let Some(e) = self.0.faults.lock().unwrap().at.remove(&n) {
+            return Err(e);
+        }
+        Ok(self.0.lib())
+    }
+
+    /// One page of a collection set: the URIs oldest first, then removal markers
+    fn collection<T>(
+        &self,
+        set: &str,
+        at: PageAt<'_>,
+        entries: impl FnOnce(&FakeLibrary) -> (Vec<(String, Millis)>, &'static str),
+    ) -> SourceResult<Page<ingest::Saved<T>>> {
+        let token = match at {
+            PageAt::Start => "",
+            PageAt::Cursor(c) => c,
+            _ => return Err(SourceError::Unsupported),
+        };
+        let lib = self.hit(format!("collection {set} {token}"))?;
+        let (mut list, prefix) = entries(&lib);
+        list.reverse();
+        let mut all: Vec<ingest::Saved<T>> = list
+            .into_iter()
+            .map(|(uri, at)| ingest::Saved::new(uri, Some(at / 1000 * 1000)))
+            .collect();
+        all.extend(
+            lib.tombstones
+                .iter()
+                .filter(|u| u.starts_with(prefix))
+                .map(|u| ingest::Saved {
+                    removed: true,
+                    ..ingest::Saved::new(u.clone(), None)
+                }),
+        );
+        let start: usize = token
+            .strip_prefix("tok")
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        let len = all.len();
+        let end = (start + CLIENT_PAGE).min(len);
+        let items: Vec<_> = all.drain(start.min(end)..end).collect();
+        Ok(Page {
+            items,
+            next: (end < len).then(|| format!("tok{end}")),
+            total: None,
+            sync_token: Some(format!("sync-{set}")),
+        })
+    }
+
+    fn core_track(lib: &FakeLibrary, uri: &str) -> Option<ingest::Track> {
+        if let Some(rest) = uri.strip_prefix("spotify:local:") {
+            // spotify:local:artist:album:title:seconds, '+' for spaces
+            let parts: Vec<String> = rest.split(':').map(|p| p.replace('+', " ")).collect();
+            let [artist, album, title, secs] = parts.as_slice() else {
+                return None;
+            };
+            return Some(ingest::Track {
+                uri: uri.to_string(),
+                name: title.clone(),
+                artists: vec![crate::model::ArtistRef {
+                    uri: String::new(),
+                    name: artist.clone(),
+                }],
+                album: Some(ingest::AlbumRef {
+                    name: album.clone(),
+                    ..Default::default()
+                }),
+                duration_ms: secs.parse::<u64>().unwrap_or(0) * 1000,
+                disc_number: 1,
+                playable: false,
+                ..Default::default()
+            });
+        }
+        let id = uri.strip_prefix("spotify:track:")?;
+        let mut t = lib.tracks.get(id)?.to_ingest()?;
+        // Core's track metadata carries only the album's URI, name and cover
+        if let Some(al) = &mut t.album {
+            *al = ingest::AlbumRef {
+                uri: al.uri.clone(),
+                name: al.name.clone(),
+                images: al.images.clone(),
+                ..Default::default()
+            };
+        }
+        t.popularity = None;
+        Some(t)
+    }
+
+    fn core_album(lib: &FakeLibrary, id: &str) -> Option<ingest::Album> {
+        let fa = lib.albums.get(id)?;
+        let mut album = ingest::Album::from(&fa.album);
+        album.total_tracks = Some(fa.track_ids.len() as u32);
+        album.tracks = fa
+            .track_ids
+            .iter()
+            .filter_map(|t| Self::core_track(lib, &format!("spotify:track:{t}")))
+            .collect();
+        Some(album)
+    }
+
+    fn core_playlist(lib: &FakeLibrary, p: &FakePlaylist) -> ingest::Playlist {
+        ingest::Playlist::from(&lib.simplified_playlist(p))
+    }
+}
+
+impl TypedLibrarySource for FakeClient<'_> {
+    fn caps(&self) -> SourceCaps {
+        SourceCaps::default()
+    }
+
+    fn me(&self) -> SourceResult<ingest::Profile> {
+        let lib = self.hit("me".into())?;
+        Ok(ingest::Profile {
+            id: lib.user_id.clone(),
+            name: lib.user_name.clone(),
+        })
+    }
+
+    fn liked_tracks(&self, at: PageAt<'_>, _: u32) -> SourceResult<Page<ingest::Saved<ingest::Track>>> {
+        self.collection("liked", at, |l| {
+            (
+                l.liked.iter().map(|(id, at)| (format!("spotify:track:{id}"), *at)).collect(),
+                "spotify:track:",
+            )
+        })
+    }
+
+    fn saved_albums(&self, at: PageAt<'_>, _: u32) -> SourceResult<Page<ingest::Saved<ingest::Album>>> {
+        self.collection("albums", at, |l| {
+            (
+                l.saved_albums
+                    .iter()
+                    .map(|(id, at)| (format!("spotify:album:{id}"), *at))
+                    .collect(),
+                "spotify:album:",
+            )
+        })
+    }
+
+    fn followed_artists(&self, at: PageAt<'_>, _: u32) -> SourceResult<Page<ingest::Saved<ingest::Artist>>> {
+        self.collection("artists", at, |l| {
+            // Follow order stands in for follow dates (the Web API fake has none)
+            let n = l.followed.len() as Millis;
+            (
+                l.followed
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| (format!("spotify:artist:{id}"), 1_600_000_000_000 + (n - i as Millis) * 1000))
+                    .collect(),
+                "spotify:artist:",
+            )
+        })
+    }
+
+    fn playlists(&self, at: PageAt<'_>, _: u32) -> SourceResult<Page<ingest::Playlist>> {
+        let lib = self.hit("rootlist".into())?;
+        if at != PageAt::Start {
+            return Ok(Page::default());
+        }
+        Ok(Page::all(
+            lib.playlists.iter().map(|p| Self::core_playlist(&lib, p)).collect(),
+        ))
+    }
+
+    fn playlist_items(
+        &self,
+        playlist_uri: &str,
+        at: PageAt<'_>,
+        _: u32,
+    ) -> SourceResult<Page<ingest::PlaylistItem>> {
+        let id = playlist_uri.rsplit(':').next().unwrap_or_default();
+        let lib = self.hit(format!("playlist {id}"))?;
+        if at != PageAt::Start {
+            return Ok(Page::default());
+        }
+        let p = lib
+            .playlists
+            .iter()
+            .chain(lib.other_playlists.iter())
+            .find(|p| p.id == id)
+            .ok_or(SourceError::NotFound)?;
+        Ok(Page::all(
+            p.items
+                .iter()
+                .map(|i| ingest::PlaylistItem {
+                    uri: match &i.content {
+                        FakeContent::Track(t) => format!("spotify:track:{t}"),
+                        FakeContent::Episode(_) => "spotify:episode:episode0000000000000000".into(),
+                        FakeContent::Local { name, artist } => format!(
+                            "spotify:local:{}::{}:200",
+                            artist.replace(' ', "+"),
+                            name.replace(' ', "+")
+                        ),
+                        // Gone from Spotify: metadata doesn't know it
+                        FakeContent::Missing => "spotify:track:0000000000000000000000".into(),
+                    },
+                    added_at: Some(i.added_at / 1000 * 1000),
+                    added_by: Some(i.added_by.clone()).filter(|s| !s.is_empty()),
+                    track: None,
+                })
+                .collect(),
+        ))
+    }
+
+    fn tracks(&self, uris: &[String]) -> SourceResult<Vec<ingest::Track>> {
+        let lib = self.hit(format!("metadata tracks {}", uris.len()))?;
+        Ok(uris.iter().filter_map(|u| Self::core_track(&lib, u)).collect())
+    }
+
+    fn albums(&self, uris: &[String]) -> SourceResult<Vec<ingest::Album>> {
+        let lib = self.hit(format!("metadata albums {}", uris.len()))?;
+        Ok(uris
+            .iter()
+            .filter_map(|u| Self::core_album(&lib, u.rsplit(':').next()?))
+            .collect())
+    }
+
+    fn artists(&self, uris: &[String]) -> SourceResult<Vec<ingest::Artist>> {
+        let lib = self.hit(format!("metadata artists {}", uris.len()))?;
+        Ok(uris
+            .iter()
+            .filter_map(|u| lib.artists.get(u.rsplit(':').next()?))
+            .map(ingest::Artist::from)
+            .collect())
+    }
+
+    fn recently_played(&self, _after: Option<Millis>, _: u32) -> SourceResult<Vec<ingest::RecentPlay>> {
+        let lib = self.hit("recently played".into())?;
+        let mut seen = std::collections::HashSet::new();
+        Ok(lib
+            .plays
+            .iter()
+            .filter_map(|(id, at, ctx)| {
+                let ctx = ctx.as_ref()?;
+                seen.insert(ctx.uri.clone()).then(|| ingest::RecentPlay {
+                    track_uri: format!("spotify:track:{id}"),
+                    played_at: *at,
+                    context_uri: Some(ctx.uri.clone()),
+                    track: None,
+                })
+            })
+            .take(50)
+            .collect())
+    }
+
+    fn made_for_you(&self) -> SourceResult<Vec<ingest::Playlist>> {
+        let lib = self.hit("made for you".into())?;
+        if !lib.serve_made_for_you {
+            return Err(SourceError::Unsupported);
+        }
+        Ok(lib
+            .made_for_you
+            .iter()
+            .filter_map(|id| {
+                lib.playlists
+                    .iter()
+                    .chain(lib.other_playlists.iter())
+                    .find(|p| &p.id == id)
+            })
+            .map(|p| ingest::Playlist {
+                // The home feed has no revisions
+                revision: String::new(),
+                personalized: Some(true),
+                ..Self::core_playlist(&lib, p)
+            })
+            .collect())
     }
 }
 
