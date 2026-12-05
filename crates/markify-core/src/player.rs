@@ -385,6 +385,12 @@ impl Worker {
                     // The track playing now stays: undo is about what's next
                     if same_spot(&previous, &self.queue) {
                         std::mem::swap(&mut self.queue, &mut previous);
+                        // Undo is about what's next, not the modes: shuffle
+                        // and repeat set since the edit stay as they are
+                        self.queue.repeat = previous.repeat;
+                        if self.queue.shuffle != previous.shuffle {
+                            self.queue.set_shuffle(previous.shuffle);
+                        }
                         self.publish_queue();
                     } else {
                         self.undo.clear();
@@ -644,6 +650,23 @@ mod tests {
         assert!(!player.state().can_undo);
         player.send(Command::Volume(1.5));
         wait_for(&player, |s| s.volume == 1.0);
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn undo_keeps_the_repeat_and_shuffle_set_since() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: (1..6).map(|i| track(i, 60_000)).collect(), index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        player.send(Command::AddToQueue(vec![track(9, 1000)]));
+        wait_for(&player, |s| s.manual == 1);
+        player.send(Command::Repeat(Repeat::All));
+        player.send(Command::Shuffle(true));
+        wait_for(&player, |s| s.shuffle && s.repeat == Repeat::All);
+        player.send(Command::Undo);
+        let s = wait_for(&player, |s| s.manual == 0);
+        assert_eq!(s.repeat, Repeat::All);
+        assert!(s.shuffle);
         player.send(Command::Shutdown);
     }
 
