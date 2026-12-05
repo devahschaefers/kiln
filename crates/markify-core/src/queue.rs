@@ -1,9 +1,54 @@
 //! The play queue: a context (an album, a playlist, search results) played in
 //! order or shuffled, with tracks the owner queued by hand ahead of it.
+//!
+//! Editing what's up next: [`Queue::play_now`], [`Queue::play_next`] (the
+//! front of the hand-made queue), [`Queue::add_to_end`] (its back),
+//! [`Queue::move_upcoming`], [`Queue::remove_upcoming`] and
+//! [`Queue::clear_manual`]. Every edit is logged with its inverse, so
+//! [`Queue::undo`] takes back the latest one even after playback has moved
+//! on (whatever it touched that's still upcoming is put back). Positions are
+//! indices into [`Queue::upcoming`]: the hand-queued tracks first, then the
+//! context.
 
 use crate::fixture::Rng;
 use crate::model::Track;
 use std::collections::VecDeque;
+use std::sync::Arc;
+
+/// How many edits [`Queue::undo`] can take back
+const UNDO_DEPTH: usize = 100;
+
+/// A track queued by hand; `id` tells two queued copies apart
+#[derive(Clone, Debug)]
+struct Queued {
+    id: u64,
+    track: Track,
+}
+
+/// How to take an edit back
+#[derive(Clone, Debug)]
+enum Inverse {
+    /// Remove these hand-queued entries again
+    Added(Vec<u64>),
+    /// Put a hand-queued entry back at `at`
+    RemovedManual { entry: Queued, at: usize },
+    /// Put context track `index` back at `at` in the play order
+    RemovedContext { index: usize, at: usize },
+    /// Move a hand-queued entry back to `from`
+    MovedManual { id: u64, from: usize },
+    /// A context track was moved into the hand-made queue as `id`
+    Promoted { id: u64, index: usize, at: usize },
+    /// Move context track `index` back to `from` in the play order
+    MovedContext { index: usize, from: usize },
+    /// Put these back at the front of the hand-made queue
+    Cleared(Vec<Queued>),
+}
+
+#[derive(Clone, Debug)]
+struct Edit {
+    label: String,
+    inverse: Inverse,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Repeat {
@@ -29,13 +74,17 @@ impl Repeat {
 pub struct Queue {
     /// Where the context came from (an album or playlist URI), if anywhere
     pub context_uri: Option<String>,
-    context: Vec<Track>,
+    /// Shared: an edit never copies a long playlist
+    context: Arc<Vec<Track>>,
     /// Indices into `context` in play order
     order: Vec<usize>,
     /// Position in `order` of the context's current track
     pos: usize,
     /// Queued by hand: played next, before the context resumes
-    manual: VecDeque<Track>,
+    manual: VecDeque<Queued>,
+    next_id: u64,
+    /// Newest last
+    edits: Vec<Edit>,
     current: Option<Track>,
     pub shuffle: bool,
     pub repeat: Repeat,
@@ -51,10 +100,13 @@ impl Queue {
         self.current.as_ref()
     }
 
-    /// Play `tracks` from `index` (shuffled after it, when shuffle is on)
+    /// Play `tracks` from `index` (shuffled after it, when shuffle is on).
+    /// Tracks queued by hand stay queued; edits to the old context can't
+    /// be undone any more.
     pub fn start(&mut self, context_uri: Option<String>, tracks: Vec<Track>, index: usize) -> Option<&Track> {
         self.context_uri = context_uri;
-        self.context = tracks;
+        self.context = Arc::new(tracks);
+        self.edits.retain(|e| matches!(e.inverse, Inverse::Added(_) | Inverse::RemovedManual { .. } | Inverse::MovedManual { .. } | Inverse::Cleared(_)));
         let index = index.min(self.context.len().saturating_sub(1));
         self.order = (0..self.context.len()).collect();
         self.pos = index;
@@ -93,7 +145,194 @@ impl Queue {
 
     /// Queue a track by hand, after any others queued by hand
     pub fn enqueue(&mut self, track: Track) {
-        self.manual.push_back(track);
+        self.add_to_end(vec![track]);
+    }
+
+    fn queued(&mut self, track: Track) -> Queued {
+        self.next_id += 1;
+        Queued { id: self.next_id, track }
+    }
+
+    fn log(&mut self, label: String, inverse: Inverse) {
+        self.edits.push(Edit { label, inverse });
+        if self.edits.len() > UNDO_DEPTH {
+            self.edits.remove(0);
+        }
+    }
+
+    fn label(what: &str, tracks: &[Track]) -> String {
+        match tracks {
+            [one] => format!("{what} “{}”", one.name),
+            many => format!("{what} {} tracks", many.len()),
+        }
+    }
+
+    /// Add to the back of the hand-made queue (in order)
+    pub fn add_to_end(&mut self, tracks: Vec<Track>) {
+        if tracks.is_empty() {
+            return;
+        }
+        let label = Self::label("Add", &tracks);
+        let entries: Vec<Queued> = tracks.into_iter().map(|t| self.queued(t)).collect();
+        let ids = entries.iter().map(|e| e.id).collect();
+        self.manual.extend(entries);
+        self.log(label, Inverse::Added(ids));
+    }
+
+    /// Play right after the current track, ahead of everything queued
+    pub fn play_next(&mut self, tracks: Vec<Track>) {
+        if tracks.is_empty() {
+            return;
+        }
+        let label = Self::label("Play next", &tracks);
+        let entries: Vec<Queued> = tracks.into_iter().map(|t| self.queued(t)).collect();
+        let ids = entries.iter().map(|e| e.id).collect();
+        for e in entries.into_iter().rev() {
+            self.manual.push_front(e);
+        }
+        self.log(label, Inverse::Added(ids));
+    }
+
+    /// Play the first now and the rest right after it; the context picks
+    /// up where it was afterwards. Changes the current track, so it's not
+    /// an undoable edit (Previous goes back in the context).
+    pub fn play_now(&mut self, tracks: Vec<Track>) -> Option<&Track> {
+        if tracks.is_empty() {
+            return self.current.as_ref();
+        }
+        let entries: Vec<Queued> = tracks.into_iter().map(|t| self.queued(t)).collect();
+        for e in entries.into_iter().rev() {
+            self.manual.push_front(e);
+        }
+        let first = self.manual.pop_front().map(|e| e.track);
+        self.current = first;
+        self.current.as_ref()
+    }
+
+    /// The play-order position of the context track at `index` in
+    /// [`Self::upcoming`] (`None` for hand-queued tracks, and for tracks
+    /// only upcoming because repeat wraps around)
+    fn order_slot(&self, index: usize) -> Option<usize> {
+        let k = index.checked_sub(self.manual.len())?;
+        let at = self.pos + 1 + k;
+        (at < self.order.len()).then_some(at)
+    }
+
+    /// Move the upcoming track at `from` to `to` (indices into
+    /// [`Self::upcoming`]). A context track moved into the hand-made part
+    /// becomes queued by hand; a hand-queued one stays in the hand-made
+    /// part. False when nothing moved.
+    pub fn move_upcoming(&mut self, from: usize, to: usize) -> bool {
+        let m = self.manual.len();
+        if from == to {
+            return false;
+        }
+        if from < m {
+            let to = to.min(m - 1);
+            if to == from {
+                return false;
+            }
+            let entry = self.manual.remove(from).expect("checked");
+            let label = format!("Move “{}”", entry.track.name);
+            let id = entry.id;
+            self.manual.insert(to, entry);
+            self.log(label, Inverse::MovedManual { id, from });
+            return true;
+        }
+        let Some(at) = self.order_slot(from) else { return false };
+        let index = self.order[at];
+        let label = format!("Move “{}”", self.context[index].name);
+        if to <= m {
+            // Into the hand-made queue
+            self.order.remove(at);
+            let entry = self.queued(self.context[index].clone());
+            let id = entry.id;
+            self.manual.insert(to, entry);
+            self.log(label, Inverse::Promoted { id, index, at });
+            return true;
+        }
+        let Some(dest) = self.order_slot(to) else { return false };
+        self.order.remove(at);
+        self.order.insert(dest, index);
+        self.log(label, Inverse::MovedContext { index, from: at });
+        true
+    }
+
+    /// Take the upcoming track at `index` out (a context track is skipped
+    /// this time round, not removed from its playlist)
+    pub fn remove_upcoming(&mut self, index: usize) -> Option<Track> {
+        if index < self.manual.len() {
+            let entry = self.manual.remove(index)?;
+            let track = entry.track.clone();
+            self.log(format!("Remove “{}”", track.name), Inverse::RemovedManual { entry, at: index });
+            return Some(track);
+        }
+        let at = self.order_slot(index)?;
+        let i = self.order.remove(at);
+        let track = self.context[i].clone();
+        self.log(format!("Remove “{}”", track.name), Inverse::RemovedContext { index: i, at });
+        Some(track)
+    }
+
+    /// Empty the hand-made queue (the context plays on)
+    pub fn clear_manual(&mut self) {
+        if self.manual.is_empty() {
+            return;
+        }
+        let entries: Vec<Queued> = self.manual.drain(..).collect();
+        self.log(format!("Clear {} queued", entries.len()), Inverse::Cleared(entries));
+    }
+
+    /// What [`Self::undo`] would take back
+    pub fn undo_label(&self) -> Option<&str> {
+        self.edits.last().map(|e| e.label.as_str())
+    }
+
+    /// Take back the latest edit; returns what it was
+    pub fn undo(&mut self) -> Option<String> {
+        let edit = self.edits.pop()?;
+        let manual_at = |q: &Queue, id: u64| q.manual.iter().position(|e| e.id == id);
+        // Context positions must stay ahead of the current track
+        let upcoming_at = |q: &Queue, at: usize| at.clamp(q.pos + 1, q.order.len().max(q.pos + 1)).min(q.order.len());
+        match edit.inverse {
+            Inverse::Added(ids) => self.manual.retain(|e| !ids.contains(&e.id)),
+            Inverse::RemovedManual { entry, at } => {
+                let at = at.min(self.manual.len());
+                self.manual.insert(at, entry);
+            }
+            Inverse::RemovedContext { index, at } => {
+                let at = upcoming_at(self, at);
+                self.order.insert(at, index);
+            }
+            Inverse::MovedManual { id, from } => {
+                if let Some(now) = manual_at(self, id) {
+                    let entry = self.manual.remove(now).expect("found");
+                    self.manual.insert(from.min(self.manual.len()), entry);
+                }
+            }
+            Inverse::Promoted { id, index, at } => {
+                // Only if it hasn't been played (or removed) since
+                if let Some(now) = manual_at(self, id) {
+                    self.manual.remove(now);
+                    let at = upcoming_at(self, at);
+                    self.order.insert(at, index);
+                }
+            }
+            Inverse::MovedContext { index, from } => {
+                let upcoming = self.pos + 1..self.order.len();
+                if let Some(now) = self.order[upcoming.clone()].iter().position(|&i| i == index).map(|p| p + upcoming.start) {
+                    self.order.remove(now);
+                    let at = upcoming_at(self, from);
+                    self.order.insert(at, index);
+                }
+            }
+            Inverse::Cleared(entries) => {
+                for e in entries.into_iter().rev() {
+                    self.manual.push_front(e);
+                }
+            }
+        }
+        Some(edit.label)
     }
 
     /// Move on. `auto` is true when the last track ended by itself (repeat-one
@@ -102,8 +341,8 @@ impl Queue {
         if auto && self.repeat == Repeat::One && self.current.is_some() {
             return self.current.as_ref();
         }
-        if let Some(t) = self.manual.pop_front() {
-            self.current = Some(t);
+        if let Some(e) = self.manual.pop_front() {
+            self.current = Some(e.track);
             return self.current.as_ref();
         }
         if self.pos + 1 < self.order.len() {
@@ -131,7 +370,7 @@ impl Queue {
 
     /// What plays next, in order: tracks queued by hand, then the context
     pub fn upcoming(&self, limit: usize) -> Vec<Track> {
-        let mut out: Vec<Track> = self.manual.iter().take(limit).cloned().collect();
+        let mut out: Vec<Track> = self.manual.iter().take(limit).map(|e| e.track.clone()).collect();
         let mut i = self.pos + 1;
         let mut wrapped = false;
         while out.len() < limit && !self.order.is_empty() {
@@ -165,8 +404,8 @@ impl Queue {
     }
 
     pub fn clear(&mut self) {
-        let (shuffle, repeat, seed) = (self.shuffle, self.repeat, self.seed);
-        *self = Queue { shuffle, repeat, seed, ..Default::default() };
+        let (shuffle, repeat, seed, next_id) = (self.shuffle, self.repeat, self.seed, self.next_id);
+        *self = Queue { shuffle, repeat, seed, next_id, ..Default::default() };
     }
 }
 
@@ -261,5 +500,142 @@ mod tests {
         q.set_shuffle(false);
         assert_eq!(name(q.current()), Some("T5".into()));
         assert_eq!(q.upcoming(1)[0].name, "T6");
+    }
+
+    fn up(q: &Queue) -> Vec<String> {
+        q.upcoming(100).into_iter().map(|t| t.name).collect()
+    }
+
+    fn extra(names: &[&str]) -> Vec<Track> {
+        let mut t = tracks(names.len());
+        for (t, n) in t.iter_mut().zip(names) {
+            t.name = n.to_string();
+            t.uri = format!("spotify:track:{n}");
+        }
+        t
+    }
+
+    #[test]
+    fn play_next_goes_in_front_and_add_goes_behind() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(3), 0);
+        q.add_to_end(extra(&["A", "B"]));
+        q.play_next(extra(&["X", "Y"]));
+        assert_eq!(up(&q), ["X", "Y", "A", "B", "T1", "T2"]);
+        assert_eq!(q.manual_len(), 4);
+        assert_eq!(q.undo_label(), Some("Play next 2 tracks"));
+        assert_eq!(q.undo().as_deref(), Some("Play next 2 tracks"));
+        assert_eq!(up(&q), ["A", "B", "T1", "T2"]);
+        assert_eq!(q.undo().as_deref(), Some("Add 2 tracks"));
+        assert_eq!(up(&q), ["T1", "T2"]);
+        assert_eq!(q.undo(), None);
+    }
+
+    #[test]
+    fn play_now_keeps_the_context_place() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(4), 1);
+        q.enqueue(extra(&["A"]).remove(0));
+        assert_eq!(name(q.play_now(extra(&["X", "Y"]))), Some("X".into()));
+        assert_eq!(up(&q), ["Y", "A", "T2", "T3"]);
+        q.advance(false);
+        q.advance(false);
+        assert_eq!(name(q.advance(false)), Some("T2".into()));
+    }
+
+    #[test]
+    fn reorder_within_and_into_the_manual_queue() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(5), 0);
+        q.add_to_end(extra(&["A", "B", "C"]));
+        assert!(q.move_upcoming(2, 0));
+        assert_eq!(up(&q), ["C", "A", "B", "T1", "T2", "T3", "T4"]);
+        // A hand-queued track can't be moved down into the context
+        assert!(q.move_upcoming(0, 6));
+        assert_eq!(up(&q), ["A", "B", "C", "T1", "T2", "T3", "T4"]);
+        // A context track moved up becomes queued by hand
+        assert!(q.move_upcoming(5, 1));
+        assert_eq!(up(&q), ["A", "T3", "B", "C", "T1", "T2", "T4"]);
+        assert_eq!(q.manual_len(), 4);
+        // Within the context
+        assert!(q.move_upcoming(6, 4));
+        assert_eq!(up(&q), ["A", "T3", "B", "C", "T4", "T1", "T2"]);
+        assert!(!q.move_upcoming(3, 3));
+        assert!(!q.move_upcoming(40, 0));
+        // Undo, newest first, back to the start
+        q.undo();
+        assert_eq!(up(&q), ["A", "T3", "B", "C", "T1", "T2", "T4"]);
+        q.undo();
+        assert_eq!(up(&q), ["A", "B", "C", "T1", "T2", "T3", "T4"]);
+        q.undo();
+        q.undo();
+        assert_eq!(up(&q), ["A", "B", "C", "T1", "T2", "T3", "T4"]);
+    }
+
+    #[test]
+    fn remove_and_clear_undo() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(4), 0);
+        q.add_to_end(extra(&["A", "B"]));
+        assert_eq!(q.remove_upcoming(0).map(|t| t.name), Some("A".into()));
+        assert_eq!(q.remove_upcoming(2).map(|t| t.name), Some("T2".into()));
+        assert_eq!(up(&q), ["B", "T1", "T3"]);
+        assert!(q.remove_upcoming(9).is_none());
+        q.clear_manual();
+        assert_eq!(up(&q), ["T1", "T3"]);
+        assert_eq!(q.undo_label(), Some("Clear 1 queued"));
+        q.undo();
+        assert_eq!(up(&q), ["B", "T1", "T3"]);
+        q.undo();
+        assert_eq!(up(&q), ["B", "T1", "T2", "T3"]);
+        q.undo();
+        assert_eq!(up(&q), ["A", "B", "T1", "T2", "T3"]);
+    }
+
+    #[test]
+    fn undo_after_playback_moved_on() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(6), 0);
+        // Skip T1, then play past where it was: undo puts it next, not behind
+        q.remove_upcoming(0);
+        q.advance(false);
+        q.advance(false);
+        assert_eq!(name(q.current()), Some("T3".into()));
+        q.undo();
+        assert_eq!(up(&q), ["T1", "T4", "T5"]);
+        // An added track that already played isn't brought back
+        q.enqueue(extra(&["A"]).remove(0));
+        q.advance(false);
+        assert_eq!(name(q.current()), Some("A".into()));
+        q.undo();
+        assert_eq!(up(&q), ["T1", "T4", "T5"]);
+    }
+
+    #[test]
+    fn a_new_context_keeps_the_manual_queue_and_its_undo() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(3), 0);
+        q.remove_upcoming(0);
+        q.enqueue(extra(&["A"]).remove(0));
+        q.start(None, tracks(2), 0);
+        assert_eq!(up(&q), ["A", "T1"]);
+        assert_eq!(q.undo().as_deref(), Some("Add “A”"));
+        // The context edit went with the old context
+        assert_eq!(q.undo(), None);
+        assert_eq!(up(&q), ["T1"]);
+    }
+
+    #[test]
+    fn undo_depth_is_capped() {
+        let mut q = Queue::new(1);
+        for _ in 0..UNDO_DEPTH + 10 {
+            q.enqueue(extra(&["A"]).remove(0));
+        }
+        let mut n = 0;
+        while q.undo().is_some() {
+            n += 1;
+        }
+        assert_eq!(n, UNDO_DEPTH);
+        assert_eq!(q.manual_len(), 10);
     }
 }
