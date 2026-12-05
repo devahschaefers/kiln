@@ -235,12 +235,13 @@ impl MarkifyApp {
 
     /// A collection page that's on its way: header and rows in their shapes
     pub fn render_page_loading(&mut self, round: bool) -> AnyElement {
+        let art = self.header_art();
         let head = div()
             .flex()
             .items_end()
             .gap(px(28.))
             .pb(px(4.))
-            .child(if round { ghost(HEADER_ART, HEADER_ART).rounded_full() } else { ghost(HEADER_ART, HEADER_ART).rounded(px(8.)) })
+            .child(if round { ghost(art, art).rounded_full() } else { ghost(art, art).rounded(px(8.)) })
             .child(
                 div()
                     .flex()

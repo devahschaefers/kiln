@@ -16,9 +16,12 @@ use markify_core::Art;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Gets a cover decoded at `px`×`px` (blocking; called off the UI thread).
-/// `None` when it can't be had (no URL, offline, a bad image).
-pub type Fetch = Arc<dyn Fn(&Art, u32) -> Option<Arc<image::RgbaImage>> + Send + Sync>;
+/// Asks for a cover decoded at `px`×`px` without waiting: the image now if
+/// it's in memory, else `None` and `done` gets it later (from any thread, or
+/// at once with `None` when there's no art). The shape of
+/// `markify_core::artwork::Artwork::get`.
+pub type Fetch = Arc<dyn Fn(&Art, u32, Done) -> Option<Arc<image::RgbaImage>> + Send + Sync>;
+pub type Done = Box<dyn FnOnce(Option<Arc<image::RgbaImage>>) + Send>;
 
 /// How long a cover takes to fade in once it arrives
 pub const FADE: std::time::Duration = std::time::Duration::from_millis(160);
@@ -50,6 +53,10 @@ pub fn bucket(size: f32) -> u32 {
 }
 
 impl ArtStore {
+    pub fn with_fetch(fetch: Option<Fetch>) -> ArtStore {
+        ArtStore { fetch, ..Default::default() }
+    }
+
     /// What the slot shows now; `true` in the second place if a load should start
     pub fn lookup(&mut self, art: &Art, size: f32) -> (Cover, bool) {
         if art.is_none() {
@@ -67,6 +74,14 @@ impl ArtStore {
                 self.entries.insert(key, Entry::Loading);
                 (Cover::Pending, true)
             }
+        }
+    }
+
+    /// The image if it's decoded already (never starts a load)
+    pub fn peek(&self, art: &Art, size: f32) -> Option<Arc<RenderImage>> {
+        match self.entries.get(&(art.clone(), bucket(size)))? {
+            Entry::Ready(img, _) => Some(img.clone()),
+            _ => None,
         }
     }
 
@@ -97,21 +112,25 @@ impl ArtStore {
     }
 }
 
-/// Draw or fetch and decode `art` at `px`×`px` (blocking)
-pub fn decode(art: &Art, px: u32, fetch: Option<&Fetch>) -> Decoded {
-    let rgba = match art {
+/// Draw a generated (fixture) cover at `px`×`px`
+pub fn generated(art: &Art, px: u32) -> Option<image::RgbaImage> {
+    match art {
         Art::Generated(seed) => Some(markify_core::fixture::cover(*seed, px)),
-        Art::Urls(_) => fetch.and_then(|f| f(art, px)).map(|img| {
-            if img.dimensions() == (px, px) {
-                (*img).clone()
-            } else {
-                image::DynamicImage::ImageRgba8((*img).clone())
-                    .resize_to_fill(px, px, image::imageops::FilterType::Lanczos3)
-                    .to_rgba8()
-            }
-        }),
-        Art::None => None,
-    };
+        _ => None,
+    }
+}
+
+/// A fetched cover, at exactly `px`×`px`
+pub fn fitted(img: &image::RgbaImage, px: u32) -> image::RgbaImage {
+    if img.dimensions() == (px, px) {
+        img.clone()
+    } else {
+        image::DynamicImage::ImageRgba8(img.clone()).resize_to_fill(px, px, image::imageops::FilterType::Lanczos3).to_rgba8()
+    }
+}
+
+/// Ready an RGBA cover for GPUI, with its dominant color (CPU only)
+pub fn decode(rgba: Option<image::RgbaImage>) -> Decoded {
     let Some(rgba) = rgba else { return Decoded { image: None, color: None } };
     let color = hearth::art::dominant_color(rgba.as_raw());
     // GPUI wants BGRA

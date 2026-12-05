@@ -83,6 +83,8 @@ pub struct SearchState {
     pub results: Option<Rc<SearchResults>>,
     pub loading: bool,
     pub problem: Option<Problem>,
+    /// What was last searched for (trimmed)
+    pub query: String,
     seq: u64,
     _debounce: Option<Task<()>>,
     _sub: Subscription,
@@ -92,10 +94,15 @@ pub struct MarkifyApp {
     pub mode: Mode,
     /// Whether anything can play (browsing and the queue work regardless)
     pub playback: Playback,
+    /// Pages opened lately, newest first: route, title, kind, art (⌘K's "Recent")
+    pub visited: Vec<(Route, String, &'static str, Art)>,
     /// The player error already told (a new one gets a toast)
     told_error: Option<String>,
     /// The wash of the page on screen (set while the page renders)
     pub page_tint: Option<hearth::art::Tint>,
+    /// The page's wash and the bar's, crossfading when they change
+    pub wash: crate::wash::Wash,
+    pub bar_wash: crate::wash::Wash,
     /// The rows just queued, and when (the queue panel lights them)
     pub flash: Option<(std::time::Instant, Vec<String>)>,
     /// macOS Now Playing and the media keys (live runs only)
@@ -107,6 +114,10 @@ pub struct MarkifyApp {
     pub library: Library,
     pub route: Route,
     pub history: Vec<Route>,
+    /// Where Back came from, for Forward (cleared by any other navigation)
+    pub forward: Vec<Route>,
+    /// The artist page shows ten popular songs instead of five
+    pub artist_more: bool,
     pub page: Page,
     page_seq: u64,
     /// Selection in the page's track list
@@ -120,6 +131,8 @@ pub struct MarkifyApp {
     pub palette: Option<Palette>,
     pub scroll: ScrollHandle,
     pub search: SearchState,
+    /// The library page's sort, view and filter
+    pub lib_view: crate::views::library::LibView,
     pub queue_open: bool,
     /// The full-window lyrics view (views/lyrics.rs)
     pub lyrics_open: bool,
@@ -127,12 +140,16 @@ pub struct MarkifyApp {
     pub viewport: Size<Pixels>,
     /// Children of the page's scroll container before its first track row
     pub rows_start: usize,
+    /// The back / forward band for the page being drawn (see `page_frame`)
+    pub page_nav: Option<AnyElement>,
     /// Where the progress and volume lines were drawn (for click-to-seek)
     pub progress_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub volume_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub dev_open: Option<String>,
     pub dev_shot_scheduled: bool,
     pub dev_running: bool,
+    /// A drag preview drawn in place (the `dragpreview` shot step)
+    pub dev_drag: Option<Entity<crate::views::overlays::DragPreview>>,
     /// A redraw loop runs while covers fade in
     fade_pump: bool,
     _tasks: Vec<Task<()>>,
@@ -140,7 +157,7 @@ pub struct MarkifyApp {
 
 impl MarkifyApp {
     pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Start { mode, source, make_backend, playback } = start;
+        let Start { mode, source, make_backend, playback, art: art_fetch } = start;
 
         // The player's worker pings this channel on every change
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -206,15 +223,20 @@ impl MarkifyApp {
             now_playing,
             flash: None,
             page_tint: None,
+            wash: Default::default(),
+            bar_wash: Default::default(),
             mode,
             playback,
+            visited: Vec::new(),
             told_error: None,
             source,
             player,
-            art: ArtStore::default(),
+            art: ArtStore::with_fetch(art_fetch),
             library: Library::default(),
             route: Route::Home,
             history: Vec::new(),
+            forward: Vec::new(),
+            artist_more: false,
             page: Page::Static,
             page_seq: 0,
             sel: Selection::default(),
@@ -224,17 +246,20 @@ impl MarkifyApp {
             context_menu: None,
             palette: None,
             scroll: ScrollHandle::new(),
-            search: SearchState { input, results: None, loading: false, problem: None, seq: 0, _debounce: None, _sub: sub },
+            lib_view: crate::views::library::LibView::new(window, cx),
+            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), seq: 0, _debounce: None, _sub: sub },
             queue_open: false,
             lyrics_open: false,
             focus,
             viewport: window.viewport_size(),
             rows_start: 0,
+            page_nav: None,
             progress_bounds: Default::default(),
             volume_bounds: Default::default(),
             dev_open: crate::dev::open_request(),
             dev_shot_scheduled: false,
             dev_running: false,
+            dev_drag: None,
             fade_pump: false,
             _tasks: tasks,
         };
@@ -242,10 +267,6 @@ impl MarkifyApp {
         #[cfg(feature = "screenshots")]
         crate::dev::pump_frames(window, cx);
         app
-    }
-
-    pub fn set_art_fetcher(&mut self, fetch: art::Fetch) {
-        self.art.fetch = Some(fetch);
     }
 
     fn player_changed(&mut self, cx: &mut Context<Self>) {
@@ -301,7 +322,8 @@ impl MarkifyApp {
             let artists = source.followed_artists();
             let recent = source.recently_played();
             let mixes = source.made_for_you();
-            let liked = source.liked_preview(LIKED_PREVIEW);
+            // A few first (the cover and the count); the rest after
+            let liked = source.liked_preview(LIKED_FIRST);
             (user, playlists, albums, artists, recent, mixes, liked)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
@@ -335,8 +357,10 @@ impl MarkifyApp {
                     Ok(m) => lib.mixes = m,
                     Err(e) => errors.push(("made for you", e)),
                 }
+                let mut more_liked = false;
                 match liked {
                     Ok((count, tracks)) => {
+                        more_liked = count > tracks.len();
                         lib.liked_count = count;
                         lib.liked = tracks;
                     }
@@ -349,10 +373,36 @@ impl MarkifyApp {
                 lib.failed = errors.iter().map(|(what, _)| *what).collect();
                 lib.loaded = true;
                 let retry = lib.problem.as_ref().and_then(Problem::retry_in);
+                if more_liked {
+                    this.load_more_liked(seq, cx);
+                }
                 if let Some(wait) = retry {
                     this.retry_library(wait, cx);
                 }
                 cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The rest of the liked songs' preview (artist pages' "Your liked songs by")
+    fn load_more_liked(&mut self, seq: u64, cx: &mut Context<Self>) {
+        let source = self.source.clone();
+        let task = cx.background_executor().spawn(async move { source.liked_preview(LIKED_PREVIEW) });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.library.seq != seq {
+                    return;
+                }
+                match result {
+                    Ok((count, tracks)) => {
+                        this.library.liked_count = count;
+                        this.library.liked = tracks;
+                        cx.notify();
+                    }
+                    Err(e) => log::warn!("library: more liked songs: {e:#}"),
+                }
             })
             .ok();
         }));
@@ -395,6 +445,7 @@ impl MarkifyApp {
         }
         let from = std::mem::replace(&mut self.route, route);
         self.history.push(from);
+        self.forward.clear();
         if self.history.len() > 100 {
             self.history.remove(0);
         }
@@ -403,13 +454,23 @@ impl MarkifyApp {
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if let Some(prev) = self.history.pop() {
-            self.route = prev;
+            let from = std::mem::replace(&mut self.route, prev);
+            self.forward.push(from);
+            self.open_route(cx);
+        }
+    }
+
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(next) = self.forward.pop() {
+            let from = std::mem::replace(&mut self.route, next);
+            self.history.push(from);
             self.open_route(cx);
         }
     }
 
     fn open_route(&mut self, cx: &mut Context<Self>) {
         self.sel.clear();
+        self.artist_more = false;
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.page_seq += 1;
         let seq = self.page_seq;
@@ -437,9 +498,32 @@ impl MarkifyApp {
                         if this.page_seq != seq {
                             return;
                         }
+                        if let Ok(loaded) = &result {
+                            let (route, title, kind, art) = match loaded {
+                                Loaded::Album(a) => (Route::Album(a.uri.clone()), a.name.clone(), "Album", a.art.clone()),
+                                Loaded::Playlist(p) => (Route::Playlist(p.uri.clone()), p.name.clone(), "Playlist", p.art.clone()),
+                                Loaded::Artist(a) => {
+                                    (Route::Artist(a.artist.uri.clone()), a.artist.name.clone(), "Artist", a.artist.art.clone())
+                                }
+                            };
+                            this.visited.retain(|v| v.0 != route);
+                            this.visited.insert(0, (route, title, kind, art));
+                            this.visited.truncate(8);
+                        }
                         this.page = match result {
                             Ok(Loaded::Album(a)) => Page::Album(Rc::new(a)),
-                            Ok(Loaded::Playlist(p)) => Page::Playlist(Rc::new(p)),
+                            Ok(Loaded::Playlist(p)) => {
+                                // A playlist listed without art (no custom image) has a
+                                // cover now; the sidebar and grids take it too
+                                if !p.art.is_none() {
+                                    if let Some(listed) =
+                                        this.library.playlists.iter_mut().find(|l| l.uri == p.uri && l.art.is_none())
+                                    {
+                                        listed.art = p.art.clone();
+                                    }
+                                }
+                                Page::Playlist(Rc::new(p))
+                            }
                             Ok(Loaded::Artist(a)) => Page::Artist(Rc::new(a)),
                             Err(e) => {
                                 log::warn!("page: {e:#}");
@@ -458,6 +542,7 @@ impl MarkifyApp {
     pub fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
         self.search.seq += 1;
         let seq = self.search.seq;
+        self.search.query = query.clone();
         if query.is_empty() {
             self.search.results = None;
             self.search.loading = false;
@@ -502,9 +587,28 @@ impl MarkifyApp {
             let px = art::bucket(size);
             let fetch = self.art.fetch.clone();
             let asked = std::time::Instant::now();
+            // Real covers: ask the cache and await its callback (no thread
+            // waits on the network); generated ones are drawn here
+            let pending = match (&art, fetch) {
+                (Art::Urls(_), Some(fetch)) => {
+                    let (tx, rx) = futures::channel::oneshot::channel();
+                    let done: art::Done = Box::new(move |img| {
+                        let _ = tx.send(img);
+                    });
+                    Some((fetch(&art, px, done), rx))
+                }
+                _ => None,
+            };
             let task = cx.background_executor().spawn({
                 let art = art.clone();
-                async move { art::decode(&art, px, fetch.as_ref()) }
+                async move {
+                    let rgba = match pending {
+                        Some((Some(now), _)) => Some(art::fitted(&now, px)),
+                        Some((None, later)) => later.await.ok().flatten().map(|img| art::fitted(&img, px)),
+                        None => art::generated(&art, px),
+                    };
+                    art::decode(rgba)
+                }
             });
             cx.spawn(async move |this, cx| {
                 let decoded: Decoded = task.await;
@@ -526,7 +630,7 @@ impl MarkifyApp {
     }
 
     /// Keep drawing while a cover fades in (one pump at a time)
-    fn pump_fades(&mut self, cx: &mut Context<Self>) {
+    pub fn pump_fades(&mut self, cx: &mut Context<Self>) {
         if self.fade_pump {
             return;
         }
@@ -536,7 +640,7 @@ impl MarkifyApp {
             let more = this
                 .update(cx, |this, cx| {
                     cx.notify();
-                    let more = this.art.fading();
+                    let more = this.art.fading() || this.wash.moving() || this.bar_wash.moving();
                     this.fade_pump = more;
                     more
                 })
@@ -574,6 +678,33 @@ impl MarkifyApp {
         self.player.send(command);
     }
 
+    /// The songs a search lists: the owner's liked songs that match first
+    /// (how many is the first value), then Spotify's, without repeats
+    pub fn search_tracks(&self) -> (usize, Vec<Track>) {
+        let words: Vec<String> = self.search.query.split_whitespace().map(str::to_lowercase).collect();
+        let mut list: Vec<Track> = Vec::new();
+        if !words.is_empty() {
+            let mut liked: Vec<(u8, &Track)> = self
+                .library
+                .liked
+                .iter()
+                .filter_map(|t| {
+                    let also = format!("{} {}", t.artist_names(), t.album.name);
+                    crate::views::pages::word_match(&words, &t.name, &also).map(|r| (r, t))
+                })
+                .collect();
+            // Title matches before artist or album ones; newest liked first within each
+            liked.sort_by_key(|(r, _)| *r);
+            list.extend(liked.into_iter().take(SEARCH_LIKED).map(|(_, t)| t.clone()));
+        }
+        let n = list.len();
+        if let Some(r) = &self.search.results {
+            let rest: Vec<Track> = r.tracks.iter().filter(|t| !list.iter().any(|l| l.uri == t.uri)).take(SEARCH_TRACKS).cloned().collect();
+            list.extend(rest);
+        }
+        (n, list)
+    }
+
     /// The tracks the current page lists, and the context they play in
     pub fn page_tracks(&self) -> Option<(Option<String>, Vec<Track>)> {
         match (&self.route, &self.page) {
@@ -583,7 +714,7 @@ impl MarkifyApp {
             }
             (_, Page::Playlist(p)) => Some((Some(p.uri.clone()).filter(|u| u != LIKED_SONGS), p.tracks.clone())),
             (_, Page::Artist(a)) => Some((Some(a.artist.uri.clone()), self.artist_tracks(a).1)),
-            (Route::Search, _) => self.search.results.as_ref().map(|r| (None, r.tracks.iter().take(SEARCH_TRACKS).cloned().collect())),
+            (Route::Search, _) => Some((None, self.search_tracks().1)).filter(|(_, t)| !t.is_empty()),
             _ => None,
         }
     }
@@ -607,8 +738,13 @@ impl MarkifyApp {
 
 /// How many liked songs the library keeps at hand
 pub const LIKED_PREVIEW: usize = 500;
+/// How many liked songs the first load reads (the Liked Songs cover needs four
+/// distinct albums)
+pub const LIKED_FIRST: usize = 24;
 /// Songs listed on the search page
 pub const SEARCH_TRACKS: usize = 8;
+/// Liked songs that match a search, listed before Spotify's
+pub const SEARCH_LIKED: usize = 5;
 
 impl Drop for MarkifyApp {
     fn drop(&mut self) {

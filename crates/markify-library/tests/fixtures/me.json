@@ -1,0 +1,13 @@
+{
+  "country": "US",
+  "display_name": "Test Owner",
+  "explicit_content": { "filter_enabled": false, "filter_locked": false },
+  "external_urls": { "spotify": "https://open.spotify.com/user/testowner" },
+  "followers": { "href": null, "total": 3 },
+  "href": "https://api.spotify.com/v1/users/testowner",
+  "id": "testowner",
+  "images": [],
+  "product": "premium",
+  "type": "user",
+  "uri": "spotify:user:testowner"
+}
