@@ -8,7 +8,7 @@ Features and ideas. Milestones live in PLAN.md.
 - ~~Library: a sort (Recently added, Recently played, A–Z, Artist), a list/grid toggle, and a local filter on `/` (P1-11).~~ Done (sort per tab, grid/list, `/` filter).
 - ~~Dragging a multi-selection: a stacked ghost of up to three covers with a count badge (P0-5); it drags the right songs already, with a text label.~~ Done: a stack of up to three covers, the count on its corner, "First song and n more".
 - ~~⌘K with nothing typed: open on context ("Play next: <selected thing>"), then recent destinations, then commands (P2-6).~~ Done (selection or page, then Recent, then commands).
-- Crossfade the wash (about 400 ms) when the page or song changes (review "wow" list).
+- ~~Crossfade the wash (about 400 ms) when the page or song changes (review "wow" list).~~ Done: page and bar, eased, frames only while fading; a loading page keeps the old wash.
 - The idle bar resumes the last played *song*; resume its *context* once the source says where a recent song was played from.
 - ~~Sidebar alignment: nav icons in a 26 pt box so nav labels and playlist names share one x (P2-1).~~ Done.
 - ~~Header rhythm: meta line's baseline on the art's bottom edge (P2-2).~~ Done.
@@ -23,15 +23,16 @@ Features and ideas. Milestones live in PLAN.md.
 
 ## From design review round 1, Gemini (Neon), still open
 
-- Row states (N-P1-3): check playing, hover, keyboard cursor and multi-select never share one fill, and dim the cursor in the pane that doesn't have the keyboard.
-- Track rows at wide windows (N-P1-4): cap the row width or give the album column a fixed share, so title, album and duration stay one line for the eye.
-- Search field (N-P1-13): an × to clear while there's a query, in place of ⌘F, and a visible caret and focus.
+- ~~Row states (N-P1-3): playing, hover, keyboard cursor and multi-select never share one fill; the cursor shows only in the pane with the keyboard.~~ Already so: playing has no ground, hover is ROW, the cursor HOVER_STRONG (page cursor only when the page has the keyboard, queue selection only when the queue has it), several selected the accent tint.
+- Track rows at wide windows (N-P1-4): not changed. At 1440 the content is about 1130 pt, which is the cap Neon suggests; capping wider windows would leave an empty band on the right. Owner's call (see the report).
+- ~~Search field (N-P1-13): an × to clear while there's a query, in place of ⌘F.~~ Done. The caret and focus ring come from the input as before.
 - Songs in your playlists in search (N-P0-5, rest): liked songs lead search now; songs that are only in playlists need the library store.
-- Bar weight (N-P2-2): volume fill quiet at rest (accent on hover), inactive shuffle and repeat a step dimmer than previous and next.
-- Queue panel (N-P2-4): keep the key footer whenever the queue has the keyboard, "⌥↑/↓ move".
-- Menus (N-P2-5): Flint's popover padding (py 7), one verb ("Play"), "Go to album / artist" in the queue menu.
-- Unavailable songs (N-P2-8): a touch more legible, and a tooltip saying why.
-- Card play button (N-P2-9): a soft shadow so it holds over bright covers.
+- ~~Bar weight (N-P2-2): volume fill quiet at rest (accent on hover), inactive shuffle and repeat a step dimmer than previous and next.~~ Done.
+- ~~Queue panel (N-P2-4): keep the key footer whenever the queue has the keyboard, "⌥↑/↓ move".~~ Done: pinned under the list, the list fades above it.
+- ~~Menus (N-P2-5): Flint's popover padding, one verb ("Play"), "Go to album / artist" in the queue menu.~~ Done (padding and verb already matched; the queue menu gained Go to).
+- ~~Unavailable songs (N-P2-8): a touch more legible, and a tooltip saying why.~~ Done.
+- ~~Card play button (N-P2-9): a soft shadow so it holds over bright covers.~~ Already had one.
+
 ## Lyrics
 
 - Wire the live source when the app has a session: `views::lyrics::set_source(cx, live_source(api))`. See `reports/2026-12-05-lyrics.md`.

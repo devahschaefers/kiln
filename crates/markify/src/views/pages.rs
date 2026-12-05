@@ -848,6 +848,8 @@ impl MarkifyApp {
 
     fn render_search(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let input = self.search.input.clone();
+        let query = input.read(cx).value().trim().to_string();
+        let has_query = !query.is_empty();
         // The field is the page's title row: the query at title size, no box
         let field = div()
             .flex()
@@ -864,11 +866,35 @@ impl MarkifyApp {
                     .text_color(c(INK))
                     .child(gpui_kit::base::Input::new(&input)),
             )
-            .child(key_hint("⌘F"))
+            // With a query: a quiet × that empties the field (and keeps it
+            // focused); without one, the key that brings you here
+            .when(!has_query, |d| d.child(key_hint("⌘F")))
+            .when(has_query, |d| {
+                d.child(
+                    div()
+                        .id("search-clear")
+                        .size(px(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(HOVER)))
+                        .tooltip(tip("Clear"))
+                        .child(svg().path("icons/x.svg").size(px(14.)).text_color(c(DIM)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let input = this.search.input.clone();
+                            input.update(cx, |s, cx| {
+                                s.set_value("", window, cx);
+                                s.focus(window, cx);
+                            });
+                            this.run_search(String::new(), cx);
+                        })),
+                )
+            })
             .child(key_hint("esc"));
         let mut header = vec![field.into_any_element()];
         // The owner's library first, as they type, before the catalog answers
-        let query = self.search.input.read(cx).value().trim().to_string();
         let local = self.library_matches(&query);
         let has_local = !local.is_empty();
         if has_local {

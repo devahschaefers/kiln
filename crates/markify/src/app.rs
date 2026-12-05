@@ -100,6 +100,9 @@ pub struct MarkifyApp {
     told_error: Option<String>,
     /// The wash of the page on screen (set while the page renders)
     pub page_tint: Option<hearth::art::Tint>,
+    /// The page's wash and the bar's, crossfading when they change
+    pub wash: crate::wash::Wash,
+    pub bar_wash: crate::wash::Wash,
     /// The rows just queued, and when (the queue panel lights them)
     pub flash: Option<(std::time::Instant, Vec<String>)>,
     /// macOS Now Playing and the media keys (live runs only)
@@ -220,6 +223,8 @@ impl MarkifyApp {
             now_playing,
             flash: None,
             page_tint: None,
+            wash: Default::default(),
+            bar_wash: Default::default(),
             mode,
             playback,
             visited: Vec::new(),
@@ -625,7 +630,7 @@ impl MarkifyApp {
     }
 
     /// Keep drawing while a cover fades in (one pump at a time)
-    fn pump_fades(&mut self, cx: &mut Context<Self>) {
+    pub fn pump_fades(&mut self, cx: &mut Context<Self>) {
         if self.fade_pump {
             return;
         }
@@ -635,7 +640,7 @@ impl MarkifyApp {
             let more = this
                 .update(cx, |this, cx| {
                     cx.notify();
-                    let more = this.art.fading();
+                    let more = this.art.fading() || this.wash.moving() || this.bar_wash.moving();
                     this.fade_pump = more;
                     more
                 })

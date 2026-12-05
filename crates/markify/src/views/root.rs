@@ -70,6 +70,15 @@ impl Render for MarkifyApp {
         let bar = self.render_bar(cx);
         // Over lyrics the bar floats on the page and fades while idle (views/lyrics.rs)
         let bar = if self.lyrics_open { self.immersive_bar(bar, cx) } else { bar };
+        // The wash follows the page, crossfading; a loading page keeps the
+        // last one until the new page knows its color
+        if !matches!(self.page, Page::Loading) || self.lyrics_open {
+            let target = self.page_tint.filter(|_| !self.lyrics_open);
+            if self.wash.set(target) {
+                self.pump_fades(cx);
+            }
+        }
+        let wash = self.wash.layers();
 
         let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
         // Over lyrics the toast floats over the window, above the bar
@@ -87,9 +96,9 @@ impl Render for MarkifyApp {
             .text_color(c(STRONG))
             // The cover's wash: a light across the top of the whole window,
             // behind the sidebar too, scrolling away with the page
-            .when_some(self.page_tint.filter(|_| !self.lyrics_open), |d, t| {
+            .children({
                 let y = self.scroll.offset().y.min(px(0.));
-                d.child(div().absolute().left_0().right_0().top(y).h(px(WASH_H)).bg(t.header_fade()))
+                wash.into_iter().map(move |(t, o)| div().absolute().left_0().right_0().top(y).h(px(WASH_H)).opacity(o).bg(t.header_fade()))
             })
             .child(main)
             .child(bar)
@@ -296,6 +305,12 @@ impl MarkifyApp {
             None => (hearth::art::Cover::Missing, None),
         };
         let tint = color.map(hearth::art::art_tint);
+        // The bar's ground crossfades with the song (while a new cover's
+        // color is still on its way, the old ground stays)
+        if !(track.is_some() && tint.is_none()) && self.bar_wash.set(tint) {
+            self.pump_fades(cx);
+        }
+        let bar_layers = self.bar_wash.layers();
         let duration = track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
         let position = now.position_ms() as u64;
         let has_track = track.is_some();
@@ -388,7 +403,7 @@ impl MarkifyApp {
                     .items_center()
                     .gap(px(14.))
                     .child(
-                        transport_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle)
+                        toggle_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle)
                             .when(idle, |d| d.opacity(0.35))
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle)))),
                     )
@@ -414,7 +429,7 @@ impl MarkifyApp {
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Next))),
                     )
                     .child(
-                        transport_button(
+                        toggle_button(
                             "bar-repeat",
                             if now.repeat == Repeat::One { "icons/repeat-1.svg" } else { "icons/repeat.svg" },
                             32.,
@@ -519,7 +534,7 @@ impl MarkifyApp {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .child(seek_line(now.volume, 4., "bar-volume"))
+                    .child(quiet_seek_line(now.volume, 4., "bar-volume"))
                     .child(bounds_probe(volume_bounds.clone()))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -541,8 +556,23 @@ impl MarkifyApp {
             .flex()
             .items_center()
             .gap(px(24.))
+            .relative()
             // Over lyrics the bar has no ground of its own: the page shows through
-            .when(!self.lyrics_open, |d| d.bg(c(BG)).when_some(tint, |d, t| d.bg(t.bar_fade())))
+            .when(!self.lyrics_open, |d| {
+                d.bg(c(BG))
+                    .children(bar_layers.into_iter().map(|(t, o)| div().absolute().inset_0().opacity(o).bg(t.bar_fade())))
+                    // The tint rises from the art corner: the bar's top edge is BG,
+                    // where the page's bottom fade ends, so no line is drawn
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(24.))
+                            .bg(linear_gradient(180., linear_color_stop(c(BG), 0.), linear_color_stop(ca(BG, 0.), 1.))),
+                    )
+            })
             .child(left)
             .child(center)
             .child(right)
@@ -605,30 +635,51 @@ impl MarkifyApp {
                         children.push(self.queue_row(Some(now.manual + k), t, cx));
                     }
                 }
-                if self.area == Area::Queue && !now.upcoming.is_empty() {
-                    children.push(
-                        div()
-                            .mt(px(20.))
-                            .flex()
-                            .flex_wrap()
-                            .gap_x(px(14.))
-                            .gap_y(px(4.))
-                            .children(["↩ play", "⌥↑⌥↓ move", "⌫ remove", "⌘Z undo"].map(key_hint))
-                            .into_any_element(),
-                    );
-                }
             }
         }
+        // The keys, pinned under the list while the queue has the keyboard
+        // (a long queue would scroll them out of sight)
+        let footer = (self.area == Area::Queue && !now.upcoming.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .relative()
+                .px(px(20.))
+                .pt(px(10.))
+                .pb(px(14.))
+                .bg(c(PANEL))
+                .flex()
+                .flex_wrap()
+                .gap_x(px(14.))
+                .gap_y(px(4.))
+                // The list fades out above the keys instead of being cut
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(-24.))
+                        .h(px(24.))
+                        .bg(linear_gradient(180., linear_color_stop(ca(PANEL, 0.), 0.), linear_color_stop(c(PANEL), 1.))),
+                )
+                .children(["↩ play", "⌥↑/↓ move", "⌫ remove", "⌘Z undo"].map(key_hint))
+        });
+        let list = div()
+            .id("queue-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pt(px(DRAG_BAND + PAGE_TOP))
+            .px(px(20.))
+            .pb(px(24.))
+            .flex()
+            .flex_col()
+            .children(children);
         div()
             .id("queue-panel")
             .flex_none()
             .w(px(QUEUE_PANEL))
             .h_full()
             .bg(c(PANEL))
-            .overflow_y_scroll()
-            .pt(px(DRAG_BAND + PAGE_TOP))
-            .px(px(20.))
-            .pb(px(24.))
             .flex()
             .flex_col()
             .on_click(cx.listener(|this, _, _, cx| {
@@ -638,7 +689,8 @@ impl MarkifyApp {
             // Songs dragged from a page land at the end
             .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
             .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.clone(), None, cx)))
-            .children(children)
+            .child(list)
+            .children(footer)
             .into_any_element()
     }
 
