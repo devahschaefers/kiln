@@ -130,6 +130,8 @@ impl MarkifyApp {
         // Read here, where the window is at hand (the input's focus events
         // don't come for every way focus arrives)
         self.search.focused = self.search.input.read(cx).focus_handle(cx).is_focused(window);
+        // The cards are noted again as they're drawn
+        self.cards.clear();
         match (&self.page, self.route.clone()) {
             (Page::Loading, route) => self.render_page_loading(matches!(route, Route::Artist(_))),
             (Page::Failed(problem), _) => {
@@ -166,6 +168,7 @@ impl MarkifyApp {
         let mut items: Vec<AnyElement> = Vec::new();
         for (i, card) in cards.into_iter().take(limit).enumerate() {
             let route = card.route.clone();
+            let (on, probe) = self.card_slot(&route);
             let el = if card.liked {
                 let (cover, _) = self.liked_cover(art, cx);
                 liked_card((id, i), cover, card.title, card.subtitle)
@@ -195,7 +198,7 @@ impl MarkifyApp {
                     spread_radius: px(0.),
                     inset: false,
                 }])
-                .when(!playing, |d| d.invisible().group_hover(CARD_GROUP, |s| s.visible()))
+                .when(!playing && !on, |d| d.invisible().group_hover(CARD_GROUP, |s| s.visible()))
                 .tooltip(tip(if playing { "Pause" } else { "Play" }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -242,6 +245,8 @@ impl MarkifyApp {
                     .p(px(CARD_GAP / 2.))
                     .relative()
                     .group(CARD_GROUP)
+                    .when(on, |d| d.bg(veil(HOVER)))
+                    .children(probe)
                     .child(play)
                     .child(verbs)
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
@@ -274,9 +279,12 @@ impl MarkifyApp {
                 if card.round { artist_picture(image, color, 48.).into_any_element() } else { artwork(image, color, 48.).into_any_element() }
             };
             let (route, menu_route, next_route, last_route) = (card.route.clone(), card.route.clone(), card.route.clone(), card.route.clone());
+            let (on, probe) = self.card_slot(&route);
             items.push(
                 div()
                     .id((id, i))
+                    .relative()
+                    .children(probe)
                     .w(px(tile_w))
                     .h(px(64.))
                     .p(px(8.))
@@ -285,7 +293,7 @@ impl MarkifyApp {
                     .gap(px(12.))
                     .rounded(px(8.))
                     // Light at rest: eight filled slabs were the heaviest thing on Home
-                    .bg(c(PILL))
+                    .bg(c(if on { HOVER } else { PILL }))
                     .hover(|s| s.bg(c(ROW)))
                     .cursor_pointer()
                     .group(CARD_GROUP)
@@ -1096,6 +1104,55 @@ impl MarkifyApp {
 }
 
 impl MarkifyApp {
+    /// Note a card as it's drawn (j/k walk them in this order). True when
+    /// it holds the keyboard's cursor, with a probe that scrolls it into
+    /// view after a key moved the cursor there.
+    pub fn card_slot(&mut self, route: &Route) -> (bool, Option<AnyElement>) {
+        let k = self.cards.len();
+        self.cards.push(route.clone());
+        let on = self.card_cursor == Some(k) && self.area == Area::Page;
+        if !on {
+            return (false, None);
+        }
+        let (pending, scroll) = (self.card_scroll.clone(), self.scroll.clone());
+        let probe = canvas(
+            move |bounds, window, _| {
+                if !pending.replace(false) {
+                    return;
+                }
+                let view = scroll.bounds();
+                // Clear of the top band (and the mini header) and the foot fade
+                let (top, bottom) = (view.top() + px(DRAG_BAND + PAGE_TOP + 40.), view.bottom() - px(32.));
+                let mut offset = scroll.offset();
+                if bounds.bottom() > bottom {
+                    offset.y -= bounds.bottom() - bottom;
+                } else if bounds.top() < top {
+                    offset.y = (offset.y + (top - bounds.top())).min(px(0.));
+                } else {
+                    return;
+                }
+                scroll.set_offset(offset);
+                window.refresh();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element();
+        (true, Some(probe))
+    }
+
+    /// j / k on a page of cards (no song rows): move the card cursor
+    pub fn step_card(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let n = self.cards.len();
+        if n == 0 {
+            return;
+        }
+        self.card_cursor = Some(next_card(self.card_cursor, delta, n));
+        self.card_scroll.set(true);
+        cx.notify();
+    }
+
     /// Over the owner's songs in search: the mirror searches the whole
     /// library, the fallback only the liked songs in memory
     fn search_mine_label(&self) -> &'static str {
@@ -1137,6 +1194,16 @@ impl MarkifyApp {
         }
         found.sort_by_key(|(r, _)| *r);
         found.into_iter().map(|(_, c)| c).collect()
+    }
+}
+
+/// Where j (`delta` 1) or k (-1) takes the card cursor among `n` cards: in
+/// from the first or the last, then one at a time, stopping at the ends
+pub fn next_card(cursor: Option<usize>, delta: i32, n: usize) -> usize {
+    match cursor {
+        None if delta > 0 => 0,
+        None => n.saturating_sub(1),
+        Some(k) => (k as i64 + delta as i64).clamp(0, n as i64 - 1) as usize,
     }
 }
 
@@ -1265,6 +1332,18 @@ mod tests {
         assert_eq!(super::thousands(999), "999");
         assert_eq!(super::thousands(1000), "1,000");
         assert_eq!(super::thousands(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn the_card_cursor_walks_and_stops_at_the_ends() {
+        use super::next_card;
+        assert_eq!(next_card(None, 1, 5), 0);
+        assert_eq!(next_card(None, -1, 5), 4);
+        assert_eq!(next_card(Some(3), 1, 5), 4);
+        assert_eq!(next_card(Some(4), 1, 5), 4);
+        assert_eq!(next_card(Some(0), -1, 5), 0);
+        // The filter shrank the list under the cursor
+        assert_eq!(next_card(Some(9), 1, 5), 4);
     }
 
     #[test]

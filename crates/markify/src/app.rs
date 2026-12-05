@@ -149,6 +149,13 @@ pub struct MarkifyApp {
     /// Where the pointer rests over the seek line (0 to 1): a ghost to there
     /// and the time it would seek to
     pub seek_hover: Option<f32>,
+    /// The cards the page drew last frame (Home, Library, search tiles), in
+    /// order: what j/k walk when the page has no song rows
+    pub cards: Vec<Route>,
+    /// The keyboard's card, an index into `cards`
+    pub card_cursor: Option<usize>,
+    /// The cursor just moved by key: its card scrolls into view once drawn
+    pub card_scroll: std::rc::Rc<std::cell::Cell<bool>>,
     pub page: Page,
     page_seq: u64,
     /// Selection in the page's track list
@@ -296,6 +303,9 @@ impl MarkifyApp {
             sync_status: None,
             sliding: None,
             seek_hover: None,
+            cards: Vec::new(),
+            card_cursor: None,
+            card_scroll: Default::default(),
             page: Page::Static,
             page_seq: 0,
             sel: Selection::default(),
@@ -636,6 +646,7 @@ impl MarkifyApp {
         self.artist_more = false;
         self.artist_liked_all = false;
         self.page_stale = None;
+        self.card_cursor = None;
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.page_seq += 1;
         let seq = self.page_seq;

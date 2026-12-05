@@ -418,6 +418,8 @@ impl MarkifyApp {
                 self.area = Area::Page;
                 let n = self.page_track_count();
                 if n == 0 {
+                    // Home, Library: the cards
+                    self.step_card(delta, cx);
                     return;
                 }
                 self.sel.step(delta, n, extend);
@@ -509,6 +511,16 @@ impl MarkifyApp {
                 }
             }
             _ => {
+                // A card has the cursor (Home, Library): ↩ opens it, ⌥↩ / ⇧↩ queue it
+                if self.page_track_count() == 0 {
+                    if let Some(route) = self.card_cursor.and_then(|k| self.cards.get(k).cloned()) {
+                        match placement {
+                            Placement::Now => self.navigate(route, cx),
+                            p => self.place_collection(route, p, cx),
+                        }
+                        return;
+                    }
+                }
                 if self.sel.cursor.is_none() {
                     // No row picked on an album, playlist or artist page:
                     // ⌥↩ / ⇧↩ queue the whole page, like its header's buttons

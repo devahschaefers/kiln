@@ -377,10 +377,13 @@ impl MarkifyApp {
             };
             let (route, menu_route, next_route, last_route) =
                 (card.route.clone(), card.route.clone(), card.route.clone(), card.route.clone());
+            let (on, probe) = self.card_slot(&route);
             rows.push(
                 div()
                     .id(("lib-row", i))
                     .relative()
+                    .when(on, |d| d.bg(veil(HOVER)))
+                    .children(probe)
                     .h(px(56.))
                     .px(px(10.))
                     .flex()
