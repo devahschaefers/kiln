@@ -63,6 +63,12 @@ impl Palette {
     }
 }
 
+/// The context entry that stands for `placement` (looked up by its tag,
+/// never by its position: the queue's list leads with "Play now")
+fn placed<T>(entries: Vec<(Option<Placement>, T)>, placement: Placement) -> Option<T> {
+    entries.into_iter().find(|(p, _)| *p == Some(placement)).map(|(_, e)| e)
+}
+
 #[derive(Clone)]
 pub struct PaletteItem {
     pub kind: &'static str,
@@ -343,8 +349,10 @@ impl MarkifyApp {
         }
     }
 
-    /// The selection, or the page on screen, to the front or back of the queue
-    fn palette_context(&self) -> (&'static str, Vec<PaletteItem>) {
+    /// The selection, or the page on screen, to the front or back of the
+    /// queue; each entry tagged with the placement ⌥↩ (Next) or ⇧↩ (Last)
+    /// stands for on it, if any
+    fn palette_context(&self) -> (&'static str, Vec<(Option<Placement>, PaletteItem)>) {
         let item = |icon: &'static str, title: String, hint: &'static str, run: MenuAction| PaletteItem {
             kind: "Command",
             icon,
@@ -365,21 +373,21 @@ impl MarkifyApp {
             };
             let mut items = Vec::new();
             if let (Some(i), [_]) = (self.queue_sel.cursor, picked.as_slice()) {
-                items.push(item("icons/play-fill.svg", format!("Play now: {what}"), "↩", Rc::new(move |this, _, cx| this.play_upcoming(i, cx))));
+                items.push((None, item("icons/play-fill.svg", format!("Play now: {what}"), "↩", Rc::new(move |this, _, cx| this.play_upcoming(i, cx)))));
             }
-            items.push(item("icons/list-start.svg", format!("Move to the top: {what}"), "⌥↩", Rc::new(|this, _, cx| {
+            items.push((Some(Placement::Next), item("icons/list-start.svg", format!("Move to the top: {what}"), "⌥↩", Rc::new(|this, _, cx| {
                 let from = this.queue_sel.indices();
                 this.send(Command::MoveQueuedMany { from, to: 0 });
                 this.queue_sel.clear();
                 cx.notify();
-            })));
-            items.push(item("icons/list-end.svg", format!("Move to the end: {what}"), "⇧↩", Rc::new(|this, _, cx| {
+            }))));
+            items.push((Some(Placement::Last), item("icons/list-end.svg", format!("Move to the end: {what}"), "⇧↩", Rc::new(|this, _, cx| {
                 let from = this.queue_sel.indices();
                 this.send(Command::MoveQueuedMany { from, to: usize::MAX });
                 this.queue_sel.clear();
                 cx.notify();
-            })));
-            items.push(item("icons/x.svg", format!("Remove from queue: {what}"), "⌫", Rc::new(|this, _, cx| this.remove_queue_selection(cx))));
+            }))));
+            items.push((None, item("icons/x.svg", format!("Remove from queue: {what}"), "⌫", Rc::new(|this, _, cx| this.remove_queue_selection(cx)))));
             return ("In the queue", items);
         }
         let selected = self.selected_tracks();
@@ -389,8 +397,8 @@ impl MarkifyApp {
                 many => format!("{} selected songs", many.len()),
             };
             return ("Selection", vec![
-                item("icons/list-start.svg", format!("Play next: {what}"), "⌥↩", Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))),
-                item("icons/list-end.svg", format!("Add to queue: {what}"), "⇧↩", Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))),
+                (Some(Placement::Next), item("icons/list-start.svg", format!("Play next: {what}"), "⌥↩", Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx)))),
+                (Some(Placement::Last), item("icons/list-end.svg", format!("Add to queue: {what}"), "⇧↩", Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx)))),
             ]);
         }
         let (label, title) = match &self.page {
@@ -400,8 +408,8 @@ impl MarkifyApp {
             _ => return ("", Vec::new()),
         };
         (label, vec![
-            item("icons/list-start.svg", format!("Play next: {title}"), "⌥↩", Rc::new(|this, _, cx| this.place_page(Placement::Next, cx))),
-            item("icons/list-end.svg", format!("Add to queue: {title}"), "⇧↩", Rc::new(|this, _, cx| this.place_page(Placement::Last, cx))),
+            (Some(Placement::Next), item("icons/list-start.svg", format!("Play next: {title}"), "⌥↩", Rc::new(|this, _, cx| this.place_page(Placement::Next, cx)))),
+            (Some(Placement::Last), item("icons/list-end.svg", format!("Add to queue: {title}"), "⇧↩", Rc::new(|this, _, cx| this.place_page(Placement::Last, cx)))),
         ])
     }
 
@@ -437,7 +445,7 @@ impl MarkifyApp {
             // Nothing typed: what's in front of you first (the selection, or
             // the page), then where you've just been, then the player
             let (here, context) = self.palette_context();
-            let mut out: Vec<PaletteRow> = context.into_iter().map(|e| row(here, e, vec![])).collect();
+            let mut out: Vec<PaletteRow> = context.into_iter().map(|(_, e)| row(here, e, vec![])).collect();
             let recent = self.palette_recent();
             if recent.is_empty() {
                 let here = Some(self.route.clone());
@@ -517,8 +525,7 @@ impl MarkifyApp {
             // selection or the page), whichever row is highlighted
             (placement, None, None) => {
                 let (_, context) = self.palette_context();
-                let i = if placement == Placement::Next { 0 } else { 1 };
-                if let Some(entry) = context.into_iter().nth(i) {
+                if let Some(entry) = placed(context, placement) {
                     (entry.run)(self, window, cx);
                 }
             }
@@ -691,6 +698,19 @@ impl MarkifyApp {
 #[cfg(test)]
 mod tests {
     use super::fuzzy_score;
+
+    #[::core::prelude::v1::test]
+    fn option_return_finds_the_entry_tagged_for_it_not_the_first() {
+        use super::placed;
+        use crate::interact::Placement::{Last, Next};
+        // One queued row picked: Play now leads, then the two moves
+        let queue = || vec![(None, "play now"), (Some(Next), "move to top"), (Some(Last), "move to end"), (None, "remove")];
+        assert_eq!(placed(queue(), Next), Some("move to top"), "⌥↩ never plays (or drops songs)");
+        assert_eq!(placed(queue(), Last), Some("move to end"));
+        let page = vec![(Some(Next), "play next"), (Some(Last), "add to queue")];
+        assert_eq!(placed(page, Last), Some("add to queue"));
+        assert_eq!(placed(Vec::<(Option<crate::interact::Placement>, &str)>::new(), Next), None);
+    }
 
     #[::core::prelude::v1::test]
     fn tidy_matches() {
