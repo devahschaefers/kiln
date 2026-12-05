@@ -170,6 +170,7 @@ impl MarkifyApp {
         for (i, card) in cards.into_iter().take(limit).enumerate() {
             let route = card.route.clone();
             let (on, probe) = self.card_slot(&route);
+            let dragged = DraggedCollection::new(self, route.clone(), card.title.clone(), &card.art);
             let el = if card.liked {
                 let (cover, _) = self.liked_cover(art, cx);
                 liked_card((id, i), cover, card.title, card.subtitle)
@@ -252,6 +253,7 @@ impl MarkifyApp {
                     .child(play)
                     .child(verbs)
                     .when(on, |d| d.child(cursor_ring(10.)))
+                    .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -283,11 +285,13 @@ impl MarkifyApp {
             };
             let (route, menu_route, next_route, last_route) = (card.route.clone(), card.route.clone(), card.route.clone(), card.route.clone());
             let (on, probe) = self.card_slot(&route);
+            let dragged = DraggedCollection::new(self, route.clone(), card.title.clone(), &card.art);
             items.push(
                 div()
                     .id((id, i))
                     .relative()
                     .children(probe)
+                    .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
                     .w(px(tile_w))
                     .h(px(64.))
                     .p(px(8.))

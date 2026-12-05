@@ -174,6 +174,37 @@ impl ContextMenu {
 #[derive(Clone)]
 pub struct DraggedTracks(pub Vec<Track>);
 
+/// An album, playlist or artist card (or a sidebar playlist) being
+/// dragged: dropped on the queue, the whole collection is queued
+#[derive(Clone)]
+pub struct DraggedCollection {
+    pub route: Route,
+    pub name: String,
+    /// The cover already on screen (a drag never starts loads)
+    pub cover: (Option<std::sync::Arc<RenderImage>>, Option<u32>),
+}
+
+impl DraggedCollection {
+    pub fn new(app: &MarkifyApp, route: Route, name: String, art: &Art) -> Self {
+        let cover = (app.art.peek(art, hearth::theme::ROW_ART), app.art.color(art));
+        DraggedCollection { route, name, cover }
+    }
+
+    pub fn preview(&self) -> crate::views::overlays::DragPreview {
+        crate::views::overlays::DragPreview { label: self.name.clone().into(), covers: vec![self.cover.clone()], count: 1 }
+    }
+}
+
+/// Where a dragged collection lands: on the queue's first row, at the
+/// front (as ⌥↩); anywhere else on the queue, at the back (as ⇧↩)
+pub(crate) fn collection_drop(at: Option<usize>) -> Placement {
+    if at == Some(0) {
+        Placement::Next
+    } else {
+        Placement::Last
+    }
+}
+
 /// A queue row being dragged to a new place
 #[derive(Clone)]
 pub struct DraggedQueueItem(pub usize, pub Track);
@@ -827,6 +858,13 @@ impl MarkifyApp {
 
     /// Dropped onto the queue panel: `at` is the queue row it landed on (the
     /// tracks go before it), or the end
+    /// A collection dropped on the queue (panel, row or the bar's button):
+    /// queued as ⌥↩ / ⇧↩ would, with the same toast and ⌘Z
+    pub fn drop_collection_on_queue(&mut self, route: Route, at: Option<usize>, cx: &mut Context<Self>) {
+        self.queue_spring = None;
+        self.place_collection(route, collection_drop(at), cx);
+    }
+
     pub fn drop_tracks_on_queue(&mut self, tracks: Vec<Track>, at: Option<usize>, cx: &mut Context<Self>) {
         match at {
             Some(0) => self.place_tracks(tracks, Placement::Next, None, cx),
@@ -975,6 +1013,14 @@ mod menu_tests {
     use super::{push_separator, ContextMenu, MenuEntry};
     use gpui_kit::{point, px};
     use std::rc::Rc;
+
+    #[test]
+    fn a_dropped_collection_goes_to_the_front_only_on_the_first_row() {
+        use super::{collection_drop, Placement};
+        assert_eq!(collection_drop(Some(0)), Placement::Next);
+        assert_eq!(collection_drop(Some(3)), Placement::Last);
+        assert_eq!(collection_drop(None), Placement::Last, "the panel or the bar's button");
+    }
 
     #[test]
     fn a_menu_never_shows_two_dividers_in_a_row() {

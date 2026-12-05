@@ -382,9 +382,11 @@ impl MarkifyApp {
             let (route, menu_route, next_route, last_route) =
                 (card.route.clone(), card.route.clone(), card.route.clone(), card.route.clone());
             let (on, probe) = self.card_slot(&route);
+            let dragged = crate::interact::DraggedCollection::new(self, route.clone(), card.title.clone(), &card.art);
             rows.push(
                 div()
                     .id(("lib-row", i))
+                    .on_drag(dragged, |d: &crate::interact::DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
                     .relative()
                     .when(on, |d| d.bg(veil(HOVER)))
                     .children(probe)

@@ -5,7 +5,7 @@
 //!   Steps are comma-separated and run in order:
 //!   `home`, `search:<query>`, `library[:playlists|albums|artists]`,
 //!   `album:<n>`, `playlist:<n>`, `artist:<n>` (nth in the library),
-//!   `liked`, `mix:<n>`, `setup` (Set up playback), `dragpreview` (the selection's drag ghost, drawn in place), `liblist`, `libsort:<az|creator|year>`,
+//!   `liked`, `mix:<n>`, `setup` (Set up playback), `dragpreview` (the selection's drag ghost, drawn in place), `playlistdrag:<i>` / `playlistdrop:<i>` / `playlistdropfront:<i>` (a sidebar playlist's drag ghost; dropped on the queue panel, or its first row), `liblist`, `libsort:<az|creator|year>`,
 //!   `libfilter:<text>`, `play` (play the page's songs from the first),
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
@@ -111,6 +111,20 @@ impl MarkifyApp {
                 };
                 let count = tracks.len();
                 self.dev_drag = Some(cx.new(|_| crate::views::overlays::DragPreview { label: label.into(), covers, count }));
+            }
+            // A sidebar playlist's drag ghost (drawn in place), and dropping
+            // it on the queue panel or onto the queue's first row
+            "playlistdrag" => {
+                if let Some(p) = self.library.playlists.get(n).cloned() {
+                    let d = crate::interact::DraggedCollection::new(self, Route::Playlist(p.uri.clone()), p.name.clone(), &p.art);
+                    self.dev_drag = Some(cx.new(|_| d.preview()));
+                }
+            }
+            "playlistdrop" | "playlistdropfront" => {
+                if let Some(p) = self.library.playlists.get(n).cloned() {
+                    let at = (name == "playlistdropfront").then_some(0);
+                    self.drop_collection_on_queue(Route::Playlist(p.uri.clone()), at, cx);
+                }
             }
             "liblist" => {
                 self.lib_view.list = true;

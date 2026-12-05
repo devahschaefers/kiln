@@ -370,8 +370,11 @@ impl MarkifyApp {
             let active = route == Route::Playlist(LIKED_SONGS.into());
             let playing = playing_ctx.as_deref() == Some(LIKED_SONGS);
             let cover = self.liked_cover(26., cx).0;
+            let liked_art = self.library.liked.first().map(|t| t.album.art.clone()).unwrap_or_default();
+            let dragged = DraggedCollection::new(self, Route::Playlist(LIKED_SONGS.into()), "Liked Songs".into(), &liked_art);
             playlists.push(
                 liked_row(active, playing, cover)
+                    .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Playlist(LIKED_SONGS.into()), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -386,8 +389,10 @@ impl MarkifyApp {
             let (image, color) = self.cover(&art, 26., cx);
             let active = route == Route::Playlist(uri.clone());
             let playing = playing_ctx.as_deref() == Some(uri.as_str());
+            let dragged = DraggedCollection::new(self, Route::Playlist(uri.clone()), name.clone(), &art);
             playlists.push(
                 sidebar_playlist(("sidebar-playlist", i), image, color, name, active, playing)
+                    .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
                     .on_mouse_down(MouseButton::Right, {
                         let route = Route::Playlist(uri.clone());
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.sidebar_menu(route.clone(), ev.position, cx))
@@ -799,31 +804,13 @@ impl MarkifyApp {
                     // Songs dragged here: the button lights, the panel springs
                     // open after a moment, and a drop on the button queues them
                     .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(ca(ACCENT, 0.14)))
+                    .drag_over::<DraggedCollection>(|s, _, _, _| s.bg(ca(ACCENT, 0.14)))
+                    .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedCollection>, _, cx| {
+                        this.spring_queue(ev.bounds.contains(&ev.event.position), cx)
+                    }))
+                    .on_drop(cx.listener(|this, d: &DraggedCollection, _, cx| this.drop_collection_on_queue(d.route.clone(), None, cx)))
                     .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedTracks>, _, cx| {
-                        let inside = ev.bounds.contains(&ev.event.position);
-                        match (inside, this.queue_spring) {
-                            (true, None) => {
-                                let start = std::time::Instant::now();
-                                this.queue_spring = Some(start);
-                                cx.notify();
-                                cx.spawn(async move |this, cx| {
-                                    cx.background_executor().timer(SPRING).await;
-                                    this.update(cx, |this, cx| {
-                                        if this.queue_spring == Some(start) && !this.queue_open {
-                                            this.queue_open = true;
-                                            cx.notify();
-                                        }
-                                    })
-                                    .ok();
-                                })
-                                .detach();
-                            }
-                            (false, Some(_)) => {
-                                this.queue_spring = None;
-                                cx.notify();
-                            }
-                            _ => {}
-                        }
+                        this.spring_queue(ev.bounds.contains(&ev.event.position), cx)
                     }))
                     .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| {
                         this.queue_spring = None;
@@ -1009,9 +996,11 @@ impl MarkifyApp {
                 this.area = Area::Queue;
                 cx.notify();
             }))
-            // Songs dragged from a page land at the end
+            // Songs, albums and playlists dragged from a page land at the end
             .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
             .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.clone(), None, cx)))
+            .drag_over::<DraggedCollection>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
+            .on_drop(cx.listener(|this, d: &DraggedCollection, _, cx| this.drop_collection_on_queue(d.route.clone(), None, cx)))
             // The list fades out at its foot (above the keys, or the bar)
             // instead of being cut
             .child(
@@ -1258,6 +1247,11 @@ impl MarkifyApp {
             .on_drag(drag, |d: &DraggedQueueItem, _, _, cx| cx.new(|_| DragPreview::text(d.1.name.clone())))
             .drag_over::<DraggedQueueItem>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
             .drag_over::<DraggedTracks>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
+            .drag_over::<DraggedCollection>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
+            .on_drop(cx.listener(move |this, d: &DraggedCollection, _, cx| {
+                cx.stop_propagation();
+                this.drop_collection_on_queue(d.route.clone(), Some(i), cx)
+            }))
             .on_drop(cx.listener(move |this, d: &DraggedQueueItem, _, cx| {
                 cx.stop_propagation();
                 let to = if d.0 < i { i - 1 } else { i };
@@ -1268,6 +1262,36 @@ impl MarkifyApp {
                 this.drop_tracks_on_queue(d.0.clone(), Some(i), cx)
             }))
             .into_any_element()
+    }
+}
+
+impl MarkifyApp {
+    /// Something dragged over the bar's queue button: it springs the panel
+    /// open after a moment there, and forgets once the drag leaves
+    fn spring_queue(&mut self, inside: bool, cx: &mut Context<Self>) {
+        match (inside, self.queue_spring) {
+            (true, None) => {
+                let start = std::time::Instant::now();
+                self.queue_spring = Some(start);
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SPRING).await;
+                    this.update(cx, |this, cx| {
+                        if this.queue_spring == Some(start) && !this.queue_open {
+                            this.queue_open = true;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            (false, Some(_)) => {
+                self.queue_spring = None;
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 }
 
