@@ -47,10 +47,23 @@ pub(crate) fn nudged(v: f32, delta: f32) -> f32 {
 /// player's state says so
 const EDIT_SETTLES: Duration = Duration::from_secs(1);
 
-/// Whether ⌘Z has something to undo: the player says so, or an edit was
-/// sent a moment ago and its state hasn't come back
-pub(crate) fn undo_possible(can_undo: bool, just_edited: bool) -> bool {
-    can_undo || just_edited
+/// What ⌘Z does now
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UndoNow {
+    /// The player has a step: undo it
+    Undo,
+    /// An edit was sent a moment ago and its state hasn't come back: let
+    /// the player's answer decide (an edit can leave no step to undo)
+    Wait,
+    Nothing,
+}
+
+pub(crate) fn undo_now(can_undo: bool, just_edited: bool) -> UndoNow {
+    match (can_undo, just_edited) {
+        (true, _) => UndoNow::Undo,
+        (false, true) => UndoNow::Wait,
+        (false, false) => UndoNow::Nothing,
+    }
 }
 
 /// Queueing from nothing starts the songs just placed: ⌥↩ puts them at
@@ -464,11 +477,43 @@ impl MarkifyApp {
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         // An edit sent a moment ago may not have reached the player's state yet
-        let just_edited = self.edited_at.get().is_some_and(|t| t.elapsed() < EDIT_SETTLES);
-        if !undo_possible(self.now.can_undo, just_edited) {
-            self.show_toast("Nothing to undo".into(), false, cx);
-            return;
+        let since = self.edited_at.get().map(|t| t.elapsed()).filter(|e| *e < EDIT_SETTLES);
+        match undo_now(self.now.can_undo, since.is_some()) {
+            UndoNow::Undo => self.undo_step(cx),
+            UndoNow::Nothing => self.show_toast("Nothing to undo".into(), false, cx),
+            UndoNow::Wait => {
+                // Look again as the player's state comes in, until the edit
+                // has settled: a step shows up as can_undo, or never does
+                let left = EDIT_SETTLES - since.unwrap_or_default();
+                let t = cx.spawn(async move |this, cx| {
+                    let start = std::time::Instant::now();
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(40)).await;
+                        let settled = start.elapsed() >= left;
+                        let done = this
+                            .update(cx, |this, cx| {
+                                if this.now.can_undo {
+                                    this.undo_step(cx);
+                                    true
+                                } else if settled {
+                                    this.show_toast("Nothing to undo".into(), false, cx);
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(true);
+                        if done {
+                            break;
+                        }
+                    }
+                });
+                self.push_task(t);
+            }
         }
+    }
+
+    fn undo_step(&mut self, cx: &mut Context<Self>) {
         self.edited_at.set(None);
         self.send(Command::Undo);
         self.show_toast("Undone".into(), false, cx);
@@ -856,10 +901,13 @@ mod queue_start_tests {
 
     #[test]
     fn undo_right_after_an_edit_undoes_it() {
-        use super::undo_possible;
-        assert!(undo_possible(false, true), "⇧↩ then ⌘Z before the player reports");
-        assert!(undo_possible(true, false));
-        assert!(!undo_possible(false, false));
+        use super::{undo_now, UndoNow};
+        // ⇧↩ then ⌘Z before the player reports: its answer decides, so an
+        // edit that left no step (queueing from nothing) isn't "Undone"
+        assert_eq!(undo_now(false, true), UndoNow::Wait);
+        assert_eq!(undo_now(true, false), UndoNow::Undo);
+        assert_eq!(undo_now(true, true), UndoNow::Undo);
+        assert_eq!(undo_now(false, false), UndoNow::Nothing);
         assert!(crate::app::is_queue_edit(&Command::ClearQueue));
         assert!(!crate::app::is_queue_edit(&Command::Undo));
     }
