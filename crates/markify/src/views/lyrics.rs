@@ -86,6 +86,9 @@ const BAR_IN_S: f32 = 0.18;
 const APPEAR_S: f64 = 0.28;
 /// The cover on the page shown when a song has no lyrics
 const POSTER: f32 = 220.0;
+/// The size the page's cover is asked for from the art cache, whatever size
+/// it is then drawn at (so resizing the window decodes nothing new)
+const COVER_DECODE: f32 = 340.0;
 /// While only the ground drifts, a frame every this often is plenty
 const DRIFT_FRAME: Duration = Duration::from_millis(66);
 
@@ -192,11 +195,12 @@ impl MarkifyApp {
             hearth::art::Cover::Ready(image, _) => Some(image),
             _ => None,
         });
-        // A song without lyrics shows its cover instead
-        let poster = match &track {
-            Some(t) if view.read(cx).wants_poster() => {
-                let (cover, fallback) = self.cover(&t.album.art, POSTER, cx);
-                Some(hearth::art::artwork(cover, fallback, POSTER).into_any_element())
+        // The cover itself stands on the page too: beside the words on a
+        // wide window, alone when the song has no lyrics
+        let poster = match (&track, view.read(cx).cover_wanted(self.viewport)) {
+            (Some(t), Some(size)) => {
+                let (cover, fallback) = self.cover(&t.album.art, COVER_DECODE, cx);
+                Some(hearth::art::artwork(cover, fallback, size).into_any_element())
             }
             _ => None,
         };
@@ -426,6 +430,53 @@ impl LyricsView {
             Load::Ready(lyrics) => lyrics.lines.is_empty(),
             Load::Idle | Load::Loading => false,
         }
+    }
+
+    /// The size of the cover the page wants to show in a window this big,
+    /// if any
+    fn cover_wanted(&self, viewport: Size<Pixels>) -> Option<f32> {
+        if self.wants_poster() {
+            return Some(POSTER);
+        }
+        self.stage(viewport).cover.map(|(_, size)| size)
+    }
+
+    /// How the page is divided in an area this big
+    fn stage(&self, area: Size<Pixels>) -> layout::Stage {
+        let duet = matches!(&self.load, Load::Ready(lyrics) if lyrics.has_duet());
+        let mut stage = layout::stage(area.width.into(), area.height.into(), duet);
+        if matches!(self.load, Load::Idle) {
+            stage.cover = None;
+        }
+        stage
+    }
+
+    /// The cover, title and artist beside the words
+    fn companion(&mut self, area: Size<Pixels>) -> Option<AnyElement> {
+        if self.wants_poster() {
+            return None;
+        }
+        let (x, size) = self.stage(area).cover?;
+        let cover = self.poster.take()?;
+        let track = self.track.as_ref()?;
+        let artist = track.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+        let h: f32 = area.height.into();
+        // Cover, title and artist as one block, a little above center
+        let top = ((h - (size + 78.0)) / 2.0 - 8.0).max(40.0);
+        let shadow = BoxShadow { color: hsla(0., 0., 0., 0.42), offset: point(px(0.), px(24.)), blur_radius: px(64.), spread_radius: px(0.), inset: false };
+        Some(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(top))
+                .w(px(size))
+                .flex()
+                .flex_col()
+                .child(div().rounded(px(8.)).shadow(vec![shadow]).child(cover))
+                .child(div().mt(px(22.)).text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(white(0.94)).truncate().child(track.name.clone()))
+                .child(div().mt(px(3.)).text_size(px(15.)).text_color(white(0.56)).truncate().child(artist))
+                .into_any_element(),
+        )
     }
 
     /// How visible the now-playing bar is, 0..=1
@@ -925,7 +976,7 @@ impl Render for LyricsView {
                     move |bounds, _, window, _| {
                         let (w, h): (f32, f32) = (bounds.size.width.into(), bounds.size.height.into());
                         let size = layout::font_size(w, h);
-                        let (left, _) = layout::column(w, size, false, true);
+                        let (left, _) = layout::column(w, h, size, false, true);
                         let fade = ease_in_out(((waited - 0.2) / 0.24).clamp(0.0, 1.0));
                         let x = f32::from(bounds.origin.x) + left;
                         let cy = f32::from(bounds.origin.y) + h * ANCHOR;
@@ -940,6 +991,8 @@ impl Render for LyricsView {
             Load::Missing => self.poster("No lyrics for this song"),
             Load::Failed => self.poster("Couldn't load the lyrics. They'll be tried again next time."),
         };
+
+        let companion = self.companion(area);
 
         // Keep drawing while anything moves, and only then. Every frame:
         // the fill while a synced song plays, springs until they settle, a
@@ -1030,6 +1083,7 @@ impl Render for LyricsView {
             .font_family(FONT)
             .child(measure)
             .children(ground)
+            .children(companion)
             .child(content)
             .children(hairline)
             .children(veil)

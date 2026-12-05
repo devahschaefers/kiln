@@ -180,7 +180,11 @@ pub fn page(view: &mut LyricsView, lyrics: &Lyrics, bounds: Bounds<Pixels>, hitb
             }
             if line.is_interlude() {
                 if frame.synced && open > 0.02 {
-                    dots(window, &frame, line.progress(frame.t), (frame.t - line.start as f64) as f32 / 1000.0, page.size, top + block.height * 0.5 * open.min(1.0), open);
+                    let x = match block.side {
+                        Side::Left => frame.left,
+                        Side::Right => frame.right - page.size * DOTS_WIDTH,
+                    };
+                    dots(window, &frame, x, line.progress(frame.t), (frame.t - line.start as f64) as f32 / 1000.0, page.size, top + block.height * 0.5 * open.min(1.0), open);
                 }
                 continue;
             }
@@ -529,10 +533,16 @@ fn sung(window: &mut Window, cx: &mut App, text: &SharedString, ink: &Ink, x: f3
 /// across the gap while the group breathes. `progress` is how far through
 /// the gap the song is, `seconds` how long it has run, `open` how far the
 /// dots have unfolded (they shrink away as the next line lights).
-fn dots(window: &mut Window, frame: &Frame, progress: f32, seconds: f32, size: f32, cy: f32, open: f32) {
+#[allow(clippy::too_many_arguments)]
+fn dots(window: &mut Window, frame: &Frame, x: f32, progress: f32, seconds: f32, size: f32, cy: f32, open: f32) {
     let fade = edge(frame, cy - size * 0.5, cy + size * 0.5);
-    dots_at(window, frame.left, cy, size, progress, seconds, open, fade, frame.glow);
+    dots_at(window, x, cy, size, progress, seconds, open, fade, frame.glow);
 }
+
+/// The dots' size and the gap between them, in ems of the lead line
+const DOT: f32 = 0.36;
+const DOT_GAP: f32 = 0.26;
+const DOTS_WIDTH: f32 = DOT * 3.0 + DOT_GAP * 2.0;
 
 /// The dots themselves, with their left edge at `x` and centers on `cy`
 #[allow(clippy::too_many_arguments)]
@@ -542,8 +552,8 @@ pub(crate) fn dots_at(window: &mut Window, x: f32, cy: f32, size: f32, progress:
     // Leaving, the group shrinks to 0.6 as it goes clear
     let present = open.clamp(0.0, 1.0);
     let group = lerp(0.6, 1.0, present) * breath;
-    let d = size * 0.36;
-    let pitch = d + size * 0.26;
+    let d = size * DOT;
+    let pitch = d + size * DOT_GAP;
     for k in 0..3 {
         // Each dot takes about a third of the gap to come up
         let lit = ease_out_cubic(((progress - k as f32 * 0.3) / 0.31).clamp(0.0, 1.0));

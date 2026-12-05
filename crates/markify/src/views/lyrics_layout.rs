@@ -18,7 +18,7 @@ pub const LEADING: f32 = 1.12;
 const LINE_GAP: f32 = 0.72;
 /// A background line tucks under the line it belongs to (rows overlap a
 /// little: its baseline lands about 1.08 of its own size below the lead's)
-const BACKGROUND_GAP: f32 = -0.08;
+const BACKGROUND_GAP: f32 = 0.0;
 /// The lead measure: this many points or ems, whichever is less
 const MEASURE: f32 = 780.0;
 const MEASURE_EMS: f32 = 16.5;
@@ -225,12 +225,18 @@ fn block(line: &Line, synced: bool, estimated: bool, set: &Setting, window: &Win
     Block { height: row_h * rows.len().max(1) as f32, rows, font, size, row_h, gap: 0.0, side: line.side, kind: line.kind }
 }
 
+/// The side of the first sung line after line `i`: an interlude's dots wait
+/// where the next voice comes in
+fn next_side(lyrics: &Lyrics, i: usize) -> Side {
+    lyrics.lines[i..].iter().find(|l| l.kind == LineKind::Lead).map(|l| l.side).unwrap_or(Side::Left)
+}
+
 /// Lay the lyrics out for an area `width` by `height`
 pub fn layout(lyrics: &Lyrics, width: f32, height: f32, window: &Window) -> Page {
     let synced = lyrics.is_synced();
     let duet = lyrics.has_duet();
     let size = if synced { font_size(width, height) } else { PLAIN_SIZE };
-    let (left, column) = column(width, size, duet, synced);
+    let (left, column) = column(width, height, size, duet, synced);
     let lead = if synced {
         Setting { font: lead_font(), size: size * ACTIVE_SCALE, row_h: (size * LEADING).round(), max: if duet { column * DUET_SHARE } else { column } }
     } else {
@@ -248,7 +254,7 @@ pub fn layout(lyrics: &Lyrics, width: f32, height: f32, window: &Window) -> Page
         let mut b = if line.is_interlude() {
             // Three dots in a line's place, or (in plain text) a stanza break
             let h = if synced { lead.row_h } else { STANZA_GAP };
-            Block { rows: Vec::new(), font: lead.font.clone(), size: lead.size, row_h: h, height: h, gap: 0.0, side: Side::Left, kind: LineKind::Interlude }
+            Block { rows: Vec::new(), font: lead.font.clone(), size: lead.size, row_h: h, height: h, gap: 0.0, side: next_side(lyrics, blocks.len()), kind: LineKind::Interlude }
         } else {
             let set = if line.kind == LineKind::Background { &background } else { &lead };
             block(line, synced, line.estimated || lyrics.estimated_words, set, window)
@@ -278,12 +284,40 @@ pub fn font_size(width: f32, height: f32) -> f32 {
     (width * 0.034 + height * 0.012).clamp(28.0, 48.0).round()
 }
 
-/// The text column inside an area `width` wide: its left edge and width.
-/// Lines keep to a short measure on the left and leave the rest of the page
-/// to the ground; two voices get a wider column to face each other across.
-pub fn column(width: f32, size: f32, duet: bool, synced: bool) -> (f32, f32) {
-    let margin = (width * 0.12).clamp(48.0, 200.0);
-    let room = width - margin * 2.0;
+/// How the page is divided: where the text may go, and where the cover
+/// stands when there is room for one
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stage {
+    /// Left edge of the text, and how much width it may take
+    pub left: f32,
+    pub room: f32,
+    /// The cover's left edge and size. On a wide window one voice leaves
+    /// half the page empty; the song's cover, title and artist stand
+    /// there, to the left of the words. Two voices need the whole width.
+    pub cover: Option<(f32, f32)>,
+}
+
+/// A window at least this wide (and this tall) has room for the cover
+const COVER_MIN_WIDTH: f32 = 1280.0;
+const COVER_MIN_HEIGHT: f32 = 600.0;
+
+pub fn stage(width: f32, height: f32, duet: bool) -> Stage {
+    if !duet && width >= COVER_MIN_WIDTH && height >= COVER_MIN_HEIGHT {
+        let size = (width * 0.22).clamp(260.0, 340.0).min(height * 0.42).round();
+        let margin = (width * 0.065).clamp(56.0, 120.0).round();
+        let gap = (width * 0.06).clamp(56.0, 110.0).round();
+        let left = margin + size + gap;
+        Stage { left, room: width - left - margin, cover: Some((margin, size)) }
+    } else {
+        let margin = (width * 0.12).clamp(48.0, 200.0);
+        Stage { left: margin, room: width - margin * 2.0, cover: None }
+    }
+}
+
+/// The text column inside an area: its left edge and width. Lines keep to a
+/// short measure; two voices get a wider column to face each other across.
+pub fn column(width: f32, height: f32, size: f32, duet: bool, synced: bool) -> (f32, f32) {
+    let stage = stage(width, height, duet);
     let measure = if !synced {
         PLAIN_MEASURE
     } else if duet {
@@ -291,7 +325,7 @@ pub fn column(width: f32, size: f32, duet: bool, synced: bool) -> (f32, f32) {
     } else {
         MEASURE.min(size * MEASURE_EMS)
     };
-    (margin, measure.min(room))
+    (stage.left, measure.min(stage.room))
 }
 
 #[cfg(test)]
@@ -340,21 +374,32 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn sizes() {
-        // A full window: 48 pt lines on a 780 pt measure, the right of the page left open
+        // A full window: 48 pt lines on a 780 pt measure, beside the cover
         let size = font_size(1440., 900.);
         assert_eq!(size, 48.);
-        assert_eq!(column(1440., size, false, true), (172.8, 780.));
-        // Two voices face each other across a wider column
-        assert_eq!(column(1440., size, true, true).1, 1040.);
+        let wide = stage(1440., 900., false);
+        assert_eq!(wide.cover, Some((94., 317.)));
+        assert_eq!(column(1440., 900., size, false, true), (497., 780.));
+        assert!(wide.left + 780. <= 1440. - 94.);
+        // Two voices face each other across a wider column, and no cover
+        assert_eq!(stage(1440., 900., true).cover, None);
+        assert_eq!(column(1440., 900., size, true, true), (172.8, 1040.));
         // Plain lyrics are text, not display
-        assert_eq!(column(1440., PLAIN_SIZE, false, false).1, 640.);
+        assert_eq!(column(1440., 900., PLAIN_SIZE, false, false).1, 640.);
+        // The narrowest window with a cover still gives the words their room
+        let narrow = stage(1280., 600., false);
+        let (_, cover) = narrow.cover.expect("a cover at 1280");
+        assert!(cover <= 600. * 0.42 + 0.5 && narrow.room >= 700.);
+        // Below that the words have the page to themselves
+        assert_eq!(stage(1279., 900., false).cover, None);
+        assert_eq!(stage(1440., 599., false).cover, None);
         // A small window still gets readable type and some margin
         let size = font_size(900., 520.);
         assert!((28.0..=40.0).contains(&size));
-        let (x, col) = column(900., size, false, true);
+        let (x, col) = column(900., 520., size, false, true);
         assert!(x >= 48.0 && x + col <= 900.0 - 48.0);
         // A narrow one never gets a column wider than itself
-        let (x, col) = column(420., 28., true, true);
+        let (x, col) = column(420., 600., 28., true, true);
         assert!(x + col <= 420.0 - 48.0 + 0.01 && col > 200.0);
     }
 }
