@@ -234,8 +234,13 @@ impl MarkifyApp {
                     self.send(if name == "next" { Command::PlayNext(tracks) } else { Command::AddToQueue(tracks) });
                 }
             }
+            // lyrics, or lyrics:<seconds> (decimals allowed) to open them at
+            // that point of the playing song
             "lyrics" => {
                 self.lyrics_open = true;
+                if let Ok(secs) = arg.parse::<f64>() {
+                    self.send(Command::Seek((secs.max(0.) * 1000.) as u32));
+                }
                 cx.notify();
             }
             "keys" => {
