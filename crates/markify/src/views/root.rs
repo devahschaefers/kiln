@@ -33,7 +33,9 @@ impl Render for MarkifyApp {
         if self.queue_spring.is_some() && !cx.has_active_drag() {
             self.queue_spring = None;
         }
-        let main = if self.lyrics_open {
+        let main = if self.now_playing_covers(cx) {
+            div().flex_1().into_any_element()
+        } else if self.lyrics_open {
             div().flex_1().min_h_0().child(self.render_lyrics(window, cx)).into_any_element()
         } else {
             let sidebar = self.render_sidebar(cx);
@@ -96,12 +98,21 @@ impl Render for MarkifyApp {
         let wash = self.wash.layers();
 
         let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
-        // Over lyrics the toast floats over the window, above the bar
-        let toast = if self.lyrics_open { self.render_toast(BAR_HEIGHT + 16., cx) } else { None };
+        // Over lyrics the toast floats over the window, above the bar; over
+        // Now Playing, near the window's foot
+        let np_open = self.now_playing_open(cx);
+        let toast = if np_open {
+            self.render_toast(24., cx)
+        } else if self.lyrics_open {
+            self.render_toast(BAR_HEIGHT + 16., cx)
+        } else {
+            None
+        };
         let menu = self.render_context_menu(cx);
         let palette = self.render_palette(cx);
-        let nav = if self.lyrics_open { None } else { self.render_page_nav(cx) };
-        self.register_actions(root, cx)
+        let nav = if self.lyrics_open || np_open { None } else { self.render_page_nav(cx) };
+        let now_playing = self.render_now_playing(window, cx);
+        self.now_playing_actions(self.register_actions(root, cx), cx)
             // A slider being dragged follows the pointer anywhere in the window
             .when(self.sliding.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -131,6 +142,7 @@ impl Render for MarkifyApp {
             })
             .child(main)
             .child(bar)
+            .children(now_playing)
             // No title bar: this band along the top drags the window
             .child(
                 div()
@@ -414,9 +426,12 @@ impl MarkifyApp {
                 d.child(
                     div()
                         .id("bar-art")
+                        .relative()
+                        .group("bar-art")
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Album(album_uri.clone()), cx)))
-                        .child(artwork(image.clone(), color, BAR_ART)),
+                        .child(artwork(image.clone(), color, BAR_ART))
+                        .child(crate::views::now_playing::now_playing_expand(cx)),
                 )
                 .child(
                     div()

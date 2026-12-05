@@ -467,6 +467,8 @@ impl MarkifyApp {
     }
 
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        // Going anywhere (⌘F, ⌘L, the palette) uncovers the page
+        self.dismiss_now_playing(cx);
         if route == self.route {
             return;
         }
@@ -483,6 +485,7 @@ impl MarkifyApp {
         if let Some(prev) = self.history.pop() {
             let from = std::mem::replace(&mut self.route, prev);
             self.forward.push(from);
+            self.dismiss_now_playing(cx);
             self.open_route(cx);
         }
     }
@@ -491,6 +494,7 @@ impl MarkifyApp {
         if let Some(next) = self.forward.pop() {
             let from = std::mem::replace(&mut self.route, next);
             self.history.push(from);
+            self.dismiss_now_playing(cx);
             self.open_route(cx);
         }
     }
