@@ -35,7 +35,7 @@ Features and ideas. Milestones live in PLAN.md.
 
 ## Lyrics
 
-- Watch the lyrics follow a real song in a live run. Real lyrics have been seen in the view through the session (`MARKIFY_LYRICS_TRACK`), but over the fixture player's clock, not in time with their own song.
+- Watch the lyrics follow a real song in a live run. Real lyrics, LRCLIB's word times included, have been seen in the view (`MARKIFY_LYRICS_TRACK`), but over the fixture player's clock, not in time with their own song.
 - Give the core a typed "not found" for spclient reads, so lyrics needn't match librespot's error text (`views/lyrics.rs`, `NOT_FOUND`).
 - Look at the view on an awake display: the line handoff, the drift, the bar's fade. All of it was judged from stills.
 - Measure CPU on an awake display at 60 and 120 Hz. If 120 Hz is too dear, hold the view to 60 frames a second while a synced song plays.

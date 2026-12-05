@@ -194,11 +194,15 @@ fn cached(chain: Chain) -> Arc<dyn LyricsSource> {
 /// LRCLIB for word timing (used only when its lines start where Spotify's
 /// do), results cached on disk under `~/Library/Caches/markify/lyrics`.
 pub fn live_source(spotify: impl SpotifyApi + 'static) -> Arc<dyn LyricsSource> {
+    cached(chain(spotify))
+}
+
+fn chain(spotify: impl SpotifyApi + 'static) -> Chain {
     let mut sources: Vec<Box<dyn LyricsSource>> = vec![Box::new(Spotify(spotify))];
     if lrclib_allowed() {
         sources.push(Box::new(lrclib()));
     }
-    cached(Chain::new(sources).enough(enough()))
+    Chain::new(sources).enough(enough())
 }
 
 /// `MARKIFY_LYRICS_FILE=<file.lrc>`: every song shows this file's lyrics.
@@ -217,11 +221,24 @@ impl LyricsSource for FileLyrics {
     }
 }
 
-/// `MARKIFY_LYRICS_TRACK=<id>`: the lyrics Spotify has for this one track,
-/// whatever the player says is on. For looking at real lyrics over the silent
-/// fixture player. One read-only call through the owner's stored session;
-/// nothing plays and nothing is kept on disk.
-struct OneTrack(String);
+/// `MARKIFY_LYRICS_TRACK=<id>`: the lyrics of this one track, whatever the
+/// player says is on. For looking at real lyrics over the silent fixture
+/// player. It signs in with the owner's stored session and reads; nothing
+/// plays and nothing is kept on disk. With the song's details after the id,
+/// `<id>|<title>|<artist>|<album>|<duration ms>`, the whole live chain
+/// answers, LRCLIB's word times included.
+struct OneTrack(TrackQuery);
+
+impl OneTrack {
+    fn parse(spec: &str) -> Self {
+        let mut parts = spec.split('|').map(str::trim);
+        let mut next = || parts.next().unwrap_or_default().to_string();
+        let (id, title, artist, album, duration) = (next(), next(), next(), next(), next());
+        // Without a duration no line is dropped for starting after the end:
+        // the song on the fixture player is another song
+        OneTrack(TrackQuery { uri: format!("spotify:track:{id}"), title, artist, album, duration_ms: duration.parse().unwrap_or(0) })
+    }
+}
 
 impl LyricsSource for OneTrack {
     fn name(&self) -> &str {
@@ -230,9 +247,9 @@ impl LyricsSource for OneTrack {
 
     fn fetch(&self, _: &TrackQuery) -> anyhow::Result<Option<Lyrics>> {
         let session = Session::connect_default()?;
-        // No duration: the song on the fixture player is another song
-        let query = TrackQuery { uri: format!("spotify:track:{}", self.0), ..Default::default() };
-        let found = Spotify(|id: &str| session_lyrics(&session, id)).fetch(&query);
+        let reader = session.clone();
+        let spotify = move |id: &str| session_lyrics(&reader, id);
+        let found = if self.0.title.is_empty() { Spotify(spotify).fetch(&self.0) } else { chain(spotify).fetch(&self.0) };
         session.shutdown();
         found
     }
@@ -243,7 +260,7 @@ fn default_source(fixture: bool) -> Arc<dyn LyricsSource> {
         return Arc::new(FileLyrics(path.into()));
     }
     if let Some(id) = std::env::var("MARKIFY_LYRICS_TRACK").ok().filter(|id| !id.is_empty()) {
-        return Arc::new(OneTrack(id));
+        return Arc::new(OneTrack::parse(&id));
     }
     if fixture {
         let force = std::env::var("MARKIFY_LYRICS_FIXTURE").ok().and_then(|v| Variant::parse(&v));
@@ -772,7 +789,11 @@ impl LyricsView {
                     return;
                 }
                 this.load = match result {
-                    Ok(Some(lyrics)) => Load::Ready(Arc::new(lyrics)),
+                    Ok(Some(lyrics)) => {
+                        let estimated = lyrics.lines.iter().filter(|l| l.estimated).count();
+                        log::debug!("lyrics: {} lines from {}, {:?}, {estimated} with estimated word times", lyrics.lines.len(), lyrics.provider, lyrics.sync);
+                        Load::Ready(Arc::new(lyrics))
+                    }
                     Ok(None) => Load::Missing,
                     Err(e) => {
                         log::warn!("lyrics: {e:#}");
