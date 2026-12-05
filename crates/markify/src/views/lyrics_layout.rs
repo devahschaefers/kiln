@@ -20,8 +20,8 @@ const LINE_GAP: f32 = 0.72;
 /// little: its baseline lands about 1.08 of its own size below the lead's)
 const BACKGROUND_GAP: f32 = 0.0;
 /// The lead measure: this many points or ems, whichever is less
-const MEASURE: f32 = 780.0;
-const MEASURE_EMS: f32 = 16.5;
+const MEASURE: f32 = 920.0;
+const MEASURE_EMS: f32 = 16.25;
 /// With a second voice the column is wider and each side keeps to this share
 const DUET_COLUMN: f32 = 1040.0;
 const DUET_SHARE: f32 = 0.62;
@@ -320,7 +320,12 @@ pub fn layout(lyrics: &Lyrics, width: f32, height: f32, window: &Window) -> Page
 /// Resting size of a lead line for an area: display type, scaled with the
 /// window
 pub fn font_size(width: f32, height: f32) -> f32 {
-    (width * 0.034 + height * 0.012).clamp(28.0, 48.0).round()
+    let base = (width * 0.034 + height * 0.012).clamp(28.0, 48.0);
+    // A window larger than a laptop's gets a little more, so the type keeps
+    // its share of the page: a point for every 100 pt of width past 1500,
+    // as far as the height can carry it
+    let more = ((width - 1500.0) / 100.0).min((height - 900.0) / 40.0).clamp(0.0, 8.0);
+    (base + more).round()
 }
 
 /// How the page is divided: where the text may go, and where the cover
@@ -340,31 +345,48 @@ pub struct Stage {
 const COVER_MIN_WIDTH: f32 = 1280.0;
 const COVER_MIN_HEIGHT: f32 = 600.0;
 
-pub fn stage(width: f32, height: f32, duet: bool) -> Stage {
+/// Of the width left over beside one voice (and its cover), this share goes
+/// to the left. Lines are set ragged right and most are shorter than the
+/// measure, so a little less than half looks centered.
+const BIAS: f32 = 0.42;
+
+/// The width lines keep to
+fn measure(size: f32, duet: bool, synced: bool) -> f32 {
+    if !synced {
+        PLAIN_MEASURE
+    } else if duet {
+        DUET_COLUMN
+    } else {
+        (size * MEASURE_EMS).min(MEASURE)
+    }
+}
+
+pub fn stage(width: f32, height: f32, duet: bool, synced: bool) -> Stage {
+    let size = if synced { font_size(width, height) } else { PLAIN_SIZE };
+    let measure = measure(size, duet, synced);
     if !duet && width >= COVER_MIN_WIDTH && height >= COVER_MIN_HEIGHT {
-        let size = (width * 0.22).clamp(260.0, 340.0).min(height * 0.42).round();
+        let cover = (width * 0.22).clamp(260.0, 400.0).min(height * 0.42).round();
         let margin = (width * 0.065).clamp(56.0, 120.0).round();
         let gap = (width * 0.06).clamp(56.0, 110.0).round();
-        let left = margin + size + gap;
-        Stage { left, room: width - left - margin, cover: Some((margin, size)) }
+        // Cover and words stand together near the middle of the window
+        let free = (width - margin * 2.0 - cover - gap - measure).max(0.0);
+        let x = margin + (free * BIAS).round();
+        let left = x + cover + gap;
+        Stage { left, room: width - left - margin, cover: Some((x, cover)) }
     } else {
-        let margin = (width * 0.12).clamp(48.0, 200.0);
-        Stage { left: margin, room: width - margin * 2.0, cover: None }
+        let margin = (width * 0.12).clamp(48.0, 200.0).round();
+        let free = (width - margin * 2.0 - measure).max(0.0);
+        // Two voices face each other across the middle of the window
+        let left = margin + (free * if duet { 0.5 } else { BIAS }).round();
+        Stage { left, room: width - left - margin, cover: None }
     }
 }
 
 /// The text column inside an area: its left edge and width. Lines keep to a
 /// short measure; two voices get a wider column to face each other across.
 pub fn column(width: f32, height: f32, size: f32, duet: bool, synced: bool) -> (f32, f32) {
-    let stage = stage(width, height, duet);
-    let measure = if !synced {
-        PLAIN_MEASURE
-    } else if duet {
-        DUET_COLUMN
-    } else {
-        MEASURE.min(size * MEASURE_EMS)
-    };
-    (stage.left, measure.min(stage.room))
+    let stage = stage(width, height, duet, synced);
+    (stage.left, measure(size, duet, synced).min(stage.room))
 }
 
 #[cfg(test)]
@@ -438,25 +460,41 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn sizes() {
-        // A full window: 48 pt lines on a 780 pt measure, beside the cover
+        // A full window: 48 pt lines on a 780 pt measure, beside the cover,
+        // the two of them a little left of center
         let size = font_size(1440., 900.);
         assert_eq!(size, 48.);
-        let wide = stage(1440., 900., false);
-        assert_eq!(wide.cover, Some((94., 317.)));
-        assert_eq!(column(1440., 900., size, false, true), (497., 780.));
+        let wide = stage(1440., 900., false, true);
+        assert_eq!(wide.cover, Some((123., 317.)));
+        assert_eq!(column(1440., 900., size, false, true), (526., 780.));
         assert!(wide.left + 780. <= 1440. - 94.);
-        // Two voices face each other across a wider column, and no cover
-        assert_eq!(stage(1440., 900., true).cover, None);
-        assert_eq!(column(1440., 900., size, true, true), (172.8, 1040.));
-        // Plain lyrics are text, not display
-        assert_eq!(column(1440., 900., PLAIN_SIZE, false, false).1, 640.);
+        // Two voices face each other across a wider column in the middle,
+        // and no cover
+        assert_eq!(stage(1440., 900., true, true).cover, None);
+        assert_eq!(column(1440., 900., size, true, true), (200., 1040.));
+        // Plain lyrics are text, not display, and still stand with the cover
+        let plain = stage(1440., 900., false, false);
+        assert_eq!(column(1440., 900., PLAIN_SIZE, false, false), (plain.left, 640.));
+        let (x, cover) = plain.cover.expect("a cover beside plain lyrics");
+        assert!(x > 94. && 1440. - (plain.left + 640.) > x && cover == 317.);
+        // A large window gets larger type, a larger cover and a longer
+        // measure, and neither side is left empty
+        let size = font_size(1920., 1080.);
+        assert_eq!(size, 52.);
+        let large = stage(1920., 1080., false, true);
+        let (x, cover) = large.cover.expect("a cover at 1920");
+        let (left, col) = column(1920., 1080., size, false, true);
+        assert_eq!((cover, col), (400., 845.));
+        assert!(x > 200. && 1920. - (left + col) > x && 1920. - (left + col) < x * 1.6);
+        assert_eq!(font_size(2560., 1440.), 56.);
+        assert_eq!(font_size(1920., 700.), 48.);
         // The narrowest window with a cover still gives the words their room
-        let narrow = stage(1280., 600., false);
+        let narrow = stage(1280., 600., false, true);
         let (_, cover) = narrow.cover.expect("a cover at 1280");
         assert!(cover <= 600. * 0.42 + 0.5 && narrow.room >= 700.);
         // Below that the words have the page to themselves
-        assert_eq!(stage(1279., 900., false).cover, None);
-        assert_eq!(stage(1440., 599., false).cover, None);
+        assert_eq!(stage(1279., 900., false, true).cover, None);
+        assert_eq!(stage(1440., 599., false, true).cover, None);
         // A small window still gets readable type and some margin
         let size = font_size(900., 520.);
         assert!((28.0..=40.0).contains(&size));

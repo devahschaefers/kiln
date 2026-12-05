@@ -444,7 +444,8 @@ impl LyricsView {
     /// How the page is divided in an area this big
     fn stage(&self, area: Size<Pixels>) -> layout::Stage {
         let duet = matches!(&self.load, Load::Ready(lyrics) if lyrics.has_duet());
-        let mut stage = layout::stage(area.width.into(), area.height.into(), duet);
+        let synced = !matches!(&self.load, Load::Ready(lyrics) if !lyrics.is_synced());
+        let mut stage = layout::stage(area.width.into(), area.height.into(), duet, synced);
         if matches!(self.load, Load::Idle) {
             stage.cover = None;
         }
