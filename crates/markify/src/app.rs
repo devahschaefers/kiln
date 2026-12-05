@@ -168,6 +168,15 @@ impl MarkifyApp {
         let player = Player::start(make_backend, move || {
             let _ = tx.unbounded_send(());
         });
+        // On quit, stop playback and drop the engine (a Soloist process
+        // must not outlive the app)
+        cx.on_app_quit(|this, _| {
+            if !this.player.shutdown(Duration::from_secs(2)) {
+                log::warn!("the player didn't stop within 2 s of quitting");
+            }
+            async {}
+        })
+        .detach();
         let mut tasks = Vec::new();
         tasks.push(cx.spawn(async move |this, cx| {
             while rx.next().await.is_some() {
