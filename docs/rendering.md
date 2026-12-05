@@ -59,11 +59,11 @@ differences below. The Mac's own `MARKIFY_SHOT` stays the reference when it work
    `~/Dev/.worktrees/Markify/render`. Nobody works in that worktree; it is reset on every call.
 3. Builds `cargo build -p markify --features screenshots` (dev profile) into
    `~/.local/share/markify-render/target`, so builds are incremental between calls.
-4. Starts a private Xvfb on `:99` (3840x2400x24) if one isn't running, and leaves it up.
+4. Starts a private Xvfb on `:99` (5120x3200x24) if one isn't running, and leaves it up.
 5. Runs the app with `DISPLAY=:99`, `GPUI_X11_SCALE_FACTOR=2`, lavapipe as the only Vulkan
    driver, a private `FONTCONFIG_FILE`, `MARKIFY_FIXTURE=1` and `MARKIFY_OPEN=<screen>`.
 6. Grabs the largest mapped window once two frames in a row match (after 1.5 s, for at most
-   20 s), checks that the image isn't one flat colour, writes the PNG and kills the app.
+   10 s), checks that the image isn't one flat colour, writes the PNG and kills the app.
 
 Everything lives on the NVMe drive. On lemonstuff `~/.cache` and `~/.worktrees` are symlinks
 to the spinning disk, so they aren't used.
@@ -83,7 +83,7 @@ Knobs, as environment variables for `render.sh`:
   gpui-pre version and remembers when it isn't supported.
 - `RENDER_SCALE` (default 2), `RENDER_DISPLAY` (default `:99`), `RENDER_SCREEN`.
 - `RENDER_RUN_TIMEOUT` (90 s), `RENDER_BUILD_TIMEOUT` (40 min), `RENDER_LOCK_TIMEOUT` (30 min).
-- `RENDER_SETTLE_MS` (1500), `RENDER_STABLE_TIMEOUT` (20 s).
+- `RENDER_SETTLE_MS` (1500), `RENDER_STABLE_TIMEOUT` (10 s).
 
 Exit codes: 2 usage, 3 git (ref not on origin), 4 build, 5 display or Vulkan, 6 app or grab,
 7 lock timeout.

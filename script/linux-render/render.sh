@@ -18,9 +18,9 @@
 # auto (the default) tries it once per gpui-pre version and remembers the result.
 #
 # Knobs (environment): RENDER_VK=lavapipe|nvidia|system  RENDER_MODE=auto|xgrab|app
-#   RENDER_SCALE=2  RENDER_DISPLAY=:99  RENDER_SCREEN=3840x2400x24  RENDER_PROFILE=dev
+#   RENDER_SCALE=2  RENDER_DISPLAY=:99  RENDER_SCREEN=5120x3200x24  RENDER_PROFILE=dev
 #   RENDER_LOCK_TIMEOUT=1800  RENDER_BUILD_TIMEOUT=2400  RENDER_RUN_TIMEOUT=90
-#   RENDER_SETTLE_MS=1500  RENDER_STABLE_TIMEOUT=20  MARKIFY_RENDER_HOME  MARKIFY_RENDER_WORKTREE
+#   RENDER_SETTLE_MS=1500  RENDER_STABLE_TIMEOUT=10  MARKIFY_RENDER_HOME  MARKIFY_RENDER_WORKTREE
 #   MARKIFY_REPO
 #
 # Exit codes: 2 usage, 3 git, 4 build, 5 display/Vulkan, 6 app run/grab, 7 lock timeout.
@@ -31,7 +31,7 @@ HOME_DIR=${MARKIFY_RENDER_HOME:-$HOME/.local/share/markify-render}
 WORKTREE=${MARKIFY_RENDER_WORKTREE:-$HOME/Dev/.worktrees/Markify/render}
 REPO=${MARKIFY_REPO:-$HOME/Dev/markify}
 DISPLAY_NUM=${RENDER_DISPLAY:-:99}
-SCREEN=${RENDER_SCREEN:-3840x2400x24}
+SCREEN=${RENDER_SCREEN:-5120x3200x24}
 SCALE=${RENDER_SCALE:-2}
 VK=${RENDER_VK:-lavapipe}
 MODE=${RENDER_MODE:-auto}
@@ -40,7 +40,7 @@ LOCK_TIMEOUT=${RENDER_LOCK_TIMEOUT:-1800}
 BUILD_TIMEOUT=${RENDER_BUILD_TIMEOUT:-2400}
 RUN_TIMEOUT=${RENDER_RUN_TIMEOUT:-90}
 SETTLE_MS=${RENDER_SETTLE_MS:-1500}
-STABLE_TIMEOUT=${RENDER_STABLE_TIMEOUT:-20}
+STABLE_TIMEOUT=${RENDER_STABLE_TIMEOUT:-10}
 TARGET="$HOME_DIR/target"
 SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -101,7 +101,7 @@ ensure_xvfb() {
     fi
     say "starting Xvfb $DISPLAY_NUM ($SCREEN)"
     setsid nohup Xvfb "$DISPLAY_NUM" -screen 0 "$SCREEN" -nolisten tcp -noreset \
-        >"$HOME_DIR/logs/xvfb.log" 2>&1 </dev/null &
+        >"$HOME_DIR/logs/xvfb.log" 2>&1 </dev/null 9>&- &
     echo $! >"$HOME_DIR/state/xvfb.pid"
     for _ in $(seq 50); do
         DISPLAY=$DISPLAY_NUM xdpyinfo >/dev/null 2>&1 && return
@@ -195,13 +195,15 @@ trap 'exit 130' INT TERM
 
 start_app() { # $1 = extra env assignments for this mode
     local -a envs
+    # Xvfb's pointer starts mid-screen, inside the window, and would hover a row
+    DISPLAY=$DISPLAY_NUM xdotool mousemove 0 0 2>/dev/null || true
     read -r -a envs <<<"$(vulkan_env) $1"
     : >"$WORK/app.log"
     env -u WAYLAND_DISPLAY -u MARKIFY_SHOT -u MARKIFY_AUDIO \
         DISPLAY="$DISPLAY_NUM" XDG_SESSION_TYPE=x11 GPUI_X11_SCALE_FACTOR="$SCALE" \
         FONTCONFIG_FILE="$HOME_DIR/fonts.conf" RUST_LOG="${RUST_LOG:-info}" RUST_BACKTRACE=1 \
-        MARKIFY_FIXTURE=1 MARKIFY_OPEN="$SCREEN_NAME" "${envs[@]}" "${EXTRA_ENV[@]}" \
-        timeout --kill-after=5 "$RUN_TIMEOUT" "$BIN" >>"$WORK/app.log" 2>&1 </dev/null &
+        MARKIFY_FIXTURE=1 MARKIFY_HOUR=21 MARKIFY_OPEN="$SCREEN_NAME" "${envs[@]}" "${EXTRA_ENV[@]}" \
+        timeout --kill-after=5 "$RUN_TIMEOUT" "$BIN" >>"$WORK/app.log" 2>&1 </dev/null 9>&- &
     APP_PID=$!
 }
 
@@ -227,8 +229,8 @@ find_window() { # largest viewable top-level window on our private display
     app_failed "no window appeared within ${RUN_TIMEOUT}s"
 }
 
-grab_stable() { # grab until two consecutive frames match
-    local prev="" sum i=0 deadline
+grab_stable() { # grab until a frame repeats one of the last two (a blinking caret alternates)
+    local prev="" prev2="" sum i=0 deadline
     sleep "$(awk "BEGIN{print $SETTLE_MS/1000}")"
     deadline=$((SECONDS + STABLE_TIMEOUT))
     while :; do
@@ -237,9 +239,9 @@ grab_stable() { # grab until two consecutive frames match
             || app_failed "xwd failed on window $WIN"
         sum=$(md5sum <"$WORK/frame.xwd")
         i=$((i + 1))
-        [[ $sum == "$prev" ]] && break
+        [[ $sum == "$prev" || $sum == "$prev2" ]] && break
         if ((SECONDS >= deadline)); then say "warning: frame still changing after ${STABLE_TIMEOUT}s; using the last one"; break; fi
-        prev=$sum
+        prev2=$prev prev=$sum
         sleep 0.5
     done
     convert "xwd:$WORK/frame.xwd" -alpha off "png:$WORK/frame.png" || app_failed "converting the grab failed"
