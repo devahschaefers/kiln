@@ -1108,8 +1108,16 @@ impl MarkifyApp {
         if uri == LIKED_SONGS {
             return "Liked Songs".into();
         }
-        if let Some(p) = self.library.playlists.iter().find(|p| p.uri == uri) {
+        // The library's own names first (mixes, albums and artists too), then the page on screen
+        let lib = &self.library;
+        if let Some(p) = lib.playlists.iter().chain(&lib.mixes).find(|p| p.uri == uri) {
             return p.name.clone();
+        }
+        if let Some(a) = lib.albums.iter().find(|a| a.uri == uri) {
+            return a.name.clone();
+        }
+        if let Some(a) = lib.artists.iter().find(|a| a.uri == uri) {
+            return a.name.clone();
         }
         match &self.page {
             Page::Album(a) if a.uri == uri => return a.name.clone(),

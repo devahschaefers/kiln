@@ -550,10 +550,17 @@ impl MarkifyApp {
         // ⌘J opens the context, or the album when there's none
         let context = self.now.context_uri.clone();
         let show = match context.as_deref() {
-            Some(u) if u != t.album.uri => format!("Show in {}", self.context_name(Some(u))),
-            _ => "Show in album".into(),
+            Some(u) if u != t.album.uri => Some(format!("Show in {}", self.context_name(Some(u)))),
+            // No album to show it in (a local file, a bare track): no entry
+            _ if t.album.uri.is_empty() => None,
+            _ => Some("Show in album".into()),
         };
-        let mut entries = vec![MenuEntry::Item(show, Some("⌘J"), Rc::new(|this, _, cx| this.reveal_playing(cx)))];
+        let mut entries: Vec<MenuEntry> = show.map(|s| MenuEntry::Item(s, Some("⌘J"), Rc::new(|this, _, cx| this.reveal_playing(cx)))).into_iter().collect();
+        // As every song's menu has them: hear it again next, or later
+        let (again_next, again_last) = (t.clone(), t.clone());
+        entries.push(MenuEntry::Item("Play next".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_next.clone()], Placement::Next, None, cx))));
+        entries.push(MenuEntry::Item("Add to queue".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_last.clone()], Placement::Last, None, cx))));
+        entries.push(MenuEntry::Separator);
         let album = t.album.uri.clone();
         if !album.is_empty() && context.is_some_and(|c| c != album) {
             entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(album.clone()), cx))));
