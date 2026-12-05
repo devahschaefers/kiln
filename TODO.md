@@ -2,7 +2,11 @@
 
 Features and ideas. Milestones live in PLAN.md.
 
-- Playback while Spotify refuses audio keys: decide between waiting for librespot#1649 and an official-client route (Markify as a Spotify Connect remote for the Spotify desktop app on this Mac). Needs the owner's call, see reports/2026-12-05-core.md.
+- ~~Playback while Spotify refuses audio keys~~: decided, playback goes through Spotify Soloist (`crates/markify-core/src/soloist`).
+- Soloist as a Spotify Connect controller: transfer, `set_queue`, insert next and `skip_to` through connect-state (librespot-core has `put_connect_state_request` and `transfer`; player commands go to `/connect-state/v1/player/command/from/{from}/to/{to}`). Spotify would then see the real queue and context. Needs the owner's OK, because Markify registers as a Connect device on their account. Trade-offs are in reports/2026-12-05-core.md.
+- Soloist: once it's run live, check the real event shapes against `soloist/protocol.rs` (`MARKIFY_SOLOIST_TRACE=1`) and turn the mock into a replay of a recorded session.
+- Soloist: offer `playback update` in the app when fewer than 14 days are left (the CLI already warns).
+- Playlist covers: prefetch covers for the next screen of playlists while scrolling (`Live::playlist_cover` is cached for a day).
 - Live player: retry the key check on a timer and tell the UI when keys come back (today it asks again on the next load after 5 minutes).
 - Pathfinder: ship the scraped query hashes in a small file the app can update, and show "search is updating" while it refreshes them.
 - Queue: undo for play now and new contexts (needs the previous track and position), and editing of tracks that are only upcoming because repeat wraps around.
