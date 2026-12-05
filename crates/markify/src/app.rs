@@ -472,11 +472,10 @@ impl MarkifyApp {
     }
 }
 
-/// Songs listed on the search page
 /// How many liked songs the library keeps at hand
 pub const LIKED_PREVIEW: usize = 500;
+/// Songs listed on the search page
 pub const SEARCH_TRACKS: usize = 8;
-/// Recently played rows on Home
 
 impl Drop for MarkifyApp {
     fn drop(&mut self) {
