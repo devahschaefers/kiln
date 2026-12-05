@@ -63,12 +63,13 @@ fn ink() -> [f32; 3] {
 pub fn tone(rgb: [f32; 3]) -> [f32; 3] {
     let lin = rgb.map(to_linear);
     let l = lum(lin);
-    // A little richer: away from the gray of the same luminance
-    let rich = lin.map(|c| (l + (c - l) * 1.35).max(0.0));
+    // A little richer: away from the gray of the same luminance (only a
+    // little: past this, a green cover makes a green room, not tinted ink)
+    let rich = lin.map(|c| (l + (c - l) * 1.2).max(0.0));
     let rich_l = lum(rich).max(1e-5);
     // Brightness compressed under the ceiling: a white cover lands near it,
     // a dark one stays dark but keeps its color
-    let target = CEILING * 0.62 * (0.25 + 0.75 * l.sqrt());
+    let target = CEILING * 0.56 * (0.25 + 0.75 * l.sqrt());
     let ink = ink();
     let mut out = [0.0f32; 3];
     for i in 0..3 {

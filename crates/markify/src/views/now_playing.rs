@@ -252,6 +252,10 @@ impl MarkifyApp {
     }
 
     pub fn open_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.now.track.is_none() && self.dev_open.is_none() {
+            self.show_toast("Nothing is playing".into(), false, cx);
+            return;
+        }
         self.lyrics_open = false;
         self.context_menu = None;
         let focus = cx.focus_handle();
