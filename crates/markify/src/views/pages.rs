@@ -126,7 +126,10 @@ impl MarkifyApp {
         card
     }
 
-    pub fn render_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Read here, where the window is at hand (the input's focus events
+        // don't come for every way focus arrives)
+        self.search.focused = self.search.input.read(cx).focus_handle(cx).is_focused(window);
         match (&self.page, self.route.clone()) {
             (Page::Loading, route) => self.render_page_loading(matches!(route, Route::Artist(_))),
             (Page::Failed(problem), _) => {
@@ -147,7 +150,7 @@ impl MarkifyApp {
                 self.render_artist(a, cx)
             }
             (Page::Static, Route::Search) => self.render_search(cx),
-            (Page::Static, Route::Library(tab)) => self.render_library(tab, _window, cx),
+            (Page::Static, Route::Library(tab)) => self.render_library(tab, window, cx),
             (Page::Static, Route::Setup) => self.render_setup(cx),
             (Page::Static, _) => self.render_home(cx),
         }
@@ -384,7 +387,10 @@ impl MarkifyApp {
             let playing = self.now.is_current(&t.uri);
             let in_sel = self.sel.contains(i);
             let selected = several && in_sel;
-            let cursor = self.area == Area::Page && self.sel.cursor == Some(i) && (in_sel || self.sel.is_empty());
+            // Typing in search, ↩ plays the first song: it wears the cursor
+            // (unless a row was picked since; then that one does)
+            let cue = id == "search-track" && self.search.focused && (self.sel.is_empty() || self.sel.cursor == Some(0));
+            let cursor = if cue { i == 0 } else { self.area == Area::Page && self.sel.cursor == Some(i) && (in_sel || self.sel.is_empty()) };
             let verb = |label: &'static str, key: &'static str, n: usize, placement: Placement, cx: &mut Context<Self>| {
                 row_action((id, i * 2 + n), label, false, Box::new(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -767,7 +773,12 @@ impl MarkifyApp {
         let total: u64 = playlist.tracks.iter().map(|t| t.duration_ms).sum();
         let facts = self.facts(
             Some((playlist.owner.clone(), None)),
-            vec![format!("{}, {}", fmt_count(playlist.tracks.len(), "song", "songs"), fmt_total(total))],
+            // Not "0 songs, 0 min"
+            vec![if playlist.tracks.is_empty() {
+                "No songs yet".to_string()
+            } else {
+                format!("{}, {}", fmt_count(playlist.tracks.len(), "song", "songs"), fmt_total(total))
+            }],
             cx,
         );
         let header = self.collection_header(
@@ -781,7 +792,9 @@ impl MarkifyApp {
         );
         let rows = self.track_rows("playlist-track", &playlist.tracks, Rows::List, cx);
         let footer = if playlist.tracks.is_empty() {
-            vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child("No songs here yet.").into_any_element()]
+            // The facts already say it's empty: say how that changes
+            let hint = if liked { "Songs you like in Spotify show up here." } else { "Songs added to this playlist in Spotify show up here." };
+            vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element()]
         } else {
             vec![]
         };
@@ -920,7 +933,8 @@ impl MarkifyApp {
             .items_center()
             .gap(px(14.))
             .h(px(TOP_ROW))
-            .child(svg().path("icons/search.svg").size(px(20.)).flex_none().text_color(c(QUIET)))
+            // The glyph lights while the field has the keyboard
+            .child(svg().path("icons/search.svg").size(px(20.)).flex_none().text_color(c(if self.search.focused { ACCENT } else { QUIET })))
             .child(
                 div()
                     .flex_1()

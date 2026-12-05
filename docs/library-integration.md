@@ -231,6 +231,7 @@ Neither can be tested from lemonstuff. Both are handled so that the app degrades
 
 - *Handled:* `LiveLibrarySource` uses only page tokens issued during the same sync, and refuses older ones with `NotFound` without asking Spotify. The engine then reads that collection from the top (`an_interrupted_collection_restarts_instead_of_reusing_old_tokens`).
 - *Cost:* one full read (about 60 pages) after an interrupted sync.
+- *Removals while paused:* reading from the top starts a new scan generation. An entry read before the pause and removed during it is dropped by that read (`a_collection_read_again_from_the_top_drops_what_was_removed_meanwhile`).
 - *Degrade:* nothing for the app to do. Playlists still resume at their page, since their reads don't use these tokens.
 - *Within one sync:* if a token fails with a 4xx other than 401, the engine also restarts that collection from the top.
 - *Check on the Mac:* the first sync's log has no `resuming failed` lines, and Liked Songs' count matches the official client's.
@@ -240,13 +241,16 @@ Neither can be tested from lemonstuff. Both are handled so that the app degrades
 - *Handled for 404/403:*
   - The mix gets a warning in `SyncReport.warnings` (`playlist "Daily Mix 1": not found`), and the rest of the sync carries on.
   - It isn't asked for again until its revision changes. Feed mixes have no revision, so that's after 12 h.
-  - The mix stays on Home (the feed listed it) with no stored items.
+  - It stays on Home (the feed listed it). Its page reports `complete = false`: a playlist whose last fetch failed never counts as complete, even with items stored from before.
+- *Handled for 5xx:*
+  - The sync retries with backoff (`SyncOptions::max_retries`, 5 by default).
+  - If it still fails, the playlist keeps its old items and is marked incomplete. The sync records a warning (`…: trying again later`) and carries on, so later playlists, cleanup and the search index still run.
+  - It's asked for again after an hour.
+  - This applies to any playlist, not only mixes (`server_errors_on_one_playlist_dont_stop_the_sync`).
 - *Degrade in the app:*
-  - Opening such a mix, `MirrorSource::playlist` sees the page isn't complete and asks `Live::playlist`, which uses the same endpoint.
+  - Opening such a playlist, `MirrorSource::playlist` sees the page isn't complete and asks `Live::playlist`, which uses the same endpoint.
   - If that fails too, show the playlist's header with an empty state ("Spotify doesn't list this mix's tracks here"), not an error page.
   - If every mix fails, hide the Made for you section rather than show cards that can't open.
-- *Not handled: a 5xx.* A 5xx (rather than 404/403) for a mix counts as transient: it's retried, then stops the sync at that playlist. The sync would stop there every time, and cleanup and the search index update at the end of the sync would never run.
-  - If the first real sync shows that, map errors from `playlist_contents` for `37i9dQZ…` ids to `SourceError::Forbidden` in `LiveLibrarySource::playlist_items`. That is one `if`.
 - *The better fix, if mixes do fail:* read their items through pathfinder's playlist query (the web player's way), and pass that to the library as the items of feed mixes.
 - *Check on the Mac:* `SyncReport.warnings` after the first sync, and that a Daily Mix opens from Home with its tracks.
 

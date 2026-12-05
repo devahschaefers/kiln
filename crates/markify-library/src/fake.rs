@@ -128,6 +128,12 @@ pub struct FakeLibrary {
     pub relinked: BTreeMap<String, String>,
     /// Folders by playlist id, outermost first (served by [`FakeClient`]'s rootlist)
     pub folders: BTreeMap<String, Vec<String>>,
+    /// [`FakeClient`] answers reads of these playlists' items with this
+    /// error, every time, until removed
+    pub playlist_errors: BTreeMap<String, SourceError>,
+    /// Bumping it expires every collection page token [`FakeClient`]
+    /// handed out before (they then fail with `NotFound`)
+    pub token_epoch: u32,
     next_id: u64,
 }
 
@@ -851,6 +857,19 @@ impl FakeClient<'_> {
             PageAt::Offset(_) => return Err(SourceError::Unsupported),
         };
         let lib = self.hit(format!("collection {set} {token}"))?;
+        let tok = if lib.token_epoch == 0 {
+            "tok".to_string()
+        } else {
+            format!("e{}tok", lib.token_epoch)
+        };
+        let start: usize = if token.is_empty() {
+            0
+        } else {
+            token
+                .strip_prefix(&tok)
+                .and_then(|n| n.parse().ok())
+                .ok_or(SourceError::NotFound)?
+        };
         let (mut list, prefix) = entries(&lib);
         list.reverse();
         let mut all: Vec<ingest::Saved<T>> = list
@@ -866,16 +885,12 @@ impl FakeClient<'_> {
                     ..ingest::Saved::new(u.clone(), None)
                 }),
         );
-        let start: usize = token
-            .strip_prefix("tok")
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(0);
         let len = all.len();
         let end = (start + CLIENT_PAGE).min(len);
         let items: Vec<_> = all.drain(start.min(end)..end).collect();
         Ok(Page {
             items,
-            next: (end < len).then(|| format!("tok{end}")),
+            next: (end < len).then(|| format!("{tok}{end}")),
             total: None,
             sync_token: Some(format!("sync-{set}-{}", lib.change_log.len())),
         })
@@ -1037,6 +1052,9 @@ impl TypedLibrarySource for FakeClient<'_> {
     ) -> SourceResult<Page<ingest::PlaylistItem>> {
         let id = playlist_uri.rsplit(':').next().unwrap_or_default();
         let lib = self.hit(format!("playlist {id}"))?;
+        if let Some(e) = lib.playlist_errors.get(id) {
+            return Err(e.clone());
+        }
         if at != PageAt::Start {
             return Ok(Page::default());
         }

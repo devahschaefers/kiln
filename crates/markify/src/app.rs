@@ -67,6 +67,9 @@ pub struct Library {
     pub failed: Vec<&'static str>,
     /// When the next try starts by itself (offline, rate limited)
     pub retry_at: Option<std::time::Instant>,
+    /// Spotify can't be reached but the mirror had it all: when the mirror
+    /// last synced (ms since the epoch), for "your library as of 2 hr ago"
+    pub cached_since: Option<i64>,
     /// Bumped by every load, so a stale retry timer stands down
     seq: u64,
 }
@@ -85,6 +88,8 @@ pub struct SearchState {
     pub problem: Option<Problem>,
     /// What was last searched for (trimmed)
     pub query: String,
+    /// The field has the keyboard: ↩ acts on the first song, so it shows
+    pub focused: bool,
     seq: u64,
     _debounce: Option<Task<()>>,
     _sub: Subscription,
@@ -130,6 +135,9 @@ pub struct MarkifyApp {
     pub sync_status: Option<String>,
     /// The bar's seek or volume line being dragged, and where it's at
     pub sliding: Option<(Slider, f32)>,
+    /// Where the pointer rests over the seek line (0 to 1): a ghost to there
+    /// and the time it would seek to
+    pub seek_hover: Option<f32>,
     pub page: Page,
     page_seq: u64,
     /// Selection in the page's track list
@@ -152,6 +160,10 @@ pub struct MarkifyApp {
     pub viewport: Size<Pixels>,
     /// Children of the page's scroll container before its first track row
     pub rows_start: usize,
+    /// A song to point at once its page is up (the bar's title was clicked)
+    pub reveal: Option<String>,
+    /// Its row, to scroll into view on the next frame
+    pub reveal_row: Option<usize>,
     /// The back / forward band for the page being drawn (see `page_frame`)
     /// Where the progress and volume lines were drawn (for click-to-seek)
     pub progress_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -228,6 +240,10 @@ impl MarkifyApp {
 
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Songs, albums, artists, playlists"));
         let sub = cx.subscribe_in(&input, window, |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Focus | InputEvent::Blur) {
+                this.search.focused = matches!(ev, InputEvent::Focus);
+                cx.notify();
+            }
             if matches!(ev, InputEvent::Change) {
                 let query = state.read(cx).value().trim().to_string();
                 this.search._debounce = Some(cx.spawn(async move |this, cx| {
@@ -264,6 +280,7 @@ impl MarkifyApp {
             sync: None,
             sync_status: None,
             sliding: None,
+            seek_hover: None,
             page: Page::Static,
             page_seq: 0,
             sel: Selection::default(),
@@ -274,12 +291,14 @@ impl MarkifyApp {
             palette: None,
             scroll: ScrollHandle::new(),
             lib_view: crate::views::library::LibView::new(window, cx),
-            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), seq: 0, _debounce: None, _sub: sub },
+            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), focused: false, seq: 0, _debounce: None, _sub: sub },
             queue_open: false,
             lyrics_open: false,
             focus,
             viewport: window.viewport_size(),
             rows_start: 0,
+            reveal: None,
+            reveal_row: None,
             progress_bounds: Default::default(),
             volume_bounds: Default::default(),
             dev_open: crate::dev::open_request(),
@@ -342,8 +361,12 @@ impl MarkifyApp {
         self.library.retry_at = None;
         let seq = self.library.seq;
         let source = self.source.clone();
+        let mirror = self.mirror.as_ref().map(|m| m.source.clone());
         let task = cx.background_executor().spawn(async move {
-            let user = source.me().ok();
+            // The one call a synced mirror still makes to Spotify, so it's
+            // also how an offline run finds out
+            let user = source.me();
+            let synced_at = mirror.filter(|m| m.is_ready()).and_then(|m| m.library().stats().ok()?.last_sync_at);
             let playlists = source.playlists();
             let albums = source.saved_albums();
             let artists = source.followed_artists();
@@ -351,19 +374,23 @@ impl MarkifyApp {
             let mixes = source.made_for_you();
             // A few first (the cover and the count); the rest after
             let liked = source.liked_preview(LIKED_FIRST);
-            (user, playlists, albums, artists, recent, mixes, liked)
+            (user, synced_at, playlists, albums, artists, recent, mixes, liked)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let (user, playlists, albums, artists, recent, mixes, liked) = task.await;
+            let (user, synced_at, playlists, albums, artists, recent, mixes, liked) = task.await;
             this.update(cx, |this, cx| {
                 if this.library.seq != seq {
                     return;
                 }
                 let mut errors: Vec<(&'static str, anyhow::Error)> = Vec::new();
                 let lib = &mut this.library;
-                if let Some(user) = user {
-                    lib.user = Some(user);
-                }
+                let me_problem = match user {
+                    Ok(user) => {
+                        lib.user = Some(user);
+                        None
+                    }
+                    Err(e) => Some(Problem::classify(&e)),
+                };
                 match playlists {
                     Ok(p) => lib.playlists = p,
                     Err(e) => errors.push(("playlists", e)),
@@ -398,6 +425,16 @@ impl MarkifyApp {
                 }
                 lib.problem = errors.first().map(|(_, e)| Problem::classify(e));
                 lib.failed = errors.iter().map(|(what, _)| *what).collect();
+                // Everything came from the mirror, but Spotify itself is out
+                // of reach: keep the library, say so, and keep trying
+                lib.cached_since = None;
+                if lib.problem.is_none() {
+                    if let (Some(p @ (Problem::Offline | Problem::RateLimited(_))), Some(at)) = (me_problem, synced_at) {
+                        log::info!("library: showing the mirror ({})", p.title());
+                        lib.problem = Some(p);
+                        lib.cached_since = Some(at);
+                    }
+                }
                 lib.loaded = true;
                 let retry = lib.problem.as_ref().and_then(Problem::retry_in);
                 if more_liked {
@@ -562,6 +599,7 @@ impl MarkifyApp {
                                 Page::Failed(Problem::classify(&e))
                             }
                         };
+                        this.apply_reveal();
                         cx.notify();
                     })
                     .ok();

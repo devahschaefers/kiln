@@ -57,11 +57,18 @@ Features and ideas. Milestones live in PLAN.md.
 Done tonight: search match marks (f6a6dd4), search ghost rows (fd7842d), sort-menu check column (712f1d5), header action row (d319589), Liked Songs as a context (63d9412), artist "Show all N" (98f9921), countdown figures and detail contrast (1900fef), veil grounds over the wash (6d7a6e2), setup page layout and bar padding (d424e48), toggle dots (a9b8f40), sidebar foot fade (0143fa6), "+N" on the queue button (b2dac2c).
 
 Still open:
-- ~~Search: ↩ / ⌥↩ / ⇧↩ act on the first song straight from the field (Neon P2-10).~~ Done (they did once Spotify answered; now also for liked matches, 9adc686). Still open: a visible cue on the row ↩ will hit.
-- Search icon in the accent while the field has focus (Neon P2-10). `render_search` gets no `Window`, so the focus check needs plumbing.
+- ~~Search: ↩ / ⌥↩ / ⇧↩ act on the first song straight from the field (Neon P2-10).~~ Done (they did once Spotify answered; now also for liked matches, 9adc686). The row ↩ will hit wears the cursor while the field has the keyboard (292e23e).
+- ~~Search icon in the accent while the field has focus (Neon P2-10).~~ Done.
 - Setup page controls ("Add key", "Pair") once Soloist's real steps are known (Opus P1-10, the owner's question 3).
 - Queue rows: Neon's note that a mouse-played row keeps its cursor slab. Music.app does the same (the clicked row stays selected), so left as is.
-- Seek preview on hover (Neon delight 1): a ghost bar to the pointer and a time chip.
+- ~~Seek preview on hover (Neon delight 1).~~ Done: a ghost bar to the pointer, and the left clock reads the pointer's time. A floating time chip ran into the transport, so there isn't one.
+- ~~Toasts slide in (Neon delight 2).~~ Done (881ea2a).
+- ~~Mini header once the page header scrolls away (Neon delight 3).~~ Done (1cdfac7): play disc, cover and title beside the chevrons.
+- ~~Click the bar's title to find the song in its album or playlist (Neon delight 5, Opus "reveal").~~ Done (f4878c7), and ⌘J (30df498).
+- `/` filter inside a long album or playlist (Neon delight 4). Not done: play, select, queue and j/k all work on row indices into the full list, so a filtered view needs an index map through every one of them. Worth its own session.
+- Offline and rate limited with a synced mirror (Opus P1-9): the library stays, Home says "You're offline · your library, last synced 2 hr ago", the sidebar foot says it on other pages (355955a). Still open: artist pages and catalog search show the full-page message offline. They could show the mirror's own songs by that artist and a library-only search, with a "Needs a connection" line for the rest.
+- "Resume shows where you stopped" (Opus delight 5): not done. Resume starts the song at 0:00 and recently played has no position, so a bookmark on the line would be wrong. Needs Spotify Connect's last position (a read-only `/me/player` call) first.
+- A queued song flying to the queue button (Opus delight 1). The "+N" bubble covers the feedback; the flight is left.
 
 ## Library mirror (wired 2026-12-05, library 9bb58af)
 

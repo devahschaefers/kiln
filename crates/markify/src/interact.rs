@@ -222,6 +222,39 @@ impl MarkifyApp {
         cx.notify();
     }
 
+    /// Open what the song plays from (the album when there's no context) and
+    /// put the keyboard cursor on its row, scrolled into view
+    pub fn reveal_playing(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = self.now.track.clone() else { return };
+        let route = match self.now.context_uri.as_deref() {
+            Some(u) => match uri_kind(u) {
+                UriKind::Album => Route::Album(u.to_string()),
+                UriKind::Artist => Route::Artist(u.to_string()),
+                UriKind::Playlist | UriKind::Collection => Route::Playlist(u.to_string()),
+                _ => Route::Album(t.album.uri.clone()),
+            },
+            None => Route::Album(t.album.uri.clone()),
+        };
+        self.reveal = Some(t.uri);
+        if route == self.route && !matches!(self.page, Page::Loading) {
+            self.apply_reveal();
+            cx.notify();
+        } else {
+            self.navigate(route, cx);
+        }
+    }
+
+    /// The page is up: point at the song `reveal` names, if it's here
+    pub fn apply_reveal(&mut self) {
+        let Some(uri) = self.reveal.take() else { return };
+        let Some((_, tracks)) = self.page_tracks() else { return };
+        if let Some(i) = tracks.iter().position(|t| t.uri == uri) {
+            self.area = Area::Page;
+            self.sel.single(i);
+            self.reveal_row = Some(i);
+        }
+    }
+
     /// The whole page (album, playlist, artist's songs) to the front or back
     pub fn place_page(&mut self, placement: Placement, cx: &mut Context<Self>) {
         if let Some((context, tracks)) = self.page_tracks().filter(|(_, t)| !t.is_empty()) {
