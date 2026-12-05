@@ -440,6 +440,8 @@ impl MarkifyApp {
             None => left,
         };
         let idle = !has_track;
+        // Nothing playing and nothing to resume: the transport has nothing to act on
+        let dead = idle && resume.is_none() && self.page_tracks().is_none();
 
         let center = div()
             .flex()
@@ -455,18 +457,21 @@ impl MarkifyApp {
                     .items_center()
                     .gap(px(14.))
                     .child(
-                        toggle_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle)
-                            .when(idle, |d| d.opacity(0.35))
-                            .on_click(cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle)))),
+                        (if dead { inert_button("bar-shuffle", "icons/shuffle.svg", 32.) } else { toggle_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle) })
+                            .when(idle && !dead, |d| d.opacity(0.35))
+                            .on_click(cx.listener(|this, _, _, _| {
+                                if this.now.track.is_some() || !this.library.recent.is_empty() {
+                                    this.send(Command::Shuffle(!this.now.shuffle))
+                                }
+                            })),
                     )
                     .child(
-                        transport_button("bar-prev", "icons/previous-fill.svg", 32., false)
-                            .when(idle, |d| d.opacity(0.35))
+                        (if dead { inert_button("bar-prev", "icons/previous-fill.svg", 32.) } else { transport_button("bar-prev", "icons/previous-fill.svg", 32., false) })
+                            .when(idle && !dead, |d| d.opacity(0.35))
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))),
                     )
                     .child(
-                        play_button("bar-play", now.playing, 36.)
-                            .when(idle && resume.is_none(), |d| d.bg(c(LINE_STRONG)).opacity(0.6))
+                        (if dead { inert_play_button("bar-play", 36.) } else { play_button("bar-play", now.playing, 36.) })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.now.track.is_none() {
                                     this.resume(cx);
@@ -476,19 +481,27 @@ impl MarkifyApp {
                             })),
                     )
                     .child(
-                        transport_button("bar-next", "icons/next-fill.svg", 32., false)
-                            .when(idle, |d| d.opacity(0.35))
+                        (if dead { inert_button("bar-next", "icons/next-fill.svg", 32.) } else { transport_button("bar-next", "icons/next-fill.svg", 32., false) })
+                            .when(idle && !dead, |d| d.opacity(0.35))
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Next))),
                     )
                     .child(
-                        toggle_button(
-                            "bar-repeat",
-                            if now.repeat == Repeat::One { "icons/repeat-1.svg" } else { "icons/repeat.svg" },
-                            32.,
-                            now.repeat != Repeat::Off,
-                        )
-                        .when(idle, |d| d.opacity(0.35))
-                        .on_click(cx.listener(|this, _, _, _| this.send(Command::Repeat(this.now.repeat.cycle())))),
+                        (if dead {
+                            inert_button("bar-repeat", "icons/repeat.svg", 32.)
+                        } else {
+                            toggle_button(
+                                "bar-repeat",
+                                if now.repeat == Repeat::One { "icons/repeat-1.svg" } else { "icons/repeat.svg" },
+                                32.,
+                                now.repeat != Repeat::Off,
+                            )
+                        })
+                        .when(idle && !dead, |d| d.opacity(0.35))
+                        .on_click(cx.listener(|this, _, _, _| {
+                                if this.now.track.is_some() || !this.library.recent.is_empty() {
+                                    this.send(Command::Repeat(this.now.repeat.cycle()))
+                                }
+                            })),
                     ),
             )
             .child(
@@ -500,8 +513,9 @@ impl MarkifyApp {
                     .text_size(px(11.5))
                     .font_features(tabular())
                     .text_color(c(QUIET))
-                    // Nothing loaded: keep the bar's height, but show no empty track
-                    .when(!has_track, |d| d.invisible())
+                    // Nothing loaded: no empty track, and out of the flow so
+                    // the buttons sit on the bar's centre line
+                    .when(!has_track, |d| d.invisible().absolute())
                     .child(div().w(px(40.)).flex().justify_end().child(if has_track { fmt_duration(position) } else { String::new() }))
                     .child(
                         div()
@@ -544,10 +558,19 @@ impl MarkifyApp {
             .justify_end()
             .gap(px(8.))
             .child(
-                transport_button("bar-lyrics", "icons/mic-vocal.svg", 32., self.lyrics_open).on_click(cx.listener(|this, _, _, cx| {
-                    this.lyrics_open = !this.lyrics_open;
-                    cx.notify();
-                })),
+                // No song, no lyrics
+                (if !has_track && !self.lyrics_open {
+                    inert_button("bar-lyrics", "icons/mic-vocal.svg", 32.)
+                } else {
+                    transport_button("bar-lyrics", "icons/mic-vocal.svg", 32., self.lyrics_open)
+                })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.now.track.is_none() && !this.lyrics_open {
+                            return;
+                        }
+                        this.lyrics_open = !this.lyrics_open;
+                        cx.notify();
+                    })),
             )
             .child(
                 transport_button("bar-queue", "icons/list-music.svg", 32., self.queue_open || self.queue_spring.is_some())
@@ -689,7 +712,7 @@ impl MarkifyApp {
             ),
             Some(t) => {
                 children.push(section_label("Now playing").into_any_element());
-                children.push(self.queue_row(None, t.clone(), cx));
+                children.push(self.queue_row(None, t.clone(), None, cx));
                 if now.manual > 0 {
                     // "Clear" lives with what it clears, away from the panel's ×
                     children.push(
@@ -704,15 +727,23 @@ impl MarkifyApp {
                             .into_any_element(),
                     );
                     for (i, t) in now.upcoming.iter().take(now.manual).enumerate() {
-                        children.push(self.queue_row(Some(i), t.clone(), cx));
+                        children.push(self.queue_row(Some(i), t.clone(), None, cx));
                     }
                 }
                 let rest: Vec<Track> = now.upcoming.iter().skip(now.manual).cloned().collect();
                 if !rest.is_empty() {
                     let from = self.context_name(now.context_uri.as_deref());
                     children.push(section_row().child(div().min_w_0().truncate().child(format!("Next from {from}"))).into_any_element());
+                    // From one album, the label already names it: rows drop the
+                    // repeated cover and artist, and keep only featured artists
+                    let album = now.context_uri.as_deref().filter(|u| u.starts_with("spotify:album:"));
+                    let main = rest[0].artists.first().map(|a| a.uri.clone());
+                    let compact = album.is_some() && rest.iter().all(|t| Some(&t.album.uri) == rest.first().map(|r| &r.album.uri));
                     for (k, t) in rest.into_iter().enumerate() {
-                        children.push(self.queue_row(Some(now.manual + k), t, cx));
+                        let with = compact.then(|| {
+                            t.artists.iter().filter(|a| Some(&a.uri) != main.as_ref()).map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+                        });
+                        children.push(self.queue_row(Some(now.manual + k), t, with, cx));
                     }
                 }
             }
@@ -731,16 +762,6 @@ impl MarkifyApp {
                 .flex_wrap()
                 .gap_x(px(14.))
                 .gap_y(px(4.))
-                // The list fades out above the keys instead of being cut
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(-24.))
-                        .h(px(24.))
-                        .bg(linear_gradient(180., linear_color_stop(ca(PANEL, 0.), 0.), linear_color_stop(c(PANEL), 1.))),
-                )
                 .children(["↩ play", "⌥↑/↓ move", "⌫ remove", "⌘Z undo"].map(key_hint))
         });
         let list = div()
@@ -769,7 +790,26 @@ impl MarkifyApp {
             // Songs dragged from a page land at the end
             .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
             .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.clone(), None, cx)))
-            .child(list)
+            // The list fades out at its foot (above the keys, or the bar)
+            // instead of being cut
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(24.))
+                            .bg(linear_gradient(180., linear_color_stop(ca(PANEL, 0.), 0.), linear_color_stop(c(PANEL), 1.))),
+                    ),
+            )
             .children(footer)
             .into_any_element()
     }
@@ -795,8 +835,10 @@ impl MarkifyApp {
     }
 
     /// A queue row; `index` is its place in `now.upcoming` (None: the song playing)
-    fn queue_row(&mut self, index: Option<usize>, t: Track, cx: &mut Context<Self>) -> AnyElement {
-        let (image, color) = self.cover(&t.album.art, 40., cx);
+    /// One song in the queue. `compact` (the featured artists, maybe none)
+    /// draws a one-line row without art, for songs from the album the
+    /// section label names.
+    fn queue_row(&mut self, index: Option<usize>, t: Track, compact: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let current = index.is_none();
         // Only the songs the owner queued light up, not the context's copy
         let flash = match index {
@@ -814,7 +856,7 @@ impl MarkifyApp {
             .id(id)
             .mx(px(-8.))
             .px(px(8.))
-            .h(px(52.))
+            .h(px(if compact.is_some() { 36. } else { 52. }))
             // A fixed pitch: the list's column must not squeeze rows
             .flex_none()
             .flex()
@@ -825,18 +867,35 @@ impl MarkifyApp {
             .when(selected && several, |d| d.bg(ca(ACCENT, 0.11)))
             .when(selected && !several, |d| d.bg(c(HOVER_STRONG)))
             .when(!selected && flash > 0., |d| d.bg(ca(ACCENT, 0.2 * flash)))
-            .when(!selected, |d| d.hover(|s| s.bg(c(HOVER))))
-            .child(artwork(image, color, 40.))
-            .child(
+            .when(!selected, |d| d.hover(|s| s.bg(c(HOVER))));
+        let title = div().truncate().text_size(px(13.5)).text_color(c(if current { ACCENT } else { STRONG })).child(t.name.clone());
+        let row = match &compact {
+            Some(with) => row.child(
                 div()
                     .flex()
-                    .flex_col()
+                    .items_baseline()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
-                    .child(div().truncate().text_size(px(13.5)).text_color(c(if current { ACCENT } else { STRONG })).child(t.name.clone()))
-                    .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(t.artist_names())),
-            );
+                    .gap(px(6.))
+                    .child(title.flex_shrink(1.).min_w_0())
+                    .when(!with.is_empty(), |d| {
+                        d.child(div().flex_shrink(2.).min_w_0().truncate().text_size(px(12.)).text_color(c(META)).child(format!("with {with}")))
+                    }),
+            ),
+            None => {
+                let (image, color) = self.cover(&t.album.art, 40., cx);
+                row.child(artwork(image, color, 40.)).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(title)
+                        .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(t.artist_names())),
+                )
+            }
+        };
         let Some(i) = index else {
             return row
                 .child(div().flex_none().text_size(px(12.5)).font_features(tabular()).text_color(c(QUIET)).child(fmt_duration(t.duration_ms)))
@@ -844,22 +903,45 @@ impl MarkifyApp {
         };
         let drag = DraggedQueueItem(i, t.clone());
         row.cursor_pointer()
+            // The × takes the duration's place on hover, so titles get the
+            // whole width at rest (and line up with "Now playing")
             .child(
                 div()
+                    .relative()
                     .flex_none()
-                    .invisible()
-                    .group_hover(ROW_GROUP, |s| s.visible())
+                    .min_w(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
                     .child(
-                        row_icon_button(("queue-remove", i), "icons/x.svg")
-                            .tooltip(tip("Remove  ⌫"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.queue_sel.single(i);
-                                this.remove_queue_selection(cx);
-                            })),
+                        div()
+                            .text_size(px(12.5))
+                            .font_features(tabular())
+                            .text_color(c(QUIET))
+                            .group_hover(ROW_GROUP, |s| s.invisible())
+                            .child(fmt_duration(t.duration_ms)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(-4.))
+                            .top(px(-14.))
+                            .bottom(px(-14.))
+                            .flex()
+                            .items_center()
+                            .invisible()
+                            .group_hover(ROW_GROUP, |s| s.visible())
+                            .child(
+                                row_icon_button(("queue-remove", i), "icons/x.svg")
+                                    .tooltip(tip("Remove  ⌫"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.queue_sel.single(i);
+                                        this.remove_queue_selection(cx);
+                                    })),
+                            ),
                     ),
             )
-            .child(div().flex_none().text_size(px(12.5)).font_features(tabular()).text_color(c(QUIET)).child(fmt_duration(t.duration_ms)))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 this.area = Area::Queue;
@@ -942,15 +1024,35 @@ impl MarkifyApp {
         let half = size / 2.;
         let mut color = None;
         let mut tiles: Vec<AnyElement> = Vec::new();
-        for art in &arts {
+        // overflow_hidden clips to a rectangle, not the rounded corners, so
+        // each quadrant rounds its own outer corner
+        let r = px(art_radius(size));
+        let corner = move |i: usize, d: Div| match i {
+            0 => d.rounded_tl(r),
+            1 => d.rounded_tr(r),
+            2 => d.rounded_bl(r),
+            _ => d.rounded_br(r),
+        };
+        for (i, art) in arts.iter().enumerate() {
             let (image, c0) = self.cover(art, half, cx);
             color = color.or(c0);
-            let tile = div().flex_none().size(px(half));
+            let tile = corner(i, div().flex_none().size(px(half)));
             let ground = c(c0.map(|f| hearth::art::mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG));
             tiles.push(match image {
                 hearth::art::Cover::Ready(image, fade) => tile
                     .bg(ground)
-                    .child(img(image).size(px(half)).object_fit(ObjectFit::Cover).opacity(fade))
+                    .child(
+                        img(image)
+                            .size(px(half))
+                            .object_fit(ObjectFit::Cover)
+                            .opacity(fade)
+                            .map(|im| match i {
+                                0 => im.rounded_tl(r),
+                                1 => im.rounded_tr(r),
+                                2 => im.rounded_bl(r),
+                                _ => im.rounded_br(r),
+                            }),
+                    )
                     .into_any_element(),
                 _ => tile.bg(ground).into_any_element(),
             });
@@ -987,3 +1089,4 @@ impl MarkifyApp {
 pub fn bounds_probe(cell: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl IntoElement {
     canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {}).absolute().inset_0()
 }
+

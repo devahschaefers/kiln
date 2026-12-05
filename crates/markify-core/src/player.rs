@@ -377,14 +377,18 @@ impl Worker {
         let is_current = |uri: &str| current.as_deref() == Some(uri);
         match event {
             BackendEvent::Loading { uri } if is_current(&uri) => self.update(|s| s.loading = true),
+            // Playing or paused on the current song is a healthy engine: an
+            // earlier error no longer describes it
             BackendEvent::Playing { uri, position_ms } if is_current(&uri) => self.update(|s| {
                 s.loading = false;
+                s.error = None;
                 s.playing = true;
                 s.position_ms = position_ms;
                 s.at = Some(Instant::now());
             }),
             BackendEvent::Paused { uri, position_ms } if is_current(&uri) => self.update(|s| {
                 s.loading = false;
+                s.error = None;
                 s.playing = false;
                 s.position_ms = position_ms;
                 s.at = Some(Instant::now());
@@ -576,6 +580,40 @@ mod tests {
         wait_for(&player, |s| s.is_current("spotify:track:7") && s.manual == 0);
         player.send(Command::Volume(1.5));
         wait_for(&player, |s| s.volume == 1.0);
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn a_healthy_state_clears_an_earlier_error() {
+        use std::sync::{Arc, Mutex};
+        // Keep a handle on the engine's event sink to report an error by hand
+        let tap: Arc<Mutex<Option<Arc<EventSink>>>> = Arc::new(Mutex::new(None));
+        let tap2 = tap.clone();
+        let player = Player::start(
+            move |sink| {
+                let sink: Arc<EventSink> = Arc::new(sink);
+                *tap2.lock().unwrap() = Some(sink.clone());
+                Box::new(SimBackend::new(Box::new(move |e| sink(e))))
+            },
+            || {},
+        );
+        player.send(Command::PlayContext { context_uri: None, tracks: vec![track(0, 60_000)], index: 0 });
+        wait_for(&player, |s| s.playing && s.is_current("spotify:track:0"));
+        let sink = tap.lock().unwrap().clone().expect("the backend was made");
+        sink(BackendEvent::Error("audio device went away".into()));
+        wait_for(&player, |s| s.error.is_some());
+        // The engine recovers: paused, then playing, on the same song
+        player.send(Command::Pause);
+        wait_for(&player, |s| !s.playing && s.error.is_none());
+        sink(BackendEvent::Error("again".into()));
+        wait_for(&player, |s| s.error.is_some());
+        player.send(Command::Play);
+        wait_for(&player, |s| s.playing && s.error.is_none());
+        // A report about another song doesn't clear it
+        sink(BackendEvent::Error("third".into()));
+        sink(BackendEvent::Playing { uri: "spotify:track:5".into(), position_ms: 0 });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(player.state().error.is_some());
         player.send(Command::Shutdown);
     }
 }

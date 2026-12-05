@@ -122,7 +122,7 @@ impl MarkifyApp {
                 .playlists
                 .iter()
                 .map(|p| Entry {
-                    card: Card::playlist(p),
+                    card: self.playlist_card(p),
                     creator: p.owner.to_lowercase(),
                     year: 0,
                     trail: hearth::music::fmt_count(p.track_count as usize, "song", "songs"),
@@ -144,19 +144,7 @@ impl MarkifyApp {
                 .artists
                 .iter()
                 .map(|a| {
-                    // What the owner has of theirs, not the word "Artist" 18 times
-                    let liked = lib.liked.iter().filter(|t| t.artists.iter().any(|x| x.uri == a.uri)).count();
-                    let saved = lib.albums.iter().filter(|al| al.artists.iter().any(|x| x.uri == a.uri)).count();
-                    let mut card = Card::artist(a);
-                    // Short enough for a card: "4 liked songs", "1 saved album",
-                    // or both as "4 liked · 2 albums"
-                    let fmt = hearth::music::fmt_count;
-                    match (liked, saved) {
-                        (0, 0) => {}
-                        (l, 0) => card.subtitle = fmt(l, "liked song", "liked songs"),
-                        (0, s) => card.subtitle = fmt(s, "saved album", "saved albums"),
-                        (l, s) => card.subtitle = format!("{l} liked · {}", fmt(s, "album", "albums")),
-                    }
+                    let card = self.artist_card(a);
                     Entry { card, creator: String::new(), year: 0, trail: String::new(), list_sub: None }
                 })
                 .collect(),

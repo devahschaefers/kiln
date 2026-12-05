@@ -242,7 +242,7 @@ impl MarkifyApp {
         };
         out.push(collection("Playlist", "Liked Songs".into(), None, None, Route::Playlist(LIKED_SONGS.into())));
         for p in self.library.playlists.iter().chain(&self.library.mixes) {
-            let mine = p.owner == "You" || self.library.user.as_ref().is_some_and(|u| u.name == p.owner);
+            let mine = self.is_mine(p);
             let owner = (!mine).then(|| p.owner.clone());
             out.push(collection("Playlist", p.name.clone(), owner, Some(p.art.clone()), Route::Playlist(p.uri.clone())));
         }
@@ -487,7 +487,17 @@ impl MarkifyApp {
                     .gap(px(12.))
                     .h(px(54.))
                     .px(px(20.))
-                    .child(svg().path("icons/search.svg").size(px(16.)).flex_none().text_color(c(QUIET)))
+                    // In a box as wide as a row's lead, so the glyph and the text line
+                    // up with the icons and titles below
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(svg().path("icons/search.svg").size(px(16.)).text_color(c(QUIET))),
+                    )
                     .child(div().flex_1().text_size(px(16.)).text_color(c(INK)).child(gpui_kit::base::Input::new(&input)))
                     .child(key_hint("esc")),
             )

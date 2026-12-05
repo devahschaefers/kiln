@@ -346,6 +346,34 @@ pub fn transport_button(id: impl Into<ElementId>, icon: &'static str, size: f32,
         .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if active { ACCENT } else { MUTED })))
 }
 
+/// A transport button with nothing to act on: a faint glyph, no hover, no
+/// pointer (the bar while nothing can play)
+pub fn inert_button(id: impl Into<ElementId>, icon: &'static str, size: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .child(svg().path(icon).size(px(size * 0.5)).text_color(c(HINT)))
+}
+
+/// The play disc with nothing to play: Flint's disabled look, a grey disc
+/// with a grey glyph
+pub fn inert_play_button(id: impl Into<ElementId>, size: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(c(LINE_STRONG))
+        .child(svg().path("icons/play-fill.svg").size(px(size * 0.42)).text_color(c(LABEL)))
+}
+
 /// The round play / pause button: the accent, like every control
 pub fn play_button(id: impl Into<ElementId>, playing: bool, size: f32) -> Stateful<Div> {
     div()

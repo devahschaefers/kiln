@@ -92,6 +92,37 @@ impl Card {
 }
 
 impl MarkifyApp {
+    /// Whether a playlist is the owner's own
+    pub fn is_mine(&self, p: &Playlist) -> bool {
+        p.owner == "You" || self.library.user.as_ref().is_some_and(|u| u.name == p.owner)
+    }
+
+    /// A playlist's card; the owner's own say only how many songs
+    pub fn playlist_card(&self, p: &Playlist) -> Card {
+        let mut card = Card::playlist(p);
+        if self.is_mine(p) {
+            card.subtitle = fmt_count(p.track_count as usize, "song", "songs");
+        }
+        card
+    }
+
+    /// A followed artist's card: what the owner has of theirs, not the
+    /// word "Artist" on every card. "4 liked songs", "1 saved album", or
+    /// both as "4 liked · 2 albums"
+    pub fn artist_card(&self, a: &Artist) -> Card {
+        let lib = &self.library;
+        let liked = lib.liked.iter().filter(|t| t.artists.iter().any(|x| x.uri == a.uri)).count();
+        let saved = lib.albums.iter().filter(|al| al.artists.iter().any(|x| x.uri == a.uri)).count();
+        let mut card = Card::artist(a);
+        match (liked, saved) {
+            (0, 0) => {}
+            (l, 0) => card.subtitle = fmt_count(l, "liked song", "liked songs"),
+            (0, s) => card.subtitle = fmt_count(s, "saved album", "saved albums"),
+            (l, s) => card.subtitle = format!("{l} liked · {}", fmt_count(s, "album", "albums")),
+        }
+        card
+    }
+
     pub fn render_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match (&self.page, self.route.clone()) {
             (Page::Loading, route) => self.render_page_loading(matches!(route, Route::Artist(_))),
@@ -244,7 +275,8 @@ impl MarkifyApp {
                     .items_center()
                     .gap(px(12.))
                     .rounded(px(8.))
-                    .bg(c(PANEL))
+                    // Light at rest: eight filled slabs were the heaviest thing on Home
+                    .bg(c(PILL))
                     .hover(|s| s.bg(c(ROW)))
                     .cursor_pointer()
                     .group(CARD_GROUP)
@@ -474,7 +506,8 @@ impl MarkifyApp {
                 liked: false,
                 round: false,
                 title: t.album.name.clone(),
-                subtitle: format!("Album · {}", t.artist_names()),
+                // All of these are albums: the kind would only repeat
+                subtitle: t.artist_names(),
                 route,
             });
             if recent.len() == 8 {
@@ -490,9 +523,11 @@ impl MarkifyApp {
 
         let mut footer = Vec::new();
         let mut yours: Vec<Card> = vec![Card::liked(self.library.liked_count)];
-        yours.extend(self.library.playlists.iter().map(Card::playlist));
+        yours.extend(self.library.playlists.iter().map(|p| self.playlist_card(p)));
         footer.push(self.shelf_title("home-playlists-all", "Your playlists", Some(Route::Library(LibraryTab::Playlists)), cx));
-        footer.push(self.grid("home-playlists", yours, Some(2), cx));
+        // One row: the sidebar lists them all, and the albums below should
+        // make the first screen
+        footer.push(self.grid("home-playlists", yours, Some(1), cx));
 
         if !self.library.albums.is_empty() {
             let cards = self.library.albums.iter().map(Card::album).collect();
@@ -500,7 +535,7 @@ impl MarkifyApp {
             footer.push(self.grid("home-albums", cards, Some(1), cx));
         }
         if !self.library.artists.is_empty() {
-            let cards = self.library.artists.iter().map(Card::artist).collect();
+            let cards = self.library.artists.iter().map(|a| self.artist_card(a)).collect();
             footer.push(self.shelf_title("home-artists-all", "Artists you follow", Some(Route::Library(LibraryTab::Artists)), cx));
             footer.push(self.grid("home-artists", cards, Some(1), cx));
         }
@@ -644,10 +679,11 @@ impl MarkifyApp {
                 line = line.child(div().flex_none().px(px(7.)).text_color(c(HINT)).child("·"));
             }
             first = false;
-            // The lead gives way first; then a long fact (genres); short
-            // ones (a year, the counts) last, with an ellipsis, never cut
-            let shrink = if item.chars().count() > 24 { 0.5 } else { 0.02 };
-            line = line.child(div().flex_shrink(shrink).min_w_0().truncate().child(item));
+            // The lead gives way first, then a long fact (genres). Short
+            // ones (a year, the counts) never shrink: "4 hr 30…" says less
+            // than the artist list losing a name
+            let fact = div().child(item.clone());
+            line = line.child(if item.chars().count() > 24 { fact.flex_shrink(0.5).min_w_0().truncate() } else { fact.flex_none() });
         }
         line.into_any_element()
     }
@@ -953,7 +989,7 @@ impl MarkifyApp {
         }
         if !results.playlists.is_empty() {
             footer.push(self.shelf_title("search-playlists", "Playlists", None, cx));
-            let cards = results.playlists.iter().map(Card::playlist).collect();
+            let cards = results.playlists.iter().map(|p| self.playlist_card(p)).collect();
             footer.push(self.grid("search-playlist", cards, Some(1), cx));
         }
         self.page_frame("page-search", header, rows, footer, None)
@@ -977,7 +1013,7 @@ impl MarkifyApp {
         }
         for p in &lib.playlists {
             if let Some(r) = hit(&p.name, &p.owner) {
-                found.push((r, Card::playlist(p)));
+                found.push((r, self.playlist_card(p)));
             }
         }
         for a in &lib.albums {
