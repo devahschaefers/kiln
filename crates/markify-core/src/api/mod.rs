@@ -21,6 +21,7 @@
 //! persisted GraphQL *queries* (never mutations).
 
 pub mod collection;
+pub mod covers;
 pub mod http;
 pub mod metadata;
 pub mod pathfinder;
@@ -29,6 +30,7 @@ pub(crate) mod proto;
 pub mod spclient;
 
 pub use metadata::{ArtistMeta, Metadata};
+pub use covers::Cover;
 pub use pathfinder::Pathfinder;
 pub use playlists::{PlaylistContents, PlaylistItemRef, RootEntry};
 pub use spclient::Spclient;
@@ -128,6 +130,7 @@ pub struct Live {
     meta: Metadata,
     pathfinder: Pathfinder,
     me: Arc<Mutex<Option<User>>>,
+    covers: Arc<covers::CoverCache>,
 }
 
 impl Live {
@@ -145,11 +148,29 @@ impl Live {
             sp,
             session,
             me: Arc::new(Mutex::new(None)),
+            covers: Arc::new(covers::CoverCache::new(Some(covers::CoverCache::default_path()))),
         }
     }
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// A playlist's cover for playlists without a picture of their own
+    /// (Spotify's mosaic of its first album covers; see [`covers`]). Ask
+    /// only for playlists on screen: an uncached cover costs a playlist
+    /// request and a metadata batch. Cached for a day, also on disk.
+    pub fn playlist_cover(&self, uri: &str) -> Result<covers::Cover> {
+        if let Some(c) = self.covers.get(uri) {
+            return Ok(c);
+        }
+        let cover = covers::fetch(&self.sp, &self.meta, uri)?;
+        // An empty playlist gets a cover as soon as it has tracks: don't
+        // remember "none" for a day
+        if cover != covers::Cover::default() {
+            self.covers.put(uri, &cover);
+        }
+        Ok(cover)
     }
 
     pub fn spclient(&self) -> &Spclient {
@@ -198,6 +219,27 @@ impl Live {
         let uris: Vec<String> = items.iter().map(|i| i.uri.clone()).collect();
         let tracks = self.meta.tracks(&uris)?;
         Ok(Self::saved(&items, tracks, |t| t.uri.as_str()))
+    }
+
+    /// How many liked songs there are, and the newest `limit` of them;
+    /// fetches metadata for those only
+    pub fn liked_preview(&self, limit: usize) -> Result<(usize, Vec<Track>)> {
+        let items = self.collection_items("track")?;
+        let uris: Vec<String> = items.iter().take(limit).map(|i| i.uri.clone()).collect();
+        Ok((items.len(), self.meta.tracks(&uris)?))
+    }
+
+    /// The raw color-lyrics/v2 JSON for a track (`None` when Spotify has no
+    /// lyrics for it), for markify-lyrics
+    pub fn color_lyrics(&self, track: &str) -> Result<Option<Vec<u8>>> {
+        let id = track.rsplit(':').next().unwrap_or(track);
+        let id = librespot_core::SpotifyId::from_base62(id).map_err(|e| anyhow::anyhow!("{track}: {e}"))?;
+        let s = self.session.librespot();
+        match self.session.block_on(s.spclient().get_lyrics(&id)) {
+            Ok(bytes) => Ok(Some(bytes.to_vec())),
+            Err(e) if e.kind == librespot_core::error::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(anyhow::anyhow!("lyrics: {e}")),
+        }
     }
 
     /// Saved albums (without tracks), newest first
@@ -375,6 +417,10 @@ impl Source for Live {
 
     fn made_for_you(&self) -> Result<Vec<Playlist>> {
         Live::made_for_you(self)
+    }
+
+    fn liked_preview(&self, limit: usize) -> Result<(usize, Vec<Track>)> {
+        Live::liked_preview(self, limit)
     }
 }
 

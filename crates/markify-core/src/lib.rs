@@ -4,12 +4,14 @@
 
 pub mod api;
 pub mod artwork;
+pub mod engine;
 pub mod fixture;
 pub mod live_player;
 pub mod model;
 pub mod player;
 pub mod queue;
 pub mod session;
+pub mod soloist;
 pub mod source;
 pub mod token;
 

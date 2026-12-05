@@ -4476,6 +4476,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "libc",
  "log",
  "markify-core",
  "serde_json",
@@ -4491,16 +4492,19 @@ dependencies = [
  "http",
  "http-body-util",
  "image",
+ "libc",
  "librespot-core",
  "librespot-metadata",
  "librespot-playback",
  "librespot-protocol",
  "log",
  "protobuf",
+ "security-framework",
  "serde",
  "serde_json",
  "sha1",
  "tokio",
+ "tungstenite",
  "ureq",
 ]
 
@@ -8569,9 +8573,9 @@ dependencies = [
 
 [[package]]
 name = "ureq-proto"
-version = "0.7.1"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "622dce33c252115466d83f63e9744a18f12b4406aae51a01c15ad8fcf1185eb3"
+checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
 dependencies = [
  "base64 0.23.1",
  "http",

@@ -6,7 +6,9 @@
 //! markify-cli search <query>               the top catalog results
 //! markify-cli page <uri>                   an album, artist or playlist page (counts and the first rows)
 //! markify-cli art <uri> [px]               fetch its cover through the artwork cache (sizes only)
+//! markify-cli covers [n]                   covers for the first n playlists without a picture (kinds only)
 //! markify-cli play <uri> [--seconds N]     play silently (null sink) and log player events
+//! markify-cli playback setup|status|update set up Spotify Soloist (the owner, once)
 //! ```
 //!
 //! Sound only with `MARKIFY_AUDIO=1` (then add `--volume 0..100`; it starts
@@ -19,6 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod play;
+mod playback;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,librespot=error")).init();
@@ -31,13 +34,17 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: markify-cli <whoami | library | search <query> | page <uri> | art <uri> [px] | play <uri> [--seconds N] [--volume 0-100] [--exercise]>"
+        "usage: markify-cli <whoami | library | search <query> | page <uri> | art <uri> [px] | covers [n] | play <uri> [--seconds N] [--volume 0-100] [--exercise] [--engine E] | playback <setup|status|update>>"
     );
     std::process::exit(2)
 }
 
 fn run(args: &[String]) -> Result<()> {
     let Some(cmd) = args.first() else { usage() };
+    // Soloist's setup doesn't need the librespot session
+    if cmd == "playback" {
+        return playback::run(&args[1..]);
+    }
     let started = Instant::now();
     let live = Live::connect()?;
     let result = match cmd.as_str() {
@@ -46,6 +53,7 @@ fn run(args: &[String]) -> Result<()> {
         "search" => search(&live, &args[1..].join(" ")),
         "page" => page(&live, args.get(1).ok_or_else(|| anyhow!("page needs a URI"))?),
         "art" => art(&live, args.get(1).ok_or_else(|| anyhow!("art needs a URI"))?, args.get(2)),
+        "covers" => covers(&live, args.get(1).map(|n| n.parse()).transpose()?.unwrap_or(3)),
         "play" => play::run(&live, &args[1..]),
         _ => usage(),
     };
@@ -235,4 +243,44 @@ fn art(live: &Live, uri: &str, px: Option<&String>) -> Result<()> {
 
 pub fn mmss(ms: u64) -> String {
     format!("{}:{:02}", ms / 60_000, (ms / 1000) % 60)
+}
+
+/// `Live::playlist_cover` for the first `n` playlists without a picture:
+/// what kind of cover came back, how long it took, and whether the image
+/// loads (no names or URLs printed)
+fn covers(live: &Live, n: usize) -> Result<()> {
+    use markify_core::artwork::{pick, Artwork};
+    let root = live.rootlist()?;
+    let bare: Vec<_> = root.iter().filter(|e| e.playlist.art.is_none()).take(n).collect();
+    println!(
+        "{} of {} playlists have no picture; checking {}",
+        root.iter().filter(|e| e.playlist.art.is_none()).count(),
+        root.len(),
+        bare.len()
+    );
+    for (i, e) in bare.iter().enumerate() {
+        let at = Instant::now();
+        let cover = live.playlist_cover(&e.playlist.uri)?;
+        let cold = at.elapsed();
+        let at = Instant::now();
+        live.playlist_cover(&e.playlist.uri)?;
+        let warm = at.elapsed();
+        let url = pick(&cover.image, 300);
+        let kind = match url {
+            Some(u) if u.starts_with("https://mosaic.scdn.co/") => "mosaic",
+            Some(_) => "single cover",
+            None => "none",
+        };
+        let loads =
+            url.and_then(|u| Artwork::global().load(u, 300)).map(|img| format!("{}x{}", img.width(), img.height()));
+        println!(
+            "  #{}: {kind}, {} tiles, image {}; {:.0} ms cold, {:.2} ms cached",
+            i + 1,
+            cover.tiles.len(),
+            loads.as_deref().unwrap_or("-"),
+            cold.as_secs_f64() * 1e3,
+            warm.as_secs_f64() * 1e3
+        );
+    }
+    Ok(())
 }
