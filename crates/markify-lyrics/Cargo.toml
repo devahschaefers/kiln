@@ -10,9 +10,13 @@ anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# LRCLIB's word-timed "lyricsfile" is YAML
+# LRCLIB's word-timed "lyricsfile" is YAML. serde_yaml is deprecated: it
+# works and has no advisory against it, but nobody maintains it. Its forks
+# are a choice for the owner (see TODO.md), and `lyricsfile::parse` refuses
+# large or deeply nested documents before this reader sees them.
 serde_yaml = "0.9"
-ureq = { version = "2", optional = true }
+# The same major version as markify-core, so the app carries one copy
+ureq = { version = "3", optional = true }
 # Only for the live check (`--features live --example live_check`): the
 # owner's own session, read-only
 librespot-core = { version = "0.8.0", optional = true, default-features = false, features = ["native-tls"] }

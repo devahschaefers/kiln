@@ -439,6 +439,10 @@ impl LyricsSource for FixtureLyrics {
         let variant = self.force.unwrap_or_else(|| Variant::for_uri(&query.uri));
         Ok(lyrics(variant, hash(&query.uri), query.duration_ms))
     }
+
+    fn at_hand(&self, query: &TrackQuery) -> Option<Option<Lyrics>> {
+        self.fetch(query).ok()
+    }
 }
 
 #[cfg(test)]

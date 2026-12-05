@@ -42,6 +42,14 @@ pub trait LyricsSource: Send + Sync {
     fn name(&self) -> &str;
     /// `Ok(None)` when the source has nothing for this track
     fn fetch(&self, query: &TrackQuery) -> Result<Option<Lyrics>>;
+    /// The answer, when the source has it without asking anyone over the
+    /// network: a cache that remembers, a source that is local. `None` means
+    /// [`fetch`](Self::fetch) would have to go out for it. A caller can show
+    /// such an answer at once and hold a real request back until the
+    /// listener has stopped skipping.
+    fn at_hand(&self, _query: &TrackQuery) -> Option<Option<Lyrics>> {
+        None
+    }
 }
 
 impl<T: LyricsSource + ?Sized> LyricsSource for Box<T> {
@@ -51,6 +59,9 @@ impl<T: LyricsSource + ?Sized> LyricsSource for Box<T> {
     fn fetch(&self, query: &TrackQuery) -> Result<Option<Lyrics>> {
         (**self).fetch(query)
     }
+    fn at_hand(&self, query: &TrackQuery) -> Option<Option<Lyrics>> {
+        (**self).at_hand(query)
+    }
 }
 
 impl<T: LyricsSource + ?Sized> LyricsSource for std::sync::Arc<T> {
@@ -59,6 +70,9 @@ impl<T: LyricsSource + ?Sized> LyricsSource for std::sync::Arc<T> {
     }
     fn fetch(&self, query: &TrackQuery) -> Result<Option<Lyrics>> {
         (**self).fetch(query)
+    }
+    fn at_hand(&self, query: &TrackQuery) -> Option<Option<Lyrics>> {
+        (**self).at_hand(query)
     }
 }
 
@@ -111,6 +125,11 @@ pub trait Http: Send + Sync {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response>;
 }
 
+/// The most that is read of a reply. A record with plain, synced and
+/// word-timed lyrics for a long song is well under 200 KB; each of the three
+/// has its own, smaller limit when it is parsed.
+pub const MAX_BODY: u64 = 1024 * 1024;
+
 /// A blocking HTTPS client with short timeouts
 #[cfg(feature = "http")]
 pub struct Ureq(ureq::Agent);
@@ -118,7 +137,13 @@ pub struct Ureq(ureq::Agent);
 #[cfg(feature = "http")]
 impl Default for Ureq {
     fn default() -> Self {
-        Ureq(ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout(Duration::from_secs(12)).build())
+        let config = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(12)))
+            // Statuses come back as replies: the sources decide what a 404 or a 429 means
+            .http_status_as_error(false)
+            .build();
+        Ureq(config.into())
     }
 }
 
@@ -128,17 +153,16 @@ impl Http for Ureq {
         use std::io::Read;
         let mut req = self.0.get(url);
         for (k, v) in headers {
-            req = req.set(k, v);
+            req = req.header(*k, *v);
         }
-        let resp = match req.call() {
+        let mut resp = match req.call() {
             Ok(r) => r,
-            Err(ureq::Error::Status(_, r)) => r,
             Err(e) => bail!("GET failed: {e}"),
         };
-        let status = resp.status();
-        let retry_after = resp.header("retry-after").and_then(|v| v.trim().parse().ok());
+        let status = resp.status().as_u16();
+        let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
         let mut body = Vec::new();
-        resp.into_reader().take(4 << 20).read_to_end(&mut body)?;
+        resp.body_mut().as_reader().take(MAX_BODY).read_to_end(&mut body)?;
         Ok(Response { status, body, retry_after })
     }
 }
@@ -509,11 +533,12 @@ pub fn prune(dir: &Path, now: SystemTime, limits: Limits) -> Pruned {
         if files <= limits.files && bytes <= limits.bytes {
             break;
         }
+        // A file that can't be removed is still there: it stays in the count
         if std::fs::remove_file(path).is_ok() {
             out.evicted += 1;
+            files -= 1;
+            bytes = bytes.saturating_sub(*size);
         }
-        files -= 1;
-        bytes = bytes.saturating_sub(*size);
     }
     out.kept = files;
     out.kept_bytes = bytes;
@@ -626,6 +651,10 @@ impl<S: LyricsSource> LyricsSource for Cached<S> {
             self.tidy();
         }
         Ok(lyrics)
+    }
+
+    fn at_hand(&self, query: &TrackQuery) -> Option<Option<Lyrics>> {
+        self.read(query).or_else(|| self.inner.at_hand(query))
     }
 }
 
@@ -972,6 +1001,73 @@ mod tests {
         assert_eq!(done, Pruned { expired: 0, evicted: 3, kept: 3, kept_bytes: 3000 });
         assert!(files[..7].iter().all(|f| !f.exists()) && files[7..].iter().all(|f| f.exists()));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_counts_only_what_it_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir("stuck");
+        let files: Vec<PathBuf> = (0..5).map(|i| aged(&dir, &format!("t{i}.json"), 1000, HOUR * (5 - i))).collect();
+        // Nothing can be removed from a directory that can't be written to
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let done = prune(&dir, SystemTime::now(), Limits { files: 2, bytes: 1 << 30 });
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if files.iter().all(|f| f.exists()) {
+            // The files are all still there, and the count says so
+            assert_eq!(done, Pruned { expired: 0, evicted: 0, kept: 5, kept_bytes: 5000 });
+        } else {
+            // Run as a user the permissions don't bind: the removals were real
+            assert_eq!(done, Pruned { expired: 0, evicted: 3, kept: 2, kept_bytes: 2000 });
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_cache_has_at_hand_what_it_remembers() {
+        let dir = scratch_dir("at-hand");
+        let (source, calls) = fixed("a", Some(SyncKind::Line));
+        let cached = Cached::new(source, &dir);
+        // Not yet fetched: nothing at hand, and looking asks nobody
+        assert!(cached.at_hand(&query()).is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let fetched = cached.fetch(&query()).unwrap();
+        assert_eq!(cached.at_hand(&query()), Some(fetched));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // A miss is remembered too
+        let other = TrackQuery { uri: "spotify:track:other1".into(), ..query() };
+        let (miss, _) = fixed("m", None);
+        let cached = Cached::new(miss, &dir);
+        cached.fetch(&other).unwrap();
+        assert_eq!(cached.at_hand(&other), Some(None));
+        // A chain of network sources has nothing at hand
+        assert!(Chain::new(Vec::new()).at_hand(&query()).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// One real request to LRCLIB about a well-known song, through the real
+    /// HTTPS client. Prints counts, never text. Run by hand:
+    /// `cargo test -p markify-lyrics lrclib_live -- --ignored --nocapture`
+    #[cfg(feature = "http")]
+    #[test]
+    #[ignore = "needs the network"]
+    fn lrclib_live() {
+        let source = Lrclib::new(Ureq::default(), "lyrics-client/0.1");
+        let known = TrackQuery {
+            uri: "spotify:track:4PTG3Z6ehGkBFwjybzWkR8".into(),
+            title: "Never Gonna Give You Up".into(),
+            artist: "Rick Astley".into(),
+            album: "Whenever You Need Somebody".into(),
+            duration_ms: 213_573,
+        };
+        let found = source.fetch(&known).expect("the request").expect("a record for a well-known song");
+        println!("found: {:?}, {} lines", found.sync, found.lines.len());
+        assert!(found.lines.len() > 10 && found.is_synced());
+        // A 404 is an answer, not an error
+        let unknown = TrackQuery { title: "Zzqx Vrrt Nonesuch 7781".into(), artist: "Qqpl Wxyz 4410".into(), album: String::new(), ..known };
+        let missing = source.fetch(&unknown).expect("a 404 is not a failure");
+        println!("missing: {}", if missing.is_some() { "found" } else { "none" });
+        assert!(missing.is_none());
     }
 
     #[test]
