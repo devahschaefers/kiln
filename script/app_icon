@@ -1,0 +1,15 @@
+#!/bin/bash
+# Redraw packaging/macos/AppIcon.icns from crates/markify-core/examples/app_icon.rs
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+cargo run -q -p markify-core --release --example app_icon "$tmp/icon.png" >/dev/null
+set_dir="$tmp/AppIcon.iconset"
+mkdir "$set_dir"
+for s in 16 32 128 256 512; do
+  sips -z $s $s "$tmp/icon.png" --out "$set_dir/icon_${s}x${s}.png" >/dev/null
+  sips -z $((s * 2)) $((s * 2)) "$tmp/icon.png" --out "$set_dir/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$set_dir" -o packaging/macos/AppIcon.icns
+rm -rf "$tmp"
+echo packaging/macos/AppIcon.icns

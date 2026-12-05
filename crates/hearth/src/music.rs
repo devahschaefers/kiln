@@ -35,7 +35,15 @@ pub struct TrackRow {
     pub selected: bool,
     /// Greyed out: not playable in the owner's market
     pub unavailable: bool,
+    /// Small, quiet buttons that appear while the row is hovered
+    pub hover_actions: Vec<AnyElement>,
+    /// The rows above / below are selected too: a run of selected rows reads
+    /// as one block, rounded only at its ends
+    pub joined: (bool, bool),
 }
+
+/// The group name rows use, so their hover buttons show only on hover
+pub const ROW_GROUP: &str = "track-row";
 
 /// Flint's conversation row for a track: number or art, title (STRONG) over
 /// artist (META), album (DIM), duration right-aligned (QUIET, tabular
@@ -78,10 +86,13 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .items_center()
         .gap(px(14.))
         .rounded(px(8.))
+        .when(row.selected && row.joined.0, |d| d.rounded_t(px(0.)))
+        .when(row.selected && row.joined.1, |d| d.rounded_b(px(0.)))
         .cursor_pointer()
         .when(row.unavailable, |d| d.opacity(0.45))
-        .when(row.selected, |d| d.bg(c(ROW)))
-        .hover(|s| s.bg(c(HOVER)))
+        .group(ROW_GROUP)
+        .when(row.selected, |d| d.bg(c(HOVER_STRONG)))
+        .when(!row.selected, |d| d.hover(|s| s.bg(c(ROW))))
         .child(lead)
         .child(
             div()
@@ -105,6 +116,18 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
                     .child(album),
             )
         })
+        .when(!row.hover_actions.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .invisible()
+                    .group_hover(ROW_GROUP, |s| s.visible())
+                    .children(row.hover_actions),
+            )
+        })
         .child(
             div()
                 .flex_none()
@@ -116,6 +139,23 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
                 .text_color(c(QUIET))
                 .child(fmt_duration(row.duration_ms)),
         )
+}
+
+/// A small, quiet glyph button for a row's hover actions ("Play next", "Add
+/// to queue"): no ground until hovered, the glyph brightens
+pub fn row_icon_button(id: impl Into<ElementId>, icon: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .text_color(c(QUIET))
+        .hover(|s| s.bg(c(BUTTON_HOVER)).text_color(c(INK)))
+        .child(svg().path(icon).size(px(15.)).text_color(c(QUIET)))
 }
 
 /// The small "E" a track gets when it is explicit

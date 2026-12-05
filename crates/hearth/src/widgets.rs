@@ -303,3 +303,26 @@ pub fn spinner() -> Div {
 pub fn key_hint(text: impl Into<SharedString>) -> Div {
     div().flex_none().whitespace_nowrap().text_size(px(11.5)).text_color(c(LABEL)).child(text.into())
 }
+
+/// A small tooltip in the popover's ground: `.tooltip(tip("Play next  ⌥↩"))`
+pub fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| cx.new(|_| Tip(text.into())).into()
+}
+
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .font_family(FONT)
+            .px(px(9.))
+            .py(px(5.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(c(EDGE))
+            .bg(c(POPOVER))
+            .text_size(px(12.))
+            .text_color(c(BODY))
+            .child(self.0.clone())
+    }
+}
