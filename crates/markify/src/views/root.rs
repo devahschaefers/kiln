@@ -61,7 +61,8 @@ impl Render for MarkifyApp {
                                 .bg(linear_gradient(180., linear_color_stop(ca(BG, 0.), 0.), linear_color_stop(c(BG), 1.))),
                         )
                         .children(selection)
-                        .children(toast),
+                        .children(toast)
+                        .children(self.dev_drag.clone().map(|d| div().absolute().top(px(260.)).left(px(420.)).child(d))),
                 )
                 .children(queue)
                 .into_any_element()
@@ -694,7 +695,7 @@ impl MarkifyApp {
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.queue_menu(i, ev.position, cx)))
-            .on_drag(drag, |d: &DraggedQueueItem, _, _, cx| cx.new(|_| DragPreview { label: d.1.name.clone().into() }))
+            .on_drag(drag, |d: &DraggedQueueItem, _, _, cx| cx.new(|_| DragPreview::text(d.1.name.clone())))
             .drag_over::<DraggedQueueItem>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
             .drag_over::<DraggedTracks>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
             .on_drop(cx.listener(move |this, d: &DraggedQueueItem, _, cx| {

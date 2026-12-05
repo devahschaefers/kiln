@@ -137,6 +137,8 @@ pub struct MarkifyApp {
     pub dev_open: Option<String>,
     pub dev_shot_scheduled: bool,
     pub dev_running: bool,
+    /// A drag preview drawn in place (the `dragpreview` shot step)
+    pub dev_drag: Option<Entity<crate::views::overlays::DragPreview>>,
     /// A redraw loop runs while covers fade in
     fade_pump: bool,
     _tasks: Vec<Task<()>>,
@@ -241,6 +243,7 @@ impl MarkifyApp {
             dev_open: crate::dev::open_request(),
             dev_shot_scheduled: false,
             dev_running: false,
+            dev_drag: None,
             fade_pump: false,
             _tasks: tasks,
         };

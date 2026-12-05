@@ -394,6 +394,7 @@ impl MarkifyApp {
                 }),
                 joined: (selected && i > 0 && self.sel.contains(i - 1), selected && self.sel.contains(i + 1)),
             };
+            let app = cx.entity().downgrade();
             let dragged = if selected {
                 self.sel.indices().into_iter().filter_map(|j| tracks.get(j)).filter(|t| t.playable).cloned().collect()
             } else {
@@ -415,12 +416,30 @@ impl MarkifyApp {
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.row_menu(i, ev.position, cx)),
                     )
-                    .on_drag(DraggedTracks(dragged), |d: &DraggedTracks, _, _, cx| {
+                    .on_drag(DraggedTracks(dragged), move |d: &DraggedTracks, _, _, cx| {
                         let label = match d.0.as_slice() {
-                            [one] => one.name.clone(),
-                            many => format!("{} songs", many.len()),
+                            [one] => format!("{} · {}", one.name, one.artist_names()),
+                            [first, rest @ ..] => format!("{} and {} more", first.name, rest.len()),
+                            [] => String::new(),
                         };
-                        cx.new(|_| DragPreview { label: label.into() })
+                        // The covers already on screen (a drag never starts loads)
+                        let covers = app
+                            .upgrade()
+                            .map(|app| {
+                                let app = app.read(cx);
+                                let mut seen: Vec<&Art> = Vec::new();
+                                d.0.iter()
+                                    .filter(|t| {
+                                        let fresh = !seen.contains(&&t.album.art);
+                                        seen.push(&t.album.art);
+                                        fresh
+                                    })
+                                    .take(3)
+                                    .map(|t| (app.art.peek(&t.album.art, ROW_ART), app.art.color(&t.album.art)))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        cx.new(|_| DragPreview { label: label.into(), covers, count: d.0.len() })
                     })
                     .into_any_element(),
             );
