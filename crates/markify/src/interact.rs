@@ -38,6 +38,11 @@ pub(crate) fn or_stored<T>(fresh: anyhow::Result<Vec<T>>, stored: impl FnOnce() 
     }
 }
 
+/// A tenth up or down from `v`, on the tenths, within 0 to 1
+pub(crate) fn nudged(v: f32, delta: f32) -> f32 {
+    (((v + delta) * 10.).round() / 10.).clamp(0., 1.)
+}
+
 /// Queueing from nothing starts the songs just placed: ⌥↩ puts them at
 /// the front, ⇧↩ only when nothing was queued before them
 pub(crate) fn starts_with_placed(placement: Placement, manual: usize) -> bool {
@@ -332,7 +337,7 @@ impl MarkifyApp {
         }
         let f = ((x - b.origin.x) / b.size.width).clamp(0., 1.);
         if slider == Slider::Volume {
-            self.send(Command::Volume(f));
+            self.set_volume(f);
         }
         self.sliding = Some((slider, f));
         cx.notify();
@@ -514,18 +519,28 @@ impl MarkifyApp {
     /// Mute, or back to the volume before muting
     pub fn toggle_mute(&mut self) {
         if self.now.volume > 0.001 {
-            self.unmute_to = Some(self.now.volume);
-            self.send(Command::Volume(0.));
+            let before = self.now.volume;
+            self.set_volume(0.);
+            self.unmute_to = Some(before);
         } else {
             let v = self.unmute_to.take().unwrap_or(0.7);
-            self.send(Command::Volume(v));
+            self.set_volume(v);
         }
     }
 
     /// ⌘↑ / ⌘↓: a tenth up or down
     pub fn nudge_volume(&mut self, delta: f32) {
-        let v = ((self.now.volume + delta) * 10.).round() / 10.;
-        self.send(Command::Volume(v.clamp(0., 1.)));
+        self.set_volume(nudged(self.now.volume, delta));
+    }
+
+    /// Every volume change by hand. The UI's copy moves at once, so quick
+    /// ⌘↑ ⌘↑ steps twice before the player reports; and a level set by hand
+    /// replaces the one unmute would go back to.
+    pub fn set_volume(&mut self, v: f32) {
+        let v = v.clamp(0., 1.);
+        self.unmute_to = None;
+        self.now.volume = v;
+        self.send(Command::Volume(v));
     }
 
     /// Right-click on the bar's song: where it plays from, its album and
@@ -792,6 +807,15 @@ mod queue_start_tests {
         let s = wait_for(&player, |s| s.upcoming.len() == 3);
         assert_eq!(s.editable, 2, "2 and 3 are ahead; 0 is the wrap back to the start");
         player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn volume_steps_land_on_tenths_and_stop_at_the_ends() {
+        use super::nudged;
+        assert_eq!(nudged(0.34, 0.1), 0.4);
+        assert_eq!(nudged(nudged(0.3, 0.1), 0.1), 0.5, "two quick steps are two steps");
+        assert_eq!(nudged(0.95, 0.1), 1.0);
+        assert_eq!(nudged(0.0, -0.1), 0.0);
     }
 
     #[test]
