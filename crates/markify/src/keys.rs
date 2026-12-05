@@ -510,7 +510,13 @@ impl MarkifyApp {
             }
             _ => {
                 if self.sel.cursor.is_none() {
-                    cx.propagate();
+                    // No row picked on an album, playlist or artist page:
+                    // ⌥↩ / ⇧↩ queue the whole page, like its header's buttons
+                    if placement != Placement::Now && matches!(self.page, Page::Album(_) | Page::Playlist(_) | Page::Artist(_)) {
+                        self.place_page(placement, cx);
+                    } else {
+                        cx.propagate();
+                    }
                     return;
                 }
                 self.place_selection(placement, cx);
