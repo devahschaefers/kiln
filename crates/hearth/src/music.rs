@@ -349,7 +349,22 @@ pub fn toggle_button(id: impl Into<ElementId>, icon: &'static str, size: f32, on
         .rounded(px(8.))
         .cursor_pointer()
         .hover(|s| s.bg(veil(HOVER)))
+        .relative()
         .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if on { ACCENT } else { QUIET })))
+        .when(on, |d| d.child(on_dot(size)))
+}
+
+/// A 3 pt accent dot under a toggle that's on: the state reads without
+/// telling the accent from grey
+fn on_dot(size: f32) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(px((size * 0.1).round()))
+        .flex()
+        .justify_center()
+        .child(div().size(px(3.)).rounded_full().bg(c(ACCENT)))
 }
 
 pub fn transport_button(id: impl Into<ElementId>, icon: &'static str, size: f32, active: bool) -> Stateful<Div> {
@@ -363,7 +378,9 @@ pub fn transport_button(id: impl Into<ElementId>, icon: &'static str, size: f32,
         .rounded(px(8.))
         .cursor_pointer()
         .hover(|s| s.bg(veil(HOVER)))
+        .relative()
         .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if active { ACCENT } else { MUTED })))
+        .when(active, |d| d.child(on_dot(size)))
 }
 
 /// A transport button with nothing to act on: a faint glyph, no hover, no
