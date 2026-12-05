@@ -375,7 +375,14 @@ pub fn progress_line(fraction: f32, height: f32) -> Div {
 /// A line whose fill rests in a quiet grey and takes the accent while
 /// `group` is hovered (the volume: present, not shouting)
 pub fn quiet_seek_line(fraction: f32, height: f32, group: &'static str) -> Div {
-    with_knob(line_with_fill(fraction, height, Some(group)), fraction, height, group)
+    slider_line(fraction, height, group, true, false)
+}
+
+/// A seek line or volume line. While `held` (being dragged) it keeps its
+/// knob and the accent even when the pointer wanders off the strip.
+pub fn slider_line(fraction: f32, height: f32, group: &'static str, quiet: bool, held: bool) -> Div {
+    let quiet = (quiet && !held).then_some(group);
+    with_knob(line_with_fill(fraction, height, quiet), fraction, height, group, held)
 }
 
 fn line_with_fill(fraction: f32, height: f32, quiet: Option<&'static str>) -> Div {
@@ -400,10 +407,10 @@ fn line_with_fill(fraction: f32, height: f32, quiet: Option<&'static str>) -> Di
 /// A progress line that shows its knob while `group` is hovered (the bar's
 /// seek line, the volume)
 pub fn seek_line(fraction: f32, height: f32, group: &'static str) -> Div {
-    with_knob(progress_line(fraction, height), fraction, height, group)
+    slider_line(fraction, height, group, false, false)
 }
 
-fn with_knob(line: Div, fraction: f32, height: f32, group: &'static str) -> Div {
+fn with_knob(line: Div, fraction: f32, height: f32, group: &'static str, held: bool) -> Div {
     let f = fraction.clamp(0., 1.);
     line.child(
         div()
@@ -414,8 +421,7 @@ fn with_knob(line: Div, fraction: f32, height: f32, group: &'static str) -> Div 
             .size(px(10.))
             .rounded_full()
             .bg(c(INK))
-            .invisible()
-            .group_hover(group, |s| s.visible()),
+            .when(!held, |d| d.invisible().group_hover(group, |s| s.visible())),
     )
 }
 
