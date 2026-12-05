@@ -257,7 +257,10 @@ impl MarkifyApp {
         let width = self.content_width();
         let tile_w = ((width - GAP * (COLUMNS as f32 - 1.)) / COLUMNS as f32).floor();
         let mut items: Vec<AnyElement> = Vec::new();
+        // Search's library hits show where the query matched
+        let words: Vec<String> = if id == "search-local" { query_words(&self.search.query) } else { Vec::new() };
         for (i, card) in cards.into_iter().enumerate() {
+            let title_marks = word_marks(&words, &card.title);
             let art = if card.liked {
                 self.liked_cover(48., cx).0
             } else {
@@ -293,7 +296,7 @@ impl MarkifyApp {
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.))
-                            .child(div().truncate().text_size(px(13.5)).text_color(c(STRONG)).child(card.title))
+                            .child(div().truncate().text_size(px(13.5)).text_color(c(STRONG)).child(marked_text(card.title.into(), title_marks)))
                             .child(
                                 div()
                                     .relative()
@@ -358,6 +361,8 @@ impl MarkifyApp {
         let several = self.sel.len() > 1;
         // An album that's explicit throughout says so once, in its header
         let marks = !(matches!(style, Rows::Album(_)) && all_explicit(tracks));
+        // Search results show where the query's words matched
+        let words: Vec<String> = if id == "search-track" { query_words(&self.search.query) } else { Vec::new() };
         for (i, t) in tracks.iter().enumerate() {
             let lead = if matches!(style, Rows::Album(_)) {
                 Lead::Number(t.track_number as usize)
@@ -391,6 +396,7 @@ impl MarkifyApp {
                 // Say why it's grey, in the duration's place
                 vec![div().pr(px(BUTTON_PAD)).text_size(px(12.5)).text_color(c(META)).whitespace_nowrap().child("Not available").into_any_element()]
             };
+            let artist_marks = word_marks(&words, &artists);
             let row = TrackRow {
                 lead,
                 title: t.name.clone().into(),
@@ -413,6 +419,7 @@ impl MarkifyApp {
                     }))
                 }),
                 joined: (selected && i > 0 && self.sel.contains(i - 1), selected && self.sel.contains(i + 1)),
+                marks: Marks { title: word_marks(&words, &t.name), artists: artist_marks, album: word_marks(&words, &t.album.name) },
             };
             let app = cx.entity().downgrade();
             let dragged = if selected {
@@ -616,12 +623,16 @@ impl MarkifyApp {
                     })
                     .child(div().mt(px(10.)).h(px(20.)).min_w_0().flex().items_center().child(facts)),
             );
+        // An empty playlist has nothing to play or queue: the actions show
+        // but don't answer
+        let empty = self.page_track_count() == 0 && !playing_here;
         let actions = div()
             .mt(px(20.))
             .mb(px(22.))
             .flex()
             .items_center()
             .gap(px(14.))
+            .when(empty, |d| d.opacity(0.4))
             .child(play_button("page-play", is_playing, 48.).on_click(cx.listener(move |this, _, _, cx| {
                 if playing_here {
                     this.send(markify_core::player::Command::Toggle);
@@ -629,15 +640,20 @@ impl MarkifyApp {
                     this.play_row(0, cx);
                 }
             })))
+            // Grey when off, as in the bar
             .child(
-                transport_button("page-shuffle", "icons/shuffle.svg", 36., self.now.shuffle).on_click(cx.listener(|this, _, _, _| {
-                    this.send(markify_core::player::Command::Shuffle(!this.now.shuffle))
+                toggle_button("page-shuffle", "icons/shuffle.svg", 36., self.now.shuffle).on_click(cx.listener(move |this, _, _, _| {
+                    if !empty {
+                        this.send(markify_core::player::Command::Shuffle(!this.now.shuffle))
+                    }
                 })),
             )
-            // The whole page to the front or back of the queue
+            // The whole page to the front or back of the queue. Pulled left
+            // by its padding, so the words sit as far from the shuffle glyph
+            // as the glyph sits from the play disc
             .child(
                 div()
-                    .ml(px(6.))
+                    .ml(px(-BUTTON_PAD))
                     .flex()
                     .items_center()
                     .gap(px(2.))
@@ -952,10 +968,23 @@ impl MarkifyApp {
             if liked_n > 0 {
                 header.push(self.shelf_title("search-liked", "Your liked songs", None, cx));
                 let rows = self.track_rows("search-track", &tracks, Rows::List, cx);
-                return self.page_frame("page-search", header, rows, vec![], None);
+                // Spotify's part is on its way, under its own label
+                let mut footer = Vec::new();
+                if self.search.loading {
+                    footer.push(self.shelf_title("search-spotify", "From Spotify", None, cx));
+                    footer.push(super::states::breathing("search-ghost", self.ghost_rows(true)));
+                }
+                return self.page_frame("page-search", header, rows, footer, None);
             }
-            let hint = if self.search.loading { "" } else { "Find songs, albums, artists and playlists." };
-            header.push(div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element());
+            if self.search.loading && !query.is_empty() {
+                // Spotify's answer is on its way: rows in their shapes
+                let ghosts = div().pt(px(if has_local { 32. } else { 28. })).child(self.ghost_rows(true));
+                header.push(super::states::breathing("search-ghost", ghosts));
+            } else if !self.search.loading {
+                header.push(
+                    div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child("Find songs, albums, artists and playlists.").into_any_element(),
+                );
+            }
             return self.page_frame("page-search", header, vec![], vec![], None);
         };
         if results.is_empty() && !has_local && liked_n == 0 {
@@ -1090,6 +1119,49 @@ pub fn word_match(words: &[String], name: &str, also: &str) -> Option<u8> {
     Some(if in_name { 0 } else { 1 })
 }
 
+/// A query's words, lowercased, for `word_marks`
+pub fn query_words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
+/// The byte ranges of `text` where a word of the query starts a word
+/// (ignoring case), joined where they touch
+pub fn word_marks(words: &[String], text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    if words.is_empty() {
+        return out;
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for (i, &(start, _)) in chars.iter().enumerate() {
+        if i > 0 && chars[i - 1].1.is_alphanumeric() {
+            continue;
+        }
+        // The longest word that matches here
+        let mut best: Option<usize> = None;
+        for w in words {
+            let mut end = start;
+            let mut it = chars[i..].iter();
+            let fits = w.chars().all(|wc| match it.next() {
+                Some(&(b, ch)) if ch.to_lowercase().eq(std::iter::once(wc)) => {
+                    end = b + ch.len_utf8();
+                    true
+                }
+                _ => false,
+            });
+            if fits && best.is_none_or(|e| end > e) {
+                best = Some(end);
+            }
+        }
+        if let Some(end) = best {
+            match out.last_mut() {
+                Some(r) if r.end >= start => r.end = r.end.max(end),
+                _ => out.push(start..end),
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #[::core::prelude::v1::test]
@@ -1118,5 +1190,15 @@ mod tests {
         assert_eq!(super::thousands(999), "999");
         assert_eq!(super::thousands(1000), "1,000");
         assert_eq!(super::thousands(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn search_marks_word_starts_only() {
+        use super::{query_words, word_marks};
+        let w = query_words("Deep fo");
+        assert_eq!(word_marks(&w, "Deep Focus"), vec![0..4, 5..7]);
+        assert!(word_marks(&w, "Sleepy Afoot").is_empty(), "the middle of a word isn't a match");
+        assert_eq!(word_marks(&query_words("élan"), "Le Élan"), vec![3..8]);
+        assert!(word_marks(&[], "Deep").is_empty());
     }
 }

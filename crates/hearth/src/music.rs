@@ -50,6 +50,25 @@ pub struct TrackRow {
     /// The rows above / below are selected too: a run of selected rows reads
     /// as one block, rounded only at its ends
     pub joined: (bool, bool),
+    /// A search's matches, marked in INK, semibold
+    pub marks: Marks,
+}
+
+/// Byte ranges to mark in a row's title, artists and album
+#[derive(Default)]
+pub struct Marks {
+    pub title: Vec<std::ops::Range<usize>>,
+    pub artists: Vec<std::ops::Range<usize>>,
+    pub album: Vec<std::ops::Range<usize>>,
+}
+
+/// `text` with `ranges` marked in INK, semibold (a search's matches)
+pub fn marked_text(text: SharedString, ranges: Vec<std::ops::Range<usize>>) -> AnyElement {
+    if ranges.is_empty() {
+        return text.into_any_element();
+    }
+    let style = HighlightStyle { color: Some(c(INK).into()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+    StyledText::new(text).with_highlights(ranges.into_iter().map(|r| (r, style))).into_any_element()
 }
 
 /// The group name rows use, so their hover verbs show only on hover
@@ -175,6 +194,7 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         None => lead_box.into_any_element(),
     };
     let title_color = c(if row.playing { ACCENT } else { STRONG });
+    let Marks { title: title_marks, artists: artist_marks, album: album_marks } = row.marks;
     let title_line = div()
         .flex()
         .items_baseline()
@@ -191,14 +211,14 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
                 .text_size(px(14.5))
                 .line_height(px(19.))
                 .text_color(title_color)
-                .child(row.title),
+                .child(marked_text(row.title, title_marks)),
         )
         .when(row.explicit, |d| d.child(explicit_mark()))
         .when(row.compact && !row.artists.is_empty(), |d| {
-            d.child(div().min_w_0().truncate().text_size(px(13.)).text_color(c(META)).child(row.artists.clone()))
+            d.child(div().min_w_0().truncate().text_size(px(13.)).text_color(c(META)).child(marked_text(row.artists.clone(), artist_marks.clone())))
         });
     let text = grow(div(), TITLE_PARTS).flex().flex_col().gap(px(2.)).child(title_line).when(!row.compact, |d| {
-        d.child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).text_color(c(META)).child(row.artists))
+        d.child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).text_color(c(META)).child(marked_text(row.artists, artist_marks)))
     });
     let has_actions = !row.hover_actions.is_empty();
     let trail = div()
@@ -254,7 +274,7 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .child(text)
         .child(div().w(px(10.)).flex_none())
         .map(|d| match row.album {
-            Some(album) => d.child(grow(div(), ALBUM_PARTS).truncate().text_size(px(13.5)).text_color(c(DIM)).child(album)),
+            Some(album) => d.child(grow(div(), ALBUM_PARTS).truncate().text_size(px(13.5)).text_color(c(DIM)).child(marked_text(album, album_marks))),
             None => d,
         })
         .child(trail)

@@ -173,15 +173,14 @@ impl MarkifyApp {
         entries
     }
 
-    fn sort_menu(&mut self, tab: LibraryTab, position: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(crate) fn sort_menu(&mut self, tab: LibraryTab, position: Point<Pixels>, cx: &mut Context<Self>) {
         let current = self.lib_view.sorts[tab_index(tab)];
         let entries = LibSort::options(tab)
             .iter()
             .map(|&sort| {
-                let label = if sort == current { format!("✓  {}", sort.label(tab)) } else { format!("    {}", sort.label(tab)) };
-                MenuEntry::Item(
-                    label,
-                    None,
+                MenuEntry::Choice(
+                    sort.label(tab).to_string(),
+                    sort == current,
                     std::rc::Rc::new(move |this: &mut MarkifyApp, _: &mut Window, cx: &mut Context<MarkifyApp>| {
                         this.lib_view.sorts[tab_index(tab)] = sort;
                         cx.notify();

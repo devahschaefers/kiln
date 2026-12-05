@@ -10,7 +10,7 @@
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
 //!   front / back), `lyrics`, `palette[:<query>]`, `menu:<n>` (a row's
-//!   context menu), `qmenu:<n>`, `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
+//!   context menu), `qmenu:<n>`, `sortmenu` (on Library), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
 //!   the real key dispatcher), `wait:<ms>`.
 //! - `MARKIFY_SHOT=<file.png>` saves the window's frame once the screen is up
 //!   and its art has loaded, then quits (`--features screenshots`).
@@ -216,6 +216,11 @@ impl MarkifyApp {
             "menu" => {
                 let pos = point(px(900.), px(420.));
                 self.row_menu(n, pos, cx);
+            }
+            "sortmenu" => {
+                if let Route::Library(tab) = self.route.clone() {
+                    self.sort_menu(tab, point(px(1100.), px(110.)), cx);
+                }
             }
             "qmenu" => {
                 let pos = point(px(1100.), px(300.));
