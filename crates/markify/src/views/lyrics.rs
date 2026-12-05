@@ -91,6 +91,25 @@ const APPEAR_S: f64 = 0.28;
 /// A new song's cover and title, and its words once they are there, come up
 /// over this long
 const ARRIVE_S: f64 = 0.36;
+/// A song has to have been on this long before the next one's lyrics are
+/// fetched ahead, so skipping through a queue asks for nothing extra
+const AHEAD_AFTER_S: f64 = 5.0;
+
+/// Whether to fetch the next song's lyrics now: this song's own are settled,
+/// it has been on a while, and the next one hasn't been asked for
+fn ahead_due(settled: bool, on_for: f64, next: &str, asked: Option<&str>) -> bool {
+    settled && on_for >= AHEAD_AFTER_S && asked != Some(next)
+}
+
+fn query(track: &Track) -> TrackQuery {
+    TrackQuery {
+        uri: track.uri.clone(),
+        title: track.name.clone(),
+        artist: track.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
+        album: track.album.name.clone(),
+        duration_ms: track.duration_ms as u32,
+    }
+}
 /// The cover on the page shown when a song has no lyrics
 const POSTER: f32 = 220.0;
 /// The size the page's cover is asked for from the art cache, whatever size
@@ -290,8 +309,12 @@ impl MarkifyApp {
             }
             _ => None,
         };
+        // The song after this one, once its lyrics are worth fetching ahead
+        let on = track.as_ref().map(|t| t.uri.as_str());
+        let next = self.now.upcoming.first().filter(|t| view.read(cx).wants_ahead(on, &t.uri)).cloned();
         let state = Synced {
             track,
+            next,
             cover,
             poster,
             position_ms: self.now.position_ms() as f64,
@@ -317,6 +340,8 @@ impl MarkifyApp {
 /// What the app knows, handed over on every render
 struct Synced {
     track: Option<Track>,
+    /// The next song in the queue, when its lyrics should be fetched ahead
+    next: Option<Track>,
     cover: Option<Arc<RenderImage>>,
     poster: Option<AnyElement>,
     position_ms: f64,
@@ -396,6 +421,8 @@ pub struct LyricsView {
     track: Option<Track>,
     load: Load,
     load_seq: u64,
+    /// The song whose lyrics were last fetched ahead
+    ahead: Option<String>,
     loading_since: f64,
     player: Option<Player>,
     poster: Option<AnyElement>,
@@ -471,6 +498,7 @@ impl LyricsView {
             track: None,
             load: Load::Idle,
             load_seq: 0,
+            ahead: None,
             loading_since: 0.0,
             player: None,
             poster: None,
@@ -528,6 +556,35 @@ impl LyricsView {
 
     /// The size of the cover the page wants to show in a window this big,
     /// if any
+    /// Whether the next song's lyrics should be fetched now
+    fn wants_ahead(&self, on: Option<&str>, next: &str) -> bool {
+        // On the frame a song changes the view still holds the last one
+        let same = self.track.as_ref().map(|t| t.uri.as_str()) == on;
+        let settled = same && !matches!(self.load, Load::Idle | Load::Loading);
+        ahead_due(settled, self.now() - self.changed_at, next, self.ahead.as_deref())
+    }
+
+    /// Fetch the next song's lyrics while this one plays. The result goes
+    /// to the source's cache and nowhere else, so the words are there the
+    /// moment the song changes.
+    fn fetch_ahead(&mut self, track: &Track, fixture: bool, cx: &mut Context<Self>) {
+        self.ahead = Some(track.uri.clone());
+        // The one-track switch signs in for every fetch; not worth it here
+        if std::env::var_os("MARKIFY_LYRICS_TRACK").is_some_and(|id| !id.is_empty()) {
+            return;
+        }
+        let source = cx.try_global::<SourceSlot>().map(|s| s.0.clone()).unwrap_or_else(|| default_source(fixture));
+        let query = query(track);
+        cx.background_executor()
+            .spawn(async move {
+                match source.fetch(&query) {
+                    Ok(found) => log::debug!("lyrics: fetched ahead {} ({})", query.uri, if found.is_some() { "found" } else { "none" }),
+                    Err(e) => log::debug!("lyrics: fetching ahead {}: {e:#}", query.uri),
+                }
+            })
+            .detach();
+    }
+
     fn cover_wanted(&self, viewport: Size<Pixels>) -> Option<f32> {
         if self.wants_poster() {
             return Some(POSTER);
@@ -616,8 +673,11 @@ impl LyricsView {
     /// What the app knows, on every render: the track, its cover, where the
     /// player is
     fn sync(&mut self, state: Synced, cx: &mut Context<Self>) {
-        let Synced { track, cover, poster, position_ms, playing, fixture, player, holding } = state;
+        let Synced { track, next, cover, poster, position_ms, playing, fixture, player, holding } = state;
         let now = self.now();
+        if let Some(next) = &next {
+            self.fetch_ahead(next, fixture, cx);
+        }
         // The bar doesn't leave from under a held slider
         if holding {
             self.last_input = now;
@@ -702,13 +762,7 @@ impl LyricsView {
         self.loading_since = self.now();
         let seq = self.load_seq;
         let source = cx.try_global::<SourceSlot>().map(|s| s.0.clone()).unwrap_or_else(|| default_source(fixture));
-        let query = TrackQuery {
-            uri: track.uri.clone(),
-            title: track.name.clone(),
-            artist: track.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
-            album: track.album.name.clone(),
-            duration_ms: track.duration_ms as u32,
-        };
+        let query = query(track);
         log::debug!("lyrics: {} ({} ms)", query.uri, query.duration_ms);
         let fetched = cx.background_executor().spawn(async move { source.fetch(&query) });
         cx.spawn(async move |this, cx| {
@@ -1214,6 +1268,18 @@ mod tests {
     /// track and a made-up one, and prints counts. It plays nothing and
     /// registers no device. Run by hand:
     /// `cargo test -p markify session_lyrics_live -- --ignored --nocapture`
+    #[::core::prelude::v1::test]
+    fn the_next_song_is_fetched_once_and_not_while_skipping() {
+        // Not while this song's own lyrics are still on their way
+        assert!(!ahead_due(false, 30.0, "b", None));
+        // Not in a song's first seconds: skipping through a queue asks for nothing
+        assert!(!ahead_due(true, 1.0, "b", None));
+        assert!(ahead_due(true, AHEAD_AFTER_S, "b", None));
+        // Once per song, and again when the queue puts another song next
+        assert!(!ahead_due(true, 30.0, "b", Some("b")));
+        assert!(ahead_due(true, 30.0, "c", Some("b")));
+    }
+
     #[::core::prelude::v1::test]
     #[ignore = "needs the owner's Spotify session and the network"]
     fn session_lyrics_live() {
