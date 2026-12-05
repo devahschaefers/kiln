@@ -19,6 +19,9 @@
 //! * `MARKIFY_FIXTURE_FAIL=offline|signedout|ratelimited|<text>`: every
 //!   library call fails this way
 //! * `MARKIFY_FIXTURE_EMPTY=1`: a new account with nothing saved
+//! * `MARKIFY_FIXTURE_LONG=1`: the worst cases for layout: the second
+//!   playlist's name runs 200 characters, the first saved album runs four
+//!   hours with long titles and four artists per song
 //! * `MARKIFY_FIXTURE_PLAYBACK=setup`: no playback engine is set up
 //!
 //! Live runs play nothing until an engine is set up: Spotify refuses
@@ -87,6 +90,7 @@ pub fn start() -> Start {
             page_delay: env_set("MARKIFY_FIXTURE_PAGE_DELAY").and_then(|v| v.parse().ok()).map(Duration::from_millis),
             fail: env_set("MARKIFY_FIXTURE_FAIL"),
             empty: env_set("MARKIFY_FIXTURE_EMPTY").is_some(),
+            long: env_set("MARKIFY_FIXTURE_LONG").is_some(),
         };
         let source: Arc<dyn Source> = if staged.is_plain() { staged.inner } else { Arc::new(staged) };
         let playback = match env_set("MARKIFY_FIXTURE_PLAYBACK").as_deref() {
@@ -457,11 +461,71 @@ struct Staged {
     page_delay: Option<Duration>,
     fail: Option<String>,
     empty: bool,
+    long: bool,
+}
+
+/// Stretch `s` with more words until it's `n` characters
+fn stretched(s: &str, n: usize) -> String {
+    const MORE: &[&str] = &["and", "the", "long", "way", "home", "through", "every", "quiet", "city", "at", "night"];
+    let mut out = s.to_string();
+    let mut i = 0;
+    while out.chars().count() < n {
+        out.push(' ');
+        out.push_str(MORE[i % MORE.len()]);
+        i += 1;
+    }
+    out.chars().take(n).collect()
 }
 
 impl Staged {
     fn is_plain(&self) -> bool {
-        self.delay.is_none() && self.page_delay.is_none() && self.fail.is_none() && !self.empty
+        self.delay.is_none() && self.page_delay.is_none() && self.fail.is_none() && !self.empty && !self.long
+    }
+
+    /// The playlist and album `MARKIFY_FIXTURE_LONG` stretches
+    fn long_uris(&self) -> (Option<String>, Option<String>) {
+        if !self.long {
+            return (None, None);
+        }
+        let playlist = self.inner.playlists().ok().and_then(|p| p.get(1).map(|p| p.uri.clone()));
+        let album = self.inner.saved_albums().ok().and_then(|a| a.first().map(|a| a.uri.clone()));
+        (playlist, album)
+    }
+
+    fn stretch_playlist(&self, p: &mut markify_core::Playlist) {
+        if self.long_uris().0.as_deref() == Some(p.uri.as_str()) {
+            p.name = stretched(&p.name, 200);
+            p.owner = stretched(&p.owner, 60);
+        }
+    }
+
+    fn stretch_album(&self, a: &mut markify_core::Album) {
+        if self.long_uris().1.as_deref() != Some(a.uri.as_str()) {
+            return;
+        }
+        a.name = stretched(&a.name, 120);
+        let extra = ["Hollow Comets", "Felix Tamsin and the Late Arrivals", "Orchestra of the Quiet Hours"];
+        for (k, name) in extra.iter().enumerate() {
+            a.artists.push(markify_core::ArtistRef { uri: format!("{}:extra{k}", a.uri), name: name.to_string() });
+        }
+        if a.tracks.is_empty() {
+            return;
+        }
+        // About four hours: 60 songs of about four minutes
+        let base = a.tracks.clone();
+        a.tracks = (0..60)
+            .map(|k| {
+                let mut t = base[k % base.len()].clone();
+                t.uri = format!("{}:long{k}", t.uri);
+                t.name = stretched(&t.name, if k % 3 == 0 { 90 } else { 24 });
+                t.artists = a.artists.clone();
+                t.album.name = a.name.clone();
+                t.duration_ms = 240_000 + (k as u64 * 7_919) % 60_000;
+                t.track_number = k as u32 + 1;
+                t
+            })
+            .collect();
+        a.total_tracks = 60;
     }
 
     /// Wait, then fail if asked to
@@ -503,10 +567,14 @@ impl Source for Staged {
         self.inner.me()
     }
     fn playlists(&self) -> anyhow::Result<Vec<markify_core::Playlist>> {
-        self.list(|| self.inner.playlists())
+        let mut list = self.list(|| self.inner.playlists())?;
+        list.iter_mut().for_each(|p| self.stretch_playlist(p));
+        Ok(list)
     }
     fn saved_albums(&self) -> anyhow::Result<Vec<markify_core::Album>> {
-        self.list(|| self.inner.saved_albums())
+        let mut list = self.list(|| self.inner.saved_albums())?;
+        list.iter_mut().for_each(|a| self.stretch_album(a));
+        Ok(list)
     }
     fn followed_artists(&self) -> anyhow::Result<Vec<markify_core::Artist>> {
         self.list(|| self.inner.followed_artists())
@@ -517,6 +585,7 @@ impl Source for Staged {
     fn playlist(&self, uri: &str) -> anyhow::Result<markify_core::Playlist> {
         self.stage_page()?;
         let mut p = self.inner.playlist(uri)?;
+        self.stretch_playlist(&mut p);
         if self.empty {
             p.tracks.clear();
             p.track_count = 0;
@@ -525,7 +594,9 @@ impl Source for Staged {
     }
     fn album(&self, uri: &str) -> anyhow::Result<markify_core::Album> {
         self.stage_page()?;
-        self.inner.album(uri)
+        let mut a = self.inner.album(uri)?;
+        self.stretch_album(&mut a);
+        Ok(a)
     }
     fn artist(&self, uri: &str) -> anyhow::Result<markify_core::ArtistPage> {
         self.stage_page()?;

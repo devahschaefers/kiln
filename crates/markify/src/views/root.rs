@@ -598,7 +598,7 @@ impl MarkifyApp {
                 let rest: Vec<Track> = now.upcoming.iter().skip(now.manual).cloned().collect();
                 if !rest.is_empty() {
                     let from = self.context_name(now.context_uri.as_deref());
-                    children.push(section_label(format!("Next from {from}")).into_any_element());
+                    children.push(section_row().child(div().min_w_0().truncate().child(format!("Next from {from}"))).into_any_element());
                     for (k, t) in rest.into_iter().enumerate() {
                         children.push(self.queue_row(Some(now.manual + k), t, cx));
                     }

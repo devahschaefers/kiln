@@ -180,9 +180,12 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .items_baseline()
         .gap(px(6.))
         .min_w_0()
+        // The title gives way (with an ellipsis) before the explicit mark
+        // does; the artists on a compact row give way first of all
         .child(
             div()
-                .flex_shrink_0()
+                .flex_shrink(1.)
+                .min_w(px(48.))
                 .max_w_full()
                 .truncate()
                 .text_size(px(14.5))

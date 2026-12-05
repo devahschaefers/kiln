@@ -21,6 +21,8 @@ pub const MIN_CARD: f32 = 156.;
 pub const CARD_GAP: f32 = 24.;
 /// Header art (album, playlist, artist)
 const HEADER: f32 = HEADER_ART;
+/// Below this content width a page header's art and title step down
+const NARROW: f32 = 600.;
 
 /// One card in a grid or shelf
 pub struct Card {
@@ -530,6 +532,13 @@ impl MarkifyApp {
     // label, the title, and a line of facts
 
     #[allow(clippy::too_many_arguments)]
+    /// The header art's size: smaller when the page is narrow (a small
+    /// window, or the queue open), so the title and facts keep room
+    pub fn header_art(&self) -> f32 {
+        if self.content_width() < NARROW { 148. } else { HEADER }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn collection_header(
         &mut self,
         art: AnyElement,
@@ -542,8 +551,10 @@ impl MarkifyApp {
     ) -> Vec<AnyElement> {
         let playing_here = context.is_some() && self.now.context_uri == context;
         let is_playing = playing_here && self.now.playing;
-        // One hero size; long titles wrap to two lines
-        let title_size = 40.;
+        // One hero size (a step down in a narrow window); long titles wrap
+        // to two lines
+        let narrow = self.content_width() < NARROW;
+        let title_size = if narrow { 32. } else { 40. };
         let head = div()
             .flex()
             .items_end()
@@ -572,16 +583,17 @@ impl MarkifyApp {
                         div()
                             .mt(px(6.))
                             .text_size(px(title_size))
-                            .line_height(px(44.))
+                            .line_height(px(if narrow { 36. } else { 44. }))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(INK))
                             .line_clamp(2)
+                            .text_ellipsis()
                             .child(title.to_string()),
                     )
                     .when_some(description.filter(|d| !d.is_empty()), |d, desc| {
-                        d.child(div().mt(px(8.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(DIM)).line_clamp(2).child(desc))
+                        d.child(div().mt(px(8.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(DIM)).line_clamp(2).text_ellipsis().child(desc))
                     })
-                    .child(div().mt(px(10.)).h(px(20.)).flex().items_center().child(facts)),
+                    .child(div().mt(px(10.)).h(px(20.)).min_w_0().flex().items_center().child(facts)),
             );
         let actions = div()
             .mt(px(20.))
@@ -622,12 +634,16 @@ impl MarkifyApp {
 
     /// "Artist · 2019 · 12 songs, 47 min": the artist links to their page
     fn facts(&mut self, lead: Option<(String, Option<String>)>, rest: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
-        let mut line = div().flex().flex_wrap().items_center().text_size(px(13.5)).text_color(c(DIM));
+        // One line: the lead (a long list of artists) gives way with an
+        // ellipsis, the counts after it never do
+        let mut line = div().flex().items_center().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(13.5)).text_color(c(DIM));
         let mut first = true;
         if let Some((name, uri)) = lead {
             line = line.child(
                 div()
                     .id("facts-lead")
+                    .min_w(px(60.))
+                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c(STRONG))
                     .when_some(uri, |d, uri| {
@@ -641,10 +657,13 @@ impl MarkifyApp {
         }
         for item in rest {
             if !first {
-                line = line.child(div().px(px(7.)).text_color(c(HINT)).child("·"));
+                line = line.child(div().flex_none().px(px(7.)).text_color(c(HINT)).child("·"));
             }
             first = false;
-            line = line.child(item);
+            // The lead gives way first; then a long fact (genres); short
+            // ones (a year, the counts) last, with an ellipsis, never cut
+            let shrink = if item.chars().count() > 24 { 0.5 } else { 0.02 };
+            line = line.child(div().flex_shrink(shrink).min_w(px(28.)).truncate().child(item));
         }
         line.into_any_element()
     }
@@ -661,7 +680,7 @@ impl MarkifyApp {
         let lead = album.artists.first().map(|a| (album.artist_names(), Some(a.uri.clone())));
         let facts = self.facts(lead, rest, cx);
         let header = self.collection_header(
-            artwork(image, color, HEADER).into_any_element(),
+            artwork(image, color, self.header_art()).into_any_element(),
             album.kind.label(),
             &album.name,
             facts,
@@ -695,11 +714,11 @@ impl MarkifyApp {
     fn render_playlist(&mut self, playlist: Rc<Playlist>, cx: &mut Context<Self>) -> AnyElement {
         let liked = playlist.uri == LIKED_SONGS;
         let (art, tint) = if liked {
-            let (cover, color) = self.liked_cover(HEADER, cx);
+            let (cover, color) = self.liked_cover(self.header_art(), cx);
             (cover, Some(art_tint(color.unwrap_or(ACCENT))))
         } else {
             let (image, color) = self.cover(&playlist.art, HEADER, cx);
-            (artwork(image, color, HEADER).into_any_element(), color.map(art_tint))
+            (artwork(image, color, self.header_art()).into_any_element(), color.map(art_tint))
         };
         let total: u64 = playlist.tracks.iter().map(|t| t.duration_ms).sum();
         let facts = self.facts(
@@ -755,7 +774,7 @@ impl MarkifyApp {
         }
         let facts = self.facts(None, rest, cx);
         let mut header = self.collection_header(
-            artist_picture(image, color, HEADER).into_any_element(),
+            artist_picture(image, color, self.header_art()).into_any_element(),
             "Artist",
             &a.name,
             facts,
