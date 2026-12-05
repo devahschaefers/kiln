@@ -387,10 +387,7 @@ impl Worker {
                         std::mem::swap(&mut self.queue, &mut previous);
                         // Undo is about what's next, not the modes: shuffle
                         // and repeat set since the edit stay as they are
-                        self.queue.repeat = previous.repeat;
-                        if self.queue.shuffle != previous.shuffle {
-                            self.queue.set_shuffle(previous.shuffle);
-                        }
+                        self.queue.keep_modes_of(&previous);
                         self.publish_queue();
                     } else {
                         self.undo.clear();
@@ -666,6 +663,51 @@ mod tests {
         player.send(Command::Undo);
         let s = wait_for(&player, |s| s.manual == 0);
         assert_eq!(s.repeat, Repeat::All);
+        assert!(s.shuffle);
+        player.send(Command::Shutdown);
+    }
+
+    /// Shuffle toggled `flips` times after an edit, then ⌘Z: the songs
+    /// shown before the undo are the songs after it, in the same order
+    fn undo_after_shuffling(flips: usize) {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: (1..15).map(|i| track(i, 60_000)).collect(), index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        player.send(Command::AddToQueue(vec![track(99, 1000)]));
+        wait_for(&player, |s| s.manual == 1);
+        for i in 0..flips {
+            let on = i % 2 == 0;
+            player.send(Command::Shuffle(on));
+            wait_for(&player, |s| s.shuffle == on);
+        }
+        let before = wait_for(&player, |s| s.manual == 1);
+        let shown: Vec<String> = before.upcoming.iter().skip(1).map(|t| t.uri.clone()).collect();
+        player.send(Command::Undo);
+        let after = wait_for(&player, |s| s.manual == 0);
+        let now: Vec<String> = after.upcoming.iter().map(|t| t.uri.clone()).collect();
+        assert_eq!(shown, now, "undo after {flips} shuffle toggles reordered what's next");
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn undo_keeps_the_order_shuffle_showed() {
+        for flips in [1, 2, 3, 5] {
+            undo_after_shuffling(flips);
+        }
+    }
+
+    #[test]
+    fn undoing_a_removed_context_song_brings_it_back_under_shuffle() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        player.send(Command::PlayContext { context_uri: None, tracks: (1..8).map(|i| track(i, 60_000)).collect(), index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        let full = wait_for(&player, |s| s.upcoming.len() == 6).upcoming.len();
+        player.send(Command::RemoveQueuedMany(vec![2]));
+        wait_for(&player, |s| s.upcoming.len() == full - 1);
+        player.send(Command::Shuffle(true));
+        wait_for(&player, |s| s.shuffle);
+        player.send(Command::Undo);
+        let s = wait_for(&player, |s| s.upcoming.len() == full);
         assert!(s.shuffle);
         player.send(Command::Shutdown);
     }
