@@ -503,9 +503,19 @@ impl MarkifyApp {
         self.open_route(cx);
     }
 
+    /// Take away what covers the page (Now Playing, lyrics): going
+    /// anywhere shows where you went, and the keys reach it
+    pub fn uncover(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_now_playing(cx);
+        if self.lyrics_open {
+            self.lyrics_open = false;
+            cx.notify();
+        }
+    }
+
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         // Going anywhere (⌘F, ⌘L, the palette) uncovers the page
-        self.dismiss_now_playing(cx);
+        self.uncover(cx);
         if route == self.route {
             return;
         }
@@ -522,7 +532,7 @@ impl MarkifyApp {
         if let Some(prev) = self.history.pop() {
             let from = std::mem::replace(&mut self.route, prev);
             self.forward.push(from);
-            self.dismiss_now_playing(cx);
+            self.uncover(cx);
             self.open_route(cx);
         }
     }
@@ -531,7 +541,7 @@ impl MarkifyApp {
         if let Some(next) = self.forward.pop() {
             let from = std::mem::replace(&mut self.route, next);
             self.history.push(from);
-            self.dismiss_now_playing(cx);
+            self.uncover(cx);
             self.open_route(cx);
         }
     }

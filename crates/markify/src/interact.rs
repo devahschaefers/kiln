@@ -254,6 +254,7 @@ impl MarkifyApp {
             None => Route::Album(t.album.uri.clone()),
         };
         self.reveal = Some(t.uri);
+        self.uncover(cx);
         if route == self.route && !matches!(self.page, Page::Loading) {
             self.apply_reveal();
             cx.notify();
