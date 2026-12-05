@@ -243,8 +243,9 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .rounded(px(8.))
         .when(block && row.joined.0, |d| d.rounded_t(px(0.)))
         .when(block && row.joined.1, |d| d.rounded_b(px(0.)))
-        .cursor_pointer()
-        .when(row.unavailable, |d| d.opacity(0.45))
+        .when(!row.unavailable, |d| d.cursor_pointer())
+        // Greyed, but still readable, and it says why on hover
+        .when(row.unavailable, |d| d.opacity(0.55).tooltip(crate::widgets::tip("Not available in your country")))
         .group(ROW_GROUP)
         .when(block, |d| d.bg(ca(ACCENT, if row.cursor { 0.17 } else { 0.11 })))
         .when(!block && row.cursor, |d| d.bg(c(HOVER_STRONG)))

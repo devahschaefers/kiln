@@ -30,5 +30,5 @@ Features and ideas. Milestones live in PLAN.md.
 - ~~Bar weight (N-P2-2): volume fill quiet at rest (accent on hover), inactive shuffle and repeat a step dimmer than previous and next.~~ Done.
 - ~~Queue panel (N-P2-4): keep the key footer whenever the queue has the keyboard, "⌥↑/↓ move".~~ Done: pinned under the list, the list fades above it.
 - ~~Menus (N-P2-5): Flint's popover padding, one verb ("Play"), "Go to album / artist" in the queue menu.~~ Done (padding and verb already matched; the queue menu gained Go to).
-- Unavailable songs (N-P2-8): a touch more legible, and a tooltip saying why.
-- Card play button (N-P2-9): a soft shadow so it holds over bright covers.
+- ~~Unavailable songs (N-P2-8): a touch more legible, and a tooltip saying why.~~ Done.
+- ~~Card play button (N-P2-9): a soft shadow so it holds over bright covers.~~ Already had one.
