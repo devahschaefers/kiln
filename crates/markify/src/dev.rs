@@ -1,0 +1,270 @@
+//! Debug hooks for looking at the UI (the same idea as Flint's FLINT_OPEN /
+//! FLINT_SHOT):
+//!
+//! - `MARKIFY_OPEN=<steps>` opens a screen once the library has loaded.
+//!   Steps are comma-separated and run in order:
+//!   `home`, `search:<query>`, `library[:playlists|albums|artists]`,
+//!   `album:<n>`, `playlist:<n>`, `artist:<n>` (nth in the library),
+//!   `liked`, `mix:<n>`, `setup` (Set up playback), `play` (play the page's songs from the first),
+//!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
+//!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
+//!   front / back), `lyrics`, `palette[:<query>]`, `menu:<n>` (a row's
+//!   context menu), `qmenu:<n>`, `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
+//!   the real key dispatcher), `wait:<ms>`.
+//! - `MARKIFY_SHOT=<file.png>` saves the window's frame once the screen is up
+//!   and its art has loaded, then quits (`--features screenshots`).
+//! - `MARKIFY_SHOT_NOW=1` shoots without waiting for the library or a
+//!   page to load (for the loading states; pair with
+//!   `MARKIFY_FIXTURE_DELAY` / `MARKIFY_FIXTURE_PAGE_DELAY`).
+//! - `MARKIFY_SIZE=<w>x<h>` sizes the window (default 1440×900).
+//! - `MARKIFY_HOUR=<0..23>` fixes Home's greeting (for stable screenshots).
+
+use crate::app::*;
+use crate::interact::*;
+use gpui_kit::*;
+use markify_core::player::Command;
+use markify_core::*;
+use std::time::Duration;
+
+pub fn open_request() -> Option<String> {
+    std::env::var("MARKIFY_OPEN").ok().filter(|s| !s.trim().is_empty())
+}
+
+pub fn shot_requested() -> bool {
+    cfg!(feature = "screenshots") && std::env::var_os("MARKIFY_SHOT").is_some()
+}
+
+pub fn window_size() -> (f32, f32) {
+    std::env::var("MARKIFY_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+        })
+        .unwrap_or((1440., 900.))
+}
+
+impl MarkifyApp {
+    /// Run the MARKIFY_OPEN steps once there's a library to open things in
+    pub fn dev_open_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.library.loaded || self.dev_running {
+            return;
+        }
+        let Some(steps) = self.dev_open.clone() else { return };
+        self.dev_running = true;
+        let steps: Vec<String> = steps.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        cx.spawn_in(window, async move |this, cx| {
+            for step in steps {
+                let wait = if let Some(ms) = step.strip_prefix("wait:") {
+                    ms.parse().unwrap_or(500)
+                } else {
+                    let step = step.clone();
+                    this.update_in(cx, |this, window, cx| this.dev_step(&step, window, cx)).ok();
+                    150
+                };
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
+                // Let a page that's loading land before the next step
+                for _ in 0..100 {
+                    let loading = this.update(cx, |this, _| matches!(this.page, Page::Loading)).unwrap_or(false);
+                    if !loading {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.dev_open = None;
+                this.dev_running = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn dev_step(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, arg) = step.split_once(':').unwrap_or((step, ""));
+        let n: usize = arg.parse().unwrap_or(0);
+        match name {
+            "home" => self.navigate(Route::Home, cx),
+            "setup" => self.navigate(Route::Setup, cx),
+            "search" => {
+                self.focus_search(window, cx);
+                let input = self.search.input.clone();
+                let q = arg.to_string();
+                input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                self.run_search(q, cx);
+            }
+            "library" => {
+                let tab = match arg {
+                    "albums" => LibraryTab::Albums,
+                    "artists" => LibraryTab::Artists,
+                    _ => LibraryTab::Playlists,
+                };
+                self.navigate(Route::Library(tab), cx);
+            }
+            "album" => {
+                if let Some(a) = self.library.albums.get(n) {
+                    self.navigate(Route::Album(a.uri.clone()), cx);
+                }
+            }
+            "playlist" => {
+                if let Some(p) = self.library.playlists.get(n) {
+                    self.navigate(Route::Playlist(p.uri.clone()), cx);
+                }
+            }
+            "mix" => {
+                if let Some(p) = self.library.mixes.get(n) {
+                    self.navigate(Route::Playlist(p.uri.clone()), cx);
+                }
+            }
+            "artist" => {
+                if let Some(a) = self.library.artists.get(n) {
+                    self.navigate(Route::Artist(a.uri.clone()), cx);
+                }
+            }
+            "liked" => self.navigate(Route::Playlist(LIKED_SONGS.into()), cx),
+            "play" => self.play_row(n, cx),
+            "pause" => self.send(Command::Pause),
+            "seek" => self.send(Command::Seek(n as u32)),
+            "select" => {
+                // select:3 or select:2-5
+                match arg.split_once('-') {
+                    Some((a, b)) => {
+                        self.sel.single(a.parse().unwrap_or(0));
+                        self.sel.extend_to(b.parse().unwrap_or(0));
+                    }
+                    None => self.sel.single(n),
+                }
+                self.area = Area::Page;
+                cx.notify();
+            }
+            "qselect" => {
+                self.queue_sel.single(n);
+                self.area = Area::Queue;
+                cx.notify();
+            }
+            "palette" => {
+                self.toggle_palette(window, cx);
+                if !arg.is_empty() {
+                    if let Some(p) = &self.palette {
+                        let input = p.input.clone();
+                        let q = arg.to_string();
+                        input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                        // set_value doesn't emit a change: tell the palette too
+                        if let Some(p) = self.palette.as_mut() {
+                            p.query = q;
+                            p.selected = 0;
+                        }
+                    }
+                }
+            }
+            "menu" => {
+                let pos = point(px(900.), px(420.));
+                self.row_menu(n, pos, cx);
+            }
+            "qmenu" => {
+                let pos = point(px(1100.), px(300.));
+                self.queue_menu(n, pos, cx);
+            }
+            // toast:n plays row n next for real (the toast and the queue's flash
+            // come from the edit); toast:<text> shows just a note
+            "toast" => match arg.parse::<usize>() {
+                Ok(i) => self.row_place(i, Placement::Next, cx),
+                Err(_) => self.show_toast(if arg.is_empty() { "Added to queue".into() } else { arg.to_string() }, false, cx),
+            },
+            "shuffle" => self.send(Command::Shuffle(true)),
+            "queue" => {
+                self.queue_open = true;
+                cx.notify();
+            }
+            "next" | "last" => {
+                if let Some((_, tracks)) = self.page_tracks() {
+                    let tracks: Vec<Track> = tracks.into_iter().take(n.max(1)).collect();
+                    self.send(if name == "next" { Command::PlayNext(tracks) } else { Command::AddToQueue(tracks) });
+                }
+            }
+            "lyrics" => {
+                self.lyrics_open = true;
+                cx.notify();
+            }
+            "keys" => {
+                for k in arg.split_whitespace() {
+                    let k: &'static str = Box::leak(k.to_string().into_boxed_str());
+                    match Keystroke::parse(k) {
+                        // After this update: the key's action updates the app again
+                        Ok(ks) => window.defer(cx, move |window, cx| {
+                            window.dispatch_keystroke(ks, cx);
+                        }),
+                        Err(e) => log::warn!("MARKIFY_OPEN keys: {k}: {e}"),
+                    }
+                }
+            }
+            _ => log::warn!("MARKIFY_OPEN: unknown step {step}"),
+        }
+    }
+}
+
+/// In a screenshot run, draw frames on a timer instead of the display's
+/// clock, so screenshots work with the display asleep (or on a machine
+/// without one). The window still opens; it just doesn't wait for vsync.
+#[cfg(feature = "screenshots")]
+pub fn pump_frames(window: &mut Window, cx: &mut Context<MarkifyApp>) {
+    if !shot_requested() {
+        return;
+    }
+    cx.spawn_in(window, async move |_, cx| loop {
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+        if cx.update(|window, cx| window.draw(cx).clear(cx)).is_err() {
+            break;
+        }
+    })
+    .detach();
+}
+
+#[cfg(feature = "screenshots")]
+impl MarkifyApp {
+    /// MARKIFY_SHOT=<path>: once the MARKIFY_OPEN steps ran and the art on
+    /// screen has loaded, save the frame and quit
+    pub fn dev_schedule_shot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(path) = std::env::var("MARKIFY_SHOT") else { return };
+        let now = std::env::var("MARKIFY_SHOT_NOW").is_ok_and(|v| v == "1");
+        let waiting = if now {
+            // Steps run only once the library is in; until then, shoot what's there
+            self.library.loaded && self.dev_open.is_some()
+        } else {
+            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading) || self.search.loading
+        };
+        if self.dev_shot_scheduled || waiting {
+            return;
+        }
+        self.dev_shot_scheduled = true;
+        let delay = std::env::var("MARKIFY_SHOT_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
+        cx.spawn_in(window, async move |this, cx| {
+            // Art decodes off the main thread; wait for what's on screen (at most ~10 s)
+            for _ in 0..200 {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                let busy = this.update(cx, |this, _| this.art.loading()).unwrap_or(0);
+                if busy == 0 {
+                    break;
+                }
+            }
+            cx.background_executor().timer(Duration::from_millis(delay)).await;
+            // Draw here rather than wait for the display: a sleeping display
+            // sends no frames, and this needs none
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                match window.render_to_image() {
+                    Ok(img) => match img.save(&path) {
+                        Ok(()) => log::info!("screenshot saved to {path}"),
+                        Err(err) => log::error!("screenshot save failed: {err}"),
+                    },
+                    Err(err) => log::error!("screenshot failed: {err:#}"),
+                }
+                cx.quit();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}

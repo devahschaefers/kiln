@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Render a Markify screen on lemonstuff (Linux, headless) and copy the PNG back.
+#
+#   script/shot-remote <git-ref> <screen> <local-out.png> [VAR=value…]
+#
+# e.g. script/shot-remote night/2026-12-05 album:0 /tmp/album-linux.png
+#
+# The ref must be pushed: lemonstuff builds what origin has, not your working tree.
+# Runs with MARKIFY_FIXTURE=1 MARKIFY_OPEN=<screen>; extra VAR=value pairs are passed
+# to the app. Uses Tailscale SSH to $MARKIFY_RENDER_HOST (default lemonstuff).
+# Renders queue up there, so a first build or a busy queue can take minutes.
+# See docs/rendering.md.
+set -euo pipefail
+
+HOST=${MARKIFY_RENDER_HOST:-lemonstuff}
+REMOTE_BIN=${MARKIFY_RENDER_BIN:-.local/share/markify-render/bin/render.sh}
+
+if [[ $# -lt 3 ]]; then
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2
+    exit 2
+fi
+ref=$1 screen=$2 out=$3
+shift 3
+for kv in "$@"; do
+    [[ $kv =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || { echo "shot-remote: extra arguments must be VAR=value, got '$kv'" >&2; exit 2; }
+done
+
+# The ref has to exist on origin; warn when the local branch is ahead of it
+remote_sha=$(git ls-remote origin "refs/heads/$ref" "refs/tags/$ref" 2>/dev/null | awk 'NR==1{print $1}')
+if [[ -z $remote_sha ]]; then
+    if [[ $ref =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+        git fetch --quiet origin
+        if [[ -z $(git branch -r --contains "$ref" 2>/dev/null) ]]; then
+            echo "shot-remote: commit $ref isn't on any origin branch. Push it first." >&2
+            exit 3
+        fi
+    else
+        echo "shot-remote: '$ref' isn't a branch or tag on origin. Push it first (git push -u origin $ref)." >&2
+        exit 3
+    fi
+else
+    local_sha=$(git rev-parse --verify --quiet "refs/heads/$ref" 2>/dev/null || true)
+    if [[ -n $local_sha && $local_sha != "$remote_sha" ]]; then
+        echo "shot-remote: warning: local $ref (${local_sha:0:9}) differs from origin (${remote_sha:0:9}); rendering origin's" >&2
+    fi
+fi
+
+# Render into a unique file on the remote side, copy it back, then delete it
+remote_out=".local/share/markify-render/out/shot-$(date +%s)-$$-$RANDOM.png"
+mkdir -p "$(dirname "$out")"
+cmd=$(printf '%q ' "$REMOTE_BIN" "$ref" "$screen" "$remote_out" "$@")
+echo "shot-remote: rendering $ref $screen on ${HOST}…" >&2
+status=0
+ssh -o BatchMode=yes -o ServerAliveInterval=30 "$HOST" "$cmd" >/dev/null || status=$?
+if ((status == 0)); then
+    scp -q -o BatchMode=yes "$HOST:$remote_out" "$out" || status=$?
+fi
+ssh -o BatchMode=yes "$HOST" "rm -f $(printf '%q' "$remote_out")" >/dev/null 2>&1 || true
+if ((status != 0)); then
+    if ((status == 127)); then
+        echo "shot-remote: $REMOTE_BIN missing on $HOST; run script/linux-render/render.sh --install there" >&2
+    fi
+    echo "shot-remote: failed (exit $status)" >&2
+    exit "$status"
+fi
+echo "$out"
