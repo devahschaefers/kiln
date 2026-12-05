@@ -96,6 +96,72 @@ impl Queue {
         self.manual.push_back(track);
     }
 
+    /// "Add to queue": these go to the back of the hand-made queue, in order
+    pub fn add_to_queue(&mut self, tracks: Vec<Track>) {
+        self.manual.extend(tracks);
+    }
+
+    /// "Play next": these go to the very front, in order
+    pub fn play_next(&mut self, tracks: Vec<Track>) {
+        for t in tracks.into_iter().rev() {
+            self.manual.push_front(t);
+        }
+    }
+
+    /// How many entries [`Self::upcoming`] can address without wrapping
+    fn upcoming_len(&self) -> usize {
+        self.manual.len() + self.order.len().saturating_sub(self.pos + 1)
+    }
+
+    /// Take out the `i`th upcoming track (as [`Self::upcoming`] lists them)
+    pub fn remove(&mut self, i: usize) -> Option<Track> {
+        let m = self.manual.len();
+        if i < m {
+            return self.manual.remove(i);
+        }
+        let j = self.pos + 1 + (i - m);
+        if j < self.order.len() {
+            let ix = self.order.remove(j);
+            return self.context.get(ix).cloned();
+        }
+        None
+    }
+
+    /// Take out several upcoming tracks (indices as [`Self::upcoming`] lists them)
+    pub fn remove_many(&mut self, mut indices: Vec<usize>) {
+        indices.sort_unstable();
+        indices.dedup();
+        for i in indices.into_iter().rev() {
+            self.remove(i);
+        }
+    }
+
+    /// Move the upcoming track at `from` so it ends up at `to` (both as
+    /// [`Self::upcoming`] lists them)
+    pub fn move_upcoming(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.upcoming_len() {
+            return;
+        }
+        let from_manual = from < self.manual.len();
+        let Some(track) = self.remove(from) else { return };
+        let m = self.manual.len();
+        if to < m || (to == m && from_manual) {
+            self.manual.insert(to, track);
+            return;
+        }
+        // Into the context's order (the track joins the context if it came
+        // from the hand-made queue)
+        self.context.push(track);
+        let j = (self.pos + 1 + (to - m)).min(self.order.len());
+        self.order.insert(j, self.context.len() - 1);
+    }
+
+    /// "Clear": everything queued by hand, and the rest of the context
+    pub fn clear_upcoming(&mut self) {
+        self.manual.clear();
+        self.order.truncate(self.pos + 1);
+    }
+
     /// Move on. `auto` is true when the last track ended by itself (repeat-one
     /// replays it then; a press of Next skips anyway). `None` at the end.
     pub fn advance(&mut self, auto: bool) -> Option<&Track> {
@@ -240,6 +306,49 @@ mod tests {
         assert_eq!(name(q.advance(false)), Some("T9".into()));
         // The context resumes where it was
         assert_eq!(name(q.advance(false)), Some("T1".into()));
+    }
+
+    fn names(q: &Queue) -> Vec<String> {
+        q.upcoming(100).into_iter().map(|t| t.name).collect()
+    }
+
+    #[test]
+    fn front_and_back() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(3), 0);
+        let extra = tracks(12);
+        q.add_to_queue(vec![extra[10].clone()]);
+        q.play_next(vec![extra[8].clone(), extra[9].clone()]);
+        q.add_to_queue(vec![extra[11].clone()]);
+        assert_eq!(names(&q), vec!["T8", "T9", "T10", "T11", "T1", "T2"]);
+        assert_eq!(q.manual_len(), 4);
+    }
+
+    #[test]
+    fn remove_move_and_clear() {
+        let mut q = Queue::new(1);
+        q.start(None, tracks(5), 0);
+        let extra = tracks(12);
+        q.add_to_queue(vec![extra[10].clone(), extra[11].clone()]);
+        // [T10 T11 | T1 T2 T3 T4]
+        assert_eq!(q.remove(1).map(|t| t.name), Some("T11".into()));
+        assert_eq!(q.remove(2).map(|t| t.name), Some("T2".into()));
+        assert_eq!(names(&q), vec!["T10", "T1", "T3", "T4"]);
+        // A context track to the front becomes next
+        q.move_upcoming(3, 0);
+        assert_eq!(names(&q), vec!["T4", "T10", "T1", "T3"]);
+        // Within the context
+        q.move_upcoming(3, 2);
+        assert_eq!(names(&q), vec!["T4", "T10", "T3", "T1"]);
+        // A hand-queued track down into the context
+        q.move_upcoming(0, 3);
+        assert_eq!(names(&q), vec!["T10", "T3", "T1", "T4"]);
+        q.remove_many(vec![0, 2]);
+        assert_eq!(names(&q), vec!["T3", "T4"]);
+        q.clear_upcoming();
+        assert!(q.upcoming(10).is_empty());
+        assert_eq!(name(q.current()), Some("T0".into()));
+        assert_eq!(q.advance(true), None);
     }
 
     #[test]

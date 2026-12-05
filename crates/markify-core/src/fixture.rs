@@ -128,6 +128,7 @@ fn artist_name(rng: &mut Rng) -> String {
 /// The whole generated library
 pub struct Fixture {
     pub user: User,
+    pub mixes: Vec<Playlist>,
     pub artists: Vec<Artist>,
     pub albums: Vec<Album>,
     pub playlists: Vec<Playlist>,
@@ -252,9 +253,23 @@ impl Fixture {
                 tracks,
             });
         }
+        let mut mixes = Vec::new();
+        for (n, name) in ["Mix 1", "Mix 2", "Mix 3", "Weekly Discoveries", "New for You"].iter().enumerate() {
+            let tracks = sample(&mut rng, 30);
+            mixes.push(Playlist {
+                uri: format!("spotify:playlist:fxmix{n:02}"),
+                name: name.to_string(),
+                owner: "Spotify".into(),
+                description: format!("{} and more", tracks.iter().take(2).map(|t| t.artists[0].name.clone()).collect::<Vec<_>>().join(", ")),
+                art: Art::Generated(rng.next_u64()),
+                track_count: tracks.len() as u32,
+                tracks,
+            });
+        }
         let liked = sample(&mut rng, 120);
         let recent = sample(&mut rng, 30);
         Fixture {
+            mixes,
             user: User { id: "fixture".into(), name: "You".into(), country: Some("US".into()), product: Some("premium".into()) },
             artists,
             albums,
@@ -302,7 +317,7 @@ impl Source for Fixture {
         if uri == LIKED_SONGS {
             return Ok(self.liked_playlist());
         }
-        self.playlists.iter().find(|p| p.uri == uri).cloned().ok_or_else(|| anyhow!("no playlist {uri}"))
+        self.playlists.iter().chain(&self.mixes).find(|p| p.uri == uri).cloned().ok_or_else(|| anyhow!("no playlist {uri}"))
     }
 
     fn album(&self, uri: &str) -> Result<Album> {
@@ -323,6 +338,10 @@ impl Source for Fixture {
             albums: own.iter().filter(|a| a.kind != AlbumKind::Single).map(strip).collect(),
             singles: own.iter().filter(|a| a.kind == AlbumKind::Single).map(strip).collect(),
         })
+    }
+
+    fn made_for_you(&self) -> Result<Vec<Playlist>> {
+        Ok(self.mixes.iter().map(|p| Playlist { tracks: Vec::new(), ..p.clone() }).collect())
     }
 
     fn search(&self, query: &str) -> Result<SearchResults> {
