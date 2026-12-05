@@ -1,0 +1,390 @@
+//! From what a parser read to the finished [`Lyrics`]: lines in order with
+//! ends, background vocals split out, words timed, and instrumental gaps
+//! marked.
+
+use crate::derive;
+use crate::model::*;
+
+/// A gap this long between timed vocals is an interlude (Beautiful Lyrics
+/// uses the same two seconds)
+const INTERLUDE_MIN_MS: u32 = 2000;
+/// With estimated word times a gap has to be longer before it is trusted
+const INTERLUDE_MIN_ESTIMATED_MS: u32 = 4500;
+/// Dots leave a little before the next line starts
+const INTERLUDE_ENDS_EARLY_MS: u32 = 250;
+/// A line with no known end and nothing after it lasts this long
+const LAST_LINE_MS: u32 = 6000;
+
+/// One line as a parser read it
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawLine {
+    pub start: Option<u32>,
+    /// `None` (or not after `start`) when the source doesn't say
+    pub end: Option<u32>,
+    pub text: String,
+    /// Source-timed words; empty when the source only timed the line
+    pub words: Vec<Word>,
+    pub side: Side,
+    pub background: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raw {
+    pub sync: SyncKind,
+    pub lines: Vec<RawLine>,
+    pub provider: String,
+    pub language: Option<String>,
+    pub rtl: bool,
+    pub instrumental: bool,
+    pub colors: Option<Colors>,
+}
+
+impl Raw {
+    pub fn new(sync: SyncKind, provider: impl Into<String>) -> Self {
+        Raw { sync, lines: Vec::new(), provider: provider.into(), language: None, rtl: false, instrumental: false, colors: None }
+    }
+}
+
+/// A line that only marks music: "♪", "(instrumental)", or nothing
+pub fn is_music_marker(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t.chars().all(|c| matches!(c, '♪' | '♫' | '♬' | '♩' | '*' | '-' | '–' | '—' | '.' | '…' | ' ')) {
+        return true;
+    }
+    let inner = t.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']')).trim().to_lowercase();
+    matches!(inner.as_str(), "instrumental" | "instrumental break" | "interlude" | "music" | "solo" | "guitar solo" | "intro" | "outro")
+}
+
+/// "main text (echo)" → ("main text", Some("echo")); "(all echo)" → ("", Some("all echo"))
+pub fn split_background(text: &str) -> (String, Option<String>) {
+    let t = text.trim();
+    if !t.ends_with(')') {
+        return (t.to_string(), None);
+    }
+    // The last balanced group
+    let mut depth = 0i32;
+    let mut open = None;
+    for (i, c) in t.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    open = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(open) = open else { return (t.to_string(), None) };
+    let inner = t[open + 1..t.len() - 1].trim();
+    let lead = t[..open].trim_end();
+    if inner.is_empty() || !inner.chars().any(|c| c.is_alphanumeric()) {
+        return (t.to_string(), None);
+    }
+    // A wholly parenthesized line with more groups inside stays one voice
+    if lead.is_empty() {
+        return (String::new(), Some(inner.replace(['(', ')'], "")));
+    }
+    // "a (b) c (d)": only peel the trailing group when the lead has none left
+    if lead.contains('(') {
+        return (t.to_string(), None);
+    }
+    (lead.to_string(), Some(inner.to_string()))
+}
+
+fn join(words: &[Word]) -> String {
+    let mut s = String::new();
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 && w.space_before {
+            s.push(' ');
+        }
+        s.push_str(&w.text);
+    }
+    s
+}
+
+/// Build the finished lyrics. `duration_ms` is the track's length when known.
+pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
+    let Raw { sync, lines: mut raw_lines, provider, language, rtl, instrumental, colors } = raw;
+    let mut out = Lyrics { sync, lines: Vec::new(), provider, language, rtl, estimated_words: false, instrumental, colors };
+
+    if sync == SyncKind::Unsynced {
+        out.lines = raw_lines
+            .into_iter()
+            .filter(|l| !l.text.trim().is_empty())
+            .map(|l| Line {
+                start: 0,
+                end: 0,
+                text: l.text.trim().to_string(),
+                words: Vec::new(),
+                side: l.side,
+                kind: if l.background { LineKind::Background } else { LineKind::Lead },
+            })
+            .collect();
+        return out;
+    }
+
+    raw_lines.retain(|l| l.start.is_some());
+    raw_lines.sort_by_key(|l| l.start);
+
+    // 1. Ends. A line without one runs to the next lead line's start; music
+    // markers ("♪") become explicit gaps.
+    struct Step {
+        start: u32,
+        end: u32,
+        text: String,
+        words: Vec<Word>,
+        side: Side,
+        background: bool,
+        marker: bool,
+    }
+    let mut steps: Vec<Step> = Vec::with_capacity(raw_lines.len());
+    for (i, l) in raw_lines.iter().enumerate() {
+        let start = l.start.unwrap_or(0);
+        let next = raw_lines[i + 1..].iter().filter(|n| !n.background || l.background).filter_map(|n| n.start).find(|s| *s > start);
+        let word_end = l.words.last().map(|w| w.end).filter(|e| *e > start);
+        let known = l.end.filter(|e| *e > start).or(word_end);
+        let fallback = next.or(duration_ms.filter(|d| *d > start).map(|d| d.min(start + LAST_LINE_MS * 2))).unwrap_or(start + LAST_LINE_MS);
+        let mut end = known.unwrap_or(fallback);
+        if known.is_none() && next.is_none() {
+            end = end.min(start + LAST_LINE_MS * 2);
+        }
+        let text = if l.words.is_empty() { l.text.trim().to_string() } else { join(&l.words) };
+        let marker = l.words.is_empty() && is_music_marker(&text);
+        steps.push(Step { start, end, text, words: l.words.clone(), side: l.side, background: l.background, marker });
+    }
+
+    // 2. The song's pace, for lines that need their words estimated
+    let median = derive::median_pace(
+        steps
+            .iter()
+            .filter(|s| !s.marker && s.words.is_empty())
+            .map(|s| (derive::units(&s.text), s.end.saturating_sub(s.start) as f64)),
+    );
+
+    // 3. Lines with words; trailing "(echo)" becomes a background line
+    let mut lines: Vec<Line> = Vec::with_capacity(steps.len() + 8);
+    let mut markers: Vec<(u32, u32)> = Vec::new();
+    for s in steps {
+        if s.marker {
+            markers.push((s.start, s.end));
+            continue;
+        }
+        let kind = if s.background { LineKind::Background } else { LineKind::Lead };
+        if !s.words.is_empty() {
+            let end = s.end.max(s.words.last().map(|w| w.end).unwrap_or(0));
+            lines.push(Line { start: s.start, end, text: s.text, words: s.words, side: s.side, kind });
+            continue;
+        }
+        out.estimated_words = true;
+        let (lead, echo) = if s.background { (s.text.clone(), None) } else { split_background(&s.text) };
+        match echo {
+            None => {
+                let words = derive::words(&lead, s.start, s.end, median);
+                lines.push(Line { start: s.start, end: s.end, text: lead, words, side: s.side, kind });
+            }
+            Some(echo) if lead.is_empty() => {
+                let words = derive::words(&echo, s.start, s.end, median);
+                lines.push(Line { start: s.start, end: s.end, text: echo, words, side: s.side, kind: LineKind::Background });
+            }
+            Some(echo) => {
+                // Lead first, then the echo, sharing the span by sung length
+                let (lu, eu) = (derive::units(&lead), derive::units(&echo));
+                let span = s.end - s.start;
+                let split = s.start + (span as f64 * lu / (lu + eu).max(0.001)) as u32;
+                let lead_words = derive::words(&lead, s.start, split, median);
+                let echo_start = lead_words.last().map(|w| w.end).unwrap_or(split).max(s.start);
+                let echo_words = derive::words(&echo, echo_start, s.end, median);
+                lines.push(Line { start: s.start, end: s.end, text: lead, words: lead_words, side: s.side, kind: LineKind::Lead });
+                lines.push(Line { start: echo_start, end: s.end, text: echo, words: echo_words, side: s.side, kind: LineKind::Background });
+            }
+        }
+    }
+
+    // 4. Interludes: explicit markers, the intro, and long silences
+    let min_gap = if out.estimated_words { INTERLUDE_MIN_ESTIMATED_MS } else { INTERLUDE_MIN_MS };
+    let mut gaps: Vec<(u32, u32)> = Vec::new();
+    let last_vocal_start = lines.iter().map(|l| l.start).max().unwrap_or(0);
+    for (start, end) in markers {
+        // A marker after the last line only ends that line
+        if end.saturating_sub(start) >= INTERLUDE_MIN_MS && start < last_vocal_start {
+            gaps.push((start, end.saturating_sub(INTERLUDE_ENDS_EARLY_MS)));
+        }
+    }
+    let leads: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].kind == LineKind::Lead).collect();
+    let anchors: Vec<usize> = if leads.is_empty() { (0..lines.len()).collect() } else { leads };
+    if let Some(&first) = anchors.first() {
+        let first_start = lines.iter().map(|l| l.start).min().unwrap_or(lines[first].start);
+        if first_start >= INTERLUDE_MIN_MS && !gaps.iter().any(|g| g.0 < first_start) {
+            gaps.push((0, first_start - INTERLUDE_ENDS_EARLY_MS));
+        }
+    }
+    // The end of a group is the latest sung end of the lead and its backgrounds
+    for pair in anchors.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let sung_end = lines[a..b].iter().map(|l| l.sung_end().min(l.end)).max().unwrap_or(lines[a].end);
+        let next_start = lines[b].start;
+        let covered = gaps.iter().any(|g| g.0 < next_start && g.1 > sung_end);
+        if !covered && next_start.saturating_sub(sung_end) >= min_gap {
+            // Let the last word ring before the dots arrive
+            let start = sung_end + 300;
+            gaps.push((start, next_start - INTERLUDE_ENDS_EARLY_MS));
+        }
+    }
+    for (start, end) in gaps {
+        if end > start {
+            lines.push(Line { start, end, text: String::new(), words: Vec::new(), side: Side::Left, kind: LineKind::Interlude });
+        }
+    }
+
+    // 5. In time order; a lead line and its backgrounds stay together
+    lines.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| order(a.kind).cmp(&order(b.kind))));
+
+    // A line doesn't stay lit across an interlude that follows it
+    for i in 0..lines.len() {
+        if lines[i].is_interlude() {
+            let gap_start = lines[i].start;
+            for l in lines[..i].iter_mut().rev().take(4) {
+                if !l.is_interlude() && l.end > gap_start && l.start < gap_start {
+                    l.end = gap_start.max(l.sung_end().min(l.end));
+                }
+            }
+        }
+    }
+    out.lines = lines;
+    out
+}
+
+fn order(kind: LineKind) -> u8 {
+    match kind {
+        LineKind::Interlude => 0,
+        LineKind::Lead => 1,
+        LineKind::Background => 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw_line(start: u32, text: &str) -> RawLine {
+        RawLine { start: Some(start), text: text.into(), ..Default::default() }
+    }
+
+    fn line_synced(lines: &[(u32, &str)]) -> Lyrics {
+        let mut raw = Raw::new(SyncKind::Line, "test");
+        raw.lines = lines.iter().map(|(s, t)| raw_line(*s, t)).collect();
+        assemble(raw, Some(200_000))
+    }
+
+    #[test]
+    fn splits_trailing_echo() {
+        assert_eq!(split_background("Hold the door (hold it)"), ("Hold the door".into(), Some("hold it".into())));
+        assert_eq!(split_background("(Whole line of echo)"), (String::new(), Some("Whole line of echo".into())));
+        assert_eq!(split_background("No echo here"), ("No echo here".into(), None));
+        assert_eq!(split_background("Odd (one) and (two)"), ("Odd (one) and (two)".into(), None));
+        assert_eq!(split_background("Empty ()"), ("Empty ()".into(), None));
+    }
+
+    #[test]
+    fn music_markers() {
+        for m in ["♪", "", "  ", "♪ ♪ ♪", "(Instrumental)", "[Guitar solo]", "..."] {
+            assert!(is_music_marker(m), "{m:?}");
+        }
+        for m in ["Oh", "♪ la la ♪", "Instrumental hearts"] {
+            assert!(!is_music_marker(m), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn line_synced_gets_ends_words_and_an_intro() {
+        let l = line_synced(&[
+            (12_000, "Kettle on, the window fogged"),
+            (15_000, "Tuesday wearing Sunday's clothes"),
+            (18_000, "Nobody is keeping score"),
+            (21_000, "Nobody at all"),
+        ]);
+        assert!(l.estimated_words);
+        // The intro is an interlude that leaves just before the first line
+        assert_eq!(l.lines[0].kind, LineKind::Interlude);
+        assert_eq!((l.lines[0].start, l.lines[0].end), (0, 11_750));
+        let first = &l.lines[1];
+        assert_eq!((first.start, first.end), (12_000, 15_000));
+        assert_eq!(first.words.len(), 5);
+        assert!(first.words.iter().all(|w| w.start >= 12_000 && w.end <= 15_000));
+        // The last line ends somewhere sensible, not at the end of the track
+        let last = l.lines.last().unwrap();
+        assert!(last.end > last.start && last.end <= last.start + 12_000);
+    }
+
+    #[test]
+    fn a_marker_line_becomes_an_interlude() {
+        let l = line_synced(&[(1000, "First line of the verse"), (4000, "♪"), (14_000, "Back in after the break")]);
+        let kinds: Vec<LineKind> = l.lines.iter().map(|l| l.kind).collect();
+        assert_eq!(kinds, [LineKind::Lead, LineKind::Interlude, LineKind::Lead]);
+        assert_eq!((l.lines[1].start, l.lines[1].end), (4000, 13_750));
+        // The first line stops at the gap
+        assert_eq!(l.lines[0].end, 4000);
+    }
+
+    #[test]
+    fn a_long_silence_becomes_an_interlude_only_when_it_is_long() {
+        let steady: Vec<(u32, &str)> = (0..6).map(|i| (1000 + i * 3000, "Counting streetlights on the way")).collect();
+        let mut with_gap = steady.clone();
+        with_gap.push((40_000, "Counting streetlights on the way"));
+        let l = line_synced(&with_gap);
+        let gaps: Vec<&Line> = l.lines.iter().filter(|l| l.is_interlude()).collect();
+        assert_eq!(gaps.len(), 1, "{:?}", l.lines.iter().map(|l| (l.start, l.end, l.kind)).collect::<Vec<_>>());
+        assert!(gaps[0].start > 16_000 && gaps[0].start < 24_000, "{}", gaps[0].start);
+        assert_eq!(gaps[0].end, 39_750);
+        // The line before the gap goes dark when the dots arrive
+        let before = l.lines.iter().rev().find(|l| l.start == 16_000).unwrap();
+        assert!(before.end <= gaps[0].start);
+
+        // The steady lines alone have no gaps
+        assert!(line_synced(&steady).lines.iter().all(|l| !l.is_interlude()));
+    }
+
+    #[test]
+    fn echo_follows_its_lead() {
+        let l = line_synced(&[(1000, "Leave the porch light on (leave it on)"), (5000, "I am almost home")]);
+        assert_eq!(l.lines[0].text, "Leave the porch light on");
+        assert_eq!(l.lines[1].kind, LineKind::Background);
+        assert_eq!(l.lines[1].text, "leave it on");
+        let lead_end = l.lines[0].words.last().unwrap().end;
+        assert!(l.lines[1].start >= lead_end);
+        assert!(l.lines[1].words.last().unwrap().end <= 5000);
+        assert_eq!(l.focus_at(4000.), Some(0));
+    }
+
+    #[test]
+    fn word_synced_keeps_source_times_and_finds_gaps() {
+        let mut raw = Raw::new(SyncKind::Word, "test");
+        raw.lines = vec![
+            RawLine { start: Some(500), words: vec![Word::new("Low", 500, 900), Word::new("tide", 900, 1600)], ..Default::default() },
+            RawLine { start: Some(4200), words: vec![Word::new("High", 4200, 4600), Word::new("noon", 4600, 5200)], ..Default::default() },
+        ];
+        let l = assemble(raw, None);
+        assert!(!l.estimated_words);
+        let kinds: Vec<LineKind> = l.lines.iter().map(|l| l.kind).collect();
+        assert_eq!(kinds, [LineKind::Lead, LineKind::Interlude, LineKind::Lead]);
+        assert_eq!(l.lines[0].text, "Low tide");
+        assert_eq!(l.lines[0].end, 1600);
+        assert_eq!((l.lines[1].start, l.lines[1].end), (1900, 3950));
+    }
+
+    #[test]
+    fn unsynced_keeps_text_only() {
+        let mut raw = Raw::new(SyncKind::Unsynced, "test");
+        raw.lines = vec![
+            RawLine { text: "One".into(), ..Default::default() },
+            RawLine { text: "  ".into(), ..Default::default() },
+            RawLine { text: "Two".into(), ..Default::default() },
+        ];
+        let l = assemble(raw, None);
+        assert_eq!(l.lines.len(), 2);
+        assert_eq!(l.focus_at(1000.), None);
+    }
+}

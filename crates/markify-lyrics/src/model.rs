@@ -1,0 +1,265 @@
+//! The one shape every source is parsed into: lines, their words and
+//! syllables with start and end times, who sings them, and the instrumental
+//! gaps between them. Times are milliseconds from the start of the track.
+
+use serde::{Deserialize, Serialize};
+
+/// How precise the source's own timing was
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SyncKind {
+    /// Text only: no times at all
+    Unsynced,
+    /// A start time per line
+    Line,
+    /// A time per word or syllable
+    Word,
+}
+
+/// Which side of the page a voice sits on (duets put the second voice right)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    #[default]
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineKind {
+    #[default]
+    Lead,
+    /// Background vocals: smaller and dimmer, under the lead line they follow
+    Background,
+    /// An instrumental gap: no text, drawn as breathing dots
+    Interlude,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Syllable {
+    pub text: String,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Word {
+    pub text: String,
+    pub start: u32,
+    pub end: u32,
+    /// The word's parts when the source timed them; empty means one part
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub syllables: Vec<Syllable>,
+    /// False when this word is written against the one before it (scripts
+    /// without spaces)
+    #[serde(default = "yes")]
+    pub space_before: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Word {
+    pub fn new(text: impl Into<String>, start: u32, end: u32) -> Self {
+        Word { text: text.into(), start, end, syllables: Vec::new(), space_before: true }
+    }
+
+    /// How much of the word has been sung at `t`, 0..=1, measured in
+    /// characters so the fill moves at the pace of the letters
+    pub fn progress(&self, t: f64) -> f32 {
+        if self.syllables.len() < 2 {
+            return span_progress(self.start, self.end, t);
+        }
+        let total: usize = self.syllables.iter().map(|s| s.text.chars().count().max(1)).sum();
+        let mut done = 0usize;
+        for s in &self.syllables {
+            let n = s.text.chars().count().max(1);
+            if t < s.start as f64 {
+                break;
+            }
+            if t < s.end as f64 {
+                return (done as f32 + n as f32 * span_progress(s.start, s.end, t)) / total as f32;
+            }
+            done += n;
+        }
+        (done as f32 / total as f32).min(1.0)
+    }
+
+    pub fn duration(&self) -> u32 {
+        self.end.saturating_sub(self.start)
+    }
+}
+
+pub(crate) fn span_progress(start: u32, end: u32, t: f64) -> f32 {
+    let (s, e) = (start as f64, end as f64);
+    if t <= s {
+        0.0
+    } else if t >= e || e <= s {
+        1.0
+    } else {
+        ((t - s) / (e - s)) as f32
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    pub start: u32,
+    pub end: u32,
+    pub text: String,
+    pub words: Vec<Word>,
+    #[serde(default)]
+    pub side: Side,
+    #[serde(default)]
+    pub kind: LineKind,
+}
+
+impl Line {
+    pub fn is_interlude(&self) -> bool {
+        self.kind == LineKind::Interlude
+    }
+
+    pub fn is_background(&self) -> bool {
+        self.kind == LineKind::Background
+    }
+
+    /// Being sung (or, for an interlude, running) at `t`
+    pub fn active_at(&self, t: f64) -> bool {
+        t >= self.start as f64 && t < self.end as f64
+    }
+
+    /// 0 before the line, 1 after it
+    pub fn progress(&self, t: f64) -> f32 {
+        span_progress(self.start, self.end, t)
+    }
+
+    /// When its last word ends: the line can stay lit a little longer than
+    /// it is sung
+    pub fn sung_end(&self) -> u32 {
+        self.words.last().map(|w| w.end).unwrap_or(self.end)
+    }
+}
+
+/// The colors Spotify suggests for a track's lyrics page (0xRRGGBB)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Colors {
+    pub background: u32,
+    pub text: u32,
+    pub highlight: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lyrics {
+    /// The precision the source gave
+    pub sync: SyncKind,
+    /// In time order. Background lines follow their lead line; interludes sit
+    /// between the lines they separate. Empty for an instrumental track.
+    pub lines: Vec<Line>,
+    /// Who to credit, e.g. "Spotify · Musixmatch" or "LRCLIB"
+    pub provider: String,
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Right-to-left script: sides swap
+    #[serde(default)]
+    pub rtl: bool,
+    /// True when the word times were worked out from line times, not given
+    #[serde(default)]
+    pub estimated_words: bool,
+    /// The source says there is nothing to sing
+    #[serde(default)]
+    pub instrumental: bool,
+    #[serde(default)]
+    pub colors: Option<Colors>,
+}
+
+impl Lyrics {
+    pub fn is_synced(&self) -> bool {
+        self.sync != SyncKind::Unsynced
+    }
+
+    /// True when any line sits on the right: the page then leaves room on
+    /// both sides
+    pub fn has_duet(&self) -> bool {
+        self.lines.iter().any(|l| l.side == Side::Right)
+    }
+
+    /// The line the page should rest on at `t`: the latest lead line or
+    /// interlude that has started. `None` before the first one.
+    pub fn focus_at(&self, t: f64) -> Option<usize> {
+        if !self.is_synced() {
+            return None;
+        }
+        // Lines are in start order, so the first line that starts after `t`
+        // ends the search
+        let upto = self.lines.partition_point(|l| (l.start as f64) <= t);
+        self.lines[..upto].iter().rposition(|l| !l.is_background())
+    }
+
+    /// The line a click at time `t` would land in; used for seeking
+    pub fn seek_target(&self, index: usize) -> Option<u32> {
+        if !self.is_synced() {
+            return None;
+        }
+        self.lines.get(index).map(|l| l.start)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(start: u32, end: u32, kind: LineKind) -> Line {
+        Line { start, end, text: "x".into(), words: vec![], side: Side::Left, kind }
+    }
+
+    #[test]
+    fn word_progress_follows_syllables_by_length() {
+        let mut w = Word::new("evening", 1000, 2000);
+        w.syllables = vec![
+            Syllable { text: "eve".into(), start: 1000, end: 1200 },
+            Syllable { text: "ning".into(), start: 1600, end: 2000 },
+        ];
+        assert_eq!(w.progress(900.), 0.0);
+        // The first syllable is 3 of 7 letters
+        assert!((w.progress(1200.) - 3.0 / 7.0).abs() < 1e-6);
+        // Held between the syllables
+        assert!((w.progress(1400.) - 3.0 / 7.0).abs() < 1e-6);
+        assert!((w.progress(1800.) - 5.0 / 7.0).abs() < 1e-6);
+        assert_eq!(w.progress(2500.), 1.0);
+    }
+
+    #[test]
+    fn word_progress_never_runs_backwards() {
+        let mut w = Word::new("lantern", 0, 900);
+        w.syllables =
+            vec![Syllable { text: "lan".into(), start: 0, end: 300 }, Syllable { text: "tern".into(), start: 350, end: 900 }];
+        let mut last = 0.0;
+        for t in 0..1000 {
+            let p = w.progress(t as f64);
+            assert!(p >= last, "at {t}: {p} < {last}");
+            last = p;
+        }
+    }
+
+    #[test]
+    fn focus_skips_background_lines() {
+        let lyrics = Lyrics {
+            sync: SyncKind::Line,
+            lines: vec![
+                line(1000, 2000, LineKind::Lead),
+                line(1500, 2000, LineKind::Background),
+                line(2000, 6000, LineKind::Interlude),
+                line(6000, 8000, LineKind::Lead),
+            ],
+            provider: "test".into(),
+            language: None,
+            rtl: false,
+            estimated_words: false,
+            instrumental: false,
+            colors: None,
+        };
+        assert_eq!(lyrics.focus_at(0.), None);
+        assert_eq!(lyrics.focus_at(1000.), Some(0));
+        assert_eq!(lyrics.focus_at(1700.), Some(0));
+        assert_eq!(lyrics.focus_at(2500.), Some(2));
+        assert_eq!(lyrics.focus_at(99_000.), Some(3));
+    }
+}
