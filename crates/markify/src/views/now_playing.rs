@@ -458,8 +458,8 @@ impl MarkifyApp {
     /// Where the music comes from, as the owner would name it
     fn np_context_name(&self) -> Option<(String, Route)> {
         let uri = self.now.context_uri.as_deref()?;
-        // The song's own album is already named under the title
-        if self.now.track.as_ref().is_some_and(|t| t.album.uri == uri) {
+        // Nothing plays, or the song's own album is already named under the title
+        if self.now.track.as_ref().is_none_or(|t| t.album.uri == uri) {
             return None;
         }
         if uri == LIKED_SONGS {
@@ -712,7 +712,7 @@ impl MarkifyApp {
         // The queue ran out with the view open: the last cover stays, and
         // the bar's Resume comes up here (the bar is covered)
         let resume = self.library.recent.first().filter(|_| empty).map(|t| {
-            div().mt(px(GAP_TITLE + 12.)).opacity(words).child(primary_button(
+            div().mt(px(GAP_TITLE + 12.)).flex().opacity(words).child(primary_button(
                 "np-resume",
                 format!("Resume “{}”", t.name),
                 true,
