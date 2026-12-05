@@ -776,6 +776,7 @@ impl MarkifyApp {
         // cursor on them would point at a different song once they go
         self.search.mine = None;
         self.sel.clear();
+        self.card_cursor = None;
         // The library first: local, so it lands before Spotify answers
         if let Some(m) = self.mirror.as_ref().map(|m| m.source.clone()) {
             let q = query.clone();

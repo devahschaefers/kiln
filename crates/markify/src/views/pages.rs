@@ -1132,7 +1132,9 @@ impl MarkifyApp {
     pub fn card_slot(&mut self, route: &Route) -> (bool, Option<AnyElement>) {
         let k = self.cards.len();
         self.cards.push(route.clone());
-        let on = self.card_cursor == Some(k) && self.area == Area::Page;
+        // Cards have the keys only on a page without song rows (j/k walk
+        // those otherwise): no ghost highlight once a search's songs land
+        let on = card_has_keys(self.card_cursor, k, self.area == Area::Page, self.page_track_count());
         if !on {
             return (false, None);
         }
@@ -1327,6 +1329,11 @@ pub fn word_marks(words: &[String], text: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// Whether card `k` wears the keyboard's cursor
+pub(crate) fn card_has_keys(cursor: Option<usize>, k: usize, on_page: bool, song_rows: usize) -> bool {
+    cursor == Some(k) && on_page && song_rows == 0
+}
+
 /// An empty playlist from the mirror while Spotify can't be asked: why
 /// there are no songs depends on why Spotify didn't answer
 pub(crate) fn stale_empty_hint(why: &crate::session::Problem) -> &'static str {
@@ -1339,6 +1346,15 @@ pub(crate) fn stale_empty_hint(why: &crate::session::Problem) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_card_cursor_goes_dark_once_song_rows_have_the_keys() {
+        use super::card_has_keys;
+        assert!(card_has_keys(Some(0), 0, true, 0));
+        assert!(!card_has_keys(Some(0), 0, true, 12), "a search's songs landed under a card cursor");
+        assert!(!card_has_keys(Some(0), 0, false, 0), "the queue has the keys");
+        assert!(!card_has_keys(Some(1), 0, true, 0));
+    }
+
     #[test]
     fn an_empty_stale_playlist_says_why_by_the_problem() {
         use crate::session::Problem;

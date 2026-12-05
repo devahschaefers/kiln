@@ -73,6 +73,8 @@ impl LibView {
             if matches!(ev, InputEvent::Change) {
                 this.lib_view.query = state.read(cx).value().trim().to_string();
                 this.sel.clear();
+                // The cards reflow: the cursor's index would point at another
+                this.card_cursor = None;
                 cx.notify();
             }
         });
@@ -112,6 +114,7 @@ impl MarkifyApp {
         let filter = self.lib_view.filter.clone();
         filter.update(cx, |s, cx| s.set_value("", window, cx));
         self.lib_view.query.clear();
+        self.card_cursor = None;
         cx.notify();
         true
     }
@@ -184,6 +187,7 @@ impl MarkifyApp {
                     sort == current,
                     std::rc::Rc::new(move |this: &mut MarkifyApp, _: &mut Window, cx: &mut Context<MarkifyApp>| {
                         this.lib_view.sorts[tab_index(tab)] = sort;
+                        this.card_cursor = None;
                         cx.notify();
                     }),
                 )
