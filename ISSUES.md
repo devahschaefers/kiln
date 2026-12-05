@@ -15,3 +15,7 @@ Defects found while building Markify. Strike an item through (with the fixing co
 - ~~Long names broke page headers: titles clipped mid-word with no ellipsis, and a long artist list ran off the edge and wrapped the facts onto a line starting with "·".~~ Fixed in 79871b5.
 - ~~A row whose title filled the line hid its explicit mark and lost the ellipsis.~~ Fixed in 79871b5.
 - ~~The facts line padded a short lead ("You") to 60 pt.~~ Fixed in 3476c28.
+- **Library sync: an entry removed upstream while a sync is paused can survive one resumed sync.** The resumed sync starts the collection from the top but only sees the removal on the next full read; the next full sync drops it. Low impact (one stale row until then). From the library verifier, 2026-12-05.
+- **Library sync: unknown or taken-down tracks cost extra requests on every sync.** Metadata lookups that come back empty aren't remembered, so each sync asks again. Fix in core: cache misses (with a TTL). From the library verifier, 2026-12-05.
+- ~~Sidebar playlist rows squeezed to fit a long list instead of scrolling (seen with 24 playlists from the mirror's fake).~~ Fixed in aeb898e (`flex_none`).
+- **The bar's sliders and the page's chevrons are untested by hand.** Shots can't drive a mouse: dragging the seek line and volume (c2a9088) and clicking back/forward over the drag band were checked by code and by the held state (`scrub:<permille>`) only. Same for the spring-loaded queue drop (5590147).

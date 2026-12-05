@@ -4463,9 +4463,11 @@ dependencies = [
  "image",
  "log",
  "markify-core",
+ "markify-library",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "objc2-media-player",
+ "tempfile",
 ]
 
 [[package]]
@@ -4507,6 +4509,7 @@ name = "markify-library"
 version = "0.1.0"
 dependencies = [
  "log",
+ "markify-library",
  "rusqlite",
  "serde",
  "serde_json",

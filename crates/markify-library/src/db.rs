@@ -1,12 +1,12 @@
 //! Opening the database and migrating its schema.
 //!
 //! Migrations are numbered SQL batches; `schema_migrations` records which ran
-//! and when. Each runs in its own transaction. A database from a newer build
+//! and when. Pending ones run together in one write transaction. A database from a newer build
 //! is refused rather than guessed at.
 
 use crate::error::{Error, Result};
 use crate::time::now_ms;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 /// Version 1: the whole store.
 ///
@@ -197,15 +197,54 @@ CREATE TRIGGER search_terms_ad AFTER DELETE ON search_terms BEGIN
 END;
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1)];
+/// Version 2: for sources other than the Web API (Spotify's own client
+/// endpoints): playlist folders from the rootlist, and when a playlist's
+/// items were last fetched (to refresh mixes whose revision the source
+/// doesn't report).
+const V2: &str = r#"
+ALTER TABLE playlists ADD COLUMN folders TEXT;
+ALTER TABLE playlists ADD COLUMN items_fetched_at INTEGER;
+"#;
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
 
 /// The newest schema this build knows
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// Switch to WAL (persistent: a file already in WAL mode needs nothing).
+///
+/// The switch needs an exclusive lock. When other connections are opening
+/// the same new file, SQLite answers `SQLITE_BUSY` at once instead of calling
+/// the busy handler (waiting could deadlock), so retry here with a short,
+/// growing pause, for as long as the busy timeout would have waited.
+fn enable_wal(conn: &Connection) -> Result<String> {
+    let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+    if mode.eq_ignore_ascii_case("wal") {
+        return Ok(mode);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut pause = std::time::Duration::from_millis(1);
+    loop {
+        match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(std::time::Duration::from_millis(50));
+            }
+            other => return Ok(other?),
+        }
+    }
+}
 
 pub(crate) fn configure(conn: &Connection, file_backed: bool) -> Result<()> {
+    // First: switching to WAL and migrating both need locks that another
+    // connection (another thread opening the same new file) may hold briefly
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     if file_backed {
         // WAL: the UI reads while sync writes
-        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        let mode = enable_wal(conn)?;
         if !mode.eq_ignore_ascii_case("wal") {
             log::warn!("library: journal_mode is {mode}, not WAL");
         }
@@ -223,21 +262,48 @@ pub(crate) fn configure(conn: &Connection, file_backed: bool) -> Result<()> {
          PRAGMA temp_store = MEMORY;
          PRAGMA cache_size = -32000;",
     )?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.set_prepared_statement_cache_capacity(128);
 
     Ok(())
 }
 
+/// The applied schema version, without taking a write lock (0 for a new file)
+fn applied_version(conn: &Connection) -> Result<i64> {
+    let exists = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if !exists {
+        return Ok(0);
+    }
+    schema_version(conn)
+}
+
+/// Bring the schema up to date. Safe when several connections open the same
+/// new file at once: the version is re-read under a write lock (`BEGIN
+/// IMMEDIATE`), so exactly one of them migrates and the rest see its result.
+/// An up-to-date database is only read, so opening one never waits on a
+/// running sync's write transaction.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
-    conn.execute_batch(
+    let seen = applied_version(conn)?;
+    if seen > SCHEMA_VERSION {
+        return Err(Error::SchemaTooNew {
+            found: seen,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if seen == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
     )?;
-    let current: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-        [],
-        |r| r.get(0),
-    )?;
+    let current = schema_version(&tx)?;
     if current > SCHEMA_VERSION {
         return Err(Error::SchemaTooNew {
             found: current,
@@ -245,15 +311,14 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
         });
     }
     for &(version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > current) {
-        let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
         tx.execute(
             "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
             (version, now_ms()),
         )?;
-        tx.commit()?;
         log::info!("library: migrated to schema {version}");
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -266,7 +331,6 @@ pub(crate) fn schema_version(conn: &Connection) -> Result<i64> {
 }
 
 pub(crate) fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>> {
-    use rusqlite::OptionalExtension;
     Ok(conn
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
         .optional()?)
@@ -284,7 +348,6 @@ pub(crate) fn get_state<T: serde::de::DeserializeOwned>(
     conn: &Connection,
     key: &str,
 ) -> Result<Option<T>> {
-    use rusqlite::OptionalExtension;
     let v: Option<String> = conn
         .query_row("SELECT value FROM sync_state WHERE key = ?1", [key], |r| {
             r.get(0)
