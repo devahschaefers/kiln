@@ -48,6 +48,7 @@ fn rig_on(mock: MockSoloist, silent: bool) -> Rig {
                 silent,
                 volume: 0.5,
                 tap: Some(Arc::new(move |e: &BackendEvent| log.lock().unwrap().push(e.clone()))),
+                sign_in_grace_ms: 300.,
             };
             Box::new(SoloistBackend::new(options, sink))
         },
@@ -250,7 +251,7 @@ fn an_expired_soloist_is_explained() {
     let player = Player::start(
         move |sink| {
             Box::new(SoloistBackend::new(
-                SoloistOptions { endpoint: Endpoint::Supervised(s2), silent: true, volume: 0., tap: None },
+                SoloistOptions { endpoint: Endpoint::Supervised(s2), silent: true, volume: 0., tap: None, sign_in_grace_ms: 300. },
                 sink,
             ))
         },

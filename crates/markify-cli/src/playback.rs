@@ -218,6 +218,7 @@ fn setup(new_key: bool) -> Result<()> {
                     println!("   [{:>5.2}s] {e:?}", started.elapsed().as_secs_f32());
                     tap_log.lock().unwrap().push(e.clone());
                 })),
+                sign_in_grace_ms: markify_core::soloist::tracker::SIGN_IN_GRACE_MS,
             };
             Box::new(SoloistBackend::new(options, sink))
         },

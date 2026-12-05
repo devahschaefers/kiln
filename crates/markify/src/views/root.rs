@@ -34,6 +34,9 @@ impl Render for MarkifyApp {
         if self.queue_spring.is_some() && !cx.has_active_drag() {
             self.queue_spring = None;
         }
+        // Where the page's toast sits above the bar (higher while the
+        // selection bar is up); drawn over the whole window, centred on it
+        let mut page_toast_bottom = None;
         let main = if self.now_playing_covers(cx) {
             div().flex_1().into_any_element()
         } else if self.lyrics_open {
@@ -44,8 +47,7 @@ impl Render for MarkifyApp {
             let mini_t = self.mini_header_t();
             let queue = self.queue_open.then(|| self.render_queue(cx));
             let selection = self.render_selection_bar(cx);
-            let toast_bottom = if selection.is_some() { 16. + 46. + 10. } else { 16. };
-            let toast = self.render_toast(toast_bottom, cx);
+            page_toast_bottom = Some(if selection.is_some() { 16. + 46. + 10. } else { 16. });
             div()
                 .flex()
                 .flex_1()
@@ -83,7 +85,6 @@ impl Render for MarkifyApp {
                                 .bg(linear_gradient(180., linear_color_stop(ca(BG, 0.), 0.), linear_color_stop(c(BG), 1.))),
                         )
                         .children(selection)
-                        .children(toast)
                         .children(self.dev_drag.clone().map(|d| div().absolute().top(px(260.)).left(px(420.)).child(d))),
                 )
                 .children(queue)
@@ -103,15 +104,16 @@ impl Render for MarkifyApp {
         let wash = self.wash.layers();
 
         let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
-        // Over lyrics the toast floats over the window, above the bar; over
-        // Now Playing, near the window's foot
+        // The toast floats over the window, centred on it: above the bar
+        // (and the selection bar) over pages and lyrics; over Now Playing,
+        // near the window's foot
         let np_open = self.now_playing_open(cx);
         let toast = if np_open {
             self.render_toast(24., cx)
         } else if self.lyrics_open {
             self.render_toast(BAR_HEIGHT + 16., cx)
         } else {
-            None
+            page_toast_bottom.and_then(|b| self.render_toast(BAR_HEIGHT + b, cx))
         };
         let menu = self.render_context_menu(cx);
         let palette = self.render_palette(cx);

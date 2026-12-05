@@ -19,7 +19,11 @@
 //! * When the track changes mid-way, someone else is controlling Soloist
 //!   (a phone): Markify stops driving it and says so, rather than fight.
 //! * Until Soloist has said whether it's signed in, a load is held, not
-//!   refused; it starts once Soloist says it is.
+//!   refused; it starts once Soloist says it is. A Soloist that has just
+//!   started says "signed out" while it restores its saved session (about
+//!   half a second), so "signed out" only counts once it has lasted
+//!   [`SIGN_IN_GRACE_MS`]; Soloist's "requires authentication" errors from
+//!   before then aren't the owner's business either.
 //! * After a reconnect Markify only picks up again if Soloist is still on
 //!   its track, or Soloist is still the active device with nothing playing.
 //!   Otherwise it reports a pause: it never takes playback back from
@@ -39,6 +43,9 @@ pub const PRELOAD_BEFORE: u32 = 8_000;
 /// A track change this close to the end counts as the track ending
 pub const END_SLACK: u32 = 3_000;
 
+/// How long a freshly started Soloist may say it's signed out before
+/// Markify believes it (it restores its saved session in about 0.5 s)
+pub const SIGN_IN_GRACE_MS: f64 = 10_000.;
 pub const NOT_PAIRED: &str = "Soloist isn't signed in yet: in the Spotify app, open the device picker and choose \"Markify\" (run `markify-cli playback setup`)";
 pub const TAKEN_OVER: &str =
     "Soloist is playing something else (changed from another Spotify app); Markify stopped driving it";
@@ -78,6 +85,10 @@ pub struct Tracker {
     /// Soloist has answered whether it's signed in, on this connection
     auth_known: bool,
     logged_in: bool,
+    /// When Soloist first said it was signed out, on this connection
+    signed_out_since: Option<f64>,
+    /// [`SIGN_IN_GRACE_MS`] unless set (tests use a short one)
+    grace_ms: Option<f64>,
     active: bool,
     status: Status,
     item: Option<String>,
@@ -110,6 +121,15 @@ pub type Out = (Vec<BackendEvent>, Vec<Cmd>);
 impl Tracker {
     pub fn new() -> Tracker {
         Tracker::default()
+    }
+
+    /// How long "signed out" may last before it counts ([`SIGN_IN_GRACE_MS`])
+    pub fn set_sign_in_grace(&mut self, ms: f64) {
+        self.grace_ms = Some(ms);
+    }
+
+    fn grace(&self) -> f64 {
+        self.grace_ms.unwrap_or(SIGN_IN_GRACE_MS)
     }
 
     /// Hold Soloist's volume at 0 (silent runs)
@@ -175,11 +195,10 @@ impl Tracker {
                 (true, false) => Pending::Resume { was_active: self.active },
             };
         }
-        let mut cmds = vec![Cmd::GetAuthState];
-        if let Some(v) = self.volume {
-            cmds.push(Cmd::SetVolume { volume: v });
-        }
-        cmds
+        self.signed_out_since = None;
+        // The volume goes once Soloist is signed in (before that it's refused
+        // with "command requires authentication"); it starts at 0 anyway
+        vec![Cmd::GetAuthState]
     }
 
     pub fn disconnected(&mut self, now_ms: f64) {
@@ -191,6 +210,7 @@ impl Tracker {
         }
         self.auth_known = false;
         self.logged_in = false;
+        self.signed_out_since = None;
         self.status = Status::Idle;
         self.item = None;
         self.item_duration = None;
@@ -381,6 +401,21 @@ impl Tracker {
 
     /// Called every few hundred ms: the time to ask for the next track
     pub fn tick(&mut self, now_ms: f64) -> Vec<BackendEvent> {
+        // Signed out for the whole grace period: not restoring, really not
+        // signed in. Say so if the owner is waiting to hear something.
+        if !self.logged_in
+            && !self.auth_known
+            && self.signed_out_since.is_some_and(|since| now_ms - since >= self.grace())
+        {
+            self.auth_known = true;
+            if self.pending == Pending::Start {
+                self.pending = Pending::None;
+            }
+            if self.playing_wanted() {
+                return vec![BackendEvent::Error(NOT_PAIRED.into())];
+            }
+            return vec![];
+        }
         if self.ending_sent
             || self.status != Status::Playing
             || self.switching.is_some()
@@ -545,9 +580,20 @@ impl Tracker {
         match event {
             Event::AuthState { logged_in, is_active, .. } => {
                 let was = self.logged_in;
+                self.active = is_active;
+                if !logged_in && !was && !self.auth_known {
+                    // Perhaps still restoring its session: believe it once
+                    // it has said so for the grace period (see `tick`)
+                    let since = *self.signed_out_since.get_or_insert(now_ms);
+                    if now_ms - since < self.grace() {
+                        return out;
+                    }
+                }
                 self.auth_known = true;
                 self.logged_in = logged_in;
-                self.active = is_active;
+                if logged_in {
+                    self.signed_out_since = None;
+                }
                 if logged_in && !was {
                     out.1.push(Cmd::GetState);
                     out.1.push(Cmd::GetQueue { limit: 10 });
@@ -680,6 +726,11 @@ impl Tracker {
                 if command == "add_to_queue" || command.is_empty() {
                     self.adds_unanswered = self.adds_unanswered.saturating_sub(1);
                 }
+            }
+            Event::Error { message } if !self.logged_in && message.contains("requires authentication") => {
+                // A command that went before the sign-in finished; what the
+                // owner needs to know about signing in comes from auth_state
+                log::debug!("[soloist] before sign-in: {message}");
             }
             Event::Error { message } => {
                 if self.adds_unanswered > 0 {
@@ -867,10 +918,14 @@ mod tests {
         t.connected();
         t.set_volume(0.);
         t.event(Event::AuthState { logged_in: false, is_active: false, device_name: String::new() }, 0.);
+        // Soloist restoring its session: the load waits, with no error
         let (ev, cmds) = t.load(A, 10_000, true, 0, 0.);
-        assert_eq!(ev, vec![BackendEvent::Error(NOT_PAIRED.into())]);
+        assert_eq!(ev, vec![BackendEvent::Loading { uri: A.into() }]);
         assert!(cmds.is_empty());
-        let (_, cmds) = t.event(Event::AuthState { logged_in: true, is_active: false, device_name: String::new() }, 0.);
+        assert!(t.tick(400.).is_empty());
+        let (ev, cmds) = t.event(Event::Error { message: "command requires authentication".into() }, 420.);
+        assert!(ev.is_empty() && cmds.is_empty(), "{ev:?}");
+        let (_, cmds) = t.event(Event::AuthState { logged_in: true, is_active: false, device_name: String::new() }, 450.);
         assert_eq!(cmds, vec![Cmd::GetState, Cmd::GetQueue { limit: 10 }, Cmd::SetVolume { volume: 0 }]);
         let (_, cmds) = t.event(
             Event::PlaybackState {
@@ -908,6 +963,22 @@ mod tests {
             0.,
         );
         assert_eq!(cmds, vec![Cmd::Play { uri: Some(A.into()) }]);
+    }
+
+    #[test]
+    fn signed_out_past_the_grace_period_is_reported() {
+        let mut t = Tracker::new();
+        t.connected();
+        t.event(Event::AuthState { logged_in: false, is_active: false, device_name: String::new() }, 1_000.);
+        assert_eq!(t.load(A, 10_000, true, 0, 1_000.).0, vec![BackendEvent::Loading { uri: A.into() }]);
+        assert!(t.tick(1_000. + SIGN_IN_GRACE_MS - 1.).is_empty());
+        assert_eq!(t.tick(1_000. + SIGN_IN_GRACE_MS), vec![BackendEvent::Error(NOT_PAIRED.into())]);
+        // Said once; a later play says it again straight away
+        assert!(t.tick(1_000. + SIGN_IN_GRACE_MS + 200.).is_empty());
+        assert_eq!(t.play(1_000. + SIGN_IN_GRACE_MS + 300.).0, vec![BackendEvent::Error(NOT_PAIRED.into())]);
+        // Signing in later still starts it
+        let (_, cmds) = t.event(Event::AuthState { logged_in: true, is_active: false, device_name: String::new() }, 20_000.);
+        assert!(cmds.contains(&Cmd::GetState), "{cmds:?}");
     }
 
     #[test]

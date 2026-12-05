@@ -1151,13 +1151,8 @@ pub fn now_playing_expand(cx: &mut Context<MarkifyApp>) -> AnyElement {
             cx.stop_propagation();
             this.open_now_playing(window, cx);
         }))
-        .child(
-            svg()
-                .path("icons/chevron-left.svg")
-                .size(px(12.))
-                .text_color(c(INK))
-                .with_transformation(Transformation::rotate(radians(std::f32::consts::FRAC_PI_2))),
-        )
+        // The opposite of Now Playing's own minimize button
+        .child(svg().path("icons/maximize.svg").size(px(12.)).text_color(c(INK)))
         .into_any_element()
 }
 

@@ -38,6 +38,9 @@ pub struct SoloistOptions {
     pub volume: f32,
     /// Sees every event the backend reports (logs, tests)
     pub tap: Option<EventTap>,
+    /// How long Soloist may say it's signed out before Markify believes it
+    /// (it says so while restoring its session)
+    pub sign_in_grace_ms: f64,
 }
 
 impl SoloistOptions {
@@ -48,6 +51,7 @@ impl SoloistOptions {
             silent: Output::from_env() == Output::Null,
             volume: 0.0,
             tap: None,
+            sign_in_grace_ms: super::tracker::SIGN_IN_GRACE_MS,
         }
     }
 }
@@ -133,6 +137,7 @@ pub struct SoloistBackend {
 impl SoloistBackend {
     pub fn new(options: SoloistOptions, sink: EventSink) -> SoloistBackend {
         let mut tracker = Tracker::new();
+        tracker.set_sign_in_grace(options.sign_in_grace_ms);
         if options.silent {
             tracker.hold_volume_at_zero();
         }
