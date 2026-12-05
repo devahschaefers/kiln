@@ -29,6 +29,10 @@ impl Render for MarkifyApp {
         self.dev_schedule_shot(window, cx);
 
         self.page_tint = None;
+        // A drag that ended anywhere (or was given up) unlights the queue button
+        if self.queue_spring.is_some() && !cx.has_active_drag() {
+            self.queue_spring = None;
+        }
         let main = if self.lyrics_open {
             div().flex_1().min_h_0().child(self.render_lyrics(window, cx)).into_any_element()
         } else {
@@ -139,6 +143,10 @@ impl Render for MarkifyApp {
             .children(palette)
     }
 }
+
+/// How long songs dragged onto the bar's queue button wait before the
+/// panel opens for them
+const SPRING: std::time::Duration = std::time::Duration::from_millis(350);
 
 /// How far down the cover's wash reaches (it fades into BG by then)
 const WASH_H: f32 = 440.;
@@ -499,10 +507,43 @@ impl MarkifyApp {
                 })),
             )
             .child(
-                transport_button("bar-queue", "icons/list-music.svg", 32., self.queue_open)
+                transport_button("bar-queue", "icons/list-music.svg", 32., self.queue_open || self.queue_spring.is_some())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.queue_open = !this.queue_open;
                         cx.notify();
+                    }))
+                    // Songs dragged here: the button lights, the panel springs
+                    // open after a moment, and a drop on the button queues them
+                    .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(ca(ACCENT, 0.14)))
+                    .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedTracks>, _, cx| {
+                        let inside = ev.bounds.contains(&ev.event.position);
+                        match (inside, this.queue_spring) {
+                            (true, None) => {
+                                let start = std::time::Instant::now();
+                                this.queue_spring = Some(start);
+                                cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    cx.background_executor().timer(SPRING).await;
+                                    this.update(cx, |this, cx| {
+                                        if this.queue_spring == Some(start) && !this.queue_open {
+                                            this.queue_open = true;
+                                            cx.notify();
+                                        }
+                                    })
+                                    .ok();
+                                })
+                                .detach();
+                            }
+                            (false, Some(_)) => {
+                                this.queue_spring = None;
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| {
+                        this.queue_spring = None;
+                        this.place_tracks(d.0.clone(), Placement::Last, None, cx);
                     })),
             )
             .child(

@@ -118,6 +118,9 @@ pub struct MarkifyApp {
     pub forward: Vec<Route>,
     /// The artist page shows ten popular songs instead of five
     pub artist_more: bool,
+    /// A drag of songs has hovered the bar's queue button since then (the
+    /// panel springs open after `SPRING`)
+    pub queue_spring: Option<std::time::Instant>,
     pub page: Page,
     page_seq: u64,
     /// Selection in the page's track list
@@ -237,6 +240,7 @@ impl MarkifyApp {
             history: Vec::new(),
             forward: Vec::new(),
             artist_more: false,
+            queue_spring: None,
             page: Page::Static,
             page_seq: 0,
             sel: Selection::default(),
