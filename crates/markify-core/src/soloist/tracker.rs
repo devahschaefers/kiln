@@ -45,6 +45,11 @@ pub const TAKEN_OVER: &str =
 pub const MOVED_AWAY: &str = "Playback moved to another Spotify device";
 pub const RESTARTED: &str = "Soloist restarted; press Play to continue";
 
+// Order matters where a message goes with a pause: the player clears its
+// error on a Paused (or Playing) event for the current track, so the
+// Paused goes first and the Error after it, or the message is wiped as
+// soon as it lands.
+
 /// The track Markify wants Soloist to play
 #[derive(Clone, Debug, PartialEq)]
 struct Want {
@@ -437,8 +442,8 @@ impl Tracker {
             // The same item announced again mid-way: nothing new
         } else {
             self.want = None;
-            out.0.push(BackendEvent::Error(TAKEN_OVER.into()));
             out.0.push(BackendEvent::Paused { uri: w.uri, position_ms: 0 });
+            out.0.push(BackendEvent::Error(TAKEN_OVER.into()));
         }
     }
 
@@ -479,8 +484,8 @@ impl Tracker {
                     if let Some(want) = self.want.as_mut() {
                         want.play = false;
                     }
-                    out.0.push(BackendEvent::Error(RESTARTED.into()));
                     out.0.push(BackendEvent::Paused { uri: w.uri, position_ms: w.start_ms });
+                    out.0.push(BackendEvent::Error(RESTARTED.into()));
                     return true;
                 }
             }
@@ -616,8 +621,8 @@ impl Tracker {
                     let w = self.want.take().expect("checked");
                     let position_ms = self.position(now_ms).unwrap_or(0);
                     self.switching = None;
-                    out.0.push(BackendEvent::Error(MOVED_AWAY.into()));
                     out.0.push(BackendEvent::Paused { uri: w.uri, position_ms });
+                    out.0.push(BackendEvent::Error(MOVED_AWAY.into()));
                 }
             }
             Event::VolumeChanged { volume } => {
@@ -762,7 +767,7 @@ mod tests {
         let ev = soloist_plays(&mut t, X, 100_000, 30_000.);
         assert_eq!(
             ev,
-            vec![BackendEvent::Error(TAKEN_OVER.into()), BackendEvent::Paused { uri: A.into(), position_ms: 0 }]
+            vec![BackendEvent::Paused { uri: A.into(), position_ms: 0 }, BackendEvent::Error(TAKEN_OVER.into())]
         );
         // X's events aren't reported as Markify's track
         assert!(t.event(Event::PlaybackChanged { status: Status::Paused }, 31_000.).0.is_empty());
@@ -777,7 +782,7 @@ mod tests {
         let ev = t.event(Event::DeviceChanged { is_active: false, device_name: "Markify".into() }, 5000.).0;
         assert_eq!(
             ev,
-            vec![BackendEvent::Error(MOVED_AWAY.into()), BackendEvent::Paused { uri: A.into(), position_ms: 5000 }]
+            vec![BackendEvent::Paused { uri: A.into(), position_ms: 5000 }, BackendEvent::Error(MOVED_AWAY.into())]
         );
     }
 
