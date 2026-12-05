@@ -40,6 +40,7 @@ impl Render for MarkifyApp {
         } else {
             let sidebar = self.render_sidebar(cx);
             let page = self.render_page(window, cx);
+            let mini_t = self.mini_header_t();
             let queue = self.queue_open.then(|| self.render_queue(cx));
             let selection = self.render_selection_bar(cx);
             let toast_bottom = if selection.is_some() { 16. + 46. + 10. } else { 16. };
@@ -65,8 +66,9 @@ impl Render for MarkifyApp {
                                     .left_0()
                                     .right_0()
                                     .top_0()
-                                    .h(px(DRAG_BAND + PAGE_TOP))
-                                    .bg(linear_gradient(180., linear_color_stop(c(BG), 0.45), linear_color_stop(ca(BG, 0.), 1.))),
+                                    // Deeper and more solid under the mini header
+                                    .h(px(DRAG_BAND + PAGE_TOP + 24. * mini_t))
+                                    .bg(linear_gradient(180., linear_color_stop(c(BG), 0.45 + 0.25 * mini_t), linear_color_stop(ca(BG, 0.), 1.))),
                             )
                         })
                         // The page dissolves into the bar instead of being cut
@@ -197,9 +199,10 @@ impl MarkifyApp {
     /// window's drag band (so a click on them navigates instead of moving
     /// the window). Forward shows only when there's somewhere to go; once
     /// the page has scrolled, it fades out under them (see render).
-    pub fn render_page_nav(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_page_nav(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (back, forward) = (!self.history.is_empty(), !self.forward.is_empty());
-        if !back && !forward {
+        let mini = self.render_mini_header(cx);
+        if !back && !forward && mini.is_none() {
             return None;
         }
         let arrow = |id: &'static str, icon: &'static str, on: bool, tooltip: &'static str| {
@@ -229,6 +232,70 @@ impl MarkifyApp {
                             .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))),
                     )
                 })
+                .children(mini)
+                .into_any_element(),
+        )
+    }
+
+    /// How far the mini header has faded in (0 to 1): from 240 pt of
+    /// scroll over the next 60, on collection pages only
+    fn mini_header_t(&self) -> f32 {
+        if !matches!(self.page, Page::Album(_) | Page::Playlist(_) | Page::Artist(_)) {
+            return 0.;
+        }
+        let scrolled = -f32::from(self.scroll.offset().y);
+        ((scrolled - 240.) / 60.).clamp(0., 1.)
+    }
+
+    /// Scrolled past a collection's header: a small play disc, the cover
+    /// and the title fade in beside the chevrons, so 90 songs down you still
+    /// know where you are and can play it
+    fn render_mini_header(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.mini_header_t();
+        if t <= 0. {
+            return None;
+        }
+        let (title, art, uri, round) = match &self.page {
+            Page::Album(a) => (a.name.clone(), Some(a.art.clone()), a.uri.clone(), false),
+            Page::Playlist(p) if p.uri == LIKED_SONGS => (p.name.clone(), None, p.uri.clone(), false),
+            Page::Playlist(p) => (p.name.clone(), Some(p.art.clone()), p.uri.clone(), false),
+            Page::Artist(a) => (a.artist.name.clone(), Some(a.artist.art.clone()), a.artist.uri.clone(), true),
+            _ => return None,
+        };
+        let cover = match art {
+            Some(art) => {
+                let (image, color) = self.cover(&art, 24., cx);
+                if round {
+                    hearth::art::artist_picture(image, color, 24.).into_any_element()
+                } else {
+                    artwork(image, color, 24.).into_any_element()
+                }
+            }
+            None => self.liked_cover(24., cx).0,
+        };
+        let here = self.now.context_uri.as_deref() == Some(uri.as_str());
+        let playing = here && self.now.playing;
+        Some(
+            div()
+                .ml(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .opacity(t)
+                .child(
+                    play_button("mini-play", playing, 26.)
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if here {
+                                this.send(Command::Toggle);
+                            } else {
+                                this.play_row(0, cx);
+                            }
+                        })),
+                )
+                .child(cover)
+                .child(div().max_w(px(360.)).truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(c(INK)).child(title))
                 .into_any_element(),
         )
     }
