@@ -245,7 +245,17 @@ impl MarkifyApp {
         footer: Vec<AnyElement>,
         tint: Option<Tint>,
     ) -> AnyElement {
-        self.rows_start = header.len();
+        // The band above the page is the first child, then the header
+        self.rows_start = 1 + header.len();
+        // A revealed row sits two rows down from the top, clear of the
+        // pinned chevrons (rows near the start show with the header)
+        if let Some(i) = self.reveal_row.take() {
+            if i < 5 {
+                self.scroll.set_offset(point(px(0.), px(0.)));
+            } else {
+                self.scroll.scroll_to_top_of_item(self.rows_start + i - 2);
+            }
+        }
         // The wash is drawn behind the whole window (sidebar too), see render
         self.page_tint = tint;
         let pad = |el: AnyElement| div().px(px(PAGE_X)).child(el).into_any_element();
@@ -439,7 +449,18 @@ impl MarkifyApp {
                         .flex_col()
                         .min_w_0()
                         .gap(px(3.))
-                        .child(div().truncate().text_size(px(14.)).text_color(c(INK)).child(t.name.clone()))
+                        // The title opens what it's playing from, with its row in view
+                        .child(
+                            div()
+                                .id("bar-title")
+                                .truncate()
+                                .text_size(px(14.))
+                                .text_color(c(INK))
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .on_click(cx.listener(|this, _, _, cx| this.reveal_playing(cx)))
+                                .child(t.name.clone()),
+                        )
                         .child(
                             div()
                                 .id("bar-artist")

@@ -11,7 +11,7 @@
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
 //!   front / back), `lyrics`, `nowplaying[:<album>]` / `nowplaying-ambient` / `nowplaying-menu`
 //!   (the full-window Now Playing view, playing if nothing does), `palette[:<query>]`, `menu:<n>` (a row's
-//!   context menu), `qmenu:<n>`, `sortmenu` (on Library), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
+//!   context menu), `qmenu:<n>`, `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
 //!   the real key dispatcher), `wait:<ms>`.
 //! - `MARKIFY_SHOT=<file.png>` saves the window's frame once the screen is up
 //!   and its art has loaded, then quits (`--features screenshots`).
@@ -177,6 +177,8 @@ impl MarkifyApp {
             "liked" => self.navigate(Route::Playlist(LIKED_SONGS.into()), cx),
             "play" => self.play_row(n, cx),
             "pause" => self.send(Command::Pause),
+            // As if the bar's title were clicked
+            "reveal" => self.reveal_playing(cx),
             // Scroll the page down n pt
             "scroll" => self.scroll.set_offset(point(px(0.), px(-(n as f32)))),
             // Hold the seek line at n per mille, as if dragged there

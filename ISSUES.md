@@ -23,3 +23,4 @@ Defects found while building Markify. Strike an item through (with the fixing co
 - ~~j/k, ⌘A and the header copied the whole page's track list to count it (17,000 clones per key press on a big Liked Songs).~~ Fixed in d319589 (`page_track_count`).
 - ~~Ghost rows with art had a number column in front, 38 pt right of the real rows (playlist loading and search).~~ Fixed in fd7842d.
 - ~~Now Playing: esc / F / L with the cover menu open left the menu floating over the page; the view drew 24 frames a second while paused.~~ Fixed in 40d6b25.
+- ~~j/k scrolled to the row above the cursor: `rows_start` didn't count the band above the page, so at the bottom edge the cursor row could sit just out of view.~~ Fixed in the reveal commit (see git log for "bar's title").

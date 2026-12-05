@@ -157,6 +157,10 @@ pub struct MarkifyApp {
     pub viewport: Size<Pixels>,
     /// Children of the page's scroll container before its first track row
     pub rows_start: usize,
+    /// A song to point at once its page is up (the bar's title was clicked)
+    pub reveal: Option<String>,
+    /// Its row, to scroll into view on the next frame
+    pub reveal_row: Option<usize>,
     /// The back / forward band for the page being drawn (see `page_frame`)
     /// Where the progress and volume lines were drawn (for click-to-seek)
     pub progress_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -290,6 +294,8 @@ impl MarkifyApp {
             focus,
             viewport: window.viewport_size(),
             rows_start: 0,
+            reveal: None,
+            reveal_row: None,
             progress_bounds: Default::default(),
             volume_bounds: Default::default(),
             dev_open: crate::dev::open_request(),
@@ -572,6 +578,7 @@ impl MarkifyApp {
                                 Page::Failed(Problem::classify(&e))
                             }
                         };
+                        this.apply_reveal();
                         cx.notify();
                     })
                     .ok();
