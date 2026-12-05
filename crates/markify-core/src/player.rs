@@ -245,8 +245,7 @@ impl Worker {
         s.context_uri = self.queue.context_uri.clone();
         s.upcoming = self.queue.upcoming(50);
         s.manual = self.queue.manual_len();
-        let now = self.queue.current().map(|t| &t.uri);
-        s.can_undo = self.undo.last().is_some_and(|q| q.current().map(|t| &t.uri) == now);
+        s.can_undo = self.undo.last().is_some_and(|q| same_spot(q, &self.queue));
     }
 
     fn load_current(&mut self, play: bool) {
@@ -294,6 +293,9 @@ impl Worker {
     fn command(&mut self, command: Command) {
         match command {
             Command::PlayContext { context_uri, tracks, index } => {
+                // Edits made around the old context can't come back over
+                // the new one (even when it starts on the same song)
+                self.undo.clear();
                 self.queue.start(context_uri, tracks, index);
                 self.load_current(true);
             }
@@ -372,7 +374,7 @@ impl Worker {
             Command::Undo => {
                 if let Some(mut previous) = self.undo.pop() {
                     // The track playing now stays: undo is about what's next
-                    if previous.current().map(|t| &t.uri) == self.queue.current().map(|t| &t.uri) {
+                    if same_spot(&previous, &self.queue) {
                         std::mem::swap(&mut self.queue, &mut previous);
                         self.publish_queue();
                     } else {
@@ -535,6 +537,12 @@ impl Backend for SimBackend {
     }
 }
 
+/// Whether an undo snapshot belongs where the queue is now: the same song
+/// in the same context
+fn same_spot(a: &Queue, b: &Queue) -> bool {
+    a.current().map(|t| &t.uri) == b.current().map(|t| &t.uri) && a.context_uri == b.context_uri
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,6 +631,27 @@ mod tests {
         assert!(!player.state().can_undo);
         player.send(Command::Volume(1.5));
         wait_for(&player, |s| s.volume == 1.0);
+        player.send(Command::Shutdown);
+    }
+
+    #[test]
+    fn a_new_context_starting_on_the_same_song_drops_the_old_undo() {
+        let player = Player::start(|sink| Box::new(SimBackend::new(sink)), || {});
+        let album = Some("spotify:album:a".to_string());
+        player.send(Command::PlayContext { context_uri: album, tracks: vec![track(1, 60_000), track(2, 60_000)], index: 0 });
+        wait_for(&player, |s| s.is_current("spotify:track:1"));
+        player.send(Command::AddToQueue(vec![track(7, 1000)]));
+        wait_for(&player, |s| s.manual == 1 && s.can_undo);
+        // The same song again, from Liked Songs
+        let liked = Some("spotify:collection:tracks".to_string());
+        player.send(Command::PlayContext { context_uri: liked.clone(), tracks: vec![track(1, 60_000), track(3, 60_000)], index: 0 });
+        let s = wait_for(&player, |s| s.context_uri == liked && s.is_current("spotify:track:1"));
+        assert!(!s.can_undo);
+        player.send(Command::Undo);
+        player.send(Command::Volume(0.5));
+        let s = wait_for(&player, |s| s.volume == 0.5);
+        assert_eq!(s.context_uri, liked, "⌘Z doesn't bring the album back");
+        assert!(s.upcoming.iter().all(|t| t.name != "T2"), "the album's songs don't come back as next");
         player.send(Command::Shutdown);
     }
 
