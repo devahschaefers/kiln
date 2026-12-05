@@ -328,17 +328,33 @@ impl MarkifyApp {
             .child(div().px(px(6.)).child(section_label("Playlists")))
             .child(
                 div()
-                    .id("sidebar-playlists")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .pb(px(16.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .children(playlists)
-                    // The rest of the list, before it has loaded
-                    .when(!self.library.loaded && self.signed_out().is_none(), |d| d.child(self.ghost_sidebar_rows())),
+                    .relative()
+                    .child(
+                        div()
+                            .id("sidebar-playlists")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .pb(px(16.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .children(playlists)
+                            // The rest of the list, before it has loaded
+                            .when(!self.library.loaded && self.signed_out().is_none(), |d| d.child(self.ghost_sidebar_rows())),
+                    )
+                    // A long list fades out at the foot instead of being
+                    // cut flat (the wash ends well above, so BG it is)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(24.))
+                            .bg(linear_gradient(180., linear_color_stop(ca(BG, 0.), 0.), linear_color_stop(c(BG), 1.))),
+                    ),
             )
             // A sync under way: one quiet line at the foot
             .when_some(self.sync_status.clone(), |d, status| {
@@ -346,6 +362,7 @@ impl MarkifyApp {
                     div()
                         .flex_none()
                         .px(px(6.))
+                        .pt(px(4.))
                         .pb(px(12.))
                         .flex()
                         .items_center()
