@@ -796,10 +796,12 @@ const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
 impl MarkifyApp {
     /// Sync the mirror in the background (one at a time), show its
     /// progress quietly, and reload what's on screen when it lands.
-    /// `MARKIFY_NO_SYNC=1` skips it.
+    /// `MARKIFY_NO_SYNC=1` skips it on a live run. The fixture's fake
+    /// library never reaches Spotify, so it syncs either way.
     pub fn start_sync(&mut self, cx: &mut Context<Self>) {
         let Some(mirror) = self.mirror.clone() else { return };
-        if self.sync.is_some() || std::env::var("MARKIFY_NO_SYNC").is_ok_and(|v| !v.is_empty() && v != "0") {
+        let no_sync = std::env::var("MARKIFY_NO_SYNC").is_ok_and(|v| !v.is_empty() && v != "0");
+        if self.sync.is_some() || (no_sync && matches!(self.mode, Mode::Live)) {
             return;
         }
         let crate::mirror::SyncHandle { cancel, events, thread } = (mirror.start)();
