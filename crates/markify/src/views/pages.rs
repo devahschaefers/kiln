@@ -623,12 +623,16 @@ impl MarkifyApp {
                     })
                     .child(div().mt(px(10.)).h(px(20.)).min_w_0().flex().items_center().child(facts)),
             );
+        // An empty playlist has nothing to play or queue: the actions show
+        // but don't answer
+        let empty = self.page_track_count() == 0 && !playing_here;
         let actions = div()
             .mt(px(20.))
             .mb(px(22.))
             .flex()
             .items_center()
             .gap(px(14.))
+            .when(empty, |d| d.opacity(0.4))
             .child(play_button("page-play", is_playing, 48.).on_click(cx.listener(move |this, _, _, cx| {
                 if playing_here {
                     this.send(markify_core::player::Command::Toggle);
@@ -636,15 +640,20 @@ impl MarkifyApp {
                     this.play_row(0, cx);
                 }
             })))
+            // Grey when off, as in the bar
             .child(
-                transport_button("page-shuffle", "icons/shuffle.svg", 36., self.now.shuffle).on_click(cx.listener(|this, _, _, _| {
-                    this.send(markify_core::player::Command::Shuffle(!this.now.shuffle))
+                toggle_button("page-shuffle", "icons/shuffle.svg", 36., self.now.shuffle).on_click(cx.listener(move |this, _, _, _| {
+                    if !empty {
+                        this.send(markify_core::player::Command::Shuffle(!this.now.shuffle))
+                    }
                 })),
             )
-            // The whole page to the front or back of the queue
+            // The whole page to the front or back of the queue. Pulled left
+            // by its padding, so the words sit as far from the shuffle glyph
+            // as the glyph sits from the play disc
             .child(
                 div()
-                    .ml(px(6.))
+                    .ml(px(-BUTTON_PAD))
                     .flex()
                     .items_center()
                     .gap(px(2.))

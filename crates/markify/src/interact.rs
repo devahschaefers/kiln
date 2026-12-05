@@ -222,7 +222,7 @@ impl MarkifyApp {
 
     /// The whole page (album, playlist, artist's songs) to the front or back
     pub fn place_page(&mut self, placement: Placement, cx: &mut Context<Self>) {
-        if let Some((context, tracks)) = self.page_tracks() {
+        if let Some((context, tracks)) = self.page_tracks().filter(|(_, t)| !t.is_empty()) {
             self.place_tracks(tracks, placement, context, cx);
         }
     }

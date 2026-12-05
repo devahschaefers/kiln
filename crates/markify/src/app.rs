@@ -744,6 +744,17 @@ impl MarkifyApp {
         }
     }
 
+    /// How many tracks `page_tracks` would give, without copying them
+    pub fn page_track_count(&self) -> usize {
+        match (&self.route, &self.page) {
+            (_, Page::Album(a)) => a.tracks.len(),
+            (_, Page::Playlist(p)) => p.tracks.len(),
+            (_, Page::Artist(a)) => self.artist_tracks(a).1.len(),
+            (Route::Search, _) => self.search_tracks().1.len(),
+            _ => 0,
+        }
+    }
+
     pub fn play_row(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some((context, tracks)) = self.page_tracks() {
             if index < tracks.len() {

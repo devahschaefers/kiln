@@ -256,7 +256,7 @@ impl MarkifyApp {
             match this.area {
                 Area::Queue => this.queue_sel.all(this.now.upcoming.len()),
                 Area::Page => {
-                    let n = this.page_tracks().map(|(_, t)| t.len()).unwrap_or(0);
+                    let n = this.page_track_count();
                     this.sel.all(n);
                 }
             }
@@ -357,7 +357,7 @@ impl MarkifyApp {
             }
             _ => {
                 self.area = Area::Page;
-                let n = self.page_tracks().map(|(_, t)| t.len()).unwrap_or(0);
+                let n = self.page_track_count();
                 if n == 0 {
                     return;
                 }
