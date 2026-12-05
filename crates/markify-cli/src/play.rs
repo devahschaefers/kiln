@@ -180,5 +180,9 @@ pub fn run(live: &Live, args: &[String]) -> Result<()> {
     if let Some(e) = stats.open_error.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         println!("device: {e}");
     }
-    Ok(())
+    match s.error {
+        Some(e) => bail!("playback failed: {e}"),
+        None if stats.frames.load(Ordering::Relaxed) == 0 => bail!("no audio reached the sink"),
+        None => Ok(()),
+    }
 }

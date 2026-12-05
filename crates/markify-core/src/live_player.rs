@@ -327,6 +327,8 @@ pub struct LiveBackend {
     /// The current track, whether it should be playing, and the last position
     current: Option<(Track, bool, u32)>,
     keys: KeyCheck,
+    /// librespot has a track loaded (play, pause and seek mean something)
+    loaded: bool,
 }
 
 /// Whether Spotify hands this account the keys to decrypt its audio.
@@ -419,6 +421,7 @@ impl LiveBackend {
             sink,
             current: None,
             keys: KeyCheck::Unknown,
+            loaded: false,
         }
     }
 
@@ -441,6 +444,7 @@ impl LiveBackend {
                     r.last_at = Some(Instant::now());
                 }
                 self.player.load(id, play, position_ms);
+                self.loaded = true;
             }
             Err(e) => (self.sink)(BackendEvent::Unavailable { uri: format!("{uri} ({e})") }),
         }
@@ -496,7 +500,8 @@ impl LiveBackend {
             (stuck, position)
         };
         if let Some((track, playing, at)) = self.current.clone() {
-            if stuck {
+            // Not if the key check stopped it: the next load asks again
+            if stuck && self.loaded {
                 let uri = track.uri.clone();
                 self.load_uri(&uri, playing, position.unwrap_or(at));
             }
@@ -516,6 +521,10 @@ impl Backend for LiveBackend {
         self.follow_session();
         self.current = Some((track.clone(), play, position_ms));
         if !self.keys_ok(&track.uri) {
+            if self.loaded {
+                self.player.stop();
+                self.loaded = false;
+            }
             (self.sink)(BackendEvent::Error(KEY_REFUSED.into()));
             (self.sink)(BackendEvent::Paused { uri: track.uri.clone(), position_ms });
             return;
@@ -535,25 +544,32 @@ impl Backend for LiveBackend {
         if let Some(c) = self.current.as_mut() {
             c.1 = true;
         }
-        self.player.play();
+        if self.loaded {
+            self.player.play();
+        }
     }
 
     fn pause(&mut self) {
         if let Some(c) = self.current.as_mut() {
             c.1 = false;
         }
-        self.player.pause();
+        if self.loaded {
+            self.player.pause();
+        }
     }
 
     fn seek(&mut self, position_ms: u32) {
         if let Some(c) = self.current.as_mut() {
             c.2 = position_ms;
         }
-        self.player.seek(position_ms);
+        if self.loaded {
+            self.player.seek(position_ms);
+        }
     }
 
     fn stop(&mut self) {
         self.current = None;
+        self.loaded = false;
         self.player.stop();
     }
 

@@ -5,6 +5,7 @@
 //! markify-cli library                      counts only (no titles)
 //! markify-cli search <query>               the top catalog results
 //! markify-cli page <uri>                   an album, artist or playlist page (counts and the first rows)
+//! markify-cli art <uri> [px]               fetch its cover through the artwork cache (sizes only)
 //! markify-cli play <uri> [--seconds N]     play silently (null sink) and log player events
 //! ```
 //!
@@ -14,6 +15,7 @@
 use anyhow::{anyhow, bail, Result};
 use markify_core::api::Live;
 use markify_core::Source;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod play;
@@ -29,7 +31,7 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: markify-cli <whoami | library | search <query> | page <uri> | play <uri> [--seconds N] [--volume 0-100]>"
+        "usage: markify-cli <whoami | library | search <query> | page <uri> | art <uri> [px] | play <uri> [--seconds N] [--volume 0-100] [--exercise]>"
     );
     std::process::exit(2)
 }
@@ -43,6 +45,7 @@ fn run(args: &[String]) -> Result<()> {
         "library" => library(&live),
         "search" => search(&live, &args[1..].join(" ")),
         "page" => page(&live, args.get(1).ok_or_else(|| anyhow!("page needs a URI"))?),
+        "art" => art(&live, args.get(1).ok_or_else(|| anyhow!("art needs a URI"))?, args.get(2)),
         "play" => play::run(&live, &args[1..]),
         _ => usage(),
     };
@@ -193,6 +196,40 @@ fn page(live: &Live, uri: &str) -> Result<()> {
         }
         _ => bail!("not an album, artist or playlist URI"),
     }
+    Ok(())
+}
+
+/// Cover art through the shared cache: cold, then warm (memory), sizes only
+fn art(live: &Live, uri: &str, px: Option<&String>) -> Result<()> {
+    use markify_core::artwork::{pick, Artwork};
+    use markify_core::{uri_kind, UriKind};
+    let px: u32 = px.map(|p| p.parse()).transpose()?.unwrap_or(300);
+    let art = match uri_kind(uri) {
+        UriKind::Album => live.album(uri)?.art,
+        UriKind::Artist => live.artist(uri)?.artist.art,
+        UriKind::Playlist | UriKind::Collection => live.playlist(uri)?.art,
+        UriKind::Track => live.metadata().tracks(&[uri.to_string()])?.remove(0).album.art,
+        _ => bail!("no art for {uri}"),
+    };
+    let url = pick(&art, px).ok_or_else(|| anyhow!("{uri} has no cover"))?.to_string();
+    let artwork = Artwork::global();
+    let (before, _) = artwork.disk_usage();
+    let at = Instant::now();
+    let img = artwork.load(&url, px).ok_or_else(|| anyhow!("couldn't fetch or decode the cover"))?;
+    let first = at.elapsed();
+    let at = Instant::now();
+    let again = artwork.load(&url, px).ok_or_else(|| anyhow!("the second load failed"))?;
+    let second = at.elapsed();
+    let (after, files) = artwork.disk_usage();
+    println!(
+        "cover for {px}px: {}x{} decoded in {:.0} ms; again {:.2} ms (same image: {})",
+        img.width(),
+        img.height(),
+        first.as_secs_f64() * 1e3,
+        second.as_secs_f64() * 1e3,
+        Arc::ptr_eq(&img, &again)
+    );
+    println!("art cache: {files} files, {:.1} MB (was {:.1} MB)", after as f64 / 1e6, before as f64 / 1e6);
     Ok(())
 }
 
