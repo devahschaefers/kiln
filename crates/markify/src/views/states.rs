@@ -46,7 +46,7 @@ pub fn breathing(id: impl Into<ElementId>, el: impl IntoElement + 'static) -> An
 }
 
 /// The glyph for a problem
-fn problem_icon(problem: &Problem) -> &'static str {
+pub(crate) fn problem_icon(problem: &Problem) -> &'static str {
     match problem {
         Problem::Offline => "icons/wifi-off.svg",
         Problem::SignedOut => "icons/log-in.svg",
@@ -161,6 +161,9 @@ impl MarkifyApp {
     pub fn partial_problem(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let lib = &self.library;
         let problem = lib.problem.as_ref()?;
+        if let (true, Some(at)) = (lib.failed.is_empty(), lib.cached_since) {
+            return Some(self.cached_line(problem, at, cx));
+        }
         if lib.failed.is_empty() {
             return None;
         }
@@ -187,6 +190,26 @@ impl MarkifyApp {
                 .child(text_action("partial-retry", "Try again", true, Box::new(cx.listener(|this, _, _, cx| this.load_library(cx)))).ml(px(-2.)))
                 .into_any_element(),
         )
+    }
+
+    /// Offline or rate limited with the mirror's library on screen:
+    /// "You're offline · your library, last synced 2 hr ago · trying again in 15 s"
+    fn cached_line(&self, problem: &Problem, synced_at: i64, cx: &mut Context<Self>) -> AnyElement {
+        let now = now_ms().unwrap_or(synced_at);
+        let rate_limited = matches!(problem, Problem::RateLimited(_));
+        div()
+            .mt(px(14.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(13.))
+            .text_color(c(LABEL))
+            .child(svg().path(problem_icon(problem)).size(px(14.)).text_color(c(META)))
+            .child(div().truncate().child(format!("{} · your library, last synced {}", problem.title(), since(now - synced_at))))
+            .when_some(self.library.retry_at, |d, at| d.child(div().font_features(tabular()).text_color(c(META)).child(format!("· {}", countdown(at).to_lowercase()))))
+            // Spotify asked for a pause: no button that asks again
+            .when(!rate_limited, |d| d.child(text_action("cached-retry", "Try again", true, Box::new(cx.listener(|this, _, _, cx| this.load_library(cx)))).ml(px(-2.))))
+            .into_any_element()
     }
 
     /// The cards of a grid that hasn't loaded: the real grid's columns and sizes
@@ -412,5 +435,36 @@ impl MarkifyApp {
             vec![],
             None,
         )
+    }
+}
+
+/// Now, in ms since the epoch (the mirror's clock)
+pub fn now_ms() -> Option<i64> {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as i64)
+}
+
+/// How long ago, in a few words: "just now", "5 min ago", "2 hr ago", "3 days ago"
+pub fn since(ms: i64) -> String {
+    let min = ms.max(0) / 60_000;
+    match min {
+        0 => "just now".into(),
+        1..=59 => format!("{min} min ago"),
+        60..=2879 => format!("{} hr ago", min / 60),
+        _ => format!("{} days ago", min / 1440),
+    }
+}
+
+#[cfg(test)]
+mod since_tests {
+    use super::since;
+
+    #[test]
+    fn since_reads_as_words() {
+        assert_eq!(since(-5), "just now");
+        assert_eq!(since(30_000), "just now");
+        assert_eq!(since(5 * 60_000), "5 min ago");
+        assert_eq!(since(125 * 60_000), "2 hr ago");
+        assert_eq!(since(47 * 3_600_000), "47 hr ago");
+        assert_eq!(since(3 * 86_400_000), "3 days ago");
     }
 }

@@ -461,7 +461,40 @@ impl MarkifyApp {
                         .child(div().min_w_0().truncate().child(status)),
                 )
             })
+            // Showing the mirror while Spotify is out of reach (Home says it in full)
+            .when_some(self.cached_foot(), |d, (icon, line)| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .pt(px(4.))
+                        .pb(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(12.))
+                        .text_color(c(META))
+                        .child(svg().path(icon).size(px(12.)).flex_none().text_color(c(HINT)))
+                        .child(div().min_w_0().truncate().child(line)),
+                )
+            })
             .into_any_element()
+    }
+
+    /// The sidebar's foot while the library comes from the mirror because
+    /// Spotify can't be reached: "Offline · synced 2 hr ago"
+    fn cached_foot(&self) -> Option<(&'static str, String)> {
+        let at = self.library.cached_since?;
+        let problem = self.library.problem.as_ref()?;
+        if self.sync_status.is_some() || matches!(self.route, Route::Home) {
+            return None;
+        }
+        let what = match problem {
+            crate::session::Problem::RateLimited(_) => "Spotify asked to wait",
+            _ => "Offline",
+        };
+        let ago = super::states::since(super::states::now_ms().unwrap_or(at) - at);
+        Some((super::states::problem_icon(problem), format!("{what} · synced {ago}")))
     }
 
     fn render_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {

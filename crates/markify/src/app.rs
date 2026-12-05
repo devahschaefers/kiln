@@ -67,6 +67,9 @@ pub struct Library {
     pub failed: Vec<&'static str>,
     /// When the next try starts by itself (offline, rate limited)
     pub retry_at: Option<std::time::Instant>,
+    /// Spotify can't be reached but the mirror had it all: when the mirror
+    /// last synced (ms since the epoch), for "your library as of 2 hr ago"
+    pub cached_since: Option<i64>,
     /// Bumped by every load, so a stale retry timer stands down
     seq: u64,
 }
@@ -358,8 +361,12 @@ impl MarkifyApp {
         self.library.retry_at = None;
         let seq = self.library.seq;
         let source = self.source.clone();
+        let mirror = self.mirror.as_ref().map(|m| m.source.clone());
         let task = cx.background_executor().spawn(async move {
-            let user = source.me().ok();
+            // The one call a synced mirror still makes to Spotify, so it's
+            // also how an offline run finds out
+            let user = source.me();
+            let synced_at = mirror.filter(|m| m.is_ready()).and_then(|m| m.library().stats().ok()?.last_sync_at);
             let playlists = source.playlists();
             let albums = source.saved_albums();
             let artists = source.followed_artists();
@@ -367,19 +374,23 @@ impl MarkifyApp {
             let mixes = source.made_for_you();
             // A few first (the cover and the count); the rest after
             let liked = source.liked_preview(LIKED_FIRST);
-            (user, playlists, albums, artists, recent, mixes, liked)
+            (user, synced_at, playlists, albums, artists, recent, mixes, liked)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let (user, playlists, albums, artists, recent, mixes, liked) = task.await;
+            let (user, synced_at, playlists, albums, artists, recent, mixes, liked) = task.await;
             this.update(cx, |this, cx| {
                 if this.library.seq != seq {
                     return;
                 }
                 let mut errors: Vec<(&'static str, anyhow::Error)> = Vec::new();
                 let lib = &mut this.library;
-                if let Some(user) = user {
-                    lib.user = Some(user);
-                }
+                let me_problem = match user {
+                    Ok(user) => {
+                        lib.user = Some(user);
+                        None
+                    }
+                    Err(e) => Some(Problem::classify(&e)),
+                };
                 match playlists {
                     Ok(p) => lib.playlists = p,
                     Err(e) => errors.push(("playlists", e)),
@@ -414,6 +425,16 @@ impl MarkifyApp {
                 }
                 lib.problem = errors.first().map(|(_, e)| Problem::classify(e));
                 lib.failed = errors.iter().map(|(what, _)| *what).collect();
+                // Everything came from the mirror, but Spotify itself is out
+                // of reach: keep the library, say so, and keep trying
+                lib.cached_since = None;
+                if lib.problem.is_none() {
+                    if let (Some(p @ (Problem::Offline | Problem::RateLimited(_))), Some(at)) = (me_problem, synced_at) {
+                        log::info!("library: showing the mirror ({})", p.title());
+                        lib.problem = Some(p);
+                        lib.cached_since = Some(at);
+                    }
+                }
                 lib.loaded = true;
                 let retry = lib.problem.as_ref().and_then(Problem::retry_in);
                 if more_liked {
