@@ -129,6 +129,7 @@ pub struct Live {
     sp: Spclient,
     meta: Metadata,
     pathfinder: Pathfinder,
+    tokens: Arc<dyn TokenSource>,
     me: Arc<Mutex<Option<User>>>,
     covers: Arc<covers::CoverCache>,
 }
@@ -144,7 +145,8 @@ impl Live {
         let sp = Spclient::new(session.clone());
         Live {
             meta: Metadata::new(sp.clone()),
-            pathfinder: Pathfinder::new(sp.clone(), tokens),
+            pathfinder: Pathfinder::new(sp.clone(), tokens.clone()),
+            tokens,
             sp,
             session,
             me: Arc::new(Mutex::new(None)),
@@ -171,6 +173,22 @@ impl Live {
             self.covers.put(uri, &cover);
         }
         Ok(cover)
+    }
+
+    /// What the account is playing, on any device: the Web API's
+    /// `GET /me/player` (`path` with its query), answered as is (204 when
+    /// nothing plays, 429 with `Retry-After`). Read-only. A 401 drops the
+    /// token and asks once more with a fresh one.
+    pub fn player_state(&self, path: &str) -> Result<http::Response> {
+        if !path.starts_with("/me/player") {
+            return Err(anyhow!("player_state reads /me/player only"));
+        }
+        let mut res = self.sp.web_api_get(path, &self.tokens.token()?)?;
+        if res.status == 401 {
+            self.tokens.invalidate();
+            res = self.sp.web_api_get(path, &self.tokens.token()?)?;
+        }
+        Ok(res)
     }
 
     pub fn spclient(&self) -> &Spclient {

@@ -209,6 +209,38 @@ impl Spclient {
     }
 }
 
+impl Spclient {
+    /// GET a public Web API path (`/me/player?…`, relative to
+    /// [`WEB_API`]) with the session's token, the way the web player asks:
+    /// with a client token. GET only. The status comes back as is (a 204,
+    /// a 429 and its `Retry-After`).
+    pub fn web_api_get(&self, path: &str, token: &str) -> Result<super::http::Response> {
+        if !path.starts_with('/') {
+            return Err(anyhow!("a Web API path starts with /"));
+        }
+        self.session.ensure_connected()?;
+        let s = self.session.librespot();
+        let auth = format!("Bearer {token}");
+        let uri = format!("{WEB_API}{path}");
+        self.session.block_on(async move {
+            let sp = s.spclient();
+            let client_token = sp.client_token().await.map_err(|e| anyhow!("client token: {e}"))?;
+            let req = http::Request::builder()
+                .method(http::Method::GET)
+                .uri(uri)
+                .header(http::header::AUTHORIZATION, auth)
+                .header("client-token", client_token)
+                .header(http::header::ACCEPT, "application/json")
+                .header("app-platform", "WebPlayer")
+                .body(bytes::Bytes::new())?;
+            response(&s, req).await
+        })
+    }
+}
+
+/// The public Web API
+pub const WEB_API: &str = "https://api.spotify.com/v1";
+
 /// The web player's GraphQL endpoint
 pub const PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 

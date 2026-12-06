@@ -91,6 +91,15 @@ impl PlayerState {
         }
     }
 
+    /// The same state with its position set: `position_ms` at `at`, run
+    /// forward from there while playing. For drawing playback the player
+    /// doesn't own (another device's).
+    pub fn with_position(mut self, position_ms: u32, at: Instant) -> PlayerState {
+        self.position_ms = position_ms;
+        self.at = Some(at);
+        self
+    }
+
     pub fn fraction(&self) -> f32 {
         match &self.track {
             Some(t) if t.duration_ms > 0 => self.position_ms() as f32 / t.duration_ms as f32,
