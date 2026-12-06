@@ -202,6 +202,15 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             hover: Paint { bg: Slot::Set(veil(HOVER).into()), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
             ..ButtonLook::INHERIT
         },
+        // row_action: a verb that appears on row hover; text size and colour
+        // from the row unless the wrapper lights it
+        row_action: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+            pad_x: Slot::Set(BUTTON_PAD),
+            radius: Slot::Set(7.),
+            hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(ACCENT)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
     });
     t
 }
@@ -211,12 +220,13 @@ pub fn kiln_theme() -> kiln_ui::Theme {
 #[derive(Clone, Copy, Debug)]
 pub struct HearthButtons {
     pub text_action: kiln_ui::ButtonLook,
+    pub row_action: kiln_ui::ButtonLook,
 }
 
 impl kiln_ui::theme::Look for HearthButtons {
     fn from_tokens(t: &kiln_ui::Theme) -> Self {
         let ghost = kiln_ui::ButtonLooks::from_tokens(t).ghost;
-        HearthButtons { text_action: ghost }
+        HearthButtons { text_action: ghost, row_action: ghost }
     }
 }
 

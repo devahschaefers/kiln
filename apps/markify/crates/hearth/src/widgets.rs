@@ -80,22 +80,16 @@ pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, acc
 }
 
 /// A verb under the cursor; appears on row hover in place of the date
-pub fn row_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .h(px(BUTTON_SMALL))
-        .rounded(px(7.))
-        .px(px(BUTTON_PAD))
-        .cursor_pointer()
-        .when(accent, |d| d.text_color(c(ACCENT)))
-        .hover(|s| s.bg(c(LINE_STRONG)).text_color(c(ACCENT)))
+/// (Its look is `HearthButtons::row_action` in the theme's `kiln_theme()`.)
+pub fn row_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent: bool, on_click: OnClick) -> Button {
+    Button::new(id, label)
+        .variant(ButtonVariant::Themed(|t| t.look::<HearthButtons>().row_action))
+        .when(accent, |b| b.text_color(c(ACCENT)))
+        // The row under it has its own click
         .on_click(move |ev, window, cx| {
             cx.stop_propagation();
             on_click(ev, window, cx)
         })
-        .child(label.into())
 }
 
 /// A popover panel that scrolls rather than running off a short window
