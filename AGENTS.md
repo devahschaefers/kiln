@@ -1,0 +1,25 @@
+# Working on Kiln
+
+Kiln holds Flint (`apps/flint`) and Markify (`apps/markify`) plus shared crates (`crates/`).
+It is local only. The GitHub repos devahschaefers/flint and devahschaefers/markify are still
+where the apps are developed; `script/sync` brings their commits in (SYNC.md).
+
+## Hard rules
+- Never push anywhere, and never create a GitHub repo, without the owner saying so. The
+  `flint` and `markify` remotes have their push URLs disabled on purpose.
+- Each app's own AGENTS.md, CLAUDE.md, README.md, ISSUES.md and TODO.md bind you when you touch
+  that app. In short:
+  - Markify: never set `MARKIFY_AUDIO`; never launch the installed app; never touch the owner's
+    playback, queue, volume, devices or library; `MARKIFY_NO_SYNC=1` on every live run (prefer
+    `MARKIFY_FIXTURE=1`); never print or copy credentials; quit every process you start.
+  - Flint: only a demo mailbox (`FLINT_DB`), never the real one; one instance at a time; quit
+    what you launch.
+- Don't edit the separate checkouts `~/Dev/Flint` or `~/Dev/markify`: other agents use them.
+- Worktrees go in `~/Dev/.worktrees/Kiln/<branch>` (NVMe). On lemonstuff `~/.worktrees` and
+  `~/.cache` are on the spinning disk. Target dirs go on NVMe too.
+- Shared crates hold no app's look: no Flint or Markify colours or sizes. Apps install their
+  theme once at startup.
+- Every step lands on `main` only after an independent verifier: both apps build, `cargo test`
+  and `cargo clippy` pass in each app workspace and in `crates/`, and renders are unchanged
+  unless the change was meant to show.
+- Commit small and often.
