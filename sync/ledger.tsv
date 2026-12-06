@@ -37,3 +37,5 @@ markify	crates/markify-core/src/api/http.rs	kiln-net::client	Ureq is now a kiln_
 markify	crates/markify-lyrics/src/source.rs	kiln-net::client	only Ureq: now a kiln_net::Client (5 s connect, 12 s, MAX_BODY + 1, statuses as replies); the Http trait, "GET failed:" wording and every source stay here
 markify	crates/markify-core/src/artwork.rs	kiln-net::client	only fetch_http's agent: a kiln_net::Client (20 s, 8 MiB, status_as_error); the cache stays here
 markify	crates/markify-core/src/soloist/process.rs	kiln-net::client	only install_official's download: kiln_net::Client::stream (no timeout, status_as_error); the rest stays here
+flint	crates/flint/src/http.rs	kiln-net::client	only the agent and the GET: a kiln_net::Client (20 s, 16 MiB, ureq's UA, web_only, statuses as responses); the GPUI HttpClient impl and its thread per request stay here
+flint	crates/flint/src/images.rs	kiln-net::client	only the agent and get(): a kiln_net::Client (15 s, 16 MiB, status_as_error); the cache, its folders and fetch loop stay here
