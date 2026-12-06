@@ -289,6 +289,6 @@ fn with_key(button: Stateful<Div>, key: &'static str) -> Div {
 /// The same for a glyph button: the key sits as far from the glyph as it
 /// does from a word in `with_key`
 fn glyph_with_key(button: Stateful<Div>, key: &'static str) -> Div {
-    let inset = (BUTTON_SMALL - PILL_GLYPH) / 2.;
+    let inset = (PILL_ICON - PILL_GLYPH) / 2.;
     div().flex().flex_none().items_center().child(button).child(key_hint(key).ml(px(BUTTON_PAD - 6. - inset)))
 }

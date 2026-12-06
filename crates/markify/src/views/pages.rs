@@ -37,8 +37,17 @@ pub struct Card {
 
 pub const CARD_GROUP: &str = "card";
 
-/// The queue glyphs in a card's hover strip
+/// The queue glyphs in a compact card's hover strip (the artist page's
+/// liked songs); the grid and tiles use a row's glyph
+#[allow(dead_code)]
 const CARD_GLYPH: f32 = 14.;
+/// A grid card's queue glyph buttons: as tall as the subtitle line and the
+/// card padding under it allow, around a row's glyph
+const GRID_ICON: f32 = 30.;
+/// A tile's padding, and the air right of its hover glyphs
+const TILE_PAD: f32 = 8.;
+/// The fade before a tile's hover glyphs, where a long title gives way
+const TILE_FADE: f32 = 24.;
 
 /// What a card opens and queues: a page, or an artist's liked songs (which
 /// open their own page, `Route::ArtistLiked`)
@@ -244,24 +253,26 @@ impl MarkifyApp {
                     }
                 }));
             // Hover: the subtitle line gives way to the queue verbs, as
-            // glyphs; the first glyph lines up with the title's left edge
+            // glyphs; the first glyph lines up with the title's left edge.
+            // The strip sits low, in the card's padding, so its grounds
+            // stay clear of the title
             let (next_route, last_route) = (route.clone(), route.clone());
             let verbs = div()
                 .absolute()
                 .left(px(CARD_GAP / 2.))
                 .right(px(CARD_GAP / 2.))
-                .bottom(px(CARD_GAP / 2. - 2.))
-                .h(px(22.))
+                .bottom(px(CARD_GAP / 2. - 8.))
+                .h(px(GRID_ICON))
                 .bg(c(ROW))
                 .flex()
                 .items_center()
-                .gap(px(2.))
+                .gap(px(ROW_ICONS_GAP))
                 .when(card.round, |d| d.justify_center())
                 .invisible()
                 .group_hover(CARD_GROUP, |s| s.visible())
                 .child(
-                    glyph_button((id, 20_000 + i), PLAY_NEXT_ICON, 22., CARD_GLYPH)
-                        .when(!card.round, |d| d.ml(px(-(22. - CARD_GLYPH) / 2.)))
+                    glyph_button((id, 20_000 + i), PLAY_NEXT_ICON, GRID_ICON, ROW_ICON_GLYPH)
+                        .when(!card.round, |d| d.ml(px(-(GRID_ICON - ROW_ICON_GLYPH) / 2.)))
                         .tooltip(tip("Play next  ⌥↩"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -269,7 +280,7 @@ impl MarkifyApp {
                         })),
                 )
                 .child(
-                    glyph_button((id, 30_000 + i), ADD_TO_QUEUE_ICON, 22., CARD_GLYPH)
+                    glyph_button((id, 30_000 + i), ADD_TO_QUEUE_ICON, GRID_ICON, ROW_ICON_GLYPH)
                         .tooltip(tip("Add to queue  ⇧↩"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -325,7 +336,7 @@ impl MarkifyApp {
                     .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
                     .w(px(tile_w))
                     .h(px(64.))
-                    .p(px(8.))
+                    .p(px(TILE_PAD))
                     .flex()
                     .items_center()
                     .gap(px(12.))
@@ -350,37 +361,46 @@ impl MarkifyApp {
                             .min_w_0()
                             .gap(px(2.))
                             .child(div().truncate().text_size(px(13.5)).text_color(c(STRONG)).child(card.title))
+                            .child(div().truncate().text_size(px(12.)).line_height(px(17.)).text_color(c(META)).child(card.subtitle)),
+                    )
+                    // Hover: the queue verbs on the tile's right, centred, a
+                    // row's size. The title and subtitle stay; a long one
+                    // fades out under the glyphs
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .pl(px(TILE_FADE))
+                            .pr(px(TILE_PAD))
+                            .rounded_r(px(8.))
+                            .bg(linear_gradient(
+                                90.,
+                                linear_color_stop(ca(ROW, 0.), 0.),
+                                linear_color_stop(c(ROW), TILE_FADE / (TILE_FADE + ROW_VERBS_W + TILE_PAD)),
+                            ))
+                            .flex()
+                            .items_center()
+                            .invisible()
+                            .group_hover(CARD_GROUP, |s| s.visible())
                             .child(
-                                div()
-                                    .relative()
-                                    .h(px(17.))
-                                    .child(div().truncate().text_size(px(12.)).text_color(c(META)).group_hover(CARD_GROUP, |s| s.invisible()).child(card.subtitle))
+                                row_verbs()
                                     .child(
-                                        div()
-                                            .absolute()
-                                            .inset_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(2.))
-                                            .ml(px(-(20. - CARD_GLYPH) / 2.))
-                                            .invisible()
-                                            .group_hover(CARD_GROUP, |s| s.visible())
-                                            .child(
-                                                glyph_button((id, 10_000 + i), PLAY_NEXT_ICON, 20., CARD_GLYPH)
-                                                    .tooltip(tip("Play next  ⌥↩"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.place_collection(next_route.clone(), Placement::Next, cx)
-                                                    })),
-                                            )
-                                            .child(
-                                                glyph_button((id, 20_000 + i), ADD_TO_QUEUE_ICON, 20., CARD_GLYPH)
-                                                    .tooltip(tip("Add to queue  ⇧↩"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.place_collection(last_route.clone(), Placement::Last, cx)
-                                                    })),
-                                            ),
+                                        row_icon_button((id, 10_000 + i), PLAY_NEXT_ICON)
+                                            .tooltip(tip("Play next  ⌥↩"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.place_collection(next_route.clone(), Placement::Next, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        row_icon_button((id, 20_000 + i), ADD_TO_QUEUE_ICON)
+                                            .tooltip(tip("Add to queue  ⇧↩"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.place_collection(last_route.clone(), Placement::Last, cx)
+                                            })),
                                     ),
                             ),
                     )
@@ -456,8 +476,8 @@ impl MarkifyApp {
                     verb(ADD_TO_QUEUE_ICON, "Add to queue  ⇧↩", 1_000_001, Placement::Last, cx),
                 ]
             } else {
-                // Say why it's grey, in the duration's place (which the
-                // verbs are pulled past by their inset)
+                // Say why it's grey, where the verbs would be, as far from
+                // the duration as their glyphs
                 vec![div().pr(px(ROW_ICON_INSET)).text_size(px(12.5)).text_color(c(META)).whitespace_nowrap().child("Not available").into_any_element()]
             };
             let artist_marks = word_marks(&words, &artists);

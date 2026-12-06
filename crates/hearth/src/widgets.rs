@@ -306,8 +306,8 @@ pub fn pill_icon_button(id: impl Into<ElementId>, icon: &'static str, primary: b
         .flex()
         .items_center()
         .justify_center()
-        .size(px(BUTTON_SMALL))
-        .rounded(px(7.))
+        .size(px(PILL_ICON))
+        .rounded(px(8.))
         .my(px(-4.))
         .cursor_pointer()
         .hover(|s| s.bg(c(BUTTON_HOVER)))
@@ -322,8 +322,10 @@ pub fn pill_icon_button(id: impl Into<ElementId>, icon: &'static str, primary: b
         )
 }
 
-/// The glyph inside a `pill_icon_button`
-pub const PILL_GLYPH: f32 = 16.;
+/// A `pill_icon_button`'s box (the hit target; it sets the pill's height)
+/// and the glyph inside it, a row glyph's size
+pub const PILL_ICON: f32 = 36.;
+pub const PILL_GLYPH: f32 = 18.;
 const PILL_GLYPH_GROUP: &str = "hearth-pill-glyph";
 
 /// Small in-flight marker (the CSS spinner's stand-in)

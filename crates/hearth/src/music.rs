@@ -44,9 +44,9 @@ pub struct TrackRow {
     pub compact: bool,
     /// Greyed out: not playable in the owner's market
     pub unavailable: bool,
-    /// Glyph verbs (`row_icon_button`s: play next, add to queue) that take
-    /// the duration's place on hover, pulled out by `ROW_ICON_INSET` so the
-    /// last glyph ends where the duration does
+    /// Glyph verbs (`row_icon_button`s: play next, add to queue) that show
+    /// on hover just left of the duration, in space the trail column keeps
+    /// for them, so nothing moves and the duration stays
     pub hover_actions: Vec<AnyElement>,
     /// Play this row: the lead turns into ▶ on hover
     pub on_play: Option<crate::widgets::OnClick>,
@@ -98,9 +98,9 @@ fn marked(text: SharedString, ranges: Vec<std::ops::Range<usize>>, ink: bool) ->
 pub const ROW_GROUP: &str = "track-row";
 
 /// The track list's columns, the same on every page: lead 40, title and
-/// artist half, album half, then a fixed trailing column for the
-/// duration (or, on hover, the verbs)
-pub const TRAIL_W: f32 = 116.;
+/// artist half, album half, then a fixed trailing column for the hover
+/// verbs and the duration (room for "59:59")
+pub const TRAIL_W: f32 = ROW_VERBS_W + ROW_VERBS_GAP + 38.;
 const TITLE_PARTS: f32 = 1.;
 const ALBUM_PARTS: f32 = 1.;
 
@@ -250,36 +250,16 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         d.child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).text_color(c(META)).child(artists_text(row.artists, artist_marks)))
     });
     let has_actions = !row.hover_actions.is_empty();
+    // The verbs hold their place while hidden: hover changes no layout
     let trail = div()
         .flex_none()
         .w(px(TRAIL_W))
-        .relative()
         .flex()
         .items_center()
         .justify_end()
-        .child(
-            div()
-                .text_size(px(13.5))
-                .font_features(tabular())
-                .text_color(c(QUIET))
-                .when(has_actions, |d| d.group_hover(ROW_GROUP, |s| s.invisible()))
-                .child(fmt_duration(row.duration_ms)),
-        )
-        .when(has_actions, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .right(px(-ROW_ICON_INSET))
-                    .top_0()
-                    .bottom_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .invisible()
-                    .group_hover(ROW_GROUP, |s| s.visible())
-                    .children(row.hover_actions),
-            )
-        });
+        .gap(px(ROW_VERBS_GAP))
+        .when(has_actions, |d| d.child(row_verbs().invisible().group_hover(ROW_GROUP, |s| s.visible()).children(row.hover_actions)))
+        .child(div().text_size(px(13.5)).font_features(tabular()).text_color(c(QUIET)).child(fmt_duration(row.duration_ms)));
     let album = row.album.map(|album| match on_album {
         Some(on) => {
             let whole = std::iter::once(0..album.len()).collect();
@@ -331,12 +311,25 @@ pub const PLAY_NEXT_ICON: &str = "icons/list-start.svg";
 /// The glyph for "Add to queue": the back of the queue
 pub const ADD_TO_QUEUE_ICON: &str = "icons/list-end.svg";
 
-/// A row's hover glyph button: its box and the glyph inside it
-pub const ROW_ICON: f32 = 28.;
-pub const ROW_ICON_GLYPH: f32 = 15.;
+/// A row's hover glyph button: its box (the hit target, most of a 56 pt
+/// row's height, a toolbar button's ground on hover) and the glyph inside
+pub const ROW_ICON: f32 = 40.;
+pub const ROW_ICON_GLYPH: f32 = 18.;
 /// The space between a row glyph button's edge and its glyph: pull a run of
 /// them out by this, so the glyphs end on the column edge
 pub const ROW_ICON_INSET: f32 = (ROW_ICON - ROW_ICON_GLYPH) / 2.;
+/// Between two row glyph buttons' grounds
+pub const ROW_ICONS_GAP: f32 = 2.;
+/// A run of two row glyph buttons (play next, add to queue)
+pub const ROW_VERBS_W: f32 = 2. * ROW_ICON + ROW_ICONS_GAP;
+/// Between the run's last ground and the text after it (a row's duration or
+/// count): with the glyph's inset, about a row's gap of air
+pub const ROW_VERBS_GAP: f32 = 4.;
+
+/// The run that holds a row's glyph buttons, as wide as two of them
+pub fn row_verbs() -> Div {
+    div().flex_none().w(px(ROW_VERBS_W)).flex().items_center().justify_end().gap(px(ROW_ICONS_GAP))
+}
 
 const GLYPH_GROUP: &str = "hearth-glyph-button";
 

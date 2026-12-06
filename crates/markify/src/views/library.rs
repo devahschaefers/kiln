@@ -12,7 +12,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use hearth::art::{artist_picture, artwork};
-use hearth::music::{row_icon_button, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_ICON_INSET};
+use hearth::music::{row_icon_button, row_verbs, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_VERBS_GAP};
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
@@ -441,40 +441,36 @@ impl MarkifyApp {
                             .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child(card.title))
                             .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(card.subtitle)),
                     )
-                    // The sort's value at rest; the queue verbs in its place on hover
+                    // The queue verbs on hover, just left of the sort's value,
+                    // which stays; they hold their place while hidden
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(13.))
-                            .text_color(c(META))
-                            .group_hover(CARD_GROUP, |s| s.invisible())
-                            .child(trail),
-                    )
-                    .child(
-                        // Pulled out by the glyphs' inset, so the last glyph
-                        // ends where the trailing text does
-                        trailing_actions()
-                            .mr(px(-ROW_ICON_INSET))
-                            .absolute()
-                            .right(px(10.))
-                            .invisible()
-                            .group_hover(CARD_GROUP, |s| s.visible())
+                            .flex()
+                            .items_center()
+                            .gap(px(ROW_VERBS_GAP))
                             .child(
-                                row_icon_button(("lib-next", i), PLAY_NEXT_ICON)
-                                    .tooltip(tip("Play next  ⌥↩"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.place_collection(next_route.clone(), Placement::Next, cx)
-                                    })),
+                                row_verbs()
+                                    .invisible()
+                                    .group_hover(CARD_GROUP, |s| s.visible())
+                                    .child(
+                                        row_icon_button(("lib-next", i), PLAY_NEXT_ICON)
+                                            .tooltip(tip("Play next  ⌥↩"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.place_collection(next_route.clone(), Placement::Next, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        row_icon_button(("lib-queue", i), ADD_TO_QUEUE_ICON)
+                                            .tooltip(tip("Add to queue  ⇧↩"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.place_collection(last_route.clone(), Placement::Last, cx)
+                                            })),
+                                    ),
                             )
-                            .child(
-                                row_icon_button(("lib-queue", i), ADD_TO_QUEUE_ICON)
-                                    .tooltip(tip("Add to queue  ⇧↩"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.place_collection(last_route.clone(), Placement::Last, cx)
-                                    })),
-                            ),
+                            .child(div().flex_none().text_size(px(13.)).text_color(c(META)).child(trail)),
                     )
                     .into_any_element(),
             );
