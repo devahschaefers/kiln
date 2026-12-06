@@ -20,7 +20,8 @@ tools/linux-render/baseline.sh <main worktree> --record     # (re)store the base
 tools/linux-render/compare.py a.png b.png [--diff d.png | --no-diff] [--mask x,y,w,h] [--tolerance N]
 ```
 
-- Steps: Markify takes `MARKIFY_OPEN` steps (`crates/markify/src/dev.rs`), with
+- Steps: Markify takes `MARKIFY_OPEN` steps (its own in `crates/markify/src/dev.rs`; the runner
+  and `wait`, `quit`, `scrollbench`, `mouse`, `click`, `pointer`, `keys` in `crates/kiln-dev`), with
   `MARKIFY_FIXTURE=1 MARKIFY_NO_SYNC=1 MARKIFY_HOUR=21` always set and `MARKIFY_AUDIO`
   refused. Flint takes one `FLINT_OPEN` step (`crates/flint/src/dev.rs`, debug builds) or
   `list`, on a demo mailbox seeded fresh per run (`FLINT_DB`, never the real store).
