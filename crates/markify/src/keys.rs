@@ -495,6 +495,13 @@ impl MarkifyApp {
             if this.stand_down(w, cx) || this.lyrics_open {
                 return;
             }
+            // From a drawer over the page, back to the page: the drawer shuts
+            if this.queue_open && this.area == Area::Queue && this.frame().queue_over {
+                this.queue_open = false;
+                this.area = Area::Page;
+                cx.notify();
+                return;
+            }
             // Shut: tab opens it and goes there (as q does)
             if !this.queue_open {
                 this.queue_open = true;
@@ -675,10 +682,13 @@ impl MarkifyApp {
             self.close_lyrics(cx);
             return;
         }
-        if matches!(self.route, Route::Library(_)) && self.clear_library_filter(window, cx) {
+        // A drawer over the page comes before the page's own filter
+        let drawer = self.queue_open && self.frame().queue_over;
+        if !drawer && matches!(self.route, Route::Library(_)) && self.clear_library_filter(window, cx) {
             return;
         }
-        if self.queue_open && self.area == Area::Queue {
+        // (A drawer closes however it was opened)
+        if self.queue_open && (self.area == Area::Queue || drawer) {
             self.queue_open = false;
             self.area = Area::Page;
             cx.notify();

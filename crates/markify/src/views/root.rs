@@ -106,6 +106,14 @@ impl Render for MarkifyApp {
         hearth::zoom::set_window(self.viewport.width.into(), self.viewport.height.into(), window.scale_factor());
         let frame = self.frame();
         self.drop_hidden_focus(window, cx);
+        // A queue lying over the page as a drawer has the keyboard, however
+        // it was opened: the page under it is out of reach
+        if self.queue_open && frame.queue_over && self.area != Area::Queue && !self.lyrics_open {
+            self.area = Area::Queue;
+            if self.queue_sel.cursor.is_none() && !self.now.upcoming.is_empty() {
+                self.queue_sel.single(0);
+            }
+        }
         if self.dev_open.is_some() {
             self.dev_open_pending(window, cx);
         }
@@ -129,12 +137,27 @@ impl Render for MarkifyApp {
             let page = self.render_page(window, cx);
             let mini_t = self.mini_header_t();
             let queue = self.queue_open.then(|| hearth::zoom::scoped(frame.queue_zoom, || self.render_queue(cx)));
-            // Where the page would be too narrow beside it, the queue lies over it
-            let queue = queue.map(|q| if frame.queue_over { {
-                    // A drawer over the page: its edge casts a shadow on it
+            // Where the page would be too narrow beside it, the queue lies
+            // over it as a drawer: the page and sidebar dim under it, a click
+            // on them closes it, and nothing under it takes the pointer
+            let drawer = frame.queue_over;
+            let queue = queue.map(|q| if drawer { {
                     let shadow = BoxShadow { color: hsla(0., 0., 0., 0.6), offset: point(px(-12.), px(0.)), blur_radius: px(48.), spread_radius: px(4.), inset: false };
-                    div().absolute().top_0().bottom_0().right_0().bg(c(BG)).border_l_1().border_color(c(EDGE)).shadow(vec![shadow]).child(q).into_any_element()
+                    div().id("queue-drawer").absolute().top_0().bottom_0().right_0().occlude().bg(c(BG)).border_l_1().border_color(c(EDGE)).shadow(vec![shadow]).child(q).into_any_element()
                 } } else { q });
+            let dim = (self.queue_open && drawer).then(|| {
+                div()
+                    .id("queue-drawer-dim")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(hsla(0., 0., 0., 0.45))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.queue_open = false;
+                        this.area = Area::Page;
+                        cx.notify();
+                    }))
+            });
             let selection = self.render_selection_bar(cx);
             page_toast_bottom = Some(if selection.is_some() { 16. + 46. + 10. } else { 16. });
             div()
@@ -177,6 +200,7 @@ impl Render for MarkifyApp {
                         .children(selection)
                         .children(self.dev_drag.clone().map(|d| div().absolute().top(px(260.)).left(px(420.)).child(d))),
                 )
+                .children(dim)
                 .children(queue)
                 .into_any_element()
         };
@@ -210,7 +234,8 @@ impl Render for MarkifyApp {
         };
         let menu = self.render_context_menu(cx);
         let palette = self.render_palette(cx);
-        let nav = if self.lyrics_open || np_open { None } else { self.render_page_nav(cx) };
+        // (Not over a dimmed page, under the queue's drawer)
+        let nav = if self.lyrics_open || np_open || (self.queue_open && frame.queue_over) { None } else { self.render_page_nav(cx) };
         let now_playing = self.render_now_playing(window, cx);
         self.now_playing_actions(self.register_actions(root, cx), cx)
             // A slider being dragged follows the pointer anywhere in the window
@@ -1101,6 +1126,9 @@ impl MarkifyApp {
                 transport_button("bar-queue", "icons/list-music.svg", 32., self.queue_open || self.queue_spring.is_some())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.queue_open = !this.queue_open;
+                        if !this.queue_open {
+                            this.area = Area::Page;
+                        }
                         cx.notify();
                     }))
                     // Songs dragged here: the button lights, the panel springs
