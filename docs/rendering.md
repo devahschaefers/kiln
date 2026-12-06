@@ -23,8 +23,8 @@ the SHA it built (`render: wrote … (…, <ref>@<sha> <screen>)`) on stderr.
 
 The screen is 5120x3200 device pixels at 2x, so a window is at most 2560x1600 points: a
 taller `MARKIFY_SIZE` is cut to fit. `MARKIFY_ZOOM=<factor>` (or the step `zoom:<factor>`)
-sets the interface zoom; the app applies only as much as the window carries (see
-`hearth::zoom`), so 300% shows in full only from 2700x1800 points, past this screen.
+sets the interface zoom, 50–300% (`hearth::zoom`). Lavapipe can't finish the lyrics page's
+fade-in at 2560x1600; render that one with `RENDER_VK=nvidia`.
 
 Exit codes: 2 usage, 3 ref not on origin (push first), 4 build failed (the error lines are
 printed), 5 Xvfb or Vulkan, 6 the app crashed, timed out or drew a blank frame, 7 waited too
