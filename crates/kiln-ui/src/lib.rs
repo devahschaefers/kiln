@@ -7,6 +7,7 @@
 //! - [`zoom`]: the process-wide interface zoom and the `px` every view sizes with.
 //! - [`theme`]: tokens, per-component looks, install and read.
 //! - [`button`]: the button family.
+//! - [`assets`]: an app's bundled files in front of GPUI Kit's icons.
 
 pub mod button;
 pub mod theme;
@@ -18,3 +19,5 @@ pub use zoom::px;
 
 #[cfg(test)]
 mod tests;
+
+pub mod assets;

@@ -34,7 +34,7 @@ fn main() {
 
     let start = session::start();
 
-    gpui_kit::application().with_assets(hearth::assets::Assets).run(move |cx: &mut App| {
+    gpui_kit::application().with_assets(hearth::assets::ASSETS).run(move |cx: &mut App| {
         gpui_kit::init(cx);
         kiln_ui::install(hearth::theme::kiln_theme(), cx);
         // Dev runs: carets a capture can always see

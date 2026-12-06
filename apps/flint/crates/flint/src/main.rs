@@ -46,7 +46,7 @@ fn main() {
     prefetch::start(engine.clone());
 
     gpui_kit::application()
-        .with_assets(assets::Assets)
+        .with_assets(assets::ASSETS)
         .with_http_client(std::sync::Arc::new(http::ImageFetcher::new()))
         .run(move |cx: &mut App| {
         gpui_kit::init(cx);
