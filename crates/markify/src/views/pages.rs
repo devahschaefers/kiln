@@ -1736,18 +1736,16 @@ mod tests {
     }
 
     #[test]
-    fn zoomed_in_the_header_keeps_near_its_share_of_the_window() {
+    fn zoomed_in_the_header_keeps_to_its_share_of_the_window() {
         use super::header_shape;
         for (w, h) in [(1440., 900.), (900., 1400.), (900., 600.)] {
             for zoom in hearth::zoom::STEPS {
                 let content = crate::views::root::frame_layout(w, h, zoom, false).content;
                 let s = header_shape(content, h, zoom);
                 let at = format!("{w}×{h} at {zoom}");
-                // Art and title, in window points, past their share only
-                // by the square root of the rest of the zoom
-                let past = 3f32.sqrt();
-                assert!(s.art * zoom <= (h * 0.3).max(200.) * past + 0.5, "{at}: art {}", s.art);
-                assert!(s.title * zoom <= (h * 0.08).max(40.) * past + 0.01, "{at}: title {}", s.title);
+                // Art and title, in window points, within their share
+                assert!(s.art * zoom <= (h * 0.3).max(200.) + 0.5, "{at}: art {}", s.art);
+                assert!(s.title * zoom <= (h * 0.08).max(40.) + 0.01, "{at}: title {}", s.title);
                 // The art fits the page, and the title has room
                 assert!(s.art <= content && s.text >= 120., "{at}: {s:?} in {content}");
             }

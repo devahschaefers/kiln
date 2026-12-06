@@ -396,7 +396,7 @@ const MAX_SIZE_SHARE: f32 = 0.1;
 /// How much of the interface zoom `zoom` the words take in an area this
 /// big: all of it, until the column would hold fewer than [`MIN_EMS`] or a
 /// line would stand taller than [`MAX_SIZE_SHARE`] of the page, and past
-/// that the square root of the rest (`hearth::zoom::cap`), so lines wrap
+/// that the square root of the rest (`hearth::zoom::soft_cap`), so lines wrap
 /// more but every step still makes them bigger. Zooming out always applies.
 pub fn lyric_zoom(zoom: f32, width: f32, height: f32, duet: bool, synced: bool, reach: f32) -> f32 {
     let (margin, cover) = proportions(width, height, duet);
@@ -404,7 +404,7 @@ pub fn lyric_zoom(zoom: f32, width: f32, height: f32, duet: bool, synced: bool, 
     // has taken up the slack
     let room = width - margin - margin.max(reach) - cover.map(|(c, gap)| c + gap).unwrap_or(0.0);
     let room = room * if duet && synced { DUET_SHARE } else { 1.0 };
-    hearth::zoom::cap(zoom, base_size(width, height, synced), (room / MIN_EMS).min(height * MAX_SIZE_SHARE))
+    hearth::zoom::soft_cap(zoom, base_size(width, height, synced), (room / MIN_EMS).min(height * MAX_SIZE_SHARE))
 }
 
 /// How the page is divided: where the text may go, and where the cover
