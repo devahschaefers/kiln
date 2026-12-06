@@ -49,7 +49,11 @@ fi
 
 # Render into a unique file on the remote side, copy it back, then delete it
 remote_home=${MARKIFY_RENDER_HOME:-.local/share/markify-render}
-remote_home=${remote_home#\~/}
+# (as render.sh takes it: ~ or ~/… is the remote home, which ssh starts in)
+case $remote_home in
+    '~') remote_home=. ;;
+    '~/'*) remote_home=${remote_home#\~/} ;;
+esac
 remote_out="$remote_home/out/shot-$(date +%s)-$$-$RANDOM.png"
 mkdir -p "$(dirname "$out")"
 # The renderer's knobs don't cross ssh on their own: set them on the remote command
