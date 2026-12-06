@@ -580,7 +580,13 @@ impl MarkifyApp {
         }
     }
 
+    /// The palette, at a zoom that keeps its 600 pt panel inside the window
     pub fn render_palette(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let zoom = hearth::zoom::capped(600. + 2. * 24., self.viewport.width.into());
+        hearth::zoom::scoped(zoom, || self.render_palette_at(cx))
+    }
+
+    fn render_palette_at(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette.as_ref()?;
         let input = p.input.clone();
         let caret = p.caret.clone();

@@ -295,8 +295,11 @@ impl MarkifyApp {
             .tooltip(tip("Search your library  ⇧⌘F"))
             .on_click(cx.listener(|this, _, window, cx| this.focus_library_search(window, cx)))
             .child(svg().path("icons/search.svg").size(px(15.)).text_color(c(QUIET)));
+        // Where the page is too narrow for one line (a small window, the
+        // queue open, zoomed in) the controls go under the tabs, and wrap
         let controls = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(8.))
             .child(filter)
@@ -315,6 +318,7 @@ impl MarkifyApp {
                 .mt(px(18.))
                 .mb(px(10.))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(6.))
                 .child(tab_button("lib-playlists", "Playlists", LibraryTab::Playlists, cx))
