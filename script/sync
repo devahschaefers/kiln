@@ -38,8 +38,19 @@ ledger_hits() {
   while IFS=$'\t' read -r path module; do
     local log
     log=$(git log --format='    %h %s' "$range" -- "$path" 2>/dev/null || true)
-    [ -n "$log" ] && printf '  %s  (extracted to %s)\n%s\n' "$path" "$module" "$log"
+    # An `if`, not `[ … ] &&`: a false test as the loop's last command would make the
+    # function fail, and `set -e` would end the script silently (verifier, extract-1)
+    if [ -n "$log" ]; then printf '  %s  (extracted to %s)\n%s\n' "$path" "$module" "$log"; fi
   done
+  return 0
+}
+
+# Record upstream changes to extracted files so a port isn't forgotten (also on conflicts)
+note_pending() {
+  local app=$1 up=$2 hits=$3
+  mkdir -p sync/pending
+  { echo "# $app sync to $up on $(date -u +%F): port these upstream changes into the shared crates"; echo "$hits"; } \
+    > "sync/pending/$app-$up.md"
 }
 
 status=0
@@ -72,16 +83,19 @@ for app in "${apps[@]}"; do
     else
       echo "$app: CONFLICT. The merge is left in progress. Conflicted files:"
       echo "$conflicted" | sed 's/^/  /'
+      if [ -n "$hits" ]; then
+        note_pending "$app" "$up" "$hits"
+        echo "Wrote sync/pending/$app-$up.md (it goes into the merge commit)."
+      fi
       echo "Resolve per SYNC.md (port upstream's change into the shared crate, keep the app's"
       echo "thin re-export), then: git add -A && git commit --no-edit   (or: git merge --abort)"
+      echo "Apps after $app in this run were not synced; run script/sync again afterwards."
       status=1
       break
     fi
   fi
   if [ -n "$hits" ]; then
-    mkdir -p sync/pending
-    { echo "# $app sync to $up on $(date -u +%F): port these upstream changes into the shared crates"; echo "$hits"; } \
-      > "sync/pending/$app-$up.md"
+    note_pending "$app" "$up" "$hits"
     git add sync/pending && git commit --quiet -m "Sync $app: note upstream changes to extracted files ($up)"
     echo "$app: wrote sync/pending/$app-$up.md"
   fi

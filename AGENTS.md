@@ -17,6 +17,11 @@ where the apps are developed; `script/sync` brings their commits in (SYNC.md).
 - Don't edit the separate checkouts `~/Dev/Flint` or `~/Dev/markify`: other agents use them.
 - Worktrees go in `~/Dev/.worktrees/Kiln/<branch>` (NVMe). On lemonstuff `~/.worktrees` and
   `~/.cache` are on the spinning disk. Target dirs go on NVMe too.
+- Disk (lemonstuff NVMe is shared and tight): one cargo target per app workspace, shared by
+  every worktree: `CARGO_TARGET_DIR=~/Dev/.kiln-target/{flint,markify,crates}`. Never make a
+  per-branch or per-agent target. Build with `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 nice -n 5`.
+  Run `df -h /` before a big build and don't start one if it would leave less than 40 GB free.
+  Keep `~/Dev/.kiln-target` under 25 GB; cold data you must keep goes to `/mnt/hdd/devah-home/`.
 - Shared crates hold no app's look: no Flint or Markify colours or sizes. Apps install their
   theme once at startup.
 - Every step lands on `main` only after an independent verifier: both apps build, `cargo test`
