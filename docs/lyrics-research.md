@@ -52,10 +52,11 @@ own implementation is tuned against.
   three ride the scroll's spring, so a line comes into focus as it arrives.
 - **Handoff.** The next line lights to its unsung tone 250 ms before its first word. Nothing
   in Beautiful Lyrics tells the eye where to go before the line starts.
-- **Word timing for line-timed lyrics.** Beautiful Lyrics sweeps one gradient across a line-timed
-  line at constant speed. Markify estimates when each word is sung (syllables, breaths at commas,
-  the song's own pace; see §3) and fills word by word, with a wider edge and no lift so the
-  page doesn't look surer than it is.
+- **Line-timed lyrics.** Beautiful Lyrics sweeps one gradient across a line-timed line at
+  constant speed. Markify used to estimate each word's time and fill word by word; the owner
+  found that it felt wrong (2026-12-05), so a line-timed line now lights as a whole, on the same
+  spring as any line, and nothing on the page moves at a finer grain than the source timed
+  (see §3).
 - **Position.** Interpolated on a monotonic clock between player reports and eased toward the
   player when they drift apart, so the fill never jumps or runs backwards.
 - **Ground.** Blurred copies of the cover average to mud when the cover has two strong colors.
@@ -92,7 +93,7 @@ own implementation is tuned against.
 | Line alpha by distance, sung | 0.34, 0.30, 0.22, 0.18 |
 | Active line | unsung 0.58, sung 1.0, size 1.04 of resting; far lines 0.97 |
 | Soft focus | 0 for the neighbors, 0.9 pt at two lines, 1.6 at three, 2.4 from four (at 48 pt type) |
-| Fill edge | 0.35 em or 12% of the word, whichever is wider; 0.9 em on estimated lines |
+| Fill edge | 0.35 em or 12% of the word, whichever is wider |
 | Lift | starts 0.010 em low, peaks 0.017 em up at 85%, settles; held letters 1.9 times that |
 | Glow | rings at 0.042, 0.083 and 0.146 em, eight copies each; a word peaks at 35% of a held letter's |
 | Background vocals | 0.72 of the lead size, Medium; resting 0.62 of a lead line, unsung 0.42, sung 0.78 |
@@ -156,21 +157,21 @@ owner opens. Nothing else goes out: no account, no id, a generic `User-Agent`. T
 
 ## 3. Timing when the source only times lines
 
-`markify_lyrics::derive` spreads a line's span over its words:
+No word times are made up. A line the source timed only as a whole keeps no words, and the page
+lights it whole: it comes up to the sung tone on the line's spring at its start (250 ms early,
+like any line) and lets go at its end, while the page scrolls to it as usual. An earlier version
+estimated each word's time from syllables and the song's pace and filled word by word; the owner
+found the made-up sweep felt wrong (2026-12-05), and it was removed.
 
-- A word's weight is its syllable count (vowel groups for Latin script, one per character for
-  CJK and kana) plus a small onset, so short words pass quickly and long ones take their time.
-- A comma, dash or full stop inside the line leaves a breath. The last word is held 1.5× longer.
-- Lines are timed start to next start, so a line before a pause looks slow. The song's median
-  pace (ms per syllable) is the yardstick: a line more than 1.5× slower than the median is sung at
-  about the median pace and the rest of its span is the pause.
-- A pause of 4.5 s or more after the estimated end becomes an interlude (3 s when the times come
-  from the source: shorter gaps made the dots fidget). `♪` lines become interludes directly.
-- A trailing `(…)` on a line becomes a background vocal that follows its lead.
-
-This is an estimate. It is right about order and roughly right about pace, and wrong wherever a
-singer holds a note mid-line or rushes a phrase. The page marks nothing as certain that isn't:
-the fill is soft-edged, and the credit line says when word timing is estimated.
+- Lines are timed start to next start, so a line before an instrumental break would stay lit
+  through the break. The song's median pace (ms per syllable, `derive::median_pace`) is the
+  yardstick: a line more than 1.5× slower than the median is taken to be sung at about the median
+  pace, and when that leaves 4.8 s or more of its span, the line ends there and the rest becomes
+  an interlude. This guesses only where a line ends, never anything inside it.
+- `♪` and empty stamped lines become interludes directly; gaps the source gives (ends, word
+  times) become interludes at 3 s.
+- A trailing `(…)` on a line becomes a background vocal over the same span as its lead.
+- Word times from a source that can't be right (below) are dropped, and that line lights whole.
 
 ## 4. What the live check found
 
@@ -206,7 +207,7 @@ prints counts and shapes only, never text.
   the reader turns that into a background line with the words' own times.
 - Quality varies inside one record. On one track, 2 of 49 lines pinned the first word to the
   line's start and crammed the rest into the last half second, which looks like machine
-  alignment gone wrong. `assemble::plausible` catches that pattern and estimates those lines.
+  alignment gone wrong. `assemble::plausible` catches that pattern and lights those lines whole.
   I could not listen, so nothing here checks the times against the audio.
 - All three word-timed records passed the same-recording check against Spotify's lines. The
   line-timed fourth did not, and Spotify's lines were kept for it.
