@@ -232,6 +232,7 @@ fn limits_and_empty_queries() {
         albums: 1,
         artists: 1,
         playlists: 1,
+        ..Default::default()
     };
     let r = f.lib.search("t", &o).unwrap();
     assert!(
@@ -333,4 +334,73 @@ fn rebuilding_the_index_changes_nothing() {
         names(&before.playlists, |p| &p.name),
         names(&after.playlists, |p| &p.name)
     );
+}
+
+#[test]
+fn library_only_keeps_what_the_owner_saved() {
+    let mut l = FakeLibrary::new("owner", "The Owner");
+    let kept = l.add_artist("Thunder Kept");
+    let passing = l.add_artist("Thunder Passing");
+    let (saved, _) = l.add_album(
+        "Thunder Saved",
+        &[&kept],
+        &[("Thunder One", &[]), ("Thunder Two", &[])],
+        "2010-01-01",
+    );
+    let (_, loose) = l.add_album(
+        "Thunder Loose",
+        &[&passing],
+        &[
+            ("Thunder Liked", &[]),
+            ("Thunder Listed", &[]),
+            ("Thunder Mixed", &[]),
+            ("Thunder Stray", &[]),
+        ],
+        "2011-01-01",
+    );
+    l.save_album(&saved, NOW - 86_400_000);
+    l.follow(&kept);
+    l.like(&loose[0], NOW - 86_400_000);
+    let mine = l.add_playlist("Thunder Mine", "owner", "The Owner");
+    l.playlist_mut(&mine).push(&loose[1], NOW, "owner");
+    // A mix outside the library, with a song only it has
+    let mut mix = l.make_playlist("Thunder Weekly", "spotify", "Spotify");
+    mix.push(&loose[2], NOW, "spotify");
+    let mix_id = mix.id.clone();
+    l.other_playlists.push(mix);
+    l.made_for_you.push(mix_id);
+    l.serve_made_for_you = true;
+    // A song played, never saved
+    l.play(&loose[3], NOW - 3_600_000, None);
+    let api = FakeSpotify::new(l);
+    let mut lib = Library::open_in_memory().unwrap();
+    sync(&mut lib, &api, NOW);
+
+    // Everything the mirror holds is searchable...
+    let all = s(&lib, "thunder");
+    assert!(names(&all.albums, |a| &a.name).contains(&"Thunder Loose".to_string()), "{all:?}");
+    assert!(names(&all.artists, |a| &a.name).contains(&"Thunder Passing".to_string()));
+    // ...but only the library comes back when asked
+    let opts = SearchOptions {
+        tracks: 50,
+        library_only: true,
+        ..Default::default()
+    };
+    let r = lib.search("thunder", &opts).unwrap();
+    let mut tracks = names(&r.tracks, |t| &t.name);
+    tracks.sort();
+    assert_eq!(
+        tracks,
+        ["Thunder Liked", "Thunder Listed", "Thunder One", "Thunder Two"],
+        "liked, in a library playlist, on a saved album"
+    );
+    assert_eq!(names(&r.albums, |a| &a.name), ["Thunder Saved"]);
+    assert_eq!(names(&r.artists, |a| &a.name), ["Thunder Kept"]);
+    assert_eq!(names(&r.playlists, |p| &p.name), ["Thunder Mine"]);
+    // Liked Songs is always the owner's
+    let r = lib.search("liked songs", &opts).unwrap();
+    assert_eq!(r.playlists[0].item.uri, LIKED_SONGS);
+    // Nothing of theirs matches: nothing at all, not the catalog's leftovers
+    assert!(lib.search("stray", &opts).unwrap().is_empty());
+    assert!(!s(&lib, "stray").is_empty());
 }

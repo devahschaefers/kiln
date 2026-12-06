@@ -1,5 +1,5 @@
-//! Instant search over the owner's library, for the ⌘K palette and the
-//! library-first half of Search.
+//! Instant search over the owner's library, for the ⌘K palette and Library
+//! Search.
 //!
 //! **Index.** One document per track, album, artist and playlist in
 //! `search_docs`, mirrored into an FTS5 table (`unicode61`, accents removed,
@@ -22,6 +22,13 @@
 //! per-document boost decides: liked tracks, saved albums, followed artists,
 //! owned playlists (most), followed playlists and recent plays
 //! (exponentially decaying, half-life two weeks).
+//!
+//! **Scope.** The index holds everything the mirror stores, which includes
+//! albums, artists and playlists that only come along with a song (an
+//! unsaved album, an unfollowed artist, a "Made for you" mix outside the
+//! library). [`SearchOptions::library_only`] keeps just what is in the
+//! owner's library: liked songs and songs on saved albums or in library
+//! playlists, saved albums, followed artists, library playlists.
 
 use crate::error::Result;
 use crate::model::*;
@@ -109,6 +116,8 @@ pub struct SearchOptions {
     pub albums: usize,
     pub artists: usize,
     pub playlists: usize,
+    /// Only what is in the owner's library (see the module docs)
+    pub library_only: bool,
 }
 
 impl Default for SearchOptions {
@@ -118,6 +127,7 @@ impl Default for SearchOptions {
             albums: 6,
             artists: 6,
             playlists: 6,
+            library_only: false,
         }
     }
 }
@@ -560,12 +570,35 @@ fn score(matched: MatchKind, fuzzy: bool, boost: f64, name: &str, q: &QueryShape
     t * 1000.0 + boost.clamp(0.0, MAX_BOOST) + closeness
 }
 
-fn run_query(c: &Connection, groups: &[Group], q: &QueryShape) -> Result<Vec<Candidate>> {
-    let mut stmt = c.prepare_cached(
+/// A document is in the owner's library (`library_only`)
+const IN_LIBRARY: &str = "CASE d.kind
+    WHEN 0 THEN EXISTS (SELECT 1 FROM tracks t WHERE t.id = d.item_id AND t.liked_at IS NOT NULL)
+        OR EXISTS (SELECT 1 FROM playlist_items pi JOIN playlists p ON p.id = pi.playlist_id
+                   WHERE pi.track_id = d.item_id AND p.library_rank IS NOT NULL)
+        OR EXISTS (SELECT 1 FROM tracks t JOIN albums al ON al.id = t.album_id
+                   WHERE t.id = d.item_id AND al.saved_at IS NOT NULL)
+    WHEN 1 THEN EXISTS (SELECT 1 FROM albums WHERE id = d.item_id AND saved_at IS NOT NULL)
+    WHEN 2 THEN EXISTS (SELECT 1 FROM artists WHERE id = d.item_id AND followed_rank IS NOT NULL)
+    WHEN 3 THEN EXISTS (SELECT 1 FROM playlists WHERE id = d.item_id AND library_rank IS NOT NULL)
+    ELSE 0 END";
+
+fn run_query(
+    c: &Connection,
+    groups: &[Group],
+    q: &QueryShape,
+    library_only: bool,
+) -> Result<Vec<Candidate>> {
+    let sql = format!(
         "SELECT d.kind, d.item_id, d.name, d.compact, d.boost
          FROM search_fts JOIN search_docs d ON d.id = search_fts.rowid
-         WHERE search_fts MATCH ?1",
-    )?;
+         WHERE search_fts MATCH ?1{}",
+        if library_only {
+            format!(" AND ({IN_LIBRARY})")
+        } else {
+            String::new()
+        }
+    );
+    let mut stmt = c.prepare_cached(&sql)?;
     let mut rows = stmt.query([fts_query_for(groups)])?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
@@ -672,7 +705,7 @@ pub(crate) fn search(c: &Connection, query: &str, opts: &SearchOptions) -> Resul
     let mut candidates = if impossible {
         Vec::new()
     } else {
-        run_query(c, &groups, &q)?
+        run_query(c, &groups, &q, opts.library_only)?
     };
     if candidates.is_empty() && !impossible {
         // Every word is known but they don't meet: widen each with its typo corrections
@@ -686,7 +719,7 @@ pub(crate) fn search(c: &Connection, query: &str, opts: &SearchOptions) -> Resul
         }
         if widened {
             q = shape(&groups);
-            candidates = run_query(c, &groups, &q)?;
+            candidates = run_query(c, &groups, &q, opts.library_only)?;
             for cand in &mut candidates {
                 if !cand.fuzzy {
                     cand.fuzzy = true;
