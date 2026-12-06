@@ -4,6 +4,7 @@
 
 use crate::app::*;
 use crate::interact::*;
+use crate::links::Linked;
 use crate::views::overlays::DragPreview;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -554,7 +555,6 @@ impl MarkifyApp {
             .gap(px(14.))
             .when_some(track.clone(), |d, t| {
                 let album_uri = t.album.uri.clone();
-                let artist_uri = t.artists.first().map(|a| a.uri.clone());
                 d.child(
                     div()
                         .id("bar-art")
@@ -586,19 +586,13 @@ impl MarkifyApp {
                                 .on_click(cx.listener(|this, _, _, cx| this.reveal_playing(cx)))
                                 .child(t.name.clone()),
                         )
-                        .child(
-                            div()
-                                .id("bar-artist")
-                                .truncate()
-                                .text_size(px(12.5))
-                                .text_color(c(META))
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(c(BODY)))
-                                .when_some(artist_uri, |d, uri| {
-                                    d.on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Artist(uri.clone()), cx)))
-                                })
-                                .child(t.artist_names()),
-                        ),
+                        // Each artist opens their own page
+                        .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(Self::link_line(
+                            "bar-artist",
+                            Linked::artists("", &t.artists),
+                            BODY,
+                            cx,
+                        ))),
                 )
             });
 
@@ -959,7 +953,8 @@ impl MarkifyApp {
                 let compact = album.is_some() && rest.iter().all(|t| Some(&t.album.uri) == rest.first().map(|r| &r.album.uri));
                 for (k, t) in rest.into_iter().enumerate() {
                     let with = compact.then(|| {
-                        t.artists.iter().filter(|a| Some(&a.uri) != main.as_ref()).map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+                        let others: Vec<&ArtistRef> = t.artists.iter().filter(|a| Some(&a.uri) != main.as_ref()).collect();
+                        if others.is_empty() { Linked::default() } else { Linked::artists("with ", others) }
                     });
                     children.push(self.queue_row(Some(now.manual + k), t, with, cx));
                 }
@@ -1130,7 +1125,7 @@ impl MarkifyApp {
     /// One song in the queue. `compact` (the featured artists, maybe none)
     /// draws a one-line row without art, for songs from the album the
     /// section label names.
-    fn queue_row(&mut self, index: Option<usize>, t: Track, compact: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    fn queue_row(&mut self, index: Option<usize>, t: Track, compact: Option<Linked>, cx: &mut Context<Self>) -> AnyElement {
         let current = index.is_none();
         // Only the songs the owner queued light up, not the context's copy
         let flash = match index {
@@ -1164,7 +1159,7 @@ impl MarkifyApp {
                 d.relative().child(bounds_probe(self.key_anchor.clone()))
             });
         let title = div().truncate().text_size(px(13.5)).text_color(c(if current { ACCENT } else { STRONG })).child(t.name.clone());
-        let row = match &compact {
+        let row = match compact {
             Some(with) => row.child(
                 div()
                     .flex()
@@ -1173,8 +1168,13 @@ impl MarkifyApp {
                     .min_w_0()
                     .gap(px(6.))
                     .child(title.flex_shrink(1.).min_w_0())
-                    .when(!with.is_empty(), |d| {
-                        d.child(div().flex_shrink(2.).min_w_0().truncate().text_size(px(12.)).text_color(c(META)).child(format!("with {with}")))
+                    .when(!with.text.is_empty(), |d| {
+                        d.child(div().flex_shrink(2.).min_w_0().truncate().text_size(px(12.)).text_color(c(META)).child(Self::link_line(
+                            "queue-with",
+                            with,
+                            BODY,
+                            cx,
+                        )))
                     }),
             ),
             None => {
@@ -1187,7 +1187,12 @@ impl MarkifyApp {
                         .min_w_0()
                         .gap(px(2.))
                         .child(title)
-                        .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(t.artist_names())),
+                        .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(Self::link_line(
+                            "queue-artists",
+                            Linked::artists("", &t.artists),
+                            BODY,
+                            cx,
+                        ))),
                 )
             }
         };

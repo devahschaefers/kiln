@@ -27,6 +27,7 @@ pub mod backdrop;
 
 use crate::app::*;
 use crate::interact::MenuEntry;
+use crate::links::Linked;
 use backdrop::{poses, Backdrop};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -821,9 +822,8 @@ impl MarkifyApp {
             ))
         });
 
+        // Each artist and the album open their pages (and close the view)
         let subtitle = track.as_ref().map(|t| {
-            let artist_uri = t.artists.first().map(|a| a.uri.clone());
-            let album_uri = t.album.uri.clone();
             div()
                 .h(px(SUB_H))
                 .mt(px(GAP_TITLE - lift))
@@ -833,38 +833,14 @@ impl MarkifyApp {
                 .min_w_0()
                 .text_size(px(15.))
                 .opacity(words * controls)
-                .child(
-                    div()
-                        .id("np-artist")
-                        .flex_none()
-                        .max_w(relative(0.6))
-                        .truncate()
-                        .text_color(c(BODY))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(c(INK)))
-                        .when_some(artist_uri, |d, uri| {
-                            d.on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_now_playing(window, cx);
-                                this.navigate(Route::Artist(uri.clone()), cx);
-                            }))
-                        })
-                        .child(t.artist_names()),
-                )
+                .child(div().flex_none().max_w(relative(0.6)).truncate().text_color(c(BODY)).child(Self::link_line(
+                    "np-artist",
+                    Linked::artists("", &t.artists),
+                    INK,
+                    cx,
+                )))
                 .child(div().flex_none().text_color(c(LABEL)).child("·"))
-                .child(
-                    div()
-                        .id("np-album")
-                        .min_w_0()
-                        .truncate()
-                        .text_color(c(DIM))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(c(INK)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_now_playing(window, cx);
-                            this.navigate(Route::Album(album_uri.clone()), cx);
-                        }))
-                        .child(t.album.name.clone()),
-                )
+                .child(div().min_w_0().truncate().text_color(c(DIM)).child(Self::link_line("np-album", Linked::album(&t.album), INK, cx)))
         });
 
         let duration = track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
@@ -1067,7 +1043,12 @@ impl MarkifyApp {
                                 .min_w_0()
                                 .gap(px(2.))
                                 .child(div().truncate().text_size(px(13.)).text_color(c(STRONG)).child(t.name.clone()))
-                                .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(t.artist_names())),
+                                .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(Self::link_line(
+                                    ("np-next-artists", i),
+                                    Linked::artists("", &t.artists),
+                                    BODY,
+                                    cx,
+                                ))),
                         )
                         .into_any_element(),
                 );

@@ -3,6 +3,7 @@
 //! buttons, the progress line, sidebar items and time formatting.
 
 use crate::art::{artist_picture, artwork, Cover};
+use crate::link::link_text;
 use crate::theme::*;
 use crate::zoom::px;
 use gpui_kit::prelude::FluentBuilder;
@@ -54,6 +55,20 @@ pub struct TrackRow {
     pub joined: (bool, bool),
     /// A search's matches, marked in INK, semibold
     pub marks: Marks,
+    /// The artists and the album as links to their pages
+    pub links: RowLinks,
+}
+
+/// Which of a row's names are links, and what following one does. A link
+/// takes its own click: the row neither selects nor plays
+#[derive(Default)]
+pub struct RowLinks {
+    /// Byte ranges of `artists`, one per artist with a page
+    pub artists: Vec<std::ops::Range<usize>>,
+    /// Follows the artist link at this index
+    pub on_artist: Option<crate::link::OnLink>,
+    /// Opens the album (None: the album's name is plain text)
+    pub on_album: Option<crate::link::OnLink>,
 }
 
 /// Byte ranges to mark in a row's title, artists and album
@@ -203,6 +218,12 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
     };
     let title_color = c(if row.playing { ACCENT } else { STRONG });
     let Marks { title: title_marks, artists: artist_marks, album: album_marks } = row.marks;
+    // The artists (META) and album (DIM) brighten to BODY under the pointer
+    let RowLinks { artists: artist_links, on_artist, on_album } = row.links;
+    let artists_text = |text: SharedString, marks: Vec<std::ops::Range<usize>>| match &on_artist {
+        Some(on) => link_text((id.clone(), "artists"), text).marks(marks).links(artist_links.clone(), on.clone()).into_any_element(),
+        None => marked_text(text, marks),
+    };
     let title_line = div()
         .flex()
         .items_baseline()
@@ -223,10 +244,10 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         )
         .when(row.explicit, |d| d.child(explicit_mark()))
         .when(row.compact && !row.artists.is_empty(), |d| {
-            d.child(div().min_w_0().truncate().text_size(px(13.)).text_color(c(META)).child(marked_text(row.artists.clone(), artist_marks.clone())))
+            d.child(div().min_w_0().truncate().text_size(px(13.)).text_color(c(META)).child(artists_text(row.artists.clone(), artist_marks.clone())))
         });
     let text = grow(div(), TITLE_PARTS).flex().flex_col().gap(px(2.)).child(title_line).when(!row.compact, |d| {
-        d.child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).text_color(c(META)).child(marked_text(row.artists, artist_marks)))
+        d.child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).text_color(c(META)).child(artists_text(row.artists, artist_marks)))
     });
     let has_actions = !row.hover_actions.is_empty();
     let trail = div()
@@ -259,6 +280,13 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
                     .children(row.hover_actions),
             )
         });
+    let album = row.album.map(|album| match on_album {
+        Some(on) => {
+            let whole = std::iter::once(0..album.len()).collect();
+            link_text((id.clone(), "album"), album).marks(album_marks).links(whole, on).into_any_element()
+        }
+        None => marked_text(album, album_marks),
+    });
     let block = row.selected;
     div()
         .id(id)
@@ -281,8 +309,8 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .child(lead)
         .child(text)
         .child(div().w(px(10.)).flex_none())
-        .map(|d| match row.album {
-            Some(album) => d.child(grow(div(), ALBUM_PARTS).truncate().text_size(px(13.5)).text_color(c(DIM)).child(marked_text(album, album_marks))),
+        .map(|d| match album {
+            Some(album) => d.child(grow(div(), ALBUM_PARTS).truncate().text_size(px(13.5)).text_color(c(DIM)).child(album)),
             None => d,
         })
         .child(trail)

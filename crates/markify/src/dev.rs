@@ -19,6 +19,9 @@
 //! - `MARKIFY_SHOT_NOW=1` shoots without waiting for the library or a
 //!   page to load (for the loading states; pair with
 //!   `MARKIFY_FIXTURE_DELAY` / `MARKIFY_FIXTURE_PAGE_DELAY`).
+//! - `mouse:<x>x<y>` / `click:<x>x<y>` (steps) move the pointer to, or
+//!   click at, that point of the window in points (a link's hover, a click
+//!   on it), through the real mouse dispatch.
 //! - `MARKIFY_SIZE=<w>x<h>` sizes the window (default 1440×900).
 //! - `MARKIFY_HOUR=<0..23>` fixes Home's greeting (for stable screenshots).
 //! - Whenever `MARKIFY_SHOT` or `MARKIFY_OPEN` is set, a focused field's
@@ -308,6 +311,25 @@ impl MarkifyApp {
                     _ => arg.parse().unwrap_or(0.0),
                 };
                 crate::views::lyrics::dev_scroll(down, cx);
+            }
+            // The pointer through the real mouse dispatch (hover and links):
+            // `mouse:<x>x<y>` moves it there, `click:<x>x<y>` clicks there
+            "mouse" | "click" => {
+                let at = arg.split_once('x').and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?)));
+                let Some((x, y)) = at else { return log::warn!("MARKIFY_OPEN {name}: want <x>x<y>, got {arg}") };
+                let (position, modifiers) = (point(gpui_kit::px(x), gpui_kit::px(y)), Modifiers::default());
+                let mut events = vec![PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers })];
+                if name == "click" {
+                    let button = MouseButton::Left;
+                    events.push(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }));
+                    events.push(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }));
+                }
+                // After this update: the events update the app again
+                window.defer(cx, move |window, cx| {
+                    for e in events {
+                        window.dispatch_event(e, cx);
+                    }
+                });
             }
             "keys" => {
                 for k in arg.split_whitespace() {

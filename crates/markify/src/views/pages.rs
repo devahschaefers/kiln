@@ -3,6 +3,7 @@
 
 use crate::app::*;
 use crate::interact::*;
+use crate::links::{album_route, Linked};
 use crate::views::overlays::DragPreview;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -415,13 +416,14 @@ impl MarkifyApp {
                 Lead::Art(image, color)
             };
             // On an album's or artist's own page, only the other artists
-            let artists: SharedString = match &style {
+            let linked = match &style {
                 Rows::Album(main) | Rows::Artist(main) => {
-                    let others: Vec<&str> = t.artists.iter().filter(|a| !main.contains(&a.uri)).map(|a| a.name.as_str()).collect();
-                    if others.is_empty() { SharedString::default() } else { format!("with {}", others.join(", ")).into() }
+                    let others: Vec<&ArtistRef> = t.artists.iter().filter(|a| !main.contains(&a.uri)).collect();
+                    if others.is_empty() { Linked::default() } else { Linked::artists("with ", others) }
                 }
-                Rows::List => t.artist_names().into(),
+                Rows::List => Linked::artists("", &t.artists),
             };
+            let artists = linked.text;
             let playing = self.now.is_current(&t.uri);
             let in_sel = self.sel.contains(i);
             let selected = several && in_sel;
@@ -472,6 +474,11 @@ impl MarkifyApp {
                 }),
                 joined: (selected && i > 0 && self.sel.contains(i - 1), selected && self.sel.contains(i + 1)),
                 marks: Marks { title: word_marks(&words, &t.name), artists: artist_marks, album: word_marks(&words, &t.album.name) },
+                links: RowLinks {
+                    on_artist: (!linked.ranges.is_empty()).then(|| Self::on_link(linked.routes, cx)),
+                    artists: linked.ranges,
+                    on_album: album_route(&t.album).filter(|_| matches!(style, Rows::List | Rows::Artist(_))).map(|r| Self::on_link(vec![r], cx)),
+                },
             };
             let app = cx.entity().downgrade();
             let dragged = if selected {
