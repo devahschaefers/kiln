@@ -12,7 +12,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use hearth::art::{artist_picture, artwork};
-use hearth::music::{row_icon_button, row_verbs, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_VERBS_GAP};
+use hearth::music::{row_icon_button, row_verbs, tabular, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_VERBS_GAP};
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
@@ -393,6 +393,10 @@ impl MarkifyApp {
     /// The library as rows: art, title over subtitle, the queue verbs on hover
     fn library_list(&mut self, cards: Vec<(Card, String)>, cx: &mut Context<Self>) -> AnyElement {
         let mut rows: Vec<AnyElement> = Vec::new();
+        // One slot for the sort's value on every row, as wide as the longest
+        // (about 7 pt a character at 13 pt, figures tabular), so the queue
+        // glyphs left of it line up down the list
+        let trail_w = cards.iter().map(|(_, t)| t.chars().count()).max().unwrap_or(0) as f32 * 7.;
         for (i, (card, trail)) in cards.into_iter().enumerate() {
             let art = if card.liked {
                 self.liked_cover(40., cx).0
@@ -470,7 +474,18 @@ impl MarkifyApp {
                                             })),
                                     ),
                             )
-                            .child(div().flex_none().text_size(px(13.)).text_color(c(META)).child(trail)),
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(trail_w))
+                                    .flex()
+                                    .justify_end()
+                                    .whitespace_nowrap()
+                                    .text_size(px(13.))
+                                    .font_features(tabular())
+                                    .text_color(c(META))
+                                    .child(trail),
+                            ),
                     )
                     .into_any_element(),
             );
