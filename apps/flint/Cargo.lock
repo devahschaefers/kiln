@@ -2259,6 +2259,7 @@ dependencies = [
  "futures",
  "kiln-core",
  "kiln-net",
+ "kiln-outbox",
  "kiln-sqlite",
  "lettre",
  "log",
@@ -4299,6 +4300,15 @@ name = "kiln-net"
 version = "0.1.0"
 dependencies = [
  "ureq",
+]
+
+[[package]]
+name = "kiln-outbox"
+version = "0.1.0"
+dependencies = [
+ "kiln-sqlite",
+ "log",
+ "tokio",
 ]
 
 [[package]]

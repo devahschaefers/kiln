@@ -10,6 +10,8 @@ kiln-core = { path = "../../../../crates/kiln-core", features = ["keychain"] }
 kiln-net = { path = "../../../../crates/kiln-net" }
 # Kiln's SQLite plumbing (pragmas, migrations)
 kiln-sqlite = { path = "../../../../crates/kiln-sqlite" }
+# Kiln's durable intent queue (the ops table, lanes, backoff, the drain loop)
+kiln-outbox = { path = "../../../../crates/kiln-outbox" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
