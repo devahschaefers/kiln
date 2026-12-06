@@ -99,6 +99,10 @@ struct Entry {
     list_sub: Option<String>,
 }
 
+/// Library's toolbar on one line at 100%: the filter, search, grid / list
+/// and the sort
+const TOOLBAR_W: f32 = 200. + 30. + 62. + 150. + 3. * 8.;
+
 impl MarkifyApp {
     /// `/`: filter the library (from anywhere)
     pub fn focus_library_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,6 +207,82 @@ impl MarkifyApp {
     }
 
     pub fn render_library(&mut self, tab: LibraryTab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // The tabs and the toolbar are drawn no larger than keeps the
+        // toolbar on one line across the page (the tabs on one too)
+        let page_w = self.content_width() * hearth::zoom::zoom();
+        let toolbar_zoom = hearth::zoom::cap(hearth::zoom::zoom(), TOOLBAR_W, page_w);
+        let toolbar = hearth::zoom::scoped(toolbar_zoom, || self.library_toolbar(tab, window, cx));
+        let header = vec![div().flex().items_center().h(px(TOP_ROW)).child(page_title("Library")).into_any_element(), toolbar];
+        let has_query = !self.lib_view.query.is_empty();
+        let entries = self.library_entries(tab);
+        let failed_here = match tab {
+            LibraryTab::Playlists => self.library.failed.contains(&"playlists"),
+            LibraryTab::Albums => self.library.failed.contains(&"saved albums"),
+            LibraryTab::Artists => self.library.failed.contains(&"artists"),
+        };
+        let only_liked = tab == LibraryTab::Playlists && entries.len() == 1;
+        let footer = if !self.library.loaded {
+            vec![breathing("lib-ghost", self.ghost_grid(3, tab == LibraryTab::Artists))]
+        } else if failed_here && (entries.is_empty() || only_liked) {
+            let problem = self.library.problem.clone().unwrap_or(Problem::Other("Couldn't load this part of your library.".into()));
+            let retry_at = self.library.retry_at;
+            vec![self.problem_state(&problem, retry_at, |this, cx| this.load_library(cx), cx)]
+        } else if entries.is_empty() && has_query {
+            let query = self.lib_view.query.clone();
+            vec![div()
+                .pt(px(40.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(13.5))
+                .text_color(c(LABEL))
+                .child(format!("Nothing here matches “{query}”."))
+                .child(
+                    text_action("lib-search-library", "Search your library", true, Box::new(cx.listener(move |this, _, window, cx| {
+                        let q = this.lib_view.query.clone();
+                        this.focus_library_search(window, cx);
+                        let input = this.lib_search.input.clone();
+                        input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                        this.run_library_search(q, cx);
+                    })))
+                    .ml(px(-2.)),
+                )
+                .child(
+                    text_action("lib-search-spotify", "Search Spotify", true, Box::new(cx.listener(move |this, _, window, cx| {
+                        let q = this.lib_view.query.clone();
+                        this.search_spotify_for(q, window, cx);
+                    }))),
+                )
+                .into_any_element()]
+        } else if entries.is_empty() {
+            let what = match tab {
+                LibraryTab::Playlists => "playlists",
+                LibraryTab::Albums => "saved albums",
+                LibraryTab::Artists => "followed artists",
+            };
+            vec![div().pt(px(40.)).text_size(px(13.5)).text_color(c(LABEL)).child(format!("No {what} yet.")).into_any_element()]
+        } else if self.lib_view.list {
+            vec![self.library_list(
+                entries
+                    .into_iter()
+                    .map(|mut e| {
+                        if let Some(sub) = e.list_sub {
+                            e.card.subtitle = sub;
+                        }
+                        (e.card, e.trail)
+                    })
+                    .collect(),
+                cx,
+            )]
+        } else {
+            vec![self.grid("lib-grid", entries.into_iter().map(|e| e.card).collect(), None, cx)]
+        };
+        self.page_frame("page-library", header, vec![], footer, None)
+    }
+
+    /// Library's tabs, then its filter, search, grid / list and sort: on one
+    /// line where the page is wide enough, else the controls under the tabs
+    fn library_toolbar(&mut self, tab: LibraryTab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tab_button = |id: &'static str, label: &'static str, this_tab: LibraryTab, cx: &mut Context<Self>| {
             let active = tab == this_tab;
             div()
@@ -312,86 +392,19 @@ impl MarkifyApp {
                 cx,
             )))
             .child(sort_button);
-        let header = vec![
-            div().flex().items_center().h(px(TOP_ROW)).child(page_title("Library")).into_any_element(),
-            div()
-                .mt(px(18.))
-                .mb(px(10.))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.))
-                .child(tab_button("lib-playlists", "Playlists", LibraryTab::Playlists, cx))
-                .child(tab_button("lib-albums", "Albums", LibraryTab::Albums, cx))
-                .child(tab_button("lib-artists", "Artists", LibraryTab::Artists, cx))
-                .child(div().flex_1())
-                .child(controls)
-                .into_any_element(),
-        ];
-        let entries = self.library_entries(tab);
-        let failed_here = match tab {
-            LibraryTab::Playlists => self.library.failed.contains(&"playlists"),
-            LibraryTab::Albums => self.library.failed.contains(&"saved albums"),
-            LibraryTab::Artists => self.library.failed.contains(&"artists"),
-        };
-        let only_liked = tab == LibraryTab::Playlists && entries.len() == 1;
-        let footer = if !self.library.loaded {
-            vec![breathing("lib-ghost", self.ghost_grid(3, tab == LibraryTab::Artists))]
-        } else if failed_here && (entries.is_empty() || only_liked) {
-            let problem = self.library.problem.clone().unwrap_or(Problem::Other("Couldn't load this part of your library.".into()));
-            let retry_at = self.library.retry_at;
-            vec![self.problem_state(&problem, retry_at, |this, cx| this.load_library(cx), cx)]
-        } else if entries.is_empty() && has_query {
-            let query = self.lib_view.query.clone();
-            vec![div()
-                .pt(px(40.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(px(13.5))
-                .text_color(c(LABEL))
-                .child(format!("Nothing here matches “{query}”."))
-                .child(
-                    text_action("lib-search-library", "Search your library", true, Box::new(cx.listener(move |this, _, window, cx| {
-                        let q = this.lib_view.query.clone();
-                        this.focus_library_search(window, cx);
-                        let input = this.lib_search.input.clone();
-                        input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
-                        this.run_library_search(q, cx);
-                    })))
-                    .ml(px(-2.)),
-                )
-                .child(
-                    text_action("lib-search-spotify", "Search Spotify", true, Box::new(cx.listener(move |this, _, window, cx| {
-                        let q = this.lib_view.query.clone();
-                        this.search_spotify_for(q, window, cx);
-                    }))),
-                )
-                .into_any_element()]
-        } else if entries.is_empty() {
-            let what = match tab {
-                LibraryTab::Playlists => "playlists",
-                LibraryTab::Albums => "saved albums",
-                LibraryTab::Artists => "followed artists",
-            };
-            vec![div().pt(px(40.)).text_size(px(13.5)).text_color(c(LABEL)).child(format!("No {what} yet.")).into_any_element()]
-        } else if self.lib_view.list {
-            vec![self.library_list(
-                entries
-                    .into_iter()
-                    .map(|mut e| {
-                        if let Some(sub) = e.list_sub {
-                            e.card.subtitle = sub;
-                        }
-                        (e.card, e.trail)
-                    })
-                    .collect(),
-                cx,
-            )]
-        } else {
-            vec![self.grid("lib-grid", entries.into_iter().map(|e| e.card).collect(), None, cx)]
-        };
-        self.page_frame("page-library", header, vec![], footer, None)
+        div()
+            .mt(px(18.))
+            .mb(px(10.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(tab_button("lib-playlists", "Playlists", LibraryTab::Playlists, cx))
+            .child(tab_button("lib-albums", "Albums", LibraryTab::Albums, cx))
+            .child(tab_button("lib-artists", "Artists", LibraryTab::Artists, cx))
+            .child(div().flex_1())
+            .child(controls)
+            .into_any_element()
     }
 
     /// The library as rows: art, title over subtitle, the queue verbs on hover

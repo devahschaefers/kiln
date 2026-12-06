@@ -756,7 +756,8 @@ impl LyricsView {
         let cover = self.poster.take()?;
         let track = self.track.as_ref()?;
         let artist = track.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-        let top = layout::companion_top(area.height.into(), size, zoom);
+        let extra = layout::companion_extra(&track.name, size, zoom);
+        let top = layout::companion_top(area.height.into(), size, zoom, extra);
         Some(hearth::zoom::scoped(zoom, || {
             let shadow = BoxShadow { color: hsla(0., 0., 0., 0.42), offset: point(px(0.), px(24.)), blur_radius: px(64.), spread_radius: px(0.), inset: false };
             div()
@@ -767,7 +768,17 @@ impl LyricsView {
                 .flex()
                 .flex_col()
                 .child(div().rounded(px(8.)).shadow(vec![shadow]).child(cover))
-                .child(div().mt(px(22.)).text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(white(0.94)).truncate().child(track.name.clone()))
+                .child(
+                    div()
+                        .mt(px(22.))
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(white(0.94))
+                        // Two lines where it's longer than the cover is wide
+                        .when(extra > 0.0, |d| d.line_clamp(2).text_ellipsis())
+                        .when(extra <= 0.0, |d| d.truncate())
+                        .child(track.name.clone()),
+                )
                 .child(div().mt(px(3.)).text_size(px(15.)).text_color(white(0.56)).truncate().child(artist))
                 .into_any_element()
         }))
@@ -1535,8 +1546,9 @@ mod tests {
                     // No text under the cover
                     assert!(x + cover < left, "{at}: cover reaches {} past the words at {left}", x + cover);
                     // The cover, its title and artist clear of the bar
-                    let top = layout::companion_top(h, cover, zoom);
-                    assert!(top + cover + layout::COMPANION_TEXT * zoom <= h - BAR_HEIGHT * chrome, "{at}: the cover's block runs into the bar");
+                    // (with a title on two lines)
+                    let top = layout::companion_top(h, cover, zoom, layout::COMPANION_LINE);
+                    assert!(top + cover + (layout::COMPANION_TEXT + layout::COMPANION_LINE) * zoom <= h - BAR_HEIGHT * chrome, "{at}: the cover's block runs into the bar");
                     // Within its cap: at most 400 points, under a quarter of
                     // the width and under half the height
                     assert!(cover <= 400.0 && cover <= w * 0.25 && cover <= h * 0.5, "{at}: cover {cover}");

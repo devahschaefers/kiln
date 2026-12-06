@@ -312,7 +312,10 @@ impl MarkifyApp {
     /// How many cards a grid row holds, and their art's size
     pub fn card_art(&self) -> (usize, f32) {
         let width = self.content_width() + CARD_GAP;
-        let columns = ((width / (MIN_CARD + CARD_GAP)).floor() as usize).max(2);
+        // At least two across, unless two would leave a card's title under
+        // 100 pt (a narrow page, zoomed far in)
+        let fewest = if width / 2. - CARD_GAP >= 100. { 2 } else { 1 };
+        let columns = ((width / (MIN_CARD + CARD_GAP)).floor() as usize).max(fewest);
         (columns, (width / columns as f32 - CARD_GAP).floor())
     }
 
@@ -436,9 +439,9 @@ impl MarkifyApp {
     /// ways back into things
     fn tiles(&mut self, id: &'static str, cards: Vec<Card>, cx: &mut Context<Self>) -> AnyElement {
         const GAP: f32 = 12.;
-        // Four across, fewer where four would leave a tile no room for its
-        // title (a narrow page: zoomed in, or the queue open in a small window)
-        const TILE_MIN: f32 = 2. * TILE_PAD + 48. + 12. + 48.;
+        // Four across, fewer where four would leave a tile's title less than
+        // a row's room (a narrow page: zoomed in, a small window, the queue open)
+        const TILE_MIN: f32 = 2. * TILE_PAD + 48. + 12. + ROW_TEXT_MIN;
         let width = self.content_width();
         let columns = (((width + GAP) / (TILE_MIN + GAP)).floor() as usize).clamp(1, 4);
         let tile_w = ((width - GAP * (columns as f32 - 1.)) / columns as f32).floor();
@@ -1250,6 +1253,12 @@ impl MarkifyApp {
         // The play button's centre sits as far in from the right as the
         // picture's from the left
         let pad = 10.;
+        // A narrow page gives up the verbs' room, then the picture, so the
+        // words keep a row's room and the play button stays on the card
+        let around = 2. * pad + (LIKED_CARD_ART - LIKED_CARD_PLAY) / 2. + 16. + LIKED_CARD_PLAY;
+        let (picture_w, verbs_w) = (LIKED_CARD_ART + 16., ROW_VERBS_W + 10.);
+        let with_verbs = width - around - picture_w - verbs_w >= ROW_TEXT_MIN;
+        let with_picture = with_verbs || width - around - picture_w >= ROW_TEXT_MIN;
         div()
             .id("artist-liked-card")
             .relative()
@@ -1265,9 +1274,9 @@ impl MarkifyApp {
             .cursor_pointer()
             .group(CARD_GROUP)
             .children(probe)
-            .child(cover)
+            .when(with_picture, |d| d.child(cover))
             .child(text)
-            .child(div().flex().flex_none().items_center().gap(px(10.)).child(verbs).child(play))
+            .child(div().flex().flex_none().items_center().gap(px(10.)).when(with_verbs, |d| d.child(verbs)).child(play))
             .when(on, |d| d.child(cursor_ring(10.)))
             .on_drag(DraggedTracks(liked.into()), move |d: &DraggedTracks, _, _, cx| {
                 cx.new(|_| DragPreview { label: name.clone().into(), covers: vec![peek.clone()], count: d.0.len() })

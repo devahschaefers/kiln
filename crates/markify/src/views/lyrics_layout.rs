@@ -437,10 +437,26 @@ const BIAS: f32 = 0.42;
 pub const COMPANION_TEXT: f32 = 78.0;
 
 /// Where the cover beside the words starts, for a page `height` tall, a
-/// cover `size` across and its title set at `zoom`: cover, title and artist
-/// as one block, a little above center
-pub fn companion_top(height: f32, size: f32, zoom: f32) -> f32 {
-    ((height - (size + COMPANION_TEXT * zoom)) / 2.0 - 8.0).max(40.0)
+/// cover `size` across and its title set at `zoom` (`extra` for its second
+/// line): cover, title and artist as one block, a little above center
+pub fn companion_top(height: f32, size: f32, zoom: f32, extra: f32) -> f32 {
+    ((height - (size + (COMPANION_TEXT + extra) * zoom)) / 2.0 - 8.0).max(40.0)
+}
+
+/// A second line of the title under the cover takes this much (20 pt at
+/// GPUI's line height, 1.618)
+pub const COMPANION_LINE: f32 = 33.0;
+
+/// The height the title's second line takes, when `title` (20 pt bold, set
+/// at `zoom`) is wider than the cover `size` window points across: none,
+/// or [`COMPANION_LINE`]
+pub fn companion_extra(title: &str, size: f32, zoom: f32) -> f32 {
+    let wide = title.chars().count() as f32 * 20.0 * 0.58 * zoom;
+    if wide > size {
+        COMPANION_LINE
+    } else {
+        0.0
+    }
 }
 
 /// The width lines keep to, for lines `size` across set at `zoom`
