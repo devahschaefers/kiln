@@ -28,6 +28,8 @@ pub mod cluster;
 pub mod command;
 pub mod fake;
 pub mod link;
+pub mod player;
+pub mod queue;
 pub mod view;
 
 use crate::model::Track;
@@ -50,7 +52,7 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// A channel that stayed up this long resets the backoff
 const HEALTHY: Duration = Duration::from_secs(30);
 /// Songs looked up per cluster: the current one and this many next
-const RESOLVE_NEXT: usize = 60;
+pub const RESOLVE_NEXT: usize = 60;
 
 pub struct Options {
     /// Markify's controller id ([`link::observer_id`])
@@ -72,6 +74,8 @@ pub struct Snapshot {
     pub tracks: Arc<HashMap<String, Track>>,
     /// Bumped on every change
     pub version: u64,
+    /// Bumped on every cluster that arrives (not on song lookups)
+    pub pushes: u64,
 }
 
 impl Snapshot {
@@ -125,6 +129,7 @@ impl Connect {
                 error: None,
                 tracks: Arc::new(HashMap::new()),
                 version: 0,
+                pushes: 0,
             }),
             changed: Condvar::new(),
             listeners: Mutex::new(Vec::new()),
@@ -385,6 +390,7 @@ impl Inner {
         self.update(|s| {
             s.cluster = Some(cluster);
             s.received = Instant::now();
+            s.pushes += 1;
             true
         });
         let missing: Vec<String> = {
