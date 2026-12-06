@@ -47,26 +47,17 @@ impl Default for SessionConfig {
     }
 }
 
-fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
-}
+/// Markify's folders: `markify` for data and caches, `Markify` for logs
+pub const DIRS: kiln_core::dirs::AppDirs = kiln_core::dirs::AppDirs::new("markify").logs_name("Markify");
 
 /// `~/Library/Application Support/markify` (`~/.config/markify` elsewhere)
 pub fn support_dir() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/markify")
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("markify")
-    }
+    DIRS.data_dir()
 }
 
 /// `~/Library/Caches/markify` (`~/.cache/markify` elsewhere)
 pub fn cache_dir() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        home().join("Library/Caches/markify")
-    } else {
-        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cache")).join("markify")
-    }
+    DIRS.cache_dir()
 }
 
 /// How long a login waits for the account's attributes

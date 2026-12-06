@@ -634,13 +634,10 @@ pub struct Cached<S> {
 
 /// `~/Library/Caches/markify/lyrics` (or the platform's cache directory)
 pub fn default_cache_dir() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    if cfg!(target_os = "macos") {
-        Some(home.join("Library/Caches/markify/lyrics"))
-    } else {
-        let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".cache"));
-        Some(base.join("markify/lyrics"))
-    }
+    // markify_core::session::DIRS (this crate doesn't depend on markify-core);
+    // none when HOME is unset
+    let home = kiln_core::dirs::home()?;
+    Some(kiln_core::dirs::AppDirs::new("markify").cache_dir_in(&home).join("lyrics"))
 }
 
 impl<S: LyricsSource> Cached<S> {

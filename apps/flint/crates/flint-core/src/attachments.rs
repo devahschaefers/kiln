@@ -20,25 +20,15 @@ use std::sync::LazyLock;
 /// The download cache: `$FLINT_DB` with an `.attachments` extension when set
 /// (as the image cache does), else the platform's per-user cache folder
 pub fn default_cache_dir() -> PathBuf {
-    if let Some(db) = std::env::var_os("FLINT_DB").filter(|p| !p.is_empty()) {
-        return PathBuf::from(db).with_extension("attachments");
+    match crate::DIRS.profile() {
+        Some(db) => db.with_extension("attachments"),
+        None => crate::DIRS.cache_dir().join("attachments"),
     }
-    let home = home_dir();
-    let caches = if cfg!(target_os = "macos") {
-        home.join("Library/Caches")
-    } else {
-        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".cache"))
-    };
-    caches.join("flint/attachments")
-}
-
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Where "Save to Downloads" puts copies
 pub fn downloads_dir() -> PathBuf {
-    home_dir().join("Downloads")
+    kiln_core::dirs::downloads_dir()
 }
 
 fn short_hash(value: &str) -> String {

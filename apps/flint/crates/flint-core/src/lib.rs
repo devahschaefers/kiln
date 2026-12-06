@@ -53,6 +53,10 @@ use std::sync::Arc;
 use storage::compactor::{Compactor, CompactorOptions};
 use sync::SyncEngine;
 
+/// Flint's folders: `flint` for data and caches, `Flint` for logs; `$FLINT_DB`
+/// moves a run's store, caches and log beside the file it names
+pub const DIRS: kiln_core::dirs::AppDirs = kiln_core::dirs::AppDirs::new("flint").logs_name("Flint").profile_env("FLINT_DB");
+
 /// The local mail store
 pub struct Store {
     pub(crate) db: Arc<Db>,
@@ -61,16 +65,7 @@ pub struct Store {
 impl Store {
     /// `~/Library/Application Support/flint/mail.db`, or `$FLINT_DB` when set.
     pub fn default_path() -> PathBuf {
-        if let Some(p) = std::env::var_os("FLINT_DB").filter(|p| !p.is_empty()) {
-            return PathBuf::from(p);
-        }
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        let user_data = if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/flint")
-        } else {
-            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join("flint")
-        };
-        user_data.join("mail.db")
+        DIRS.profile().unwrap_or_else(|| DIRS.data_dir().join("mail.db"))
     }
 
     /// Open (or create) the store and bring it to the current schema.
