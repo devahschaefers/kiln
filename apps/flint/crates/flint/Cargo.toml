@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 flint-core = { path = "../flint-core" }
 flint-html = { path = "../flint-html" }
+# Kiln's shared crate (zoom)
+kiln-ui = { path = "../../../../crates/kiln-ui" }
 gpui-kit = "0.9.0"
 serde.workspace = true
 serde_json.workspace = true
