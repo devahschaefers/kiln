@@ -164,6 +164,19 @@ pub fn step_line(forward: bool, cx: &mut App) {
     }
 }
 
+/// `MARKIFY_OPEN=lyrics-scroll:<points>`: turn the wheel on the open lyrics,
+/// this far down (negative: up), as far as the page lets it go
+pub fn dev_scroll(down: f32, cx: &mut App) {
+    if let Some(view) = cx.try_global::<ViewSlot>().map(|slot| slot.0.clone()) {
+        view.update(cx, |view, cx| {
+            if let Some(area) = view.area {
+                view.scrolled(-down, area.height.into());
+                cx.notify();
+            }
+        });
+    }
+}
+
 /// Lyrics come through the owner's session from now on: Spotify's own
 /// first, then LRCLIB. The live start calls this once (`session.rs`); the
 /// session still connects only when something first needs it.
@@ -936,17 +949,13 @@ impl LyricsView {
 
     pub(crate) fn scrolled(&mut self, dy: f32, area_height: f32) {
         let Some(page) = &self.page else { return };
-        let total: f32 = page.blocks.iter().map(|b| b.height + b.gap).sum();
         let synced = matches!(&self.load, Load::Ready(lyrics) if lyrics.is_synced());
-        let (top, bottom) = if synced {
-            // Keep some of the page in view whichever way the wheel goes
-            (-self.scroll_target - area_height * 0.5, total - self.scroll_target - area_height * 0.3)
-        } else {
-            // Plain text is a page to read: it goes no higher than where it
-            // rests, and stops with its last line clear of the bar. Text
-            // that fits the window doesn't move at all.
-            (0.0, total - self.scroll_target + BAR_HEIGHT + 40.0 - area_height)
-        };
+        // Measured as the page is drawn: a folded interlude takes no room
+        let blocks = page.blocks.iter().zip(&self.anims).map(|(b, a)| (b.gap, b.height, a.open.target));
+        // Plain text ends with its two credit notes clear of the bar
+        let foot = paint::CREDIT_GAP + 34.0 + BAR_HEIGHT + 24.0;
+        let (top, bottom) = layout::scroll_bounds(blocks, self.scroll_target, area_height, synced, area_height * ANCHOR, foot);
+        // Text that fits the window doesn't move at all
         let next = (self.user_scroll.position - dy).clamp(top.min(0.0), bottom.max(0.0));
         self.user_scroll.set(next);
         self.user_scrolled_at = self.now();

@@ -74,7 +74,7 @@ const FADE_BOTTOM: f32 = 140.0;
 /// bottom edge
 const BAR_ZONE: f32 = 84.0;
 /// The credit sits this far below the last line
-const CREDIT_GAP: f32 = 48.0;
+pub(crate) const CREDIT_GAP: f32 = 48.0;
 
 fn white(alpha: f32) -> Hsla {
     hsla(0., 0., 1., alpha.clamp(0.0, 1.0))

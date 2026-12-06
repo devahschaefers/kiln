@@ -9,7 +9,7 @@
 //!   `libfilter:<text>`, `play` (play the page's songs from the first),
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
-//!   front / back), `lyrics`, `nowplaying[:<album>]` / `nowplaying-ambient` / `nowplaying-menu`
+//!   front / back), `lyrics`, `lyrics-scroll:<end|top|points>`, `nowplaying[:<album>]` / `nowplaying-ambient` / `nowplaying-menu`
 //!   (the full-window Now Playing view, playing if nothing does), `palette[:<query>]`, `menu:<n>` (a row's
 //!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
 //!   the real key dispatcher), `wait:<ms>`.
@@ -281,6 +281,15 @@ impl MarkifyApp {
                     self.send(Command::Seek((secs.max(0.) * 1000.) as u32));
                 }
                 cx.notify();
+            }
+            // lyrics-scroll:end / top / <points down>: the wheel on the open lyrics
+            "lyrics-scroll" => {
+                let down = match arg {
+                    "end" => 1e7,
+                    "top" => -1e7,
+                    _ => arg.parse().unwrap_or(0.0),
+                };
+                crate::views::lyrics::dev_scroll(down, cx);
             }
             "keys" => {
                 for k in arg.split_whitespace() {

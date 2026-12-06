@@ -429,6 +429,35 @@ pub fn column(width: f32, height: f32, size: f32, duet: bool, synced: bool) -> (
     (stage.left, measure(size, duet, synced).min(stage.room))
 }
 
+/// How far the wheel may move the page from where it rests (`rest`, the
+/// offset auto-follow gives it): the (up, down) limits of the extra offset.
+/// Each block comes as (gap, height, open), `open` being the share of its
+/// size it is heading for, so a folded interlude takes no room.
+///
+/// Synced lyrics stop where auto-follow leaves them at the end of the song:
+/// the last line that takes room centered on `anchor`, the credit under it.
+/// Upwards, the top of the page comes down no further than the middle.
+/// Plain text is a page to read: it goes no higher than where it rests,
+/// and stops with its end (`foot` below the last line, the credit and the
+/// bar's room included) at the bottom of the area.
+pub fn scroll_bounds(blocks: impl IntoIterator<Item = (f32, f32, f32)>, rest: f32, height: f32, synced: bool, anchor: f32, foot: f32) -> (f32, f32) {
+    let mut y = 0.0;
+    let mut last_center = None;
+    for (gap, h, open) in blocks {
+        y += gap * open;
+        if open > 0.0 {
+            last_center = Some(y + h * open * 0.5);
+        }
+        y += h * open;
+    }
+    if synced {
+        let end = last_center.map(|c| c - anchor).unwrap_or(rest);
+        (-rest - height * 0.5, end - rest)
+    } else {
+        (0.0, y + foot - height - rest)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,5 +572,41 @@ mod tests {
         // A narrow one never gets a column wider than itself
         let (x, col) = column(420., 600., 28., true, true);
         assert!(x + col <= 420.0 - 48.0 + 0.01 && col > 200.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_wheel_stops_at_the_end_of_the_words() {
+        // Synced: four 60pt lines 40pt apart, a folded interlude between the
+        // second and third, an area 900 tall with the anchor at 324
+        let lines = [(0.0, 60.0, 1.0), (40.0, 60.0, 1.0), (40.0, 60.0, 0.0), (40.0, 60.0, 1.0), (40.0, 60.0, 1.0)];
+        // The last line's center is 3 * 100 + 30 = 330 down the page: the
+        // folded interlude takes no room
+        let rest = 0.0;
+        let (up, down) = scroll_bounds(lines, rest, 900.0, true, 324.0, 0.0);
+        assert_eq!(down, 330.0 - 324.0, "the last line rests on the anchor");
+        assert_eq!(up, -450.0, "the top of the page comes down to the middle");
+        // At the end of the song auto-follow is already there: no further
+        let (_, down) = scroll_bounds(lines, 6.0, 900.0, true, 324.0, 0.0);
+        assert_eq!(down, 0.0);
+        // A long song: the bound is relative to where the page rests now
+        let long: Vec<_> = (0..60).map(|i| (if i == 0 { 0.0 } else { 40.0 }, 60.0, 1.0)).collect();
+        let end = 59.0 * 100.0 + 30.0 - 324.0;
+        let (_, down) = scroll_bounds(long.iter().copied(), 1000.0, 900.0, true, 324.0, 0.0);
+        assert_eq!(down, end - 1000.0);
+        // An open interlude after the last line (the song's outro) counts
+        let outro = [(0.0, 60.0, 1.0), (40.0, 60.0, 1.0)];
+        assert_eq!(scroll_bounds(outro, 0.0, 900.0, true, 324.0, 0.0).1, 100.0 + 30.0 - 324.0);
+        // Nothing to show: nowhere to go
+        assert_eq!(scroll_bounds([], 0.0, 900.0, true, 324.0, 0.0).1, 0.0);
+
+        // Plain text: 30 rows of 40 under a resting offset of -88, ending
+        // `foot` (credit and bar) above the bottom of the area
+        let plain: Vec<_> = (0..30).map(|_| (0.0, 40.0, 1.0)).collect();
+        let (up, down) = scroll_bounds(plain.iter().copied(), -88.0, 900.0, false, 324.0, 200.0);
+        assert_eq!(up, 0.0, "no higher than where it rests");
+        assert_eq!(down, 1200.0 + 200.0 - 900.0 + 88.0);
+        // Text that fits the window has no room to move (the caller keeps 0)
+        let short: Vec<_> = (0..5).map(|_| (0.0, 40.0, 1.0)).collect();
+        assert!(scroll_bounds(short.iter().copied(), -88.0, 900.0, false, 324.0, 200.0).1 < 0.0);
     }
 }
