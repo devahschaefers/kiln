@@ -15,7 +15,7 @@ APPS=("$@")
 [[ ${#APPS[@]} -gt 0 ]] || APPS=(flint markify)
 LOG=$HOME/.local/share/kiln-render/logs/cargo-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$LOG"
-export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} TMPDIR=$HOME/.local/share/kiln-render/tmp
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0} CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-line-tables-only} TMPDIR=$HOME/.local/share/kiln-render/tmp
 mkdir -p "$TMPDIR"
 fail=0
 step() { # app name cmd...
