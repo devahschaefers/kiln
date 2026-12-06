@@ -1,0 +1,6 @@
+# Kiln's shared crates. The apps (apps/flint, apps/markify) are NOT members: each stays its
+# own Cargo workspace with its own Cargo.lock and depends on these crates by path. So the
+# shared crates must not use `workspace = true` inheritance.
+[workspace]
+resolver = "2"
+members = ["crates/*"]
