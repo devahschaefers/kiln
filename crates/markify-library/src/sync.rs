@@ -1747,61 +1747,72 @@ impl<'a> Syncer<'a> {
         let after: i64 = get_meta(self.c, WATERMARK)?
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        let mut todo: Vec<(i64, String)> = Vec::new();
+        // (row id, album URI, one of its tracks)
+        let mut todo: Vec<(i64, String, String)> = Vec::new();
         {
             let mut st = self.c.prepare(
-                "SELECT al.id, (SELECT t.uri FROM tracks t WHERE t.album_id = al.id
+                "SELECT al.id, al.uri, (SELECT t.uri FROM tracks t WHERE t.album_id = al.id
                         AND t.uri LIKE 'spotify:track:%' ORDER BY t.id LIMIT 1)
                  FROM albums al
                  WHERE al.id > ?1 AND al.artists_json = '[]' AND al.uri LIKE 'spotify:album:%'
                  ORDER BY al.id LIMIT ?2",
             )?;
             let rows = st.query_map((after, CAP), |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
             })?;
             for row in rows {
-                let (id, uri) = row?;
+                let (id, album, track) = row?;
                 // An album with no track of its own is dropped at cleanup
                 // (or is a saved album, which carries its artists)
-                todo.push((id, uri.unwrap_or_default()));
+                todo.push((id, album, track.unwrap_or_default()));
             }
         }
-        let Some(&(last, _)) = todo.last() else {
+        if todo.is_empty() {
             return Ok(());
-        };
-        let want: Vec<String> = todo
-            .iter()
-            .filter(|(_, u)| !u.is_empty())
-            .map(|(_, u)| u.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let found = match self.lookup(SavedSet::LikedSongs, &want) {
-            Ok(found) => found,
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            // Not worth failing a sync over: the next one tries again
-            Err(e) => {
-                self.report
-                    .warnings
-                    .push(format!("album artists: {e}"));
-                return Ok(());
-            }
-        };
-        let tx = self.c.unchecked_transaction()?;
-        let mut filled = 0u32;
-        for (id, uri) in &todo {
-            let artists = match found.get(uri) {
-                Some(Obj::Track(t)) => t.album.as_ref().map(|a| a.artists.as_slice()),
-                _ => None,
-            };
-            if let Some(artists) = artists {
-                filled += store::fill_album_artists(&tx, *id, artists)? as u32;
-            }
         }
-        set_meta(&tx, WATERMARK, &last.to_string())?;
-        tx.commit()?;
+        let (mut filled, mut checked) = (0u32, 0usize);
+        // A batch at a time, each committed with the watermark, so a failed
+        // batch costs only itself: the next sync starts there
+        for batch in todo.chunks(self.caps.lookup_batch.max(1)) {
+            let want: Vec<String> = batch
+                .iter()
+                .filter(|(_, _, t)| !t.is_empty())
+                .map(|(_, _, t)| t.clone())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            let found = match self.lookup(SavedSet::LikedSongs, &want) {
+                Ok(found) => found,
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                // Not worth failing a sync over: the next one tries again
+                Err(e) => {
+                    self.report.warnings.push(format!("album artists: {e}"));
+                    break;
+                }
+            };
+            let tx = self.c.unchecked_transaction()?;
+            for (id, album, track) in batch {
+                // Only from the album itself: a relinked track can answer
+                // from another album, whose artists aren't this one's
+                let artists = match found.get(track) {
+                    Some(Obj::Track(t)) => t
+                        .album
+                        .as_ref()
+                        .filter(|a| a.uri == *album)
+                        .map(|a| a.artists.as_slice()),
+                    _ => None,
+                };
+                if let Some(artists) = artists {
+                    filled += store::fill_album_artists(&tx, *id, artists)? as u32;
+                }
+            }
+            let last = batch.last().map(|(id, _, _)| *id).unwrap_or(after);
+            set_meta(&tx, WATERMARK, &last.to_string())?;
+            tx.commit()?;
+            checked += batch.len();
+        }
         log::info!(
-            "library sync: filled in the artists of {filled} of {} albums",
+            "library sync: filled in the artists of {filled} of {checked} albums checked ({} wanted)",
             todo.len()
         );
         Ok(())
@@ -2027,6 +2038,62 @@ mod tests {
         lib.sync_typed(&FakeClient(&api), &opts(NOW + 120_000), &mut |_| {})
             .unwrap();
         assert_eq!(track_lookups(&api).0, 0);
+    }
+
+    #[test]
+    fn the_backfill_ignores_an_answer_from_another_album() {
+        let api = FakeSpotify::new(synthetic(&SyntheticSpec {
+            tracks: 300,
+            saved_albums: 5,
+            playlists: 4,
+            plays: 20,
+            seed: 11,
+            now: NOW,
+            ..Default::default()
+        }));
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.sync_typed(&FakeClient(&api), &opts(NOW), &mut |_| {})
+            .unwrap();
+        lib.conn
+            .execute_batch(
+                "DELETE FROM album_artists WHERE album_id IN (SELECT id FROM albums WHERE saved_at IS NULL);
+                 UPDATE albums SET artists_json = '[]', artist_sort = '' WHERE saved_at IS NULL;
+                 DELETE FROM meta WHERE key = 'album_artists.checked_id';",
+            )
+            .unwrap();
+        // The first unsaved album's track (the one the backfill asks about)
+        // now answers as a song from a saved album: Spotify relinked it
+        let (album_id, asked): (i64, String) = lib
+            .conn
+            .query_row(
+                "SELECT al.id, (SELECT t.uri FROM tracks t WHERE t.album_id = al.id
+                        AND t.uri LIKE 'spotify:track:%' ORDER BY t.id LIMIT 1)
+                 FROM albums al WHERE al.saved_at IS NULL AND al.uri LIKE 'spotify:album:%'
+                 ORDER BY al.id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let served: String = lib
+            .conn
+            .query_row(
+                "SELECT t.uri FROM tracks t JOIN albums al ON al.id = t.album_id
+                 WHERE al.saved_at IS NOT NULL LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let id = |u: &str| u.strip_prefix("spotify:track:").unwrap().to_string();
+        api.lib().relinked.insert(id(&asked), id(&served));
+        lib.sync_typed(&FakeClient(&api), &opts(NOW + 60_000), &mut |_| {})
+            .unwrap();
+        let artists: String = lib
+            .conn
+            .query_row("SELECT artists_json FROM albums WHERE id = ?1", [album_id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(artists, "[]", "not the other album's artists");
+        // The rest were filled
+        assert_eq!(empty_albums(&lib.conn), 1);
     }
 
     #[test]
