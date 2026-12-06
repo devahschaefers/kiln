@@ -3,6 +3,7 @@
 //! undo, right-click menus, drag and drop, and the queue panel's edits.
 
 use crate::app::*;
+use crate::views::pages::{liked_by, CardTarget};
 use gpui_kit::*;
 use markify_core::player::Command;
 use markify_core::*;
@@ -201,6 +202,13 @@ pub(crate) fn nothing_to_place(name: &str, placement: Placement) -> String {
         Placement::Now => format!("“{name}” has no songs to play"),
         _ => format!("“{name}” has no songs to queue"),
     }
+}
+
+/// What the artist page's liked-songs card plays and queues: the owner's
+/// liked songs by the artist `uri`, in Liked Songs' order, with the artist
+/// as the context, as those songs' own rows on the artist page play
+pub(crate) fn artist_liked_play(liked: &[Track], uri: &str) -> (Option<String>, Vec<Track>) {
+    (Some(uri.to_string()), liked_by(liked, uri))
 }
 
 /// A queue row being dragged to a new place
@@ -700,35 +708,70 @@ impl MarkifyApp {
         cx.notify();
     }
 
-    /// Right-click on an album, playlist or artist card
-    pub fn card_menu(&mut self, route: Route, position: Point<Pixels>, cx: &mut Context<Self>) {
-        self.collection_menu(route, position, true, cx)
+    /// Right-click on an album, playlist or artist card (or an artist's
+    /// liked songs)
+    pub fn card_menu(&mut self, target: impl Into<CardTarget>, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.collection_menu(target.into(), position, true, cx)
     }
 
     /// Right-click on a sidebar playlist: the card's menu without the key
     /// hints, since ⌥↩ and ⇧↩ don't reach the sidebar
     pub fn sidebar_menu(&mut self, route: Route, position: Point<Pixels>, cx: &mut Context<Self>) {
-        self.collection_menu(route, position, false, cx)
+        self.collection_menu(route.into(), position, false, cx)
     }
 
-    fn collection_menu(&mut self, route: Route, position: Point<Pixels>, keyed: bool, cx: &mut Context<Self>) {
-        let (r1, r2, r3, r4) = (route.clone(), route.clone(), route.clone(), route.clone());
-        let open = match &route {
-            Route::Artist(_) => "Go to artist",
-            Route::Album(_) => "Go to album",
-            Route::Playlist(uri) if uri == LIKED_SONGS => "Open Liked Songs",
+    /// A card clicked, or ↩ on it: its page, or (an artist's liked songs)
+    /// the songs opened in place on the artist's page
+    pub fn open_card(&mut self, target: CardTarget, cx: &mut Context<Self>) {
+        match target {
+            CardTarget::Page(route) => self.navigate(route, cx),
+            CardTarget::ArtistLiked(uri) => {
+                if self.route != Route::Artist(uri.clone()) {
+                    self.navigate(Route::Artist(uri), cx);
+                }
+                self.artist_liked_all = true;
+                self.sel.clear();
+                self.card_cursor = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Play, or queue at the front or back, what a card stands for
+    pub fn place_card(&mut self, target: CardTarget, placement: Placement, cx: &mut Context<Self>) {
+        match target {
+            CardTarget::Page(route) => self.place_collection(route, placement, cx),
+            CardTarget::ArtistLiked(uri) => {
+                let (context, tracks) = artist_liked_play(&self.library.liked, &uri);
+                if tracks.iter().any(|t| t.playable) {
+                    self.place_tracks(tracks, placement, context, cx);
+                } else {
+                    let artist = tracks.iter().flat_map(|t| &t.artists).find(|a| a.uri == uri).map(|a| a.name.clone()).unwrap_or_default();
+                    self.show_toast(nothing_to_place(&format!("Liked songs by {artist}"), placement), false, cx);
+                }
+            }
+        }
+    }
+
+    fn collection_menu(&mut self, target: CardTarget, position: Point<Pixels>, keyed: bool, cx: &mut Context<Self>) {
+        let (t1, t2, t3, t4) = (target.clone(), target.clone(), target.clone(), target.clone());
+        let open = match &target {
+            CardTarget::ArtistLiked(_) => "Show liked songs",
+            CardTarget::Page(Route::Artist(_)) => "Go to artist",
+            CardTarget::Page(Route::Album(_)) => "Go to album",
+            CardTarget::Page(Route::Playlist(uri)) if uri == LIKED_SONGS => "Open Liked Songs",
             _ => "Open playlist",
         };
         let hint = |h: &'static str| keyed.then_some(h);
         let entries = vec![
-            MenuEntry::Item("Play".into(), None, Rc::new(move |this, _, cx| this.place_collection(r1.clone(), Placement::Now, cx))),
-            MenuEntry::Item("Play next".into(), hint("⌥↩"), Rc::new(move |this, _, cx| this.place_collection(r2.clone(), Placement::Next, cx))),
-            MenuEntry::Item("Add to queue".into(), hint("⇧↩"), Rc::new(move |this, _, cx| this.place_collection(r3.clone(), Placement::Last, cx))),
+            MenuEntry::Item("Play".into(), None, Rc::new(move |this, _, cx| this.place_card(t1.clone(), Placement::Now, cx))),
+            MenuEntry::Item("Play next".into(), hint("⌥↩"), Rc::new(move |this, _, cx| this.place_card(t2.clone(), Placement::Next, cx))),
+            MenuEntry::Item("Add to queue".into(), hint("⇧↩"), Rc::new(move |this, _, cx| this.place_card(t3.clone(), Placement::Last, cx))),
             MenuEntry::Separator,
-            MenuEntry::Item(open.into(), None, Rc::new(move |this, _, cx| this.navigate(r4.clone(), cx))),
+            MenuEntry::Item(open.into(), None, Rc::new(move |this, _, cx| this.open_card(t4.clone(), cx))),
         ];
         let mut entries = entries;
-        if let Route::Album(uri) | Route::Playlist(uri) | Route::Artist(uri) = route {
+        if let CardTarget::Page(Route::Album(uri) | Route::Playlist(uri) | Route::Artist(uri)) = target {
             if uri != LIKED_SONGS {
                 entries.push(MenuEntry::Item("Copy link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
             }
@@ -931,6 +974,34 @@ mod queue_start_tests {
             assert!(start.elapsed() < Duration::from_secs(5), "timed out; state: {s:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn the_artist_liked_card_plays_their_liked_songs_as_their_rows_do() {
+        use super::artist_liked_play;
+        use markify_core::model::ArtistRef;
+        let by = |i: usize, uris: &[&str]| Track {
+            artists: uris.iter().map(|u| ArtistRef { uri: u.to_string(), name: u.to_string() }).collect(),
+            ..track(i)
+        };
+        let (a, b) = ("spotify:artist:a", "spotify:artist:b");
+        // Liked Songs' order, with a feature (b with a) and others between
+        let liked = vec![by(1, &[a]), by(2, &[b]), by(3, &[b, a]), by(4, &[]), by(5, &[a])];
+        let (context, tracks) = artist_liked_play(&liked, a);
+        assert_eq!(context.as_deref(), Some(a), "the artist is the context, as on their page");
+        let uris: Vec<&str> = tracks.iter().map(|t| t.uri.as_str()).collect();
+        assert_eq!(uris, ["spotify:track:1", "spotify:track:3", "spotify:track:5"], "every song with them on it, in order");
+        // The same songs, in the same order, as the card lists once opened
+        assert_eq!(tracks, crate::views::pages::liked_by(&liked, a));
+        assert!(artist_liked_play(&liked, "spotify:artist:z").1.is_empty(), "none: no card");
+    }
+
+    #[test]
+    fn the_fixture_has_an_artist_with_liked_songs_to_show_the_card() {
+        // `MARKIFY_OPEN=artist:0` shows the liked-songs card
+        let f = markify_core::fixture::Fixture::generate(1);
+        let artists = markify_core::source::Source::followed_artists(&f).unwrap();
+        assert!(!crate::views::pages::liked_by(&f.liked, &artists[0].uri).is_empty());
     }
 
     #[test]

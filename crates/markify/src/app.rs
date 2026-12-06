@@ -165,9 +165,10 @@ pub struct MarkifyApp {
     /// When a queue edit was last sent (the player's can_undo may not
     /// say so yet)
     pub edited_at: std::cell::Cell<Option<std::time::Instant>>,
-    /// The cards the page drew last frame (Home, Library, search tiles), in
-    /// order: what j/k walk when the page has no song rows
-    pub cards: Vec<Route>,
+    /// The cards the page drew last frame (Home, Library, search tiles, an
+    /// artist's liked songs), in order: what j/k walk when the page has no
+    /// song rows
+    pub cards: Vec<crate::views::pages::CardTarget>,
     /// The keyboard's card, an index into `cards`
     pub card_cursor: Option<usize>,
     /// How many of `cards` are drawn above the song rows (Search's tiles)
@@ -1065,9 +1066,10 @@ impl MarkifyApp {
     }
 
     /// Search lists cards (albums, artists, playlists) after its songs, and
-    /// j / k walks on from the last song into them
+    /// j / k walks on from the last song into them; an artist page too (its
+    /// liked-songs card above the songs, its albums below)
     pub fn cards_follow_rows(&self) -> bool {
-        matches!(self.route, Route::Search)
+        matches!(self.route, Route::Search) || matches!(self.page, Page::Artist(_))
     }
 
     /// A song row has the keyboard's cursor: elsewhere on the page the
@@ -1078,7 +1080,7 @@ impl MarkifyApp {
     }
 
     /// The card the keyboard is on, when one is
-    pub fn keyed_card(&self) -> Option<Route> {
+    pub fn keyed_card(&self) -> Option<crate::views::pages::CardTarget> {
         if self.rows_hold_keys() {
             return None;
         }

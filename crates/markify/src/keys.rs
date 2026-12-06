@@ -706,7 +706,14 @@ impl MarkifyApp {
                 // Search: on from the last song into the cards below, and back
                 if self.cards_follow_rows() && !extend {
                     let card = self.card_cursor.filter(|_| self.sel.cursor.is_none());
-                    match crate::views::pages::walk(n, self.cards_above, self.cards.len(), self.sel.cursor, card, delta) {
+                    // An artist page starts on its liked-songs card, the top of the page
+                    let top_card = matches!(self.page, Page::Artist(_)) && self.cards_above > 0;
+                    let walked = if top_card && card.is_none() && self.sel.cursor.is_none() && delta > 0 {
+                        crate::views::pages::Walk::Card(0)
+                    } else {
+                        crate::views::pages::walk(n, self.cards_above, self.cards.len(), self.sel.cursor, card, delta)
+                    };
+                    match walked {
                         crate::views::pages::Walk::Card(k) => {
                             self.sel.clear();
                             self.card_cursor = Some(k);
@@ -814,10 +821,10 @@ impl MarkifyApp {
             _ => {
                 // A card has the cursor (Home, Library, Search's cards): ↩
                 // opens it, ⌥↩ / ⇧↩ queue it
-                if let Some(route) = self.keyed_card() {
+                if let Some(target) = self.keyed_card() {
                     match placement {
-                        Placement::Now => self.navigate(route, cx),
-                        p => self.place_collection(route, p, cx),
+                        Placement::Now => self.open_card(target, cx),
+                        p => self.place_card(target, p, cx),
                     }
                     return;
                 }
@@ -872,7 +879,7 @@ impl MarkifyApp {
             Some(MenuTarget::Queued(i)) => self.queue_menu(i, at, cx),
             Some(MenuTarget::Row(i)) => self.row_menu(i, at, cx),
             Some(MenuTarget::Card(k)) => match self.cards.get(k).cloned() {
-                Some(route) => self.card_menu(route, at, cx),
+                Some(target) => self.card_menu(target, at, cx),
                 None => return,
             },
             None => return,

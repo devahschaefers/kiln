@@ -39,8 +39,25 @@ pub const CARD_GROUP: &str = "card";
 /// The queue glyphs in a card's hover strip
 const CARD_GLYPH: f32 = 14.;
 
-/// Liked songs an artist page shows before "Show all"
-const ARTIST_LIKED: usize = 3;
+/// What a card opens and queues: a page, or an artist's liked songs (which
+/// open in place on the artist's page)
+#[derive(Clone, Debug, PartialEq)]
+pub enum CardTarget {
+    Page(Route),
+    /// The artist's URI
+    ArtistLiked(String),
+}
+
+impl From<Route> for CardTarget {
+    fn from(route: Route) -> Self {
+        CardTarget::Page(route)
+    }
+}
+
+/// The artist page's liked-songs card: its cover
+const LIKED_CARD_ART: f32 = 56.;
+/// The artist page's liked-songs card: its play button
+const LIKED_CARD_PLAY: f32 = 36.;
 
 /// How a list of tracks reads
 pub enum Rows {
@@ -900,32 +917,33 @@ impl MarkifyApp {
             Some(a.uri.clone()),
             cx,
         );
-        // Your liked songs by them, then Popular: one list, so the keyboard
-        // and the queue verbs walk both; Popular's label rides on its first row
+        // Your liked songs by them: one card that opens them in place (or,
+        // opened, their rows then Popular as one list, so the keyboard and
+        // the queue verbs walk both; Popular's label rides on its first row)
         let mut rows = self.track_rows("artist-top", &list, Rows::Artist(vec![a.uri.clone()]), cx);
         if liked_n > 0 {
             let heading = format!("Your liked songs by {}", a.name);
-            // The rest of them, in place
-            let all = self.artist_liked_all;
-            if all || liked_total > liked_n {
-                let label = if all { "Show fewer".to_string() } else { format!("Show all {liked_total}") };
-                let action = text_action(
-                    "artist-liked-all",
-                    label,
-                    false,
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        this.artist_liked_all = !all;
-                        this.sel.clear();
-                        cx.notify();
-                    })),
-                );
-                header.push(section_row().mt(px(32.)).mb(px(8.)).child(div().flex_1().child(heading)).child(trailing_actions().child(action)).into_any_element());
-            } else {
-                header.push(self.shelf_title("artist-liked", &heading, None, cx));
+            let action = text_action(
+                "artist-liked-all",
+                "Show fewer",
+                false,
+                Box::new(cx.listener(|this, _, _, cx| {
+                    this.artist_liked_all = false;
+                    this.sel.clear();
+                    cx.notify();
+                })),
+            );
+            header.push(section_row().mt(px(32.)).mb(px(8.)).child(div().flex_1().child(heading)).child(trailing_actions().child(action)).into_any_element());
+        } else {
+            if liked_total > 0 {
+                header.push(self.artist_liked_card(&page, liked_total, cx));
             }
-        } else if !rows.is_empty() {
-            header.push(self.shelf_title("artist-popular", "Popular", None, cx));
+            if !rows.is_empty() {
+                header.push(self.shelf_title("artist-popular", "Popular", None, cx));
+            }
         }
+        // The cards above the songs (the liked-songs card); the albums' after them
+        self.cards_above = self.cards.len();
         if liked_n > 0 && rows.len() > liked_n {
             let first = rows.remove(liked_n);
             let label = self.shelf_title("artist-popular", "Popular", None, cx);
@@ -966,20 +984,123 @@ impl MarkifyApp {
         self.page_frame("page-artist", header, rows, footer, tint)
     }
 
-    /// An artist page's songs: the owner's liked songs by them (up to 5),
-    /// then their popular songs not already listed (5, or 10 after "Show
-    /// more"), so the discography shows without scrolling far. Returns how
-    /// many are liked ones.
+    /// An artist page's songs: the owner's liked songs by them once their
+    /// card is opened (none before: the card stands for them), then their
+    /// popular songs not already listed (5, or 10 after "Show more"), so
+    /// the discography shows without scrolling far. Returns how many are
+    /// liked ones.
     pub fn artist_tracks(&self, page: &ArtistPage) -> (usize, Vec<Track>) {
-        let uri = &page.artist.uri;
-        // Three liked songs at first, so Popular and the albums stay near
-        let cap = if self.artist_liked_all { usize::MAX } else { ARTIST_LIKED };
-        let liked: Vec<Track> = self.library.liked.iter().filter(|t| t.artists.iter().any(|x| &x.uri == uri)).take(cap).cloned().collect();
+        let liked = if self.artist_liked_all { liked_by(&self.library.liked, &page.artist.uri) } else { Vec::new() };
         let n = liked.len();
         let popular = if self.artist_more { 10 } else { 5 };
         let mut list = liked;
         list.extend(page.top_tracks.iter().filter(|t| !list.iter().any(|l| l.uri == t.uri)).take(popular).cloned().collect::<Vec<_>>());
         (n, list)
+    }
+
+    /// The artist page's "Liked songs" card: their picture with a heart,
+    /// how many, and a play button (on hover, under the keyboard's cursor,
+    /// or as pause while they play). Clicking opens the songs in place.
+    fn artist_liked_card(&mut self, page: &ArtistPage, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let a = &page.artist;
+        let target = CardTarget::ArtistLiked(a.uri.clone());
+        let (on, probe) = self.card_slot_for(target.clone());
+        let (image, color) = self.cover(&a.art, LIKED_CARD_ART, cx);
+        let peek = (self.art.peek(&a.art, ROW_ART), self.art.color(&a.art));
+        let liked = liked_by(&self.library.liked, &a.uri);
+        // Playing from here: the artist is the context and the song is one of these
+        let current = self.now.context_uri.as_deref() == Some(a.uri.as_str()) && liked.iter().any(|t| self.now.is_current(&t.uri));
+        let playing = current && self.now.playing;
+        let width = self.content_width().min(360.);
+        let badge = div()
+            .absolute()
+            .right(px(-3.))
+            .bottom(px(-3.))
+            .size(px(22.))
+            .rounded_full()
+            .bg(c(ACCENT))
+            .border_2()
+            .border_color(c(BG))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(svg().path("icons/heart-fill.svg").size(px(10.)).text_color(c(ON_ACCENT)));
+        let cover = div().relative().flex_none().child(artist_picture(image, color, LIKED_CARD_ART)).child(badge);
+        let verb = |n: usize, icon: &'static str, hint: &'static str, placement: Placement, target: CardTarget, cx: &mut Context<Self>| {
+            glyph_button(("artist-liked-verb", n), icon, 20., CARD_GLYPH).tooltip(tip(hint)).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.place_card(target.clone(), placement, cx)
+            }))
+        };
+        let subtitle = format!("{} by {}", fmt_count(count, "song", "songs"), a.name);
+        let text = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(2.))
+            .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child("Liked songs"))
+            .child(
+                div()
+                    .relative()
+                    .h(px(18.))
+                    .child(div().truncate().text_size(px(12.5)).text_color(c(META)).group_hover(CARD_GROUP, |s| s.invisible()).child(subtitle))
+                    // Hover: the subtitle gives way to the queue verbs
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .ml(px(-(20. - CARD_GLYPH) / 2.))
+                            .invisible()
+                            .group_hover(CARD_GROUP, |s| s.visible())
+                            .child(verb(0, PLAY_NEXT_ICON, "Play next  ⌥↩", Placement::Next, target.clone(), cx))
+                            .child(verb(1, ADD_TO_QUEUE_ICON, "Add to queue  ⇧↩", Placement::Last, target.clone(), cx)),
+                    ),
+            );
+        let play_target = target.clone();
+        let play = play_button("artist-liked-play", playing, LIKED_CARD_PLAY)
+            .when(!playing && !on, |d| d.invisible().group_hover(CARD_GROUP, |s| s.visible()))
+            .tooltip(tip(if playing { "Pause" } else { "Play" }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // The card underneath opens; the button only plays
+                cx.stop_propagation();
+                if current {
+                    this.send(Command::Toggle);
+                } else {
+                    this.place_card(play_target.clone(), Placement::Now, cx);
+                }
+            }));
+        let (open, menu) = (target.clone(), target);
+        let name = format!("Liked songs by {}", a.name);
+        div()
+            .id("artist-liked-card")
+            .relative()
+            .mt(px(28.))
+            .w(px(width))
+            .p(px(10.))
+            .pr(px(14.))
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .rounded(px(10.))
+            .bg(c(if on { HOVER } else { PILL }))
+            .hover(|s| s.bg(c(ROW)))
+            .cursor_pointer()
+            .group(CARD_GROUP)
+            .children(probe)
+            .child(cover)
+            .child(text)
+            .child(play)
+            .when(on, |d| d.child(cursor_ring(10.)))
+            .on_drag(DraggedTracks(liked), move |d: &DraggedTracks, _, _, cx| {
+                cx.new(|_| DragPreview { label: name.clone().into(), covers: vec![peek.clone()], count: d.0.len() })
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.open_card(open.clone(), cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.card_menu(menu.clone(), ev.position, cx)))
+            .into_any_element()
     }
 
     // Search
@@ -1143,8 +1264,13 @@ impl MarkifyApp {
     /// it holds the keyboard's cursor, with a probe that scrolls it into
     /// view after a key moved the cursor there.
     pub fn card_slot(&mut self, route: &Route) -> (bool, Option<AnyElement>) {
+        self.card_slot_for(CardTarget::Page(route.clone()))
+    }
+
+    /// `card_slot` for any card, not only a page's
+    pub fn card_slot_for(&mut self, target: CardTarget) -> (bool, Option<AnyElement>) {
         let k = self.cards.len();
-        self.cards.push(route.clone());
+        self.cards.push(target);
         // Cards have the keys only on a page without song rows (j/k walk
         // those otherwise): no ghost highlight once a search's songs land
         let on = card_has_keys(self.card_cursor, k, self.area == Area::Page, self.rows_hold_keys());
@@ -1268,6 +1394,13 @@ fn liked_card(id: impl Into<ElementId>, cover: AnyElement, title: String, subtit
         .child(div().mb(px(9.)).child(cover))
         .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child(title))
         .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(subtitle))
+}
+
+/// The owner's liked songs by the artist `uri`, in Liked Songs' order:
+/// what the artist page's liked-songs card plays and queues, and what it
+/// lists once opened
+pub fn liked_by(liked: &[Track], uri: &str) -> Vec<Track> {
+    liked.iter().filter(|t| t.artists.iter().any(|x| x.uri == uri)).cloned().collect()
 }
 
 /// 1234567 → "1,234,567"
