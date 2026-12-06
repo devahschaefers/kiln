@@ -126,6 +126,10 @@ pub struct Tracker {
     /// Repeat commands Soloist hasn't answered yet (they go out just before
     /// a `play`, so an error while they wait is theirs, not the play's)
     options_unanswered: u32,
+    /// A fresh start of this track: once Soloist reports it playing, check
+    /// that repeat is really off (a `play` may bring a saved repeat back, or
+    /// the commands before it may have been refused with nothing loaded)
+    recheck_repeat: Option<String>,
 }
 
 pub type Out = (Vec<BackendEvent>, Vec<Cmd>);
@@ -165,6 +169,23 @@ impl Tracker {
     /// Spotify's repeat and shuffle, as Soloist last reported them
     pub fn options(&self) -> Option<&Options> {
         self.options.as_ref()
+    }
+
+    /// The first report of a freshly started track: repeat off again if
+    /// Spotify still has it on. Once per start, so a phone that turns repeat
+    /// on afterwards isn't fought
+    fn recheck_repeat(&mut self, out: &mut Out) {
+        let Some(uri) = &self.recheck_repeat else { return };
+        if self.switching.is_some() || self.item.as_deref() != Some(uri.as_str()) {
+            return;
+        }
+        self.recheck_repeat = None;
+        if let Some(o) = self.options.as_ref().filter(|o| o.repeat != "off") {
+            log::info!("[soloist] repeat still {:?} after the start: off again", o.repeat);
+            out.1.push(Cmd::SetRepeatContext { enabled: false });
+            out.1.push(Cmd::SetRepeatTrack { enabled: false });
+            self.options_unanswered += 2;
+        }
     }
 
     fn note_options(&mut self, options: Options) {
@@ -245,6 +266,7 @@ impl Tracker {
         // reconnect is current
         self.adds_unanswered = 0;
         self.options_unanswered = 0;
+        self.recheck_repeat = None;
         // `preloaded` stays: Soloist may still have the entry; the queue it
         // sends after the reconnect settles it
     }
@@ -330,6 +352,7 @@ impl Tracker {
             cmds.push(Cmd::SetRepeatContext { enabled: false });
             cmds.push(Cmd::SetRepeatTrack { enabled: false });
             self.options_unanswered += 2;
+            self.recheck_repeat = Some(uri.into());
             cmds.push(Cmd::Play { uri: Some(uri.into()) });
         }
         if position_ms > 0 {
@@ -657,6 +680,7 @@ impl Tracker {
                 } else if self.item.is_some() && self.switching == self.item {
                     self.switching = None;
                 }
+                self.recheck_repeat(&mut out);
                 self.report_status(now_ms, &mut out);
             }
             Event::TrackChanged { item } => {
@@ -754,6 +778,9 @@ impl Tracker {
                     out.1.push(Cmd::SetVolume { volume: 0 });
                 }
             }
+            // Repeat answers come before the play's: any still counted are lost,
+            // and must not swallow a later error (a failed seek, the next play)
+            Event::CommandResult { command } if command == "play" => self.options_unanswered = 0,
             Event::CommandResult { command } => {
                 // An empty name: a Soloist that doesn't say which; in order,
                 // so count it as the add's answer only while one is due
@@ -1250,6 +1277,49 @@ mod tests {
         t.event(Event::CommandResult { command: "set_repeat_track".into() }, 6.);
         let (ev, _) = t.event(Event::Error { message: "track unavailable".into() }, 7.);
         assert_eq!(ev, vec![BackendEvent::Error("Soloist: track unavailable".into())]);
+    }
+
+    /// Soloist's full report of `uri` playing, with Spotify's repeat
+    fn state_with_repeat(uri: &str, repeat: &str) -> Event {
+        Event::PlaybackState {
+            status: Status::Playing,
+            item: Some(entity(uri, 100_000)),
+            context: Some(entity(uri, 100_000)),
+            position: Some(Position { position_ms: 0., timestamp_ms: 20., speed: 1. }),
+            volume: Some(40.),
+            is_active: true,
+            options: Some(options(repeat, false)),
+        }
+    }
+
+    #[test]
+    fn repeat_still_on_after_the_start_goes_off_once() {
+        let mut t = logged_in();
+        t.load(A, 100_000, true, 0, 0.);
+        // The play brought a saved repeat back
+        let (_, cmds) = t.event(state_with_repeat(A, "context"), 20.);
+        assert_eq!(cmds, vec![Cmd::SetRepeatContext { enabled: false }, Cmd::SetRepeatTrack { enabled: false }]);
+        // Once: a phone that turns it on afterwards isn't fought
+        let (_, cmds) = t.event(state_with_repeat(A, "track"), 30.);
+        assert!(cmds.is_empty(), "{cmds:?}");
+        // Off as asked: nothing more
+        let mut t = logged_in();
+        t.load(A, 100_000, true, 0, 0.);
+        let (_, cmds) = t.event(state_with_repeat(A, "off"), 20.);
+        assert!(cmds.is_empty(), "{cmds:?}");
+        let (_, cmds) = t.event(state_with_repeat(A, "context"), 30.);
+        assert!(cmds.is_empty(), "{cmds:?}");
+    }
+
+    #[test]
+    fn lost_repeat_answers_dont_swallow_a_later_error() {
+        // Soloist answers the play but never the repeat commands: the
+        // play's answer clears them, so a failed seek still reaches the owner
+        let mut t = logged_in();
+        t.load(A, 100_000, true, 0, 0.);
+        t.event(Event::CommandResult { command: "play".into() }, 5.);
+        let (ev, _) = t.event(Event::Error { message: "seek failed".into() }, 7.);
+        assert_eq!(ev, vec![BackendEvent::Error("Soloist: seek failed".into())]);
     }
 
     #[test]
