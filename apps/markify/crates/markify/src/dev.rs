@@ -1,5 +1,8 @@
 //! Debug hooks for looking at the UI (the same idea as Flint's FLINT_OPEN /
-//! FLINT_SHOT):
+//! FLINT_SHOT). The harness is Kiln's (`kiln-dev`): the variables, the step
+//! runner, the screenshot and the steps every app has (`wait`, `quit`,
+//! `scrollbench`, `mouse`, `click`, `pointer`, `keys`). Markify's own steps
+//! and when it counts as ready or loading live here.
 //!
 //! - `MARKIFY_OPEN=<steps>` opens a screen once the library has loaded.
 //!   Steps are comma-separated and run in order:
@@ -41,81 +44,76 @@
 use crate::app::*;
 use crate::interact::*;
 use gpui_kit::*;
+use kiln_dev::{DevApp, DevConfig, DevState, ScrollTarget, Step};
 use markify_core::player::Command;
 use markify_core::*;
-use std::time::Duration;
+
+/// The `MARKIFY_*` variables; a 1440×900 window and 400 ms before a shot
+pub static DEV: DevConfig = DevConfig::new("MARKIFY").size(1440., 900.).shot_delay_ms(400);
 
 pub fn open_request() -> Option<String> {
-    std::env::var("MARKIFY_OPEN").ok().filter(|s| !s.trim().is_empty())
+    DEV.open_request()
 }
 
 pub fn shot_requested() -> bool {
-    cfg!(feature = "screenshots") && std::env::var_os("MARKIFY_SHOT").is_some()
+    DEV.shot_requested()
 }
 
 /// A dev run (a screenshot or MARKIFY_OPEN) draws carets steady, so the
 /// frame a capture grabs never lands in the blink's hidden half
 pub fn still_caret() -> bool {
-    (shot_requested() || open_request().is_some()) && std::env::var("MARKIFY_BLINK").map_or(true, |v| v != "1")
+    DEV.still_caret()
 }
 
 pub fn window_size() -> (f32, f32) {
-    std::env::var("MARKIFY_SIZE")
-        .ok()
-        .and_then(|s| {
-            let (w, h) = s.split_once('x')?;
-            Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
-        })
-        .unwrap_or((1440., 900.))
+    DEV.window_size()
+}
+
+/// The runner's state for the app's view
+pub fn state() -> DevState {
+    DevState::new(&DEV)
 }
 
 impl MarkifyApp {
     /// Run the MARKIFY_OPEN steps once there's a library to open things in
     pub fn dev_open_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.library.loaded || self.dev_running {
-            return;
-        }
-        let Some(steps) = self.dev_open.clone() else { return };
-        self.dev_running = true;
-        let steps: Vec<String> = steps.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        cx.spawn_in(window, async move |this, cx| {
-            for step in steps {
-                let wait = if let Some(ms) = step.strip_prefix("wait:") {
-                    ms.parse().unwrap_or(500)
-                } else if let Some(arg) = step.strip_prefix("scrollbench") {
-                    crate::frame_stats::scroll_bench(&this, arg.trim_start_matches(':'), cx).await;
-                    0
-                } else if step == "quit" {
-                    cx.update(|_, cx| cx.quit()).ok();
-                    return;
-                } else {
-                    let step = step.clone();
-                    this.update_in(cx, |this, window, cx| this.dev_step(&step, window, cx)).ok();
-                    150
-                };
-                cx.background_executor().timer(Duration::from_millis(wait)).await;
-                // Let a page that's loading land before the next step
-                for _ in 0..100 {
-                    let loading = this.update(cx, |this, _| matches!(this.page, Page::Loading)).unwrap_or(false);
-                    if !loading {
-                        break;
-                    }
-                    cx.background_executor().timer(Duration::from_millis(20)).await;
-                }
-            }
-            this.update(cx, |this, cx| {
-                this.dev_open = None;
-                this.dev_running = false;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        kiln_dev::run_pending(self, window, cx);
+    }
+}
+
+impl DevApp for MarkifyApp {
+    fn dev(&self) -> &DevState {
+        &self.dev
     }
 
-    fn dev_step(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (name, arg) = step.split_once(':').unwrap_or((step, ""));
-        let n: usize = arg.parse().unwrap_or(0);
+    fn dev_mut(&mut self) -> &mut DevState {
+        &mut self.dev
+    }
+
+    fn dev_ready(&self) -> bool {
+        self.library.loaded
+    }
+
+    fn dev_loading(&self) -> bool {
+        matches!(self.page, Page::Loading)
+    }
+
+    fn dev_shot_waiting(&self) -> bool {
+        matches!(self.page, Page::Loading) || self.search.loading || self.lib_search.loading
+    }
+
+    /// Art decodes off the main thread
+    fn dev_assets_loading(&self) -> usize {
+        self.art.loading()
+    }
+
+    fn dev_scroll_target(&self) -> Option<ScrollTarget> {
+        let rows = self.page_tracks().map(|(_, t)| t.len()).unwrap_or(0);
+        Some(ScrollTarget { handle: self.scroll.clone(), label: format!("{:?}, {rows} rows", self.route) })
+    }
+
+    fn dev_step(&mut self, step: Step<'_>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (name, arg, n) = (step.name, step.arg, step.n());
         match name {
             "home" => self.navigate(Route::Home, cx),
             "setup" => self.navigate(Route::Setup, cx),
@@ -338,70 +336,20 @@ impl MarkifyApp {
                 };
                 crate::views::lyrics::dev_scroll(down, cx);
             }
-            // The pointer through the real mouse dispatch (hover and links):
-            // `mouse:<x>x<y>` moves it there, `click:<x>x<y>` clicks there
-            "mouse" | "click" => {
-                let at = arg.split_once('x').and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?)));
-                let Some((x, y)) = at else { return log::warn!("MARKIFY_OPEN {name}: want <x>x<y>, got {arg}") };
-                let (position, modifiers) = (point(gpui_kit::px(x), gpui_kit::px(y)), Modifiers::default());
-                let mut events = vec![PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers })];
-                if name == "click" {
-                    let button = MouseButton::Left;
-                    events.push(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }));
-                    events.push(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }));
-                }
-                // After this update: the events update the app again
-                window.defer(cx, move |window, cx| {
-                    for e in events {
-                        window.dispatch_event(e, cx);
-                    }
-                });
-            }
-            "keys" => {
-                for k in arg.split_whitespace() {
-                    let k: &'static str = Box::leak(k.to_string().into_boxed_str());
-                    match Keystroke::parse(k) {
-                        // After this update: the key's action updates the app again
-                        Ok(ks) => window.defer(cx, move |window, cx| {
-                            window.dispatch_keystroke(ks, cx);
-                        }),
-                        Err(e) => log::warn!("MARKIFY_OPEN keys: {k}: {e}"),
-                    }
-                }
-            }
             // recents:seed fills both search pages' Recent with a mix of
             // the library (a screenshot run starts with none)
             "recents" if arg == "seed" => self.seed_recents(cx),
-            // pointer:<x>/<y>: the mouse rests there (in points), for hover
-            "pointer" => {
-                let (x, y) = arg.split_once('/').unwrap_or(("0", "0"));
-                let position = point(px(x.parse().unwrap_or(0.)), px(y.parse().unwrap_or(0.)));
-                window.defer(cx, move |window, cx| {
-                    let ev = MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() };
-                    window.dispatch_event(PlatformInput::MouseMove(ev), cx);
-                    window.refresh();
-                });
-            }
-            _ => log::warn!("MARKIFY_OPEN: unknown step {step}"),
+            _ => return false,
         }
+        true
     }
 }
 
 /// In a screenshot run, draw frames on a timer instead of the display's
-/// clock, so screenshots work with the display asleep (or on a machine
-/// without one). The window still opens; it just doesn't wait for vsync.
+/// clock (kiln-dev's frame pump)
 #[cfg(feature = "screenshots")]
 pub fn pump_frames(window: &mut Window, cx: &mut Context<MarkifyApp>) {
-    if !shot_requested() {
-        return;
-    }
-    cx.spawn_in(window, async move |_, cx| loop {
-        cx.background_executor().timer(Duration::from_millis(50)).await;
-        if cx.update(|window, cx| window.draw(cx).clear(cx)).is_err() {
-            break;
-        }
-    })
-    .detach();
+    kiln_dev::shot::pump_frames(&DEV, window, cx);
 }
 
 #[cfg(feature = "screenshots")]
@@ -409,44 +357,6 @@ impl MarkifyApp {
     /// MARKIFY_SHOT=<path>: once the MARKIFY_OPEN steps ran and the art on
     /// screen has loaded, save the frame and quit
     pub fn dev_schedule_shot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(path) = std::env::var("MARKIFY_SHOT") else { return };
-        let now = std::env::var("MARKIFY_SHOT_NOW").is_ok_and(|v| v == "1");
-        let waiting = if now {
-            // Steps run only once the library is in; until then, shoot what's there
-            self.library.loaded && self.dev_open.is_some()
-        } else {
-            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading) || self.search.loading || self.lib_search.loading
-        };
-        if self.dev_shot_scheduled || waiting {
-            return;
-        }
-        self.dev_shot_scheduled = true;
-        let delay = std::env::var("MARKIFY_SHOT_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
-        cx.spawn_in(window, async move |this, cx| {
-            // Art decodes off the main thread; wait for what's on screen (at most ~10 s)
-            for _ in 0..200 {
-                cx.background_executor().timer(Duration::from_millis(50)).await;
-                let busy = this.update(cx, |this, _| this.art.loading()).unwrap_or(0);
-                if busy == 0 {
-                    break;
-                }
-            }
-            cx.background_executor().timer(Duration::from_millis(delay)).await;
-            // Draw here rather than wait for the display: a sleeping display
-            // sends no frames, and this needs none
-            cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                match window.render_to_image() {
-                    Ok(img) => match img.save(&path) {
-                        Ok(()) => log::info!("screenshot saved to {path}"),
-                        Err(err) => log::error!("screenshot save failed: {err}"),
-                    },
-                    Err(err) => log::error!("screenshot failed: {err:#}"),
-                }
-                cx.quit();
-            })
-            .ok();
-        })
-        .detach();
+        kiln_dev::shot::schedule_shot(self, window, cx);
     }
 }

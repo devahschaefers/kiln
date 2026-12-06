@@ -274,9 +274,7 @@ pub struct MarkifyApp {
     /// Where the progress and volume lines were drawn (for click-to-seek)
     pub progress_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub volume_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
-    pub dev_open: Option<String>,
-    pub dev_shot_scheduled: bool,
-    pub dev_running: bool,
+    pub dev: kiln_dev::DevState,
     /// A drag preview drawn in place (the `dragpreview` shot step)
     pub dev_drag: Option<Entity<crate::views::overlays::DragPreview>>,
     /// A redraw loop runs while covers fade in
@@ -422,9 +420,7 @@ impl MarkifyApp {
             rows_laid_out: None,
             progress_bounds: Default::default(),
             volume_bounds: Default::default(),
-            dev_open: crate::dev::open_request(),
-            dev_shot_scheduled: false,
-            dev_running: false,
+            dev: crate::dev::state(),
             dev_drag: None,
             fade_pump: false,
             _tasks: tasks,
