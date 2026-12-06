@@ -59,3 +59,11 @@ extraction step starts.
 Freeze merges to the GitHub mains briefly, run a final `script/sync`, then make Kiln the
 place where work happens. Branches still open upstream land with
 `git merge -X subtree=apps/<app> <app>/<branch>`, since their history is in Kiln.
+
+## Shared dependency versions
+
+The shared crates name their own versions of what they share with the apps (for example
+`kiln-ui` depends on `gpui-kit = "0.9.0"`). If upstream bumps one of those in an app, a sync
+merges cleanly but the app then holds two copies, and types stop matching (`kiln_ui::px`
+returns the other copy's `Pixels`). The build after the sync catches it. Bump the shared
+crate to the same version in the same merge.
