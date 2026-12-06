@@ -864,12 +864,7 @@ pub fn category_of(labels: &[String], has_calendar: bool) -> Category {
     Category::People
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use kiln_core::time::now_ms;
 
 pub fn parse_gmail_message(res: &GmailMessage, body_state: BodyState) -> ParsedMessage {
     let mut headers: HashMap<String, String> = HashMap::new();

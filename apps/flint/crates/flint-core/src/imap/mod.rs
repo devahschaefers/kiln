@@ -76,9 +76,7 @@ const CACHE_MAX: usize = 4000;
 /// Tests: behave as if the server lacked MOVE (COPY + \Deleted + EXPUNGE)
 pub(crate) static NO_MOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
+use kiln_core::time::now_ms;
 
 fn db_err(e: anyhow::Error) -> GmailError {
     GmailError::new(500, format!("local store: {e:#}"))

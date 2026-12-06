@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// Items read to find four distinct albums
 pub const HEAD: usize = 20;
@@ -62,9 +62,7 @@ pub struct CoverCache {
     map: Mutex<Option<HashMap<String, Entry>>>,
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
+use kiln_core::time::now_secs as now;
 
 impl CoverCache {
     pub fn new(path: Option<PathBuf>) -> CoverCache {

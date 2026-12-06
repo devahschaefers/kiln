@@ -708,9 +708,7 @@ impl<S: LyricsSource> Cached<S> {
     }
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
+use kiln_core::time::now_secs;
 
 impl<S: LyricsSource> LyricsSource for Cached<S> {
     fn name(&self) -> &str {
