@@ -557,6 +557,9 @@ impl MarkifyApp {
         if uri == LIKED_SONGS {
             return Some(("Liked Songs".into(), Route::Playlist(uri.into())));
         }
+        if let Some(artist) = crate::views::pages::liked_context_artist(uri) {
+            return Some((self.context_name(Some(uri)), Route::ArtistLiked(artist)));
+        }
         if let Some(p) = self.library.playlists.iter().chain(&self.library.mixes).find(|p| p.uri == uri) {
             return Some((p.name.clone(), Route::Playlist(uri.into())));
         }

@@ -36,6 +36,9 @@ pub enum Route {
     Album(String),
     Playlist(String),
     Artist(String),
+    /// The owner's liked songs by an artist (the artist's URI): the artist
+    /// page's "Liked songs" card opens it
+    ArtistLiked(String),
     /// What playback needs before it can start
     Setup,
 }
@@ -48,6 +51,9 @@ pub enum Page {
     Album(Rc<Album>),
     Playlist(Rc<Playlist>),
     Artist(Rc<ArtistPage>),
+    /// Whose liked songs `Route::ArtistLiked` lists (the songs come from
+    /// `Library::liked`)
+    ArtistLiked(Rc<Artist>),
 }
 
 #[derive(Default)]
@@ -173,8 +179,6 @@ pub struct MarkifyApp {
     pub forward: Vec<Route>,
     /// The artist page shows ten popular songs instead of five
     pub artist_more: bool,
-    /// Every liked song by the artist, not just the first three
-    pub artist_liked_all: bool,
     /// The page on screen is the mirror's copy: Spotify couldn't be asked
     /// for a fresh one (why, for the quiet note under the header)
     pub page_stale: Option<Problem>,
@@ -346,7 +350,6 @@ impl MarkifyApp {
             history: Vec::new(),
             forward: Vec::new(),
             artist_more: false,
-            artist_liked_all: false,
             page_stale: None,
             queue_spring: None,
             mirror,
@@ -414,6 +417,9 @@ impl MarkifyApp {
     /// Recently played from it
     fn record_play(&mut self, uri: String, context: Option<String>, cx: &mut Context<Self>) {
         let Some(m) = self.mirror.as_ref().map(|m| m.source.clone()) else { return };
+        // An artist's liked songs go down as the artist (Home's Recently
+        // played has no card for them)
+        let context = context.map(|c| crate::views::pages::liked_context_artist(&c).unwrap_or(c));
         let task = cx.background_executor().spawn(async move { m.record_play(&uri, context.as_deref()).then(|| m.jump_back_in(8)).flatten() });
         self.push_task(cx.spawn(async move |this, cx| {
             if let Some(played) = task.await {
@@ -743,7 +749,6 @@ impl MarkifyApp {
     fn open_route(&mut self, cx: &mut Context<Self>) {
         self.sel.clear();
         self.artist_more = false;
-        self.artist_liked_all = false;
         self.page_stale = None;
         self.card_cursor = None;
         self.scroll.set_offset(point(px(0.), px(0.)));
@@ -756,6 +761,21 @@ impl MarkifyApp {
             /// The mirror's copy, after Spotify failed
             StalePlaylist(Playlist, Problem),
             Artist(ArtistPage),
+            ArtistLiked(Artist),
+        }
+        // The liked songs' artist is often at hand (their page was just
+        // open, or they're followed): no load
+        if let Route::ArtistLiked(uri) = &self.route {
+            let known = match &self.page {
+                Page::Artist(a) if &a.artist.uri == uri => Some(a.artist.clone()),
+                Page::ArtistLiked(a) if &a.uri == uri => Some((**a).clone()),
+                _ => self.library.artists.iter().find(|a| &a.uri == uri).cloned(),
+            };
+            if let Some(a) = known {
+                self.page = Page::ArtistLiked(Rc::new(a));
+                cx.notify();
+                return;
+            }
         }
         let load: Option<Task<anyhow::Result<Loaded>>> = match self.route.clone() {
             Route::Home | Route::Search | Route::LibrarySearch | Route::Library(_) | Route::Setup => None,
@@ -777,6 +797,7 @@ impl MarkifyApp {
                 }))
             }
             Route::Artist(uri) => Some(cx.background_executor().spawn(async move { source.artist(&uri).map(Loaded::Artist) })),
+            Route::ArtistLiked(uri) => Some(cx.background_executor().spawn(async move { source.artist(&uri).map(|p| Loaded::ArtistLiked(p.artist)) })),
         };
         match load {
             None => self.page = Page::Static,
@@ -789,18 +810,22 @@ impl MarkifyApp {
                             return;
                         }
                         if let Ok(loaded) = &result {
-                            let (route, title, kind, art) = match loaded {
-                                Loaded::Album(a) => (Route::Album(a.uri.clone()), a.name.clone(), "Album", a.art.clone()),
+                            let visit = match loaded {
+                                Loaded::Album(a) => Some((Route::Album(a.uri.clone()), a.name.clone(), "Album", a.art.clone())),
                                 Loaded::Playlist(p) | Loaded::StalePlaylist(p, _) => {
-                                    (Route::Playlist(p.uri.clone()), p.name.clone(), "Playlist", p.art.clone())
+                                    Some((Route::Playlist(p.uri.clone()), p.name.clone(), "Playlist", p.art.clone()))
                                 }
                                 Loaded::Artist(a) => {
-                                    (Route::Artist(a.artist.uri.clone()), a.artist.name.clone(), "Artist", a.artist.art.clone())
+                                    Some((Route::Artist(a.artist.uri.clone()), a.artist.name.clone(), "Artist", a.artist.art.clone()))
                                 }
+                                // ⌘K's Recent lists the artist's own page, not this one
+                                Loaded::ArtistLiked(_) => None,
                             };
-                            this.visited.retain(|v| v.0 != route);
-                            this.visited.insert(0, (route, title, kind, art));
-                            this.visited.truncate(8);
+                            if let Some((route, title, kind, art)) = visit {
+                                this.visited.retain(|v| v.0 != route);
+                                this.visited.insert(0, (route, title, kind, art));
+                                this.visited.truncate(8);
+                            }
                         }
                         this.page = match result {
                             Ok(Loaded::Album(a)) => Page::Album(Rc::new(a)),
@@ -821,6 +846,7 @@ impl MarkifyApp {
                                 Page::Playlist(Rc::new(p))
                             }
                             Ok(Loaded::Artist(a)) => Page::Artist(Rc::new(a)),
+                            Ok(Loaded::ArtistLiked(a)) => Page::ArtistLiked(Rc::new(a)),
                             Err(e) => {
                                 log::warn!("page: {e:#}");
                                 Page::Failed(Problem::classify(&e))
@@ -1112,7 +1138,8 @@ impl MarkifyApp {
                 Some((Some(a.uri.clone()), a.tracks.clone()))
             }
             (_, Page::Playlist(p)) => Some((Some(p.uri.clone()), p.tracks.clone())),
-            (_, Page::Artist(a)) => Some((Some(a.artist.uri.clone()), self.artist_tracks(a).1)),
+            (_, Page::Artist(a)) => Some((Some(a.artist.uri.clone()), self.artist_tracks(a))),
+            (_, Page::ArtistLiked(a)) => Some(crate::interact::artist_liked_play(&self.library.liked, &a.uri)),
             (Route::Search | Route::LibrarySearch, _) => Some((None, self.search_tracks())).filter(|(_, t)| !t.is_empty()),
             _ => None,
         }
@@ -1145,7 +1172,8 @@ impl MarkifyApp {
         match (&self.route, &self.page) {
             (_, Page::Album(a)) => a.tracks.len(),
             (_, Page::Playlist(p)) => p.tracks.len(),
-            (_, Page::Artist(a)) => self.artist_tracks(a).1.len(),
+            (_, Page::Artist(a)) => self.artist_tracks(a).len(),
+            (_, Page::ArtistLiked(a)) => crate::views::pages::liked_by(&self.library.liked, &a.uri).len(),
             (Route::Search | Route::LibrarySearch, _) => self.search_tracks().len(),
             _ => 0,
         }

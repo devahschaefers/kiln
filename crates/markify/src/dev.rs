@@ -6,6 +6,7 @@
 //!   `home`, `search:<query>`, `libsearch[:<query>]` (Library Search),
 //!   `library[:playlists|albums|artists]`,
 //!   `album:<n>`, `playlist:<n>`, `artist:<n>` (nth in the library),
+//!   `artistliked:<n>` (that artist's liked songs, as their card opens them),
 //!   `liked`, `mix:<n>`, `setup` (Set up playback), `dragpreview` (the selection's drag ghost, drawn in place), `playlistdrag:<i>` / `playlistdrop:<i>` / `playlistdropfront:<i>` / `playlistdropsecond:<i>` (a sidebar playlist's drag ghost; dropped on the queue panel, its first row or its second), `likeddrop` (Liked Songs dropped on the queue), `liblist`, `libsort:<az|creator|year>`,
 //!   `libfilter:<text>`, `play` (play the page's songs from the first),
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
@@ -212,6 +213,12 @@ impl MarkifyApp {
             "artist" => {
                 if let Some(a) = self.library.artists.get(n) {
                     self.navigate(Route::Artist(a.uri.clone()), cx);
+                }
+            }
+            // An artist's liked songs, as their card on the artist page opens them
+            "artistliked" => {
+                if let Some(a) = self.library.artists.get(n) {
+                    self.navigate(Route::ArtistLiked(a.uri.clone()), cx);
                 }
             }
             "liked" => self.navigate(Route::Playlist(LIKED_SONGS.into()), cx),

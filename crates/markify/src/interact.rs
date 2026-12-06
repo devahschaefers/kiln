@@ -3,7 +3,7 @@
 //! undo, right-click menus, drag and drop, and the queue panel's edits.
 
 use crate::app::*;
-use crate::views::pages::{liked_by, CardTarget};
+use crate::views::pages::{liked_by, liked_context, liked_context_artist, CardTarget};
 use gpui_kit::*;
 use markify_core::player::Command;
 use markify_core::*;
@@ -204,11 +204,34 @@ pub(crate) fn nothing_to_place(name: &str, placement: Placement) -> String {
     }
 }
 
-/// What the artist page's liked-songs card plays and queues: the owner's
-/// liked songs by the artist `uri`, in Liked Songs' order, with the artist
-/// as the context, as those songs' own rows on the artist page play
+/// What the artist page's liked-songs card plays and queues, and what
+/// their page lists and plays: the owner's liked songs by the artist `uri`,
+/// in Liked Songs' order, in a context of their own (not the artist's)
 pub(crate) fn artist_liked_play(liked: &[Track], uri: &str) -> (Option<String>, Vec<Track>) {
-    (Some(uri.to_string()), liked_by(liked, uri))
+    (Some(liked_context(uri)), liked_by(liked, uri))
+}
+
+/// The page a song plays from: its context's (the album's, `album`, when
+/// there's none)
+pub(crate) fn context_route(context: Option<&str>, album: &str) -> Route {
+    let Some(u) = context else { return Route::Album(album.to_string()) };
+    if let Some(artist) = liked_context_artist(u) {
+        return Route::ArtistLiked(artist);
+    }
+    match uri_kind(u) {
+        UriKind::Album => Route::Album(u.to_string()),
+        UriKind::Artist => Route::Artist(u.to_string()),
+        UriKind::Playlist | UriKind::Collection => Route::Playlist(u.to_string()),
+        _ => Route::Album(album.to_string()),
+    }
+}
+
+/// The page a card opens: an artist's liked songs have their own
+pub(crate) fn card_route(target: CardTarget) -> Route {
+    match target {
+        CardTarget::Page(route) => route,
+        CardTarget::ArtistLiked(uri) => Route::ArtistLiked(uri),
+    }
 }
 
 /// A queue row being dragged to a new place
@@ -424,15 +447,7 @@ impl MarkifyApp {
     /// put the keyboard cursor on its row, scrolled into view
     pub fn reveal_playing(&mut self, cx: &mut Context<Self>) {
         let Some(t) = self.now.track.clone() else { return };
-        let route = match self.now.context_uri.as_deref() {
-            Some(u) => match uri_kind(u) {
-                UriKind::Album => Route::Album(u.to_string()),
-                UriKind::Artist => Route::Artist(u.to_string()),
-                UriKind::Playlist | UriKind::Collection => Route::Playlist(u.to_string()),
-                _ => Route::Album(t.album.uri.clone()),
-            },
-            None => Route::Album(t.album.uri.clone()),
-        };
+        let route = context_route(self.now.context_uri.as_deref(), &t.album.uri);
         self.reveal = Some(t.uri);
         self.uncover(cx);
         if route == self.route && !matches!(self.page, Page::Loading) {
@@ -588,6 +603,7 @@ impl MarkifyApp {
     /// becomes this row unless it was already part of it
     pub fn row_menu(&mut self, i: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.area = Area::Page;
+        self.card_cursor = None;
         if !self.sel.contains(i) {
             self.sel.single(i);
         }
@@ -720,21 +736,9 @@ impl MarkifyApp {
         self.collection_menu(route.into(), position, false, cx)
     }
 
-    /// A card clicked, or ↩ on it: its page, or (an artist's liked songs)
-    /// the songs opened in place on the artist's page
+    /// A card clicked, or ↩ on it: its page
     pub fn open_card(&mut self, target: CardTarget, cx: &mut Context<Self>) {
-        match target {
-            CardTarget::Page(route) => self.navigate(route, cx),
-            CardTarget::ArtistLiked(uri) => {
-                if self.route != Route::Artist(uri.clone()) {
-                    self.navigate(Route::Artist(uri), cx);
-                }
-                self.artist_liked_all = true;
-                self.sel.clear();
-                self.card_cursor = None;
-                cx.notify();
-            }
-        }
+        self.navigate(card_route(target), cx)
     }
 
     /// Play, or queue at the front or back, what a card stands for
@@ -977,7 +981,7 @@ mod queue_start_tests {
     }
 
     #[test]
-    fn the_artist_liked_card_plays_their_liked_songs_as_their_rows_do() {
+    fn the_artist_liked_card_and_page_play_their_liked_songs_in_their_own_context() {
         use super::artist_liked_play;
         use markify_core::model::ArtistRef;
         let by = |i: usize, uris: &[&str]| Track {
@@ -988,12 +992,40 @@ mod queue_start_tests {
         // Liked Songs' order, with a feature (b with a) and others between
         let liked = vec![by(1, &[a]), by(2, &[b]), by(3, &[b, a]), by(4, &[]), by(5, &[a])];
         let (context, tracks) = artist_liked_play(&liked, a);
-        assert_eq!(context.as_deref(), Some(a), "the artist is the context, as on their page");
+        let context = context.expect("a context of their own");
+        // Not the artist's: the artist page's Play doesn't show pause for these
+        assert_ne!(context, a);
+        assert_ne!(Some(context.clone()), artist_liked_play(&liked, b).0, "one per artist");
+        assert_eq!(crate::views::pages::liked_context_artist(&context).as_deref(), Some(a), "and back to whose they are");
         let uris: Vec<&str> = tracks.iter().map(|t| t.uri.as_str()).collect();
         assert_eq!(uris, ["spotify:track:1", "spotify:track:3", "spotify:track:5"], "every song with them on it, in order");
-        // The same songs, in the same order, as the card lists once opened
+        // The same songs, in the same order, as their page lists
         assert_eq!(tracks, crate::views::pages::liked_by(&liked, a));
         assert!(artist_liked_play(&liked, "spotify:artist:z").1.is_empty(), "none: no card");
+    }
+
+    #[test]
+    fn the_artist_liked_card_opens_their_own_page() {
+        use super::card_route;
+        use crate::app::Route;
+        use crate::views::pages::CardTarget;
+        let a = "spotify:artist:a";
+        assert_eq!(card_route(CardTarget::ArtistLiked(a.into())), Route::ArtistLiked(a.into()), "a page, not the artist's page opened in place");
+        assert_eq!(card_route(CardTarget::Page(Route::Album("spotify:album:x".into()))), Route::Album("spotify:album:x".into()));
+    }
+
+    #[test]
+    fn the_playing_songs_page_is_their_liked_page_when_they_play_from_it() {
+        use super::context_route;
+        use crate::app::Route;
+        use crate::views::pages::liked_context;
+        use markify_core::model::LIKED_SONGS;
+        let (a, album) = ("spotify:artist:a", "spotify:album:x");
+        // ⌘J, the bar's title: back to the liked songs, not the artist's page
+        assert_eq!(context_route(Some(&liked_context(a)), album), Route::ArtistLiked(a.into()));
+        assert_eq!(context_route(Some(a), album), Route::Artist(a.into()));
+        assert_eq!(context_route(Some(LIKED_SONGS), album), Route::Playlist(LIKED_SONGS.into()), "Liked Songs itself stays a playlist");
+        assert_eq!(context_route(None, album), Route::Album(album.into()));
     }
 
     #[test]

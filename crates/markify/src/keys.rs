@@ -736,12 +736,8 @@ impl MarkifyApp {
                 if self.cards_follow_rows() && !extend {
                     let card = self.card_cursor.filter(|_| self.sel.cursor.is_none());
                     // An artist page starts on its liked-songs card, the top of the page
-                    let top_card = matches!(self.page, Page::Artist(_)) && self.cards_above > 0;
-                    let walked = if top_card && card.is_none() && self.sel.cursor.is_none() && delta > 0 {
-                        crate::views::pages::Walk::Card(0)
-                    } else {
-                        crate::views::pages::walk(n, self.cards_above, self.cards.len(), self.sel.cursor, card, delta)
-                    };
+                    let top = matches!(self.page, Page::Artist(_));
+                    let walked = crate::views::pages::walk_from(top, n, self.cards_above, self.cards.len(), self.sel.cursor, card, delta);
                     match walked {
                         crate::views::pages::Walk::Card(k) => {
                             self.sel.clear();
@@ -857,9 +853,10 @@ impl MarkifyApp {
                     return;
                 }
                 if self.sel.cursor.is_none() {
-                    // No row picked on an album, playlist or artist page:
-                    // ⌥↩ / ⇧↩ queue the whole page, like its header's buttons
-                    if placement != Placement::Now && matches!(self.page, Page::Album(_) | Page::Playlist(_) | Page::Artist(_)) {
+                    // No row picked on an album or playlist page (or an
+                    // artist's liked songs): ⌥↩ / ⇧↩ queue the whole page,
+                    // like its header's buttons. An artist's page has none
+                    if placement != Placement::Now && matches!(self.page, Page::Album(_) | Page::Playlist(_) | Page::ArtistLiked(_)) {
                         self.place_page(placement, cx);
                     } else {
                         cx.propagate();

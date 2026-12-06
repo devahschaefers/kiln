@@ -443,7 +443,9 @@ impl MarkifyApp {
         let (label, title) = match &self.page {
             Page::Album(a) => ("This album", a.name.clone()),
             Page::Playlist(p) => ("This playlist", p.name.clone()),
-            Page::Artist(a) => ("This artist", a.artist.name.clone()),
+            // Not an artist's page: what "all" of it would queue isn't clear
+            // (its header has no queue buttons either)
+            Page::ArtistLiked(a) => ("These songs", format!("Liked songs by {}", a.name)),
             _ => return ("", Vec::new()),
         };
         (label, vec![

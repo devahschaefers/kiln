@@ -249,7 +249,7 @@ impl MarkifyApp {
     /// How far the mini header has faded in (0 to 1): from 240 pt of
     /// scroll over the next 60, on collection pages only
     fn mini_header_t(&self) -> f32 {
-        if !matches!(self.page, Page::Album(_) | Page::Playlist(_) | Page::Artist(_)) {
+        if !matches!(self.page, Page::Album(_) | Page::Playlist(_) | Page::Artist(_) | Page::ArtistLiked(_)) {
             return 0.;
         }
         let scrolled = -f32::from(self.scroll.offset().y);
@@ -269,6 +269,7 @@ impl MarkifyApp {
             Page::Playlist(p) if p.uri == LIKED_SONGS => (p.name.clone(), None, p.uri.clone(), false),
             Page::Playlist(p) => (p.name.clone(), Some(p.art.clone()), p.uri.clone(), false),
             Page::Artist(a) => (a.artist.name.clone(), Some(a.artist.art.clone()), a.artist.uri.clone(), true),
+            Page::ArtistLiked(a) => (format!("Liked songs by {}", a.name), Some(a.art.clone()), crate::views::pages::liked_context(&a.uri), true),
             _ => return None,
         };
         let cover = match art {
@@ -1091,10 +1092,27 @@ impl MarkifyApp {
         )
     }
 
+    /// An artist's name from what's at hand: the library, the page on
+    /// screen, the playing song, the liked songs
+    pub(crate) fn artist_name(&self, uri: &str) -> Option<String> {
+        if let Some(a) = self.library.artists.iter().find(|a| a.uri == uri) {
+            return Some(a.name.clone());
+        }
+        match &self.page {
+            Page::Artist(a) if a.artist.uri == uri => return Some(a.artist.name.clone()),
+            Page::ArtistLiked(a) if a.uri == uri => return Some(a.name.clone()),
+            _ => {}
+        }
+        self.now.track.iter().chain(&self.library.liked).flat_map(|t| &t.artists).find(|a| a.uri == uri).map(|a| a.name.clone())
+    }
+
     pub(crate) fn context_name(&self, uri: Option<&str>) -> String {
         let Some(uri) = uri else { return "your selection".into() };
         if uri == LIKED_SONGS {
             return "Liked Songs".into();
+        }
+        if let Some(artist) = crate::views::pages::liked_context_artist(uri) {
+            return format!("Liked songs by {}", self.artist_name(&artist).unwrap_or_else(|| "this artist".into()));
         }
         // The library's own names first (mixes, albums and artists too), then the page on screen
         let lib = &self.library;
