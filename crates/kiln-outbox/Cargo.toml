@@ -1,0 +1,17 @@
+[package]
+name = "kiln-outbox"
+description = "Kiln's durable intent queue: an SQLite ops table, lanes, backoff and a tokio drain loop, with the app's executor"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+# rusqlite comes through kiln-sqlite (0.41, bundled): one copy
+kiln-sqlite = { path = "../kiln-sqlite" }
+log = "0.4"
+# The features Flint already builds tokio with (no new ones in its lockfile).
+# kiln-sqlite stays free of tokio: only this crate has it.
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "time", "sync", "macros", "test-util"] }

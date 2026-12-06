@@ -430,7 +430,13 @@ pub fn parse_track(t: &Value) -> Option<Track> {
         uri: uri.to_string(),
         name: str_of(&t["name"]),
         artists: artist_refs(&t["artists"]),
-        album: AlbumRef { uri: str_of(&album["uri"]), name: str_of(&album["name"]), art: art(&album["coverArt"]) },
+        album: AlbumRef {
+            uri: str_of(&album["uri"]),
+            name: str_of(&album["name"]),
+            art: art(&album["coverArt"]),
+            // Present in most queries (not in search's track hits)
+            artists: artist_refs(&album["artists"]),
+        },
         duration_ms: t["duration"]["totalMilliseconds"].as_u64().unwrap_or(0),
         explicit: t["contentRating"]["label"].as_str() == Some("EXPLICIT"),
         track_number: t["trackNumber"].as_u64().unwrap_or(0) as u32,
@@ -644,6 +650,25 @@ mod tests {
         assert_eq!(r.artists[0].art.url_for(100), Some("https://i.example/a"));
         assert_eq!(r.playlists.len(), 1, "editorial playlists are left out");
         assert_eq!(r.playlists[0].owner, "Someone");
+        // Search's track hits don't name the album's artists
+        assert!(t.album.artists.is_empty());
+    }
+
+    #[test]
+    fn a_tracks_album_carries_its_artists_when_the_query_has_them() {
+        let t = parse_track(&json!({"uri": "spotify:track:t1", "name": "Marvins Room",
+            "artists": {"items": [{"uri": "spotify:artist:drake", "profile": {"name": "Drake"}},
+                                  {"uri": "spotify:artist:guest", "profile": {"name": "Guest"}}]},
+            "albumOfTrack": {"uri": "spotify:album:tc", "name": "Take Care (Deluxe)",
+                "artists": {"items": [{"uri": "spotify:artist:drake", "profile": {"name": "Drake"}}]},
+                "coverArt": {"sources": []}}}))
+        .unwrap();
+        assert_eq!(t.album.name, "Take Care (Deluxe)");
+        assert_eq!(
+            t.album.artists,
+            vec![ArtistRef { uri: "spotify:artist:drake".into(), name: "Drake".into() }]
+        );
+        assert_eq!(t.artist_names(), "Drake, Guest");
     }
 
     #[test]

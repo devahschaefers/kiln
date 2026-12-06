@@ -179,26 +179,13 @@ CREATE TABLE IF NOT EXISTS bodies (
 CREATE INDEX IF NOT EXISTS idx_bodies_codec ON bodies(body_codec);
 ";
 
-const SCHEMA_OPS: &str = "
-CREATE TABLE IF NOT EXISTS ops (
-  id INTEGER PRIMARY KEY,
-  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL,
-  payload TEXT NOT NULL,
-  state TEXT NOT NULL DEFAULT 'pending',
-  attempts INTEGER NOT NULL DEFAULT 0,
-  next_attempt_at INTEGER NOT NULL,
-  last_error TEXT,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_ops_due ON ops(state, next_attempt_at);
-";
-
 /// The CREATE ... IF NOT EXISTS block describing the current shape (db.ts SCHEMA)
 fn schema() -> String {
     format!(
-        "{SCHEMA_ACCOUNTS}{}{SCHEMA_AFTER_MESSAGES}{BODIES_DDL}{FTS_DDL}{SCHEMA_OPS}{}",
+        "{SCHEMA_ACCOUNTS}{}{SCHEMA_AFTER_MESSAGES}{BODIES_DDL}{FTS_DDL}{}{}",
         messages_ddl("messages"),
+        // The ops table (kiln_outbox's, text unchanged)
+        ops::OPS.ddl(),
         imap::IMAP_DDL
     )
 }

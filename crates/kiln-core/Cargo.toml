@@ -1,6 +1,6 @@
 [package]
 name = "kiln-core"
-description = "Kiln's shared plumbing with no GPUI: colour maths, list selection, env, folders, atomic writes, time, logging, instance lock"
+description = "Kiln's shared plumbing with no GPUI: colour maths, list selection, env, folders, atomic writes, time, logging, instance lock, secrets"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
@@ -13,6 +13,12 @@ env_logger = { version = "0.11", default-features = false, optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Only with the `keychain` feature: the version both apps lock (3.x)
+security-framework = { version = "3", optional = true }
+
 [features]
 # kiln_core::log: env_logger setup and the bundled app's log file
 log = ["dep:env_logger", "dep:libc"]
+# kiln_core::secrets::KeychainStore: the macOS Keychain (a stub elsewhere)
+keychain = ["dep:security-framework"]

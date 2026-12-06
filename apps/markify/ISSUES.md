@@ -2,6 +2,9 @@
 
 Defects found while building Markify. Strike an item through (with the fixing commit) instead of deleting it.
 
+- ~~**Most albums nobody saved had no artists** (owner's mirror: 1,768 of 2,139 album rows with `artists_json = '[]'`). Home's Recently played showed them without an artist line, artist pages listed them under "Appears on" instead of the discography, and library search couldn't find them by artist. Rows made from a track's album reference got no artists, because core's `AlbumRef` dropped the ones Spotify's metadata carries.~~ Fixed on branch `album-artists`: references carry the album's artists, an upsert fills empty ones without replacing a saved album's, and sync backfills old rows once with batched track lookups.
+- **Flaky under load:** `open_concurrently::threads_opening_a_new_file_at_once` ("database is locked" on 7 of 120 opens, load average 13) and core's `connect::player::tests::shuffle_and_repeat_are_spotifys_and_shown_as_reported` each failed once on lemonstuff and passed on rerun.
+
 - **Keychain can ask again after each rebuild.** Ad-hoc builds have a different code identity each time. The local self-signed fallback stabilizes the designated requirement but has no Apple Team ID. Verify persistent access after setting up Apple Development. See [macOS signing](docs/macos-signing.md).
 
 - Shot windows take real input. A headless shot once came back with a song playing: the real cursor sat over the first row while the PopUp window was on screen, so a stray click reached it. Shots are otherwise deterministic (two re-runs came back idle). Work-around: re-run the shot. A fix would be to ignore mouse input while `MARKIFY_SHOT` is set.

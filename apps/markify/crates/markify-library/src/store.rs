@@ -132,23 +132,47 @@ fn set_credits(
     Ok(())
 }
 
-/// An album seen anywhere (on a track, or a saved album). Returns its row id.
+/// How much an album write knows about the album's artists
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Credits {
+    /// A full album object: its artists are the authority
+    Full,
+    /// A track's reference to its album: its artists only fill in a row that has none
+    Reference,
+}
+
+/// An album as a track refers to it. Returns its row id. The reference's
+/// artists fill a row that has none (a row first made from a track before
+/// references carried artists), and never replace credits already stored.
 pub(crate) fn upsert_album_ref(c: &Connection, al: &AlbumRef) -> Result<Option<i64>> {
+    write_album(c, al, Credits::Reference)
+}
+
+fn write_album(c: &Connection, al: &AlbumRef, credits: Credits) -> Result<Option<i64>> {
     if al.uri.is_empty() {
         return Ok(None);
     }
     let artists = named(&al.artists);
-    // No artists in a sparse reference: keep the stored credits
-    let artists_json = (!artists.is_empty())
-        .then(|| serde_json::to_string(&artists))
-        .transpose()?;
     let name_sort = sort_key(&al.name);
-    let artist_sort = artists.first().map(|a| sort_key(&a.name));
     let images = images_json(&al.images);
     let existing: Option<(i64, String, String)> = c
         .prepare_cached("SELECT id, name, artists_json FROM albums WHERE uri = ?1")?
         .query_row([&al.uri], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
+    // No artists in a sparse reference: keep the stored credits. A
+    // reference's artists only go where there are none yet.
+    let writes_credits = !artists.is_empty()
+        && match (&existing, credits) {
+            (None, _) | (Some(_), Credits::Full) => true,
+            (Some((_, _, old)), Credits::Reference) => parse_artists(old).is_empty(),
+        };
+    let artists_json = writes_credits
+        .then(|| serde_json::to_string(&artists))
+        .transpose()?;
+    let artist_sort = artists
+        .first()
+        .filter(|_| writes_credits)
+        .map(|a| sort_key(&a.name));
     let id = match existing {
         Some((id, name, old_artists)) => {
             c.prepare_cached(&format!(
@@ -205,10 +229,31 @@ pub(crate) fn upsert_album_ref(c: &Connection, al: &AlbumRef) -> Result<Option<i
     Ok(Some(id))
 }
 
+/// Fill in the artists of an album row that has none (a backfill for rows
+/// made from a track reference that didn't carry them). Returns whether it
+/// wrote anything; credits already stored are left alone.
+pub(crate) fn fill_album_artists(c: &Connection, id: i64, artists: &[ArtistRef]) -> Result<bool> {
+    let artists = named(artists);
+    let Some(first) = artists.first() else {
+        return Ok(false);
+    };
+    let n = c
+        .prepare_cached(
+            "UPDATE albums SET artists_json = ?2, artist_sort = ?3 WHERE id = ?1 AND artists_json = '[]'",
+        )?
+        .execute(params![id, serde_json::to_string(&artists)?, sort_key(&first.name)])?;
+    if n == 0 {
+        return Ok(false);
+    }
+    set_credits(c, "album_artists", "album_id", id, &artists)?;
+    mark_dirty(c, DOC_ALBUM, id)?;
+    Ok(true)
+}
+
 /// A full album: the reference fields plus label, and any tracks it carries.
-/// Marks it complete when every track is there.
+/// Its artists replace stored ones. Marks it complete when every track is there.
 pub(crate) fn upsert_album(c: &Connection, al: &Album) -> Result<Option<i64>> {
-    let Some(id) = upsert_album_ref(c, &al.as_ref())? else {
+    let Some(id) = write_album(c, &al.as_ref(), Credits::Full)? else {
         return Ok(None);
     };
     if let Some(label) = nonempty(&al.label) {
@@ -503,6 +548,121 @@ pub fn classify_playlist(p: &Playlist, me: &str, guess_by_name: bool) -> Playlis
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn artist(id: &str, name: &str) -> ArtistRef {
+        ArtistRef {
+            uri: format!("spotify:artist:{id}"),
+            name: name.into(),
+        }
+    }
+
+    fn stored_artists(c: &Connection, uri: &str) -> (Vec<ArtistRef>, String, Vec<String>) {
+        let (json, sort): (String, String) = c
+            .query_row(
+                "SELECT artists_json, artist_sort FROM albums WHERE uri = ?1",
+                [uri],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let credits = c
+            .prepare(
+                "SELECT ar.uri FROM album_artists aa JOIN albums al ON al.id = aa.album_id
+                 JOIN artists ar ON ar.id = aa.artist_id WHERE al.uri = ?1 ORDER BY aa.position",
+            )
+            .unwrap()
+            .query_map([uri], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        (parse_artists(&json), sort, credits)
+    }
+
+    fn track_on(id: &str, album: AlbumRef) -> Track {
+        Track {
+            uri: format!("spotify:track:{id}"),
+            name: format!("Song {id}"),
+            artists: vec![artist("feat", "Featured Singer")],
+            album: Some(album),
+            disc_number: 1,
+            playable: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn album_references_fill_empty_artists_and_never_replace_stored_ones() {
+        let lib = crate::Library::open_in_memory().unwrap();
+        let c = &lib.conn;
+        let uri = "spotify:album:takecare";
+        let bare = AlbumRef {
+            uri: uri.into(),
+            name: "Take Care (Deluxe)".into(),
+            ..Default::default()
+        };
+        // A row made from a reference without artists (what old mirrors hold)
+        upsert_track(c, &track_on("t1", bare.clone()), None).unwrap();
+        assert_eq!(stored_artists(c, uri).0, vec![]);
+
+        // A later reference that names the album's artists fills it in
+        let drake = AlbumRef {
+            artists: vec![artist("drake", "Drake")],
+            ..bare.clone()
+        };
+        upsert_track(c, &track_on("t2", drake.clone()), None).unwrap();
+        let (artists, sort, credits) = stored_artists(c, uri);
+        assert_eq!(artists, vec![artist("drake", "Drake")]);
+        assert_eq!(sort, sort_key("Drake"));
+        assert_eq!(credits, vec!["spotify:artist:drake".to_string()]);
+
+        // A sparse reference keeps them
+        upsert_track(c, &track_on("t3", bare.clone()), None).unwrap();
+        assert_eq!(stored_artists(c, uri).0, vec![artist("drake", "Drake")]);
+    }
+
+    #[test]
+    fn a_track_reference_never_clobbers_a_saved_albums_artists() {
+        let lib = crate::Library::open_in_memory().unwrap();
+        let c = &lib.conn;
+        let uri = "spotify:album:astro";
+        let full = Album {
+            uri: uri.into(),
+            name: "ASTROWORLD".into(),
+            artists: vec![artist("travis", "Travis Scott"), artist("guest", "Guest")],
+            album_type: Some("album".into()),
+            total_tracks: Some(17),
+            ..Default::default()
+        };
+        upsert_album(c, &full).unwrap();
+        c.execute("UPDATE albums SET saved_at = 1 WHERE uri = ?1", [uri])
+            .unwrap();
+        // A reference with something worse (one artist, or a different one)
+        let worse = AlbumRef {
+            uri: uri.into(),
+            name: "ASTROWORLD".into(),
+            artists: vec![artist("other", "Someone Else")],
+            ..Default::default()
+        };
+        upsert_track(c, &track_on("t1", worse.clone()), None).unwrap();
+        upsert_album_ref(c, &worse).unwrap();
+        let (artists, sort, credits) = stored_artists(c, uri);
+        assert_eq!(artists, full.artists);
+        assert_eq!(sort, sort_key("Travis Scott"));
+        assert_eq!(credits.len(), 2);
+        // The backfill doesn't touch it either
+        let id: i64 = c
+            .query_row("SELECT id FROM albums WHERE uri = ?1", [uri], |r| r.get(0))
+            .unwrap();
+        assert!(!fill_album_artists(c, id, &worse.artists).unwrap());
+        assert_eq!(stored_artists(c, uri).0, full.artists);
+
+        // A full album is the authority and does replace them
+        let reissue = Album {
+            artists: vec![artist("travis", "Travis Scott")],
+            ..full.clone()
+        };
+        upsert_album(c, &reissue).unwrap();
+        assert_eq!(stored_artists(c, uri).0, reissue.artists);
+    }
 
     fn pl(id: &str, owner: &str, name: &str, desc: &str) -> Playlist {
         Playlist {

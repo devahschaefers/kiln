@@ -119,6 +119,8 @@ pub fn track_from(t: &pb::Track, country: &str) -> Option<Track> {
             uri: album.and_then(|a| gid_uri("album", a.gid())).unwrap_or_default(),
             name: album.map(|a| a.name().to_string()).unwrap_or_default(),
             art: album.map(album_art).unwrap_or_default(),
+            // The track's album message names the album's own artists
+            artists: album.map(|a| artist_refs(&a.artist)).unwrap_or_default(),
         },
         duration_ms: t.duration().max(0) as u64,
         explicit: t.explicit(),
@@ -207,7 +209,7 @@ pub fn local_track(uri: &str) -> Option<Track> {
         uri: uri.to_string(),
         name: title.clone(),
         artists: if artist.is_empty() { vec![] } else { vec![ArtistRef { uri: String::new(), name: artist.clone() }] },
-        album: AlbumRef { uri: String::new(), name: album.clone(), art: Art::None },
+        album: AlbumRef { name: album.clone(), ..Default::default() },
         duration_ms: secs.parse::<u64>().unwrap_or(0) * 1000,
         explicit: false,
         track_number: 0,
@@ -490,6 +492,29 @@ mod tests {
         assert_eq!(urls.iter().map(|u| u.1).collect::<Vec<_>>(), vec![640, 300, 64]);
         assert_eq!(urls[0].0, "https://i.scdn.co/image/ab02");
         assert_eq!(t.album.art.url_for(40), Some("https://i.scdn.co/image/ab01"));
+        // A track's album message without artists leaves them empty
+        assert!(t.album.artists.is_empty());
+    }
+
+    #[test]
+    fn a_tracks_album_carries_the_albums_own_artists() {
+        let mut t = synthetic_track();
+        let artist = |n: u8, name: &str| {
+            let mut a = pb::Artist::new();
+            a.set_gid(gid(n));
+            a.set_name(name.into());
+            a
+        };
+        // A feature: the track credits two artists, the album only its own
+        t.artist.push(artist(9, "Guest"));
+        let mut album = t.album.take().unwrap();
+        album.artist = vec![artist(2, "Some Artist"), artist(5, "Co-Headliner")];
+        t.album = Some(album).into();
+        let t = track_from(&t, "US").unwrap();
+        assert_eq!(t.artist_names(), "Some Artist, Guest");
+        let names: Vec<&str> = t.album.artists.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["Some Artist", "Co-Headliner"]);
+        assert_eq!(t.album.artists[1].uri, gid_uri("artist", &gid(5)).unwrap());
     }
 
     #[test]

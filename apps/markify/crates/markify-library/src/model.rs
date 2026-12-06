@@ -26,6 +26,8 @@ pub struct AlbumRef {
     pub uri: String,
     pub name: String,
     pub images: Vec<Image>,
+    /// The album's own artists; empty when no source has said yet
+    pub artists: Vec<ArtistRef>,
 }
 
 /// A track row, wherever it appears

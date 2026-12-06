@@ -229,7 +229,7 @@ fn setup(new_key: bool) -> Result<()> {
         uri: CHECK_TRACK.into(),
         name: "Creep".into(),
         artists: vec![],
-        album: markify_core::AlbumRef { uri: String::new(), name: String::new(), art: markify_core::Art::None },
+        album: markify_core::AlbumRef { uri: String::new(), name: String::new(), art: markify_core::Art::None, artists: Vec::new() },
         duration_ms: 238_000,
         explicit: false,
         track_number: 2,

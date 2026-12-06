@@ -132,6 +132,7 @@ mod tests {
                 uri: String::new(),
                 name: String::new(),
                 art: Art::Urls(vec![(format!("{}{album_image}", super::super::metadata::IMAGE_BASE), 640)]),
+                artists: vec![],
             },
             duration_ms: 1,
             explicit: false,

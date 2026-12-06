@@ -13,7 +13,8 @@ use std::collections::HashSet;
 
 pub(crate) const TRACK_SELECT: &str =
     "SELECT t.id, t.uri, t.name, t.artists_json, t.duration_ms, t.explicit,
-    t.track_number, t.disc_number, t.playable, t.is_local, t.liked_at, al.uri, al.name, al.images
+    t.track_number, t.disc_number, t.playable, t.is_local, t.liked_at, al.uri, al.name, al.images,
+    al.artists_json
     FROM tracks t LEFT JOIN albums al ON al.id = t.album_id";
 
 pub(crate) fn track_row(r: &Row) -> rusqlite::Result<TrackRow> {
@@ -34,6 +35,7 @@ pub(crate) fn track_row(r: &Row) -> rusqlite::Result<TrackRow> {
                 uri,
                 name: r.get(12)?,
                 images: parse_images(r.get(13)?),
+                artists: parse_artists(&r.get::<_, Option<String>>(14)?.unwrap_or_default()),
             }),
             None => None,
         },
@@ -321,7 +323,7 @@ impl Library {
             return self.liked_songs(LikedSort::DateAdded, SortDir::Desc, offset, limit);
         }
         let sql = "SELECT t.id, t.uri, t.name, t.artists_json, t.duration_ms, t.explicit, t.track_number, t.disc_number,
-                t.playable, t.is_local, t.liked_at, al.uri, al.name, al.images, pi.position, pi.added_at, pi.added_by
+                t.playable, t.is_local, t.liked_at, al.uri, al.name, al.images, al.artists_json, pi.position, pi.added_at, pi.added_by
              FROM playlists p
              JOIN playlist_items pi ON pi.playlist_id = p.id
              JOIN tracks t ON t.id = pi.track_id
@@ -329,9 +331,9 @@ impl Library {
              WHERE p.uri = ?1 ORDER BY pi.position LIMIT ?2 OFFSET ?3".to_string();
         collect(self.c(), &sql, (uri, limit, offset), |r| {
             let mut t = track_row(r)?;
-            t.position = Some(r.get(14)?);
-            t.added_at = r.get(15)?;
-            t.added_by = r.get(16)?;
+            t.position = Some(r.get(15)?);
+            t.added_at = r.get(16)?;
+            t.added_by = r.get(17)?;
             Ok(t)
         })
     }
@@ -460,14 +462,14 @@ impl Library {
     /// The owner's listening history, newest first
     pub fn recently_played(&self, limit: u32) -> Result<Vec<Play>> {
         let sql = "SELECT t.id, t.uri, t.name, t.artists_json, t.duration_ms, t.explicit, t.track_number, t.disc_number,
-                t.playable, t.is_local, t.liked_at, al.uri, al.name, al.images, p.played_at, p.context_uri
+                t.playable, t.is_local, t.liked_at, al.uri, al.name, al.images, al.artists_json, p.played_at, p.context_uri
              FROM plays p JOIN tracks t ON t.id = p.track_id LEFT JOIN albums al ON al.id = t.album_id
              ORDER BY p.played_at DESC LIMIT ?1".to_string();
         collect(self.c(), &sql, [limit], |r| {
             Ok(Play {
                 track: track_row(r)?,
-                played_at: r.get(14)?,
-                context_uri: r.get(15)?,
+                played_at: r.get(15)?,
+                context_uri: r.get(16)?,
             })
         })
     }
@@ -542,11 +544,13 @@ impl Library {
 
     /// What the owner played lately, grouped by what they played it from
     /// (album, playlist, artist, Liked Songs), newest first. Plays without a
-    /// known context count toward the track's album.
+    /// known context count toward the track's album. An album whose artists
+    /// no source has named yet gets those of the song played from it, so its
+    /// card isn't left without a subtitle.
     pub fn jump_back_in(&self, limit: u32) -> Result<Vec<HomeEntry>> {
         let rows = collect(
             self.c(),
-            "SELECT p.played_at, p.context_uri, al.uri FROM plays p
+            "SELECT p.played_at, p.context_uri, al.uri, t.artists_json FROM plays p
              JOIN tracks t ON t.id = p.track_id LEFT JOIN albums al ON al.id = t.album_id
              ORDER BY p.played_at DESC LIMIT 2000",
             [],
@@ -555,12 +559,13 @@ impl Library {
                     r.get::<_, Millis>(0)?,
                     r.get::<_, Option<String>>(1)?,
                     r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             },
         )?;
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for (at, context, album) in rows {
+        for (at, context, album, track_artists) in rows {
             if out.len() >= limit as usize {
                 break;
             }
@@ -580,7 +585,12 @@ impl Library {
                     item = self.resolve_context(&album)?;
                 }
             }
-            if let Some(item) = item {
+            if let Some(mut item) = item {
+                if let HomeItem::Album(a) = &mut item {
+                    if a.artists.is_empty() {
+                        a.artists = parse_artists(&track_artists);
+                    }
+                }
                 out.push(HomeEntry { item, at: Some(at) });
             }
         }

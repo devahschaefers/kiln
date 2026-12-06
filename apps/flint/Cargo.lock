@@ -2259,6 +2259,7 @@ dependencies = [
  "futures",
  "kiln-core",
  "kiln-net",
+ "kiln-outbox",
  "kiln-sqlite",
  "lettre",
  "log",
@@ -2271,7 +2272,6 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
- "security-framework",
  "serde",
  "serde_json",
  "sha1",
@@ -4292,6 +4292,7 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "libc",
+ "security-framework",
 ]
 
 [[package]]
@@ -4299,6 +4300,15 @@ name = "kiln-net"
 version = "0.1.0"
 dependencies = [
  "ureq",
+]
+
+[[package]]
+name = "kiln-outbox"
+version = "0.1.0"
+dependencies = [
+ "kiln-sqlite",
+ "log",
+ "tokio",
 ]
 
 [[package]]

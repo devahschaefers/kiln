@@ -1011,7 +1011,7 @@ mod queue_start_tests {
             uri: format!("spotify:track:{i}"),
             name: format!("T{i}"),
             artists: vec![],
-            album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None },
+            album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None, artists: Vec::new() },
             duration_ms: 60_000,
             explicit: false,
             track_number: 1,

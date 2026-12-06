@@ -532,7 +532,7 @@ fn bare(uri: &str) -> Track {
         uri: uri.into(),
         name: String::new(),
         artists: vec![],
-        album: crate::model::AlbumRef { uri: String::new(), name: String::new(), art: crate::model::Art::None },
+        album: crate::model::AlbumRef { uri: String::new(), name: String::new(), art: crate::model::Art::None, artists: Vec::new() },
         duration_ms: 0,
         explicit: false,
         track_number: 0,
