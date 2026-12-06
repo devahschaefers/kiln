@@ -387,15 +387,17 @@ fn base_size(width: f32, height: f32, synced: bool) -> f32 {
     }
 }
 
-/// Zoomed in, a line keeps at least this many ems of measure, and its type
-/// at most this share of the page's height
+/// Zoomed in, the words grow with the zoom until a line would hold fewer
+/// than this many ems, or its type stand taller than this share of the
+/// page's height; past that, more slowly
 const MIN_EMS: f32 = 10.0;
 const MAX_SIZE_SHARE: f32 = 0.1;
 
 /// How much of the interface zoom `zoom` the words take in an area this
 /// big: all of it, until the column would hold fewer than [`MIN_EMS`] or a
-/// line would stand taller than [`MAX_SIZE_SHARE`] of the page. Zooming out
-/// always applies.
+/// line would stand taller than [`MAX_SIZE_SHARE`] of the page, and past
+/// that the square root of the rest (`hearth::zoom::cap`), so lines wrap
+/// more but every step still makes them bigger. Zooming out always applies.
 pub fn lyric_zoom(zoom: f32, width: f32, height: f32, duet: bool, synced: bool, reach: f32) -> f32 {
     let (margin, cover) = proportions(width, height, duet);
     // The most room the words can have: all that's left once the measure

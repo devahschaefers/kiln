@@ -439,9 +439,10 @@ fn reach(chrome_zoom: f32) -> f32 {
 }
 
 /// The zoom the page without lyrics (cover, title, why) is drawn at: as
-/// chosen, until the block would take more than this share of the height
+/// chosen, growing more slowly as the block nears 70% of the height, which
+/// it reaches at 300%
 fn poster_zoom(height: f32) -> f32 {
-    hearth::zoom::cap(hearth::zoom::chosen(), POSTER_BLOCK, height * 0.7)
+    hearth::zoom::toward(hearth::zoom::chosen(), height * 0.7 / POSTER_BLOCK)
 }
 
 /// That page's block at 100%, cover to status line
@@ -1478,7 +1479,6 @@ impl Render for LyricsView {
 mod tests {
     use super::*;
 
-
     #[::core::prelude::v1::test]
     fn the_close_button_comes_and_goes_with_the_bar() {
         assert!(close_shown(1.0), "shown with the bar");
@@ -1514,18 +1514,23 @@ mod tests {
                     // The bar and the close button at their own (capped) zoom
                     let chrome = crate::views::root::frame_layout(w, h, chosen, false).bar_zoom;
                     let zoom = layout::lyric_zoom(chosen, w, h, duet, synced, reach(chrome));
-                    // Zooming in never makes the words smaller
-                    assert!(zoom >= last && zoom <= chosen.max(1.0), "{at}: words at {zoom}");
+                    // Every step in makes the words bigger, never more than the zoom
+                    assert!(zoom > last && zoom <= chosen, "{at}: words at {zoom} after {last}");
                     last = zoom;
                     let base = if synced { layout::font_size(w, h) } else { layout::PLAIN_SIZE };
                     let size = base * zoom;
                     let stage = layout::stage_at(w, h, duet, synced, zoom, reach(chrome));
                     let (left, column) = layout::column_at(w, h, size, duet, synced, zoom, reach(chrome));
                     assert!(left + column <= w - (CLOSE_RIGHT + CLOSE_SIZE) * chrome, "{at}: words under the close button");
-                    // A line keeps a readable measure and fits the page
+                    // A line keeps a readable measure and fits the page: ten
+                    // ems (nine for a duet in a narrow window, at 100%) and
+                    // a tenth of the height, then the words grow as the
+                    // square root of the rest, so at 300% no less than that
+                    // over √3
                     let share = if duet && synced { 0.62 } else { 1.0 };
-                    assert!(zoom <= 1.0 || column * share >= size * 9.99, "{at}: {size} pt type in a {column} pt column");
-                    assert!(zoom <= 1.0 || size <= h * 0.1 + 0.01, "{at}: {size} pt type");
+                    let past = 3f32.sqrt();
+                    assert!(zoom <= 1.0 || column * share >= size * 9.0 / past, "{at}: {size} pt type in a {column} pt column");
+                    assert!(zoom <= 1.0 || size <= h * 0.1 * past + 0.01, "{at}: {size} pt type");
                     let Some((x, cover)) = stage.cover else { continue };
                     // No text under the cover
                     assert!(x + cover < left, "{at}: cover reaches {} past the words at {left}", x + cover);
@@ -1538,11 +1543,13 @@ mod tests {
                 }
             }
         }
-        // Zooming in visibly enlarges the words, as far as the page allows
-        let at = |z: f32| layout::font_size(1440., 900.) * layout::lyric_zoom(z, 1440., 900., false, true, reach(1.0));
-        assert!(at(1.0) < at(1.25) && at(1.25) < at(1.5), "{} {} {}", at(1.0), at(1.25), at(1.5));
-        let tall = |z: f32| layout::font_size(900., 1400.) * layout::lyric_zoom(z, 900., 1400., false, true, reach(1.0));
-        assert!(tall(1.0) < tall(1.25) && tall(1.25) < tall(1.5));
+        // Every step visibly enlarges the words, by a point at least, up to 300%
+        for (w, h) in [(1440., 900.), (900., 1400.)] {
+            let at = |z: f32| layout::font_size(w, h) * layout::lyric_zoom(z, w, h, false, true, reach(1.0));
+            for pair in STEPS.windows(2).filter(|p| p[0] >= 1.0) {
+                assert!(at(pair[1]) >= at(pair[0]) + 1.0, "{w}×{h}: {} → {}: {} → {}", pair[0], pair[1], at(pair[0]), at(pair[1]));
+            }
+        }
     }
 
     #[::core::prelude::v1::test]

@@ -25,14 +25,29 @@ const QUEUE_GLYPH: f32 = 16.;
 /// Side padding of every page
 pub const PAGE_X: f32 = 40.;
 
-/// How much of the window the frame's fixed pieces may take before they
-/// stop growing with zoom (see `hearth::zoom`): the sidebar and the queue
-/// panel a share of its width, the bar a share of its height, a page's side
-/// padding a share of its width
+/// How much of the window the frame's fixed pieces take before they grow
+/// more slowly with zoom (see `hearth::zoom::cap`): the sidebar and the
+/// queue panel a share of its width, the bar a share of its height, a
+/// page's side padding a share of its width
 const SIDEBAR_SHARE: f32 = 0.2;
 const QUEUE_SHARE: f32 = 0.35;
 const BAR_SHARE: f32 = 0.12;
 const PAGE_X_SHARE: f32 = 0.04;
+/// Past its share a piece of the frame grows as this power of the rest of
+/// the zoom: slower than a page's own pieces, as it's there on every page,
+/// but every step of ⌘ + still shows
+const FRAME_PAST: f32 = 0.25;
+/// The narrowest the bar's row is laid out for, in its own zoomed points.
+/// Under the smallest window's width (900) it gives up its volume slider and
+/// then some of its centre.
+pub const BAR_NARROWEST: f32 = 640.;
+/// The bar's centre (transport and seek line) and volume slider, as wide
+/// as they're drawn in the bar's row `row` zoomed points wide
+fn bar_widths(row: f32) -> (f32, f32) {
+    let short = (hearth::zoom::MIN_WINDOW.0 - row).max(0.);
+    let volume = (96. - short).max(0.);
+    ((520. - short).clamp(280., 520.), if volume < 24. { 0. } else { volume })
+}
 /// A page narrower than this many zoomed points with the queue beside it
 /// gets the queue over it instead (at 100% the narrowest window, 900 pt,
 /// still has 248 beside it)
@@ -59,12 +74,15 @@ pub struct FrameLayout {
 }
 
 pub fn frame_layout(w: f32, h: f32, zoom: f32, queue_open: bool) -> FrameLayout {
-    use hearth::zoom::{cap, MIN_WINDOW};
-    let sidebar_zoom = cap(zoom, SIDEBAR, w * SIDEBAR_SHARE);
-    let queue_zoom = cap(zoom, QUEUE_PANEL, w * QUEUE_SHARE);
-    // The bar's row needs the smallest window's width at 100%
-    let bar_zoom = cap(zoom, BAR_HEIGHT, h * BAR_SHARE).min(cap(zoom, MIN_WINDOW.0, w));
-    let page_x = PAGE_X * cap(zoom, PAGE_X, w * PAGE_X_SHARE);
+    use hearth::zoom::{cap_with, MIN_WINDOW};
+    let soft = |size: f32, most: f32| cap_with(zoom, size, most, FRAME_PAST);
+    let sidebar_zoom = soft(SIDEBAR, w * SIDEBAR_SHARE);
+    let queue_zoom = soft(QUEUE_PANEL, w * QUEUE_SHARE);
+    // The bar's row is laid out for the smallest window's width at 100%;
+    // narrower than that (in its own zoomed points) it gives up room
+    // (`render_bar`)
+    let bar_zoom = soft(BAR_HEIGHT, h * BAR_SHARE).min(soft(MIN_WINDOW.0, w));
+    let page_x = PAGE_X * soft(PAGE_X, w * PAGE_X_SHARE);
     let (sidebar, queue) = (SIDEBAR * sidebar_zoom, QUEUE_PANEL * queue_zoom);
     let page = |beside: f32| (w - sidebar - beside - 2. * page_x) / zoom;
     let queue_over = queue_open && page(queue) < PAGE_MIN;
@@ -821,6 +839,8 @@ impl MarkifyApp {
             None => now.position_ms() as u64,
         };
         let has_track = track.is_some();
+        // Zoomed in a narrow window the row gives up room (see frame_layout)
+        let (center_w, volume_w) = bar_widths(hearth::zoom::window().0 / hearth::zoom::zoom());
 
         let left = div()
             .flex()
@@ -924,7 +944,7 @@ impl MarkifyApp {
             .flex_col()
             .items_center()
             .gap(px(6.))
-            .w(px(520.))
+            .w(px(center_w))
             .flex_shrink(1.)
             .min_w(px(280.))
             .child(
@@ -1124,12 +1144,12 @@ impl MarkifyApp {
                 )
                 .on_click(cx.listener(|this, _, _, _| this.toggle_mute())),
             )
-            .child(
+            .when(volume_w > 0., |d| d.child(
                 div()
                     .id("bar-volume")
                     .group("bar-volume")
                     .relative()
-                    .w(px(96.))
+                    .w(px(volume_w))
                     .h(px(14.))
                     .flex()
                     .items_center()
@@ -1143,7 +1163,7 @@ impl MarkifyApp {
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, _, cx| this.slide_to(Slider::Volume, ev.position.x, cx)),
                     ),
-            );
+            ));
 
         div()
             .id("now-playing")
@@ -1802,23 +1822,32 @@ mod frame_tests {
     }
 
     #[::core::prelude::v1::test]
-    fn zoomed_in_the_frame_keeps_to_its_share() {
+    fn zoomed_in_every_piece_of_the_frame_keeps_growing() {
         for (w, h) in [(900., 600.), (1440., 900.), (900., 1400.), (2560., 1600.)] {
             let mut last = frame_layout(w, h, 1.0, false);
             for zoom in hearth::zoom::STEPS.into_iter().filter(|z| *z > 1.0) {
                 let at = format!("{w}×{h} at {zoom}");
                 let f = frame_layout(w, h, zoom, true);
-                // Each piece grows with zoom until it reaches its share, never past
-                assert!(f.sidebar <= (w * 0.2).max(SIDEBAR) + 0.01 && f.sidebar >= last.sidebar, "{at}: sidebar {}", f.sidebar);
-                assert!(f.queue <= (w * 0.35).max(QUEUE_PANEL) + 0.01, "{at}: queue {}", f.queue);
-                assert!(f.bar <= (h * 0.12).max(BAR_HEIGHT) + 0.01 && f.bar >= last.bar, "{at}: bar {}", f.bar);
-                assert!(f.bar_zoom * hearth::zoom::MIN_WINDOW.0 <= w.max(hearth::zoom::MIN_WINDOW.0), "{at}: the bar's row is wider than the window");
+                // Each piece grows at every step, never faster than the zoom
+                for (name, now, before, size) in [
+                    ("sidebar", f.sidebar, last.sidebar, SIDEBAR),
+                    ("queue", f.queue, last.queue, QUEUE_PANEL),
+                    ("bar", f.bar, last.bar, BAR_HEIGHT),
+                    ("page padding", f.page_x, last.page_x, PAGE_X),
+                ] {
+                    assert!(now > before + 0.5 && now <= size * zoom + 0.01, "{at}: {name} {before} → {now}");
+                }
+                // The bar's row never needs to be narrower than the
+                // narrowest it's laid out for
+                assert!(w / f.bar_zoom >= BAR_NARROWEST, "{at}: the bar's row is {} wide", w / f.bar_zoom);
                 // The queue lies over the page only where the page beside it
                 // would be too narrow
                 let beside = (w - f.sidebar - f.queue - 2. * f.page_x) / zoom;
                 assert_eq!(f.queue_over, beside < PAGE_MIN, "{at}");
                 let page = w - f.sidebar - 2. * f.page_x - if f.queue_over { 0. } else { f.queue };
-                assert!((page / zoom - f.content).abs() < 0.01 && page > 0., "{at}: page {page}");
+                assert!((page / zoom - f.content).abs() < 0.01, "{at}: page {page}");
+                // Even the smallest window at 300% keeps a page to read
+                assert!(f.content >= 150., "{at}: page {}", f.content);
                 if f.queue_over {
                     assert!(f.queue < w - f.sidebar, "{at}: the queue covers the sidebar");
                 }
@@ -1826,9 +1855,9 @@ mod frame_tests {
             }
         }
         // At 300% on a laptop's window the text is three times the size, but
-        // the sidebar and the bar aren't
+        // the sidebar and the bar not much more than their share
         let f = frame_layout(1440., 900., 3.0, false);
-        assert_eq!((f.sidebar, f.bar), (288., 108.));
+        assert!(f.sidebar < 0.26 * 1440. && f.bar < 0.15 * 900., "{f:?}");
         assert!(f.content > 300.);
     }
 

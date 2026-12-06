@@ -163,8 +163,14 @@ const COLUMN_MIN: f32 = 216.;
 
 /// The cover's side for a window of `w`×`h` points. Where the window is
 /// too short for the column with a 160 pt cover (zoomed far in), the cover
-/// gives way, and goes (0) once it would be a thumbnail.
+/// gives way, and goes (0) once it would be a thumbnail. In a narrow window
+/// ([`narrow`]) the column takes the width under the corner's buttons, and
+/// the cover is as wide as the column, as far as the height allows.
 pub fn art_side(w: f32, h: f32) -> f32 {
+    if narrow(w) {
+        let side = (h - BELOW - CORNER_CLEAR - MARGIN_MIN).min(w - 2. * NARROW_EDGE).min(620.);
+        return if side >= COVER_MIN { side.floor() } else { 0. };
+    }
     let side = (h - BELOW - 2. * MARGIN_Y).min(w * 0.4).clamp(160., 620.);
     if side + BELOW <= h - 2. * MARGIN_MIN {
         return side;
@@ -177,39 +183,73 @@ pub fn art_side(w: f32, h: f32) -> f32 {
     }
 }
 
-/// Now Playing needs this much width: the transport, and the corner's
-/// buttons clear of the column
+/// Now Playing needs this much width for its column between the corners:
+/// the transport, and the corner's buttons clear of the column
 const NP_MIN_W: f32 = 480.;
+/// Narrower than [`NP_MIN_W`] (zoomed far into a narrow window), the view
+/// is stacked: the column spans the width, this far from each side, under
+/// the corner's buttons, and the transport closes up. It needs this much.
+const NARROW_EDGE: f32 = 24.;
+const NARROW_MIN_W: f32 = 300.;
+/// How far down the stacked column starts: under the close button
+const CORNER_CLEAR: f32 = CLOSE_TOP + CLOSE_SIZE + 12.;
+
+/// Whether a view `w` zoomed points wide is stacked (see [`NARROW_MIN_W`])
+pub fn narrow(w: f32) -> bool {
+    w < NP_MIN_W
+}
 
 /// The zoom Now Playing is drawn at, in a window `window_w`×`window_h`
-/// points: as chosen, as far as its column without the cover still fits
-/// the height, and the transport and corner the width
+/// points: as chosen, slowing down near the most at which its column
+/// without the cover still fits, side by side with the corners or stacked
+/// under them (`hearth::zoom::toward`)
 pub fn np_zoom(window_w: f32, window_h: f32) -> f32 {
     np_zoom_at(hearth::zoom::chosen(), window_w, window_h)
 }
 
 fn np_zoom_at(zoom: f32, window_w: f32, window_h: f32) -> f32 {
-    use hearth::zoom::cap;
-    cap(zoom, BELOW + 2. * MARGIN_MIN, window_h).min(cap(zoom, NP_MIN_W, window_w))
+    let beside = (window_h / (BELOW + 2. * MARGIN_MIN)).min(window_w / NP_MIN_W);
+    let stacked = (window_h / (CORNER_CLEAR + BELOW + MARGIN_MIN)).min(window_w / NARROW_MIN_W);
+    // (a hair under, so rounding never tips the view past what fits)
+    hearth::zoom::toward(zoom, beside.max(stacked) - 1e-3)
 }
 
-/// The column's width for a cover `side` across
-pub fn column_w(side: f32) -> f32 {
-    side.max(COLUMN_MIN)
+/// The column's width in a view `w` wide, for a cover `side` across
+pub fn column_w(w: f32, side: f32) -> f32 {
+    if narrow(w) {
+        w - 2. * NARROW_EDGE
+    } else {
+        side.max(COLUMN_MIN)
+    }
 }
+
+/// The gap between the transport's buttons in a column `col_w` wide: it
+/// closes up in a stacked view
+fn transport_gap(col_w: f32) -> f32 {
+    ((col_w - TRANSPORT_W) / 4.).clamp(8., 22.)
+}
+/// The transport's buttons, side by side
+const TRANSPORT_W: f32 = 36. + 44. + 56. + 44. + 36.;
 
 /// Where the column's top sits: centred with its controls, or (in ambient)
 /// centred on just the cover and the title; `amb` eases between them
-pub fn column_top(h: f32, side: f32, amb: f32) -> f32 {
+/// (stacked, never under the corner's buttons)
+pub fn column_top(w: f32, h: f32, side: f32, amb: f32) -> f32 {
     let full = (h - (side + BELOW)) / 2.;
     let calm = (h - (side + AMBIENT_BELOW)) / 2.;
-    full + (calm - full) * amb
+    let top = full + (calm - full) * amb;
+    if narrow(w) {
+        top.max(CORNER_CLEAR)
+    } else {
+        top
+    }
 }
 
 /// How much the cover grows in ambient (it settles back when the controls
-/// return): a little more room on taller windows, at most 44 pt
-pub fn ambient_grow(h: f32, side: f32) -> f32 {
-    if side <= 0. {
+/// return): a little more room on taller windows, at most 44 pt (not when
+/// stacked: the cover already spans the column)
+pub fn ambient_grow(w: f32, h: f32, side: f32) -> f32 {
+    if side <= 0. || narrow(w) {
         return 0.;
     }
     ((h - side - 160.).max(0.) * 0.14).clamp(0., 44.).floor()
@@ -584,7 +624,7 @@ impl MarkifyApp {
                     let zoom = np_zoom(this.viewport.width.into(), this.viewport.height.into());
                     let (w, h) = (f32::from(this.viewport.width) / zoom, f32::from(this.viewport.height) / zoom);
                     let side = art_side(w, h);
-                    let at = point(gpui_kit::px((w / 2. + side * 0.12) * zoom), gpui_kit::px((column_top(h, side, 0.) + side * 0.42) * zoom));
+                    let at = point(gpui_kit::px((w / 2. + side * 0.12) * zoom), gpui_kit::px((column_top(w, h, side, 0.) + side * 0.42) * zoom));
                     this.np_cover_menu(at, cx);
                 })
                 .ok();
@@ -719,7 +759,7 @@ impl MarkifyApp {
 
         // What the cover and ground show, cross-fading on changes
         // Asked for at its ambient size, so growing never swaps the image
-        let (big, color) = self.cover(&art, side + ambient_grow(h, side), cx);
+        let (big, color) = self.cover(&art, side + ambient_grow(w, h, side), cx);
         // The cache knows when there's no image to wait for
         let missing = matches!(big, Cover::Missing);
         let big = match big {
@@ -730,7 +770,7 @@ impl MarkifyApp {
         // Ahead of time: the next song's cover and ground
         if let Some(next) = now_state.upcoming.first() {
             let next_art = next.album.art.clone();
-            self.cover(&next_art, side + ambient_grow(h, side), cx);
+            self.cover(&next_art, side + ambient_grow(w, h, side), cx);
             self.np_prepare_ground(&next_art, cx);
         }
         let uri = track.as_ref().map(|t| t.uri.clone()).unwrap_or_default();
@@ -821,10 +861,10 @@ impl MarkifyApp {
         let waking = !calm && amb > 0.;
         let a = if waking { ease_in_out(amb) } else { ease(amb) };
         let controls = if waking { 1. - a } else { 1. - ease((amb * 1.35).min(1.)) };
-        let side = side + ambient_grow(h, side) * a;
+        let side = side + ambient_grow(w, h, side) * a;
         let rise = (1. - ease_out(shown)) * 18.;
-        let top = column_top(h, side, a) + rise;
-        let col_w = column_w(side);
+        let top = column_top(w, h, side, a) + rise;
+        let col_w = column_w(w, side);
         let left = (w - col_w) / 2.;
 
         let cover = {
@@ -980,7 +1020,7 @@ impl MarkifyApp {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(22.))
+            .gap(px(transport_gap(col_w)))
             .child(
                 button("np-shuffle", "icons/shuffle.svg", 36., now_state.shuffle)
                     .on_click(cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle)))),
@@ -1222,9 +1262,9 @@ mod tests {
         for (w, h) in [(1440., 900.), (1200., 800.), (960., 640.), (2560., 1440.), (800., 1200.)] {
             let side = art_side(w, h);
             assert!((160. ..=620.).contains(&side));
-            assert_eq!(column_w(side), side);
+            assert_eq!(column_w(w, side), side);
             assert!(side <= w * 0.4 + 0.5, "{w}x{h}: {side}");
-            let top = column_top(h, side, 0.);
+            let top = column_top(w, h, side, 0.);
             if h >= 640. {
                 // Clear of the drag band and the corner labels
                 assert!(top >= 60., "{w}x{h}: top {top}");
@@ -1234,42 +1274,53 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn the_column_fits_at_every_zoom() {
+    fn the_column_fits_at_every_zoom_and_every_step_shows() {
         use hearth::zoom::STEPS;
-        for (ww, wh) in [(900., 600.), (1440., 900.), (900., 1400.), (2560., 1600.)] {
+        for (ww, wh) in [(900., 600.), (1440., 900.), (900., 1400.), (2560., 1600.), (1200., 2000.)] {
+            let mut last = 0.;
             for chosen in STEPS {
                 let zoom = np_zoom_at(chosen, ww, wh);
                 let (w, h) = (ww / zoom, wh / zoom);
                 let at = format!("{ww}×{wh} at {chosen} ({zoom})");
+                // Every step in makes it bigger
+                assert!(zoom > last + 0.01 && zoom <= chosen, "{at}: after {last}");
+                last = zoom;
                 let side = art_side(w, h);
                 assert!(side == 0. || side >= COVER_MIN, "{at}: a {side} pt cover");
-                let top = column_top(h, side, 0.);
+                let (top, col) = (column_top(w, h, side, 0.), column_w(w, side));
                 assert!(top >= MARGIN_MIN - 0.01 && top + side + BELOW <= h - MARGIN_MIN + 0.01, "{at}: {top} + {side}");
-                assert!(column_w(side) <= w - 2. * EDGE_X, "{at}: column {} in {w}", column_w(side));
-                // The transport (about 290 pt) fits across, and the
-                // column clears the corner's buttons
-                assert!(w >= NP_MIN_W - 0.01, "{at}: {w} wide");
-                assert!((w + column_w(side)) / 2. <= w - (CLOSE_RIGHT + CLOSE_SIZE * 2. + 4.), "{at}: the column under the corner");
-                // The full zoom wherever the view fits
-                assert!(zoom == chosen || chosen > 1.5, "{at}");
+                assert!(col >= side && col <= w - 2. * NARROW_EDGE + 0.01, "{at}: column {col} in {w}");
+                if narrow(w) {
+                    // Stacked: under the corner's buttons, the transport
+                    // closed up across the column
+                    assert!(top >= CORNER_CLEAR, "{at}: the column under the corner");
+                    assert!(TRANSPORT_W + 4. * transport_gap(col) <= col + 0.01, "{at}: the transport in {col}");
+                } else {
+                    // Side by side: the column clears the corner's buttons
+                    assert!((w + col) / 2. <= w - (CLOSE_RIGHT + CLOSE_SIZE * 2. + 4.), "{at}: the column under the corner");
+                }
             }
         }
         // At 100% the cover is as it always was
         assert_eq!(art_side(900., 600.), 216.);
+        assert!(!narrow(900.));
         // Zoomed into a short window, it gives way, then goes
         assert_eq!(art_side(480., 300.), 0.);
         assert!((COVER_MIN..160.).contains(&art_side(640., 400.)));
+        // Zoomed into a narrow one, the view stacks, at the zoom chosen
+        assert_eq!(np_zoom_at(2.5, 900., 1400.), 2.5);
+        assert!(narrow(900. / 2.5));
     }
 
     #[::core::prelude::v1::test]
     fn ambient_centres_the_cover_and_title() {
         let (h, side) = (900., art_side(1440., 900.));
-        let calm = column_top(h, side, 1.);
+        let calm = column_top(1440., h, side, 1.);
         let above = calm;
         let below = h - (calm + side + AMBIENT_BELOW);
         assert!((above - below).abs() < 0.5);
         // And it moves down, not up, as the controls go
-        assert!(calm > column_top(h, side, 0.));
+        assert!(calm > column_top(1440., h, side, 0.));
     }
 
     #[::core::prelude::v1::test]

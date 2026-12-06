@@ -581,8 +581,9 @@ impl MarkifyApp {
     }
 
     /// The palette, at a zoom that keeps its 600 pt panel inside the window
+    /// (growing more slowly as it nears the width, so every step shows)
     pub fn render_palette(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let zoom = hearth::zoom::capped(600. + 2. * 24., self.viewport.width.into());
+        let zoom = hearth::zoom::toward(hearth::zoom::chosen(), f32::from(self.viewport.width) / (600. + 2. * 24.));
         hearth::zoom::scoped(zoom, || self.render_palette_at(cx))
     }
 

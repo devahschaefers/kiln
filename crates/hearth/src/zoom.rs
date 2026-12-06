@@ -11,8 +11,8 @@
 //! growing. Some fixed pieces of the frame (the sidebar, the bar, the queue
 //! panel) would otherwise eat the window at a high zoom, so each of those is
 //! drawn at a zoom of its own, [`capped`] by how much of the window it may
-//! take, inside [`scoped`]. Such a piece keeps its proportions; it just
-//! stops growing.
+//! take, inside [`scoped`]. Such a piece keeps its proportions and keeps
+//! growing past its share, only more slowly: every step of ⌘ + still shows.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -84,20 +84,55 @@ pub fn window() -> (f32, f32) {
     (f32::from_bits(WINDOW_W.load(Ordering::Relaxed)), f32::from_bits(WINDOW_H.load(Ordering::Relaxed)))
 }
 
-/// The zoom for a piece `size` window points across at 100% that may take
-/// at most `most` window points: the chosen zoom, as far as that allows.
-/// Never below 100% on account of the cap (a piece already larger than its
-/// share at 100% stays as it is), and zooming out always applies.
+/// How a piece grows past its share of the window: as this power of the
+/// zoom beyond it (a square root), so it slows down but never stops
+pub const PAST_SHARE: f32 = 0.5;
+
+/// The zoom for a piece `size` window points across at 100% that should
+/// take about `most` window points: the chosen zoom up to that share, and
+/// past it a soft cap (see [`cap`]). Never below 100% on account of the cap
+/// (a piece already larger than its share at 100% grows from there), and
+/// zooming out always applies.
 pub fn capped(size: f32, most: f32) -> f32 {
     cap(chosen(), size, most)
 }
 
 /// [`capped`] for a given zoom
 pub fn cap(zoom: f32, size: f32, most: f32) -> f32 {
-    if zoom <= 1.0 {
+    cap_with(zoom, size, most, PAST_SHARE)
+}
+
+/// [`cap`] growing past the share as `power` of the zoom beyond it (0 would
+/// stop it there, 1 not cap it at all). Strictly increasing in `zoom`.
+pub fn cap_with(zoom: f32, size: f32, most: f32, power: f32) -> f32 {
+    let share = (most / size).max(1.0);
+    if zoom <= share {
         zoom
     } else {
-        zoom.min((most / size).max(1.0))
+        share * (zoom / share).powf(power)
+    }
+}
+
+/// The zoom for a piece that can't be drawn larger than zoom `most` at all
+/// (past that it no longer fits the window): the chosen zoom while that's
+/// well under `most`, then growing more slowly, so it reaches `most` only
+/// at the last step (300%). Every step in still makes it bigger, as long as
+/// `most` is above 100%; zooming out always applies.
+pub fn toward(zoom: f32, most: f32) -> f32 {
+    let top = STEPS[STEPS.len() - 1];
+    if zoom <= 1.0 || most >= top {
+        return zoom;
+    }
+    if most <= 1.0 {
+        return 1.0;
+    }
+    // Where it starts to slow down, and how slowly: with `from` above 100%
+    // it's the square root of the rest, as in `cap`
+    let from = (most * most / top).max(1.0);
+    if zoom <= from {
+        zoom
+    } else {
+        from * (zoom / from).powf((most / from).ln() / (top / from).ln())
     }
 }
 
@@ -138,17 +173,45 @@ mod tests {
     }
 
     #[test]
-    fn a_capped_piece_stops_growing_at_its_share() {
-        use super::cap;
-        // A 232 pt sidebar allowed 20% of a 1440 window: 288 pt, so 124%
-        assert!((cap(3.0, 232., 288.) - 288. / 232.).abs() < 1e-5);
-        // Under the cap the zoom applies as chosen
+    fn a_capped_piece_slows_down_past_its_share_but_never_stops() {
+        use super::{cap, STEPS};
+        // A 232 pt sidebar given 20% of a 1440 window: 288 pt, so 124%,
+        // and past that the square root of the rest
+        let share = 288. / 232.;
+        assert!((cap(share, 232., 288.) - share).abs() < 1e-5);
+        assert!((cap(3.0, 232., 288.) - share * (3.0f32 / share).sqrt()).abs() < 1e-5);
+        // Under the share the zoom applies as chosen
         assert_eq!(cap(1.1, 232., 288.), 1.1);
         // At 100% and zoomed out, nothing changes
         assert_eq!(cap(1.0, 232., 100.), 1.0);
         assert_eq!(cap(0.5, 232., 100.), 0.5);
-        // A piece already past its share at 100% doesn't shrink for it
-        assert_eq!(cap(3.0, 232., 180.), 1.0);
+        // A piece already past its share at 100% doesn't shrink for it, and
+        // grows from there
+        assert_eq!(cap(1.0, 232., 180.), 1.0);
+        assert!(cap(3.0, 232., 180.) > 1.5);
+        // Every step in makes it bigger, and never more than the zoom
+        for most in [100., 180., 288., 500., 2000.] {
+            for pair in STEPS.windows(2) {
+                let (a, b) = (cap(pair[0], 232., most), cap(pair[1], 232., most));
+                assert!(b > a + 1e-3 && b <= pair[1], "{most}: {} → {}: {a} → {b}", pair[0], pair[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_piece_that_must_fit_reaches_its_most_at_the_last_step() {
+        use super::{toward, STEPS};
+        for most in [1.2, 1.5, 1.875, 2.2, 2.9] {
+            assert!((toward(3.0, most) - most).abs() < 1e-4, "{most}");
+            for pair in STEPS.windows(2) {
+                let (a, b) = (toward(pair[0], most), toward(pair[1], most));
+                assert!(b > a + 1e-3 && b <= pair[1] && b <= most.max(pair[1].min(1.0)) + 1e-4, "{most}: {} → {}: {a} → {b}", pair[0], pair[1]);
+            }
+        }
+        // Room for all of it: no change
+        assert_eq!(toward(2.5, 3.2), 2.5);
+        // Well under the most, the zoom as chosen
+        assert_eq!(toward(1.1, 2.2), 1.1);
     }
 
     #[test]
