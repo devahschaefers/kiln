@@ -389,7 +389,10 @@ pub struct Stage {
     pub cover: Option<(f32, f32)>,
 }
 
-/// A window at least this wide (and this tall) has room for the cover
+/// A window at least this wide (and this tall) has room for the cover, as
+/// long as it is wider than it is tall: in a portrait window the cover,
+/// centered in the height, would float far below the line being sung
+/// (which sits at [`super::ANCHOR`]), and the width is what the words need
 const COVER_MIN_WIDTH: f32 = 1280.0;
 const COVER_MIN_HEIGHT: f32 = 600.0;
 
@@ -423,7 +426,7 @@ fn measure(size: f32, duet: bool, synced: bool) -> f32 {
 pub fn stage(width: f32, height: f32, duet: bool, synced: bool) -> Stage {
     let size = if synced { font_size(width, height) } else { PLAIN_SIZE };
     let measure = measure(size, duet, synced);
-    if !duet && width >= COVER_MIN_WIDTH && height >= COVER_MIN_HEIGHT {
+    if !duet && width >= COVER_MIN_WIDTH && height >= COVER_MIN_HEIGHT && width >= height {
         let cover = (width * 0.22).clamp(260.0, 400.0).min(height * 0.42).round();
         let margin = (width * 0.065).clamp(56.0, 120.0).round();
         let gap = (width * 0.06).clamp(56.0, 110.0).round();
@@ -583,6 +586,14 @@ mod tests {
         // Below that the words have the page to themselves
         assert_eq!(stage(1279., 900., false, true).cover, None);
         assert_eq!(stage(1440., 599., false, true).cover, None);
+        // And in a portrait window, however wide, with the same column as
+        // a window that size has without a cover
+        assert!(stage(1400., 1400., false, true).cover.is_some());
+        let tall = stage(1400., 2356., false, true);
+        assert_eq!(tall.cover, None);
+        let size = font_size(1400., 2356.);
+        let (x, col) = column(1400., 2356., size, false, true);
+        assert!(x >= 1400. * 0.12 - 0.5 && x + col <= 1400. - 1400. * 0.12 + 0.5, "centered in its margins: {x} + {col}");
         // A small window still gets readable type and some margin
         let size = font_size(900., 520.);
         assert!((28.0..=40.0).contains(&size));
