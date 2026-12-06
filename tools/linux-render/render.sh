@@ -54,7 +54,7 @@ SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 KILN_DIR=$(cd "$SELF_DIR/../.." && pwd)
 
 # Builds and temp files stay on the NVMe drive (~/.cache and ~/.worktrees are on the HDD here)
-export TMPDIR="$HOME_DIR/tmp" UV_CACHE_DIR="$HOME_DIR/uv-cache" CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
+export TMPDIR="$HOME_DIR/tmp" UV_CACHE_DIR="$HOME_DIR/uv-cache" CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0} CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}
 mkdir -p "$HOME_DIR"/{tmp,logs,state,fonts,lib,mesa-cache}
 
 say() { printf 'render: %s\n' "$*" >&2; }

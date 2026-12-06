@@ -19,7 +19,11 @@ where the apps are developed; `script/sync` brings their commits in (SYNC.md).
   `~/.cache` are on the spinning disk. Target dirs go on NVMe too.
 - Disk (lemonstuff NVMe is shared and tight): one cargo target per app workspace, shared by
   every worktree: `CARGO_TARGET_DIR=~/Dev/.kiln-target/{flint,markify,crates}`. Never make a
-  per-branch or per-agent target. Build with `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 nice -n 5`.
+  per-branch or per-agent target. Build with
+  `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_BUILD_JOBS=3 nice -n 5`
+  (all agents must use the same settings, or each build evicts the other's artifacts).
+  Stale artifacts from other branches pile up in `debug/deps`; when the targets pass 25 GB and
+  nothing is building, delete them whole and let the next build refill them.
   Run `df -h /` before a big build and don't start one if it would leave less than 40 GB free.
   Keep `~/Dev/.kiln-target` under 25 GB; cold data you must keep goes to `/mnt/hdd/devah-home/`.
 - Shared crates hold no app's look: no Flint or Markify colours or sizes. Apps install their
