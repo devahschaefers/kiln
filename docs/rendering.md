@@ -26,6 +26,28 @@ taller `MARKIFY_SIZE` is cut to fit. `MARKIFY_ZOOM=<factor>` (or the step `zoom:
 sets the interface zoom, 50–300% (`hearth::zoom`). Lavapipe can't finish the lyrics page's
 fade-in at 2560x1600; render that one with `RENDER_VK=nvidia`.
 
+The renderer's knobs (`RENDER_VK`, `RENDER_SETTLE_MS` and the rest below, plus
+`MARKIFY_RENDER_HOME` and `MARKIFY_RENDER_WORKTREE`) are read from your shell's environment and
+set on lemonstuff's side; a `VAR=value` argument goes to the app, not the renderer:
+
+```bash
+RENDER_VK=nvidia RENDER_SETTLE_MS=4000 script/shot-remote "$sha" lyrics:30 /tmp/l.png MARKIFY_SIZE=2560x1600
+```
+
+`shot-remote` never reads stdin, so it's safe in a `while read` loop.
+
+**A private lane.** Renders share one lock, display, worktree and target dir, so agents
+rendering different commits wait on each other and rebuild over each other. For a long run,
+give yourself a lane of your own: install the scripts into a home of your own, and set that
+home, a worktree (relative paths are from lemonstuff's home) and a free display. The first
+render builds from scratch there.
+
+```bash
+rsync -a --exclude target script/linux-render/ lemonstuff:.local/share/markify-render-mine/bin/
+export MARKIFY_RENDER_HOME=.local/share/markify-render-mine MARKIFY_RENDER_WORKTREE=Dev/.worktrees/Markify/render-mine RENDER_DISPLAY=:113
+MARKIFY_RENDER_BIN=.local/share/markify-render-mine/bin/render.sh script/shot-remote "$sha" home /tmp/home.png
+```
+
 Exit codes: 2 usage, 3 ref not on origin (push first), 4 build failed (the error lines are
 printed), 5 Xvfb or Vulkan, 6 the app crashed, timed out or drew a blank frame, 7 waited too
 long for the queue, 255 ssh failed.

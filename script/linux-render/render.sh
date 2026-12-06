@@ -29,6 +29,9 @@ set -euo pipefail
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
 HOME_DIR=${MARKIFY_RENDER_HOME:-$HOME/.local/share/markify-render}
 WORKTREE=${MARKIFY_RENDER_WORKTREE:-$HOME/Dev/.worktrees/Markify/render}
+# Relative (or ~/…, as it arrives quoted over ssh): from the home directory
+[[ $HOME_DIR == /* ]] || HOME_DIR=$HOME/${HOME_DIR#\~/}
+[[ $WORKTREE == /* ]] || WORKTREE=$HOME/${WORKTREE#\~/}
 REPO=${MARKIFY_REPO:-$HOME/Dev/markify}
 DISPLAY_NUM=${RENDER_DISPLAY:-:99}
 SCREEN=${RENDER_SCREEN:-5120x3200x24}
