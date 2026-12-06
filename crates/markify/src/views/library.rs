@@ -63,6 +63,7 @@ pub struct LibView {
     pub sorts: [LibSort; 3],
     pub list: bool,
     pub filter: Entity<InputState>,
+    filter_caret: Entity<hearth::caret::Caret>,
     pub query: String,
     _sub: Subscription,
 }
@@ -70,6 +71,7 @@ pub struct LibView {
 impl LibView {
     pub fn new(window: &mut Window, cx: &mut Context<MarkifyApp>) -> LibView {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let filter_caret = hearth::caret::Caret::new(&filter, cx);
         let sub = cx.subscribe_in(&filter, window, |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.lib_view.query = state.read(cx).value().trim().to_string();
@@ -79,7 +81,7 @@ impl LibView {
                 cx.notify();
             }
         });
-        LibView { sorts: [LibSort::Recent; 3], list: false, filter, query: String::new(), _sub: sub }
+        LibView { sorts: [LibSort::Recent; 3], list: false, filter, filter_caret, query: String::new(), _sub: sub }
     }
 }
 
@@ -235,7 +237,7 @@ impl MarkifyApp {
             .cursor_text()
             .on_click(cx.listener(|this, _, window, cx| this.focus_library_filter(window, cx)))
             .child(svg().path("icons/list-filter.svg").size(px(14.)).flex_none().text_color(c(if has_query { BODY } else { QUIET })))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.lib_view.filter)))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.lib_view.filter)).child(self.lib_view.filter_caret.clone()))
             .when(!filter_focused && !has_query, |d| d.child(key_hint("/")))
             .when(filter_focused, |d| d.child(key_hint("esc")));
         let sort = self.lib_view.sorts[tab_index(tab)];

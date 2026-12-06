@@ -9,6 +9,7 @@
 
 pub mod art;
 pub mod assets;
+pub mod caret;
 pub mod music;
 pub mod theme;
 pub mod widgets;

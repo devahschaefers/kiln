@@ -43,6 +43,7 @@ pub struct PaletteRow {
 
 pub struct Palette {
     pub input: Entity<InputState>,
+    caret: Entity<hearth::caret::Caret>,
     pub query: String,
     pub selected: usize,
     /// How many entries the last render listed
@@ -211,8 +212,9 @@ impl MarkifyApp {
                 this.palette_query(query, cx);
             }
         });
+        let caret = hearth::caret::Caret::new(&input, cx);
         input.update(cx, |s, cx| s.focus(window, cx));
-        self.palette = Some(Palette { input, query: String::new(), selected: 0, shown: 0, songs: Vec::new(), _search: None, _sub: sub });
+        self.palette = Some(Palette { input, caret, query: String::new(), selected: 0, shown: 0, songs: Vec::new(), _search: None, _sub: sub });
         cx.notify();
     }
 
@@ -578,6 +580,7 @@ impl MarkifyApp {
     pub fn render_palette(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette.as_ref()?;
         let input = p.input.clone();
+        let caret = p.caret.clone();
         let selected = p.selected;
         let query = p.query.clone();
         let results = self.palette_results(&query);
@@ -706,7 +709,7 @@ impl MarkifyApp {
                             .justify_center()
                             .child(svg().path("icons/search.svg").size(px(16.)).text_color(c(QUIET))),
                     )
-                    .child(div().flex_1().text_size(px(16.)).text_color(c(INK)).child(gpui_kit::base::Input::new(&input)))
+                    .child(div().flex_1().text_size(px(16.)).text_color(c(INK)).child(gpui_kit::base::Input::new(&input)).child(caret))
                     .child(key_hint("esc")),
             )
             .child(

@@ -20,6 +20,9 @@
 //!   `MARKIFY_FIXTURE_DELAY` / `MARKIFY_FIXTURE_PAGE_DELAY`).
 //! - `MARKIFY_SIZE=<w>x<h>` sizes the window (default 1440×900).
 //! - `MARKIFY_HOUR=<0..23>` fixes Home's greeting (for stable screenshots).
+//! - Text carets hold still (shown, no blink) whenever `MARKIFY_SHOT` or
+//!   `MARKIFY_OPEN` is set, so a frame always has them. `MARKIFY_BLINK=1`
+//!   keeps them blinking.
 
 use crate::app::*;
 use crate::interact::*;
@@ -34,6 +37,12 @@ pub fn open_request() -> Option<String> {
 
 pub fn shot_requested() -> bool {
     cfg!(feature = "screenshots") && std::env::var_os("MARKIFY_SHOT").is_some()
+}
+
+/// A dev run (a screenshot or MARKIFY_OPEN) draws carets steady, so the
+/// frame a capture grabs never lands in the blink's hidden half
+pub fn still_caret() -> bool {
+    (shot_requested() || open_request().is_some()) && std::env::var("MARKIFY_BLINK").map_or(true, |v| v != "1")
 }
 
 pub fn window_size() -> (f32, f32) {

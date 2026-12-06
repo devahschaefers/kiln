@@ -31,6 +31,9 @@ fn main() {
 
     gpui_kit::application().with_assets(hearth::assets::Assets).run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        if dev::still_caret() {
+            gpui_kit::base::Theme::global_mut(cx).cursor_blink = gpui_kit::base::input::CursorBlink::steady();
+        }
         app::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

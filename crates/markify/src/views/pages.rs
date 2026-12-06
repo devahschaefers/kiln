@@ -1124,7 +1124,8 @@ impl MarkifyApp {
                     .line_height(px(30.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(INK))
-                    .child(gpui_kit::base::Input::new(&input)),
+                    .child(gpui_kit::base::Input::new(&input))
+                    .child(self.search.caret.clone()),
             )
             // With a query: a quiet × that empties the field (and keeps it
             // focused); without one, the key that brings you here

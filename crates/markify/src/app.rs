@@ -86,6 +86,8 @@ impl Library {
 
 pub struct SearchState {
     pub input: Entity<InputState>,
+    /// The field's caret, drawn bigger and bluer than the input's own
+    pub caret: Entity<hearth::caret::Caret>,
     pub results: Option<Rc<SearchResults>>,
     pub loading: bool,
     pub problem: Option<Problem>,
@@ -279,6 +281,7 @@ impl MarkifyApp {
         };
 
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Songs, albums, artists, playlists"));
+        let caret = hearth::caret::Caret::new(&input, cx);
         let sub = cx.subscribe_in(&input, window, |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Focus | InputEvent::Blur) {
                 this.search.focused = matches!(ev, InputEvent::Focus);
@@ -344,7 +347,7 @@ impl MarkifyApp {
             scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
             lib_view: crate::views::library::LibView::new(window, cx),
-            search: SearchState { input, results: None, loading: false, problem: None, query: String::new(), focused: false, mine: None, seq: 0, _debounce: None, _sub: sub },
+            search: SearchState { input, caret, results: None, loading: false, problem: None, query: String::new(), focused: false, mine: None, seq: 0, _debounce: None, _sub: sub },
             queue_open: false,
             lyrics_open: false,
             focus,
