@@ -39,10 +39,15 @@ pub fn px(value: f32) -> gpui_kit::Pixels {
     gpui_kit::px(value * zoom())
 }
 
+/// Tests that set the zoom, or depend on it, hold this (it's one global)
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn steps_and_snapping() {
+        let _zoom = super::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(super::set_zoom(1.0), 1.0);
         assert_eq!(super::step(1), 1.1);
         assert_eq!(super::step(-1), 1.0);

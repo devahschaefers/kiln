@@ -6,10 +6,13 @@
 //!
 //! - [`zoom`]: the process-wide interface zoom and the `px` every view sizes with.
 //! - [`theme`]: tokens, per-component looks, install and read.
+//! - [`button`]: the button family.
 
+pub mod button;
 pub mod theme;
 pub mod zoom;
 
+pub use button::{Button, ButtonLook, ButtonLooks, ButtonVariant};
 pub use theme::{install, install_with, update_theme, Theme, ThemeExt};
 pub use zoom::px;
 
