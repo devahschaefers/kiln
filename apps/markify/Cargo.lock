@@ -4474,6 +4474,7 @@ dependencies = [
  "hearth",
  "image",
  "kiln-core",
+ "kiln-ui",
  "libc",
  "log",
  "markify-core",

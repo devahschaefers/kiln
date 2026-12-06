@@ -74,3 +74,61 @@ pub fn c(hex: u32) -> Rgba {
 pub fn ca(hex: u32, alpha: f32) -> Rgba {
     rgba((hex << 8) | ((alpha.clamp(0.0, 1.0) * 255.0).round() as u32))
 }
+
+/// `hex` as the `Hsla` kiln-ui's tokens hold (the same conversion GPUI makes
+/// from `c(hex)` when it styles an element)
+fn h(hex: u32) -> kiln_ui::theme::Hsla {
+    c(hex).into()
+}
+
+/// Flint's theme for kiln-ui: the consts above mapped onto its roles, plus
+/// the looks of the widgets kiln-ui draws for Flint. Installed once in main.
+pub fn kiln_theme() -> kiln_ui::Theme {
+    use kiln_ui::theme::*;
+    let palette = Palette {
+        surface: h(BG),
+        raised: h(PANEL),
+        overlay: h(POPOVER),
+        fg: h(STRONG),
+        fg_muted: h(DIM),
+        fg_subtle: h(LABEL),
+        fg_disabled: h(HINT),
+        border: h(LINE),
+        border_strong: h(EDGE),
+        fill_hover: h(HOVER),
+        fill_pressed: h(LINE_STRONG),
+        fill_selected: h(HOVER_STRONG),
+        control_off: h(OFF),
+        accent: h(ACCENT),
+        accent_hover: h(ACCENT_HOVER),
+        accent_soft: ca(ACCENT, 0.15).into(),
+        on_accent: h(ON_ACCENT),
+        danger: h(DANGER),
+        on_danger: h(INK),
+        warn: h(WARN),
+        // Flint has no success colour of its own
+        success: Palette::neutral_dark().success,
+        focus_ring: ca(ACCENT, 0.6).into(),
+        selection: ca(ACCENT, 0.3).into(),
+        caret: h(INK),
+        scrim: ca(0x000000, 0.5).into(),
+    };
+    let mut t = Theme::new(Appearance::Dark, palette);
+    t.fonts = Fonts { ui: FONT.into(), mono: MONO.into() };
+    t.text = TypeScale {
+        caption: TextSize::new(10.5, 14.),
+        small: TextSize::new(12.5, 16.),
+        body: TextSize::new(13.5, 20.),
+        ui: TextSize::new(13.5, 18.),
+        title: TextSize::new(18., 24.),
+        page: TextSize::new(24., 30.),
+    };
+    t.radii = Radii { sm: 7., md: 8., lg: 10., pill: 20. };
+    t.space = Spacing { xs: 4., sm: 8., md: 12., lg: 16., xl: 28. };
+    let shade = kiln_ui::theme::hsla(0., 0., 0., 0.5);
+    t.elevation = Elevation {
+        popover: ShadowSpec { color: shade, x: 0., y: 16., blur: 48., spread: 0. },
+        toast: ShadowSpec { color: shade, x: 0., y: 6., blur: 20., spread: 0. },
+    };
+    t
+}

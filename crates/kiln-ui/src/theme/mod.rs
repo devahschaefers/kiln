@@ -12,6 +12,9 @@ mod install;
 mod look;
 mod tokens;
 
+/// Re-exported so apps can build tokens without naming gpui_kit
+pub use gpui_kit::{hsla, FontWeight, Hsla};
+
 pub use install::*;
 pub use look::*;
 pub use tokens::*;
