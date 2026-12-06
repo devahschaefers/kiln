@@ -10,7 +10,7 @@ pub fn song(uri: &str) -> Track {
         uri: uri.into(),
         name: format!("Song {}", uri.rsplit(':').next().unwrap_or("")),
         artists: vec![],
-        album: AlbumRef { uri: "spotify:album:a".into(), name: "A".into(), art: Art::None },
+        album: AlbumRef { uri: "spotify:album:a".into(), name: "A".into(), art: Art::None, artists: Vec::new() },
         duration_ms: 200_000,
         explicit: false,
         track_number: 1,

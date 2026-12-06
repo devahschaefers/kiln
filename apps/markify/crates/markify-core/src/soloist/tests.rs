@@ -16,7 +16,7 @@ fn track(i: usize, ms: u64) -> Track {
         uri: format!("spotify:track:t{i}"),
         name: format!("T{i}"),
         artists: vec![],
-        album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None },
+        album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None, artists: Vec::new() },
         duration_ms: ms,
         explicit: false,
         track_number: i as u32,

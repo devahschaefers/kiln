@@ -554,6 +554,12 @@ mod tests {
         uris.sort();
         uris.dedup();
         assert_eq!(uris.len(), n);
+        // Every track names its album's artists (not its own, which may add a feature)
+        for al in &a.albums {
+            for t in &al.tracks {
+                assert_eq!(t.album.artists, al.artists, "{}", t.name);
+            }
+        }
     }
 
     #[test]

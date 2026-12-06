@@ -111,12 +111,29 @@ const CARD_PLAY: f32 = 40.;
 
 impl Card {
     pub fn album(a: &Album) -> Card {
-        // The artist first; the kind only when it isn't an album
+        // The artist first; the kind only when it isn't an album. No
+        // artist known: the kind alone (no stray separator), or nothing
+        let artists = a.artist_names();
         let subtitle = match a.kind {
-            AlbumKind::Album => a.artist_names(),
-            kind => format!("{} · {}", a.artist_names(), kind.label()),
+            AlbumKind::Album => artists,
+            kind if artists.is_empty() => kind.label().to_string(),
+            kind => format!("{artists} · {}", kind.label()),
         };
         Card { art: a.art.clone(), liked: false, round: false, title: a.name.clone(), subtitle, route: Route::Album(a.uri.clone()) }
+    }
+
+    /// A recently played song's album (Home without the mirror's history):
+    /// the album's artists, or the song's when they aren't known
+    pub fn song_album(t: &Track) -> Card {
+        Card {
+            art: t.album.art.clone(),
+            liked: false,
+            round: false,
+            title: t.album.name.clone(),
+            // All of these are albums: the kind would only repeat
+            subtitle: t.album_artist_names(),
+            route: Route::Album(t.album.uri.clone()),
+        }
     }
 
     pub fn playlist(p: &Playlist) -> Card {
@@ -684,19 +701,11 @@ impl MarkifyApp {
         }
         let from_songs = if recent.is_empty() { self.library.recent.as_slice() } else { &[] };
         for t in from_songs {
-            let route = Route::Album(t.album.uri.clone());
-            if recent.iter().any(|c| c.route == route) {
+            let card = Card::song_album(t);
+            if recent.iter().any(|c| c.route == card.route) {
                 continue;
             }
-            recent.push(Card {
-                art: t.album.art.clone(),
-                liked: false,
-                round: false,
-                title: t.album.name.clone(),
-                // All of these are albums: the kind would only repeat
-                subtitle: t.artist_names(),
-                route,
-            });
+            recent.push(card);
             if recent.len() == 8 {
                 break;
             }
@@ -1694,7 +1703,7 @@ mod tests {
             uri: String::new(),
             name: String::new(),
             artists: vec![],
-            album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None },
+            album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None, artists: Vec::new() },
             duration_ms: 1,
             explicit,
             track_number: 1,
@@ -1705,6 +1714,38 @@ mod tests {
         assert!(!super::all_explicit(&[t(true), t(false)]));
         // A single keeps its mark on the row
         assert!(!super::all_explicit(&[t(true)]));
+    }
+
+    #[::core::prelude::v1::test]
+    fn album_cards_name_an_artist_whenever_one_is_known() {
+        use super::Card;
+        use markify_core::model::{Album, AlbumKind, AlbumRef, ArtistRef, Art, Track};
+        let drake = ArtistRef { uri: "spotify:artist:drake".into(), name: "Drake".into() };
+        let guest = ArtistRef { uri: "spotify:artist:guest".into(), name: "Guest".into() };
+        let album = Album { uri: "spotify:album:tc".into(), name: "Take Care (Deluxe)".into(), artists: vec![drake.clone()], ..Default::default() };
+        assert_eq!(Card::album(&album).subtitle, "Drake");
+        let single = Album { kind: AlbumKind::Single, ..album.clone() };
+        assert_eq!(Card::album(&single).subtitle, "Drake · Single");
+        // No artist known: the kind without a stray separator, or nothing (no filler)
+        let unknown = Album { artists: vec![], ..single.clone() };
+        assert_eq!(Card::album(&unknown).subtitle, "Single");
+        assert_eq!(Card::album(&Album { artists: vec![], ..album.clone() }).subtitle, "");
+
+        // From a played song: the album's artists, else the song's
+        let song = |album_artists: Vec<ArtistRef>| Track {
+            uri: "spotify:track:t".into(),
+            name: "Marvins Room".into(),
+            artists: vec![drake.clone(), guest.clone()],
+            album: AlbumRef { uri: "spotify:album:tc".into(), name: "Take Care (Deluxe)".into(), art: Art::None, artists: album_artists },
+            duration_ms: 1,
+            explicit: false,
+            track_number: 1,
+            disc_number: 1,
+            playable: true,
+        };
+        let c = Card::song_album(&song(vec![drake.clone()]));
+        assert_eq!((c.title.as_str(), c.subtitle.as_str()), ("Take Care (Deluxe)", "Drake"));
+        assert_eq!(Card::song_album(&song(vec![])).subtitle, "Drake, Guest");
     }
 
     #[::core::prelude::v1::test]

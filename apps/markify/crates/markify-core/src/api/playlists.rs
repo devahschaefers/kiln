@@ -330,6 +330,7 @@ mod tests {
                 uri: String::new(),
                 name: String::new(),
                 art: Art::Urls(vec![(format!("{IMAGE_BASE}{id}"), 300)]),
+                artists: vec![],
             },
             duration_ms: 0,
             explicit: false,

@@ -343,7 +343,8 @@ impl MarkifyApp {
             out.push(collection("Playlist", p.name.clone(), owner, Some(p.art.clone()), Route::Playlist(p.uri.clone())));
         }
         for a in &self.library.albums {
-            out.push(collection("Album", a.name.clone(), Some(a.artist_names()), Some(a.art.clone()), Route::Album(a.uri.clone())));
+            let artists = Some(a.artist_names()).filter(|s| !s.is_empty());
+            out.push(collection("Album", a.name.clone(), artists, Some(a.art.clone()), Route::Album(a.uri.clone())));
         }
         for a in &self.library.artists {
             out.push(collection("Artist", a.name.clone(), None, Some(a.art.clone()), Route::Artist(a.uri.clone())));

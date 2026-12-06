@@ -409,6 +409,7 @@ impl<'a> Syncer<'a> {
         if self.opts.playlists {
             self.playlist_items()?;
         }
+        self.album_artists()?;
         self.cleanup()?;
         self.index()?;
         set_meta(self.c, "last_sync_at", &self.now.to_string())?;
@@ -1728,6 +1729,95 @@ impl<'a> Syncer<'a> {
         Ok(())
     }
 
+    // ---- Album artists ---------------------------------------------------------
+
+    /// Albums stored from a track's reference before references carried the
+    /// album's artists have none (on the owner's mirror, most albums they
+    /// haven't saved). Nothing else looks those tracks up again: plays and
+    /// playlist items only look up tracks the store doesn't have, and only
+    /// Liked Songs get a periodic full refresh. So look one track of each
+    /// such album up (its album reference names the album's artists): a
+    /// track lookup is batched (1,800 albums is 3 source calls, 9 metadata
+    /// requests on the live source), where an album lookup would also fetch
+    /// every track. Each album is asked about once: a watermark on the row id
+    /// remembers how far this got, and new rows come with their artists.
+    fn album_artists(&mut self) -> Result<()> {
+        const CAP: u32 = 3000;
+        const WATERMARK: &str = "album_artists.checked_id";
+        let after: i64 = get_meta(self.c, WATERMARK)?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        // (row id, album URI, one of its tracks)
+        let mut todo: Vec<(i64, String, String)> = Vec::new();
+        {
+            let mut st = self.c.prepare(
+                "SELECT al.id, al.uri, (SELECT t.uri FROM tracks t WHERE t.album_id = al.id
+                        AND t.uri LIKE 'spotify:track:%' ORDER BY t.id LIMIT 1)
+                 FROM albums al
+                 WHERE al.id > ?1 AND al.artists_json = '[]' AND al.uri LIKE 'spotify:album:%'
+                 ORDER BY al.id LIMIT ?2",
+            )?;
+            let rows = st.query_map((after, CAP), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+            })?;
+            for row in rows {
+                let (id, album, track) = row?;
+                // An album with no track of its own is dropped at cleanup
+                // (or is a saved album, which carries its artists)
+                todo.push((id, album, track.unwrap_or_default()));
+            }
+        }
+        if todo.is_empty() {
+            return Ok(());
+        }
+        let (mut filled, mut checked) = (0u32, 0usize);
+        // A batch at a time, each committed with the watermark, so a failed
+        // batch costs only itself: the next sync starts there
+        for batch in todo.chunks(self.caps.lookup_batch.max(1)) {
+            let want: Vec<String> = batch
+                .iter()
+                .filter(|(_, _, t)| !t.is_empty())
+                .map(|(_, _, t)| t.clone())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            let found = match self.lookup(SavedSet::LikedSongs, &want) {
+                Ok(found) => found,
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                // Not worth failing a sync over: the next one tries again
+                Err(e) => {
+                    self.report.warnings.push(format!("album artists: {e}"));
+                    break;
+                }
+            };
+            let tx = self.c.unchecked_transaction()?;
+            for (id, album, track) in batch {
+                // Only from the album itself: a relinked track can answer
+                // from another album, whose artists aren't this one's
+                let artists = match found.get(track) {
+                    Some(Obj::Track(t)) => t
+                        .album
+                        .as_ref()
+                        .filter(|a| a.uri == *album)
+                        .map(|a| a.artists.as_slice()),
+                    _ => None,
+                };
+                if let Some(artists) = artists {
+                    filled += store::fill_album_artists(&tx, *id, artists)? as u32;
+                }
+            }
+            let last = batch.last().map(|(id, _, _)| *id).unwrap_or(after);
+            set_meta(&tx, WATERMARK, &last.to_string())?;
+            tx.commit()?;
+            checked += batch.len();
+        }
+        log::info!(
+            "library sync: filled in the artists of {filled} of {checked} albums checked ({} wanted)",
+            todo.len()
+        );
+        Ok(())
+    }
+
     // ---- Cleanup -------------------------------------------------------------
 
     fn cleanup(&mut self) -> Result<()> {
@@ -1808,4 +1898,243 @@ pub(crate) fn record_play(
     search::refresh_boosts_for_play(&tx, at, id, ctx.as_deref())?;
     tx.commit()?;
     Ok(n > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{synthetic, FakeClient, FakeSpotify, SyntheticSpec};
+    use crate::{HomeItem, Library};
+
+    const NOW: Millis = 1_764_892_800_000;
+
+    fn opts(now: Millis) -> SyncOptions {
+        SyncOptions {
+            now: Some(now),
+            full_rescan_after: None,
+            max_retry_wait: Duration::ZERO,
+            ..Default::default()
+        }
+    }
+
+    fn empty_albums(c: &Connection) -> i64 {
+        c.query_row(
+            "SELECT COUNT(*) FROM albums WHERE artists_json = '[]'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// Lookups the fake client served, and how many URIs they asked for
+    fn track_lookups(api: &FakeSpotify) -> (usize, usize) {
+        let asked: Vec<usize> = api
+            .requests()
+            .iter()
+            .filter_map(|r| r.strip_prefix("client:metadata tracks ")?.parse().ok())
+            .collect();
+        (asked.len(), asked.iter().sum())
+    }
+
+    #[test]
+    fn albums_seen_only_on_tracks_carry_their_artists() {
+        let api = FakeSpotify::new(synthetic(&SyntheticSpec {
+            tracks: 600,
+            saved_albums: 10,
+            playlists: 8,
+            plays: 40,
+            seed: 7,
+            now: NOW,
+            ..Default::default()
+        }));
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.sync_typed(&FakeClient(&api), &opts(NOW), &mut |_| {})
+            .unwrap();
+        let unsaved: i64 = lib
+            .conn
+            .query_row("SELECT COUNT(*) FROM albums WHERE saved_at IS NULL", [], |r| r.get(0))
+            .unwrap();
+        assert!(unsaved > 20, "the fixture has albums nobody saved ({unsaved})");
+        assert_eq!(empty_albums(&lib.conn), 0);
+    }
+
+    #[test]
+    fn old_mirrors_get_their_empty_album_artists_backfilled_once() {
+        let api = FakeSpotify::new(synthetic(&SyntheticSpec {
+            tracks: 600,
+            saved_albums: 10,
+            playlists: 8,
+            plays: 40,
+            seed: 8,
+            now: NOW,
+            ..Default::default()
+        }));
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.sync_typed(&FakeClient(&api), &opts(NOW), &mut |_| {})
+            .unwrap();
+        // What a mirror synced before album references carried artists
+        // holds: every album nobody saved has none
+        let saved_before: Vec<(String, String)> = lib
+            .conn
+            .prepare("SELECT uri, artists_json FROM albums WHERE saved_at IS NOT NULL ORDER BY uri")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        lib.conn
+            .execute_batch(
+                "DELETE FROM album_artists WHERE album_id IN (SELECT id FROM albums WHERE saved_at IS NULL);
+                 UPDATE albums SET artists_json = '[]', artist_sort = '' WHERE saved_at IS NULL;
+                 DELETE FROM meta WHERE key = 'album_artists.checked_id';",
+            )
+            .unwrap();
+        let empty = empty_albums(&lib.conn);
+        assert!(empty > 20, "{empty}");
+
+        api.clear_log();
+        let r = lib
+            .sync_typed(&FakeClient(&api), &opts(NOW + 60_000), &mut |_| {})
+            .unwrap();
+        assert_eq!(empty_albums(&lib.conn), 0, "{:?}", r.warnings);
+        // One track per album, in batched lookups
+        let (lookups, asked) = track_lookups(&api);
+        assert_eq!(asked as i64, empty);
+        assert_eq!(lookups, (empty as usize).div_ceil(lib_batch()));
+        // Saved albums kept exactly what they had
+        let saved_after: Vec<(String, String)> = lib
+            .conn
+            .prepare("SELECT uri, artists_json FROM albums WHERE saved_at IS NOT NULL ORDER BY uri")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(saved_after, saved_before);
+        // Credits and the search index follow
+        let credited: i64 = lib
+            .conn
+            .query_row(
+                "SELECT COUNT(DISTINCT album_id) FROM album_artists",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let albums: i64 = lib
+            .conn
+            .query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(credited, albums);
+
+        // Asked once: the next sync looks nothing up, even for an album
+        // whose lookup didn't answer
+        lib.conn
+            .execute(
+                "UPDATE albums SET artists_json = '[]' WHERE id = (SELECT MIN(id) FROM albums WHERE saved_at IS NULL)",
+                [],
+            )
+            .unwrap();
+        api.clear_log();
+        lib.sync_typed(&FakeClient(&api), &opts(NOW + 120_000), &mut |_| {})
+            .unwrap();
+        assert_eq!(track_lookups(&api).0, 0);
+    }
+
+    #[test]
+    fn the_backfill_ignores_an_answer_from_another_album() {
+        let api = FakeSpotify::new(synthetic(&SyntheticSpec {
+            tracks: 300,
+            saved_albums: 5,
+            playlists: 4,
+            plays: 20,
+            seed: 11,
+            now: NOW,
+            ..Default::default()
+        }));
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.sync_typed(&FakeClient(&api), &opts(NOW), &mut |_| {})
+            .unwrap();
+        lib.conn
+            .execute_batch(
+                "DELETE FROM album_artists WHERE album_id IN (SELECT id FROM albums WHERE saved_at IS NULL);
+                 UPDATE albums SET artists_json = '[]', artist_sort = '' WHERE saved_at IS NULL;
+                 DELETE FROM meta WHERE key = 'album_artists.checked_id';",
+            )
+            .unwrap();
+        // The first unsaved album's track (the one the backfill asks about)
+        // now answers as a song from a saved album: Spotify relinked it
+        let (album_id, asked): (i64, String) = lib
+            .conn
+            .query_row(
+                "SELECT al.id, (SELECT t.uri FROM tracks t WHERE t.album_id = al.id
+                        AND t.uri LIKE 'spotify:track:%' ORDER BY t.id LIMIT 1)
+                 FROM albums al WHERE al.saved_at IS NULL AND al.uri LIKE 'spotify:album:%'
+                 ORDER BY al.id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let served: String = lib
+            .conn
+            .query_row(
+                "SELECT t.uri FROM tracks t JOIN albums al ON al.id = t.album_id
+                 WHERE al.saved_at IS NOT NULL LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let id = |u: &str| u.strip_prefix("spotify:track:").unwrap().to_string();
+        api.lib().relinked.insert(id(&asked), id(&served));
+        lib.sync_typed(&FakeClient(&api), &opts(NOW + 60_000), &mut |_| {})
+            .unwrap();
+        let artists: String = lib
+            .conn
+            .query_row("SELECT artists_json FROM albums WHERE id = ?1", [album_id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(artists, "[]", "not the other album's artists");
+        // The rest were filled
+        assert_eq!(empty_albums(&lib.conn), 1);
+    }
+
+    #[test]
+    fn home_falls_back_to_the_played_songs_artists() {
+        let api = FakeSpotify::new(synthetic(&SyntheticSpec {
+            tracks: 200,
+            saved_albums: 3,
+            playlists: 4,
+            plays: 5,
+            seed: 9,
+            now: NOW,
+            ..Default::default()
+        }));
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.sync_typed(&FakeClient(&api), &opts(NOW), &mut |_| {})
+            .unwrap();
+        // An unsaved album whose artists nobody has named (and that the
+        // backfill already asked about)
+        let (track_uri, album_uri, track_artists): (String, String, String) = lib
+            .conn
+            .query_row(
+                "SELECT t.uri, al.uri, t.artists_json FROM tracks t JOIN albums al ON al.id = t.album_id
+                 WHERE al.saved_at IS NULL AND t.uri LIKE 'spotify:track:%' ORDER BY t.id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        lib.conn
+            .execute("UPDATE albums SET artists_json = '[]' WHERE uri = ?1", [&album_uri])
+            .unwrap();
+        assert!(lib.record_play(&track_uri, NOW + 1, Some(&album_uri)).unwrap());
+        let first = lib.jump_back_in(4).unwrap().remove(0);
+        let HomeItem::Album(a) = first.item else {
+            panic!("{:?}", first.item)
+        };
+        assert_eq!(a.uri, album_uri);
+        assert!(!a.artists.is_empty());
+        assert_eq!(a.artists, store::parse_artists(&track_artists));
+    }
+
+    fn lib_batch() -> usize {
+        SourceCaps::default().lookup_batch
+    }
 }

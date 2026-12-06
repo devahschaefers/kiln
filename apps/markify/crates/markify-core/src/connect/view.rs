@@ -4,7 +4,7 @@
 
 use super::cluster::{markify_context, Device, Entry, Playback, Provider};
 use super::Snapshot;
-use crate::model::{AlbumRef, Art, Track};
+use crate::model::{AlbumRef, Track};
 use crate::player::PlayerState;
 use crate::queue::Repeat;
 
@@ -75,7 +75,7 @@ fn placeholder(e: &Entry, duration_ms: i64) -> Track {
         uri: e.uri.clone(),
         name: e.title().unwrap_or("").to_string(),
         artists: Vec::new(),
-        album: AlbumRef { uri: meta("album_uri"), name: meta("album_title"), art: Art::None },
+        album: AlbumRef { uri: meta("album_uri"), name: meta("album_title"), ..Default::default() },
         duration_ms: duration_ms.max(0) as u64,
         explicit: false,
         track_number: 0,

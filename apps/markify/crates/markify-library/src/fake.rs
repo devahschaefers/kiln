@@ -926,12 +926,14 @@ impl FakeClient<'_> {
         if id != asked {
             t.linked_from = Some(uri.to_string());
         }
-        // Core's track metadata carries only the album's URI, name and cover
+        // Core's track metadata carries only the album's URI, name, cover
+        // and artists
         if let Some(al) = &mut t.album {
             *al = ingest::AlbumRef {
                 uri: al.uri.clone(),
                 name: al.name.clone(),
                 images: al.images.clone(),
+                artists: al.artists.clone(),
                 ..Default::default()
             };
         }
