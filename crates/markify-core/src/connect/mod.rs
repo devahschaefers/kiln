@@ -11,6 +11,10 @@
 //! * [`Connect`] (here): registers the hidden controller, keeps the
 //!   latest cluster, reconnects with backoff, resolves the songs it names,
 //!   and sends commands in order.
+//! * [`view`]: a cluster as the UI's `PlayerState`.
+//! * [`queue`]: the queue panel's edits as a new `next_tracks`.
+//! * [`player`]: the app's [`crate::player::Player`] over all of the above,
+//!   with Soloist ([`crate::soloist::speaker`]) as its own speaker.
 //!
 //! ## Who owns what
 //!
