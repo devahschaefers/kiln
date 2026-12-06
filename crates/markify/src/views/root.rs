@@ -17,8 +17,10 @@ use markify_core::player::Command;
 use markify_core::queue::Repeat;
 use markify_core::*;
 
-/// The queue's × button: as tall as a one-line queue row
+/// The queue's × button: its ground as tall as a one-line queue row, and
+/// its glyph (a × reads larger than the list glyphs, so a step smaller)
 const QUEUE_ICON: f32 = 36.;
+const QUEUE_GLYPH: f32 = 16.;
 
 /// Side padding of every page
 pub const PAGE_X: f32 = 40.;
@@ -1247,7 +1249,7 @@ impl MarkifyApp {
                     .when(editable, |d| d.child(
                         div()
                             .absolute()
-                            .right(px(-(QUEUE_ICON - ROW_ICON_GLYPH) / 2.))
+                            .right(px(-6.))
                             .top(px(-14.))
                             .bottom(px(-14.))
                             .flex()
@@ -1255,10 +1257,9 @@ impl MarkifyApp {
                             .invisible()
                             .group_hover(ROW_GROUP, |s| s.visible())
                             .child(
-                                // A row's glyph, its ground as tall as a
-                                // one-line row; the glyph ends where the
-                                // duration did
-                                glyph_button(("queue-remove", i), "icons/x.svg", QUEUE_ICON, ROW_ICON_GLYPH)
+                                // Pulled out short of the row's padding (8),
+                                // so the ground stays inside the row
+                                glyph_button(("queue-remove", i), "icons/x.svg", QUEUE_ICON, QUEUE_GLYPH)
                                     .tooltip(tip("Remove  ⌫"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
