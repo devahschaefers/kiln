@@ -4465,6 +4465,8 @@ dependencies = [
  "markify-library",
  "markify-lyrics",
  "markify-macos",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

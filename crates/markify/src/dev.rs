@@ -14,7 +14,9 @@
 //!   front / back), `lyrics`, `lyrics-scroll:<end|top|points>`, `nowplaying[:<album>]` / `nowplaying-ambient` / `nowplaying-menu`
 //!   (the full-window Now Playing view, playing if nothing does), `palette[:<query>]`, `menu:<n>` (a row's
 //!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
-//!   the real key dispatcher), `wait:<ms>`.
+//!   the real key dispatcher), `recents:seed` (both search pages' Recent
+//!   filled from the library), `pointer:<x>/<y>` (the mouse rests there, in
+//!   points, for hover), `wait:<ms>`.
 //! - `MARKIFY_SHOT=<file.png>` saves the window's frame once the screen is up
 //!   and its art has loaded, then quits (`--features screenshots`).
 //! - `MARKIFY_SHOT_NOW=1` shoots without waiting for the library or a
@@ -349,6 +351,19 @@ impl MarkifyApp {
                         Err(e) => log::warn!("MARKIFY_OPEN keys: {k}: {e}"),
                     }
                 }
+            }
+            // recents:seed fills both search pages' Recent with a mix of
+            // the library (a screenshot run starts with none)
+            "recents" if arg == "seed" => self.seed_recents(cx),
+            // pointer:<x>/<y>: the mouse rests there (in points), for hover
+            "pointer" => {
+                let (x, y) = arg.split_once('/').unwrap_or(("0", "0"));
+                let position = point(px(x.parse().unwrap_or(0.)), px(y.parse().unwrap_or(0.)));
+                window.defer(cx, move |window, cx| {
+                    let ev = MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() };
+                    window.dispatch_event(PlatformInput::MouseMove(ev), cx);
+                    window.refresh();
+                });
             }
             _ => log::warn!("MARKIFY_OPEN: unknown step {step}"),
         }

@@ -75,6 +75,8 @@ pub enum CardTarget {
     Page(Route),
     /// The artist's URI
     ArtistLiked(String),
+    /// A song among Search's recents (↩ plays it)
+    Song(Box<Track>),
 }
 
 impl From<Route> for CardTarget {
@@ -1257,13 +1259,12 @@ impl MarkifyApp {
                 // The answer is on its way: rows in their shapes
                 let ghosts = div().pt(px(28.)).child(self.ghost_rows(true));
                 header.push(super::states::breathing("search-ghost", ghosts));
-            } else if !loading {
-                let prompt = if library {
-                    "Find songs, albums, artists and playlists in your library."
-                } else {
-                    "Find songs, albums, artists and playlists."
-                };
-                header.push(div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child(prompt).into_any_element());
+            } else if !has_query {
+                // Nothing typed: what was picked from earlier searches, or
+                // just the field
+                let (title, rows) = self.render_recents(scope, cx);
+                header.extend(title);
+                return self.page_frame(page, header, rows, vec![], None);
             }
             return self.page_frame(page, header, vec![], vec![], None);
         };

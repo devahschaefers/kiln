@@ -231,6 +231,8 @@ pub(crate) fn card_route(target: CardTarget) -> Route {
     match target {
         CardTarget::Page(route) => route,
         CardTarget::ArtistLiked(uri) => Route::ArtistLiked(uri),
+        // A song has no page of its own: its album's
+        CardTarget::Song(t) => Route::Album(t.album.uri),
     }
 }
 
@@ -491,12 +493,16 @@ impl MarkifyApp {
             return;
         }
         let tracks = self.selected_tracks();
+        self.note_search_songs(&tracks, cx);
         self.place_tracks(tracks, placement, None, cx);
     }
 
     /// Queue (or play) a whole album, playlist or artist's top songs; their
     /// tracks load first when the page isn't open
     pub fn place_collection(&mut self, route: Route, placement: Placement, cx: &mut Context<Self>) {
+        if let Some(uri) = CardTarget::Page(route.clone()).uri() {
+            self.note_search_pick(uri, cx);
+        }
         self.with_collection(route, placement, move |this, tracks, context, cx| this.place_tracks(tracks, placement, context, cx), cx)
     }
 
@@ -617,6 +623,7 @@ impl MarkifyApp {
                 Rc::new(move |this, _, cx| {
                     if many {
                         let t = this.selected_tracks();
+                        this.note_search_songs(&t, cx);
                         this.place_tracks(t, Placement::Now, None, cx);
                     } else {
                         this.play_row(i, cx);
@@ -738,7 +745,14 @@ impl MarkifyApp {
 
     /// A card clicked, or ↩ on it: its page
     pub fn open_card(&mut self, target: CardTarget, cx: &mut Context<Self>) {
-        self.navigate(card_route(target), cx)
+        if let Some(uri) = target.uri() {
+            self.note_search_pick(uri, cx);
+        }
+        match target {
+            // A song among Search's recents: it plays
+            CardTarget::Song(t) => self.place_tracks(vec![*t], Placement::Now, None, cx),
+            target => self.navigate(card_route(target), cx),
+        }
     }
 
     /// Play, or queue at the front or back, what a card stands for
@@ -753,6 +767,10 @@ impl MarkifyApp {
                     let artist = tracks.iter().flat_map(|t| &t.artists).find(|a| a.uri == uri).map(|a| a.name.clone()).unwrap_or_default();
                     self.show_toast(nothing_to_place(&format!("Liked songs by {artist}"), placement), false, cx);
                 }
+            }
+            CardTarget::Song(t) => {
+                self.note_search_pick(&t.uri, cx);
+                self.place_tracks(vec![*t], placement, None, cx);
             }
         }
     }

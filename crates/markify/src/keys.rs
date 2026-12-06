@@ -586,6 +586,8 @@ impl MarkifyApp {
             }
             if this.area == Area::Queue {
                 this.remove_queue_selection(cx);
+            } else if let Some((scope, uri)) = this.keyed_recent() {
+                this.remove_recent(scope, &uri, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &MoveItemUp, w, cx| {
@@ -795,6 +797,13 @@ impl MarkifyApp {
                 self.area = Area::Page;
                 self.sel.single(0);
                 cx.notify();
+            } else if delta > 0 && self.recents_on_screen(cx) {
+                // An empty field: down into its Recent
+                window.focus(&self.focus, cx);
+                self.area = Area::Page;
+                self.card_cursor = Some(0);
+                self.card_scroll.set(true);
+                cx.notify();
             } else {
                 cx.propagate();
             }
@@ -904,7 +913,11 @@ impl MarkifyApp {
             Some(MenuTarget::Queued(i)) => self.queue_menu(i, at, cx),
             Some(MenuTarget::Row(i)) => self.row_menu(i, at, cx),
             Some(MenuTarget::Card(k)) => match self.cards.get(k).cloned() {
-                Some(target) => self.card_menu(target, at, cx),
+                Some(target) => match self.keyed_recent() {
+                    // A search page's Recent: its own menu (with Remove)
+                    Some((scope, _)) => self.recent_menu(scope, target, at, cx),
+                    None => self.card_menu(target, at, cx),
+                },
                 None => return,
             },
             None => return,

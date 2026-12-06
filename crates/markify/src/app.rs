@@ -236,6 +236,8 @@ pub struct MarkifyApp {
     pub search: SearchState,
     /// Library Search: the same page, over the owner's library only
     pub lib_search: SearchState,
+    /// What was picked from each search page's results (its "Recent")
+    pub recents: crate::recents::RecentStore,
     /// The library page's sort, view and filter
     pub lib_view: crate::views::library::LibView,
     pub queue_open: bool,
@@ -379,6 +381,7 @@ impl MarkifyApp {
             lib_view: crate::views::library::LibView::new(window, cx),
             search,
             lib_search,
+            recents: crate::recents::RecentStore::load(crate::recents::store_path()),
             queue_open: false,
             lyrics_open: false,
             focus,
@@ -907,6 +910,10 @@ impl MarkifyApp {
             st.results = None;
             st.loading = false;
             st.problem = None;
+            // The cards under a cursor give way to the recents
+            if on_screen {
+                self.card_cursor = None;
+            }
             cx.notify();
             return;
         }
@@ -1163,6 +1170,9 @@ impl MarkifyApp {
     pub fn play_row(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some((context, tracks)) = self.page_tracks() {
             if index < tracks.len() {
+                if tracks[index].playable {
+                    self.note_search_pick(&tracks[index].uri, cx);
+                }
                 self.sel.single(index);
                 self.area = Area::Page;
                 self.play_tracks(context, tracks, index, cx);

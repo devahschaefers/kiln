@@ -18,6 +18,8 @@ log.workspace = true
 image.workspace = true
 env_logger = "0.11"
 futures = "0.3"
+serde.workspace = true
+serde_json.workspace = true
 gpui-pre = { version = "=0.3.11", optional = true, features = ["test-support"] }
 gpui-pre-platform = { version = "=0.3.11", optional = true, features = ["test-support"] }
 
