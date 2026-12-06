@@ -190,7 +190,34 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         ..ButtonLooks::from_tokens(&t)
     };
     t.set_look(buttons);
+    t.set_look(HearthButtons {
+        // text_action ("Mark all done", "Done", "Pin")
+        text_action: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+            pad_x: Slot::Set(BUTTON_PAD),
+            radius: Slot::Set(7.),
+            text: Slot::Set(13.),
+            nowrap: Slot::Set(true),
+            rest: Paint { fg: Slot::Set(h(DIM)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(veil(HOVER).into()), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
+    });
     t
+}
+
+/// Looks of this app's own button widgets (widgets.rs), beyond kiln-ui's five
+/// variants; set in [`kiln_theme`], read when the button renders
+#[derive(Clone, Copy, Debug)]
+pub struct HearthButtons {
+    pub text_action: kiln_ui::ButtonLook,
+}
+
+impl kiln_ui::theme::Look for HearthButtons {
+    fn from_tokens(t: &kiln_ui::Theme) -> Self {
+        let ghost = kiln_ui::ButtonLooks::from_tokens(t).ghost;
+        HearthButtons { text_action: ghost }
+    }
 }
 
 // Music pieces (Markify's own; everything above is Flint's)

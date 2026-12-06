@@ -71,21 +71,12 @@ pub fn trailing_actions() -> Div {
 }
 
 /// Small text action ("Mark all done", "Done", "Pin")
-pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent_hover: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .h(px(BUTTON_SMALL))
-        .whitespace_nowrap()
-        .rounded(px(7.))
-        .px(px(BUTTON_PAD))
-        .text_size(px(13.))
-        .text_color(c(DIM))
-        .cursor_pointer()
-        .hover(move |s| s.bg(veil(HOVER)).text_color(c(if accent_hover { ACCENT } else { INK })))
+/// (Its look is `HearthButtons::text_action` in the theme's `kiln_theme()`.)
+pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent_hover: bool, on_click: OnClick) -> Button {
+    Button::new(id, label)
+        .variant(ButtonVariant::Themed(|t| t.look::<HearthButtons>().text_action))
+        .when(accent_hover, |b| b.hover(|s| s.text_color(c(ACCENT))))
         .on_click(on_click)
-        .child(label.into())
 }
 
 /// A verb under the cursor; appears on row hover in place of the date
