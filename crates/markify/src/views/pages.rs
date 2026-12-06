@@ -487,9 +487,9 @@ impl MarkifyApp {
         let field_focused = search.is_some_and(|st| st.focused);
         let window = self.row_window.clone();
         for (i, t) in tracks.iter().enumerate() {
-            // Far off screen: an empty row of the same height (RowWindow)
-            if let Some(w) = window.as_ref().filter(|w| !w.builds(i) && self.sel.cursor != Some(i)) {
-                rows.push(div().h(px(w.row_h)).into_any_element());
+            // Far off screen: page_frame puts a spacer in its place (RowWindow)
+            if window.as_ref().is_some_and(|w| !w.keeps(i, self.sel.cursor)) {
+                rows.push(Empty.into_any_element());
                 continue;
             }
             let lead = if matches!(style, Rows::Album(_)) {

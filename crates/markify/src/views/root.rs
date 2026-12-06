@@ -225,35 +225,42 @@ impl RowWindow {
         let view = scroll.bounds();
         let Some(first) = scroll.bounds_for_item(rows_start) else { return true };
         let top = f32::from(first.top() - view.top());
-        let need = row_range(self.n, f32::from(hearth::px(self.row_h)), 0., -f32::from(scroll.offset().y), f32::from(view.size.height), Some(top), None);
+        let need = row_range(self.n, f32::from(hearth::px(self.row_h)), 0., -f32::from(scroll.offset().y), f32::from(view.size.height), Some(top), None, None);
         need.is_empty() || (self.rows.start <= need.start && need.end <= self.rows.end)
     }
 
-    /// Whether row `i` is built
-    pub fn builds(&self, i: usize) -> bool {
-        self.rows.contains(&i)
+    /// Whether row `i` is built (the keyboard's row always is)
+    pub fn keeps(&self, i: usize, cursor: Option<usize>) -> bool {
+        self.rows.contains(&i) || cursor == Some(i)
     }
 }
 
 /// The rows (`n`, each `h` tall) within `over` of a view `view_h` tall
 /// scrolled `y` down the page, given where the first row starts on the
 /// page (`None`: not known yet, so they might start at the very top). A
-/// row about to be revealed brings the view to it.
-pub fn row_range(n: usize, h: f32, over: f32, y: f32, view_h: f32, top: Option<f32>, reveal: Option<usize>) -> std::ops::Range<usize> {
+/// row about to be revealed brings the view to it, and so does one the
+/// keyboard is moving to (`near`) when it isn't among them already.
+#[allow(clippy::too_many_arguments)]
+pub fn row_range(n: usize, h: f32, over: f32, y: f32, view_h: f32, top: Option<f32>, reveal: Option<usize>, near: Option<usize>) -> std::ops::Range<usize> {
     if n == 0 || h <= 0. {
         return 0..0;
     }
     let row_at = |at: f32| (at / h).floor().max(0.) as usize;
-    let (lo, hi) = match (reveal, top) {
+    let (mut lo, mut hi) = match (reveal, top) {
         // page_frame puts it two rows down from the top (or the page at its top)
         (Some(i), _) => {
             let at = if i < 5 { 0 } else { i - 2 };
-            let screen = row_at(view_h + 2. * over) + 2;
-            (at.saturating_sub(row_at(over) + 1), at + screen)
+            (at.saturating_sub(row_at(over) + 1), at + row_at(view_h + over) + 2)
         }
         (None, Some(top)) => (row_at(y - top - over), row_at(y - top + view_h + over) + 1),
         (None, None) => (0, row_at(y + view_h + over) + 1),
     };
+    // The view moves just enough to show it: it ends up at the top or the
+    // bottom of the view
+    if let Some(i) = near.filter(|i| *i < lo || *i >= hi) {
+        let reach = row_at(view_h + over) + 1;
+        (lo, hi) = (i.saturating_sub(reach), i + reach + 1);
+    }
     let hi = hi.min(n);
     lo.min(hi)..hi
 }
@@ -386,18 +393,7 @@ impl MarkifyApp {
     ) -> AnyElement {
         // The band above the page is the first child, then the header
         self.rows_start = 1 + header.len();
-        // A revealed row sits two rows down from the top, clear of the
-        // pinned chevrons (rows near the start show with the header)
-        if let Some(i) = self.reveal_row.take() {
-            if i < 5 {
-                self.scroll.set_offset(point(px(0.), px(0.)));
-            } else {
-                self.scroll.scroll_to_top_of_item(self.rows_start + i - 2);
-            }
-        }
-        // A long list built only near the view: say what was built, and
-        // draw again if the view ended up elsewhere (a jump made during
-        // layout, like the reveal above)
+        // A long list built only near the view (see RowWindow)
         let window = self.row_window.take();
         self.rows_laid_out = window.as_ref().map(|_| (self.route.clone(), rows.len()));
         let rows_start = self.rows_start;
@@ -414,7 +410,47 @@ impl MarkifyApp {
                 children.push(pad(el));
             }
         }
-        children.extend(rows.into_iter().map(pad));
+        // Each row is a child, but a run of rows that weren't built is one
+        // spacer as tall as they are; `row_child` says where each row went
+        let mut row_child = Vec::new();
+        match &window {
+            None => {
+                row_child.extend((0..rows.len()).map(|i| rows_start + i));
+                children.extend(rows.into_iter().map(pad));
+            }
+            Some(w) => {
+                let mut run = 0;
+                for (i, el) in rows.into_iter().enumerate() {
+                    if w.keeps(i, self.sel.cursor) {
+                        if run > 0 {
+                            children.push(div().h(px(w.row_h * run as f32)).into_any_element());
+                            run = 0;
+                        }
+                        row_child.push(children.len());
+                        children.push(pad(el));
+                    } else {
+                        row_child.push(children.len());
+                        run += 1;
+                    }
+                }
+                if run > 0 {
+                    children.push(div().h(px(w.row_h * run as f32)).into_any_element());
+                }
+            }
+        }
+        // A revealed row sits two rows down from the top, clear of the
+        // pinned chevrons (rows near the start show with the header)
+        if let Some(i) = self.reveal_row.take() {
+            if i < 5 {
+                self.scroll.set_offset(point(px(0.), px(0.)));
+            } else if let Some(child) = row_child.get(i - 2) {
+                self.scroll.scroll_to_top_of_item(*child);
+            }
+        }
+        // The keyboard's row comes into view
+        if let Some(child) = self.scroll_row.take().and_then(|i| row_child.get(i)) {
+            self.scroll.scroll_to_item(*child);
+        }
         children.extend(footer.into_iter().map(pad));
         children.push(div().h(px(48.)).into_any_element());
         let page = div()
@@ -430,6 +466,8 @@ impl MarkifyApp {
             .size_full()
             .child(page)
             .child(
+                // Draw again if layout moved the view past the rows built
+                // (a reveal or the keyboard's jump, above)
                 canvas(|_, _, _| {}, move |_, _, window_, _| {
                     if !window.covers(&scroll, rows_start) {
                         window_.request_animation_frame();
@@ -455,7 +493,7 @@ impl MarkifyApp {
         let same = self.rows_laid_out.as_ref().is_some_and(|(route, k)| *route == self.route && *k == n);
         let top = if same { self.scroll.bounds_for_item(self.rows_start).map(|b| f32::from(b.top() - view.top())) } else { None };
         let (h, over) = (f32::from(hearth::px(row_h)), f32::from(hearth::px(ROW_OVERSCAN)));
-        let rows = row_range(n, h, over, y, view_h, top, self.reveal_row);
+        let rows = row_range(n, h, over, y, view_h, top, self.reveal_row, self.scroll_row);
         self.row_window = Some(RowWindow { rows, row_h, n });
     }
 
@@ -1577,31 +1615,42 @@ mod row_window_tests {
     #[test]
     fn a_long_list_builds_the_rows_near_the_view_only() {
         // 3000 rows of 56 under a 400 pt header, 800 pt view, 600 pt around it
-        let r = row_range(3000, 56., 600., 0., 800., Some(400.), None);
+        let r = row_range(3000, 56., 600., 0., 800., Some(400.), None, None);
         assert_eq!(r, 0..18);
         // 10 000 pt down: rows from (10000 - 400 - 600) / 56 to (10000 - 400 + 1400) / 56
-        let r = row_range(3000, 56., 600., 10_000., 800., Some(400.), None);
+        let r = row_range(3000, 56., 600., 10_000., 800., Some(400.), None, None);
         assert_eq!(r, 160..197);
         // The end of the list
-        let r = row_range(3000, 56., 600., 167_000., 800., Some(400.), None);
+        let r = row_range(3000, 56., 600., 167_000., 800., Some(400.), None, None);
         assert_eq!(r.end, 3000);
     }
 
     #[test]
     fn before_the_first_layout_rows_might_start_at_the_top() {
-        let r = row_range(3000, 56., 600., 0., 800., None, None);
+        let r = row_range(3000, 56., 600., 0., 800., None, None, None);
         assert_eq!(r, 0..26);
-        assert_eq!(row_range(10, 56., 600., 0., 800., None, None), 0..10);
-        assert_eq!(row_range(0, 56., 600., 0., 800., None, None), 0..0);
+        assert_eq!(row_range(10, 56., 600., 0., 800., None, None, None), 0..10);
+        assert_eq!(row_range(0, 56., 600., 0., 800., None, None, None), 0..0);
     }
 
     #[test]
     fn a_revealed_row_brings_its_screen() {
-        let r = row_range(3000, 56., 600., 0., 800., Some(400.), Some(2000));
+        let r = row_range(3000, 56., 600., 0., 800., Some(400.), Some(2000), None);
         assert!(r.contains(&1998) && r.contains(&(2000 + 800 / 56)));
         assert!(r.len() < 80, "{r:?}");
         // Near the start, the page goes to its top
-        assert_eq!(row_range(3000, 56., 600., 5000., 800., Some(400.), Some(3)).start, 0);
+        assert_eq!(row_range(3000, 56., 600., 5000., 800., Some(400.), Some(3), None).start, 0);
+    }
+
+    #[test]
+    fn the_keyboards_row_brings_its_screen_when_it_is_far() {
+        // Near the view: nothing changes
+        let here = row_range(3000, 56., 600., 0., 800., Some(400.), None, None);
+        assert_eq!(row_range(3000, 56., 600., 0., 800., Some(400.), None, Some(10)), here);
+        // Far: the rows on either side of it, a view and more each way
+        let r = row_range(3000, 56., 600., 0., 800., Some(400.), None, Some(2500));
+        assert!(r.contains(&(2500 - 800 / 56)) && r.contains(&(2500 + 800 / 56)), "{r:?}");
+        assert!(r.len() < 60, "{r:?}");
     }
 }
 

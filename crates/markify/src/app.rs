@@ -251,6 +251,9 @@ pub struct MarkifyApp {
     pub reveal: Option<String>,
     /// Its row, to scroll into view on the next frame
     pub reveal_row: Option<usize>,
+    /// A row the keyboard moved to, to scroll into view on the next frame
+    /// (page_frame knows which of the page's children it is)
+    pub scroll_row: Option<usize>,
     /// Which of the page's track rows to build this frame (the rest are
     /// spacers), see `views::root::RowWindow`
     pub row_window: Option<crate::views::root::RowWindow>,
@@ -395,6 +398,7 @@ impl MarkifyApp {
             rows_start: 0,
             reveal: None,
             reveal_row: None,
+            scroll_row: None,
             row_window: None,
             rows_laid_out: None,
             progress_bounds: Default::default(),

@@ -751,7 +751,7 @@ impl MarkifyApp {
                         crate::views::pages::Walk::Row(i) => {
                             self.card_cursor = None;
                             self.sel.single(i);
-                            self.scroll.scroll_to_item(self.rows_start + i);
+                            self.scroll_row = Some(i);
                             cx.notify();
                             return;
                         }
@@ -760,7 +760,7 @@ impl MarkifyApp {
                 }
                 self.sel.step(delta, n, extend);
                 if let Some(c) = self.sel.cursor {
-                    self.scroll.scroll_to_item(self.rows_start + c);
+                    self.scroll_row = Some(c);
                 }
             }
         }
