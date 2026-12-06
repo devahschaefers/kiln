@@ -391,14 +391,11 @@ pub fn track(t: TrackRow) -> core::Track {
             .album
             .map(|a| core::AlbumRef {
                 art: art(&a.images),
+                artists: artist_refs(&a.artists),
                 uri: a.uri,
                 name: a.name,
             })
-            .unwrap_or(core::AlbumRef {
-                uri: String::new(),
-                name: String::new(),
-                art: Art::None,
-            }),
+            .unwrap_or_default(),
         duration_ms: t.duration_ms,
         explicit: t.explicit,
         track_number: t.track_number,
@@ -594,5 +591,55 @@ mod tests {
         // Not in the mirror: Spotify
         assert!(ui.album("spotify:album:notsaved").is_err());
         assert!(ui.search("x").is_err());
+    }
+
+    #[test]
+    fn home_names_the_artist_of_an_unsaved_album_played_lately() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        let api = FakeSpotify::new(synthetic(&SyntheticSpec {
+            tracks: 300,
+            playlists: 6,
+            saved_albums: 5,
+            plays: 10,
+            seed: 11,
+            ..Default::default()
+        }));
+        let ui = MirrorSource::open(&path, Arc::new(NoLive)).unwrap();
+        let mut writer = Library::open(&path).unwrap();
+        writer.sync_typed(&FakeClient(&api), &SyncOptions::default(), &mut |_| {}).unwrap();
+        ui.mark_synced();
+
+        // A liked song from an album the owner never saved, played from that album
+        let (track_uri, album_uri, album_artists) = {
+            let lib = api.lib();
+            let saved: std::collections::HashSet<&str> = lib.saved_albums.iter().map(|(id, _)| id.as_str()).collect();
+            lib.liked
+                .iter()
+                .filter_map(|(id, _)| lib.tracks.get(id))
+                .find_map(|t| {
+                    let al = t.album.as_ref()?;
+                    let id = al.id.as_deref()?;
+                    (!saved.contains(id)).then(|| {
+                        let names: Vec<String> = al.artists.iter().map(|a| a.name.clone()).collect();
+                        (t.uri.clone().unwrap(), al.uri.clone().unwrap(), names.join(", "))
+                    })
+                })
+                .expect("a liked song on an unsaved album")
+        };
+        assert!(!album_artists.is_empty());
+        assert!(ui.record_play(&track_uri, Some(&album_uri)));
+        let Some(Played::Album(a)) = ui.jump_back_in(8).unwrap().into_iter().next() else {
+            panic!("the album comes first");
+        };
+        assert_eq!(a.uri, album_uri);
+        assert_eq!(a.artist_names(), album_artists);
+        // As Home shows it
+        let card = crate::views::pages::Card::album(&a);
+        assert!(card.subtitle.starts_with(&album_artists), "{}", card.subtitle);
+        // And the song itself knows its album's artists
+        let played = ui.recently_played().unwrap();
+        let t = played.iter().find(|t| t.uri == track_uri).unwrap();
+        assert_eq!(t.album_artist_names(), album_artists);
     }
 }

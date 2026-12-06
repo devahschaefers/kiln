@@ -41,11 +41,15 @@ pub struct ArtistRef {
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct AlbumRef {
     pub uri: String,
     pub name: String,
     pub art: Art,
+    /// The album's own artists (not the track's), as far as the source said.
+    /// Empty when it didn't (local files, the Connect cluster, old caches).
+    #[serde(default)]
+    pub artists: Vec<ArtistRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -65,6 +69,16 @@ pub struct Track {
 impl Track {
     pub fn artist_names(&self) -> String {
         self.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Who made the track's album: the album's own artists, or the track's
+    /// when the source didn't name them
+    pub fn album_artist_names(&self) -> String {
+        if self.album.artists.is_empty() {
+            self.artist_names()
+        } else {
+            self.album.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+        }
     }
 }
 
@@ -108,7 +122,12 @@ impl Album {
     }
 
     pub fn as_ref(&self) -> AlbumRef {
-        AlbumRef { uri: self.uri.clone(), name: self.name.clone(), art: self.art.clone() }
+        AlbumRef {
+            uri: self.uri.clone(),
+            name: self.name.clone(),
+            art: self.art.clone(),
+            artists: self.artists.clone(),
+        }
     }
 }
 
@@ -212,6 +231,19 @@ mod tests {
         assert_eq!(unknown.url_for(100), Some("only"));
         assert_eq!(Art::None.url_for(10), None);
         assert!(Art::Urls(vec![]).is_none());
+    }
+
+    #[test]
+    fn album_refs_from_before_they_had_artists_still_load() {
+        let old = r#"{"uri":"spotify:album:a","name":"A","art":"None"}"#;
+        let a: AlbumRef = serde_json::from_str(old).unwrap();
+        assert!(a.artists.is_empty());
+        let album = Album {
+            uri: "spotify:album:a".into(),
+            artists: vec![ArtistRef { uri: "spotify:artist:x".into(), name: "X".into() }],
+            ..Default::default()
+        };
+        assert_eq!(album.as_ref().artists, album.artists);
     }
 
     #[test]

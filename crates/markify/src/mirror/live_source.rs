@@ -436,6 +436,7 @@ fn track(asked: &str, t: core::Track) -> ingest::Track {
         uri: t.album.uri.clone(),
         name: t.album.name.clone(),
         images: images(&t.album.art),
+        artists: artist_refs(&t.album.artists),
         ..Default::default()
     });
     ingest::Track {
@@ -577,6 +578,10 @@ mod tests {
                 uri: format!("spotify:album:{album}"),
                 name: format!("Record {album}"),
                 art: Art::Urls(vec![("https://i.example.invalid/a".into(), 640)]),
+                artists: vec![core::ArtistRef {
+                    uri: "spotify:artist:ar1".into(),
+                    name: "The Band".into(),
+                }],
             },
             duration_ms: 200_000,
             explicit: false,
@@ -937,6 +942,13 @@ mod tests {
             ]
         );
         assert_eq!(p1.tracks[0].added_at, Some(1_700_000_000_000));
+        // An album nobody saved, seen only on a track, names its artists
+        let album = p1.tracks[0].album.as_ref().unwrap();
+        assert!(lib.album(&album.uri).unwrap().unwrap().album.saved_at.is_none());
+        assert_eq!(
+            album.artists,
+            vec![ArtistRef { uri: "spotify:artist:ar1".into(), name: "The Band".into() }]
+        );
         assert_eq!(p1.playlist.kind, PlaylistKind::Own);
         assert_eq!(p1.playlist.owner_name, "The Owner");
 

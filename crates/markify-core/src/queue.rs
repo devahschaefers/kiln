@@ -298,7 +298,7 @@ mod tests {
                 uri: format!("spotify:track:{i}"),
                 name: format!("T{i}"),
                 artists: vec![],
-                album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None },
+                album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None, artists: Vec::new() },
                 duration_ms: 1000,
                 explicit: false,
                 track_number: i as u32 + 1,

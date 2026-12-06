@@ -168,14 +168,14 @@ mod tests {
         assert_eq!(line.routes, vec![Route::Artist("spotify:artist:s".into())]);
         assert_eq!(artist_route(&artist("X", "spotify:album:x")), None);
 
-        let album = AlbumRef { uri: String::new(), name: "An Album".into(), art: Art::None };
+        let album = AlbumRef { uri: String::new(), name: "An Album".into(), art: Art::None, artists: Vec::new() };
         assert_eq!(Linked::album(&album).ranges, Vec::<Range<usize>>::new());
         assert_eq!(Linked::album(&album).text, "An Album");
     }
 
     #[test]
     fn the_album_links_to_its_page() {
-        let album = AlbumRef { uri: "spotify:album:zehn".into(), name: "zehnvonzehn".into(), art: Art::None };
+        let album = AlbumRef { uri: "spotify:album:zehn".into(), name: "zehnvonzehn".into(), art: Art::None, artists: Vec::new() };
         let line = Linked::album(&album);
         assert_eq!(line.ranges, vec![0..11]);
         assert_eq!(line.route_at(4), Some(&Route::Album("spotify:album:zehn".into())));

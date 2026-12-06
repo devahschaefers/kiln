@@ -401,7 +401,7 @@ mod tests {
             uri: format!("spotify:track:{n}"),
             name: format!("Song {n}"),
             artists: vec![ArtistRef { uri: "spotify:artist:t".into(), name: "Taylor".into() }],
-            album: AlbumRef { uri: "spotify:album:a".into(), name: "Album".into(), art: Art::Generated(n as u64) },
+            album: AlbumRef { uri: "spotify:album:a".into(), name: "Album".into(), art: Art::Generated(n as u64), artists: Vec::new() },
             duration_ms: 200_000,
             explicit: false,
             track_number: 1,
