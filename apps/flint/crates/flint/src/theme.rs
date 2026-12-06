@@ -86,7 +86,7 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
     use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
-    use kiln_ui::{ButtonLook, ButtonLooks, KeyHintLook, PopoverLook, StatesLook, ToastLook, ToggleLook};
+    use kiln_ui::{ButtonLook, ButtonLooks, ContextMenuLook, KeyHintLook, PopoverLook, StatesLook, ToastLook, ToggleLook};
     use kiln_ui::states::NoticeLook;
     let palette = Palette {
         surface: h(BG),
@@ -283,6 +283,8 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         notice: NoticeLook { pad_y: Slot::Set(60.), text: Slot::Set(14.), fg: Slot::Set(h(META)) },
         ..StatesLook::from_tokens(&t)
     });
+    // context_menu (a row's right-click menu), today's values exactly
+    t.set_look(ContextMenuLook { width: Slot::Set(190.), margin: Slot::Set(8.), text: Slot::Inherit, fg: Slot::Set(h(MUTED)) });
     t
 }
 

@@ -9,7 +9,7 @@ use crate::theme::*;
 use crate::zoom::px;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use kiln_ui::{Button, ButtonVariant, KeyHint, PopoverDivider, PopoverItem, PopoverLabel, PopoverPanel, Toast};
+use kiln_ui::{Button, ButtonVariant, ContextMenu, KeyHint, PopoverDivider, PopoverItem, PopoverLabel, PopoverPanel, Toast};
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Initials disc: the one ornament in the language, in a person's color
@@ -88,6 +88,13 @@ pub fn bounded_popover_panel(width: f32, max_height: Pixels) -> PopoverPanel {
 /// The floating panel used by the header menu, the filter, and context menus
 pub fn popover_panel(width: f32) -> PopoverPanel {
     PopoverPanel::new(width)
+}
+
+/// A right-click menu at `position`, scrolling past `max_height`: a bounded
+/// popover panel drawn over everything else
+/// (Its look is `ContextMenuLook` in the theme's `kiln_theme()`.)
+pub fn context_menu(position: Point<Pixels>, max_height: Pixels) -> ContextMenu {
+    ContextMenu::new(position, max_height)
 }
 
 pub fn popover_label(label: impl Into<SharedString>) -> PopoverLabel {
