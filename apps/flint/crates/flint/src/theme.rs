@@ -182,6 +182,9 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         ..ButtonLooks::from_tokens(&t)
     };
     t.set_look(buttons);
+    // The root view's frame (kiln_ui::shell::root_frame): BG, STRONG and FONT are
+    // the tokens' surface, fg and ui font; the window's text is 14, not body's 13.5
+    t.set_look(kiln_ui::shell::RootLook { text: Slot::Set(14.), ..kiln_ui::shell::RootLook::TOKEN });
     t.set_look(FlintButtons {
         // text_action ("Mark all done", "Done", "Pin")
         text_action: ButtonLook {
@@ -310,6 +313,17 @@ impl kiln_ui::theme::Look for FlintButtons {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_root_frame_is_the_old_root_divs_values() {
+        use kiln_ui::shell::RootLook;
+        use kiln_ui::theme::Slot;
+        let r = RootLook::resolve(&kiln_theme());
+        assert_eq!(r.bg, Slot::Set(c(BG).into()), "bg(c(BG))");
+        assert_eq!(r.fg, Slot::Set(c(STRONG).into()), "text_color(c(STRONG))");
+        assert_eq!(r.font, Slot::Set(FONT.into()), "font_family(FONT)");
+        assert_eq!(r.text, Slot::Set(14.), "text_size(px(14.))");
+    }
 
     #[test]
     fn every_button_look_keeps_the_pointer() {

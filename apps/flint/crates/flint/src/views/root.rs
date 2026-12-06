@@ -47,28 +47,10 @@ impl Render for FlintApp {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| this.reply_drag_move(ev.position, window, cx)))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.reply_drag_end(cx)))
             })
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(c(BG))
-            .font_family(FONT)
-            .text_size(px(14.))
-            .text_color(c(STRONG))
+            // The window's ground and text (RootLook in theme.rs)
+            .map(|d| kiln_ui::shell::root_frame(d, cx))
             // No title bar: this band under the traffic lights drags the window
-            .child(
-                div()
-                    .id("drag-band")
-                    .h(px(DRAG_BAND))
-                    .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Left, |ev, window, _| {
-                        if ev.click_count >= 2 {
-                            window.titlebar_double_click();
-                        } else {
-                            window.start_window_move();
-                        }
-                    }),
-            )
+            .child(kiln_ui::shell::drag_band().h(px(DRAG_BAND)).flex_shrink_0())
             .child(div().relative().flex_1().min_h_0().child(page))
             .child(self.render_strip(cx))
             .children(self.render_outbox_banner(cx))

@@ -142,14 +142,8 @@ impl Render for MarkifyApp {
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_slide(cx)))
                 .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_slide(cx)))
             })
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(c(BG))
-            .font_family(FONT)
-            .text_size(px(14.))
-            .text_color(c(STRONG))
+            // The window's ground and text (RootLook in hearth's theme.rs)
+            .map(|d| kiln_ui::shell::root_frame(d, cx))
             // The cover's wash: a light across the top of the whole window,
             // behind the sidebar too, scrolling away with the page
             .children({
@@ -161,22 +155,7 @@ impl Render for MarkifyApp {
             .children(lyrics_close)
             .children(now_playing)
             // No title bar: this band along the top drags the window
-            .child(
-                div()
-                    .id("drag-band")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(DRAG_BAND))
-                    .on_mouse_down(MouseButton::Left, |ev, window, _| {
-                        if ev.click_count >= 2 {
-                            window.titlebar_double_click();
-                        } else {
-                            window.start_window_move();
-                        }
-                    }),
-            )
+            .child(kiln_ui::shell::drag_band().absolute().top_0().left_0().right_0().h(px(DRAG_BAND)))
             // Back and forward sit over the band, pinned while the page scrolls
             .children(nav)
             .children(toast)

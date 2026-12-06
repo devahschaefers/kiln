@@ -195,6 +195,9 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         ..ButtonLooks::from_tokens(&t)
     };
     t.set_look(buttons);
+    // The root view's frame (kiln_ui::shell::root_frame): BG, STRONG and FONT are
+    // the tokens' surface, fg and ui font; the window's text is 14, not body's 13.5
+    t.set_look(kiln_ui::shell::RootLook { text: Slot::Set(14.), ..kiln_ui::shell::RootLook::TOKEN });
     // The transport glyphs (music.rs): a square box sized per call, the glyph
     // inside it a fraction of that, no ground until hovered. The inert ones
     // (nothing to act on) set no pointer (`no_cursor`) and change nothing on
@@ -425,6 +428,17 @@ pub fn art_radius(size: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_root_frame_is_the_old_root_divs_values() {
+        use kiln_ui::shell::RootLook;
+        use kiln_ui::theme::Slot;
+        let r = RootLook::resolve(&kiln_theme());
+        assert_eq!(r.bg, Slot::Set(c(BG).into()), "bg(c(BG))");
+        assert_eq!(r.fg, Slot::Set(c(STRONG).into()), "text_color(c(STRONG))");
+        assert_eq!(r.font, Slot::Set(FONT.into()), "font_family(FONT)");
+        assert_eq!(r.text, Slot::Set(14.), "text_size(px(14.))");
+    }
 
     #[test]
     fn the_outline_button_is_the_pill_button_plus_its_own() {

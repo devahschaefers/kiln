@@ -264,6 +264,36 @@ Appear::new(id, element)             // rises `rise` points into place as it fad
 Breathe::new(id, element)            // in a plain div, opacity low..high, repeating
 ```
 
+Added in extract-5:
+
+```rust
+// shell.rs: the window shell (no app's title, sizes, menus or keys)
+WindowSpec::new(title, size, min_size)          // centred, Windowed, Opaque
+    .transparent_titlebar(Option<Point<Pixels>>) // the view reaches the top edge; where the traffic lights go
+    .kind(WindowKind)                            // Markify's screenshot runs float (PopUp)
+    .options(cx) -> WindowOptions;  .open(cx, build)  // gpui_kit::open_window, then cx.activate(true)
+quit_when_last_window_closes(cx)
+drag_band() -> Stateful<Div>         // id "drag-band": press drags, double-click is the titlebar's; size and place are the app's
+pub struct RootLook { bg, fg, font: Slot<SharedString>, text }   // Token: surface, fg, fonts.ui, text.body
+root_frame(el, cx) -> el             // relative, size_full, flex column, then RootLook
+actions!(kiln_shell, [Quit, Hide, HideOthers, ShowAll])
+bind_app_menu_actions(cx)            // the handlers, plus cmd-q, cmd-h, alt-cmd-h
+app_menu(name, lead: impl IntoIterator<Item = MenuItem>) -> Menu   // lead, Services, Hide <name>, Hide Others, Show All, Quit <name>
+zoom_bindings(in, out, reset) -> [KeyBinding; 5]   // cmd-= cmd-+ cmd-shift-= cmd-- cmd-0 (ctrl- on Windows), no context
+
+// windowing.rs: long lists of equal rows in one ordinary scroll container
+row_range(n, h, over, y, view_h, top: Option<f32>, reveal: Option<Reveal>, near: Option<usize>) -> Range<usize>
+pub struct Reveal { row, lead, home_below }      // where a revealed row lands
+scroll_view(&ScrollHandle, fallback_h) -> (y, view_h)
+pub struct RowWindow { rows, row_h, n }          // plan(..), keeps(i, cursor), covers(..), redraw_probe(scroll, first)
+RowRuns::new(n, keep) -> runs() [Run::Row(i) | Run::Gap { start, len }], piece_of(row)
+```
+
+- Each app keeps its own menus (Flint's Settings… and File > New Message; Markify has no
+  menu bar, markify#3), its actions, its window sizes and its title. Markify binds its own
+  four zoom keys (no ⌘⇧=, no Windows Ctrl), so it doesn't take `zoom_bindings`.
+- Windowing has no look. How Flint would adopt it is in docs/windowing-flint.md.
+
 - `Elevation` gains `modal` (both apps set their modal's shadow there).
 - Where things float stays the apps' layout: the toast's bottom offset and centring row,
   the modal's position and what closes it (each app's scrim keeps its own element tree:
