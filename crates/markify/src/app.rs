@@ -792,10 +792,12 @@ impl MarkifyApp {
         // for again
         if let Route::Artist(uri) = &self.route {
             if let Some(page) = self.artist_pages.get(uri, std::time::Instant::now()) {
+                log::debug!("[page] {uri}: fetched lately");
                 self.show_artist(page, cx);
                 return;
             }
             if self.prefetch.in_flight() == Some(uri.as_str()) {
+                log::debug!("[page] {uri}: waiting for its prefetch");
                 self.page = Page::Loading;
                 self.prefetch.adopt = Some(seq);
                 cx.notify();
@@ -838,7 +840,10 @@ impl MarkifyApp {
                     }
                 }))
             }
-            Route::Artist(uri) => Some(cx.background_executor().spawn(async move { source.artist(&uri).map(Loaded::Artist) })),
+            Route::Artist(uri) => {
+                log::debug!("[page] {uri}: loading");
+                Some(cx.background_executor().spawn(async move { source.artist(&uri).map(Loaded::Artist) }))
+            }
             Route::ArtistLiked(uri) => Some(cx.background_executor().spawn(async move { source.artist(&uri).map(|p| Loaded::ArtistLiked(p.artist)) })),
         };
         match load {
@@ -959,7 +964,7 @@ impl MarkifyApp {
         if self.route == Route::Artist(uri.clone()) || self.artist_pages.get(&uri, now).is_some() || !self.prefetch.may_start(&uri, now) {
             return;
         }
-        log::debug!("[prefetch] {uri}");
+        log::debug!("[prefetch] {uri}: fetching");
         let source = self.source.clone();
         let task = cx.background_executor().spawn({
             let uri = uri.clone();
@@ -981,6 +986,7 @@ impl MarkifyApp {
                 let page = Rc::new(page);
                 self.artist_pages.put(page.clone(), std::time::Instant::now());
                 self.warm_covers(&page);
+                log::debug!("[prefetch] {uri}: ready{}", if adopted { ", showing it" } else { "" });
                 if adopted {
                     self.show_artist(page, cx);
                 }
