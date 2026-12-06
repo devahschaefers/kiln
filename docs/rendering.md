@@ -9,6 +9,7 @@ is that it runs on a headless Linux X server.
 git push                      # lemonstuff builds what origin has, not your working tree
 script/shot-remote night/2026-12-05 album:0 /tmp/album-linux.png
 script/shot-remote night/2026-12-05 home /tmp/home-linux.png MARKIFY_SIZE=1200x800
+script/shot-remote portrait-layout home /tmp/home-zoom.png MARKIFY_ZOOM=3   # interface zoom
 script/shot-remote "$(git rev-parse HEAD)" search:tide /tmp/search-linux.png   # pin a commit
 ```
 
@@ -19,6 +20,11 @@ as is `MARKIFY_HOUR=21`, as in `script/shot` (an extra `MARKIFY_HOUR=…` overri
 `MARKIFY_AUDIO` is refused. A branch name renders whatever origin has when your turn in the queue
 comes, so pass a commit SHA when you need to know exactly what you got. lemonstuff prints
 the SHA it built (`render: wrote … (…, <ref>@<sha> <screen>)`) on stderr.
+
+The screen is 5120x3200 device pixels at 2x, so a window is at most 2560x1600 points: a
+taller `MARKIFY_SIZE` is cut to fit. `MARKIFY_ZOOM=<factor>` (or the step `zoom:<factor>`)
+sets the interface zoom; the app applies only as much as the window carries (see
+`hearth::zoom`), so 300% shows in full only from 2700x1800 points, past this screen.
 
 Exit codes: 2 usage, 3 ref not on origin (push first), 4 build failed (the error lines are
 printed), 5 Xvfb or Vulkan, 6 the app crashed, timed out or drew a blank frame, 7 waited too
