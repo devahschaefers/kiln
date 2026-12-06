@@ -18,6 +18,7 @@ mod interact;
 mod keys;
 mod links;
 mod mirror;
+mod prefetch;
 mod recents;
 mod selection;
 mod session;

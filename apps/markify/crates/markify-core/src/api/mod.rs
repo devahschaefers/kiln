@@ -314,6 +314,71 @@ impl Live {
     }
 }
 
+/// Step timings for one page load, logged at debug level
+struct Lap {
+    what: String,
+    start: std::time::Instant,
+    last: std::time::Instant,
+    steps: Vec<(&'static str, Duration)>,
+}
+
+impl Lap {
+    fn new(what: &str) -> Lap {
+        let now = std::time::Instant::now();
+        Lap { what: what.to_string(), start: now, last: now, steps: Vec::new() }
+    }
+
+    fn mark(&mut self, step: &'static str) {
+        let now = std::time::Instant::now();
+        self.steps.push((step, now - self.last));
+        self.last = now;
+    }
+
+    fn done(&self) {
+        let steps: Vec<String> =
+            self.steps.iter().map(|(s, d)| format!("{s} {:.0} ms", d.as_secs_f64() * 1e3)).collect();
+        log::debug!(
+            "[timing] {}: {} = {:.0} ms",
+            self.what,
+            steps.join(", "),
+            self.start.elapsed().as_secs_f64() * 1e3
+        );
+    }
+}
+
+/// Songs an artist page lists
+const TOP_TRACKS: usize = 10;
+/// Releases of each kind an artist page shows
+const RELEASES: usize = 60;
+
+/// The releases an artist page shows: up to [`RELEASES`] albums,
+/// compilations and singles, in one list (one metadata lookup)
+fn release_uris(meta: &ArtistMeta) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    [&meta.albums, &meta.compilations, &meta.singles]
+        .into_iter()
+        .flat_map(|group| group.iter().take(RELEASES))
+        .filter(|u| seen.insert(u.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// The page from the artist's metadata and the looked-up releases: albums,
+/// then compilations, then singles, each newest first
+fn artist_page(meta: ArtistMeta, top_tracks: Vec<Track>, releases: Vec<Album>) -> ArtistPage {
+    let by_uri: std::collections::HashMap<&str, &Album> = releases.iter().map(|a| (a.uri.as_str(), a)).collect();
+    let group = |uris: &[String]| -> Vec<Album> {
+        let mut albums: Vec<Album> =
+            uris.iter().take(RELEASES).filter_map(|u| by_uri.get(u.as_str()).map(|a| (*a).clone())).collect();
+        albums.sort_by_key(|a| std::cmp::Reverse(a.year));
+        albums
+    };
+    let mut albums = group(&meta.albums);
+    albums.extend(group(&meta.compilations));
+    let singles = group(&meta.singles);
+    ArtistPage { artist: meta.artist, top_tracks, albums, singles }
+}
+
 /// The display name from spclient's profile view
 fn profile_name(body: &[u8]) -> Option<String> {
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
@@ -396,19 +461,23 @@ impl Source for Live {
         self.meta.album(uri)
     }
 
+    /// The artist's metadata first (it lists their releases), then their
+    /// top tracks and every release at once: two round trips
     fn artist(&self, uri: &str) -> Result<ArtistPage> {
+        let mut lap = Lap::new(uri);
         let meta =
             self.meta.artists(&[uri.to_string()])?.into_iter().next().ok_or_else(|| NotFound(uri.to_string()))?;
-        let top_tracks = self.meta.tracks(&meta.top_tracks.iter().take(10).cloned().collect::<Vec<_>>())?;
-        let sorted = |uris: &[String]| -> Result<Vec<Album>> {
-            let mut albums = self.meta.albums(&uris.iter().take(60).cloned().collect::<Vec<_>>())?;
-            albums.sort_by_key(|a| std::cmp::Reverse(a.year));
-            Ok(albums)
-        };
-        let mut albums = sorted(&meta.albums)?;
-        albums.extend(sorted(&meta.compilations)?);
-        let singles = sorted(&meta.singles)?;
-        Ok(ArtistPage { artist: meta.artist, top_tracks, albums, singles })
+        lap.mark("artist meta");
+        let top: Vec<String> = meta.top_tracks.iter().take(TOP_TRACKS).cloned().collect();
+        let releases = release_uris(&meta);
+        let (top_tracks, albums) = std::thread::scope(|scope| {
+            let tracks = scope.spawn(|| self.meta.tracks(&top));
+            let albums = self.meta.albums(&releases);
+            (tracks.join().unwrap_or_else(|_| Err(anyhow!("top tracks lookup panicked"))), albums)
+        });
+        lap.mark("top tracks + releases");
+        lap.done();
+        Ok(artist_page(meta, top_tracks?, albums?))
     }
 
     fn search(&self, query: &str) -> Result<SearchResults> {
@@ -448,6 +517,39 @@ mod tests {
     fn profile_names() {
         assert_eq!(profile_name(br#"{"name": "Someone", "uri": "spotify:user:x"}"#).as_deref(), Some("Someone"));
         assert_eq!(profile_name(br#"{"name": ""}"#), None);
+    }
+
+    fn album(uri: &str, year: u16) -> Album {
+        Album { uri: uri.into(), name: uri.into(), year: Some(year), ..Default::default() }
+    }
+
+    #[test]
+    fn artist_page_groups_and_sorts_releases() {
+        let meta = ArtistMeta {
+            artist: Artist { uri: "spotify:artist:a".into(), name: "A".into(), ..Default::default() },
+            top_tracks: vec![],
+            albums: vec!["al1".into(), "al2".into()],
+            singles: vec!["s1".into(), "s2".into(), "gone".into()],
+            compilations: vec!["c1".into()],
+        };
+        let uris = release_uris(&meta);
+        assert_eq!(uris, vec!["al1", "al2", "c1", "s1", "s2", "gone"], "one lookup for every kind");
+        // The lookup answers in any order and may miss some
+        let found = vec![album("s1", 2001), album("c1", 2015), album("al1", 2003), album("al2", 2010), album("s2", 2020)];
+        let page = artist_page(meta, vec![], found);
+        let names = |v: &[Album]| v.iter().map(|a| a.uri.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&page.albums), vec!["al2", "al1", "c1"], "albums newest first, then compilations");
+        assert_eq!(names(&page.singles), vec!["s2", "s1"]);
+        assert_eq!(page.artist.name, "A");
+    }
+
+    #[test]
+    fn release_uris_cap_each_kind() {
+        let many = |p: &str| (0..100).map(|i| format!("{p}{i}")).collect::<Vec<_>>();
+        let meta = ArtistMeta { albums: many("a"), singles: many("s"), compilations: many("c"), ..Default::default() };
+        let uris = release_uris(&meta);
+        assert_eq!(uris.len(), 3 * RELEASES);
+        assert!(uris.len() <= metadata::BATCH, "fits one metadata lookup");
     }
 
     #[test]

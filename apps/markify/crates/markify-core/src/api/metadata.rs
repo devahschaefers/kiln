@@ -299,8 +299,17 @@ impl Metadata {
             ..Default::default()
         };
         let body = req.write_to_bytes()?;
+        let at = std::time::Instant::now();
         let bytes = self.sp.query(super::spclient::ReadEndpoint::ExtendedMetadata, body)?;
+        let net = at.elapsed();
         let res = librespot_protocol::extended_metadata::BatchedExtensionResponse::parse_from_bytes(&bytes)?;
+        log::debug!(
+            "[metadata] {kind:?} x{}: {:.0} ms request, {} KB, envelope parsed in {:.1} ms",
+            uris.len(),
+            net.as_secs_f64() * 1e3,
+            bytes.len() / 1024,
+            (at.elapsed() - net).as_secs_f64() * 1e3
+        );
         let mut out = Vec::new();
         for array in res.extended_metadata {
             for data in array.extension_data {
@@ -332,12 +341,15 @@ impl Metadata {
             if cache.tracks.len() + found.len() > CACHE_CAP {
                 cache.tracks.clear();
             }
+            let decode = std::time::Instant::now();
+            let count = found.len();
             for (uri, bytes) in found {
                 if let Some(t) = pb::Track::parse_from_bytes(&bytes).ok().and_then(|t| track_from(&t, &country)) {
                     // Keyed by the URI asked for (relinked tracks answer with another id)
                     cache.tracks.insert(uri, t);
                 }
             }
+            log::debug!("[metadata] decoded {count} tracks in {:.1} ms", decode.elapsed().as_secs_f64() * 1e3);
         }
         let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         Ok(uris
@@ -363,11 +375,14 @@ impl Metadata {
             if cache.albums.len() + found.len() > CACHE_CAP {
                 cache.albums.clear();
             }
+            let decode = std::time::Instant::now();
+            let count = found.len();
             for (uri, bytes) in found {
                 if let Some(a) = pb::Album::parse_from_bytes(&bytes).ok().and_then(|a| album_from(&a)) {
                     cache.albums.insert(uri, a);
                 }
             }
+            log::debug!("[metadata] decoded {count} albums in {:.1} ms", decode.elapsed().as_secs_f64() * 1e3);
         }
         let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         Ok(uris.iter().filter_map(|u| cache.albums.get(u).cloned()).collect())
@@ -386,11 +401,14 @@ impl Metadata {
             if cache.artists.len() + found.len() > CACHE_CAP {
                 cache.artists.clear();
             }
+            let decode = std::time::Instant::now();
+            let count = found.len();
             for (uri, bytes) in found {
                 if let Some(a) = pb::Artist::parse_from_bytes(&bytes).ok().and_then(|a| artist_from(&a, &country)) {
                     cache.artists.insert(uri, a);
                 }
             }
+            log::debug!("[metadata] decoded {count} artists in {:.1} ms", decode.elapsed().as_secs_f64() * 1e3);
         }
         let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         Ok(uris.iter().filter_map(|u| cache.artists.get(u).cloned()).collect())
