@@ -171,6 +171,8 @@ pub struct MarkifyApp {
     pub source: Arc<dyn Source>,
     pub player: Player,
     pub now: PlayerState,
+    /// What the account plays on another device ("Playing on Kitchen")
+    pub elsewhere: crate::elsewhere::Elsewhere,
     pub art: ArtStore,
     pub library: Library,
     pub route: Route,
@@ -282,7 +284,7 @@ pub struct MarkifyApp {
 
 impl MarkifyApp {
     pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Start { mode, source, make_backend, playback, art: art_fetch, mirror, engine_check } = start;
+        let Start { mode, source, make_backend, playback, art: art_fetch, mirror, engine_check, elsewhere } = start;
 
         // The player's worker pings this channel on every change
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -313,7 +315,7 @@ impl MarkifyApp {
         tasks.push(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             let alive = this.update(cx, |this, cx| {
-                if this.now.playing {
+                if this.now.playing || this.elsewhere.shown(&this.now).is_some_and(|e| e.state.playing) {
                     cx.notify();
                 }
             });
@@ -346,7 +348,17 @@ impl MarkifyApp {
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // Another device's playback: asked on a one-second tick (the poller
+        // decides when), and at once when the window gains focus
+        tasks.push(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            if this.update(cx, |this, cx| this.elsewhere_tick(cx)).is_err() {
+                break;
+            }
+        }));
+        cx.observe_window_activation(window, |this, window, cx| this.elsewhere_focus(window.is_window_active(), cx)).detach();
         let mut app = MarkifyApp {
+            elsewhere: crate::elsewhere::Elsewhere::new(elsewhere, window.is_window_active()),
             now: player.state(),
             now_playing,
             np_cover: None,
@@ -430,6 +442,15 @@ impl MarkifyApp {
                 .ok();
             }));
         }
+        // A fixture's other device (MARKIFY_REMOTE_FIXTURE) is there from
+        // the first frame, so screenshots don't race the poll
+        if matches!(app.mode, Mode::Fixture) {
+            if let Some(fetch) = app.elsewhere.fetch.clone() {
+                app.elsewhere.poller.started();
+                let local = app.now.clone();
+                app.elsewhere.answered(fetch(), &local, std::time::Instant::now());
+            }
+        }
         app.load_library(cx);
         app.start_sync(cx);
         #[cfg(feature = "screenshots")]
@@ -457,7 +478,9 @@ impl MarkifyApp {
     }
 
     fn player_changed(&mut self, cx: &mut Context<Self>) {
+        let was_active = crate::elsewhere::local_active(&self.now);
         self.now = self.player.state();
+        self.elsewhere_local_changed(was_active);
         if self.now.track.is_some() || self.now.error.is_some() {
             self.starting = None;
         }
@@ -548,6 +571,9 @@ impl MarkifyApp {
         match remote {
             // Nothing loaded: what space does (the queue, the cursor's row,
             // or the songs played last)
+            // Playing on another device: the keys can't reach it, and mustn't
+            // start the song here
+            _ if self.playing_elsewhere().is_some() => self.tell_elsewhere(cx),
             Remote::Play | Remote::Toggle if self.now.track.is_none() => self.resume(cx),
             Remote::Play => self.send(Command::Play),
             Remote::Pause => self.send(Command::Pause),
@@ -1231,6 +1257,12 @@ impl MarkifyApp {
     }
 
     pub fn send(&self, command: Command) {
+        // While another device's song shows, the transport is that song's:
+        // never let it act on the local player (a paused song here would
+        // resume and take the account's playback over)
+        if crate::elsewhere::is_transport(&command) && self.playing_elsewhere().is_some() {
+            return;
+        }
         if is_queue_edit(&command) {
             self.edited_at.set(Some(std::time::Instant::now()));
         }

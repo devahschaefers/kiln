@@ -713,7 +713,11 @@ impl MarkifyApp {
     }
 
     fn render_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let now = self.now.clone();
+        // Another device's song while Markify isn't playing: drawn the same,
+        // with where it plays, and a transport that can't reach it
+        let now = self.shown_now();
+        let elsewhere = self.playing_elsewhere().map(|e| (e.device.clone(), e.kind));
+        let remote = elsewhere.is_some();
         let track = now.track.clone();
         let (image, color) = match &track {
             Some(t) => self.cover(&t.album.art, BAR_ART, cx),
@@ -784,7 +788,8 @@ impl MarkifyApp {
                             Linked::artists("", &t.artists),
                             BODY,
                             cx,
-                        ))),
+                        )))
+                        .children(elsewhere.clone().map(|(device, kind)| playing_on(&device, kind, 12.))),
                 )
             });
 
@@ -833,6 +838,8 @@ impl MarkifyApp {
         // Nothing playing and nothing to resume: the transport has nothing to act on
         // (an empty playlist has nothing to play either)
         let dead = idle && resume.is_none() && self.page_track_count() == 0;
+        // Another device's song: the buttons rest, greyed (they'd act here)
+        let dead = dead || remote;
 
         let center = div()
             .flex()
@@ -862,9 +869,17 @@ impl MarkifyApp {
                             .on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))),
                     )
                     .child(
-                        (if dead { inert_play_button("bar-play", 36.) } else { play_button("bar-play", now.playing, 36.) })
+                        (if remote {
+                            resting_play_button("bar-play", now.playing, 36.)
+                        } else if dead {
+                            inert_play_button("bar-play", 36.)
+                        } else {
+                            play_button("bar-play", now.playing, 36.)
+                        })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.now.track.is_none() {
+                                if this.playing_elsewhere().is_some() {
+                                    this.tell_elsewhere(cx);
+                                } else if this.now.track.is_none() {
                                     this.resume(cx);
                                 } else {
                                     this.send(Command::Toggle)
@@ -926,7 +941,7 @@ impl MarkifyApp {
                             .h(px(14.))
                             .flex()
                             .items_center()
-                            .cursor_pointer()
+                            .when(!remote, |d| d.cursor_pointer())
                             .group("bar-progress")
                             // Empty while the clock reads 0:00: a fill thinner than the
                             // line's rounded ends draws as a stray sliver
@@ -950,7 +965,7 @@ impl MarkifyApp {
                             // Resting over the line: where a click would land
                             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                                 let b = this.progress_bounds.get();
-                                if b.size.width <= px(0.) || this.now.track.is_none() {
+                                if b.size.width <= px(0.) || this.now.track.is_none() || this.playing_elsewhere().is_some() {
                                     return;
                                 }
                                 let f = ((ev.position.x - b.origin.x) / b.size.width).clamp(0., 1.);
@@ -1098,22 +1113,48 @@ impl MarkifyApp {
                 )
                 .into_any_element(),
         );
-        match &now.track {
-            // Songs queued with nothing loaded start at once, so this is rare;
-            // the queued songs still show below
-            None if now.manual > 0 => children.push(section_label("Nothing playing").into_any_element()),
-            None => children.push(
+        // Another device's song: it's what plays. What plays after it isn't
+        // known here (`/me/player` doesn't say), and Markify's own queue
+        // would play here, not there, so it waits until Markify plays.
+        let elsewhere = self.playing_elsewhere().and_then(|e| Some((e.state.track.clone()?, e.device.clone(), e.kind)));
+        let now = if elsewhere.is_some() { markify_core::player::PlayerState::default() } else { now };
+        if let Some((t, device, kind)) = elsewhere {
+            children.push(section_label("Now playing").into_any_element());
+            children.push(self.queue_row(None, t, None, cx));
+            children.push(
                 div()
-                    .pt(px(24.))
-                    .text_size(px(13.))
-                    .line_height(px(20.))
-                    .text_color(c(LABEL))
-                    .child("Nothing playing. Double-click a song, or drag songs here.")
+                    .pt(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(playing_on(&device, kind, 12.5))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(c(LABEL))
+                            .child(format!("What plays next on {device} shows there. Songs you play here take over.")),
+                    )
                     .into_any_element(),
-            ),
-            Some(t) => {
-                children.push(section_label("Now playing").into_any_element());
-                children.push(self.queue_row(None, t.clone(), None, cx));
+            );
+        } else {
+            match &now.track {
+                // Songs queued with nothing loaded start at once, so this is rare;
+                // the queued songs still show below
+                None if now.manual > 0 => children.push(section_label("Nothing playing").into_any_element()),
+                None => children.push(
+                    div()
+                        .pt(px(24.))
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .text_color(c(LABEL))
+                        .child("Nothing playing. Double-click a song, or drag songs here.")
+                        .into_any_element(),
+                ),
+                Some(t) => {
+                    children.push(section_label("Now playing").into_any_element());
+                    children.push(self.queue_row(None, t.clone(), None, cx));
+                }
             }
         }
         if now.manual > 0 {
@@ -1522,6 +1563,35 @@ impl MarkifyApp {
 }
 
 /// Liked Songs in the sidebar, with its cover (the same mosaic as everywhere)
+/// "Playing on Kitchen" under the bar's song: the device's glyph and name,
+/// in the accent, as Spotify marks a song playing elsewhere
+pub fn playing_on(device: &str, kind: markify_library::player::DeviceKind, size: f32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(size * 0.42))
+        .min_w_0()
+        .text_size(px(size))
+        .text_color(c(ACCENT))
+        .child(svg().path(crate::elsewhere::device_icon(kind)).flex_none().size(px(size)).text_color(c(ACCENT)))
+        .child(div().truncate().child(format!("Playing on {device}")))
+}
+
+/// The play disc for a song playing on another device: it says whether
+/// that song plays, greyed like the other buttons it can't act on
+pub fn resting_play_button(id: impl Into<ElementId>, playing: bool, size: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(c(LINE_STRONG))
+        .child(svg().path(if playing { "icons/pause-fill.svg" } else { "icons/play-fill.svg" }).size(px(size * 0.42)).text_color(c(LABEL)))
+}
+
 fn liked_row(active: bool, playing: bool, cover: AnyElement) -> Stateful<Div> {
     div()
         .id("sidebar-liked")

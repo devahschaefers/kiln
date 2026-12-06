@@ -29,6 +29,9 @@
 //!   songs each, and there are `n / 4` saved albums and `n / 20` playlists
 //!   (copies), for measuring long lists (see docs/performance.md)
 //! * `MARKIFY_FIXTURE_PLAYBACK=setup`: no playback engine is set up
+//! * `MARKIFY_REMOTE_FIXTURE=playing|paused|none`: the account plays a
+//!   fixture song on a phone called "Pixel 9" (playing or paused, 37% in),
+//!   or nothing anywhere: the bar's "Playing on" state, with no network
 //! * `MARKIFY_FIXTURE_MIRROR=1` (screenshot builds): the UI reads a
 //!   throwaway library mirror that syncs from the library's fake Spotify
 //!
@@ -90,6 +93,10 @@ pub struct Start {
     /// about a second), run off the UI thread once the window is up; its
     /// answer replaces `playback`
     pub engine_check: Option<EngineCheck>,
+    /// What the account plays on other devices (`GET /me/player`), for
+    /// "Playing on Kitchen" in the bar. Live runs without `MARKIFY_NO_SYNC`,
+    /// and fixture runs with `MARKIFY_REMOTE_FIXTURE=playing|paused|none`.
+    pub elsewhere: Option<crate::elsewhere::Fetch>,
 }
 
 pub type EngineCheck = Box<dyn FnOnce() -> Playback + Send>;
@@ -124,6 +131,10 @@ pub fn start() -> Start {
             Some("setup") => example_setup(),
             _ => Playback::Ready,
         };
+        let elsewhere = env_set("MARKIFY_REMOTE_FIXTURE").and_then(|mode| {
+            let t = fixture_remote_track(source.as_ref())?;
+            crate::elsewhere::fixture_fetch(&mode, &t)
+        });
         return Start {
             mode: Mode::Fixture,
             source,
@@ -132,6 +143,7 @@ pub fn start() -> Start {
             art: None,
             mirror,
             engine_check: None,
+            elsewhere,
         };
     }
     // Only whether the file is there: its contents are librespot's alone
@@ -194,6 +206,7 @@ fn signed_out() -> Start {
         art: None,
         mirror: None,
         engine_check: None,
+        elsewhere: None,
     }
 }
 
@@ -241,6 +254,14 @@ fn live() -> Start {
             }),
         ))
     });
+    // What plays on the owner's other devices: read-only, and not on an
+    // agent's run (MARKIFY_NO_SYNC keeps those off the account)
+    let elsewhere: Option<crate::elsewhere::Fetch> = if env_set("MARKIFY_NO_SYNC").is_some() {
+        None
+    } else {
+        let live = live.clone();
+        Some(Arc::new(move || player_state(&live)))
+    };
     // Covers through the core's disk cache; it calls back on its fetcher
     // threads, or at once (from memory, or with None for no art)
     let art: crate::art::Fetch = Arc::new(|art, px, done| Artwork::global().get(art, px, done));
@@ -269,7 +290,26 @@ fn live() -> Start {
         art: Some(art),
         mirror,
         engine_check: Some(engine_check),
+        elsewhere,
     }
+}
+
+/// `GET /me/player` through the session (read-only)
+fn player_state(live: &Shared<Live>) -> markify_library::SourceResult<Option<markify_library::player::PlaybackState>> {
+    use markify_library::SourceError;
+    let live = live.get().map_err(|e| SourceError::Network(format!("{e:#}")))?;
+    let res = live.player_state(markify_library::player::PLAYER_PATH).map_err(|e| SourceError::Network(format!("{e:#}")))?;
+    match res.status {
+        200..=299 => markify_library::player::parse_player(&res.body),
+        status => Err(SourceError::from_status(status, res.retry_after.map(|d| d.as_secs()), "/me/player")),
+    }
+}
+
+/// The song `MARKIFY_REMOTE_FIXTURE` plays "on a phone": a fixture album's
+/// third song (one that isn't the bar's resume suggestion)
+fn fixture_remote_track(source: &dyn Source) -> Option<markify_core::model::Track> {
+    let albums = source.saved_albums().ok()?;
+    albums.iter().skip(2).chain(albums.iter()).find_map(|a| source.album(&a.uri).ok().and_then(|a| a.tracks.get(2).cloned()))
 }
 
 /// What playback needs at launch, from this Mac alone (Soloist's binary,

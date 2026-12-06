@@ -354,7 +354,10 @@ fn view(cx: &mut App) -> Entity<LyricsView> {
 impl MarkifyApp {
     pub fn render_lyrics(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = view(cx);
-        let track = self.now.track.clone();
+        // Another device's song too, at its position; read-only there
+        let now = self.shown_now();
+        let elsewhere = self.playing_elsewhere().is_some();
+        let track = now.track.clone();
         // The bar's own cover (already decoded for it) is plenty to take
         // the ground's colors from
         let cover = track.as_ref().and_then(|t| match self.cover(&t.album.art, BAR_ART, cx).0 {
@@ -372,16 +375,17 @@ impl MarkifyApp {
         };
         // The song after this one, once its lyrics are worth fetching ahead
         let on = track.as_ref().map(|t| t.uri.as_str());
-        let next = self.now.upcoming.first().filter(|t| view.read(cx).wants_ahead(on, &t.uri)).cloned();
+        let next = now.upcoming.first().filter(|t| view.read(cx).wants_ahead(on, &t.uri)).cloned();
         let state = Synced {
             track,
             next,
             cover,
             poster,
-            position_ms: self.now.position_ms() as f64,
-            playing: self.now.playing && !self.now.loading,
+            position_ms: now.position_ms() as f64,
+            playing: now.playing && !now.loading,
             fixture: matches!(self.mode, Mode::Fixture),
-            player: self.player.clone(),
+            // A line clicked seeks the local player: not while another device plays
+            player: (!elsewhere).then(|| self.player.clone()),
             holding: self.sliding.is_some(),
         };
         view.update(cx, |v, cx| v.sync(state, cx));
@@ -432,7 +436,8 @@ struct Synced {
     position_ms: f64,
     playing: bool,
     fixture: bool,
-    player: Player,
+    /// None while another device's song shows (lines can't seek it)
+    player: Option<Player>,
     /// A slider in the bar is being dragged
     holding: bool,
 }
@@ -782,7 +787,7 @@ impl LyricsView {
             self.bar = 1.0;
         }
         self.last_sync = now;
-        self.player = Some(player);
+        self.player = player;
         self.poster = poster;
         let changed = self.track.as_ref().map(|t| &t.uri) != track.as_ref().map(|t| &t.uri);
         if changed {

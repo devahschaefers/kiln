@@ -393,6 +393,12 @@ impl MarkifyApp {
     /// Play with nothing loaded: the songs queued, else the page's cursor
     /// row if there is one, else pick up the songs played last
     pub fn resume(&mut self, cx: &mut Context<Self>) {
+        // Another device plays: space and the play button don't start a
+        // song here behind its back
+        if self.playing_elsewhere().is_some() {
+            self.tell_elsewhere(cx);
+            return;
+        }
         // Songs queued come first: that's what "next" promised
         if self.now.manual > 0 {
             if self.can_play(cx) {
@@ -426,7 +432,7 @@ impl MarkifyApp {
             Slider::Progress => self.progress_bounds.get(),
             Slider::Volume => self.volume_bounds.get(),
         };
-        if b.size.width <= px(0.) || (slider == Slider::Progress && self.now.track.is_none()) {
+        if b.size.width <= px(0.) || (slider == Slider::Progress && (self.now.track.is_none() || self.playing_elsewhere().is_some())) {
             return;
         }
         let f = ((x - b.origin.x) / b.size.width).clamp(0., 1.);
@@ -450,8 +456,10 @@ impl MarkifyApp {
     /// Open what the song plays from (the album when there's no context) and
     /// put the keyboard cursor on its row, scrolled into view
     pub fn reveal_playing(&mut self, cx: &mut Context<Self>) {
-        let Some(t) = self.now.track.clone() else { return };
-        let route = context_route(self.now.context_uri.as_deref(), &t.album.uri);
+        // The song showing, here or on another device
+        let now = self.shown_now();
+        let Some(t) = now.track.clone() else { return };
+        let route = context_route(now.context_uri.as_deref(), &t.album.uri);
         self.reveal = Some(t.uri);
         self.uncover(cx);
         if route == self.route && !matches!(self.page, Page::Loading) {
