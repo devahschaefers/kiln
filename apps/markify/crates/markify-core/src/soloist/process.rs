@@ -767,10 +767,20 @@ pub fn install_official(dest: &Path) -> Result<PathBuf> {
     let dir = dest.join("bin");
     std::fs::create_dir_all(&dir)?;
     let tmp = dest.join("download.tar.gz");
+    // ureq's defaults: no timeout, and a 4xx/5xx fails the request (rather
+    // than an error page landing in download.tar.gz)
+    let client = kiln_net::Client::new(kiln_net::Config {
+        timeout: None,
+        connect_timeout: None,
+        max_body: u64::MAX,
+        user_agent: None,
+        web_only: false,
+        status_as_error: true,
+    });
     let mut res =
-        ureq::get(super::DOWNLOAD_URL).call().map_err(|e| anyhow!("download {}: {e}", super::DOWNLOAD_URL))?;
+        client.stream(super::DOWNLOAD_URL, &[]).map_err(|e| anyhow!("download {}: {e}", super::DOWNLOAD_URL))?;
     let mut file = std::fs::File::create(&tmp)?;
-    std::io::copy(&mut res.body_mut().as_reader(), &mut file)?;
+    std::io::copy(&mut res.reader(), &mut file)?;
     drop(file);
     let staging = dest.join("bin.new");
     let _ = std::fs::remove_dir_all(&staging);

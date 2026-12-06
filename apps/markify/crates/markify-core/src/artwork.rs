@@ -15,7 +15,6 @@ use crate::model::Art;
 use image::{imageops, RgbaImage};
 use sha1::{Digest, Sha1};
 use std::collections::{HashMap, VecDeque};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -219,15 +218,23 @@ impl Artwork {
 }
 
 pub fn fetch_http(url: &str) -> Option<Vec<u8>> {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    let agent = AGENT.get_or_init(|| ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).build().into());
-    let mut res = agent.get(url).call().ok()?;
-    if !res.status().is_success() {
+    static CLIENT: OnceLock<kiln_net::Client> = OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        kiln_net::Client::new(kiln_net::Config {
+            timeout: Some(TIMEOUT),
+            connect_timeout: None,
+            max_body: MAX_IMAGE,
+            user_agent: None,
+            web_only: false,
+            // A 4xx/5xx fails the request, as ureq does by default
+            status_as_error: true,
+        })
+    });
+    let res = client.get(url, &[]).ok()?;
+    if !res.is_success() {
         return None;
     }
-    let mut bytes = Vec::new();
-    res.body_mut().as_reader().take(MAX_IMAGE).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    Some(res.body)
 }
 
 impl Inner {

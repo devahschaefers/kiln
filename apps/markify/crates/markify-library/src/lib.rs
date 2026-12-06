@@ -69,14 +69,8 @@ pub struct Library {
 impl Library {
     /// Open (or create) the library at `path`, migrating it to the current schema
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
-        if let Some(dir) = path.parent() {
-            if !dir.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-        }
-        let mut conn = Connection::open(path)?;
-        db::configure(&conn, true)?;
+        let (mut conn, done) = kiln_sqlite::open(path.as_ref(), &db::options())?;
+        db::warn_unless_wal(&done);
 
         db::migrate(&mut conn)?;
         Ok(Library { conn })
@@ -84,8 +78,7 @@ impl Library {
 
     /// A throwaway library in memory (tests, previews)
     pub fn open_in_memory() -> Result<Self> {
-        let mut conn = Connection::open_in_memory()?;
-        db::configure(&conn, false)?;
+        let mut conn = kiln_sqlite::open_in_memory(&db::options())?;
         db::migrate(&mut conn)?;
         Ok(Library { conn })
     }

@@ -138,7 +138,26 @@ pub trait GmailApi: Send + Sync {
 // ---------- REST client ----------
 
 const BASE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
-const RETRIABLE: [u16; 4] = [429, 500, 502, 503];
+
+/// Gmail's retry rules: three retries at 1, 2 and 4 s on 429, 500, 502 and
+/// 503 (Retry-After not read: flint#3); a network error is not retried (the
+/// caller sees status 0); the first 401 refreshes the token once, without
+/// using up a retry; 404 is the caller's business
+pub(crate) fn retry_policy() -> kiln_net::retry::Policy {
+    use kiln_net::retry::{Backoff, Policy, Reauth};
+    Policy {
+        attempts: 4,
+        backoff: Backoff { base: Duration::from_secs(1), factor: 2, cap: Duration::from_secs(4) },
+        retry_5xx: false,
+        retry_statuses: &[429, 500, 502, 503],
+        retry_transport: false,
+        honor_retry_after: false,
+        max_wait: Duration::from_secs(30),
+        rate_limit: None,
+        not_found: &[],
+        reauth: Reauth::Once,
+    }
+}
 
 pub struct GmailClient {
     http: reqwest::Client,
@@ -192,37 +211,46 @@ impl GmailClient {
         label: &str,
         build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder + Send + Sync,
     ) -> GResult<T> {
+        use kiln_net::retry::{Outcome, Step};
         let fail = |status: u16, msg: String| GmailError::new(status, format!("Gmail {label} failed: {msg}"));
+        let policy = retry_policy();
         let mut refreshed = false;
-        let mut attempt = 0u32;
+        // Tries that count toward the policy's attempts (a refresh doesn't)
+        let mut attempt = 1u32;
         loop {
             let token = self.auth.access_token(false).await?;
             let res = build(&self.http).bearer_auth(&token).send().await;
-            let res = match res {
-                Ok(r) => r,
-                Err(e) => return Err(fail(0, e.to_string())),
+            let (status, body) = match res {
+                Ok(r) => {
+                    let status = r.status().as_u16();
+                    match r.text().await {
+                        Ok(b) => (status, b),
+                        Err(e) => (0, e.to_string()),
+                    }
+                }
+                Err(e) => (0, e.to_string()),
             };
-            let status = res.status().as_u16();
-            let body = match res.text().await {
-                Ok(b) => b,
-                Err(e) => return Err(fail(0, e.to_string())),
-            };
-            if (200..300).contains(&status) {
-                let text = if body.trim().is_empty() { "{}" } else { body.as_str() };
-                return serde_json::from_str(text).map_err(|e| fail(status, format!("unreadable response: {e}")));
+            let outcome = if status == 0 { Outcome::Transport } else { Outcome::Status(status) };
+            match policy.step(attempt, refreshed, outcome, None) {
+                Step::Done => {
+                    let text = if body.trim().is_empty() { "{}" } else { body.as_str() };
+                    return serde_json::from_str(text).map_err(|e| fail(status, format!("unreadable response: {e}")));
+                }
+                // An access token Google no longer accepts: refresh once and retry
+                Step::Reauth => {
+                    refreshed = true;
+                    self.auth.access_token(true).await?;
+                }
+                Step::Retry(wait) => {
+                    tokio::time::sleep(wait).await;
+                    attempt += 1;
+                }
+                // A transport error carries its own message
+                _ if status == 0 => return Err(fail(0, body)),
+                Step::NotFound | Step::RateLimited(_) | Step::Fail => {
+                    return Err(fail(status, error_message(&body, status)))
+                }
             }
-            // An access token Google no longer accepts: refresh once and retry
-            if status == 401 && !refreshed {
-                refreshed = true;
-                self.auth.access_token(true).await?;
-                continue;
-            }
-            if RETRIABLE.contains(&status) && attempt < 3 {
-                tokio::time::sleep(Duration::from_millis(1000 * 2u64.pow(attempt))).await;
-                attempt += 1;
-                continue;
-            }
-            return Err(fail(status, error_message(&body, status)));
         }
     }
 
@@ -1207,5 +1235,55 @@ mod tests {
     fn error_messages_come_from_google_json() {
         assert_eq!(error_message(r#"{"error":{"code":404,"message":"Requested entity was not found."}}"#, 404), "Requested entity was not found.");
         assert_eq!(error_message("", 502), "Request failed with status code 502");
+    }
+
+    /// `call`'s rules before kiln-net, verbatim: what to do after a try
+    /// that got `status` (0: transport error) with `retries` retries so far
+    #[derive(Debug, PartialEq)]
+    enum Old {
+        Done,
+        Refresh,
+        Sleep(Duration),
+        Fail,
+    }
+
+    fn old_call_step(status: u16, retries: u32, refreshed: bool) -> Old {
+        const RETRIABLE: [u16; 4] = [429, 500, 502, 503];
+        if status == 0 {
+            return Old::Fail;
+        }
+        if (200..300).contains(&status) {
+            return Old::Done;
+        }
+        if status == 401 && !refreshed {
+            return Old::Refresh;
+        }
+        if RETRIABLE.contains(&status) && retries < 3 {
+            return Old::Sleep(Duration::from_millis(1000 * 2u64.pow(retries)));
+        }
+        Old::Fail
+    }
+
+    #[test]
+    fn retry_policy_is_the_old_call_loop_everywhere() {
+        use kiln_net::retry::{Outcome, Step};
+        let policy = retry_policy();
+        for retries in 0..=6 {
+            for refreshed in [false, true] {
+                for status in 0..=1000u16 {
+                    // Retry-After never changes anything (flint#3)
+                    for retry_after in [None, Some(Duration::ZERO), Some(Duration::from_secs(120))] {
+                        let outcome = if status == 0 { Outcome::Transport } else { Outcome::Status(status) };
+                        let new = match policy.step(retries + 1, refreshed, outcome, retry_after) {
+                            Step::Done => Old::Done,
+                            Step::Reauth => Old::Refresh,
+                            Step::Retry(d) => Old::Sleep(d),
+                            Step::NotFound | Step::RateLimited(_) | Step::Fail => Old::Fail,
+                        };
+                        assert_eq!(new, old_call_step(status, retries, refreshed), "{status} {retries} {refreshed}");
+                    }
+                }
+            }
+        }
     }
 }

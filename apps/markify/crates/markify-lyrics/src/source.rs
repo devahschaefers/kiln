@@ -147,41 +147,37 @@ fn too_large(body: &[u8], limit: u64, source: &str) -> bool {
     over
 }
 
-/// A blocking HTTPS client with short timeouts
+/// A blocking HTTPS client with short timeouts ([`kiln_net::Client`])
 #[cfg(feature = "http")]
-pub struct Ureq(ureq::Agent);
+pub struct Ureq(kiln_net::Client);
 
 #[cfg(feature = "http")]
 impl Default for Ureq {
     fn default() -> Self {
-        let config = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(12)))
+        Ureq(kiln_net::Client::new(kiln_net::Config {
+            timeout: Some(Duration::from_secs(12)),
+            connect_timeout: Some(Duration::from_secs(5)),
+            // One byte past the limit says the reply was longer, without reading the rest
+            max_body: MAX_BODY + 1,
+            user_agent: None,
+            web_only: false,
             // Statuses come back as replies: the sources decide what a 404 or a 429 means
-            .http_status_as_error(false)
-            .build();
-        Ureq(config.into())
+            status_as_error: false,
+        }))
     }
 }
 
 #[cfg(feature = "http")]
 impl Http for Ureq {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response> {
-        use std::io::Read;
-        let mut req = self.0.get(url);
-        for (k, v) in headers {
-            req = req.header(*k, *v);
-        }
-        let mut resp = match req.call() {
+        let resp = match self.0.get(url, headers) {
             Ok(r) => r,
+            // Reading the reply failed: the I/O error as it is
+            Err(e) if e.kind == kiln_net::ErrorKind::Body => return Err(e.into()),
             Err(e) => bail!("GET failed: {e}"),
         };
-        let status = resp.status().as_u16();
-        let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
-        let mut body = Vec::new();
-        // One byte past the limit says the reply was longer, without reading the rest
-        resp.body_mut().as_reader().take(MAX_BODY + 1).read_to_end(&mut body)?;
-        Ok(Response { status, body, retry_after })
+        let retry_after = resp.retry_after_secs();
+        Ok(Response { status: resp.status, body: resp.body, retry_after })
     }
 }
 
