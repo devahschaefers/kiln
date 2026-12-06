@@ -2271,7 +2271,6 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
- "security-framework",
  "serde",
  "serde_json",
  "sha1",
@@ -4292,6 +4291,7 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "libc",
+ "security-framework",
 ]
 
 [[package]]

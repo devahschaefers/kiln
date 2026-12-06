@@ -10,11 +10,17 @@
 //! account name, so lookups fall back to the service alone). When the item
 //! does not exist it is created the way Chromium does: 16 random bytes,
 //! base64-encoded, used as the password string.
+//!
+//! The keychain item and its caching are `kiln_core::secrets` (a
+//! [`Sealed`] key over the Keychain store); the OSCrypt v10 codec and the
+//! stored forms are Flint's, kept byte for byte for existing databases.
 
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use anyhow::{anyhow, bail, Result};
 use base64::Engine as _;
-use std::sync::Mutex;
+use kiln_core::secrets::{Codec, KeyError, KeychainStore, Sealed};
+use rand::RngCore;
+use std::sync::Arc;
 
 type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
@@ -58,11 +64,43 @@ pub fn decrypt_v10(key: &[u8; 16], data: &[u8]) -> Result<Vec<u8>> {
         .map_err(|_| anyhow!("safeStorage decryption failed (wrong key or corrupt data)"))
 }
 
+/// Chromium's OSCrypt v10 as a `kiln_core::secrets` codec: the key is
+/// PBKDF2 over the keychain password, and a new password is Chromium's
+/// (16 random bytes, base64, as the password string)
+pub struct OsCryptV10;
+
+impl Codec for OsCryptV10 {
+    type Key = [u8; 16];
+
+    fn derive(&self, secret: &[u8]) -> [u8; 16] {
+        derive_key(secret)
+    }
+
+    fn new_secret(&self) -> Vec<u8> {
+        let mut raw = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut raw);
+        b64().encode(raw).into_bytes()
+    }
+
+    fn seal(&self, key: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
+        encrypt_v10(key, plaintext)
+    }
+
+    fn open(&self, key: &[u8; 16], sealed: &[u8]) -> kiln_core::secrets::Result<Vec<u8>> {
+        decrypt_v10(key, sealed)
+            .map_err(|e| kiln_core::secrets::Error::new(kiln_core::secrets::ErrorKind::Open, e.to_string()))
+    }
+}
+
 fn b64() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
 }
 
 /// Shared stored-form logic over a key source
+// TODO(B2, docs/audit/opus-net.md §6): with no key this stores the token as
+// `plain:` (only a log line says so). The fix (seal with `Sealed::seal`, which
+// never falls back to plaintext, and fail the sign-in instead) goes upstream
+// in Flint first; kept as it is here so Kiln stays behaviour-identical.
 fn seal_with(key: Option<[u8; 16]>, token: &str) -> String {
     match key {
         Some(k) => format!("enc:{}", b64().encode(encrypt_v10(&k, token.as_bytes()))),
@@ -117,46 +155,30 @@ impl SecretBox for FixedKeySecrets {
 /// The real thing: the app's keychain item, read (or created) on
 /// first use and cached for the life of the process
 pub struct KeychainSecrets {
-    /// None until first use; Some(None) once the keychain proved unavailable
-    key: Mutex<Option<Option<[u8; 16]>>>,
+    key: Sealed<OsCryptV10>,
 }
 
 impl Default for KeychainSecrets {
     fn default() -> Self {
-        KeychainSecrets { key: Mutex::new(None) }
+        KeychainSecrets {
+            key: Sealed::stored(OsCryptV10, Arc::new(KeychainStore), KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).or_any_account(),
+        }
     }
 }
 
 impl KeychainSecrets {
     fn key(&self, create: bool) -> Option<[u8; 16]> {
-        let mut slot = self.key.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(k) = *slot {
-            if k.is_some() || !create {
-                return k;
+        match self.key.key(create) {
+            Ok(k) => k,
+            Err(KeyError::Create(e)) => {
+                log::warn!("[secrets] could not create the keychain item: {e}");
+                None
             }
-        }
-        let found = keychain::find_password();
-        let k = match found {
-            Ok(Some(pw)) => Some(derive_key(&pw)),
-            Ok(None) if create => match keychain::create_password() {
-                Ok(pw) => Some(derive_key(&pw)),
-                Err(e) => {
-                    log::warn!("[secrets] could not create the keychain item: {e}");
-                    None
-                }
-            },
-            Ok(None) => None,
-            Err(e) => {
+            Err(KeyError::Find(e)) => {
                 log::warn!("[secrets] keychain unavailable: {e}");
                 None
             }
-        };
-        // A missing item is not cached when we were only reading: a later
-        // write may create it
-        if k.is_some() || create {
-            *slot = Some(k);
         }
-        k
     }
 }
 
@@ -166,63 +188,6 @@ impl SecretBox for KeychainSecrets {
     }
     fn unseal(&self, stored: &str) -> Result<String> {
         unseal_with(|| self.key(false), stored)
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod keychain {
-    use super::{KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
-    use anyhow::Result;
-    use base64::Engine as _;
-    use rand::RngCore;
-    use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
-    use security_framework::passwords::{get_generic_password, set_generic_password};
-
-    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-
-    /// The Safe Storage password, by service + account, else by service alone
-    pub fn find_password() -> Result<Option<Vec<u8>>> {
-        match get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
-            Ok(pw) => return Ok(Some(pw)),
-            Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => {}
-            Err(e) => return Err(e.into()),
-        }
-        let found = ItemSearchOptions::new()
-            .class(ItemClass::generic_password())
-            .service(KEYCHAIN_SERVICE)
-            .load_data(true)
-            .limit(1)
-            .search();
-        match found {
-            Ok(results) => Ok(results.into_iter().find_map(|r| match r {
-                SearchResult::Data(d) => Some(d),
-                _ => None,
-            })),
-            Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    /// Chromium's new-key rule: 16 random bytes, base64, as the password string
-    pub fn create_password() -> Result<Vec<u8>> {
-        let mut raw = [0u8; 16];
-        rand::thread_rng().fill_bytes(&mut raw);
-        let pw = base64::engine::general_purpose::STANDARD.encode(raw).into_bytes();
-        set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, &pw)?;
-        Ok(pw)
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod keychain {
-    use anyhow::{bail, Result};
-
-    pub fn find_password() -> Result<Option<Vec<u8>>> {
-        bail!("no keychain on this platform")
-    }
-
-    pub fn create_password() -> Result<Vec<u8>> {
-        bail!("no keychain on this platform")
     }
 }
 
@@ -298,5 +263,33 @@ mod tests {
     fn unprefixed_ciphertext_is_returned_as_is() {
         let key = derive_key(b"x");
         assert_eq!(decrypt_v10(&key, b"not encrypted").unwrap(), b"not encrypted");
+    }
+
+    /// The keychain path through `kiln_core::secrets`, on a memory store:
+    /// the key is PBKDF2 over the stored password, so a token sealed through
+    /// it opens with the same fixed password, and a new password is
+    /// Chromium's (16 random bytes, base64)
+    #[test]
+    fn a_stored_key_is_the_fixed_key_of_its_password() {
+        use kiln_core::secrets::{MemoryStore, SecretStore};
+        let store = Arc::new(MemoryStore::new());
+        store.set(KEYCHAIN_SERVICE, "an older account name", b"c29tZSByYW5kb20ga2V5IQ==").unwrap();
+        let keychain = KeychainSecrets {
+            key: Sealed::stored(OsCryptV10, store.clone(), KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).or_any_account(),
+        };
+        let stored = keychain.seal("1//refresh-token");
+        assert!(stored.starts_with("enc:"));
+        assert_eq!(FixedKeySecrets::new(b"c29tZSByYW5kb20ga2V5IQ==").unseal(&stored).unwrap(), "1//refresh-token");
+        assert_eq!(store.get(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap(), None, "found by service, not created");
+
+        let fresh = Arc::new(MemoryStore::new());
+        let keychain = KeychainSecrets { key: Sealed::stored(OsCryptV10, fresh.clone(), KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) };
+        assert_eq!(keychain.unseal("plain:abc").unwrap(), "abc");
+        assert!(keychain.unseal("enc:AAAA").is_err(), "a read does not create the item");
+        let stored = keychain.seal("tok");
+        let pw = fresh.get(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap().expect("created on the first write");
+        assert_eq!(pw.len(), 24);
+        assert_eq!(b64().decode(&pw).unwrap().len(), 16);
+        assert_eq!(FixedKeySecrets::new(&pw).unseal(&stored).unwrap(), "tok");
     }
 }

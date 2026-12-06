@@ -8,6 +8,8 @@
 //! - [`time`]: Unix milliseconds and seconds, and clocks tests can move.
 //! - `log` (feature `log`): `env_logger` setup and a bundled app's log file.
 //! - [`single`]: one copy of an app at a time.
+//! - [`secrets`]: a named-secret store (the macOS Keychain with feature
+//!   `keychain`, or memory) and a sealing key kept in one.
 //!
 //! Nothing here holds an app's look or knows about an app: names, paths and
 //! messages come from the app.
@@ -18,6 +20,7 @@ pub mod env;
 pub mod fs;
 #[cfg(feature = "log")]
 pub mod log;
+pub mod secrets;
 pub mod selection;
 pub mod single;
 pub mod time;
