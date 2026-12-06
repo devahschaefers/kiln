@@ -122,23 +122,24 @@ pub fn soft_cap(zoom: f32, size: f32, most: f32) -> f32 {
 /// (past that it no longer fits the window): the chosen zoom while that's
 /// well under `most`, then growing more slowly, so it reaches `most` only
 /// at the last step (300%). Every step in still makes it bigger, as long as
-/// `most` is above 100%; zooming out always applies.
+/// `most` is above 100%, however little; at or under 100% (or not a number)
+/// it stays at 100%, and the view must find another way to grow, such as a
+/// narrower layout. Zooming out always applies.
 pub fn toward(zoom: f32, most: f32) -> f32 {
     let top = STEPS[STEPS.len() - 1];
     if zoom <= 1.0 || most >= top {
         return zoom;
     }
-    if most <= 1.0 {
+    if most.is_nan() || most <= 1.0 {
         return 1.0;
     }
     // Where it starts to slow down, and how slowly: with `from` above 100%
-    // it's the square root of the rest, as in `cap`
+    // it's the square root of the rest, as in `cap`. Worked out in f64, so a
+    // `most` just over 100% still moves at every step
+    let (zoom, most, top) = (zoom as f64, most as f64, top as f64);
     let from = (most * most / top).max(1.0);
-    if zoom <= from {
-        zoom
-    } else {
-        from * (zoom / from).powf((most / from).ln() / (top / from).ln())
-    }
+    let out = if zoom <= from { zoom } else { from * (zoom / from).powf((most / from).ln() / (top / from).ln()) };
+    out as f32
 }
 
 /// Build a piece of the interface at zoom `z`: every [`px`] inside comes
@@ -167,6 +168,22 @@ pub fn chrome(value: f32) -> gpui_kit::Pixels {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_piece_that_barely_fits_still_moves_and_a_bad_limit_holds_still() {
+        use super::{toward, STEPS};
+        for most in [1.001, 1.01, 1.1, 1.5, 2.0, 2.9] {
+            let mut last = 1.0;
+            for &z in STEPS.iter().filter(|&&z| z > 1.0) {
+                let now = toward(z, most);
+                assert!(now > last && now <= most + 1e-4, "most {most} at {z}: {now} after {last}");
+                last = now;
+            }
+        }
+        assert_eq!(toward(2.0, f32::NAN), 1.0);
+        assert_eq!(toward(0.8, f32::NAN), 0.8);
+        assert_eq!(toward(2.0, 0.9), 1.0);
+    }
+
     #[test]
     fn steps_and_snapping() {
         assert_eq!(super::set_zoom(1.0), 1.0);

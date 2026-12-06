@@ -12,7 +12,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use hearth::art::{artist_picture, artwork};
-use hearth::music::{row_icon_button, row_verbs, tabular, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_TEXT_MIN, ROW_VERBS_GAP, ROW_VERBS_W};
+use hearth::music::{row_icon_button, row_verbs, tabular, row_columns, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_GAP, ROW_VERBS_GAP, ROW_VERBS_W};
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
@@ -416,9 +416,8 @@ impl MarkifyApp {
         let trail_w = cards.iter().map(|(_, t)| t.chars().count()).max().unwrap_or(0) as f32 * 7.;
         // A narrow page gives up the verbs' room, then the sort's value, so
         // the name and the line under it stay readable
-        let text = self.content_width() - 40. - 2. * 14.;
-        let verbs = text - (ROW_VERBS_W + ROW_VERBS_GAP) - trail_w >= ROW_TEXT_MIN;
-        let trail_shown = verbs || text - trail_w >= ROW_TEXT_MIN;
+        let shown = row_columns(self.content_width(), 40., ROW_VERBS_W + ROW_VERBS_GAP + trail_w, false, false);
+        let (verbs, trail_shown) = (shown.verbs, shown.trail);
         for (i, (card, trail)) in cards.into_iter().enumerate() {
             let art = if card.liked {
                 self.liked_cover(40., cx).0
@@ -445,7 +444,7 @@ impl MarkifyApp {
                     .px(px(10.))
                     .flex()
                     .items_center()
-                    .gap(px(14.))
+                    .gap(px(ROW_GAP))
                     .rounded(px(8.))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(ROW)))
