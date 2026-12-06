@@ -8,6 +8,7 @@ use crate::theme::*;
 use crate::zoom::px;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use kiln_ui::{Button, ButtonVariant};
 use std::sync::Arc;
 
 /// Tabular figures, so durations and track numbers line up in a column
@@ -339,29 +340,19 @@ pub fn row_verbs() -> Div {
     div().flex_none().w(px(ROW_VERBS_W)).flex().items_center().justify_end().gap(px(ROW_ICONS_GAP))
 }
 
-const GLYPH_GROUP: &str = "hearth-glyph-button";
-
 /// A small, quiet glyph button: no ground until hovered, then the ground
-/// comes up and the glyph brightens. `size` is the box, `glyph` the icon
-pub fn glyph_button(id: impl Into<ElementId>, icon: &'static str, size: f32, glyph: f32) -> Stateful<Div> {
-    div()
-        .id(id)
-        .group(GLYPH_GROUP)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
+/// comes up and the glyph brightens. `size` is the box, `glyph` the icon.
+/// (Its look is `HearthButtons::glyph` in the theme's `kiln_theme()`.)
+pub fn glyph_button(id: impl Into<ElementId>, icon: &'static str, size: f32, glyph: f32) -> Button {
+    Button::bare(id)
+        .variant(ButtonVariant::Themed(|t| t.look::<HearthButtons>().glyph))
+        .icon(icon)
+        .icon_size(glyph)
         .size(px(size))
-        .rounded(px(7.))
-        .cursor_pointer()
-        .hover(|s| s.bg(c(BUTTON_HOVER)))
-        // An svg takes no colour from its parent, so the brightening rides on
-        // the button's group
-        .child(svg().path(icon).size(px(glyph)).text_color(c(QUIET)).group_hover(GLYPH_GROUP, |s| s.text_color(c(INK))))
 }
 
 /// A row's hover actions ("Play next", "Add to queue", the queue's ×)
-pub fn row_icon_button(id: impl Into<ElementId>, icon: &'static str) -> Stateful<Div> {
+pub fn row_icon_button(id: impl Into<ElementId>, icon: &'static str) -> Button {
     glyph_button(id, icon, ROW_ICON, ROW_ICON_GLYPH)
 }
 

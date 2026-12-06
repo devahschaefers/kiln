@@ -5,7 +5,7 @@ use crate::theme::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use crate::zoom::px;
-use kiln_ui::{Button, ButtonVariant};
+use kiln_ui::{Button, ButtonVariant, KeyHint, PopoverDivider, PopoverItem, PopoverLabel, PopoverPanel, Toggle};
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -90,62 +90,26 @@ pub fn row_action(id: impl Into<ElementId>, label: impl Into<SharedString>, acce
 }
 
 /// A popover panel that scrolls rather than running off a short window
-pub fn bounded_popover_panel(width: f32, max_height: Pixels) -> Stateful<Div> {
-    popover_panel(width)
-        .id("popover-panel")
-        .max_h(max_height)
-        .overflow_y_scroll()
-        .restrict_scroll_to_axis()
+/// (Its look is `PopoverLook::panel` in the theme's `kiln_theme()`.)
+pub fn bounded_popover_panel(width: f32, max_height: Pixels) -> PopoverPanel {
+    PopoverPanel::new(width).bounded(max_height)
 }
 
 /// The floating panel used by the header menu, the filter, and context menus
-pub fn popover_panel(width: f32) -> Div {
-    div()
-        .w(px(width))
-        .py(px(8.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(c(EDGE))
-        .bg(c(POPOVER))
-        .text_size(px(13.5))
-        .shadow(vec![BoxShadow {
-            color: hsla(0., 0., 0., 0.5),
-            offset: point(px(0.), px(16.)),
-            blur_radius: px(48.),
-            spread_radius: px(0.),
-        inset: false,
-        }])
-        // Clicks inside the panel never reach the backdrop behind it
-        .occlude()
+pub fn popover_panel(width: f32) -> PopoverPanel {
+    PopoverPanel::new(width)
 }
 
-pub fn popover_label(label: impl Into<SharedString>) -> Div {
-    div()
-        .px(px(16.))
-        .pt(px(4.))
-        .pb(px(6.))
-        .text_size(px(10.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(c(LABEL))
-        .child(label.into().to_uppercase())
+pub fn popover_label(label: impl Into<SharedString>) -> PopoverLabel {
+    PopoverLabel::new(label)
 }
 
-pub fn popover_item(id: impl Into<ElementId>, active: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(9.))
-        .px(px(16.))
-        .py(px(7.))
-        .cursor_pointer()
-        .text_color(c(if active { INK } else { BODY }))
-        .hover(|s| s.bg(c(HOVER_STRONG)).text_color(c(INK)))
-        .on_click(on_click)
+pub fn popover_item(id: impl Into<ElementId>, active: bool, on_click: OnClick) -> PopoverItem {
+    PopoverItem::new(id, active).on_click(on_click)
 }
 
-pub fn popover_divider() -> Div {
-    div().my(px(8.)).h(px(1.)).bg(c(EDGE))
+pub fn popover_divider() -> PopoverDivider {
+    PopoverDivider::new()
 }
 
 pub fn spacer() -> Div {
@@ -166,26 +130,9 @@ pub fn check() -> Div {
 }
 
 /// 36×20 switch: accent when on, dark when off
-pub fn toggle(id: impl Into<ElementId>, on: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .relative()
-        .flex_shrink_0()
-        .w(px(36.))
-        .h(px(20.))
-        .rounded_full()
-        .cursor_pointer()
-        .bg(c(if on { ACCENT } else { OFF }))
-        .on_click(on_click)
-        .child(
-            div()
-                .absolute()
-                .top(px(2.))
-                .left(px(if on { 18. } else { 2. }))
-                .size(px(16.))
-                .rounded_full()
-                .bg(c(INK)),
-        )
+/// (Its look is `ToggleLook` in the theme's `kiln_theme()`.)
+pub fn toggle(id: impl Into<ElementId>, on: bool, on_click: OnClick) -> Toggle {
+    Toggle::new(id, on).on_click(on_click)
 }
 
 /// Primary accent button ("Send", "Add account")
@@ -245,6 +192,7 @@ pub fn spinner() -> Div {
 }
 
 /// A keyboard shortcut or usage hint beside a control ("⌘,", "esc", "⏎ open")
-pub fn key_hint(text: impl Into<SharedString>) -> Div {
-    div().flex_none().whitespace_nowrap().text_size(px(11.5)).text_color(c(LABEL)).child(text.into())
+/// (Its look is `KeyHintLook` in the theme's `kiln_theme()`.)
+pub fn key_hint(text: impl Into<SharedString>) -> KeyHint {
+    KeyHint::new(text)
 }

@@ -7,13 +7,23 @@
 //! - [`zoom`]: the process-wide interface zoom and the `px` every view sizes with.
 //! - [`theme`]: tokens, per-component looks, install and read.
 //! - [`button`]: the button family.
+//! - [`popover`]: the popover panel, its label, entries and divider.
+//! - [`toggle`]: the on/off switch and the key hint.
+//! - [`tooltip`]: the small text tooltip.
 //! - [`assets`]: an app's bundled files in front of GPUI Kit's icons.
 
 pub mod button;
+pub mod popover;
+mod style;
 pub mod theme;
+pub mod toggle;
+pub mod tooltip;
 pub mod zoom;
 
 pub use button::{Button, ButtonLook, ButtonLooks, ButtonVariant};
+pub use popover::{PopoverDivider, PopoverItem, PopoverLabel, PopoverLook, PopoverPanel};
+pub use toggle::{KeyHint, KeyHintLook, Toggle, ToggleLook};
+pub use tooltip::{tooltip, Tooltip, TooltipLook};
 pub use theme::{install, install_with, update_theme, Theme, ThemeExt};
 pub use zoom::px;
 

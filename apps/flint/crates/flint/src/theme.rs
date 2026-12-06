@@ -85,7 +85,8 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 /// the looks of the widgets kiln-ui draws for Flint. Installed once in main.
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
-    use kiln_ui::{ButtonLook, ButtonLooks};
+    use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
+    use kiln_ui::{ButtonLook, ButtonLooks, KeyHintLook, ToggleLook, PopoverLook};
     let palette = Palette {
         surface: h(BG),
         raised: h(PANEL),
@@ -199,7 +200,61 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(ACCENT)), ..Paint::INHERIT },
             ..ButtonLook::INHERIT
         },
+        // The strip's glyphs (filter, search, compose): the ground comes up
+        // on hover; the glyph keeps its colour (an svg takes none from its
+        // parent, and this look gives it no hover colour)
+        strip: ButtonLook {
+            height: Slot::Set(DensityTable::all(STRIP_BUTTON)),
+            width: Slot::Set(STRIP_BUTTON),
+            radius: Slot::Set(9.),
+            center: Slot::Set(true),
+            icon_size: Slot::Set(18.),
+            rest: Paint { fg: Slot::Set(h(QUIET)), icon: Slot::Set(h(QUIET)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(HOVER)), fg: Slot::Set(h(BODY)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
     });
+    // The popover parts (widgets.rs popover_*), today's values exactly
+    t.set_look(PopoverLook {
+        panel: PanelLook {
+            pad_y: Slot::Set(8.),
+            radius: Slot::Set(10.),
+            border_w: Slot::Set(1.),
+            text: Slot::Set(13.5),
+            paint: Paint { bg: Slot::Set(h(POPOVER)), border: Slot::Set(h(EDGE)), ..Paint::INHERIT },
+            shadow: Slot::Set(t.elevation.popover),
+        },
+        label: PopoverLabelLook {
+            pad_x: Slot::Set(16.),
+            pad_top: Slot::Set(4.),
+            pad_bottom: Slot::Set(6.),
+            text: Slot::Set(10.5),
+            weight: Slot::Set(FontWeight::MEDIUM),
+            fg: Slot::Set(h(LABEL)),
+            uppercase: Slot::Set(true),
+        },
+        item: PopoverItemLook {
+            gap: Slot::Set(9.),
+            pad_x: Slot::Set(16.),
+            pad_y: Slot::Set(7.),
+            rest: Paint { fg: Slot::Set(h(BODY)), ..Paint::INHERIT },
+            current: Paint { fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(HOVER_STRONG)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+        },
+        divider: DividerLook { my: Slot::Set(8.), thickness: Slot::Set(1.), color: Slot::Set(h(EDGE)) },
+    });
+    // toggle (Settings' switches): 36×20, accent when on
+    t.set_look(ToggleLook {
+        track_w: Slot::Set(36.),
+        track_h: Slot::Set(20.),
+        knob: Slot::Set(16.),
+        inset: Slot::Set(2.),
+        on: Slot::Set(h(ACCENT)),
+        off: Slot::Set(h(OFF)),
+        knob_color: Slot::Set(h(INK)),
+    });
+    // key_hint ("esc", "⌘,")
+    t.set_look(KeyHintLook { text: Slot::Set(11.5), fg: Slot::Set(h(LABEL)) });
     t
 }
 
@@ -209,11 +264,12 @@ pub fn kiln_theme() -> kiln_ui::Theme {
 pub struct FlintButtons {
     pub text_action: kiln_ui::ButtonLook,
     pub row_action: kiln_ui::ButtonLook,
+    pub strip: kiln_ui::ButtonLook,
 }
 
 impl kiln_ui::theme::Look for FlintButtons {
     fn from_tokens(t: &kiln_ui::Theme) -> Self {
         let ghost = kiln_ui::ButtonLooks::from_tokens(t).ghost;
-        FlintButtons { text_action: ghost, row_action: ghost }
+        FlintButtons { text_action: ghost, row_action: ghost, strip: ghost }
     }
 }

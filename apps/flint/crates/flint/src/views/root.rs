@@ -8,6 +8,7 @@ use flint_core::{OpKind, OpState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use crate::zoom::px;
+use kiln_ui::{Button, ButtonVariant};
 
 impl Render for FlintApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -107,20 +108,13 @@ impl Render for FlintApp {
 impl FlintApp {
     /// Account filter, search, compose: the quiet column under the traffic lights
     fn render_strip(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        // (Its look is `FlintButtons::strip` in the theme's `kiln_theme()`.)
         let glyph = |id: &'static str, icon: &'static str, active: bool| {
-            div()
-                .id(id)
+            Button::bare(id)
+                .variant(ButtonVariant::Themed(|t| t.look::<FlintButtons>().strip))
+                .icon(icon)
                 .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(STRIP_BUTTON))
-                .rounded(px(9.))
-                .cursor_pointer()
-                .text_color(c(if active { BODY } else { QUIET }))
-                .when(active, |d| d.bg(c(HOVER)))
-                .hover(|s| s.bg(c(HOVER)).text_color(c(BODY)))
-                .child(svg().path(icon).size(px(18.)).text_color(c(if active { BODY } else { QUIET })))
+                .when(active, |b| b.text_color(c(BODY)).bg(c(HOVER)).icon_color(c(BODY)))
         };
         let filter_open = self.popover == Some(Popover::Filter);
         let filter_active = self.active_account.is_some();

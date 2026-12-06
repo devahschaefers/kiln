@@ -282,13 +282,13 @@ impl Render for DragPreview {
 
 /// A pill's button with its key right after it, quiet, as one unit
 /// ("Undo ⌘Z"), instead of the key inside the button's accent label
-fn with_key(button: Stateful<Div>, key: &'static str) -> Div {
+fn with_key(button: impl IntoElement, key: &'static str) -> Div {
     div().flex().flex_none().items_center().child(button).child(key_hint(key).ml(px(-6.)))
 }
 
 /// The same for a glyph button: the key sits as far from the glyph as it
 /// does from a word in `with_key`
-fn glyph_with_key(button: Stateful<Div>, key: &'static str) -> Div {
+fn glyph_with_key(button: impl IntoElement, key: &'static str) -> Div {
     let inset = (PILL_ICON - PILL_GLYPH) / 2.;
     div().flex().flex_none().items_center().child(button).child(key_hint(key).ml(px(BUTTON_PAD - 6. - inset)))
 }

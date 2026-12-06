@@ -11,6 +11,7 @@
 //! }
 //! ```
 
+use crate::style::{merge, paint, state_style, Refinement};
 use crate::theme::{
     DensityTable, Disabled, Look, Paint, ShadowSpec, Slot, Theme, ThemeExt,
 };
@@ -29,6 +30,8 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ButtonLook {
     pub height: Slot<DensityTable>,
+    /// A fixed width (a square glyph button); most buttons size to their label
+    pub width: Slot<f32>,
     pub min_w: Slot<f32>,
     pub pad_x: Slot<f32>,
     /// Vertical margin (negative pulls a button into a tight row)
@@ -58,6 +61,7 @@ impl ButtonLook {
     /// from (`ButtonLook { height: Slot::Set(..), ..ButtonLook::INHERIT }`)
     pub const INHERIT: ButtonLook = ButtonLook {
         height: Slot::Inherit,
+        width: Slot::Inherit,
         min_w: Slot::Inherit,
         pad_x: Slot::Inherit,
         my: Slot::Inherit,
@@ -79,6 +83,7 @@ impl ButtonLook {
     /// Every field `Token`: the variant's token-derived look
     pub const TOKEN: ButtonLook = ButtonLook {
         height: Slot::Token,
+        width: Slot::Token,
         min_w: Slot::Token,
         pad_x: Slot::Token,
         my: Slot::Token,
@@ -108,6 +113,7 @@ impl ButtonLook {
         };
         ButtonLook {
             height: self.height.or_token(token.height),
+            width: self.width.or_token(token.width),
             min_w: self.min_w.or_token(token.min_w),
             pad_x: self.pad_x.or_token(token.pad_x),
             my: self.my.or_token(token.my),
@@ -131,6 +137,7 @@ impl ButtonLook {
     fn token_base(t: &Theme) -> ButtonLook {
         ButtonLook {
             height: Slot::Set(DensityTable::new(28., 32., 36.)),
+            width: Slot::Inherit,
             min_w: Slot::Inherit,
             pad_x: Slot::Set(t.space.md),
             my: Slot::Inherit,
@@ -256,6 +263,7 @@ pub struct Button {
     label: Option<SharedString>,
     icon: Option<SharedString>,
     icon_color: Option<Hsla>,
+    icon_size: Option<f32>,
     group: Option<SharedString>,
     children: Vec<AnyElement>,
     variant: ButtonVariant,
@@ -265,43 +273,6 @@ pub struct Button {
     active: Option<Box<StyleRefinement>>,
     focus_visible: Option<Box<StyleRefinement>>,
     disabled_style: Option<Box<StyleRefinement>>,
-}
-
-/// Collects a `StyleRefinement` through `Styled`'s methods
-#[derive(Default)]
-struct Refinement(StyleRefinement);
-
-impl Styled for Refinement {
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.0
-    }
-}
-
-fn merge(state: &mut Option<Box<StyleRefinement>>, f: impl FnOnce(StyleRefinement) -> StyleRefinement) {
-    let current = state.take().map(|s| *s).unwrap_or_default();
-    *state = Some(Box::new(f(current)));
-}
-
-fn paint(mut s: Refinement, paint: Paint) -> Refinement {
-    if let Some(bg) = paint.bg.value() {
-        s = s.bg(bg);
-    }
-    if let Some(fg) = paint.fg.value() {
-        s = s.text_color(fg);
-    }
-    if let Some(border) = paint.border.value() {
-        s = s.border_color(border);
-    }
-    s
-}
-
-/// A state's style: the look's paint, then wrapper and call-site refinements
-fn state_style(look: Paint, user: Option<Box<StyleRefinement>>) -> StyleRefinement {
-    let mut s = paint(Refinement::default(), look).0;
-    if let Some(user) = user {
-        s.refine(&user);
-    }
-    s
 }
 
 impl Button {
@@ -319,6 +290,7 @@ impl Button {
             label: None,
             icon: None,
             icon_color: None,
+            icon_size: None,
             group: None,
             children: Vec::new(),
             variant: ButtonVariant::Secondary,
@@ -353,6 +325,12 @@ impl Button {
     /// The glyph's resting colour, over the look's
     pub fn icon_color(mut self, color: impl Into<Hsla>) -> Self {
         self.icon_color = Some(color.into());
+        self
+    }
+
+    /// The glyph's size in unzoomed points, over the look's `icon_size`
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = Some(size);
         self
     }
 
@@ -409,6 +387,9 @@ impl Button {
         if let Some(h) = look.height.value() {
             s = s.h(px(h.get(theme.density)));
         }
+        if let Some(w) = look.width.value() {
+            s = s.w(px(w));
+        }
         if let Some(w) = look.min_w.value() {
             s = s.min_w(px(w));
         }
@@ -440,6 +421,15 @@ impl Button {
         };
         s.0
     }
+
+    /// The glyph's colour: a disabled paint's `icon` when it sets one, else
+    /// the call site's [`Button::icon_color`], else the resting look's
+    fn glyph_color(look: &ButtonLook, disabled: bool, icon_color: Option<Hsla>) -> Option<Hsla> {
+        match (disabled, look.disabled) {
+            (true, Disabled::Paint(p)) if p.icon.value().is_some() => p.icon.value(),
+            _ => icon_color.or(look.rest.icon.value()),
+        }
+    }
 }
 
 impl RenderOnce for Button {
@@ -451,6 +441,7 @@ impl RenderOnce for Button {
             label,
             icon,
             icon_color,
+            icon_size,
             group,
             children,
             disabled,
@@ -499,10 +490,10 @@ impl RenderOnce for Button {
         }
         if let Some(path) = icon {
             let mut glyph = svg().path(path);
-            if let Some(size) = look.icon_size.value() {
+            if let Some(size) = icon_size.or(look.icon_size.value()) {
                 glyph = glyph.size(px(size));
             }
-            if let Some(color) = icon_color.or(look.rest.icon.value()) {
+            if let Some(color) = Self::glyph_color(&look, disabled, icon_color) {
                 glyph = glyph.text_color(color);
             }
             if let (false, Some(color), Some(g)) = (disabled, look.hover.icon.value(), group) {
@@ -612,6 +603,27 @@ mod tests {
         assert_eq!(s.text.color, want.text.color, "rest's colour shows through Inherit");
         assert_eq!(s.mouse_cursor, None, "no pointer when disabled");
         assert!(Button::look_style(&look, &t, false).mouse_cursor.is_some());
+    }
+
+    #[test]
+    fn a_disabled_glyph_takes_the_disabled_paints_icon() {
+        let rest = Paint { icon: Slot::Set(blue()), ..Paint::INHERIT };
+        let dimmed = ButtonLook {
+            rest,
+            disabled: Disabled::Paint(Paint { icon: Slot::Set(red()), ..Paint::INHERIT }),
+            ..pill()
+        };
+        assert_eq!(Button::glyph_color(&dimmed, true, None), Some(red()));
+        assert_eq!(Button::glyph_color(&dimmed, true, Some(blue())), Some(red()), "over the call site's resting colour");
+        assert_eq!(Button::glyph_color(&dimmed, false, None), Some(blue()));
+        assert_eq!(Button::glyph_color(&dimmed, false, Some(red())), Some(red()));
+
+        // A disabled paint that leaves the icon alone, or an opacity rule, keeps rest's
+        let plain = ButtonLook { rest, disabled: Disabled::Paint(Paint::INHERIT), ..pill() };
+        assert_eq!(Button::glyph_color(&plain, true, None), Some(blue()));
+        assert_eq!(Button::glyph_color(&plain, true, Some(red())), Some(red()));
+        let faded = ButtonLook { rest, disabled: Disabled::Opacity(0.5), ..pill() };
+        assert_eq!(Button::glyph_color(&faded, true, None), Some(blue()));
     }
 
     #[test]

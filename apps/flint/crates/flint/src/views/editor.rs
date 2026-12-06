@@ -183,7 +183,7 @@ pub fn toolbar(prefix: &'static str, state: &Entity<TextareaState>) -> Div {
 }
 
 /// The `/` menu: shown while the caret's line is exactly "/"
-pub fn slash_menu(prefix: &'static str, state: &Entity<TextareaState>) -> Div {
+pub fn slash_menu(prefix: &'static str, state: &Entity<TextareaState>) -> kiln_ui::PopoverPanel {
     let items: [(&str, &str, EditOp); 5] = [
         ("Heading", "H1", EditOp::Heading),
         ("Bulleted list", "≡", EditOp::Bullets),
