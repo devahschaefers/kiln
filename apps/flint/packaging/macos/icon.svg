@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2c31"/>
+      <stop offset="1" stop-color="#121315"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.06"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#9cbcf5" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#6f9df0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sparkglow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fff4d6" stop-opacity="0.9"/>
+      <stop offset="0.35" stop-color="#f2c46b" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#f2c46b" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14"/>
+      <feOffset dy="10"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  </defs>
+
+  <!-- The tile (macOS icon grid: 824pt square, 185pt corners) -->
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#ground)"/>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+
+  <g clip-path="url(#tile)">
+    <circle cx="500" cy="560" r="330" fill="url(#glow)" opacity="0.55"/>
+
+    <!-- A knapped flint shard, facets in the accent's shades -->
+    <g stroke="#10131a" stroke-width="5" stroke-linejoin="round">
+      <polygon points="586,236 520,470 404,352" fill="#9cbcf5"/>
+      <polygon points="586,236 708,452 520,470" fill="#7fa8f2"/>
+      <polygon points="404,352 520,470 318,566" fill="#5f8de4"/>
+      <polygon points="708,452 610,640 520,470" fill="#4f7ad2"/>
+      <polygon points="318,566 520,470 470,796" fill="#3f66bb"/>
+      <polygon points="520,470 610,640 470,796" fill="#2f5099"/>
+    </g>
+    <polygon points="586,236 708,452 610,640 470,796 318,566 404,352" fill="none" stroke="#10131a" stroke-width="7" stroke-linejoin="round"/>
+
+    <!-- The spark -->
+    <circle cx="735" cy="300" r="130" fill="url(#sparkglow)"/>
+    <path d="M735 214 C744 280 758 292 821 300 C758 308 744 320 735 386 C726 320 712 308 649 300 C712 292 726 280 735 214 Z" fill="#fff8e6"/>
+  </g>
+</svg>

@@ -1,0 +1,4 @@
+[alias]
+# cargo app: pull the latest main, build a release Flint.app, install it in
+# /Applications and relaunch it (see script/app; options pass through)
+app = "run --quiet --package xtask -- app"

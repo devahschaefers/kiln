@@ -1,0 +1,22 @@
+[package]
+name = "flint-html"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+blitz-dom = { version = "=0.3.0-beta.6", default-features = false, features = ["system-fonts", "svg", "woff", "floats", "complex-scripts"] }
+blitz-html = { version = "=0.3.0-beta.6", default-features = false }
+blitz-paint = { version = "=0.3.0-beta.6", default-features = false, features = ["svg"] }
+blitz-traits = { version = "=0.3.0-beta.6", default-features = false }
+style = { package = "stylo", version = "=0.24.0" }
+parley = { version = "0.13", default-features = false, features = ["std"] }
+url = "2"
+anyrender = "0.15"
+anyrender_vello_cpu = "0.19"
+
+
+[dev-dependencies]
+serde_json.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }

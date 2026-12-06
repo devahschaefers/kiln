@@ -1,0 +1,121 @@
+#!/bin/bash
+# Build Flint.app, install it and (re)launch it. Run it again after every
+# change: it quits the running copy only once the new build is ready.
+#
+#   script/app            release build into /Applications
+#   script/app --fast     quicker rebuilds (Flint's own code less optimized)
+#   script/app --no-open  install without launching
+#   script/app --pull     git pull first (what `cargo app` does)
+#   script/app --to DIR   install somewhere else (default /Applications,
+#                         ~/Applications when that isn't writable)
+#
+# Signing: an "Apple Development" certificate in your keychain is used when
+# there is one (or FLINT_SIGN_IDENTITY). macOS then remembers "Always Allow"
+# for Flint's keychain item across rebuilds; an ad-hoc signed build is a new
+# app to the keychain each time and asks again.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[[ "$(uname)" == Darwin ]] || { echo "script/app builds the macOS app; on Linux use cargo run -p flint --release" >&2; exit 1; }
+
+profile=release
+open_after=1
+pull=0
+dest=/Applications
+while (($#)); do
+  case "$1" in
+    --fast) profile=fast ;;
+    --no-open) open_after=0 ;;
+    --pull) pull=1 ;;
+    --to) dest="$2"; shift ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option $1 (see script/app --help)" >&2; exit 1 ;;
+  esac
+  shift
+done
+if [[ "$dest" == /Applications && ! -w /Applications ]]; then
+  dest="$HOME/Applications"
+fi
+mkdir -p "$dest"
+dest=$(cd "$dest" && pwd -P)
+
+if ((pull)); then
+  echo "==> git pull"
+  git pull --ff-only || { echo "git pull failed (see above); nothing was built" >&2; exit 1; }
+fi
+
+bundle_id=dev.flint.Flint
+started=$(date +%s)
+
+# The commit this build is from, shown in Settings
+build_id=$(git rev-parse --short HEAD)
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || build_id="$build_id+changes"
+
+echo "==> cargo build ($profile)"
+FLINT_BUILD="$build_id" cargo build -p flint --profile "$profile"
+
+target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+app="$target_dir/$profile/Flint.app"
+version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+
+echo "==> bundle"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$target_dir/$profile/flint" "$app/Contents/MacOS/flint"
+cp packaging/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$(git rev-list --count HEAD)/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+printf 'APPL????' > "$app/Contents/PkgInfo"
+
+identity="${FLINT_SIGN_IDENTITY:-}"
+if [[ -z "$identity" ]]; then
+  identity=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)
+fi
+if [[ -n "$identity" ]]; then
+  echo "==> sign ($identity)"
+  codesign --force --sign "$identity" --identifier "$bundle_id" "$app"
+else
+  echo "==> sign (ad hoc: the keychain will ask for Flint's key again after each rebuild)"
+  codesign --force --sign - --identifier "$bundle_id" "$app"
+fi
+
+# A copy started with cargo run holds the mailbox lock: the app would refuse to start
+if dev=$(pgrep -f "/target/[^/]+/flint( |$)" | head -1) && [[ -n "$dev" ]]; then
+  echo "A Flint started from a terminal is running (pid $dev). Quit it, then run script/app again." >&2
+  echo "The new build is ready at $app" >&2
+  exit 1
+fi
+
+# Quit the copy being replaced (only that one: a test install elsewhere leaves
+# your everyday Flint alone)
+installed="$dest/Flint.app"
+running() { pgrep -f "^$installed/Contents/MacOS/flint" >/dev/null; }
+if running; then
+  echo "==> quit the running Flint"
+  # Quit politely by bundle id, unless another Flint.app copy is also running
+  # (then the request could reach that one instead)
+  if [[ "$(pgrep -f "Flint.app/Contents/MacOS/flint" | wc -l | tr -d ' ')" == 1 ]]; then
+    osascript -e "tell application id \"$bundle_id\" to quit" >/dev/null 2>&1 || true
+  else
+    pkill -TERM -f "^$installed/Contents/MacOS/flint" || true
+  fi
+  for _ in $(seq 1 50); do
+    running || break
+    sleep 0.2
+  done
+  if running; then
+    echo "    it did not quit in 10 s; stopping it"
+    pkill -f "^$installed/Contents/MacOS/flint" || true
+    sleep 1
+  fi
+fi
+
+echo "==> install to $dest/Flint.app"
+rm -rf "$installed.new"
+ditto "$app" "$installed.new"
+rm -rf "$installed"
+mv "$installed.new" "$installed"
+
+if ((open_after)); then
+  open "$installed"
+fi
+echo "==> Flint $version ($build_id) installed in $(( $(date +%s) - started )) s. Log: ~/Library/Logs/Flint/flint.log"

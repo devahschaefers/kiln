@@ -1,0 +1,7 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Project commands behind cargo aliases (.cargo/config.toml)
