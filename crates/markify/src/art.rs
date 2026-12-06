@@ -120,22 +120,60 @@ pub fn generated(art: &Art, px: u32) -> Option<image::RgbaImage> {
     }
 }
 
-/// Up to four `tiles` (each about `px / 2` square) as a 2×2 grid,
-/// `px`×`px`, left to right and top to bottom. A tile that didn't load is
-/// left dark; nothing loaded at all gives `None` (the slot's placeholder).
+/// Four `tiles` (each about `px / 2` square) as a 2×2 grid, `px`×`px`,
+/// left to right and top to bottom. `None` unless all four are here: a grid
+/// with a hole in it isn't a cover (see [`compose_mosaic`] for what's drawn
+/// instead).
 pub fn mosaic(tiles: &[Option<image::RgbaImage>], px: u32) -> Option<image::RgbaImage> {
-    if tiles.iter().all(Option::is_none) {
+    if tiles.len() < 4 || tiles.iter().take(4).any(Option::is_none) {
         return None;
     }
     let half = px / 2;
     let mut out = image::RgbaImage::from_pixel(px, px, image::Rgba([40, 40, 40, 255]));
-    for (i, tile) in tiles.iter().take(4).enumerate() {
-        if let Some(tile) = tile {
-            let (x, y) = ((i as u32 % 2) * half, (i as u32 / 2) * half);
-            image::imageops::replace(&mut out, tile, i64::from(x), i64::from(y));
-        }
+    for (i, tile) in tiles.iter().take(4).flatten().enumerate() {
+        let (x, y) = ((i as u32 % 2) * half, (i as u32 / 2) * half);
+        image::imageops::replace(&mut out, tile, i64::from(x), i64::from(y));
     }
     Some(out)
+}
+
+/// Ask `fetch` for `art` at `px` and wait for it (no thread blocks on the
+/// network: the cache calls back)
+fn request(fetch: &Fetch, art: &Art, px: u32) -> impl std::future::Future<Output = Option<Arc<image::RgbaImage>>> + use<> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let done: Done = Box::new(move |img| {
+        let _ = tx.send(img);
+    });
+    let now = fetch(art, px, done);
+    async move {
+        match now {
+            Some(img) => Some(img),
+            None => rx.await.ok().flatten(),
+        }
+    }
+}
+
+/// An [`Art::Mosaic`] at `px`×`px`: its four covers fetched at half size
+/// and put together once every one has arrived or failed (a slow cover
+/// holds the picture back rather than being left out of it). If a cover
+/// didn't load, the first one that did is drawn alone at full size, as for
+/// a playlist with fewer than four albums, rather than a grid with a hole.
+pub async fn compose_mosaic(fetch: Fetch, urls: Vec<String>, px: u32) -> Option<image::RgbaImage> {
+    let tile_px = px.div_ceil(2);
+    let one = |url: &String| Art::Urls(vec![(url.clone(), 0)]);
+    let asked: Vec<_> = urls.iter().take(4).map(|url| request(&fetch, &one(url), tile_px)).collect();
+    let mut tiles = Vec::with_capacity(asked.len());
+    for tile in asked {
+        tiles.push(tile.await.map(|img| fitted(&img, tile_px)));
+    }
+    if let Some(grid) = mosaic(&tiles, px) {
+        return Some(grid);
+    }
+    let first = tiles.iter().position(Option::is_some)?;
+    match request(&fetch, &one(&urls[first]), px).await {
+        Some(img) => Some(fitted(&img, px)),
+        None => tiles[first].as_ref().map(|tile| fitted(tile, px)),
+    }
 }
 
 /// A fetched cover, at exactly `px`×`px`
@@ -165,13 +203,67 @@ mod tests {
     #[::core::prelude::v1::test]
     fn a_mosaic_puts_four_covers_in_a_grid() {
         let tile = |v: u8| Some(image::RgbaImage::from_pixel(5, 5, image::Rgba([v, v, v, 255])));
-        let m = super::mosaic(&[tile(10), tile(20), None, tile(90)], 9).unwrap();
+        let m = super::mosaic(&[tile(10), tile(20), tile(60), tile(90)], 9).unwrap();
         assert_eq!(m.dimensions(), (9, 9));
         assert_eq!(m.get_pixel(0, 0).0[0], 10);
-        assert_eq!(m.get_pixel(8, 0).0[0], 20);
-        assert_eq!(m.get_pixel(0, 8).0[0], 40, "a tile that didn't load stays dark");
+        assert_eq!(m.get_pixel(8, 0).0[0], 20, "the second cover is top right, not under the first");
+        assert_eq!(m.get_pixel(0, 8).0[0], 60);
         assert_eq!(m.get_pixel(8, 8).0[0], 90);
+        assert!(super::mosaic(&[tile(10), tile(20), None, tile(90)], 9).is_none(), "no grid with a hole");
+        assert!(super::mosaic(&[tile(10), tile(20), tile(60)], 9).is_none());
         assert!(super::mosaic(&[None, None, None, None], 9).is_none());
+    }
+
+    /// A fake cover cache: each URL is a gray level; `"late:<v>"` arrives
+    /// from another thread after a while, `"fail"` never loads. Records what
+    /// was asked for.
+    fn fake_fetch(asked: std::sync::Arc<std::sync::Mutex<Vec<(String, u32)>>>) -> super::Fetch {
+        std::sync::Arc::new(move |art: &markify_core::Art, px: u32, done: super::Done| {
+            let markify_core::Art::Urls(urls) = art else { panic!("tiles are fetched one URL at a time") };
+            let url = urls[0].0.clone();
+            asked.lock().unwrap().push((url.clone(), px));
+            let gray = |v: &str| std::sync::Arc::new(image::RgbaImage::from_pixel(px, px, image::Rgba([v.parse().unwrap(), 0, 0, 255])));
+            if url == "fail" {
+                done(None);
+                None
+            } else if let Some(v) = url.strip_prefix("late:") {
+                let img = gray(v);
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    done(Some(img));
+                });
+                None
+            } else {
+                Some(gray(&url))
+            }
+        })
+    }
+
+    fn urls(of: &[&str]) -> Vec<String> {
+        of.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_mosaic_waits_for_a_cover_that_arrives_late() {
+        let asked = Default::default();
+        let m = futures::executor::block_on(super::compose_mosaic(fake_fetch(asked), urls(&["10", "late:20", "60", "late:90"]), 64)).unwrap();
+        assert_eq!(m.dimensions(), (64, 64));
+        let at = |x, y| m.get_pixel(x, y).0[0];
+        assert_eq!((at(0, 0), at(63, 0), at(0, 63), at(63, 63)), (10, 20, 60, 90), "every cover in its quadrant");
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_mosaic_with_a_cover_that_fails_shows_the_first_cover_whole() {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let m = futures::executor::block_on(super::compose_mosaic(fake_fetch(asked.clone()), urls(&["fail", "late:20", "60", "fail"]), 64)).unwrap();
+        assert_eq!(m.dimensions(), (64, 64));
+        assert!(m.pixels().all(|p| p.0[0] == 20), "the first cover that loaded fills the square: no dark hole");
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked[..4].iter().map(|(_, px)| *px).collect::<Vec<_>>(), [32; 4], "tiles come at half size");
+        assert_eq!(asked[4], ("late:20".to_string(), 64), "the stand-in is fetched at full size, not blown up");
+        // No cover at all: the slot's placeholder
+        let none = futures::executor::block_on(super::compose_mosaic(fake_fetch(Default::default()), urls(&["fail"; 4]), 64));
+        assert!(none.is_none());
     }
 
     #[::core::prelude::v1::test]
