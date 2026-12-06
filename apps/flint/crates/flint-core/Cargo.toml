@@ -8,6 +8,8 @@ edition.workspace = true
 kiln-core = { path = "../../../../crates/kiln-core" }
 # Kiln's retry policy (Gmail REST)
 kiln-net = { path = "../../../../crates/kiln-net" }
+# Kiln's SQLite plumbing (pragmas, migrations)
+kiln-sqlite = { path = "../../../../crates/kiln-sqlite" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

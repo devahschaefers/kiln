@@ -4019,6 +4019,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-sqlite"
+version = "0.1.0"
+dependencies = [
+ "kiln-core",
+ "rusqlite",
+]
+
+[[package]]
 name = "kiln-ui"
 version = "0.1.0"
 dependencies = [
@@ -4542,6 +4550,7 @@ name = "markify-library"
 version = "0.1.0"
 dependencies = [
  "kiln-core",
+ "kiln-sqlite",
  "log",
  "markify-library",
  "rusqlite",

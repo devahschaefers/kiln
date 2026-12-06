@@ -2259,6 +2259,7 @@ dependencies = [
  "futures",
  "kiln-core",
  "kiln-net",
+ "kiln-sqlite",
  "lettre",
  "log",
  "mail-builder",
@@ -4298,6 +4299,14 @@ name = "kiln-net"
 version = "0.1.0"
 dependencies = [
  "ureq",
+]
+
+[[package]]
+name = "kiln-sqlite"
+version = "0.1.0"
+dependencies = [
+ "kiln-core",
+ "rusqlite",
 ]
 
 [[package]]

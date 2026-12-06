@@ -211,60 +211,38 @@ const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
 /// The newest schema this build knows
 pub const SCHEMA_VERSION: i64 = 2;
 
-/// Switch to WAL (persistent: a file already in WAL mode needs nothing).
-///
-/// The switch needs an exclusive lock. When other connections are opening
-/// the same new file, SQLite answers `SQLITE_BUSY` at once instead of calling
-/// the busy handler (waiting could deadlock), so retry here with a short,
-/// growing pause, for as long as the busy timeout would have waited.
-fn enable_wal(conn: &Connection) -> Result<String> {
-    let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-    if mode.eq_ignore_ascii_case("wal") {
-        return Ok(mode);
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut pause = std::time::Duration::from_millis(1);
-    loop {
-        match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
-            Err(rusqlite::Error::SqliteFailure(e, _))
-                if e.code == rusqlite::ErrorCode::DatabaseBusy
-                    && std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(pause);
-                pause = (pause * 2).min(std::time::Duration::from_millis(50));
-            }
-            other => return Ok(other?),
-        }
-    }
-}
-
-pub(crate) fn configure(conn: &Connection, file_backed: bool) -> Result<()> {
-    // First: switching to WAL and migrating both need locks that another
-    // connection (another thread opening the same new file) may hold briefly
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    if file_backed {
-        // WAL: the UI reads while sync writes
-        let mode = enable_wal(conn)?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            log::warn!("library: journal_mode is {mode}, not WAL");
-        }
+/// Markify's pragmas, every one spelled out
+pub(crate) fn options() -> kiln_sqlite::Options {
+    kiln_sqlite::Options {
+        // First: switching to WAL and migrating both need locks that another
+        // connection (another thread opening the same new file) may hold briefly
+        busy_timeout: std::time::Duration::from_secs(5),
+        // WAL: the UI reads while sync writes. Switching needs an exclusive
+        // lock, which another thread opening the same new file may hold:
+        // SQLite answers SQLITE_BUSY at once (waiting could deadlock), so
+        // retry with a short, growing pause for as long as the busy timeout
+        wal: kiln_sqlite::Wal::Retry,
         // NORMAL is durable enough in WAL mode (a power cut can lose the last
         // commits, never corrupt). Checkpoints are the expensive part on slow
         // disks: let the log grow to ~32 MB during a sync, truncate it after.
-        conn.execute_batch(
-            "PRAGMA synchronous = NORMAL;
-             PRAGMA wal_autocheckpoint = 8000;
-             PRAGMA journal_size_limit = 67108864;",
-        )?;
+        synchronous: Some(kiln_sqlite::Synchronous::Normal),
+        wal_autocheckpoint: Some(8000),
+        journal_size_limit: Some(67108864),
+        foreign_keys: true,
+        temp_store_memory: true,
+        cache_kib: Some(32000),
+        statement_cache: Some(128),
+        query_only: false,
+        // Best effort: a folder that can't be made fails the open itself
+        create_parent_dir: true,
     }
-    conn.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -32000;",
-    )?;
-    conn.set_prepared_statement_cache_capacity(128);
+}
 
-    Ok(())
+/// Say so when the file system refused WAL
+pub(crate) fn warn_unless_wal(done: &kiln_sqlite::Configured) {
+    if let Some(mode) = done.journal_mode.as_deref().filter(|m| !m.eq_ignore_ascii_case("wal")) {
+        log::warn!("library: journal_mode is {mode}, not WAL");
+    }
 }
 
 /// The applied schema version, without taking a write lock (0 for a new file)

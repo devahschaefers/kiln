@@ -457,10 +457,37 @@ fn foreign_key_violations(c: &Connection) -> Result<i64> {
     Ok(n)
 }
 
-fn configure(c: &Connection) -> Result<()> {
-    c.busy_timeout(BUSY_TIMEOUT)?;
-    c.execute_batch("PRAGMA foreign_keys = ON")?;
-    Ok(())
+/// The writer's pragmas, every one spelled out. `synchronous` stays
+/// SQLite's own (FULL): mail is not to be lost to a power cut.
+fn writer_options() -> kiln_sqlite::Options {
+    kiln_sqlite::Options {
+        busy_timeout: BUSY_TIMEOUT,
+        // Once; the writer opens before any reader exists
+        wal: kiln_sqlite::Wal::Set,
+        synchronous: None,
+        wal_autocheckpoint: None,
+        // Big write bursts (migrations, the compactor) grow the WAL; this
+        // truncates it back after each checkpoint
+        journal_size_limit: Some(67108864),
+        foreign_keys: true,
+        temp_store_memory: false,
+        cache_kib: None,
+        statement_cache: None,
+        query_only: false,
+        // Store::open_with makes the folder (and reports a failure)
+        create_parent_dir: false,
+    }
+}
+
+/// A reader: the busy timeout and foreign keys, read-only; the journal is
+/// the writer's business
+fn reader_options() -> kiln_sqlite::Options {
+    kiln_sqlite::Options {
+        wal: kiln_sqlite::Wal::Off,
+        journal_size_limit: None,
+        query_only: true,
+        ..writer_options()
+    }
 }
 
 /// The store: one writer, pooled readers, the clock, and the token sealer
@@ -476,11 +503,7 @@ impl Db {
     /// Open (or create) the store and bring it to the current schema
     pub fn open(path: &Path, clock: Arc<dyn Clock>, secrets: Arc<dyn SecretBox>) -> Result<Db> {
         let mut c = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-        configure(&c)?;
-        let _: String = c.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
-        // Big write bursts (migrations, the compactor) grow the WAL; this
-        // truncates it back after each checkpoint
-        let _: i64 = c.query_row("PRAGMA journal_size_limit = 67108864", [], |r| r.get(0))?;
+        kiln_sqlite::configure(&c, &writer_options(), true)?;
         let version: String = c.query_row("SELECT sqlite_version()", [], |r| r.get(0))?;
         assert_sqlite_version(&version)?;
         let current = pragma_i64(&c, "user_version")?;
@@ -567,8 +590,7 @@ impl Db {
 
     fn open_reader(&self) -> Result<Connection> {
         let c = Connection::open(&self.path)?;
-        configure(&c)?;
-        c.execute_batch("PRAGMA query_only = 1")?;
+        kiln_sqlite::configure(&c, &reader_options(), true)?;
         Ok(c)
     }
 
