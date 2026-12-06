@@ -3,8 +3,10 @@
 //!
 //! - `MARKIFY_FRAME_STATS=1` logs, every two seconds that had frames, how
 //!   many frames the window drew, the CPU time each took from the app's
-//!   `render()` to the end of its paint (p50 / p95 / max), and the gaps
-//!   between frames while frames came back to back.
+//!   `render()` to the end of its paint (p50 / p95 / max), how much of
+//!   that was `render()` itself (building the elements; the rest is
+//!   layout, prepaint and paint), and the gaps between frames while frames
+//!   came back to back.
 //! - The `scrollbench[:<pt per frame>]` step of `MARKIFY_OPEN` scrolls the
 //!   page from top to bottom and back, drawing each frame itself and timing
 //!   the whole of `Window::draw` (see [`scroll_bench`]).
@@ -25,6 +27,8 @@ struct Stats {
     window_started: Option<Instant>,
     /// render() to the end of paint, ms
     frames: Vec<f32>,
+    /// render() alone (building the elements), ms
+    renders: Vec<f32>,
     /// From one frame's end to the next's, while busy, ms
     gaps: Vec<f32>,
 }
@@ -47,11 +51,18 @@ pub fn render_started() {
 }
 
 /// An element to put last in the window's tree: its paint marks the
-/// frame's end. `None` unless `MARKIFY_FRAME_STATS` is set.
+/// frame's end (and asking for it, render()'s). `None` unless
+/// `MARKIFY_FRAME_STATS` is set.
 pub fn probe() -> Option<AnyElement> {
     if !enabled() {
         return None;
     }
+    STATS.with(|s| {
+        let mut s = s.borrow_mut();
+        if let Some(start) = s.render_started {
+            s.renders.push(ms(start.elapsed()));
+        }
+    });
     Some(
         canvas(|_, _, _| {}, |_, _, _, _| painted())
             .absolute()
@@ -76,13 +87,15 @@ fn painted() {
         let began = *s.window_started.get_or_insert(now);
         if now - began >= REPORT_EVERY {
             log::info!(
-                "frame stats: {} frames in {:.1} s, cpu {}, gaps {}",
+                "frame stats: {} frames in {:.1} s, cpu {}, of which render() {}, gaps {}",
                 s.frames.len(),
                 (now - began).as_secs_f32(),
                 summary(&mut s.frames),
+                summary(&mut s.renders),
                 summary(&mut s.gaps),
             );
             s.frames.clear();
+            s.renders.clear();
             s.gaps.clear();
             s.window_started = None;
         }

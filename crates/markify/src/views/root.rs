@@ -215,8 +215,10 @@ pub struct RowWindow {
     pub n: usize,
 }
 
-/// How far past the view rows are still built, in points
-const ROW_OVERSCAN: f32 = 600.;
+/// How far past the view rows are still built, in points. Every frame
+/// builds its rows afresh, so this only has to cover small slips (a new
+/// row's first frame is no costlier than any other)
+const ROW_OVERSCAN: f32 = 200.;
 
 impl RowWindow {
     /// Whether the rows built cover what's on screen now (after layout,
@@ -487,7 +489,10 @@ impl MarkifyApp {
         if view_h <= 0. {
             view_h = f32::from(self.viewport.height);
         }
+        // Layout clamps a scroll past the end (the last frame said where that is)
+        let max = f32::from(self.scroll.max_offset().y);
         let y = -f32::from(self.scroll.offset().y);
+        let y = if max > 0. { y.min(max) } else { y };
         // Where the first row sat in the last frame, if that frame laid out
         // this page's rows
         let same = self.rows_laid_out.as_ref().is_some_and(|(route, k)| *route == self.route && *k == n);
