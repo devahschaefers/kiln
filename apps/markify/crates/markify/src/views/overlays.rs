@@ -81,7 +81,10 @@ impl MarkifyApp {
                 .px(px(12.))
                 .flex()
                 .justify_center()
-                .child(
+                // Each new toast rises into place as it fades in, so a quick
+                // run of them reads as a run (`AppearLook` in the theme)
+                .child(kiln_ui::Appear::new(
+                    ("toast-in", seq),
                     pill()
                         .max_w(px(560.))
                         .occlude()
@@ -114,13 +117,8 @@ impl MarkifyApp {
                                 })),
                             ))
                         })
-                        .when(action == ToastAction::None, |d| d.pr(px(18.)))
-                        // Each new toast rises 8 pt into place as it fades in,
-                        // so a quick run of them reads as a run
-                        .with_animation(("toast-in", seq), Animation::new(std::time::Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| {
-                            d.relative().top(px(8. * (1. - t))).opacity(t)
-                        }),
-                )
+                        .when(action == ToastAction::None, |d| d.pr(px(18.))),
+                ))
                 .into_any_element(),
         )
     }

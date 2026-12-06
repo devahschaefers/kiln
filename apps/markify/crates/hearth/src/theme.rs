@@ -100,7 +100,7 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
     use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
-    use kiln_ui::{ButtonLook, ButtonLooks, KeyHintLook, PopoverLook, TooltipLook};
+    use kiln_ui::{AppearLook, ButtonLook, ButtonLooks, Easing, KeyHintLook, PopoverLook, ToastLook, TooltipLook};
     let palette = Palette {
         surface: h(BG),
         raised: h(PANEL),
@@ -314,6 +314,21 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         text: Slot::Set(12.),
         paint: Paint { bg: Slot::Set(h(POPOVER)), fg: Slot::Set(h(BODY)), border: Slot::Set(h(EDGE)), icon: Slot::Inherit },
     });
+    // pill (the toast, the selection bar): a raised row with a hairline,
+    // today's values exactly
+    t.set_look(ToastLook {
+        gap: Slot::Set(12.),
+        radius: Slot::Set(20.),
+        border_w: Slot::Set(1.),
+        pad_y: Slot::Set(8.),
+        pad_l: Slot::Set(18.),
+        pad_r: Slot::Set(8.),
+        text: Slot::Set(13.),
+        paint: Paint { bg: Slot::Set(h(HOVER_STRONG)), fg: Slot::Set(h(STRONG)), border: Slot::Set(h(EDGE)), icon: Slot::Inherit },
+        shadow: Slot::Set(t.elevation.toast),
+    });
+    // The toast's entrance: it rises 8 pt into place as it fades in
+    t.set_look(AppearLook { duration_ms: Slot::Set(180), rise: Slot::Set(8.), easing: Slot::Set(Easing::EaseOutQuint) });
     t
 }
 
