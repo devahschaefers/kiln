@@ -3,59 +3,48 @@
 //! the views goes through this `px`, which shadows GPUI's own `px` by being
 //! imported explicitly. Window chrome (traffic lights, minimum size) stays put.
 //!
-//! The one rule: views lay out in zoomed points. Anything worked out from
-//! the window's size divides it by [`zoom`] first, and everything is drawn
-//! through [`px`]. A zoomed window is a smaller window.
+//! Views lay out in zoomed points: anything worked out from the window's
+//! size divides it by [`zoom`] first, and everything is drawn through
+//! [`px`].
 //!
-//! The zoom chosen (with ⌘ +/−) is kept as chosen, but what is applied is
-//! only as much of it as the window can carry: the window, in zoomed points,
-//! never gets smaller than the smallest window the app allows
-//! ([`MIN_WINDOW`]). Every layout is designed down to that size and no
-//! further, so at 300% a 1440×900 window draws at 150% (still 960×600
-//! points), and the full 300% comes once the window is 2700×1800. Below it
-//! nothing could hold together: a sidebar, a page and the bar in 480×300.
+//! The zoom chosen applies in full, 50–300%, so text, rows and tiles keep
+//! growing. Some fixed pieces of the frame (the sidebar, the bar, the queue
+//! panel) would otherwise eat the window at a high zoom, so each of those is
+//! drawn at a zoom of its own, [`capped`] by how much of the window it may
+//! take, inside [`scoped`]. Such a piece keeps its proportions; it just
+//! stops growing.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// The smallest window the app allows, in points (also its minimum size)
+/// The smallest window the app allows, in window points (its minimum size)
 pub const MIN_WINDOW: (f32, f32) = (900., 600.);
 
 /// Chromium's zoom steps, 50%–300%
 pub const STEPS: [f32; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 static ZOOM: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
-/// The most zoom the window can carry (see [`fit`]); infinite until the
-/// window says how big it is
-static FIT: AtomicU32 = AtomicU32::new(0x7f80_0000); // f32::INFINITY
+/// The window's size in window points, as last rendered (the minimum
+/// window until the first frame says otherwise)
+static WINDOW_W: AtomicU32 = AtomicU32::new(0x4461_0000); // 900.0f32
+static WINDOW_H: AtomicU32 = AtomicU32::new(0x4416_0000); // 600.0f32
+/// Device pixels per window point
+static SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
 
-/// The zoom applied: the one chosen, as far as the window can carry it
-pub fn zoom() -> f32 {
-    applied(chosen(), f32::from_bits(FIT.load(Ordering::Relaxed)))
+thread_local! {
+    /// The zoom of the piece being built, while one is (see [`scoped`])
+    static SCOPED: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
-/// The zoom chosen with ⌘ + / −, whether or not the window can carry it
+/// The zoom sizes are drawn at: the one chosen, or inside [`scoped`] the
+/// piece's own
+pub fn zoom() -> f32 {
+    SCOPED.with(|s| s.get()).unwrap_or_else(chosen)
+}
+
+/// The zoom chosen with ⌘ + / −
 pub fn chosen() -> f32 {
     f32::from_bits(ZOOM.load(Ordering::Relaxed))
-}
-
-/// The most zoom a window `w`×`h` points can carry: as much as keeps it at
-/// least [`MIN_WINDOW`] in zoomed points, and never less than 100% (a
-/// window the minimum size, or one the platform made smaller, isn't
-/// zoomed out to make up for it)
-pub fn fit(w: f32, h: f32) -> f32 {
-    (w / MIN_WINDOW.0).min(h / MIN_WINDOW.1).max(1.0)
-}
-
-/// What `chosen` comes to in a window that can carry `fit`. Zooming out is
-/// always applied in full.
-pub fn applied(chosen: f32, fit: f32) -> f32 {
-    chosen.min(fit)
-}
-
-/// The window's size, in (unzoomed) points: call on every frame, before
-/// anything is laid out
-pub fn set_window(w: f32, h: f32) {
-    FIT.store(fit(w, h).to_bits(), Ordering::Relaxed);
 }
 
 /// Snap to the nearest step and apply; returns what was applied
@@ -69,19 +58,63 @@ pub fn set_zoom(value: f32) -> f32 {
     snapped
 }
 
-/// One step in or out from the current zoom. Out goes a step below what
-/// is applied, not below what was chosen, so it always shows.
+/// One step in or out from the current zoom
 pub fn step(direction: i32) -> f32 {
-    set_zoom(next_step(chosen(), zoom(), direction))
+    let current = chosen();
+    let ix = STEPS.iter().position(|s| (s - current).abs() < 0.001).unwrap_or(5) as i32;
+    let next = (ix + direction).clamp(0, STEPS.len() as i32 - 1) as usize;
+    set_zoom(STEPS[next])
 }
 
-fn next_step(chosen: f32, applied: f32, direction: i32) -> f32 {
-    if direction < 0 && applied < chosen - 0.001 {
-        return STEPS.iter().copied().rev().find(|s| *s < applied - 0.001).unwrap_or(STEPS[0]);
+/// The window's size, in window points, and its device pixels per point:
+/// call on every frame, before anything is laid out
+pub fn set_window(w: f32, h: f32, scale: f32) {
+    WINDOW_W.store(w.to_bits(), Ordering::Relaxed);
+    WINDOW_H.store(h.to_bits(), Ordering::Relaxed);
+    SCALE.store(scale.to_bits(), Ordering::Relaxed);
+}
+
+/// Device pixels per window point (GPUI rounds every length to these)
+pub fn scale() -> f32 {
+    f32::from_bits(SCALE.load(Ordering::Relaxed))
+}
+
+/// The window's size in window points
+pub fn window() -> (f32, f32) {
+    (f32::from_bits(WINDOW_W.load(Ordering::Relaxed)), f32::from_bits(WINDOW_H.load(Ordering::Relaxed)))
+}
+
+/// The zoom for a piece `size` window points across at 100% that may take
+/// at most `most` window points: the chosen zoom, as far as that allows.
+/// Never below 100% on account of the cap (a piece already larger than its
+/// share at 100% stays as it is), and zooming out always applies.
+pub fn capped(size: f32, most: f32) -> f32 {
+    cap(chosen(), size, most)
+}
+
+/// [`capped`] for a given zoom
+pub fn cap(zoom: f32, size: f32, most: f32) -> f32 {
+    if zoom <= 1.0 {
+        zoom
+    } else {
+        zoom.min((most / size).max(1.0))
     }
-    let ix = STEPS.iter().position(|s| (s - chosen).abs() < 0.001).unwrap_or(5) as i32;
-    let next = (ix + direction).clamp(0, STEPS.len() as i32 - 1) as usize;
-    STEPS[next]
+}
+
+/// Build a piece of the interface at zoom `z`: every [`px`] inside comes
+/// out at that zoom. Sizes are worked out as elements are built, so this
+/// covers a render function, not listeners that run later.
+pub fn scoped<R>(z: f32, build: impl FnOnce() -> R) -> R {
+    let before = SCOPED.with(|s| s.replace(Some(z)));
+    let out = build();
+    SCOPED.with(|s| s.set(before));
+    out
+}
+
+/// Logical pixels at the current zoom
+#[inline]
+pub fn px(value: f32) -> gpui_kit::Pixels {
+    gpui_kit::px(value * zoom())
 }
 
 /// Room kept for the window's own chrome (the traffic lights, the band
@@ -90,12 +123,6 @@ fn next_step(chosen: f32, applied: f32, direction: i32) -> f32 {
 #[inline]
 pub fn chrome(value: f32) -> gpui_kit::Pixels {
     gpui_kit::px(value * zoom().max(1.0))
-}
-
-/// Logical pixels at the current zoom
-#[inline]
-pub fn px(value: f32) -> gpui_kit::Pixels {
-    gpui_kit::px(value * zoom())
 }
 
 #[cfg(test)]
@@ -111,32 +138,25 @@ mod tests {
     }
 
     #[test]
-    fn the_window_carries_only_so_much_zoom() {
+    fn a_capped_piece_stops_growing_at_its_share() {
+        use super::cap;
+        // A 232 pt sidebar allowed 20% of a 1440 window: 288 pt, so 124%
+        assert!((cap(3.0, 232., 288.) - 288. / 232.).abs() < 1e-5);
+        // Under the cap the zoom applies as chosen
+        assert_eq!(cap(1.1, 232., 288.), 1.1);
+        // At 100% and zoomed out, nothing changes
+        assert_eq!(cap(1.0, 232., 100.), 1.0);
+        assert_eq!(cap(0.5, 232., 100.), 0.5);
+        // A piece already past its share at 100% doesn't shrink for it
+        assert_eq!(cap(3.0, 232., 180.), 1.0);
+    }
+
+    #[test]
+    fn a_scoped_piece_draws_at_its_own_zoom() {
         use super::*;
-        // A 1440×900 window stays at least 900×600 zoomed points
-        assert_eq!(fit(1440., 900.), 1.5);
-        assert_eq!(applied(3.0, fit(1440., 900.)), 1.5);
-        assert_eq!(applied(1.25, fit(1440., 900.)), 1.25);
-        // A large one takes all of it, and zooming out always applies
-        assert_eq!(applied(3.0, fit(2700., 1800.)), 3.0);
-        assert_eq!(applied(0.5, fit(900., 600.)), 0.5);
-        // The smallest window is never zoomed out to make up
-        assert_eq!(fit(900., 600.), 1.0);
-        assert_eq!(fit(700., 500.), 1.0);
-        // Portrait: the width decides
-        assert_eq!(fit(900., 1400.), 1.0);
-        assert_eq!(fit(1350., 2400.), 1.5);
-        // Every applied zoom leaves the window at least the minimum
-        for (w, h) in [(900., 600.), (1440., 900.), (1280., 2000.), (2560., 1440.), (3000., 700.)] {
-            for z in STEPS {
-                let a = applied(z, fit(w, h));
-                assert!(a <= 1.0 || (w / a >= MIN_WINDOW.0 - 0.01 && h / a >= MIN_WINDOW.1 - 0.01), "{w}×{h} at {z}");
-            }
-        }
-        // Out from a zoom the window can't carry: one step below what shows
-        assert_eq!(next_step(3.0, 1.5, -1), 1.25);
-        assert_eq!(next_step(3.0, 1.6, -1), 1.5);
-        assert_eq!(next_step(1.25, 1.25, -1), 1.1);
-        assert_eq!(next_step(1.25, 1.25, 1), 1.5);
+        let inner = scoped(1.25, || (zoom(), scoped(2.0, zoom), zoom()));
+        assert_eq!(inner, (1.25, 2.0, 1.25));
+        // (the chosen zoom is shared with the other tests: check the scope)
+        assert!(SCOPED.with(|s| s.get()).is_none(), "restored after");
     }
 }

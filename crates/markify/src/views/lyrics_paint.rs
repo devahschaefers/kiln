@@ -67,8 +67,8 @@ const LIFT: [(f32, f32); 3] = [(0.0, 0.010), (0.85, -0.017), (1.0, -0.006)];
 /// A held word's letters rise this much further
 const HELD_LIFT: f32 = 1.9;
 /// The text dissolves over this much at the top and bottom of the page.
-/// These, like every length here, are zoomed points: [`Frame::zoom`] takes
-/// them to the window's.
+/// These, like the bar they clear, grow with [`Frame::chrome`]; the text's
+/// own lengths with [`Frame::zoom`].
 const FADE_TOP: f32 = 72.0;
 const FADE_BOTTOM: f32 = 140.0;
 /// With the now-playing bar showing, the text is gone this far above the
@@ -140,8 +140,10 @@ struct Frame {
     glow: Hsla,
     /// Device pixels per point
     scale: f32,
-    /// Window points per zoomed point (the page's [`layout::Page::zoom`])
+    /// The zoom the words are set at (the page's [`layout::Page::zoom`])
     zoom: f32,
+    /// The zoom of the bar and the close button
+    chrome: f32,
 }
 
 /// Paint the page into `bounds` and remember where each line landed
@@ -164,6 +166,7 @@ pub fn page(view: &mut LyricsView, lyrics: &Lyrics, bounds: Bounds<Pixels>, hitb
         glow: view.glow_color(),
         scale: window.scale_factor(),
         zoom: page.zoom,
+        chrome: super::chrome_zoom(),
     };
     let user = view.user_offset();
     view.hits.clear();
@@ -237,7 +240,7 @@ fn credit(lyrics: &Lyrics) -> SharedString {
 /// toward the top and bottom of the page, and clears the now-playing bar
 /// while that is showing. The ground is left alone.
 fn edge(frame: &Frame, top: f32, bottom: f32) -> f32 {
-    let z = frame.zoom;
+    let z = frame.chrome;
     let floor = frame.top + frame.height - BAR_ZONE * z * frame.bar;
     smoothstep(0.0, FADE_TOP * z, top - frame.top + 14.0 * z) * (1.0 - smoothstep(floor - FADE_BOTTOM * z, floor, bottom - 6.0 * z))
 }

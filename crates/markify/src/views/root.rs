@@ -25,12 +25,68 @@ const QUEUE_GLYPH: f32 = 16.;
 /// Side padding of every page
 pub const PAGE_X: f32 = 40.;
 
+/// How much of the window the frame's fixed pieces may take before they
+/// stop growing with zoom (see `hearth::zoom`): the sidebar and the queue
+/// panel a share of its width, the bar a share of its height, a page's side
+/// padding a share of its width
+const SIDEBAR_SHARE: f32 = 0.2;
+const QUEUE_SHARE: f32 = 0.35;
+const BAR_SHARE: f32 = 0.12;
+const PAGE_X_SHARE: f32 = 0.04;
+/// A page narrower than this many zoomed points with the queue beside it
+/// gets the queue over it instead (at 100% the narrowest window, 900 pt,
+/// still has 248 beside it)
+const PAGE_MIN: f32 = 240.;
+
+/// Where the frame's fixed pieces stand at a zoom, in a window `w`×`h`
+/// window points. Each piece draws at its own zoom (`hearth::zoom::scoped`)
+/// and takes the window points given here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameLayout {
+    pub sidebar_zoom: f32,
+    pub queue_zoom: f32,
+    pub bar_zoom: f32,
+    /// Widths and the bar's height, in window points
+    pub sidebar: f32,
+    pub queue: f32,
+    pub bar: f32,
+    /// A page's padding on each side, in window points
+    pub page_x: f32,
+    /// The queue panel lies over the page instead of beside it
+    pub queue_over: bool,
+    /// The page's content width, in zoomed points
+    pub content: f32,
+}
+
+pub fn frame_layout(w: f32, h: f32, zoom: f32, queue_open: bool) -> FrameLayout {
+    use hearth::zoom::{cap, MIN_WINDOW};
+    let sidebar_zoom = cap(zoom, SIDEBAR, w * SIDEBAR_SHARE);
+    let queue_zoom = cap(zoom, QUEUE_PANEL, w * QUEUE_SHARE);
+    // The bar's row needs the smallest window's width at 100%
+    let bar_zoom = cap(zoom, BAR_HEIGHT, h * BAR_SHARE).min(cap(zoom, MIN_WINDOW.0, w));
+    let page_x = PAGE_X * cap(zoom, PAGE_X, w * PAGE_X_SHARE);
+    let (sidebar, queue) = (SIDEBAR * sidebar_zoom, QUEUE_PANEL * queue_zoom);
+    let page = |beside: f32| (w - sidebar - beside - 2. * page_x) / zoom;
+    let queue_over = queue_open && page(queue) < PAGE_MIN;
+    let content = page(if queue_open && !queue_over { queue } else { 0. });
+    FrameLayout { sidebar_zoom, queue_zoom, bar_zoom, sidebar, queue, bar: BAR_HEIGHT * bar_zoom, page_x, queue_over, content }
+}
+
+/// `n` rows `h` zoomed points tall, built one by one, take this many window
+/// points: each row's height is rounded to device pixels (`scale` of them
+/// to a point) on its own, so a spacer standing in for them is too
+pub fn rows_height(h: f32, n: usize, zoom: f32, scale: f32) -> f32 {
+    n as f32 * (h * zoom * scale).round() / scale
+}
+
 impl Render for MarkifyApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_stats::render_started();
         self.viewport = window.viewport_size();
-        // Before anything is laid out: how much zoom this window carries
-        hearth::zoom::set_window(self.viewport.width.into(), self.viewport.height.into());
+        // Before anything is laid out: what the capped pieces of the frame
+        // measure their share against
+        hearth::zoom::set_window(self.viewport.width.into(), self.viewport.height.into(), window.scale_factor());
+        let frame = self.frame();
         self.drop_hidden_focus(window, cx);
         if self.dev_open.is_some() {
             self.dev_open_pending(window, cx);
@@ -51,13 +107,16 @@ impl Render for MarkifyApp {
         } else if self.lyrics_open {
             div().flex_1().min_h_0().child(self.render_lyrics(window, cx)).into_any_element()
         } else {
-            let sidebar = self.render_sidebar(cx);
+            let sidebar = hearth::zoom::scoped(frame.sidebar_zoom, || self.render_sidebar(cx));
             let page = self.render_page(window, cx);
             let mini_t = self.mini_header_t();
-            let queue = self.queue_open.then(|| self.render_queue(cx));
+            let queue = self.queue_open.then(|| hearth::zoom::scoped(frame.queue_zoom, || self.render_queue(cx)));
+            // Where the page would be too narrow beside it, the queue lies over it
+            let queue = queue.map(|q| if frame.queue_over { div().absolute().top_0().bottom_0().right_0().bg(c(BG)).child(q).into_any_element() } else { q });
             let selection = self.render_selection_bar(cx);
             page_toast_bottom = Some(if selection.is_some() { 16. + 46. + 10. } else { 16. });
             div()
+                .relative()
                 .flex()
                 .flex_1()
                 .min_h_0()
@@ -99,11 +158,11 @@ impl Render for MarkifyApp {
                 .children(queue)
                 .into_any_element()
         };
-        let bar = self.render_bar(cx);
+        let bar = hearth::zoom::scoped(frame.bar_zoom, || self.render_bar(cx));
         // Over lyrics the bar floats on the page and fades while idle (views/lyrics.rs)
         let bar = if self.lyrics_open { self.immersive_bar(bar, cx) } else { bar };
         // And their close button, fading with it
-        let lyrics_close = if self.lyrics_open { self.lyrics_close(cx) } else { None };
+        let lyrics_close = if self.lyrics_open { hearth::zoom::scoped(frame.bar_zoom, || self.lyrics_close(cx)) } else { None };
         // The wash follows the page, crossfading; a loading page keeps the
         // last one until the new page knows its color
         if !matches!(self.page, Page::Loading) || self.lyrics_open {
@@ -119,12 +178,13 @@ impl Render for MarkifyApp {
         // (and the selection bar) over pages and lyrics; over Now Playing,
         // near the window's foot
         let np_open = self.now_playing_open(cx);
+        let zoom = hearth::zoom::chosen();
         let toast = if np_open {
             self.render_toast(24., cx)
         } else if self.lyrics_open {
-            self.render_toast(BAR_HEIGHT + 16., cx)
+            self.render_toast(frame.bar / zoom + 16., cx)
         } else {
-            page_toast_bottom.and_then(|b| self.render_toast(BAR_HEIGHT + b, cx))
+            page_toast_bottom.and_then(|b| self.render_toast(frame.bar / zoom + b, cx))
         };
         let menu = self.render_context_menu(cx);
         let palette = self.render_palette(cx);
@@ -233,7 +293,8 @@ impl RowWindow {
         let view = scroll.bounds();
         let Some(first) = scroll.bounds_for_item(rows_start) else { return true };
         let top = f32::from(first.top() - view.top());
-        let need = row_range(self.n, f32::from(hearth::px(self.row_h)), 0., -f32::from(scroll.offset().y), f32::from(view.size.height), Some(top), None, None);
+        let h = rows_height(self.row_h, 1, hearth::zoom::zoom(), hearth::zoom::scale());
+        let need = row_range(self.n, h, 0., -f32::from(scroll.offset().y), f32::from(view.size.height), Some(top), None, None);
         need.is_empty() || (self.rows.start <= need.start && need.end <= self.rows.end)
     }
 
@@ -308,7 +369,7 @@ impl MarkifyApp {
             div()
                 .absolute()
                 .top(px(12.))
-                .left(px(SIDEBAR + PAGE_X - 6.))
+                .left(gpui_kit::px(self.frame().sidebar + self.frame().page_x) - px(6.))
                 .flex()
                 .gap(px(2.))
                 .child(arrow("nav-back", "icons/chevron-left.svg", back, "Back  ⌘[").on_click(cx.listener(|this, _, _, cx| this.go_back(cx))))
@@ -407,13 +468,17 @@ impl MarkifyApp {
         let rows_start = self.rows_start;
         // The wash is drawn behind the whole window (sidebar too), see render
         self.page_tint = tint;
-        let pad = |el: AnyElement| div().px(px(PAGE_X)).child(el).into_any_element();
+        let page_x = gpui_kit::px(self.frame().page_x);
+        let pad = |el: AnyElement| div().px(page_x).child(el).into_any_element();
+        // A run of rows not built: as tall as the rows would have been
+        let (zoom, scale) = (hearth::zoom::zoom(), hearth::zoom::scale());
+        let spacer = |row_h: f32, run: usize| div().h(gpui_kit::px(rows_height(row_h, run, zoom, scale))).into_any_element();
         let mut children: Vec<AnyElement> = Vec::new();
         // The band above the page (back and forward float over it, see render)
         children.push(div().h(hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP)).into_any_element());
         for (i, el) in header.into_iter().enumerate() {
             if i == 0 {
-                children.push(div().px(px(PAGE_X)).child(el).into_any_element());
+                children.push(div().px(page_x).child(el).into_any_element());
             } else {
                 children.push(pad(el));
             }
@@ -431,7 +496,7 @@ impl MarkifyApp {
                 for (i, el) in rows.into_iter().enumerate() {
                     if w.keeps(i, self.sel.cursor) {
                         if run > 0 {
-                            children.push(div().h(px(w.row_h * run as f32)).into_any_element());
+                            children.push(spacer(w.row_h, run));
                             run = 0;
                         }
                         row_child.push(children.len());
@@ -442,7 +507,7 @@ impl MarkifyApp {
                     }
                 }
                 if run > 0 {
-                    children.push(div().h(px(w.row_h * run as f32)).into_any_element());
+                    children.push(spacer(w.row_h, run));
                 }
             }
         }
@@ -503,19 +568,20 @@ impl MarkifyApp {
         // this page's rows
         let same = self.rows_laid_out.as_ref().is_some_and(|(route, k)| *route == self.route && *k == n);
         let top = if same { self.scroll.bounds_for_item(self.rows_start).map(|b| f32::from(b.top() - view.top())) } else { None };
-        let (h, over) = (f32::from(hearth::px(row_h)), f32::from(hearth::px(ROW_OVERSCAN)));
+        let h = rows_height(row_h, 1, hearth::zoom::zoom(), hearth::zoom::scale());
+        let over = f32::from(hearth::px(ROW_OVERSCAN));
         let rows = row_range(n, h, over, y, view_h, top, self.reveal_row, self.scroll_row);
         self.row_window = Some(RowWindow { rows, row_h, n });
     }
 
-    /// The width a page's content gets
+    /// Where the frame's fixed pieces stand in this window
+    pub fn frame(&self) -> FrameLayout {
+        frame_layout(self.viewport.width.into(), self.viewport.height.into(), hearth::zoom::chosen(), self.queue_open)
+    }
+
+    /// The width a page's content gets, in zoomed points
     pub fn content_width(&self) -> f32 {
-        let zoom = hearth::zoom::zoom();
-        let mut w = f32::from(self.viewport.width) / zoom - SIDEBAR - 2. * PAGE_X;
-        if self.queue_open {
-            w -= QUEUE_PANEL;
-        }
-        w.max(300.)
+        self.frame().content.max(120.)
     }
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -547,7 +613,12 @@ impl MarkifyApp {
         let rows = self.sidebar_rows();
         let jump = self.sidebar_scroll_row.take();
         let mut row_child = vec![0];
-        let spacer = |run: usize| div().flex_none().h(px(SIDEBAR_PITCH * run as f32 - SIDEBAR_GAP)).into_any_element();
+        // `run` rows and the gaps between them, each rounded on its own
+        let (zoom, scale) = (hearth::zoom::zoom(), hearth::zoom::scale());
+        let spacer = |run: usize| {
+            let h = rows_height(SIDEBAR_PITCH - SIDEBAR_GAP, run, zoom, scale) + rows_height(SIDEBAR_GAP, run - 1, zoom, scale);
+            div().flex_none().h(gpui_kit::px(h)).into_any_element()
+        };
         let list: Vec<(usize, String, String, Art)> = self
             .library
             .playlists
@@ -692,7 +763,9 @@ impl MarkifyApp {
         let max = f32::from(self.sidebar_scroll.max_offset().y);
         let y = -f32::from(self.sidebar_scroll.offset().y);
         let y = if max > 0. { y.min(max) } else { y };
-        let (pitch, over) = (f32::from(hearth::px(SIDEBAR_PITCH)), f32::from(hearth::px(ROW_OVERSCAN)));
+        let (zoom, scale) = (hearth::zoom::zoom(), hearth::zoom::scale());
+        let pitch = rows_height(SIDEBAR_PITCH - SIDEBAR_GAP, 1, zoom, scale) + rows_height(SIDEBAR_GAP, 1, zoom, scale);
+        let over = f32::from(hearth::px(ROW_OVERSCAN));
         let mut rows = row_range(n, pitch, over, y, view_h, Some(0.), None, self.sidebar_scroll_row);
         rows.start = rows.start.max(1).min(rows.end.max(1));
         rows
@@ -1711,6 +1784,61 @@ pub fn bounds_probe(cell: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl 
 }
 
 #[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn at_100_percent_the_frame_is_as_drawn() {
+        for (w, h) in [(900., 600.), (1440., 900.), (900., 1400.), (2560., 1600.)] {
+            let f = frame_layout(w, h, 1.0, true);
+            assert_eq!((f.sidebar, f.queue, f.bar, f.page_x), (SIDEBAR, QUEUE_PANEL, BAR_HEIGHT, PAGE_X), "{w}×{h}");
+            assert!(!f.queue_over, "{w}×{h}: the queue beside the page");
+            assert_eq!(f.content, w - SIDEBAR - QUEUE_PANEL - 2. * PAGE_X);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn zoomed_in_the_frame_keeps_to_its_share() {
+        for (w, h) in [(900., 600.), (1440., 900.), (900., 1400.), (2560., 1600.)] {
+            let mut last = frame_layout(w, h, 1.0, false);
+            for zoom in hearth::zoom::STEPS.into_iter().filter(|z| *z > 1.0) {
+                let at = format!("{w}×{h} at {zoom}");
+                let f = frame_layout(w, h, zoom, true);
+                // Each piece grows with zoom until it reaches its share, never past
+                assert!(f.sidebar <= (w * 0.2).max(SIDEBAR) + 0.01 && f.sidebar >= last.sidebar, "{at}: sidebar {}", f.sidebar);
+                assert!(f.queue <= (w * 0.35).max(QUEUE_PANEL) + 0.01, "{at}: queue {}", f.queue);
+                assert!(f.bar <= (h * 0.12).max(BAR_HEIGHT) + 0.01 && f.bar >= last.bar, "{at}: bar {}", f.bar);
+                assert!(f.bar_zoom * hearth::zoom::MIN_WINDOW.0 <= w.max(hearth::zoom::MIN_WINDOW.0), "{at}: the bar's row is wider than the window");
+                // The queue lies over the page only where the page beside it
+                // would be too narrow
+                let beside = (w - f.sidebar - f.queue - 2. * f.page_x) / zoom;
+                assert_eq!(f.queue_over, beside < PAGE_MIN, "{at}");
+                let page = w - f.sidebar - 2. * f.page_x - if f.queue_over { 0. } else { f.queue };
+                assert!((page / zoom - f.content).abs() < 0.01 && page > 0., "{at}: page {page}");
+                if f.queue_over {
+                    assert!(f.queue < w - f.sidebar, "{at}: the queue covers the sidebar");
+                }
+                last = f;
+            }
+        }
+        // At 300% on a laptop's window the text is three times the size, but
+        // the sidebar and the bar aren't
+        let f = frame_layout(1440., 900., 3.0, false);
+        assert_eq!((f.sidebar, f.bar), (288., 108.));
+        assert!(f.content > 300.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_spacer_rounds_each_row_as_it_would_be_drawn() {
+        // 56 pt rows at 110% on a 2× screen: 123.2 device pixels, drawn as 123
+        assert_eq!(rows_height(56., 10, 1.1, 2.), 615.);
+        // At 100% it's what it always was
+        assert_eq!(rows_height(56., 10, 1.0, 2.), 560.);
+        assert_eq!(rows_height(36., 7, 1.0, 1.), 252.);
+    }
+}
+
+#[cfg(test)]
 mod row_window_tests {
     use super::row_range;
 
@@ -1807,6 +1935,41 @@ mod layout {
         lay_out(div().flex_none().size(px(28.6)).flex().flex_wrap().children(tiles).into_any_element());
         let (a, b) = (at(&probes[0]), at(&probes[1]));
         assert!(b.0 == a.0 && b.1 > a.1, "GPUI no longer wraps here ({a:?} {b:?}): the test's premise changed");
+    }
+
+    /// Where the element after `n` rows `h` tall (zoomed) lands in a list
+    /// with `gap` between its children: the rows built, or one spacer
+    fn after_rows(h: f32, n: usize, gap: f32, zoom: f32, spacer: bool) -> f32 {
+        let (probes, marker) = probed(1, || div().flex_none().h(gpui_kit::px(10.)));
+        let rows: Vec<AnyElement> = if spacer {
+            let tall = rows_height(h, n, zoom, 2.) + rows_height(gap, n - 1, zoom, 2.);
+            vec![div().flex_none().h(gpui_kit::px(tall)).into_any_element()]
+        } else {
+            (0..n).map(|_| div().flex_none().h(gpui_kit::px(h * zoom)).into_any_element()).collect()
+        };
+        lay_out(div().flex().flex_col().gap(gpui_kit::px(gap * zoom)).children(rows).children(marker).into_any_element());
+        at(&probes[0]).1
+    }
+
+    /// A run of rows that weren't built is one spacer; what follows it is
+    /// where it would be after the rows, at every zoom (each row's height
+    /// is rounded to device pixels on its own)
+    #[::core::prelude::v1::test]
+    fn a_spacer_is_as_tall_as_the_rows_it_stands_for() {
+        let mut drifted = false;
+        for zoom in hearth::zoom::STEPS {
+            // A page's rows, and the sidebar's (36 pt, 2 pt apart)
+            for (h, gap) in [(56., 0.), (64., 0.), (36., 2.)] {
+                let built = after_rows(h, 60, gap, zoom, false);
+                assert_eq!(after_rows(h, 60, gap, zoom, true), built, "{h} pt rows at {zoom}");
+                // What it was: the run's height, rounded once
+                let (probes, marker) = probed(1, || div().flex_none().h(gpui_kit::px(10.)));
+                let once = div().flex_none().h(gpui_kit::px((h * 60. + gap * 59.) * zoom));
+                lay_out(div().flex().flex_col().gap(gpui_kit::px(gap * zoom)).child(once).children(marker).into_any_element());
+                drifted |= at(&probes[0]).1 != built;
+            }
+        }
+        assert!(drifted, "a spacer rounded once no longer drifts: the test's premise changed");
     }
 
     /// A one-row shelf of `width / columns` cards stays one row
