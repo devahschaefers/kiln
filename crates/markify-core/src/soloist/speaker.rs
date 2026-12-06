@@ -106,6 +106,17 @@ fn status_of(shared: &Shared) -> SpeakerStatus {
     }
 }
 
+/// The Connect player's view of it
+impl crate::connect::player::Speaker for Speaker {
+    fn state(&self) -> crate::connect::player::SpeakerState {
+        let s = self.status();
+        crate::connect::player::SpeakerState { device_id: s.device_id, problem: s.problem, volume: s.volume }
+    }
+    fn set_volume(&mut self, volume: f32) {
+        Speaker::set_volume(self, volume);
+    }
+}
+
 impl Drop for Speaker {
     fn drop(&mut self) {
         self.shared.shut_down();
@@ -189,7 +200,8 @@ mod tests {
         wait("the starting volume", || mock.volume() == 50, || format!("{:?}", mock.commands()));
         s.set_volume(0.25);
         wait("the new volume", || mock.volume() == 25, || format!("{:?}", mock.commands()));
-        assert_eq!(s.status().volume, 0.25);
+        // Soloist's echo of it reaches the status a moment later
+        wait("the status", || s.status().volume == 0.25, || format!("{:?}", s.status()));
         // Changed from elsewhere: noted, not fought
         mock.volume_from_elsewhere(60);
         wait("noted", || s.status().volume == 0.6, || format!("{:?}", s.status()));

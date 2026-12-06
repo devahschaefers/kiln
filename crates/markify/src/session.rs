@@ -311,10 +311,21 @@ fn live_setup() -> Playback {
     playback_for(&engine::decide(engine::SoloistSetup::read()))
 }
 
-/// Markify's own speaker: Spotify Soloist, once it's set up
+/// Markify's own speaker: Spotify Soloist, once it's set up. It starts
+/// with the player (a silent, idle Connect device, as Spotify's desktop
+/// app is one) and plays only what Connect commands ask for.
 fn soloist_speaker() -> Option<MakeSpeaker> {
-    // TODO(connect-speaker): Soloist as a speaker lands with the slimmed tracker
-    None
+    use markify_core::live_player::Output;
+    use markify_core::soloist::{self, backend::SoloistOptions, process::ProcessConfig, speaker::Speaker};
+    if engine::decide(engine::SoloistSetup::read()).engine != Some(engine::Engine::Soloist) {
+        return None;
+    }
+    let bin = soloist::find_binary()?;
+    Some(Box::new(move |changed| {
+        let mut options = SoloistOptions::supervised(ProcessConfig::markify(bin));
+        options.volume = if Output::from_env() == Output::Device { 0.7 } else { 0.0 };
+        Box::new(Speaker::start(options, changed)) as Box<dyn markify_core::connect::player::Speaker>
+    }))
 }
 
 /// The engine's verdict as the UI's playback state

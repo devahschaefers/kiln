@@ -54,6 +54,9 @@ pub trait Speaker: Send {
 /// Builds the speaker; it calls `changed` when its state changes
 pub type MakeSpeaker = Box<dyn FnOnce(Box<dyn Fn() + Send + Sync>) -> Box<dyn Speaker> + Send>;
 
+/// How long a play waits for Markify's speaker to show in the cluster
+const REGISTER: Duration = Duration::from_secs(5);
+
 /// How long a command's guess at its effect shows before the cluster says
 const OPTIMISTIC: Duration = Duration::from_secs(3);
 
@@ -218,6 +221,12 @@ impl Worker {
 
     fn send(&mut self, to: &str, c: Cc) {
         self.error = None;
+        // Markify's speaker, just started, may not be in the cluster yet:
+        // give it a moment to register before playing on it
+        if c.starts_playback() && !self.snapshot().cluster.is_some_and(|cl| cl.device(to).is_some()) {
+            let to = to.to_string();
+            self.connect.wait_for(REGISTER, move |s| s.cluster.as_ref().is_some_and(|c| c.device(&to).is_some()));
+        }
         self.connect.send(to, c);
     }
 
