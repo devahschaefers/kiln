@@ -544,11 +544,13 @@ impl Library {
 
     /// What the owner played lately, grouped by what they played it from
     /// (album, playlist, artist, Liked Songs), newest first. Plays without a
-    /// known context count toward the track's album.
+    /// known context count toward the track's album. An album whose artists
+    /// no source has named yet gets those of the song played from it, so its
+    /// card isn't left without a subtitle.
     pub fn jump_back_in(&self, limit: u32) -> Result<Vec<HomeEntry>> {
         let rows = collect(
             self.c(),
-            "SELECT p.played_at, p.context_uri, al.uri FROM plays p
+            "SELECT p.played_at, p.context_uri, al.uri, t.artists_json FROM plays p
              JOIN tracks t ON t.id = p.track_id LEFT JOIN albums al ON al.id = t.album_id
              ORDER BY p.played_at DESC LIMIT 2000",
             [],
@@ -557,12 +559,13 @@ impl Library {
                     r.get::<_, Millis>(0)?,
                     r.get::<_, Option<String>>(1)?,
                     r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             },
         )?;
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for (at, context, album) in rows {
+        for (at, context, album, track_artists) in rows {
             if out.len() >= limit as usize {
                 break;
             }
@@ -582,7 +585,12 @@ impl Library {
                     item = self.resolve_context(&album)?;
                 }
             }
-            if let Some(item) = item {
+            if let Some(mut item) = item {
+                if let HomeItem::Album(a) = &mut item {
+                    if a.artists.is_empty() {
+                        a.artists = parse_artists(&track_artists);
+                    }
+                }
                 out.push(HomeEntry { item, at: Some(at) });
             }
         }

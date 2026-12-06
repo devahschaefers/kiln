@@ -1893,7 +1893,7 @@ pub(crate) fn record_play(
 mod tests {
     use super::*;
     use crate::fake::{synthetic, FakeClient, FakeSpotify, SyntheticSpec};
-    use crate::Library;
+    use crate::{HomeItem, Library};
 
     const NOW: Millis = 1_764_892_800_000;
 
@@ -2027,6 +2027,44 @@ mod tests {
         lib.sync_typed(&FakeClient(&api), &opts(NOW + 120_000), &mut |_| {})
             .unwrap();
         assert_eq!(track_lookups(&api).0, 0);
+    }
+
+    #[test]
+    fn home_falls_back_to_the_played_songs_artists() {
+        let api = FakeSpotify::new(synthetic(&SyntheticSpec {
+            tracks: 200,
+            saved_albums: 3,
+            playlists: 4,
+            plays: 5,
+            seed: 9,
+            now: NOW,
+            ..Default::default()
+        }));
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.sync_typed(&FakeClient(&api), &opts(NOW), &mut |_| {})
+            .unwrap();
+        // An unsaved album whose artists nobody has named (and that the
+        // backfill already asked about)
+        let (track_uri, album_uri, track_artists): (String, String, String) = lib
+            .conn
+            .query_row(
+                "SELECT t.uri, al.uri, t.artists_json FROM tracks t JOIN albums al ON al.id = t.album_id
+                 WHERE al.saved_at IS NULL AND t.uri LIKE 'spotify:track:%' ORDER BY t.id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        lib.conn
+            .execute("UPDATE albums SET artists_json = '[]' WHERE uri = ?1", [&album_uri])
+            .unwrap();
+        assert!(lib.record_play(&track_uri, NOW + 1, Some(&album_uri)).unwrap());
+        let first = lib.jump_back_in(4).unwrap().remove(0);
+        let HomeItem::Album(a) = first.item else {
+            panic!("{:?}", first.item)
+        };
+        assert_eq!(a.uri, album_uri);
+        assert!(!a.artists.is_empty());
+        assert_eq!(a.artists, store::parse_artists(&track_artists));
     }
 
     fn lib_batch() -> usize {
