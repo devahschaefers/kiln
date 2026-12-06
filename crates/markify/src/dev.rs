@@ -13,7 +13,7 @@
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
 //!   front / back), `lyrics`, `lyrics-scroll:<end|top|points>`, `nowplaying[:<album>]` / `nowplaying-ambient` / `nowplaying-menu`
 //!   (the full-window Now Playing view, playing if nothing does), `palette[:<query>]`, `menu:<n>` (a row's
-//!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
+//!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `devices` (the bar's device picker), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
 //!   the real key dispatcher), `recents:seed` (both search pages' Recent
 //!   filled from the library), `pointer:<x>/<y>` (the mouse rests there, in
 //!   points, for hover), `wait:<ms>`, `scrollbench[:<pt per frame>]`
@@ -28,9 +28,10 @@
 //!   click at, that point of the window in points (a link's hover, a click
 //!   on it), through the real mouse dispatch.
 //! - `MARKIFY_SIZE=<w>x<h>` sizes the window (default 1440×900).
-//! - `MARKIFY_REMOTE_FIXTURE=playing|paused|none` (fixture runs): a song
-//!   playing on another device, for the bar's "Playing on Pixel 9", Now
-//!   Playing, lyrics and the queue panel (see `elsewhere.rs`).
+//! - `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here` (fixture runs): the
+//!   Spotify Connect player over a pretend Spotify: a song on another
+//!   device ("Playing on Pixel 9"), Markify's own with a queued song and
+//!   autoplay (`here`), or nothing anywhere (see `elsewhere.rs`).
 //! - `MARKIFY_HOUR=<0..23>` fixes Home's greeting (for stable screenshots).
 //! - Whenever `MARKIFY_SHOT` or `MARKIFY_OPEN` is set, a focused field's
 //!   caret shows even in a window that isn't active (as on a bare X server)
@@ -286,6 +287,11 @@ impl MarkifyApp {
             }
             // The bar's song menu, and a sidebar playlist's (sidemenu:<i>)
             "nowmenu" => self.now_menu(point(px(120.), px(760.)), cx),
+            // The bar's device picker, opened from its button
+            "devices" => {
+                let (w, h) = (f32::from(self.viewport.width) / hearth::zoom::zoom(), f32::from(self.viewport.height) / hearth::zoom::zoom());
+                self.devices_menu(point(px(w - 180.), px(h - 50.)), cx)
+            }
             "sidemenu" => {
                 if let Some(p) = self.library.playlists.get(n) {
                     let route = Route::Playlist(p.uri.clone());
