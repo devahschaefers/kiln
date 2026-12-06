@@ -200,8 +200,9 @@ pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
 /// A secondary button that reads as one at rest, with a hairline outline.
 /// For the one action of a centred message ("Try again", "Search"), where a
 /// borderless [`quiet_button`] would read as a label.
-pub fn outline_button(id: impl Into<ElementId>, label: impl Into<SharedString>, on_click: OnClick) -> Stateful<Div> {
-    pill_button(id, label, false, on_click).my(px(0.)).px(px(14.)).border_1().border_color(c(LINE_STRONG)).text_color(c(BODY))
+/// (Its look is `ButtonLooks::outline` in the theme's `kiln_theme()`.)
+pub fn outline_button(id: impl Into<ElementId>, label: impl Into<SharedString>, on_click: OnClick) -> Button {
+    Button::new(id, label).variant(ButtonVariant::Outline).on_click(on_click)
 }
 
 /// Quiet secondary button ("Save draft", "Cancel")

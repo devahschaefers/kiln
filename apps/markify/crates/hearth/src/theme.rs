@@ -187,6 +187,19 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
             ..ButtonLook::INHERIT
         },
+        // outline_button ("Try again", "Search"): pill_button's shape, set
+        // apart at rest by a hairline; text size and weight inherited
+        outline: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+            pad_x: Slot::Set(14.),
+            my: Slot::Set(0.),
+            radius: Slot::Set(7.),
+            border_w: Slot::Set(1.),
+            no_shrink: Slot::Set(true),
+            rest: Paint { fg: Slot::Set(h(BODY)), border: Slot::Set(h(LINE_STRONG)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
         ..ButtonLooks::from_tokens(&t)
     };
     t.set_look(buttons);
