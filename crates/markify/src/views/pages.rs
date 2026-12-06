@@ -150,6 +150,7 @@ impl MarkifyApp {
         // Read here, where the window is at hand (the input's focus events
         // don't come for every way focus arrives)
         self.search.focused = self.search.input.read(cx).focus_handle(cx).is_focused(window);
+        self.lib_search.focused = self.lib_search.input.read(cx).focus_handle(cx).is_focused(window);
         // The cards are noted again as they're drawn
         self.cards.clear();
         self.cards_above = 0;
@@ -172,7 +173,8 @@ impl MarkifyApp {
                 let a = a.clone();
                 self.render_artist(a, cx)
             }
-            (Page::Static, Route::Search) => self.render_search(cx),
+            (Page::Static, Route::Search) => self.render_search(SearchScope::Spotify, cx),
+            (Page::Static, Route::LibrarySearch) => self.render_search(SearchScope::Library, cx),
             (Page::Static, Route::Library(tab)) => self.render_library(tab, window, cx),
             (Page::Static, Route::Setup) => self.render_setup(cx),
             (Page::Static, _) => self.render_home(cx),
@@ -294,10 +296,7 @@ impl MarkifyApp {
         let width = self.content_width();
         let tile_w = ((width - GAP * (COLUMNS as f32 - 1.)) / COLUMNS as f32).floor();
         let mut items: Vec<AnyElement> = Vec::new();
-        // Search's library hits show where the query matched
-        let words: Vec<String> = if id == "search-local" { query_words(&self.search.query) } else { Vec::new() };
         for (i, card) in cards.into_iter().enumerate() {
-            let title_marks = word_marks(&words, &card.title);
             let art = if card.liked {
                 self.liked_cover(48., cx).0
             } else {
@@ -339,7 +338,7 @@ impl MarkifyApp {
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.))
-                            .child(div().truncate().text_size(px(13.5)).text_color(c(STRONG)).child(marked_text(card.title.into(), title_marks)))
+                            .child(div().truncate().text_size(px(13.5)).text_color(c(STRONG)).child(card.title))
                             .child(
                                 div()
                                     .relative()
@@ -405,7 +404,9 @@ impl MarkifyApp {
         // An album that's explicit throughout says so once, in its header
         let marks = !(matches!(style, Rows::Album(_)) && all_explicit(tracks));
         // Search results show where the query's words matched
-        let words: Vec<String> = if id == "search-track" { query_words(&self.search.query) } else { Vec::new() };
+        let search = self.search_scope().map(|scope| self.search_state(scope)).filter(|_| id == "search-track");
+        let words: Vec<String> = search.map(|st| query_words(&st.query)).unwrap_or_default();
+        let field_focused = search.is_some_and(|st| st.focused);
         for (i, t) in tracks.iter().enumerate() {
             let lead = if matches!(style, Rows::Album(_)) {
                 Lead::Number(t.track_number as usize)
@@ -426,7 +427,7 @@ impl MarkifyApp {
             let selected = several && in_sel;
             // Typing in search, ↩ plays the first song: it wears the cursor
             // (unless a row was picked since; then that one does)
-            let cue = id == "search-track" && self.search.focused && (self.sel.is_empty() || self.sel.cursor == Some(0));
+            let cue = field_focused && (self.sel.is_empty() || self.sel.cursor == Some(0));
             let cursor = if cue { i == 0 } else { self.area == Area::Page && self.sel.cursor == Some(i) && (in_sel || self.sel.is_empty()) };
             let verb = |icon: &'static str, label: &'static str, n: usize, placement: Placement, cx: &mut Context<Self>| {
                 row_icon_button((id, i * 2 + n), icon)
@@ -1105,8 +1106,15 @@ impl MarkifyApp {
 
     // Search
 
-    fn render_search(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let input = self.search.input.clone();
+    /// Search and Library Search: one page, two scopes. The field is the
+    /// title row; songs list first, then artists, albums and playlists.
+    fn render_search(&mut self, scope: SearchScope, cx: &mut Context<Self>) -> AnyElement {
+        let library = scope == SearchScope::Library;
+        let page = if library { "page-library-search" } else { "page-search" };
+        let st = self.search_state(scope);
+        let input = st.input.clone();
+        let caret = st.caret.clone();
+        let focused = st.focused;
         let query = input.read(cx).value().trim().to_string();
         let has_query = !query.is_empty();
         // The field is the page's title row: the query at title size, no box
@@ -1116,7 +1124,7 @@ impl MarkifyApp {
             .gap(px(14.))
             .h(px(TOP_ROW))
             // The glyph lights while the field has the keyboard
-            .child(svg().path("icons/search.svg").size(px(20.)).flex_none().text_color(c(if self.search.focused { ACCENT } else { QUIET })))
+            .child(svg().path("icons/search.svg").size(px(20.)).flex_none().text_color(c(if focused { ACCENT } else { QUIET })))
             .child(
                 div()
                     .flex_1()
@@ -1125,11 +1133,11 @@ impl MarkifyApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(INK))
                     .child(gpui_kit::base::Input::new(&input))
-                    .child(self.search.caret.clone()),
+                    .child(caret),
             )
             // With a query: a quiet × that empties the field (and keeps it
             // focused); without one, the key that brings you here
-            .when(!has_query, |d| d.child(key_hint("⌘F")))
+            .when(!has_query, |d| d.child(key_hint(if library { "⇧⌘F" } else { "⌘F" })))
             .when(has_query, |d| {
                 d.child(
                     div()
@@ -1143,29 +1151,22 @@ impl MarkifyApp {
                         .hover(|s| s.bg(c(HOVER)))
                         .tooltip(tip("Clear"))
                         .child(svg().path("icons/x.svg").size(px(14.)).text_color(c(DIM)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let input = this.search.input.clone();
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let input = this.search_state(scope).input.clone();
                             input.update(cx, |s, cx| {
                                 s.set_value("", window, cx);
                                 s.focus(window, cx);
                             });
-                            this.run_search(String::new(), cx);
+                            this.run_search_in(scope, String::new(), cx);
                         })),
                 )
             })
             .child(key_hint("esc"));
         let mut header = vec![field.into_any_element()];
-        // The owner's library first, as they type, before the catalog answers
-        let local = self.library_matches(&query);
-        let has_local = !local.is_empty();
-        if has_local {
-            header.push(self.shelf_title("search-library", "In your library", None, cx));
-            header.push(self.tiles("search-local", local.into_iter().take(8).collect(), cx));
-        }
-        // The tiles come before the songs; the cards after them
-        self.cards_above = self.cards.len();
-        if let Some(problem) = self.search.problem.clone().filter(|_| !query.is_empty()) {
-            // What's in the library still shows; the catalog part says why it's missing
+        let st = self.search_state(scope);
+        let (problem, loading, results) = (st.problem.clone(), st.loading, st.results.clone());
+        if let Some(problem) = problem.filter(|_| has_query) {
+            // Only Spotify's catalog can fail: say why, with a retry
             let line = div()
                 .pt(px(28.))
                 .flex()
@@ -1176,87 +1177,71 @@ impl MarkifyApp {
                 .child(format!("Couldn't search Spotify: {}", problem.in_sentence().trim_start_matches("you're ")))
                 .child(
                     text_action("search-retry", "Try again", true, Box::new(cx.listener(move |this, _, _, cx| {
-                        let q = this.search.input.read(cx).value().trim().to_string();
-                        this.run_search(q, cx)
+                        let q = this.search_state(scope).input.read(cx).value().trim().to_string();
+                        this.run_search_in(scope, q, cx)
                     })))
                     .ml(px(-2.)),
                 );
-            // The library's songs still list (↩ and ↓ reach them), with
-            // the note under them
-            let (liked_n, tracks) = self.search_tracks();
-            if liked_n == 0 {
-                header.push(line.into_any_element());
-                return self.page_frame("page-search", header, vec![], vec![], None);
-            }
-            header.push(self.shelf_title("search-liked", self.search_mine_label(), None, cx));
-            let rows = self.track_rows("search-track", &tracks[..liked_n], Rows::List, cx);
-            return self.page_frame("page-search", header, rows, vec![line.into_any_element()], None);
+            header.push(line.into_any_element());
+            return self.page_frame(page, header, vec![], vec![], None);
         }
-        // Liked songs that match come first, then Spotify's
-        let (liked_n, tracks) = self.search_tracks();
-        let Some(results) = self.search.results.clone() else {
-            if liked_n > 0 {
-                header.push(self.shelf_title("search-liked", self.search_mine_label(), None, cx));
-                let rows = self.track_rows("search-track", &tracks, Rows::List, cx);
-                // Spotify's part is on its way, under its own label
-                let mut footer = Vec::new();
-                if self.search.loading {
-                    footer.push(self.shelf_title("search-spotify", "From Spotify", None, cx));
-                    footer.push(super::states::breathing("search-ghost", self.ghost_rows(true)));
-                }
-                return self.page_frame("page-search", header, rows, footer, None);
-            }
-            if self.search.loading && !query.is_empty() {
-                // Spotify's answer is on its way: rows in their shapes
-                let ghosts = div().pt(px(if has_local { 32. } else { 28. })).child(self.ghost_rows(true));
+        let Some(results) = results else {
+            if loading && has_query {
+                // The answer is on its way: rows in their shapes
+                let ghosts = div().pt(px(28.)).child(self.ghost_rows(true));
                 header.push(super::states::breathing("search-ghost", ghosts));
-            } else if !self.search.loading {
-                header.push(
-                    div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child("Find songs, albums, artists and playlists.").into_any_element(),
-                );
+            } else if !loading {
+                let prompt = if library {
+                    "Find songs, albums, artists and playlists in your library."
+                } else {
+                    "Find songs, albums, artists and playlists."
+                };
+                header.push(div().pt(px(28.)).text_size(px(13.5)).text_color(c(LABEL)).child(prompt).into_any_element());
             }
-            return self.page_frame("page-search", header, vec![], vec![], None);
+            return self.page_frame(page, header, vec![], vec![], None);
         };
-        if results.is_empty() && !has_local && liked_n == 0 {
-            header.push(
-                div()
-                    .pt(px(28.))
-                    .text_size(px(13.5))
-                    .text_color(c(LABEL))
-                    .child(format!("Nothing found for “{}”.", results.query))
-                    .into_any_element(),
-            );
-            return self.page_frame("page-search", header, vec![], vec![], None);
+        if results.is_empty() {
+            let note = div().pt(px(28.)).flex().items_center().gap(px(8.)).text_size(px(13.5)).text_color(c(LABEL));
+            let note = if library {
+                // The catalog is a click away, with the same words
+                note.child(format!("Nothing in your library matches “{}”.", results.query)).child(
+                    text_action("libsearch-spotify", "Search Spotify", true, Box::new(cx.listener(move |this, _, window, cx| {
+                        let q = this.lib_search.query.clone();
+                        this.search_spotify_for(q, window, cx);
+                    })))
+                    .ml(px(-2.)),
+                )
+            } else {
+                note.child(format!("Nothing found for “{}”.", results.query))
+            };
+            header.push(note.into_any_element());
+            return self.page_frame(page, header, vec![], vec![], None);
         }
+        let tracks = self.search_tracks();
         let mut rows = Vec::new();
         if !tracks.is_empty() {
-            let spotify = if has_local || liked_n > 0 { "From Spotify" } else { "Songs" };
-            header.push(self.shelf_title("search-songs", if liked_n > 0 { self.search_mine_label() } else { spotify }, None, cx));
+            header.push(self.shelf_title("search-songs", "Songs", None, cx));
             rows = self.track_rows("search-track", &tracks, Rows::List, cx);
-            // Spotify's part gets its own label, above its first row
-            if liked_n > 0 && rows.len() > liked_n {
-                let first = rows.remove(liked_n);
-                let label = self.shelf_title("search-spotify", spotify, None, cx);
-                rows.insert(liked_n, div().child(label).child(first).into_any_element());
-            }
         }
+        // Library Search is the whole answer: two rows of cards, not one
+        let shelf_rows = Some(if library { 2 } else { 1 });
         let mut footer = Vec::new();
         if !results.artists.is_empty() {
             footer.push(self.shelf_title("search-artists", "Artists", None, cx));
-            let cards = results.artists.iter().map(Card::artist).collect();
-            footer.push(self.grid("search-artist", cards, Some(1), cx));
+            let cards = results.artists.iter().map(|a| if library { self.artist_card(a) } else { Card::artist(a) }).collect();
+            footer.push(self.grid("search-artist", cards, shelf_rows, cx));
         }
         if !results.albums.is_empty() {
             footer.push(self.shelf_title("search-albums", "Albums", None, cx));
             let cards = results.albums.iter().map(Card::album).collect();
-            footer.push(self.grid("search-album", cards, Some(1), cx));
+            footer.push(self.grid("search-album", cards, shelf_rows, cx));
         }
         if !results.playlists.is_empty() {
             footer.push(self.shelf_title("search-playlists", "Playlists", None, cx));
             let cards = results.playlists.iter().map(|p| self.playlist_card(p)).collect();
-            footer.push(self.grid("search-playlist", cards, Some(1), cx));
+            footer.push(self.grid("search-playlist", cards, shelf_rows, cx));
         }
-        self.page_frame("page-search", header, rows, footer, None)
+        self.page_frame(page, header, rows, footer, None)
     }
 }
 
@@ -1316,49 +1301,6 @@ impl MarkifyApp {
         self.card_cursor = Some(next_card(self.card_cursor, delta, n));
         self.card_scroll.set(true);
         cx.notify();
-    }
-
-    /// Over the owner's songs in search: the mirror searches the whole
-    /// library, the fallback only the liked songs in memory
-    fn search_mine_label(&self) -> &'static str {
-        if self.search.mine.is_some() {
-            "Your songs"
-        } else {
-            "Your liked songs"
-        }
-    }
-
-    /// The owner's playlists, saved albums and followed artists that match a
-    /// search: every word of the query starts a word of the name (or of the
-    /// album's artists / the playlist's owner)
-    pub fn library_matches(&self, query: &str) -> Vec<Card> {
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        if words.is_empty() {
-            return vec![];
-        }
-        let hit = |name: &str, also: &str| word_match(&words, name, also);
-        let mut found: Vec<(u8, Card)> = Vec::new();
-        let lib = &self.library;
-        if hit("Liked Songs", "").is_some() {
-            found.push((0, Card::liked(self.library.liked_count)));
-        }
-        for p in &lib.playlists {
-            if let Some(r) = hit(&p.name, &p.owner) {
-                found.push((r, self.playlist_card(p)));
-            }
-        }
-        for a in &lib.albums {
-            if let Some(r) = hit(&a.name, &a.artist_names()) {
-                found.push((r, Card::album(a)));
-            }
-        }
-        for a in &lib.artists {
-            if let Some(r) = hit(&a.name, "") {
-                found.push((r, Card::artist(a)));
-            }
-        }
-        found.sort_by_key(|(r, _)| *r);
-        found.into_iter().map(|(_, c)| c).collect()
     }
 }
 
@@ -1491,7 +1433,8 @@ pub(crate) fn card_has_keys(cursor: Option<usize>, k: usize, on_page: bool, rows
     cursor == Some(k) && on_page && !rows_hold
 }
 
-/// Where j / k goes on a page whose cards follow its song rows (Search)
+/// Where j / k goes on a page whose cards follow its song rows (Search,
+/// Library Search)
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Walk {
     /// Among the rows, as on any page

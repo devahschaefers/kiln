@@ -159,9 +159,34 @@ impl MirrorSource {
         if !self.is_ready() || query.trim().is_empty() {
             return None;
         }
-        let opts = markify_library::SearchOptions { tracks: limit, albums: 0, artists: 0, playlists: 0 };
+        let opts = markify_library::SearchOptions { tracks: limit, albums: 0, artists: 0, playlists: 0, ..Default::default() };
         match self.library().search(query, &opts) {
             Ok(r) => Some(r.tracks.into_iter().map(|h| track(h.item)).collect()),
+            Err(e) => {
+                log::warn!("library search: {e:#}");
+                None
+            }
+        }
+    }
+
+    /// Library Search: the owner's liked songs and songs on their saved
+    /// albums and playlists, their saved albums, followed artists and
+    /// library playlists that match, best first, typo-tolerant. Only the
+    /// mirror: nothing goes to Spotify. None until the mirror has synced
+    /// once (the UI searches what it holds in memory instead).
+    pub fn search_library(&self, query: &str, songs: usize, cards: usize) -> Option<core::SearchResults> {
+        if !self.is_ready() || query.trim().is_empty() {
+            return None;
+        }
+        let opts = markify_library::SearchOptions { tracks: songs, albums: cards, artists: cards, playlists: cards, library_only: true };
+        match self.library().search(query, &opts) {
+            Ok(r) => Some(core::SearchResults {
+                query: query.to_string(),
+                tracks: r.tracks.into_iter().map(|h| track(h.item)).collect(),
+                albums: r.albums.into_iter().map(|h| album(h.item, Vec::new())).collect(),
+                artists: r.artists.into_iter().map(|h| artist(h.item)).collect(),
+                playlists: r.playlists.into_iter().map(|h| playlist(h.item, Vec::new())).collect(),
+            }),
             Err(e) => {
                 log::warn!("library search: {e:#}");
                 None
@@ -307,7 +332,8 @@ impl Source for MirrorSource {
         self.live.artist(uri)
     }
 
-    /// The catalog. The palette searches the library with `library().search(..)`.
+    /// The catalog only. Library Search and the palette search the mirror
+    /// (`search_library`, `search_songs`).
     fn search(&self, query: &str) -> anyhow::Result<core::SearchResults> {
         self.live.search(query)
     }

@@ -31,6 +31,8 @@ pub enum Route {
     Home,
     Search,
     Library(LibraryTab),
+    /// Search inside the owner's library only (the Library page's search)
+    LibrarySearch,
     Album(String),
     Playlist(String),
     Artist(String),
@@ -84,6 +86,24 @@ impl Library {
     }
 }
 
+/// Which of the two search pages: Search (Spotify's catalog) or Library
+/// Search (the owner's library). Same field, layout and keys; different
+/// answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchScope {
+    Spotify,
+    Library,
+}
+
+impl SearchScope {
+    pub fn route(self) -> Route {
+        match self {
+            SearchScope::Spotify => Route::Search,
+            SearchScope::Library => Route::LibrarySearch,
+        }
+    }
+}
+
 pub struct SearchState {
     pub input: Entity<InputState>,
     /// The field's caret, drawn bigger and bluer than the input's own
@@ -95,13 +115,30 @@ pub struct SearchState {
     pub query: String,
     /// The field has the keyboard: ↩ acts on the first song, so it shows
     pub focused: bool,
-    /// The library's own songs that match (the mirror's full-text search,
-    /// every song in every playlist); None without a synced mirror, when
-    /// the liked songs in memory stand in
-    pub mine: Option<Vec<Track>>,
     seq: u64,
     _debounce: Option<Task<()>>,
     _sub: Subscription,
+}
+
+impl SearchState {
+    fn new(scope: SearchScope, placeholder: &'static str, window: &mut Window, cx: &mut Context<MarkifyApp>) -> SearchState {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let caret = hearth::caret::Caret::new(&input, cx);
+        let sub = cx.subscribe_in(&input, window, move |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Focus | InputEvent::Blur) {
+                this.search_state_mut(scope).focused = matches!(ev, InputEvent::Focus);
+                cx.notify();
+            }
+            if matches!(ev, InputEvent::Change) {
+                let query = state.read(cx).value().trim().to_string();
+                this.search_state_mut(scope)._debounce = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                    this.update(cx, |this, cx| this.run_search_in(scope, query, cx)).ok();
+                }));
+            }
+        });
+        SearchState { input, caret, results: None, loading: false, problem: None, query: String::new(), focused: false, seq: 0, _debounce: None, _sub: sub }
+    }
 }
 
 pub struct MarkifyApp {
@@ -173,7 +210,8 @@ pub struct MarkifyApp {
     pub cards: Vec<crate::views::pages::CardTarget>,
     /// The keyboard's card, an index into `cards`
     pub card_cursor: Option<usize>,
-    /// How many of `cards` are drawn above the song rows (Search's tiles)
+    /// How many of `cards` are drawn above the song rows (an artist's
+    /// liked-songs card)
     pub cards_above: usize,
     /// The cursor just moved by key: its card scrolls into view once drawn
     pub card_scroll: std::rc::Rc<std::cell::Cell<bool>>,
@@ -192,6 +230,8 @@ pub struct MarkifyApp {
     /// The sidebar's playlist list (⌥⌘↑↓ keeps the open one in view)
     pub sidebar_scroll: ScrollHandle,
     pub search: SearchState,
+    /// Library Search: the same page, over the owner's library only
+    pub lib_search: SearchState,
     /// The library page's sort, view and filter
     pub lib_view: crate::views::library::LibView,
     pub queue_open: bool,
@@ -280,21 +320,8 @@ impl MarkifyApp {
             None
         };
 
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Songs, albums, artists, playlists"));
-        let caret = hearth::caret::Caret::new(&input, cx);
-        let sub = cx.subscribe_in(&input, window, |this: &mut MarkifyApp, state, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Focus | InputEvent::Blur) {
-                this.search.focused = matches!(ev, InputEvent::Focus);
-                cx.notify();
-            }
-            if matches!(ev, InputEvent::Change) {
-                let query = state.read(cx).value().trim().to_string();
-                this.search._debounce = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(150)).await;
-                    this.update(cx, |this, cx| this.run_search(query, cx)).ok();
-                }));
-            }
-        });
+        let search = SearchState::new(SearchScope::Spotify, "Songs, albums, artists, playlists", window, cx);
+        let lib_search = SearchState::new(SearchScope::Library, "Search your library", window, cx);
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -347,7 +374,8 @@ impl MarkifyApp {
             scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
             lib_view: crate::views::library::LibView::new(window, cx),
-            search: SearchState { input, caret, results: None, loading: false, problem: None, query: String::new(), focused: false, mine: None, seq: 0, _debounce: None, _sub: sub },
+            search,
+            lib_search,
             queue_open: false,
             lyrics_open: false,
             focus,
@@ -730,7 +758,7 @@ impl MarkifyApp {
             Artist(ArtistPage),
         }
         let load: Option<Task<anyhow::Result<Loaded>>> = match self.route.clone() {
-            Route::Home | Route::Search | Route::Library(_) | Route::Setup => None,
+            Route::Home | Route::Search | Route::LibrarySearch | Route::Library(_) | Route::Setup => None,
             Route::Album(uri) => Some(cx.background_executor().spawn(async move { source.album(&uri).map(Loaded::Album) })),
             Route::Playlist(uri) => {
                 let mirror = self.mirror.as_ref().map(|m| m.source.clone());
@@ -808,66 +836,100 @@ impl MarkifyApp {
         cx.notify();
     }
 
+    /// Search Spotify's catalog (the Search page)
     pub fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
-        self.search.seq += 1;
-        let seq = self.search.seq;
-        self.search.query = query.clone();
+        self.run_search_in(SearchScope::Spotify, query, cx);
+    }
+
+    /// Search the owner's library (Library Search)
+    pub fn run_library_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.run_search_in(SearchScope::Library, query, cx);
+    }
+
+    pub fn search_state(&self, scope: SearchScope) -> &SearchState {
+        match scope {
+            SearchScope::Spotify => &self.search,
+            SearchScope::Library => &self.lib_search,
+        }
+    }
+
+    pub fn search_state_mut(&mut self, scope: SearchScope) -> &mut SearchState {
+        match scope {
+            SearchScope::Spotify => &mut self.search,
+            SearchScope::Library => &mut self.lib_search,
+        }
+    }
+
+    /// The search page on screen, if one is
+    pub fn search_scope(&self) -> Option<SearchScope> {
+        match self.route {
+            Route::Search => Some(SearchScope::Spotify),
+            Route::LibrarySearch => Some(SearchScope::Library),
+            _ => None,
+        }
+    }
+
+    pub fn run_search_in(&mut self, scope: SearchScope, query: String, cx: &mut Context<Self>) {
+        let on_screen = self.search_scope() == Some(scope);
+        let st = self.search_state_mut(scope);
+        st.seq += 1;
+        let seq = st.seq;
+        st.query = query.clone();
         if query.is_empty() {
-            self.search.results = None;
-            self.search.mine = None;
-            self.search.loading = false;
-            self.search.problem = None;
+            st.results = None;
+            st.loading = false;
+            st.problem = None;
             cx.notify();
             return;
         }
-        // The last query's library songs would list under this one, and a
-        // cursor on them would point at a different song once they go
-        self.search.mine = None;
-        self.sel.clear();
-        self.card_cursor = None;
-        // The library first: local, so it lands before Spotify answers
-        if let Some(m) = self.mirror.as_ref().map(|m| m.source.clone()) {
-            let q = query.clone();
-            let local = cx.background_executor().spawn(async move { m.search_songs(&q, SEARCH_LIKED) });
-            // Detached, not kept: each checks its seq, and every keystroke makes two
-            self.push_task(cx.spawn(async move |this, cx| {
-                let mine = local.await;
-                this.update(cx, |this, cx| {
-                    if this.search.seq == seq {
-                        let at = this.search_pick();
-                        this.search.mine = mine;
-                        this.keep_search_pick(at);
-                        cx.notify();
-                    }
-                })
-                .ok();
-            }));
+        // A cursor on the last query's songs would point at different ones
+        if on_screen {
+            self.sel.clear();
+            self.card_cursor = None;
         }
-        self.search.loading = true;
+        // The library without a synced mirror: what's in memory, at once
+        let mirror = self.mirror.as_ref().map(|m| m.source.clone()).filter(|m| m.is_ready());
+        if scope == SearchScope::Library && mirror.is_none() {
+            let r = local_library_search(&self.library, &query);
+            let st = self.search_state_mut(scope);
+            st.results = Some(Rc::new(r));
+            st.loading = false;
+            st.problem = None;
+            cx.notify();
+            return;
+        }
+        self.search_state_mut(scope).loading = true;
         let source = self.source.clone();
-        let task = cx.background_executor().spawn(async move { source.search(&query) });
+        let task = cx.background_executor().spawn(async move { search_job(scope, &query, &*source, mirror.as_deref()) });
         self.push_task(cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                if this.search.seq != seq {
+                if this.search_state(scope).seq != seq {
                     return;
                 }
-                let at = this.search_pick();
-                this.search.loading = false;
+                let at = this.search_pick(scope);
+                // Library Search before the mirror's first sync (or without
+                // one): the library already in memory
+                let result = result.map(|r| match r {
+                    None if scope == SearchScope::Library => Some(local_library_search(&this.library, &this.lib_search.query)),
+                    r => r,
+                });
+                let st = this.search_state_mut(scope);
+                st.loading = false;
                 match result {
                     Ok(r) => {
-                        this.search.results = Some(Rc::new(r));
-                        this.search.problem = None;
+                        st.results = Some(Rc::new(r.unwrap_or_default()));
+                        st.problem = None;
                     }
                     Err(e) => {
                         log::warn!("search: {e:#}");
-                        this.search.problem = Some(Problem::classify(&e));
-                        // The last query's catalog songs don't belong under this one
-                        this.search.results = None;
+                        st.problem = Some(Problem::classify(&e));
+                        // The last query's songs don't belong under this one
+                        st.results = None;
                     }
                 }
                 // The list grew or reordered under the cursor: keep it on its song
-                this.keep_search_pick(at);
+                this.keep_search_pick(scope, at);
                 cx.notify();
             })
             .ok();
@@ -1007,9 +1069,13 @@ impl MarkifyApp {
         self.player.send(command);
     }
 
-    /// The song the search page's cursor is on
-    fn search_pick(&self) -> SearchPick {
-        let list = self.search_tracks().1;
+    /// The song the search page's cursor is on (none when `scope`'s page
+    /// isn't the one on screen: the cursor is another page's)
+    fn search_pick(&self, scope: SearchScope) -> SearchPick {
+        if self.search_scope() != Some(scope) {
+            return (Vec::new(), None);
+        }
+        let list = self.search_tracks();
         let uri = |i: usize| list.get(i).map(|t| t.uri.clone());
         let picked = if self.sel.is_empty() { Vec::new() } else { self.sel.indices().into_iter().filter_map(uri).collect() };
         (picked, self.sel.cursor.and_then(uri))
@@ -1017,41 +1083,25 @@ impl MarkifyApp {
 
     /// Put the search cursor back on `uri` in the list as it is now (or
     /// drop it if the song's gone), so ↩ plays what it showed
-    fn keep_search_pick(&mut self, (picked, cursor): SearchPick) {
-        let list = self.search_tracks().1;
+    fn keep_search_pick(&mut self, scope: SearchScope, (picked, cursor): SearchPick) {
+        if self.search_scope() != Some(scope) {
+            return;
+        }
+        let list = self.search_tracks();
         let uris: Vec<&str> = list.iter().map(|t| t.uri.as_str()).collect();
         let rows: Vec<usize> = picked.iter().filter_map(|u| crate::selection::position_of(uris.iter().copied(), Some(u))).collect();
         let cursor = crate::selection::position_of(uris.iter().copied(), cursor.as_deref());
         self.sel.restore(rows, cursor);
     }
 
-    /// The songs a search lists: the owner's liked songs that match first
-    /// (how many is the first value), then Spotify's, without repeats
-    pub fn search_tracks(&self) -> (usize, Vec<Track>) {
-        let words: Vec<String> = self.search.query.split_whitespace().map(str::to_lowercase).collect();
-        let mut list: Vec<Track> = Vec::new();
-        if let (false, Some(mine)) = (words.is_empty(), &self.search.mine) {
-            list.extend(mine.iter().take(SEARCH_LIKED).cloned());
-        } else if !words.is_empty() {
-            let mut liked: Vec<(u8, &Track)> = self
-                .library
-                .liked
-                .iter()
-                .filter_map(|t| {
-                    let also = format!("{} {}", t.artist_names(), t.album.name);
-                    crate::views::pages::word_match(&words, &t.name, &also).map(|r| (r, t))
-                })
-                .collect();
-            // Title matches before artist or album ones; newest liked first within each
-            liked.sort_by_key(|(r, _)| *r);
-            list.extend(liked.into_iter().take(SEARCH_LIKED).map(|(_, t)| t.clone()));
-        }
-        let n = list.len();
-        if let Some(r) = &self.search.results {
-            let rest: Vec<Track> = r.tracks.iter().filter(|t| !list.iter().any(|l| l.uri == t.uri)).take(SEARCH_TRACKS).cloned().collect();
-            list.extend(rest);
-        }
-        (n, list)
+    /// The songs the search page on screen lists
+    pub fn search_tracks(&self) -> Vec<Track> {
+        let Some(scope) = self.search_scope() else { return Vec::new() };
+        let limit = match scope {
+            SearchScope::Spotify => SEARCH_TRACKS,
+            SearchScope::Library => LIB_SEARCH_SONGS,
+        };
+        self.search_state(scope).results.as_ref().map(|r| r.tracks.iter().take(limit).cloned().collect()).unwrap_or_default()
     }
 
     /// The tracks the current page lists, and the context they play in
@@ -1063,7 +1113,7 @@ impl MarkifyApp {
             }
             (_, Page::Playlist(p)) => Some((Some(p.uri.clone()), p.tracks.clone())),
             (_, Page::Artist(a)) => Some((Some(a.artist.uri.clone()), self.artist_tracks(a).1)),
-            (Route::Search, _) => Some((None, self.search_tracks().1)).filter(|(_, t)| !t.is_empty()),
+            (Route::Search | Route::LibrarySearch, _) => Some((None, self.search_tracks())).filter(|(_, t)| !t.is_empty()),
             _ => None,
         }
     }
@@ -1072,7 +1122,7 @@ impl MarkifyApp {
     /// j / k walks on from the last song into them; an artist page too (its
     /// liked-songs card above the songs, its albums below)
     pub fn cards_follow_rows(&self) -> bool {
-        matches!(self.route, Route::Search) || matches!(self.page, Page::Artist(_))
+        self.search_scope().is_some() || matches!(self.page, Page::Artist(_))
     }
 
     /// A song row has the keyboard's cursor: elsewhere on the page the
@@ -1096,7 +1146,7 @@ impl MarkifyApp {
             (_, Page::Album(a)) => a.tracks.len(),
             (_, Page::Playlist(p)) => p.tracks.len(),
             (_, Page::Artist(a)) => self.artist_tracks(a).1.len(),
-            (Route::Search, _) => self.search_tracks().1.len(),
+            (Route::Search | Route::LibrarySearch, _) => self.search_tracks().len(),
             _ => 0,
         }
     }
@@ -1142,9 +1192,57 @@ pub const LIKED_PREVIEW: usize = 500;
 pub const LIKED_FIRST: usize = 24;
 /// Songs listed on the search page
 pub const SEARCH_TRACKS: usize = 8;
-/// The owner's songs that match a search (liked ones, or with the mirror
-/// anything in the library), listed before Spotify's
-pub const SEARCH_LIKED: usize = 5;
+/// Songs Library Search lists (as many as Search, so its cards show
+/// without scrolling)
+pub const LIB_SEARCH_SONGS: usize = SEARCH_TRACKS;
+/// Albums, artists and playlists Library Search lists (each)
+pub const LIB_SEARCH_CARDS: usize = 12;
+
+/// What a search asks, off the main thread. Search asks Spotify's catalog
+/// alone (never the mirror); Library Search asks the mirror alone (never
+/// Spotify), and None means the mirror couldn't answer.
+pub fn search_job(
+    scope: SearchScope,
+    query: &str,
+    source: &dyn Source,
+    mirror: Option<&crate::mirror::MirrorSource>,
+) -> anyhow::Result<Option<SearchResults>> {
+    match scope {
+        SearchScope::Spotify => source.search(query).map(Some),
+        SearchScope::Library => Ok(mirror.and_then(|m| m.search_library(query, LIB_SEARCH_SONGS, LIB_SEARCH_CARDS))),
+    }
+}
+
+/// Library Search before the mirror has synced (and in fixture runs): the
+/// library in memory. Every query word starts a word of the name (or of
+/// the artists, album or owner); name matches first. Songs are the liked
+/// ones held (the newest `LIKED_PREVIEW`).
+pub fn local_library_search(lib: &Library, query: &str) -> SearchResults {
+    let words = crate::views::pages::query_words(query);
+    let mut out = SearchResults { query: query.to_string(), ..Default::default() };
+    if words.is_empty() {
+        return out;
+    }
+    fn ranked<'a, T: Clone + 'a>(items: impl Iterator<Item = &'a T>, limit: usize, key: impl Fn(&T) -> Option<u8>) -> Vec<T> {
+        let mut hits: Vec<(u8, &T)> = items.filter_map(|t| key(t).map(|r| (r, t))).collect();
+        // Stable: within a rank, the library's own order
+        hits.sort_by_key(|(r, _)| *r);
+        hits.into_iter().take(limit).map(|(_, t)| t.clone()).collect()
+    }
+    let hit = |name: &str, also: &str| crate::views::pages::word_match(&words, name, also);
+    out.tracks = ranked(lib.liked.iter(), LIB_SEARCH_SONGS, |t| hit(&t.name, &format!("{} {}", t.artist_names(), t.album.name)));
+    out.albums = ranked(lib.albums.iter(), LIB_SEARCH_CARDS, |a| hit(&a.name, &a.artist_names()));
+    out.artists = ranked(lib.artists.iter(), LIB_SEARCH_CARDS, |a| hit(&a.name, ""));
+    let liked = Playlist {
+        uri: LIKED_SONGS.into(),
+        name: "Liked Songs".into(),
+        owner: "You".into(),
+        track_count: lib.liked_count as u32,
+        ..Default::default()
+    };
+    out.playlists = ranked(std::iter::once(&liked).chain(lib.playlists.iter()), LIB_SEARCH_CARDS, |p| hit(&p.name, &p.owner));
+    out
+}
 
 impl Drop for MarkifyApp {
     fn drop(&mut self) {
@@ -1235,8 +1333,13 @@ impl MarkifyApp {
                 }
                 // What's on screen now comes from the fresh mirror
                 self.load_library(cx);
-                if !matches!(self.route, Route::Search) {
+                if self.search_scope().is_none() {
                     self.reload_page(cx);
+                }
+                // Library Search answers from the fresh mirror
+                if !self.lib_search.query.is_empty() {
+                    let q = self.lib_search.query.clone();
+                    self.run_library_search(q, cx);
                 }
             }
             // The mirror keeps showing what it has; the next sync resumes
@@ -1265,5 +1368,190 @@ impl MarkifyApp {
         } else {
             log::warn!("the library sync didn't stop within {wait:?} of quitting");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui_kit's `test` macro would stand in for `#[test]`
+    use super::{local_library_search, search_job, Library, SearchScope, LIB_SEARCH_SONGS};
+    use crate::mirror::MirrorSource;
+    use markify_core::*;
+    use std::sync::Arc;
+    use markify_library::fake::{synthetic, FakeClient, FakeSpotify, SyntheticSpec};
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    /// Spotify's catalog: one song of its own, and a note of every query
+    #[derive(Default)]
+    struct Catalog {
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Catalog {
+        fn song() -> Track {
+            Track {
+                uri: "spotify:track:catalog".into(),
+                name: "From the catalog".into(),
+                artists: Vec::new(),
+                album: AlbumRef { uri: String::new(), name: String::new(), art: Art::None },
+                duration_ms: 0,
+                explicit: false,
+                track_number: 1,
+                disc_number: 1,
+                playable: true,
+            }
+        }
+    }
+
+    impl Source for Catalog {
+        fn me(&self) -> anyhow::Result<User> {
+            Ok(User::default())
+        }
+        fn playlists(&self) -> anyhow::Result<Vec<Playlist>> {
+            anyhow::bail!("live playlists")
+        }
+        fn saved_albums(&self) -> anyhow::Result<Vec<Album>> {
+            anyhow::bail!("live saved albums")
+        }
+        fn followed_artists(&self) -> anyhow::Result<Vec<Artist>> {
+            anyhow::bail!("live artists")
+        }
+        fn recently_played(&self) -> anyhow::Result<Vec<Track>> {
+            anyhow::bail!("live recent")
+        }
+        fn playlist(&self, uri: &str) -> anyhow::Result<Playlist> {
+            anyhow::bail!("live playlist {uri}")
+        }
+        fn album(&self, uri: &str) -> anyhow::Result<Album> {
+            anyhow::bail!("live album {uri}")
+        }
+        fn artist(&self, uri: &str) -> anyhow::Result<ArtistPage> {
+            anyhow::bail!("live artist {uri}")
+        }
+        fn search(&self, q: &str) -> anyhow::Result<SearchResults> {
+            self.asked.lock().unwrap().push(q.to_string());
+            Ok(SearchResults { query: q.into(), tracks: vec![Catalog::song()], ..Default::default() })
+        }
+    }
+
+    /// A synced mirror over `catalog`, as a live run has it
+    fn mirror(dir: &std::path::Path, catalog: Arc<Catalog>) -> MirrorSource {
+        let path = dir.join("library.sqlite3");
+        let api = FakeSpotify::new(synthetic(&SyntheticSpec {
+            tracks: 400,
+            playlists: 12,
+            saved_albums: 10,
+            followed_artists: 10,
+            plays: 40,
+            ..Default::default()
+        }));
+        let ui = MirrorSource::open(&path, catalog).unwrap();
+        let mut writer = markify_library::Library::open(&path).unwrap();
+        writer.sync_typed(&FakeClient(&api), &markify_library::SyncOptions::default(), &mut |_| {}).unwrap();
+        ui.mark_synced();
+        ui
+    }
+
+    /// Words that find plenty in the mirror: the first word of liked songs,
+    /// saved albums and followed artists
+    fn queries(m: &MirrorSource) -> Vec<String> {
+        let first = |s: &str| s.split_whitespace().next().unwrap_or_default().to_string();
+        let mut q: Vec<String> = Vec::new();
+        q.extend(m.playlist(LIKED_SONGS).unwrap().tracks.iter().take(5).map(|t| first(&t.name)));
+        q.extend(m.saved_albums().unwrap().iter().take(3).map(|a| first(&a.name)));
+        q.extend(m.followed_artists().unwrap().iter().take(3).map(|a| first(&a.name)));
+        q.retain(|w| w.chars().count() >= 3);
+        q.dedup();
+        q
+    }
+
+    #[test]
+    fn search_asks_spotify_and_never_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Arc::new(Catalog::default());
+        let m = mirror(dir.path(), catalog.clone());
+        for q in queries(&m) {
+            // The mirror has songs that match; the catalog's page lists none of them
+            assert!(!m.search_library(&q, 50, 0).unwrap().tracks.is_empty(), "{q}");
+            let r = search_job(SearchScope::Spotify, &q, &m, Some(&m)).unwrap().unwrap();
+            assert_eq!(r.tracks, vec![Catalog::song()], "{q}");
+            assert!(r.albums.is_empty() && r.artists.is_empty() && r.playlists.is_empty());
+        }
+        assert!(!catalog.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn library_search_asks_the_library_and_never_spotify() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Arc::new(Catalog::default());
+        let m = mirror(dir.path(), catalog.clone());
+        // What the owner has
+        let mut songs: HashSet<String> = HashSet::new();
+        songs.extend(m.playlist(LIKED_SONGS).unwrap().tracks.into_iter().map(|t| t.uri));
+        let playlists: Vec<Playlist> = m.playlists().unwrap();
+        for p in &playlists {
+            songs.extend(m.playlist(&p.uri).unwrap().tracks.into_iter().map(|t| t.uri));
+        }
+        let albums: Vec<Album> = m.saved_albums().unwrap();
+        for a in &albums {
+            songs.extend(m.album(&a.uri).unwrap().tracks.into_iter().map(|t| t.uri));
+        }
+        let album_uris: HashSet<String> = albums.into_iter().map(|a| a.uri).collect();
+        let artist_uris: HashSet<String> = m.followed_artists().unwrap().into_iter().map(|a| a.uri).collect();
+        let mut playlist_uris: HashSet<String> = playlists.into_iter().map(|p| p.uri).collect();
+        playlist_uris.insert(LIKED_SONGS.into());
+
+        let mut found = 0;
+        for q in queries(&m) {
+            let r = search_job(SearchScope::Library, &q, &m, Some(&m)).unwrap().expect("a synced mirror answers");
+            found += r.tracks.len() + r.albums.len() + r.artists.len() + r.playlists.len();
+            assert!(r.tracks.iter().all(|t| songs.contains(&t.uri)), "{q}: a song not in the library");
+            assert!(r.tracks.len() <= LIB_SEARCH_SONGS);
+            assert!(r.albums.iter().all(|a| album_uris.contains(&a.uri)), "{q}: an unsaved album");
+            assert!(r.artists.iter().all(|a| artist_uris.contains(&a.uri)), "{q}: an unfollowed artist");
+            assert!(r.playlists.iter().all(|p| playlist_uris.contains(&p.uri)), "{q}: a playlist outside the library");
+        }
+        assert!(found > 0);
+        assert!(catalog.asked.lock().unwrap().is_empty(), "Library Search went to Spotify");
+        // An empty query asks nothing
+        assert!(search_job(SearchScope::Library, " ", &m, Some(&m)).unwrap().is_none());
+    }
+
+    #[test]
+    fn library_search_without_a_mirror_searches_the_library_in_memory() {
+        let artist = |name: &str| Artist { uri: format!("spotify:artist:{name}"), name: name.into(), ..Default::default() };
+        let song = |name: &str, by: &str, album: &str| Track {
+            uri: format!("spotify:track:{name}"),
+            name: name.into(),
+            artists: vec![ArtistRef { uri: format!("spotify:artist:{by}"), name: by.into() }],
+            album: AlbumRef { uri: format!("spotify:album:{album}"), name: album.into(), art: Art::None },
+            duration_ms: 0,
+            explicit: false,
+            track_number: 1,
+            disc_number: 1,
+            playable: true,
+        };
+        let lib = Library {
+            liked: vec![song("Harbor Lights", "Quiet", "Night"), song("Lullaby", "Harbor Band", "Songs"), song("Wings", "Birds", "Sky")],
+            liked_count: 3,
+            albums: vec![Album { uri: "spotify:album:a".into(), name: "Harbor".into(), ..Default::default() }],
+            artists: vec![artist("Harbor Band"), artist("Birds")],
+            playlists: vec![Playlist { uri: "spotify:playlist:p".into(), name: "Evening".into(), owner: "Harbor Fan".into(), ..Default::default() }],
+            loaded: true,
+            ..Default::default()
+        };
+        let r = local_library_search(&lib, "harb");
+        let names = |v: Vec<&str>| v.into_iter().map(String::from).collect::<Vec<_>>();
+        // Title matches first, then songs matched through their artist
+        assert_eq!(r.tracks.iter().map(|t| t.name.clone()).collect::<Vec<_>>(), names(vec!["Harbor Lights", "Lullaby"]));
+        assert_eq!(r.albums.len(), 1);
+        assert_eq!(r.artists.iter().map(|a| a.name.clone()).collect::<Vec<_>>(), names(vec!["Harbor Band"]));
+        assert_eq!(r.playlists.iter().map(|p| p.uri.clone()).collect::<Vec<_>>(), names(vec!["spotify:playlist:p"]), "through its owner");
+        let r = local_library_search(&lib, "liked");
+        assert_eq!(r.playlists[0].uri, LIKED_SONGS);
+        assert_eq!(r.playlists[0].track_count, 3);
+        assert!(local_library_search(&lib, "zzz").is_empty());
+        assert!(local_library_search(&lib, "  ").is_empty());
     }
 }

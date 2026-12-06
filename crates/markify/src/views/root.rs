@@ -371,7 +371,7 @@ impl MarkifyApp {
         let route = self.route.clone();
         let playing_ctx = self.now.context_uri.clone();
         let nav = |id: &'static str, icon: &'static str, label: &'static str, active: bool| nav_item(id, icon, label, active);
-        let is_lib = matches!(route, Route::Library(_));
+        let is_lib = matches!(route, Route::Library(_) | Route::LibrarySearch);
         let mut playlists: Vec<AnyElement> = Vec::new();
         {
             let active = route == Route::Playlist(LIKED_SONGS.into());

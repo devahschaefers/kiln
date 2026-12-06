@@ -22,6 +22,7 @@
 //! | ⌃↩ ⇧F10 | the menu for the row or card the keyboard is on (↑↓ ↩ in it) |
 //! | ⌘K | the command palette |
 //! | ⌘F | search |
+//! | ⇧⌘F | search your library |
 //! | / | filter the library |
 //! | ⌘J | go to the playing song in its album or playlist |
 //! | ⌘1 ⌘2 ⌘3 | home / search / library (the sidebar's order); ⌘L library |
@@ -43,6 +44,7 @@ gpui_kit::actions!(
         SeekForward,
         SeekBackward,
         FocusSearch,
+        SearchLibrary,
         GoHome,
         GoLibrary,
         Back,
@@ -88,7 +90,7 @@ pub const KEY_CONTEXT: &str = "Markify";
 pub(crate) enum ListKey {
     /// The command palette's list (it floats over everything, lyrics too)
     Palette,
-    /// The focused text field (search: ↓ and ↩ reach the first song)
+    /// The focused text field (either search: ↓ and ↩ reach the first song)
     Field,
     /// Lyrics cover the page and the queue: ↩ does nothing, or a song would
     /// start from a selection nobody can see, and ↑ ↓ step through the lines
@@ -193,6 +195,7 @@ pub(crate) fn moved_rows(indices: &[usize], manual: usize, front: bool) -> std::
 #[derive(Clone, Copy)]
 pub(crate) enum Field {
     Search,
+    LibrarySearch,
     LibraryFilter,
 }
 
@@ -201,6 +204,7 @@ pub(crate) fn field_shown(field: Field, route: &Route, covered: bool) -> bool {
     !covered
         && match field {
             Field::Search => *route == Route::Search,
+            Field::LibrarySearch => *route == Route::LibrarySearch,
             Field::LibraryFilter => matches!(route, Route::Library(_)),
         }
 }
@@ -226,6 +230,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-right", SeekForward, k),
         KeyBinding::new("shift-left", SeekBackward, k),
         KeyBinding::new("cmd-f", FocusSearch, k),
+        KeyBinding::new("cmd-shift-f", SearchLibrary, k),
         KeyBinding::new("cmd-l", GoLibrary, k),
         KeyBinding::new("cmd-j", RevealPlaying, k),
         KeyBinding::new("cmd-1", GoHome, k),
@@ -278,6 +283,7 @@ impl MarkifyApp {
     /// True when keys go to a text field (search or the palette)
     pub fn typing(&self, window: &Window, cx: &App) -> bool {
         self.search.input.read(cx).focus_handle(cx).is_focused(window)
+            || self.lib_search.input.read(cx).focus_handle(cx).is_focused(window)
             || self.palette.as_ref().is_some_and(|p| p.input.read(cx).focus_handle(cx).is_focused(window))
             || self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window)
     }
@@ -288,9 +294,10 @@ impl MarkifyApp {
     pub fn drop_hidden_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let covered = self.lyrics_open || self.now_playing_open(cx);
         let search = self.search.input.read(cx).focus_handle(cx).is_focused(window);
+        let lib_search = self.lib_search.input.read(cx).focus_handle(cx).is_focused(window);
         let filter = self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window);
         let shown = |field| field_shown(field, &self.route, covered);
-        if (search && !shown(Field::Search)) || (filter && !shown(Field::LibraryFilter)) {
+        if (search && !shown(Field::Search)) || (lib_search && !shown(Field::LibrarySearch)) || (filter && !shown(Field::LibraryFilter)) {
             window.focus(&self.focus, cx);
         }
     }
@@ -434,6 +441,13 @@ impl MarkifyApp {
             }
             this.close_overlays(w, cx);
             this.focus_search(w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &SearchLibrary, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
+            this.close_overlays(w, cx);
+            this.focus_library_search(w, cx)
         }))
         .on_action(cx.listener(|this, _: &GoHome, w, cx| {
             if this.menu_holds(w, cx) {
@@ -615,6 +629,21 @@ impl MarkifyApp {
         input.update(cx, |s, cx| s.focus(window, cx));
     }
 
+    /// ⇧⌘F, the Library's search button: Library Search, typing
+    pub fn focus_library_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Route::LibrarySearch, cx);
+        let input = self.lib_search.input.clone();
+        input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// Search Spotify for `query` (from the library's "nothing matches")
+    pub fn search_spotify_for(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_search(window, cx);
+        let input = self.search.input.clone();
+        input.update(cx, |s, cx| s.set_value(query.clone(), window, cx));
+        self.run_search(query, cx);
+    }
+
     /// Close the palette and menus (not the queue or lyrics)
     pub fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu = None;
@@ -764,8 +793,7 @@ impl MarkifyApp {
             ListKey::Field | ListKey::List => {}
         }
         if self.typing(window, cx) {
-            // Liked songs that match count too: they list first, before Spotify answers
-            let has_rows = matches!(self.route, Route::Search) && self.page_track_count() > 0;
+            let has_rows = self.search_scope().is_some() && self.page_track_count() > 0;
             if delta > 0 && has_rows {
                 window.focus(&self.focus, cx);
                 self.area = Area::Page;
@@ -798,8 +826,8 @@ impl MarkifyApp {
             ListKey::Field | ListKey::List => {}
         }
         if self.typing(window, cx) {
-            // In the search field: the first song
-            let has_rows = matches!(self.route, Route::Search) && self.page_track_count() > 0;
+            // In a search field: the first song
+            let has_rows = self.search_scope().is_some() && self.page_track_count() > 0;
             if has_rows {
                 self.sel.single(0);
                 self.place_selection(placement, cx);
@@ -962,6 +990,10 @@ mod tests {
         assert!(!field_shown(Field::Search, &Route::Home, false), "⌘1 from Search");
         assert!(field_shown(Field::LibraryFilter, &Route::Library(LibraryTab::Albums), false));
         assert!(!field_shown(Field::LibraryFilter, &Route::Home, false), "⌘[ from Library");
+        assert!(field_shown(Field::LibrarySearch, &Route::LibrarySearch, false));
+        assert!(!field_shown(Field::LibrarySearch, &Route::Library(LibraryTab::Playlists), false), "⌘[ from Library Search");
+        assert!(!field_shown(Field::Search, &Route::LibrarySearch, false), "the two searches are separate fields");
+        assert!(!field_shown(Field::LibraryFilter, &Route::LibrarySearch, false));
     }
 
     #[test]

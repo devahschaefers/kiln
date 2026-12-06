@@ -3,7 +3,8 @@
 //!
 //! - `MARKIFY_OPEN=<steps>` opens a screen once the library has loaded.
 //!   Steps are comma-separated and run in order:
-//!   `home`, `search:<query>`, `library[:playlists|albums|artists]`,
+//!   `home`, `search:<query>`, `libsearch[:<query>]` (Library Search),
+//!   `library[:playlists|albums|artists]`,
 //!   `album:<n>`, `playlist:<n>`, `artist:<n>` (nth in the library),
 //!   `liked`, `mix:<n>`, `setup` (Set up playback), `dragpreview` (the selection's drag ghost, drawn in place), `playlistdrag:<i>` / `playlistdrop:<i>` / `playlistdropfront:<i>` / `playlistdropsecond:<i>` (a sidebar playlist's drag ghost; dropped on the queue panel, its first row or its second), `likeddrop` (Liked Songs dropped on the queue), `liblist`, `libsort:<az|creator|year>`,
 //!   `libfilter:<text>`, `play` (play the page's songs from the first),
@@ -174,6 +175,13 @@ impl MarkifyApp {
                 let q = arg.to_string();
                 input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
                 self.run_search(q, cx);
+            }
+            "libsearch" => {
+                self.focus_library_search(window, cx);
+                let input = self.lib_search.input.clone();
+                let q = arg.to_string();
+                input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                self.run_library_search(q, cx);
             }
             "library" => {
                 let tab = match arg {
@@ -346,7 +354,7 @@ impl MarkifyApp {
             // Steps run only once the library is in; until then, shoot what's there
             self.library.loaded && self.dev_open.is_some()
         } else {
-            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading) || self.search.loading
+            !self.library.loaded || self.dev_open.is_some() || matches!(self.page, Page::Loading) || self.search.loading || self.lib_search.loading
         };
         if self.dev_shot_scheduled || waiting {
             return;

@@ -13,8 +13,9 @@ a plain, quiet UI that doesn't push itself at you.
   played (from their own listening), Liked Songs, their playlists, saved albums, followed artists.
   Personalized playlists (Daily Mixes, Discover Weekly, Release Radar, other "Made for you" mixes)
   are welcome in one quiet section. Never show editorial or promoted playlists, browse
-  categories, "trending", charts, ads or upsells. Search looks in the owner's library first
-  (instant, local), with Spotify's catalog below it.
+  categories, "trending", charts, ads or upsells. Search is Spotify's catalog; the Library's
+  own search (its search button, `⇧⌘F`) looks only in the owner's library (instant, local).
+  The Library's filter (`/`) only narrows the tab on screen by name.
 - **Queue in one gesture, front or back.** Everywhere a track, album or playlist appears:
   - `⌥↩` / "Play next" puts it at the **front** of the queue, `⇧↩` / "Add to queue" at the
     **back**, `↩` plays now.

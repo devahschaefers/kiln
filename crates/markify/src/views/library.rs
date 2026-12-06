@@ -1,5 +1,7 @@
 //! The library: playlists, saved albums and followed artists, as a grid or
-//! a list, sorted the owner's way, and filtered as they type (`/`).
+//! a list, sorted the owner's way, and filtered as they type (`/`). Its
+//! search button (⇧⌘F) opens Library Search, the Search page over the
+//! library alone.
 
 use crate::app::*;
 use crate::interact::*;
@@ -280,11 +282,25 @@ impl MarkifyApp {
                 }))
                 .child(svg().path(icon).size(px(15.)).text_color(c(if on { INK } else { QUIET })))
         };
+        // Library Search: songs too, not just this tab's names
+        let search_button = div()
+            .id("lib-search")
+            .size(px(BUTTON_SMALL))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .hover(|s| s.bg(c(BUTTON_HOVER)))
+            .tooltip(tip("Search your library  ⇧⌘F"))
+            .on_click(cx.listener(|this, _, window, cx| this.focus_library_search(window, cx)))
+            .child(svg().path("icons/search.svg").size(px(15.)).text_color(c(QUIET)));
         let controls = div()
             .flex()
             .items_center()
             .gap(px(8.))
             .child(filter)
+            .child(search_button)
             .child(div().flex().gap(px(2.)).child(view_button("lib-grid", "icons/layout-grid.svg", false, "Grid", cx)).child(view_button(
                 "lib-list",
                 "icons/list.svg",
@@ -332,14 +348,20 @@ impl MarkifyApp {
                 .text_color(c(LABEL))
                 .child(format!("Nothing here matches “{query}”."))
                 .child(
-                    text_action("lib-search-spotify", "Search Spotify", true, Box::new(cx.listener(move |this, _, window, cx| {
+                    text_action("lib-search-library", "Search your library", true, Box::new(cx.listener(move |this, _, window, cx| {
                         let q = this.lib_view.query.clone();
-                        this.focus_search(window, cx);
-                        let input = this.search.input.clone();
+                        this.focus_library_search(window, cx);
+                        let input = this.lib_search.input.clone();
                         input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
-                        this.run_search(q, cx);
+                        this.run_library_search(q, cx);
                     })))
                     .ml(px(-2.)),
+                )
+                .child(
+                    text_action("lib-search-spotify", "Search Spotify", true, Box::new(cx.listener(move |this, _, window, cx| {
+                        let q = this.lib_view.query.clone();
+                        this.search_spotify_for(q, window, cx);
+                    }))),
                 )
                 .into_any_element()]
         } else if entries.is_empty() {
