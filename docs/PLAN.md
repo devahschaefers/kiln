@@ -72,7 +72,7 @@ Each step: build agent (Opus) in a worktree under ~/Dev/.worktrees/Kiln/<step> �
 
 ## lemonstuff facts
 - ~/.worktrees and ~/.cache are symlinks to /mnt/hdd (spinning) — contrary to the brief. Use ~/Dev/Kiln, ~/Dev/.worktrees/Kiln/<branch>, ~/.local/share/kiln-render for everything. Check `readlink -f`.
-- 12 cores / 16 GB: at most ~2 concurrent cargo builds of a GPUI app. Use separate CARGO_TARGET_DIR per worktree on NVMe or a shared one per app (~/Dev/.kiln-target/<app>) to reuse builds.
+- 12 cores / 16 GB: at most 2 concurrent cargo builds of a GPUI app. One shared target per workspace (~/Dev/.kiln-target/{flint,markify,crates}); disk rules in AGENTS.md.
 - ~/Dev/markify and ~/Dev/Flint exist there (other agents' checkouts; don't touch). Markify's render tooling installed at ~/.local/share/markify-render (shared queue — DON'T use it; make a private copy with its own display e.g. :97 and lock).
 
 ## Revised after owner review (2026-12-05): two "per app" items move to shared
