@@ -393,12 +393,6 @@ impl MarkifyApp {
     /// Play with nothing loaded: the songs queued, else the page's cursor
     /// row if there is one, else pick up the songs played last
     pub fn resume(&mut self, cx: &mut Context<Self>) {
-        // Another device plays: space and the play button don't start a
-        // song here behind its back
-        if self.playing_elsewhere().is_some() {
-            self.tell_elsewhere(cx);
-            return;
-        }
         // Songs queued come first: that's what "next" promised
         if self.now.manual > 0 {
             if self.can_play(cx) {
@@ -432,7 +426,7 @@ impl MarkifyApp {
             Slider::Progress => self.progress_bounds.get(),
             Slider::Volume => self.volume_bounds.get(),
         };
-        if b.size.width <= px(0.) || (slider == Slider::Progress && (self.now.track.is_none() || self.playing_elsewhere().is_some())) {
+        if b.size.width <= px(0.) || (slider == Slider::Progress && self.now.track.is_none()) {
             return;
         }
         let f = ((x - b.origin.x) / b.size.width).clamp(0., 1.);
@@ -456,8 +450,8 @@ impl MarkifyApp {
     /// Open what the song plays from (the album when there's no context) and
     /// put the keyboard cursor on its row, scrolled into view
     pub fn reveal_playing(&mut self, cx: &mut Context<Self>) {
-        // The song showing, here or on another device
-        let now = self.shown_now();
+        // The song playing, here or on another device
+        let now = self.now.clone();
         let Some(t) = now.track.clone() else { return };
         let route = context_route(now.context_uri.as_deref(), &t.album.uri);
         self.reveal = Some(t.uri);
@@ -691,12 +685,38 @@ impl MarkifyApp {
         self.send(Command::Volume(v));
     }
 
+    /// The bar's devices button: the account's Spotify Connect devices,
+    /// the one playing checked. Choosing another moves playback there (the
+    /// only way Markify ever transfers it).
+    pub fn devices_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let entries: Vec<MenuEntry> = self
+            .now
+            .devices
+            .iter()
+            .map(|d| {
+                let label = if d.ours { format!("{} (this Mac)", d.name) } else { d.name.clone() };
+                let (id, active) = (d.id.clone(), d.active);
+                MenuEntry::Choice(
+                    label,
+                    active,
+                    Rc::new(move |this, _, _| {
+                        if !active {
+                            this.send(Command::Transfer(id.clone()));
+                        }
+                    }),
+                )
+            })
+            .collect();
+        if !entries.is_empty() {
+            self.show_context_menu(position, entries, cx);
+        }
+    }
+
     /// Right-click on the bar's song: where it plays from, its album and
     /// artists, its link
     pub fn now_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        // The song showing: here, or on another device
-        let now = self.shown_now();
-        let elsewhere = self.playing_elsewhere().is_some();
+        // The song playing: here, or on another device
+        let now = self.now.clone();
         let Some(t) = now.track.clone() else { return };
         // ⌘J opens the context, or the album when there's none
         let context = now.context_uri.clone();
@@ -707,14 +727,10 @@ impl MarkifyApp {
             _ => Some("Show in album".into()),
         };
         let mut entries: Vec<MenuEntry> = show.map(|s| MenuEntry::Item(s, Some("⌘J"), Rc::new(|this, _, cx| this.reveal_playing(cx)))).into_iter().collect();
-        // As every song's menu has them: hear it again next, or later (not
-        // for another device's song: queueing here with nothing loaded would
-        // start it here)
-        if !elsewhere {
-            let (again_next, again_last) = (t.clone(), t.clone());
-            entries.push(MenuEntry::Item("Play next".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_next.clone()], Placement::Next, None, cx))));
-            entries.push(MenuEntry::Item("Add to queue".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_last.clone()], Placement::Last, None, cx))));
-        }
+        // As every song's menu has them: hear it again next, or later
+        let (again_next, again_last) = (t.clone(), t.clone());
+        entries.push(MenuEntry::Item("Play next".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_next.clone()], Placement::Next, None, cx))));
+        entries.push(MenuEntry::Item("Add to queue".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_last.clone()], Placement::Last, None, cx))));
         push_separator(&mut entries);
         let album = t.album.uri.clone();
         if !album.is_empty() && context.is_some_and(|c| c != album) {
@@ -735,7 +751,7 @@ impl MarkifyApp {
     /// l, ⌘K or the bar's button: lyrics open over the page (Now Playing
     /// steps aside), or close. With no song there's nothing to show.
     pub fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
-        if self.shown_now().track.is_none() && !self.lyrics_open {
+        if self.now.track.is_none() && !self.lyrics_open {
             return;
         }
         self.lyrics_open = !self.lyrics_open;

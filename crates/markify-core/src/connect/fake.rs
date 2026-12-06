@@ -650,6 +650,25 @@ impl Link for FakeSpotify {
 /// A recorded-shape cluster for the parser's tests: the phone plays the
 /// fourth song of album `a`, shuffled, repeating the track, with one song
 /// queued by hand, the album's last two, a delimiter and an autoplay song
+/// A pretend Markify speaker: always ready as `device_id`, at `volume`
+pub fn speaker(device_id: &str, volume: f32) -> super::player::MakeSpeaker {
+    let state = super::player::SpeakerState { device_id: Some(device_id.into()), problem: None, volume };
+    Box::new(move |_changed| Box::new(FakeSpeaker(Arc::new(Mutex::new(state)))) as Box<dyn super::player::Speaker>)
+}
+
+/// The pretend speaker; clones share their state
+#[derive(Clone)]
+pub struct FakeSpeaker(pub Arc<Mutex<super::player::SpeakerState>>);
+
+impl super::player::Speaker for FakeSpeaker {
+    fn state(&self) -> super::player::SpeakerState {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    fn set_volume(&mut self, volume: f32) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).volume = volume;
+    }
+}
+
 pub fn sample_cluster() -> pb::Cluster {
     let track = |uri: &str, uid: &str, provider: &str| pbp::ProvidedTrack {
         uri: uri.into(),

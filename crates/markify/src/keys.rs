@@ -342,9 +342,7 @@ impl MarkifyApp {
             if this.stand_down(w, cx) {
                 return;
             }
-            if this.playing_elsewhere().is_some() {
-                this.tell_elsewhere(cx);
-            } else if this.now.track.is_none() {
+            if this.now.track.is_none() {
                 this.resume(cx);
             } else {
                 this.send(Command::Toggle);

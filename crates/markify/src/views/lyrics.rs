@@ -355,8 +355,7 @@ impl MarkifyApp {
     pub fn render_lyrics(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = view(cx);
         // Another device's song too, at its position; read-only there
-        let now = self.shown_now();
-        let elsewhere = self.playing_elsewhere().is_some();
+        let now = self.now.clone();
         let track = now.track.clone();
         // The bar's own cover (already decoded for it) is plenty to take
         // the ground's colors from
@@ -384,8 +383,8 @@ impl MarkifyApp {
             position_ms: now.position_ms() as f64,
             playing: now.playing && !now.loading,
             fixture: matches!(self.mode, Mode::Fixture),
-            // A line clicked seeks the local player: not while another device plays
-            player: (!elsewhere).then(|| self.player.clone()),
+            // A line clicked seeks, wherever the song plays
+            player: Some(self.player.clone()),
             holding: self.sliding.is_some(),
         };
         view.update(cx, |v, cx| v.sync(state, cx));

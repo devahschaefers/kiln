@@ -1,24 +1,12 @@
 //! The Connect player against the pretend Spotify: what the owner's
 //! clicks send, and that nothing is sent without one.
 
-use super::super::fake::{FakeSpotify, Request, KITCHEN_ID, PHONE_ID, SOLOIST_ID};
+use super::super::fake::{FakeSpeaker, FakeSpotify, Request, KITCHEN_ID, PHONE_ID, SOLOIST_ID};
 use super::super::tests::{album, resolver, song};
 use super::super::{link, Options};
 use super::*;
 
 const WAIT: Duration = Duration::from_secs(5);
-
-#[derive(Clone)]
-struct FakeSpeaker(Arc<Mutex<SpeakerState>>);
-
-impl Speaker for FakeSpeaker {
-    fn state(&self) -> SpeakerState {
-        self.0.lock().unwrap().clone()
-    }
-    fn set_volume(&mut self, volume: f32) {
-        self.0.lock().unwrap().volume = volume;
-    }
-}
 
 struct Rig {
     fake: FakeSpotify,

@@ -2,15 +2,16 @@
 //! silent simulated player (`MARKIFY_FIXTURE=1`), or the owner's account.
 //!
 //! A live run never waits for Spotify before the window opens. The source
-//! and the player backend connect on first use, on their own threads
-//! ([`LiveSource`], [`LazyBackend`]), and share one connection
+//! and the Connect controller connect on first use, on their own threads
+//! ([`LiveSource`], `connect::link::LiveLink`), and share one connection
 //! ([`Shared`]). Until then the window shows its loading state; if
 //! connecting fails, each caller gets the error and the next call tries
 //! again.
 //!
 //! What goes wrong is told in the owner's terms ([`Problem`]): offline,
-//! signed out, rate limited. Whether anything can make sound is
-//! [`Playback`]: browsing, search and the queue work without it.
+//! signed out, rate limited. Whether Markify itself can make sound is
+//! [`Playback`]: browsing, search, the queue and controlling the owner's
+//! other devices work without it.
 //!
 //! Fixture runs can stage the live states for screenshots and tests:
 //!
@@ -29,9 +30,11 @@
 //!   songs each, and there are `n / 4` saved albums and `n / 20` playlists
 //!   (copies), for measuring long lists (see docs/performance.md)
 //! * `MARKIFY_FIXTURE_PLAYBACK=setup`: no playback engine is set up
-//! * `MARKIFY_REMOTE_FIXTURE=playing|paused|none`: the account plays a
-//!   fixture song on a phone called "Pixel 9" (playing or paused, 37% in),
-//!   or nothing anywhere: the bar's "Playing on" state, with no network
+//! * `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here`: the player runs
+//!   over Spotify Connect against a pretend Spotify: a phone called "Pixel
+//!   9" plays a fixture song (playing or paused, 37% in), Markify itself
+//!   plays it with a song queued and autoplay after the album, or nothing
+//!   plays anywhere. No network.
 //! * `MARKIFY_FIXTURE_MIRROR=1` (screenshot builds): the UI reads a
 //!   throwaway library mirror that syncs from the library's fake Spotify
 //!
@@ -39,14 +42,16 @@
 //! in the background; `MARKIFY_NO_SYNC=1` skips the sync (agents' live
 //! runs: a first sync is about 420 requests).
 //!
-//! Live runs play nothing until an engine is set up: Spotify refuses
-//! librespot's audio keys for this account, and the Soloist engine is still
-//! coming. `MARKIFY_ENGINE=librespot` tries librespot anyway (null sink
-//! unless `MARKIFY_AUDIO=1`).
+//! A live run's player is Spotify Connect ([`markify_core::connect`]):
+//! Markify controls the account's playback like Spotify's own apps, on its
+//! own speaker (Soloist, once set up) or any of the owner's devices. With
+//! `MARKIFY_NO_SYNC=1` (agents' live runs) it stays off the account and
+//! nothing plays.
 
 use markify_core::api::Live;
 use markify_core::artwork::Artwork;
 use markify_core::engine;
+use markify_core::connect::player::MakeSpeaker;
 use markify_core::player::{Backend, BackendEvent, EventSink, SimBackend};
 use markify_core::session::Session;
 use markify_core::{fixture::Fixture, Source, Track};
@@ -82,24 +87,32 @@ pub struct SetupStep {
 pub struct Start {
     pub mode: Mode,
     pub source: Arc<dyn Source>,
-    pub make_backend: MakeBackend,
+    pub player: PlayerKind,
     pub playback: Playback,
     /// Where real covers come from (live runs)
     pub art: Option<crate::art::Fetch>,
     /// The local mirror of the library, when there is one: the UI reads it,
     /// a background sync keeps it current
     pub mirror: Option<crate::mirror::Mirror>,
-    /// Live runs: the full engine check (it asks Spotify for an audio key,
-    /// about a second), run off the UI thread once the window is up; its
-    /// answer replaces `playback`
-    pub engine_check: Option<EngineCheck>,
-    /// Spotify Connect's controller, for "Playing on Kitchen" in the bar.
-    /// Live runs without `MARKIFY_NO_SYNC`, and fixture runs with
-    /// `MARKIFY_REMOTE_FIXTURE=playing|paused|none` (a pretend Spotify).
-    pub elsewhere: Option<markify_core::connect::Connect>,
 }
 
-pub type EngineCheck = Box<dyn FnOnce() -> Playback + Send>;
+/// What drives the player
+pub enum PlayerKind {
+    /// Markify's own queue on a local backend: fixture runs (a silent
+    /// simulated player), signed out, and agents' live runs
+    Local(MakeBackend),
+    /// Spotify Connect: the account's playback, on Markify's own speaker
+    /// (Soloist, when it's set up) or any of the owner's devices. Spotify
+    /// owns the queue. Live runs, and fixture runs with
+    /// `MARKIFY_REMOTE_FIXTURE` (a pretend Spotify).
+    Connect { connect: markify_core::connect::Connect, speaker: Option<MakeSpeaker> },
+}
+
+impl PlayerKind {
+    fn simulated() -> PlayerKind {
+        PlayerKind::Local(Box::new(|sink| Box::new(SimBackend::new(sink))))
+    }
+}
 
 fn env_set(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty() && v != "0")
@@ -131,20 +144,16 @@ pub fn start() -> Start {
             Some("setup") => example_setup(),
             _ => Playback::Ready,
         };
-        let elsewhere = env_set("MARKIFY_REMOTE_FIXTURE").and_then(|mode| {
+        let connect = env_set("MARKIFY_REMOTE_FIXTURE").and_then(|mode| {
             let album = fixture_remote_album(source.as_ref())?;
-            crate::elsewhere::fixture_connect(&mode, &album, fixture_resolve(source.clone()))
+            let others = fixture_others(source.as_ref(), &album);
+            crate::elsewhere::fixture_player(&mode, &album, &others, fixture_resolve(source.clone()))
         });
-        return Start {
-            mode: Mode::Fixture,
-            source,
-            make_backend: Box::new(|sink| Box::new(SimBackend::new(sink))),
-            playback,
-            art: None,
-            mirror,
-            engine_check: None,
-            elsewhere,
+        let player = match connect {
+            Some((connect, speaker)) => PlayerKind::Connect { connect, speaker: Some(speaker) },
+            None => PlayerKind::simulated(),
         };
+        return Start { mode: Mode::Fixture, source, player, playback, art: None, mirror };
     }
     // Only whether the file is there: its contents are librespot's alone
     if !markify_core::session::support_dir().join("credentials.json").exists() {
@@ -201,12 +210,10 @@ fn signed_out() -> Start {
     Start {
         mode: Mode::SignedOut("Sign in to Spotify once, then reopen Markify.".into()),
         source: Arc::new(Empty),
-        make_backend: Box::new(|sink| Box::new(SimBackend::new(sink))),
+        player: PlayerKind::simulated(),
         playback: Playback::Ready,
         art: None,
         mirror: None,
-        engine_check: None,
-        elsewhere: None,
     }
 }
 
@@ -220,45 +227,13 @@ fn live() -> Start {
         let session = session.clone();
         Arc::new(Shared::new(move || Ok(Live::new(session.get()?))))
     };
-    // Which engine plays (librespot if Spotify grants it keys, else Soloist
-    // once it's set up), decided once: by the UI's check at launch or the
-    // first play, whichever comes first. Neither starts Soloist; the first
-    // play through it does.
-    let status: Arc<std::sync::OnceLock<engine::Status>> = Arc::default();
-    let check_engine = {
-        let (session, status) = (session.clone(), status.clone());
-        move || -> anyhow::Result<(Session, engine::Status)> {
-            let s = session.get()?;
-            let st = status.get_or_init(|| engine::check(&s)).clone();
-            log::info!("[engine] {}", st.engine.map_or("none", engine::Engine::name));
-            Ok((s, st))
-        }
-    };
-    let engine_check: EngineCheck = {
-        let check_engine = check_engine.clone();
-        Box::new(move || match check_engine() {
-            Ok((_, st)) => playback_for(&st),
-            // Not signed in or offline: the local answer stands
-            Err(e) => {
-                log::warn!("[engine] couldn't check: {e:#}");
-                live_setup()
-            }
-        })
-    };
-    let make_backend: MakeBackend = Box::new(move |sink| {
-        Box::new(LazyBackend::new(
-            sink,
-            Box::new(move |sink| {
-                let (s, st) = check_engine()?;
-                Ok(engine::backend(&s, &st, None)(sink))
-            }),
-        ))
-    });
-    // What plays on the owner's other devices, through Spotify Connect's
-    // hidden controller. Not on an agent's run (MARKIFY_NO_SYNC keeps those
-    // off the account: registering is a write).
-    let elsewhere = if env_set("MARKIFY_NO_SYNC").is_some() {
-        None
+    // The player: Spotify Connect, through Markify's hidden controller.
+    // Not on an agent's run: MARKIFY_NO_SYNC keeps those off the account
+    // (registering the controller is a write), and nothing plays.
+    let player = if env_set("MARKIFY_NO_SYNC").is_some() {
+        PlayerKind::Local(Box::new(|sink| {
+            Box::new(NoPlayback { sink, reason: "Playback is off in this run (MARKIFY_NO_SYNC)".into() })
+        }))
     } else {
         use markify_core::connect::{link, Connect, Options};
         let get = session.clone();
@@ -273,7 +248,8 @@ fn live() -> Start {
                 }
             })
         };
-        Some(Connect::start(Arc::new(link), Options { device_id: link::observer_id(), resolve: Some(resolve) }))
+        let connect = Connect::start(Arc::new(link), Options { device_id: link::observer_id(), resolve: Some(resolve) });
+        PlayerKind::Connect { connect, speaker: soloist_speaker() }
     };
     // Covers through the core's disk cache; it calls back on its fetcher
     // threads, or at once (from memory, or with None for no art)
@@ -298,12 +274,10 @@ fn live() -> Start {
     Start {
         mode: Mode::Live,
         source,
-        make_backend,
+        player,
         playback: live_setup(),
         art: Some(art),
         mirror,
-        engine_check: Some(engine_check),
-        elsewhere,
     }
 }
 
@@ -312,6 +286,12 @@ fn live() -> Start {
 fn fixture_remote_album(source: &dyn Source) -> Option<markify_core::model::Album> {
     let albums = source.saved_albums().ok()?;
     albums.iter().skip(2).chain(albums.iter()).find_map(|a| source.album(&a.uri).ok().filter(|a| a.tracks.len() > 2))
+}
+
+/// Songs from other albums, for the fixture's queue and autoplay
+fn fixture_others(source: &dyn Source, album: &markify_core::model::Album) -> Vec<Track> {
+    let liked = source.playlist(markify_core::model::LIKED_SONGS).map(|p| p.tracks).unwrap_or_default();
+    liked.into_iter().filter(|t| t.album.uri != album.uri).take(4).collect()
 }
 
 /// Looks fixture songs up by URI (every saved album's and liked song)
@@ -328,10 +308,13 @@ fn fixture_resolve(source: Arc<dyn Source>) -> markify_core::connect::Resolve {
 /// What playback needs at launch, from this Mac alone (Soloist's binary,
 /// the Keychain, the pairing note): no network. The engine check refines it.
 fn live_setup() -> Playback {
-    if env_set("MARKIFY_ENGINE").as_deref() == Some("librespot") {
-        return Playback::Ready;
-    }
     playback_for(&engine::decide(engine::SoloistSetup::read()))
+}
+
+/// Markify's own speaker: Spotify Soloist, once it's set up
+fn soloist_speaker() -> Option<MakeSpeaker> {
+    // TODO(connect-speaker): Soloist as a speaker lands with the slimmed tracker
+    None
 }
 
 /// The engine's verdict as the UI's playback state
@@ -573,91 +556,25 @@ impl<T: Clone> Shared<T> {
     }
 }
 
-// Used by the live wiring (the core branch's session and player)
-#[allow(dead_code)]
-pub type ConnectBackend = Box<dyn FnMut(EventSink) -> anyhow::Result<Box<dyn Backend>> + Send>;
-
-/// A player [`Backend`] that connects when it's first asked to play. Until
-/// then, and while connecting fails, a load reports the error (so the
-/// player shows it, paused) and the next load tries again.
-// Used by the live wiring (the core branch's session and player)
-#[allow(dead_code)]
-pub struct LazyBackend {
-    connect: ConnectBackend,
-    sink: Arc<EventSink>,
-    inner: Option<Box<dyn Backend>>,
-    volume: Option<f32>,
+/// No playback in this run: every play says why
+struct NoPlayback {
+    sink: EventSink,
+    reason: String,
 }
 
-#[allow(dead_code)]
-impl LazyBackend {
-    pub fn new(sink: EventSink, connect: ConnectBackend) -> LazyBackend {
-        LazyBackend { connect, sink: Arc::new(sink), inner: None, volume: None }
-    }
-
-    fn ensure(&mut self, track: &Track) -> Option<&mut Box<dyn Backend>> {
-        if self.inner.is_none() {
-            let sink = self.sink.clone();
-            match (self.connect)(Box::new(move |e| sink(e))) {
-                Ok(mut backend) => {
-                    if let Some(v) = self.volume {
-                        backend.set_volume(v);
-                    }
-                    self.inner = Some(backend);
-                }
-                Err(e) => {
-                    log::warn!("[player] connecting: {e:#}");
-                    (self.sink)(BackendEvent::Paused { uri: track.uri.clone(), position_ms: 0 });
-                    (self.sink)(BackendEvent::Error(Problem::classify(&e).short()));
-                }
-            }
-        }
-        self.inner.as_mut()
-    }
-}
-
-impl Backend for LazyBackend {
-    fn load(&mut self, track: &Track, play: bool, position_ms: u32) {
-        if let Some(b) = self.ensure(track) {
-            b.load(track, play, position_ms);
-        }
-    }
-    fn preload(&mut self, track: &Track) {
-        if let Some(b) = self.inner.as_mut() {
-            b.preload(track);
-        }
+impl Backend for NoPlayback {
+    fn load(&mut self, track: &Track, _play: bool, position_ms: u32) {
+        // Paused first: a Paused clears the player's error
+        (self.sink)(BackendEvent::Paused { uri: track.uri.clone(), position_ms });
+        (self.sink)(BackendEvent::Error(self.reason.clone()));
     }
     fn play(&mut self) {
-        if let Some(b) = self.inner.as_mut() {
-            b.play();
-        }
+        (self.sink)(BackendEvent::Error(self.reason.clone()));
     }
-    fn pause(&mut self) {
-        if let Some(b) = self.inner.as_mut() {
-            b.pause();
-        }
-    }
-    fn seek(&mut self, position_ms: u32) {
-        if let Some(b) = self.inner.as_mut() {
-            b.seek(position_ms);
-        }
-    }
-    fn stop(&mut self) {
-        if let Some(b) = self.inner.as_mut() {
-            b.stop();
-        }
-    }
-    fn set_volume(&mut self, volume: f32) {
-        self.volume = Some(volume);
-        if let Some(b) = self.inner.as_mut() {
-            b.set_volume(volume);
-        }
-    }
-    fn tick(&mut self) {
-        if let Some(b) = self.inner.as_mut() {
-            b.tick();
-        }
-    }
+    fn pause(&mut self) {}
+    fn seek(&mut self, _position_ms: u32) {}
+    fn stop(&mut self) {}
+    fn set_volume(&mut self, _volume: f32) {}
 }
 
 // Staging live states in fixture runs
@@ -931,7 +848,6 @@ impl Source for Empty {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use markify_core::player::{Command, Player, PlayerState};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[::core::prelude::v1::test]
@@ -971,45 +887,5 @@ mod tests {
         assert_eq!(shared.get().unwrap(), 7);
         assert_eq!(shared.get().unwrap(), 7);
         assert_eq!(tries.load(Ordering::SeqCst), 2);
-    }
-
-    #[::core::prelude::v1::test]
-    fn lazy_backend_reports_then_connects() {
-        let tries = Arc::new(AtomicUsize::new(0));
-        let t = tries.clone();
-        let player = Player::start(
-            move |sink| {
-                Box::new(LazyBackend::new(
-                    sink,
-                    Box::new(move |sink| {
-                        if t.fetch_add(1, Ordering::SeqCst) == 0 {
-                            anyhow::bail!("error trying to connect")
-                        }
-                        Ok(Box::new(SimBackend::new(sink)) as Box<dyn Backend>)
-                    }),
-                ))
-            },
-            || {},
-        );
-        let tracks = Fixture::generate(1).recently_played().unwrap();
-        let first = tracks[0].uri.clone();
-        let wait = |f: &dyn Fn(&PlayerState) -> bool| {
-            let until = std::time::Instant::now() + Duration::from_secs(5);
-            loop {
-                let s = player.state();
-                if f(&s) {
-                    return s;
-                }
-                assert!(std::time::Instant::now() < until, "timed out: {s:?}");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
-        player.send(Command::PlayContext { context_uri: None, tracks: tracks.clone(), index: 0 });
-        let s = wait(&|s| s.error.is_some());
-        assert_eq!(s.error.as_deref(), Some("You're offline"));
-        assert!(!s.playing);
-        player.send(Command::PlayContext { context_uri: None, tracks, index: 0 });
-        wait(&|s| s.playing && s.is_current(&first) && s.error.is_none());
-        player.send(Command::Shutdown);
     }
 }
