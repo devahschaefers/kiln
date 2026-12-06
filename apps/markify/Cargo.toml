@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = ["crates/hearth", "crates/markify-core", "crates/markify-lyrics", "crates/markify", "crates/markify-cli", "crates/markify-library", "crates/markify-macos"]
+default-members = ["crates/hearth", "crates/markify-core", "crates/markify-lyrics", "crates/markify", "crates/markify-cli", "crates/markify-library", "crates/markify-macos"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+gpui-kit = "0.9.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+log = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+# Quicker rebuilds while iterating (`script/app --fast`, screenshot loops):
+# our crates build incrementally with light optimization, dependencies
+# (GPUI, librespot) stay fully optimized. The same shape as Flint's.
+[profile.fast]
+inherits = "release"
+opt-level = 1
+incremental = true
+codegen-units = 256
+
+[profile.fast.package."*"]
+opt-level = 3
+codegen-units = 16
+
+# Debug builds of the app: dependencies optimized so art decoding and
+# audio decoding aren't painfully slow
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.markify-core]
+opt-level = 2
+
+[profile.dev.package.hearth]
+opt-level = 2

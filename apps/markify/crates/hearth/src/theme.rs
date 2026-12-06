@@ -1,0 +1,125 @@
+//! Design tokens, taken unchanged from Flint (`~/Dev/Flint/crates/flint/src/theme.rs`):
+//! one ink ground, whitespace instead of rules, one blue accent. In Markify,
+//! album art replaces Flint's avatars as the only ornament.
+
+#![allow(dead_code)]
+
+use gpui_kit::{rgb, rgba, Rgba};
+
+pub const FONT: &str = "Helvetica Neue";
+pub const MONO: &str = "Menlo";
+
+// Page rhythm: every page's first line (title, or back link + actions) sits in
+// a row this tall, this far below the drag band, level with the icon strip
+/// The band under the traffic lights that drags the window
+pub const DRAG_BAND: f32 = 30.;
+pub const PAGE_TOP: f32 = 24.;
+pub const TOP_ROW: f32 = 30.;
+/// Button heights: a filled button ("Send"), and a text action or row verb
+pub const BUTTON: f32 = 34.;
+pub const BUTTON_SMALL: f32 = 30.;
+/// The filter / search / compose glyphs in the strip under the traffic lights
+pub const STRIP_BUTTON: f32 = 36.;
+/// Side padding of text actions; rows pull them out by this much so the word
+/// ends on the column edge
+pub const BUTTON_PAD: f32 = 10.;
+/// Avatar column of every list row; bundle labels and section labels align to it
+pub const ROW_AVATAR: f32 = 28.;
+/// One conversation row
+pub const ROW_HEIGHT: f32 = 48.;
+
+// Grounds, darkest to lightest
+pub const BG: u32 = 0x151515;
+pub const PILL: u32 = 0x1a1a1a;
+pub const ROW: u32 = 0x1f1f1f;
+pub const PANEL: u32 = 0x1c1c1c;
+pub const POPOVER: u32 = 0x1d1d1d;
+pub const PILL_HOVER: u32 = 0x1e1e1e;
+pub const HOVER: u32 = 0x222222;
+pub const HOVER_STRONG: u32 = 0x242424;
+pub const LINE: u32 = 0x262626;
+pub const LINE_STRONG: u32 = 0x2a2a2a;
+pub const EDGE: u32 = 0x2e2e2e;
+pub const BUTTON_HOVER: u32 = 0x2f2f2f;
+pub const OFF: u32 = 0x333333;
+pub const STACK: u32 = 0x3a3a3a;
+pub const RULE_HOVER: u32 = 0x444444;
+
+// Text ramp, brightest to faintest
+pub const INK: u32 = 0xffffff;
+pub const STRONG: u32 = 0xdddddd;
+pub const BODY: u32 = 0xcccccc;
+pub const BRIGHT: u32 = 0xbbbbbb;
+pub const MUTED: u32 = 0xaaaaaa;
+pub const DIM: u32 = 0x999999;
+pub const QUIET: u32 = 0x888888;
+pub const META: u32 = 0x7d7d7d;
+pub const LABEL: u32 = 0x707070;
+pub const HINT: u32 = 0x5e5e5e;
+
+// The one accent
+pub const ACCENT: u32 = 0x6f9df0;
+pub const ACCENT_HOVER: u32 = 0x8db1f4;
+pub const ACCENT_LIGHT: u32 = 0x9cbcf5;
+pub const ON_ACCENT: u32 = 0x10131a;
+
+// Status
+pub const DANGER: u32 = 0xe06c6c;
+pub const WARN: u32 = 0xe8b04c;
+
+pub fn c(hex: u32) -> Rgba {
+    rgb(hex)
+}
+
+/// `hex` at `alpha` (0..=1)
+pub fn ca(hex: u32, alpha: f32) -> Rgba {
+    rgba((hex << 8) | ((alpha.clamp(0.0, 1.0) * 255.0).round() as u32))
+}
+
+/// A grey ground (ROW, HOVER, HOVER_STRONG) as a veil of white: over BG it
+/// is that same grey, and over a cover's wash it lifts the wash's own hue
+/// instead of punching a grey hole in it
+pub fn veil(grey: u32) -> Rgba {
+    let level = |hex: u32| (hex & 0xff) as f32;
+    ca(INK, (level(grey) - level(BG)) / (255. - level(BG)))
+}
+
+// Music pieces (Markify's own; everything above is Flint's)
+/// Album art in a track row
+pub const ROW_ART: f32 = 40.;
+/// One track row: Flint's row, a little taller for the two-line title
+pub const TRACK_ROW: f32 = 56.;
+/// Album, playlist and artist page headers
+pub const HEADER_ART: f32 = 200.;
+/// The now-playing bar's art, and the bar itself
+pub const BAR_ART: f32 = 56.;
+pub const BAR_HEIGHT: f32 = 80.;
+/// The left sidebar and the queue panel
+pub const SIDEBAR: f32 = 232.;
+pub const QUEUE_PANEL: f32 = 340.;
+/// Corner radius of art, by size: small art gets a small radius
+pub fn art_radius(size: f32) -> f32 {
+    if size <= 48. {
+        4.
+    } else if size <= 120. {
+        6.
+    } else {
+        8.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_veil_over_bg_is_the_grey_it_stands_for() {
+        let bg = (BG & 0xff) as f32 / 255.;
+        for grey in [ROW, PANEL, HOVER, HOVER_STRONG] {
+            let v = veil(grey);
+            let over = v.r * v.a + bg * (1. - v.a);
+            let want = (grey & 0xff) as f32 / 255.;
+            assert!((over - want).abs() < 1.5 / 255., "{grey:06x}: {over} vs {want}");
+        }
+    }
+}

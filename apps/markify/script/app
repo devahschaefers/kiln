@@ -1,0 +1,184 @@
+#!/bin/bash
+# Build Markify.app, install it and (re)launch it. Run it again after every
+# change: it quits the running copy only once the new build is ready.
+#
+#   script/app            release build into /Applications
+#   script/app --fast     quicker rebuilds (Markify's own code less optimized)
+#   script/app --no-open  install without launching
+#   script/app --pull     git pull first (what `cargo app` does)
+#   script/app --to DIR   install somewhere else (default /Applications,
+#                         ~/Applications when that isn't writable)
+#   script/app --bundle-only
+#                         build, bundle and sign only: target/Markify.app,
+#                         nothing installed, quit or launched
+#                         (cannot be combined with --install, --pull or --to)
+#   script/app --bundle-only --auto-sign
+#                         use the same automatic signing as an install
+#   script/app --install  install (the default; spelled out for scripts)
+#
+# Signing order: MARKIFY_SIGN_IDENTITY, Apple Development, Devah Local Code
+# Signing, then ad hoc. Bundle-only defaults to ad hoc unless an explicit
+# identity or --auto-sign is passed.
+#
+# The installed app plays sound. Copies agents start (cargo run, script/shot)
+# stay silent unless MARKIFY_AUDIO=1; see AGENTS.md.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[[ "$(uname)" == Darwin ]] || { echo "script/app builds the macOS app; on Linux use cargo run -p markify --release" >&2; exit 1; }
+
+profile=release
+open_after=1
+install=1
+pull=0
+dest=/Applications
+bundle_only=0
+auto_sign=0
+install_flags=()
+while (($#)); do
+  case "$1" in
+    --fast) profile=fast ;;
+    --no-open) open_after=0 ;;
+    --bundle-only|--no-install) bundle_only=1 ;;
+    --auto-sign) auto_sign=1 ;;
+    --install) install_flags+=("$1") ;;
+    --pull) pull=1; install_flags+=("$1") ;;
+    --to) [[ $# -ge 2 ]] || { echo "--to needs a directory" >&2; exit 1; }; dest="$2"; install_flags+=("$1"); shift ;;
+    -h|--help) awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
+    *) echo "unknown option $1 (see script/app --help)" >&2; exit 1 ;;
+  esac
+  shift
+done
+# --bundle-only touches nothing outside target/: it can't be combined with
+# anything that installs, opens or pulls
+if ((bundle_only)); then
+  if ((${#install_flags[@]})); then
+    echo "--bundle-only builds and bundles only; it can't be combined with ${install_flags[*]}" >&2
+    exit 1
+  fi
+  install=0
+  open_after=0
+fi
+if ((install)); then
+  if [[ "$dest" == /Applications && ! -w /Applications ]]; then
+    dest="$HOME/Applications"
+  fi
+  mkdir -p "$dest"
+  dest=$(cd "$dest" && pwd -P)
+fi
+
+if ((pull)); then
+  echo "==> git pull"
+  git pull --ff-only || { echo "git pull failed (see above); nothing was built" >&2; exit 1; }
+fi
+
+bundle_id=dev.markify.Markify
+started=$(date +%s)
+
+# The commit this build is from, shown in Settings
+build_id=$(git rev-parse --short HEAD)
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || build_id="$build_id+changes"
+
+echo "==> cargo build ($profile)"
+MARKIFY_BUILD="$build_id" cargo build -p markify --profile "$profile"
+
+target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+# Never let an empty path turn the rm -rf below into one on /Markify.app
+: "${target_dir:?couldn't find cargo's target directory}"
+app="$target_dir/$profile/Markify.app"
+version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+
+echo "==> bundle"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$target_dir/$profile/markify" "$app/Contents/MacOS/markify"
+cp packaging/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$(git rev-list --count HEAD)/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+printf 'APPL????' > "$app/Contents/PkgInfo"
+
+identity="${MARKIFY_SIGN_IDENTITY:-}"
+sign_label="explicit identity"
+sign_keychain=""
+# Normal installs use the best available identity. Unattended bundles opt in.
+if [[ -z "$identity" ]] && ((!bundle_only || auto_sign)); then
+  identity=$(/usr/bin/security find-identity -v -p codesigning 2>/dev/null | /usr/bin/awk '
+    !found && $1 ~ /^[0-9]+\)$/ && $2 ~ /^[[:xdigit:]]+$/ && / "Apple Development: / {
+      print $2; found = 1
+    }') || identity=""
+  sign_label="Apple Development"
+  local_keychain="$HOME/Library/Keychains/devah-local-code-signing.keychain-db"
+  if [[ -z "$identity" && -f "$local_keychain" ]]; then
+    # The dedicated development keychain has no login password or trusted root.
+    /usr/bin/security unlock-keychain -p '' "$local_keychain"
+    identity=$(/usr/bin/security find-identity -p codesigning "$local_keychain" 2>/dev/null | /usr/bin/awk '
+      !found && $1 ~ /^[0-9]+\)$/ && $2 ~ /^[[:xdigit:]]+$/ && / "Devah Local Code Signing"/ {
+        print $2; found = 1
+      }') || identity=""
+    if [[ -n "$identity" ]]; then
+      sign_keychain="$local_keychain"
+      sign_label="Devah Local Code Signing"
+    fi
+  fi
+fi
+identity="${identity:--}"
+if [[ "$identity" == - ]]; then
+  sign_label="ad hoc"
+fi
+echo "==> sign ($sign_label)"
+sign_args=(--force --sign "$identity" --identifier "$bundle_id")
+if [[ -n "$sign_keychain" ]]; then
+  sign_args+=(--keychain "$sign_keychain" --timestamp=none)
+fi
+codesign "${sign_args[@]}" "$app"
+codesign --verify --strict "$app"
+
+# The latest bundle also sits at target/Markify.app, whatever the profile
+rm -rf "$target_dir/Markify.app"
+ditto "$app" "$target_dir/Markify.app"
+
+if ((!install)); then
+  echo "==> Markify $version ($build_id) bundled at $target_dir/Markify.app in $(( $(date +%s) - started )) s (not installed)."
+  exit 0
+fi
+
+# A copy started from a terminal would be a second player on the same account
+if dev=$(pgrep -f "/target/[^/]+/markify( |$)" | head -1) && [[ -n "$dev" ]]; then
+  echo "A Markify started from a terminal is running (pid $dev). Quit it, then run script/app again." >&2
+  echo "The new build is ready at $app" >&2
+  exit 1
+fi
+
+# Quit the copy being replaced (only that one: a test install elsewhere leaves
+# your everyday Markify alone)
+installed="$dest/Markify.app"
+running() { pgrep -f "^$installed/Contents/MacOS/markify" >/dev/null; }
+if running; then
+  echo "==> quit the running Markify"
+  # Quit politely by bundle id, unless another Markify.app copy is also running
+  # (then the request could reach that one instead)
+  if [[ "$(pgrep -f "Markify.app/Contents/MacOS/markify" | wc -l | tr -d ' ')" == 1 ]]; then
+    osascript -e "tell application id \"$bundle_id\" to quit" >/dev/null 2>&1 || true
+  else
+    pkill -TERM -f "^$installed/Contents/MacOS/markify" || true
+  fi
+  for _ in $(seq 1 50); do
+    running || break
+    sleep 0.2
+  done
+  if running; then
+    echo "    it did not quit in 10 s; stopping it"
+    pkill -f "^$installed/Contents/MacOS/markify" || true
+    sleep 1
+  fi
+fi
+
+echo "==> install to $dest/Markify.app"
+rm -rf "$installed.new"
+ditto "$app" "$installed.new"
+rm -rf "$installed"
+mv "$installed.new" "$installed"
+
+if ((open_after)); then
+  open "$installed"
+fi
+echo "==> Markify $version ($build_id) installed in $(( $(date +%s) - started )) s."

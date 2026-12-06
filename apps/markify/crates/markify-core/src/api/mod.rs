@@ -1,0 +1,465 @@
+//! Spotify's data, read-only, the way the official clients get it.
+//!
+//! * The owner's library: spclient's collection pager (Liked Songs, saved
+//!   albums, followed artists, each with when it was added), the playlist
+//!   service (the owner's playlists and their items), and the batched
+//!   metadata lookup for tracks, albums and artists. All protobuf, all
+//!   stable for years (librespot relies on them).
+//! * Recently played: spclient's recently-played service.
+//! * Catalog search and the personalized "Made for you" playlists: the web
+//!   player's GraphQL API ([`pathfinder`]).
+//!
+//! Why not the public Web API (`api.spotify.com/v1`): a token from the
+//! session works there, but it belongs to librespot's client id, which every
+//! librespot-based app shares, and Spotify answers it with `429` and
+//! `Retry-After: 59` around the clock. Spotify's own client endpoints have
+//! no such limit for a logged-in user, and the Web API no longer returns
+//! Spotify's algorithmic playlists anyway.
+//!
+//! Nothing here writes: the transports only GET, or POST a query to a
+//! fixed list of read endpoints ([`spclient::ReadEndpoint`]) and only
+//! persisted GraphQL *queries* (never mutations).
+
+pub mod collection;
+pub mod covers;
+pub mod http;
+pub mod metadata;
+pub mod pathfinder;
+pub mod playlists;
+pub(crate) mod proto;
+pub mod spclient;
+
+pub use metadata::{ArtistMeta, Metadata};
+pub use covers::Cover;
+pub use pathfinder::Pathfinder;
+pub use playlists::{PlaylistContents, PlaylistItemRef, RootEntry};
+pub use spclient::Spclient;
+
+use crate::model::*;
+use crate::session::Session;
+use crate::source::Source;
+use crate::token::{SessionTokens, TokenSource};
+use anyhow::{anyhow, Result};
+use collection::{CollectionItem, CollectionPage, SET_ARTISTS, SET_COLLECTION};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Spotify doesn't know this
+#[derive(Debug)]
+pub struct NotFound(pub String);
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not found: {}", self.0)
+    }
+}
+
+impl std::error::Error for NotFound {}
+
+/// Spotify asked us to wait longer than is worth blocking for
+#[derive(Debug)]
+pub struct RateLimited {
+    pub retry_after: Duration,
+}
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "rate limited by Spotify; try again in {}s", self.retry_after.as_secs())
+    }
+}
+
+impl std::error::Error for RateLimited {}
+
+/// Something in the owner's library, with when they added it
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved<T> {
+    /// Seconds since 1970 (0 when unknown)
+    pub added_at: i64,
+    pub item: T,
+}
+
+/// A track in a playlist, with when and by whom it was added
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaylistEntry {
+    pub track: Track,
+    /// Seconds since 1970 (0 when unknown)
+    pub added_at: i64,
+    /// Username of whoever added it
+    pub added_by: String,
+}
+
+/// Something the owner played recently: an album, playlist, artist or
+/// their Liked Songs
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentContext {
+    pub uri: String,
+    /// Milliseconds since 1970
+    pub played_at_ms: i64,
+    /// The track last played in it
+    pub last_track_uri: Option<String>,
+}
+
+/// Recently played contexts (`/recently-played/v3/...`, JSON), music only
+pub fn parse_recent(body: &[u8]) -> Result<Vec<RecentContext>> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| anyhow!("recently played: {e}"))?;
+    Ok(v["playContexts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let uri = c["uri"].as_str()?.to_string();
+            let last = c["lastPlayedTrackUri"].as_str().map(str::to_string);
+            // Music only: no shows or episodes
+            if uri.starts_with("spotify:show:") || uri.starts_with("spotify:episode:") {
+                return None;
+            }
+            if last.as_deref().is_some_and(|l| !l.starts_with("spotify:track:")) {
+                return None;
+            }
+            Some(RecentContext { uri, played_at_ms: c["lastPlayedTime"].as_i64().unwrap_or(0), last_track_uri: last })
+        })
+        .collect())
+}
+
+/// The owner's Spotify, live. Cheap to clone. Every call blocks (call off
+/// the UI thread); every call is read-only.
+#[derive(Clone)]
+pub struct Live {
+    session: Session,
+    sp: Spclient,
+    meta: Metadata,
+    pathfinder: Pathfinder,
+    me: Arc<Mutex<Option<User>>>,
+    covers: Arc<covers::CoverCache>,
+}
+
+impl Live {
+    /// Log in with the cached credentials
+    pub fn connect() -> Result<Live> {
+        Ok(Live::new(Session::connect_default()?))
+    }
+
+    pub fn new(session: Session) -> Live {
+        let tokens: Arc<dyn TokenSource> = Arc::new(SessionTokens::new(session.clone()));
+        let sp = Spclient::new(session.clone());
+        Live {
+            meta: Metadata::new(sp.clone()),
+            pathfinder: Pathfinder::new(sp.clone(), tokens),
+            sp,
+            session,
+            me: Arc::new(Mutex::new(None)),
+            covers: Arc::new(covers::CoverCache::new(Some(covers::CoverCache::default_path()))),
+        }
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// A playlist's cover for playlists without a picture of their own
+    /// (Spotify's mosaic of its first album covers; see [`covers`]). Ask
+    /// only for playlists on screen: an uncached cover costs a playlist
+    /// request and a metadata batch. Cached for a day, also on disk.
+    pub fn playlist_cover(&self, uri: &str) -> Result<covers::Cover> {
+        if let Some(c) = self.covers.get(uri) {
+            return Ok(c);
+        }
+        let cover = covers::fetch(&self.sp, &self.meta, uri)?;
+        // An empty playlist gets a cover as soon as it has tracks: don't
+        // remember "none" for a day
+        if cover != covers::Cover::default() {
+            self.covers.put(uri, &cover);
+        }
+        Ok(cover)
+    }
+
+    pub fn spclient(&self) -> &Spclient {
+        &self.sp
+    }
+
+    pub fn metadata(&self) -> &Metadata {
+        &self.meta
+    }
+
+    pub fn pathfinder(&self) -> &Pathfinder {
+        &self.pathfinder
+    }
+
+    // --- The library, typed and paged (for a local mirror) ---------------
+
+    /// One raw page of a collection set ([`collection::SET_COLLECTION`] or
+    /// [`collection::SET_ARTISTS`]); `token` is the last page's
+    /// `next_page_token` (empty for the first)
+    pub fn collection_page(&self, set: &str, token: &str) -> Result<CollectionPage> {
+        self.sp.collection_page(set, token, collection::PAGE_SIZE)
+    }
+
+    fn collection_items(&self, kind: &str) -> Result<Vec<CollectionItem>> {
+        let set = if kind == "artist" { SET_ARTISTS } else { SET_COLLECTION };
+        let prefixes: &[&str] = match kind {
+            "track" => &["spotify:track:", "spotify:local:"],
+            "album" => &["spotify:album:"],
+            _ => &["spotify:artist:"],
+        };
+        let mut items: Vec<CollectionItem> =
+            self.sp.collection(set)?.into_iter().filter(|i| prefixes.iter().any(|p| i.uri.starts_with(p))).collect();
+        // Newest first, as the official clients show them
+        items.sort_by_key(|i| std::cmp::Reverse(i.added_at));
+        Ok(items)
+    }
+
+    fn saved<T>(items: &[CollectionItem], found: Vec<T>, uri: impl Fn(&T) -> &str) -> Vec<Saved<T>> {
+        let added: std::collections::HashMap<&str, i64> = items.iter().map(|i| (i.uri.as_str(), i.added_at)).collect();
+        found.into_iter().map(|item| Saved { added_at: added.get(uri(&item)).copied().unwrap_or(0), item }).collect()
+    }
+
+    /// Liked Songs, newest first, with when each was liked
+    pub fn liked_songs(&self) -> Result<Vec<Saved<Track>>> {
+        let items = self.collection_items("track")?;
+        let uris: Vec<String> = items.iter().map(|i| i.uri.clone()).collect();
+        let tracks = self.meta.tracks(&uris)?;
+        Ok(Self::saved(&items, tracks, |t| t.uri.as_str()))
+    }
+
+    /// How many liked songs there are, and the newest `limit` of them;
+    /// fetches metadata for those only
+    pub fn liked_preview(&self, limit: usize) -> Result<(usize, Vec<Track>)> {
+        let items = self.collection_items("track")?;
+        let uris: Vec<String> = items.iter().take(limit).map(|i| i.uri.clone()).collect();
+        Ok((items.len(), self.meta.tracks(&uris)?))
+    }
+
+    /// The raw color-lyrics/v2 JSON for a track (`None` when Spotify has no
+    /// lyrics for it), for markify-lyrics
+    pub fn color_lyrics(&self, track: &str) -> Result<Option<Vec<u8>>> {
+        let id = track.rsplit(':').next().unwrap_or(track);
+        let id = librespot_core::SpotifyId::from_base62(id).map_err(|e| anyhow::anyhow!("{track}: {e}"))?;
+        let s = self.session.librespot();
+        match self.session.block_on(s.spclient().get_lyrics(&id)) {
+            Ok(bytes) => Ok(Some(bytes.to_vec())),
+            Err(e) if e.kind == librespot_core::error::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(anyhow::anyhow!("lyrics: {e}")),
+        }
+    }
+
+    /// Saved albums (without tracks), newest first
+    pub fn saved_albums_dated(&self) -> Result<Vec<Saved<Album>>> {
+        let items = self.collection_items("album")?;
+        let uris: Vec<String> = items.iter().map(|i| i.uri.clone()).collect();
+        let albums = self.meta.albums(&uris)?;
+        Ok(Self::saved(&items, albums, |a| a.uri.as_str()))
+    }
+
+    /// Followed artists, newest first
+    pub fn followed_artists_dated(&self) -> Result<Vec<Saved<Artist>>> {
+        let items = self.collection_items("artist")?;
+        let uris: Vec<String> = items.iter().map(|i| i.uri.clone()).collect();
+        let artists = self.meta.artists(&uris)?.into_iter().map(|a| a.artist).collect();
+        Ok(Self::saved(&items, artists, |a| a.uri.as_str()))
+    }
+
+    /// The owner's playlists with their revisions (a revision changes when
+    /// the playlist does) and folders
+    pub fn rootlist(&self) -> Result<Vec<RootEntry>> {
+        let me = self.me()?;
+        let mut entries = self.sp.rootlist()?;
+        for e in &mut entries {
+            if e.owner_id == me.id {
+                e.playlist.owner = me.name.clone();
+            }
+        }
+        Ok(entries)
+    }
+
+    /// A playlist's tracks with when and by whom each was added (music
+    /// only: podcast episodes in a playlist are left out)
+    pub fn playlist_entries(&self, uri: &str) -> Result<(PlaylistContents, Vec<PlaylistEntry>)> {
+        let contents = self.sp.playlist_contents(uri)?;
+        let uris: Vec<String> = contents
+            .items
+            .iter()
+            .filter(|i| i.uri.starts_with("spotify:track:") || i.uri.starts_with("spotify:local:"))
+            .map(|i| i.uri.clone())
+            .collect();
+        let tracks = self.meta.tracks(&uris)?;
+        let by_uri: std::collections::HashMap<&str, &Track> = tracks.iter().map(|t| (t.uri.as_str(), t)).collect();
+        let entries = contents
+            .items
+            .iter()
+            .filter_map(|i| {
+                Some(PlaylistEntry {
+                    track: (*by_uri.get(i.uri.as_str())?).clone(),
+                    added_at: i.added_at,
+                    added_by: i.added_by.clone(),
+                })
+            })
+            .collect();
+        Ok((contents, entries))
+    }
+
+    /// Albums, playlists and artists played recently, newest first
+    pub fn recent_contexts(&self) -> Result<Vec<RecentContext>> {
+        let user = self.session.username();
+        let body = self.sp.get(
+            &format!("/recently-played/v3/user/{user}/recently-played?format=json&offset=0&limit=50&filter=default"),
+            true,
+        )?;
+        parse_recent(&body)
+    }
+
+    /// The owner's personalized playlists (Daily Mixes, Discover Weekly,
+    /// Release Radar, other mixes), without their tracks
+    pub fn made_for_you(&self) -> Result<Vec<Playlist>> {
+        self.pathfinder.made_for_you()
+    }
+}
+
+/// The display name from spclient's profile view
+fn profile_name(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    v["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string)
+}
+
+impl Source for Live {
+    fn me(&self) -> Result<User> {
+        if let Some(me) = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Ok(me);
+        }
+        let mut user = self.session.user();
+        let profile = self.sp.get(
+            &format!("/user-profile-view/v3/profile/{}?playlist_limit=0&artist_limit=0&episode_limit=0", user.id),
+            true,
+        );
+        match profile {
+            Ok(body) => {
+                if let Some(name) = profile_name(&body) {
+                    user.name = name;
+                }
+            }
+            Err(e) => log::warn!("[api] profile: {e:#}"),
+        }
+        *self.me.lock().unwrap_or_else(|e| e.into_inner()) = Some(user.clone());
+        Ok(user)
+    }
+
+    fn playlists(&self) -> Result<Vec<Playlist>> {
+        Ok(self.rootlist()?.into_iter().map(|e| e.playlist).collect())
+    }
+
+    fn saved_albums(&self) -> Result<Vec<Album>> {
+        Ok(self.saved_albums_dated()?.into_iter().map(|s| s.item).collect())
+    }
+
+    fn followed_artists(&self) -> Result<Vec<Artist>> {
+        Ok(self.followed_artists_dated()?.into_iter().map(|s| s.item).collect())
+    }
+
+    /// The track last played in each recent context, newest first
+    fn recently_played(&self) -> Result<Vec<Track>> {
+        let mut uris: Vec<String> = Vec::new();
+        for c in self.recent_contexts()? {
+            if let Some(t) = c.last_track_uri {
+                if !uris.contains(&t) {
+                    uris.push(t);
+                }
+            }
+        }
+        self.meta.tracks(&uris)
+    }
+
+    fn playlist(&self, uri: &str) -> Result<Playlist> {
+        if uri_kind(uri) == UriKind::Collection {
+            let tracks: Vec<Track> = self.liked_songs()?.into_iter().map(|s| s.item).collect();
+            return Ok(Playlist {
+                uri: LIKED_SONGS.into(),
+                name: "Liked Songs".into(),
+                owner: self.me()?.name,
+                description: String::new(),
+                art: Art::None,
+                track_count: tracks.len() as u32,
+                tracks,
+            });
+        }
+        let (contents, entries) = self.playlist_entries(uri)?;
+        let mut playlist = contents.playlist;
+        if contents.owner_id == self.me()?.id {
+            playlist.owner = self.me()?.name;
+        }
+        playlist.tracks = entries.into_iter().map(|e| e.track).collect();
+        if playlist.art.is_none() {
+            playlist.art = playlists::mosaic(&playlist.tracks);
+        }
+        Ok(playlist)
+    }
+
+    fn album(&self, uri: &str) -> Result<Album> {
+        self.meta.album(uri)
+    }
+
+    fn artist(&self, uri: &str) -> Result<ArtistPage> {
+        let meta =
+            self.meta.artists(&[uri.to_string()])?.into_iter().next().ok_or_else(|| NotFound(uri.to_string()))?;
+        let top_tracks = self.meta.tracks(&meta.top_tracks.iter().take(10).cloned().collect::<Vec<_>>())?;
+        let sorted = |uris: &[String]| -> Result<Vec<Album>> {
+            let mut albums = self.meta.albums(&uris.iter().take(60).cloned().collect::<Vec<_>>())?;
+            albums.sort_by_key(|a| std::cmp::Reverse(a.year));
+            Ok(albums)
+        };
+        let mut albums = sorted(&meta.albums)?;
+        albums.extend(sorted(&meta.compilations)?);
+        let singles = sorted(&meta.singles)?;
+        Ok(ArtistPage { artist: meta.artist, top_tracks, albums, singles })
+    }
+
+    fn search(&self, query: &str) -> Result<SearchResults> {
+        self.pathfinder.search(query, 20)
+    }
+
+    fn made_for_you(&self) -> Result<Vec<Playlist>> {
+        Live::made_for_you(self)
+    }
+
+    fn liked_preview(&self, limit: usize) -> Result<(usize, Vec<Track>)> {
+        Live::liked_preview(self, limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_contexts_are_music_only() {
+        let body = br#"{"playContexts": [
+            {"uri": "spotify:playlist:p", "lastPlayedTime": 1700000000000, "lastPlayedTrackUri": "spotify:track:t"},
+            {"uri": "spotify:show:s", "lastPlayedTime": 1, "lastPlayedTrackUri": "spotify:episode:e"},
+            {"uri": "spotify:user:x:collection", "lastPlayedTime": 2, "lastPlayedTrackUri": "spotify:episode:e"},
+            {"uri": "spotify:album:a", "lastPlayedTime": 3}
+        ]}"#;
+        let r = parse_recent(body).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].last_track_uri.as_deref(), Some("spotify:track:t"));
+        assert_eq!(r[0].played_at_ms, 1_700_000_000_000);
+        assert_eq!(r[1].uri, "spotify:album:a");
+        assert!(parse_recent(b"not json").is_err());
+    }
+
+    #[test]
+    fn profile_names() {
+        assert_eq!(profile_name(br#"{"name": "Someone", "uri": "spotify:user:x"}"#).as_deref(), Some("Someone"));
+        assert_eq!(profile_name(br#"{"name": ""}"#), None);
+    }
+
+    #[test]
+    fn saved_keeps_dates() {
+        let items = vec![
+            CollectionItem { uri: "a".into(), added_at: 5, is_removed: false },
+            CollectionItem { uri: "b".into(), added_at: 7, is_removed: false },
+        ];
+        let s = Live::saved(&items, vec!["b".to_string(), "zz".to_string()], |s| s.as_str());
+        assert_eq!(
+            s,
+            vec![Saved { added_at: 7, item: "b".to_string() }, Saved { added_at: 0, item: "zz".to_string() }]
+        );
+    }
+}

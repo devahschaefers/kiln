@@ -1,0 +1,17 @@
+[package]
+name = "markify-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "macOS Now Playing (Control Center, lock screen) and the media keys, for Markify. A no-op elsewhere."
+
+[dependencies]
+image.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSValue", "NSDictionary", "NSData", "NSDate", "NSRunLoop", "NSGeometry"] }
+objc2-media-player = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+block2 = "0.6"

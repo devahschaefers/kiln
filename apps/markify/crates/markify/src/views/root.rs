@@ -1,0 +1,1777 @@
+//! The window: sidebar, the current page, the queue panel when open, and the
+//! now-playing bar across the bottom. A transparent band along the top drags
+//! the window (there's no title bar), as in Flint.
+
+use crate::app::*;
+use crate::interact::*;
+use crate::links::Linked;
+use crate::views::overlays::DragPreview;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use hearth::art::{artwork, Tint};
+use hearth::music::*;
+use hearth::px;
+use hearth::theme::*;
+use hearth::widgets::*;
+use markify_core::player::Command;
+use markify_core::queue::Repeat;
+use markify_core::*;
+
+/// The queue's × button: its ground as tall as a one-line queue row, and
+/// its glyph (a × reads larger than the list glyphs, so a step smaller)
+const QUEUE_ICON: f32 = 36.;
+const QUEUE_GLYPH: f32 = 16.;
+
+/// Side padding of every page
+pub const PAGE_X: f32 = 40.;
+
+impl Render for MarkifyApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::frame_stats::render_started();
+        self.viewport = window.viewport_size();
+        self.drop_hidden_focus(window, cx);
+        if self.dev_open.is_some() {
+            self.dev_open_pending(window, cx);
+        }
+        #[cfg(feature = "screenshots")]
+        self.dev_schedule_shot(window, cx);
+
+        self.page_tint = None;
+        // A drag that ended anywhere (or was given up) unlights the queue button
+        if self.queue_spring.is_some() && !cx.has_active_drag() {
+            self.queue_spring = None;
+        }
+        // Where the page's toast sits above the bar (higher while the
+        // selection bar is up); drawn over the whole window, centred on it
+        let mut page_toast_bottom = None;
+        let main = if self.now_playing_covers(cx) {
+            div().flex_1().into_any_element()
+        } else if self.lyrics_open {
+            div().flex_1().min_h_0().child(self.render_lyrics(window, cx)).into_any_element()
+        } else {
+            let sidebar = self.render_sidebar(cx);
+            let page = self.render_page(window, cx);
+            let mini_t = self.mini_header_t();
+            let queue = self.queue_open.then(|| self.render_queue(cx));
+            let selection = self.render_selection_bar(cx);
+            page_toast_bottom = Some(if selection.is_some() { 16. + 46. + 10. } else { 16. });
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .child(sidebar)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(page)
+                        // Scrolled, the page dissolves under the band at the top,
+                        // so back and forward sit on calm ground
+                        .when(self.scroll.offset().y < px(-4.) && !self.lyrics_open, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top_0()
+                                    // Deeper and more solid under the mini header
+                                    .h(px(DRAG_BAND + PAGE_TOP + 24. * mini_t))
+                                    .bg(linear_gradient(180., linear_color_stop(c(BG), 0.45 + 0.25 * mini_t), linear_color_stop(ca(BG, 0.), 1.))),
+                            )
+                        })
+                        // The page dissolves into the bar instead of being cut
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(28.))
+                                .bg(linear_gradient(180., linear_color_stop(ca(BG, 0.), 0.), linear_color_stop(c(BG), 1.))),
+                        )
+                        .children(selection)
+                        .children(self.dev_drag.clone().map(|d| div().absolute().top(px(260.)).left(px(420.)).child(d))),
+                )
+                .children(queue)
+                .into_any_element()
+        };
+        let bar = self.render_bar(cx);
+        // Over lyrics the bar floats on the page and fades while idle (views/lyrics.rs)
+        let bar = if self.lyrics_open { self.immersive_bar(bar, cx) } else { bar };
+        // And their close button, fading with it
+        let lyrics_close = if self.lyrics_open { self.lyrics_close(cx) } else { None };
+        // The wash follows the page, crossfading; a loading page keeps the
+        // last one until the new page knows its color
+        if !matches!(self.page, Page::Loading) || self.lyrics_open {
+            let target = self.page_tint.filter(|_| !self.lyrics_open);
+            if self.wash.set(target) {
+                self.pump_fades(cx);
+            }
+        }
+        let wash = self.wash.layers();
+
+        let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
+        // The toast floats over the window, centred on it: above the bar
+        // (and the selection bar) over pages and lyrics; over Now Playing,
+        // near the window's foot
+        let np_open = self.now_playing_open(cx);
+        let toast = if np_open {
+            self.render_toast(24., cx)
+        } else if self.lyrics_open {
+            self.render_toast(BAR_HEIGHT + 16., cx)
+        } else {
+            page_toast_bottom.and_then(|b| self.render_toast(BAR_HEIGHT + b, cx))
+        };
+        let menu = self.render_context_menu(cx);
+        let palette = self.render_palette(cx);
+        let nav = if self.lyrics_open || np_open { None } else { self.render_page_nav(cx) };
+        let now_playing = self.render_now_playing(window, cx);
+        self.now_playing_actions(self.register_actions(root, cx), cx)
+            // A slider being dragged follows the pointer anywhere in the window
+            .when(self.sliding.is_some(), |d| {
+                d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                    let Some((slider, _)) = this.sliding else { return };
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        this.slide_to(slider, ev.position.x, cx);
+                    } else {
+                        this.end_slide(cx);
+                    }
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_slide(cx)))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_slide(cx)))
+            })
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c(BG))
+            .font_family(FONT)
+            .text_size(px(14.))
+            .text_color(c(STRONG))
+            // The cover's wash: a light across the top of the whole window,
+            // behind the sidebar too, scrolling away with the page
+            .children({
+                let y = self.scroll.offset().y.min(px(0.));
+                wash.into_iter().map(move |(t, o)| div().absolute().left_0().right_0().top(y).h(px(WASH_H)).opacity(o).bg(t.header_fade()))
+            })
+            .child(main)
+            .child(bar)
+            .children(lyrics_close)
+            .children(now_playing)
+            // No title bar: this band along the top drags the window
+            .child(
+                div()
+                    .id("drag-band")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(DRAG_BAND))
+                    .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                        if ev.click_count >= 2 {
+                            window.titlebar_double_click();
+                        } else {
+                            window.start_window_move();
+                        }
+                    }),
+            )
+            // Back and forward sit over the band, pinned while the page scrolls
+            .children(nav)
+            .children(toast)
+            .when(self.context_menu.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("menu-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.context_menu = None;
+                            cx.notify();
+                        }))
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                            this.context_menu = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .children(menu)
+            .children(palette)
+            .children(crate::frame_stats::probe())
+    }
+}
+
+/// A long page builds only the track rows on screen and about a screen
+/// around them; the others are empty spacers of the same height, so the
+/// page is as tall as before and scrolls the same, but a frame doesn't
+/// build, lay out and paint thousands of rows (docs/performance.md)
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowWindow {
+    pub rows: std::ops::Range<usize>,
+    /// Each row's height, in points
+    pub row_h: f32,
+    pub n: usize,
+}
+
+/// A sidebar row and the gap after it (`sidebar_playlist`, `liked_row`)
+const SIDEBAR_PITCH: f32 = 38.;
+const SIDEBAR_GAP: f32 = 2.;
+
+/// How far past the view rows are still built, in points. Every frame
+/// builds its rows afresh, so this only has to cover small slips (a new
+/// row's first frame is no costlier than any other)
+const ROW_OVERSCAN: f32 = 200.;
+
+impl RowWindow {
+    /// Whether the rows built cover what's on screen now (after layout,
+    /// which may have moved the view)
+    fn covers(&self, scroll: &ScrollHandle, rows_start: usize) -> bool {
+        let view = scroll.bounds();
+        let Some(first) = scroll.bounds_for_item(rows_start) else { return true };
+        let top = f32::from(first.top() - view.top());
+        let need = row_range(self.n, f32::from(hearth::px(self.row_h)), 0., -f32::from(scroll.offset().y), f32::from(view.size.height), Some(top), None, None);
+        need.is_empty() || (self.rows.start <= need.start && need.end <= self.rows.end)
+    }
+
+    /// Whether row `i` is built (the keyboard's row always is)
+    pub fn keeps(&self, i: usize, cursor: Option<usize>) -> bool {
+        self.rows.contains(&i) || cursor == Some(i)
+    }
+}
+
+/// The rows (`n`, each `h` tall) within `over` of a view `view_h` tall
+/// scrolled `y` down the page, given where the first row starts on the
+/// page (`None`: not known yet, so they might start at the very top). A
+/// row about to be revealed brings the view to it, and so does one the
+/// keyboard is moving to (`near`) when it isn't among them already.
+#[allow(clippy::too_many_arguments)]
+pub fn row_range(n: usize, h: f32, over: f32, y: f32, view_h: f32, top: Option<f32>, reveal: Option<usize>, near: Option<usize>) -> std::ops::Range<usize> {
+    if n == 0 || h <= 0. {
+        return 0..0;
+    }
+    let row_at = |at: f32| (at / h).floor().max(0.) as usize;
+    let (mut lo, mut hi) = match (reveal, top) {
+        // page_frame puts it two rows down from the top (or the page at its top)
+        (Some(i), _) => {
+            let at = if i < 5 { 0 } else { i - 2 };
+            (at.saturating_sub(row_at(over) + 1), at + row_at(view_h + over) + 2)
+        }
+        (None, Some(top)) => (row_at(y - top - over), row_at(y - top + view_h + over) + 1),
+        (None, None) => (0, row_at(y + view_h + over) + 1),
+    };
+    // The view moves just enough to show it: it ends up at the top or the
+    // bottom of the view
+    if let Some(i) = near.filter(|i| *i < lo || *i >= hi) {
+        let reach = row_at(view_h + over) + 1;
+        (lo, hi) = (i.saturating_sub(reach), i + reach + 1);
+    }
+    let hi = hi.min(n);
+    lo.min(hi)..hi
+}
+
+/// How long songs dragged onto the bar's queue button wait before the
+/// panel opens for them
+const SPRING: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// How far down the cover's wash reaches (it fades into BG by then)
+const WASH_H: f32 = 440.;
+
+impl MarkifyApp {
+    /// Back and forward, pinned at the top left of the page, over the
+    /// window's drag band (so a click on them navigates instead of moving
+    /// the window). Forward shows only when there's somewhere to go; once
+    /// the page has scrolled, it fades out under them (see render).
+    pub fn render_page_nav(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (back, forward) = (!self.history.is_empty(), !self.forward.is_empty());
+        let mini = self.render_mini_header(cx);
+        if !back && !forward && mini.is_none() {
+            return None;
+        }
+        let arrow = |id: &'static str, icon: &'static str, on: bool, tooltip: &'static str| {
+            div()
+                .id(id)
+                .size(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(svg().path(icon).size(px(16.)).text_color(ca(INK, if on { 0.6 } else { 0.18 })))
+                .when(on, |d| d.cursor_pointer().hover(|s| s.bg(ca(INK, 0.07))).tooltip(tip(tooltip)))
+        };
+        Some(
+            div()
+                .absolute()
+                .top(px(12.))
+                .left(px(SIDEBAR + PAGE_X - 6.))
+                .flex()
+                .gap(px(2.))
+                .child(arrow("nav-back", "icons/chevron-left.svg", back, "Back  ⌘[").on_click(cx.listener(|this, _, _, cx| this.go_back(cx))))
+                .when(forward, |d| {
+                    d.child(
+                        arrow("nav-forward", "icons/chevron-right.svg", true, "Forward  ⌘]")
+                            .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))),
+                    )
+                })
+                .children(mini)
+                .into_any_element(),
+        )
+    }
+
+    /// How far the mini header has faded in (0 to 1): from 240 pt of
+    /// scroll over the next 60, on collection pages only
+    fn mini_header_t(&self) -> f32 {
+        if !matches!(self.page, Page::Album(_) | Page::Playlist(_) | Page::Artist(_) | Page::ArtistLiked(_)) {
+            return 0.;
+        }
+        let scrolled = -f32::from(self.scroll.offset().y);
+        ((scrolled - 240.) / 60.).clamp(0., 1.)
+    }
+
+    /// Scrolled past a collection's header: a small play disc, the cover
+    /// and the title fade in beside the chevrons, so 90 songs down you still
+    /// know where you are and can play it
+    fn render_mini_header(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.mini_header_t();
+        if t <= 0. {
+            return None;
+        }
+        let (title, art, uri, round) = match &self.page {
+            Page::Album(a) => (a.name.clone(), Some(a.art.clone()), a.uri.clone(), false),
+            Page::Playlist(p) if p.uri == LIKED_SONGS => (p.name.clone(), None, p.uri.clone(), false),
+            Page::Playlist(p) => (p.name.clone(), Some(p.art.clone()), p.uri.clone(), false),
+            Page::Artist(a) => (a.artist.name.clone(), Some(a.artist.art.clone()), a.artist.uri.clone(), true),
+            Page::ArtistLiked(a) => (format!("Liked songs by {}", a.name), Some(a.art.clone()), crate::views::pages::liked_context(&a.uri), true),
+            _ => return None,
+        };
+        let cover = match art {
+            Some(art) => {
+                let (image, color) = self.cover(&art, 24., cx);
+                if round {
+                    hearth::art::artist_picture(image, color, 24.).into_any_element()
+                } else {
+                    artwork(image, color, 24.).into_any_element()
+                }
+            }
+            None => self.liked_cover(24., cx).0,
+        };
+        let here = self.now.context_uri.as_deref() == Some(uri.as_str());
+        let playing = here && self.now.playing;
+        Some(
+            div()
+                .ml(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .opacity(t)
+                .child(
+                    play_button("mini-play", playing, 26.)
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if here {
+                                this.send(Command::Toggle);
+                            } else {
+                                this.play_row(0, cx);
+                            }
+                        })),
+                )
+                .child(cover)
+                .child(div().max_w(px(360.)).truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(c(INK)).child(title))
+                .into_any_element(),
+        )
+    }
+
+    /// The scroll container every page sits in. Its direct children are the
+    /// header pieces, then one per track row (so the keyboard can scroll a
+    /// row into view), then the rest. The header's first piece carries the
+    /// cover's wash.
+    pub fn page_frame(
+        &mut self,
+        id: &'static str,
+        header: Vec<AnyElement>,
+        rows: Vec<AnyElement>,
+        footer: Vec<AnyElement>,
+        tint: Option<Tint>,
+    ) -> AnyElement {
+        // The band above the page is the first child, then the header
+        self.rows_start = 1 + header.len();
+        // A long list built only near the view (see RowWindow)
+        let window = self.row_window.take();
+        self.rows_laid_out = window.as_ref().map(|_| (self.route.clone(), rows.len()));
+        let rows_start = self.rows_start;
+        // The wash is drawn behind the whole window (sidebar too), see render
+        self.page_tint = tint;
+        let pad = |el: AnyElement| div().px(px(PAGE_X)).child(el).into_any_element();
+        let mut children: Vec<AnyElement> = Vec::new();
+        // The band above the page (back and forward float over it, see render)
+        children.push(div().h(px(DRAG_BAND + PAGE_TOP)).into_any_element());
+        for (i, el) in header.into_iter().enumerate() {
+            if i == 0 {
+                children.push(div().px(px(PAGE_X)).child(el).into_any_element());
+            } else {
+                children.push(pad(el));
+            }
+        }
+        // Each row is a child, but a run of rows that weren't built is one
+        // spacer as tall as they are; `row_child` says where each row went
+        let mut row_child = Vec::new();
+        match &window {
+            None => {
+                row_child.extend((0..rows.len()).map(|i| rows_start + i));
+                children.extend(rows.into_iter().map(pad));
+            }
+            Some(w) => {
+                let mut run = 0;
+                for (i, el) in rows.into_iter().enumerate() {
+                    if w.keeps(i, self.sel.cursor) {
+                        if run > 0 {
+                            children.push(div().h(px(w.row_h * run as f32)).into_any_element());
+                            run = 0;
+                        }
+                        row_child.push(children.len());
+                        children.push(pad(el));
+                    } else {
+                        row_child.push(children.len());
+                        run += 1;
+                    }
+                }
+                if run > 0 {
+                    children.push(div().h(px(w.row_h * run as f32)).into_any_element());
+                }
+            }
+        }
+        // A revealed row sits two rows down from the top, clear of the
+        // pinned chevrons (rows near the start show with the header)
+        if let Some(i) = self.reveal_row.take() {
+            if i < 5 {
+                self.scroll.set_offset(point(px(0.), px(0.)));
+            } else if let Some(child) = row_child.get(i - 2) {
+                self.scroll.scroll_to_top_of_item(*child);
+            }
+        }
+        // The keyboard's row comes into view
+        if let Some(child) = self.scroll_row.take().and_then(|i| row_child.get(i)) {
+            self.scroll.scroll_to_item(*child);
+        }
+        children.extend(footer.into_iter().map(pad));
+        children.push(div().h(px(48.)).into_any_element());
+        let page = div()
+            .id(id)
+            .size_full()
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.scroll)
+            .children(children);
+        let Some(window) = window else { return page.into_any_element() };
+        let scroll = self.scroll.clone();
+        div()
+            .size_full()
+            .child(page)
+            .child(
+                // Draw again if layout moved the view past the rows built
+                // (a reveal or the keyboard's jump, above)
+                canvas(|_, _, _| {}, move |_, _, window_, _| {
+                    if !window.covers(&scroll, rows_start) {
+                        window_.request_animation_frame();
+                    }
+                })
+                .absolute()
+                .size_0(),
+            )
+            .into_any_element()
+    }
+
+    /// Before building a long page's track rows (`n` of them, each `row_h`
+    /// points tall): build only those near the view (see [`RowWindow`])
+    pub fn plan_rows(&mut self, n: usize, row_h: f32) {
+        let view = self.scroll.bounds();
+        let mut view_h = f32::from(view.size.height);
+        if view_h <= 0. {
+            view_h = f32::from(self.viewport.height);
+        }
+        // Layout clamps a scroll past the end (the last frame said where that is)
+        let max = f32::from(self.scroll.max_offset().y);
+        let y = -f32::from(self.scroll.offset().y);
+        let y = if max > 0. { y.min(max) } else { y };
+        // Where the first row sat in the last frame, if that frame laid out
+        // this page's rows
+        let same = self.rows_laid_out.as_ref().is_some_and(|(route, k)| *route == self.route && *k == n);
+        let top = if same { self.scroll.bounds_for_item(self.rows_start).map(|b| f32::from(b.top() - view.top())) } else { None };
+        let (h, over) = (f32::from(hearth::px(row_h)), f32::from(hearth::px(ROW_OVERSCAN)));
+        let rows = row_range(n, h, over, y, view_h, top, self.reveal_row, self.scroll_row);
+        self.row_window = Some(RowWindow { rows, row_h, n });
+    }
+
+    /// The width a page's content gets
+    pub fn content_width(&self) -> f32 {
+        let zoom = hearth::zoom::zoom();
+        let mut w = f32::from(self.viewport.width) / zoom - SIDEBAR - 2. * PAGE_X;
+        if self.queue_open {
+            w -= QUEUE_PANEL;
+        }
+        w.max(300.)
+    }
+
+    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let route = self.route.clone();
+        let playing_ctx = self.now.context_uri.clone();
+        let nav = |id: &'static str, icon: &'static str, label: &'static str, active: bool| nav_item(id, icon, label, active);
+        let is_lib = matches!(route, Route::Library(_) | Route::LibrarySearch);
+        let mut playlists: Vec<AnyElement> = Vec::new();
+        {
+            let active = route == Route::Playlist(LIKED_SONGS.into());
+            let playing = playing_ctx.as_deref() == Some(LIKED_SONGS);
+            let cover = self.liked_cover(26., cx).0;
+            let liked_art = self.library.liked.first().map(|t| t.album.art.clone()).unwrap_or_default();
+            let dragged = DraggedCollection::new(self, Route::Playlist(LIKED_SONGS.into()), "Liked Songs".into(), &liked_art);
+            playlists.push(
+                liked_row(active, playing, cover)
+                    .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
+                    .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Playlist(LIKED_SONGS.into()), cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| this.sidebar_menu(Route::Playlist(LIKED_SONGS.into()), ev.position, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        // A long list builds only the rows near the view, as a page's songs
+        // do (RowWindow); a run of the others is one spacer as tall as they
+        // are. Liked Songs is row 0 of the list.
+        let rows = self.sidebar_rows();
+        let jump = self.sidebar_scroll_row.take();
+        let mut row_child = vec![0];
+        let spacer = |run: usize| div().flex_none().h(px(SIDEBAR_PITCH * run as f32 - SIDEBAR_GAP)).into_any_element();
+        let list: Vec<(usize, String, String, Art)> = self
+            .library
+            .playlists
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| rows.contains(&(i + 1)))
+            .map(|(i, p)| (i, p.uri.clone(), p.name.clone(), p.art.clone()))
+            .collect();
+        let mut next = 0;
+        for (i, uri, name, art) in list {
+            row_child.extend((next..i).map(|_| playlists.len()));
+            if i > next {
+                playlists.push(spacer(i - next));
+            }
+            next = i + 1;
+            row_child.push(playlists.len());
+            let (image, color) = self.cover(&art, 26., cx);
+            let active = route == Route::Playlist(uri.clone());
+            let playing = playing_ctx.as_deref() == Some(uri.as_str());
+            let dragged = DraggedCollection::new(self, Route::Playlist(uri.clone()), name.clone(), &art);
+            playlists.push(
+                sidebar_playlist(("sidebar-playlist", i), image, color, name, active, playing)
+                    .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
+                    .on_mouse_down(MouseButton::Right, {
+                        let route = Route::Playlist(uri.clone());
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.sidebar_menu(route.clone(), ev.position, cx))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Playlist(uri.clone()), cx)))
+                    .into_any_element(),
+            );
+        }
+        let total = self.library.playlists.len();
+        row_child.extend((next..total).map(|_| playlists.len()));
+        if total > next {
+            playlists.push(spacer(total - next));
+        }
+        // The keyboard's playlist comes into view
+        if let Some(child) = jump.and_then(|k| row_child.get(k)) {
+            self.sidebar_scroll.scroll_to_item(*child);
+        }
+
+        div()
+            .flex_none()
+            .w(px(SIDEBAR))
+            .h_full()
+            .flex()
+            .flex_col()
+            .pt(px(DRAG_BAND + PAGE_TOP))
+            .px(px(14.))
+            .gap(px(2.))
+            .child(
+                nav("nav-home", "icons/house.svg", "Home", route == Route::Home)
+                    .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Home, cx))),
+            )
+            .child(
+                nav("nav-search", "icons/search.svg", "Search", route == Route::Search)
+                    .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
+            )
+            .child(nav("nav-library", "icons/library.svg", "Library", is_lib).on_click(cx.listener(|this, _, _, cx| {
+                let tab = match this.route {
+                    Route::Library(t) => t,
+                    _ => LibraryTab::Playlists,
+                };
+                this.navigate(Route::Library(tab), cx)
+            })))
+            .child(div().px(px(6.)).child(section_label("Playlists")))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        div()
+                            .id("sidebar-playlists")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sidebar_scroll)
+                            .pb(px(16.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .children(playlists)
+                            // The rest of the list, before it has loaded
+                            .when(!self.library.loaded && self.signed_out().is_none(), |d| d.child(self.ghost_sidebar_rows())),
+                    )
+                    // A long list fades out at the foot instead of being
+                    // cut flat (the wash ends well above, so BG it is)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(24.))
+                            .bg(linear_gradient(180., linear_color_stop(ca(BG, 0.), 0.), linear_color_stop(c(BG), 1.))),
+                    ),
+            )
+            // A sync under way: one quiet line at the foot
+            .when_some(self.sync_status.clone(), |d, status| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .pt(px(4.))
+                        .pb(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(12.))
+                        .font_features(tabular())
+                        .text_color(c(META))
+                        .child(svg().path("icons/refresh-cw.svg").size(px(12.)).flex_none().text_color(c(HINT)))
+                        .child(div().min_w_0().truncate().child(status)),
+                )
+            })
+            // Showing the mirror while Spotify is out of reach (Home says it in full)
+            .when_some(self.cached_foot(), |d, (icon, line)| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .pt(px(4.))
+                        .pb(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(12.))
+                        .text_color(c(META))
+                        .child(svg().path(icon).size(px(12.)).flex_none().text_color(c(HINT)))
+                        .child(div().min_w_0().truncate().child(line)),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Which of the sidebar's rows (Liked Songs, then the playlists) to
+    /// build: those near its view, and the keyboard's next one
+    fn sidebar_rows(&self) -> std::ops::Range<usize> {
+        let n = 1 + self.library.playlists.len();
+        let view = self.sidebar_scroll.bounds();
+        let view_h = if view.size.height > px(0.) { f32::from(view.size.height) } else { f32::from(self.viewport.height) };
+        let max = f32::from(self.sidebar_scroll.max_offset().y);
+        let y = -f32::from(self.sidebar_scroll.offset().y);
+        let y = if max > 0. { y.min(max) } else { y };
+        let (pitch, over) = (f32::from(hearth::px(SIDEBAR_PITCH)), f32::from(hearth::px(ROW_OVERSCAN)));
+        let mut rows = row_range(n, pitch, over, y, view_h, Some(0.), None, self.sidebar_scroll_row);
+        rows.start = rows.start.max(1).min(rows.end.max(1));
+        rows
+    }
+
+    /// The sidebar's foot while the library comes from the mirror because
+    /// Spotify can't be reached: "Offline · synced 2 hr ago"
+    fn cached_foot(&self) -> Option<(&'static str, String)> {
+        let at = self.library.cached_since?;
+        let problem = self.library.problem.as_ref()?;
+        if self.sync_status.is_some() || matches!(self.route, Route::Home) {
+            return None;
+        }
+        let what = match problem {
+            crate::session::Problem::RateLimited(_) => "Spotify asked to wait",
+            _ => "Offline",
+        };
+        let ago = super::states::since(super::states::now_ms().unwrap_or(at) - at);
+        Some((super::states::problem_icon(problem), format!("{what} · synced {ago}")))
+    }
+
+    fn render_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let now = self.now.clone();
+        let track = now.track.clone();
+        let (image, color) = match &track {
+            Some(t) => self.cover(&t.album.art, BAR_ART, cx),
+            None => (hearth::art::Cover::Missing, None),
+        };
+        let tint = color.map(hearth::art::art_tint);
+        // The bar's ground crossfades with the song (while a new cover's
+        // color is still on its way, the old ground stays)
+        if !(track.is_some() && tint.is_none()) && self.bar_wash.set(tint) {
+            self.pump_fades(cx);
+        }
+        let bar_layers = self.bar_wash.layers();
+        let duration = track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
+        // While the seek line is dragged the clock shows where it'll land
+        let scrub = match self.sliding {
+            Some((Slider::Progress, f)) => Some(f),
+            _ => None,
+        };
+        let position = match scrub {
+            Some(f) => (f * duration as f32) as u64,
+            None => now.position_ms() as u64,
+        };
+        let has_track = track.is_some();
+
+        let left = div()
+            .flex()
+            .flex_1()
+            .flex_basis(px(0.))
+            .min_w_0()
+            .items_center()
+            .gap(px(14.))
+            .when_some(track.clone(), |d, t| {
+                let album_uri = t.album.uri.clone();
+                d.child(
+                    div()
+                        .id("bar-art")
+                        .relative()
+                        .group("bar-art")
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Album(album_uri.clone()), cx)))
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.now_menu(ev.position, cx)))
+                        .child(artwork(image.clone(), color, BAR_ART))
+                        .child(crate::views::now_playing::now_playing_expand(cx)),
+                )
+                .child(
+                    div()
+                        .id("bar-song")
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.now_menu(ev.position, cx)))
+                        // The title opens what it's playing from, with its row in view
+                        .child(
+                            div()
+                                .id("bar-title")
+                                .truncate()
+                                .text_size(px(14.))
+                                .text_color(c(INK))
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .on_click(cx.listener(|this, _, _, cx| this.reveal_playing(cx)))
+                                .child(t.name.clone()),
+                        )
+                        // Each artist opens their own page
+                        .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(Self::link_line(
+                            "bar-artist",
+                            Linked::artists("", &t.artists),
+                            BODY,
+                            cx,
+                        ))),
+                )
+            });
+
+        // Nothing loaded: offer the last song played instead of dead controls
+        // (songs queued come first: they're what plays)
+        let queued = !has_track && self.now.manual > 0;
+        let resume = match () {
+            _ if has_track => None,
+            _ if queued => self.now.upcoming.first().cloned(),
+            _ => self.library.recent.first().cloned(),
+        };
+        let left = match resume.clone() {
+            Some(t) => {
+                let (image, color) = self.cover(&t.album.art, BAR_ART, cx);
+                left.child(
+                    div()
+                        .id("bar-resume")
+                        .flex()
+                        .items_center()
+                        .gap(px(14.))
+                        .min_w_0()
+                        .pr(px(12.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(ROW)))
+                        .on_click(cx.listener(move |this, _, _, cx| if queued { this.resume(cx) } else { this.resume_recent(cx) }))
+                        .child(div().opacity(0.7).child(artwork(image, color, BAR_ART)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .gap(px(3.))
+                                .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child(if queued { format!("Play “{}”", t.name) } else { format!("Resume “{}”", t.name) }))
+                                .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(format!(
+                                    "{} · {}",
+                                    t.artist_names(),
+                                    if queued { "next in queue" } else { "last played" }
+                                ))),
+                        ),
+                )
+            }
+            None => left,
+        };
+        let idle = !has_track;
+        // Nothing playing and nothing to resume: the transport has nothing to act on
+        // (an empty playlist has nothing to play either)
+        let dead = idle && resume.is_none() && self.page_track_count() == 0;
+
+        let center = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.))
+            .w(px(520.))
+            .flex_shrink(1.)
+            .min_w(px(280.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(
+                        (if dead { inert_button("bar-shuffle", "icons/shuffle.svg", 32.) } else { toggle_button("bar-shuffle", "icons/shuffle.svg", 32., now.shuffle) })
+                            .when(idle && !dead, |d| d.opacity(0.35))
+                            .on_click(cx.listener(|this, _, _, _| {
+                                if this.now.track.is_some() || !this.library.recent.is_empty() {
+                                    this.send(Command::Shuffle(!this.now.shuffle))
+                                }
+                            })),
+                    )
+                    .child(
+                        (if dead { inert_button("bar-prev", "icons/previous-fill.svg", 32.) } else { transport_button("bar-prev", "icons/previous-fill.svg", 32., false) })
+                            .when(idle && !dead, |d| d.opacity(0.35))
+                            .on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))),
+                    )
+                    .child(
+                        (if dead { inert_play_button("bar-play", 36.) } else { play_button("bar-play", now.playing, 36.) })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.now.track.is_none() {
+                                    this.resume(cx);
+                                } else {
+                                    this.send(Command::Toggle)
+                                }
+                            })),
+                    )
+                    .child(
+                        (if dead { inert_button("bar-next", "icons/next-fill.svg", 32.) } else { transport_button("bar-next", "icons/next-fill.svg", 32., false) })
+                            .when(idle && !dead, |d| d.opacity(0.35))
+                            .on_click(cx.listener(|this, _, _, _| this.send(Command::Next))),
+                    )
+                    .child(
+                        (if dead {
+                            inert_button("bar-repeat", "icons/repeat.svg", 32.)
+                        } else {
+                            toggle_button(
+                                "bar-repeat",
+                                if now.repeat == Repeat::One { "icons/repeat-1.svg" } else { "icons/repeat.svg" },
+                                32.,
+                                now.repeat != Repeat::Off,
+                            )
+                        })
+                        .when(idle && !dead, |d| d.opacity(0.35))
+                        .on_click(cx.listener(|this, _, _, _| {
+                                if this.now.track.is_some() || !this.library.recent.is_empty() {
+                                    this.send(Command::Repeat(this.now.repeat.cycle()))
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(px(11.5))
+                    .font_features(tabular())
+                    .text_color(c(QUIET))
+                    // Nothing loaded: no empty track, and out of the flow so
+                    // the buttons sit on the bar's centre line
+                    .when(!has_track, |d| d.invisible().absolute())
+                    // Resting over the line, the clock reads where a click lands
+                    .child({
+                        let hover = self.seek_hover.filter(|_| scrub.is_none() && has_track);
+                        let shown = hover.map(|f| (f * duration as f32) as u64).unwrap_or(position);
+                        div()
+                            .w(px(40.))
+                            .flex()
+                            .justify_end()
+                            .when(hover.is_some(), |d| d.text_color(c(INK)))
+                            .child(if has_track { fmt_duration(shown) } else { String::new() })
+                    })
+                    .child(
+                        div()
+                            .id("bar-progress")
+                            .relative()
+                            .flex_1()
+                            .h(px(14.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .group("bar-progress")
+                            // Empty while the clock reads 0:00: a fill thinner than the
+                            // line's rounded ends draws as a stray sliver
+                            .child(slider_line(
+                                match scrub {
+                                    Some(f) => f,
+                                    None if now.position_ms() < 1000 => 0.,
+                                    None => now.fraction(),
+                                },
+                                4.,
+                                "bar-progress",
+                                false,
+                                scrub.is_some(),
+                            ))
+                            .children(self.seek_ghost(scrub, now.fraction()))
+                            .child(bounds_probe(self.progress_bounds.clone()))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| this.slide_to(Slider::Progress, ev.position.x, cx)),
+                            )
+                            // Resting over the line: where a click would land
+                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                                let b = this.progress_bounds.get();
+                                if b.size.width <= px(0.) || this.now.track.is_none() {
+                                    return;
+                                }
+                                let f = ((ev.position.x - b.origin.x) / b.size.width).clamp(0., 1.);
+                                if this.seek_hover.is_none_or(|h| (h - f).abs() > 0.001) {
+                                    this.seek_hover = Some(f);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if !hovered && this.seek_hover.take().is_some() {
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(div().w(px(40.)).child(if has_track { fmt_duration(duration) } else { String::new() })),
+            );
+
+        let right = div()
+            .flex()
+            .flex_1()
+            .flex_basis(px(0.))
+            .min_w_0()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .child(
+                // No song, no lyrics
+                (if !has_track && !self.lyrics_open {
+                    inert_button("bar-lyrics", "icons/mic-vocal.svg", 32.)
+                } else {
+                    transport_button("bar-lyrics", "icons/mic-vocal.svg", 32., self.lyrics_open)
+                })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_lyrics(cx))),
+            )
+            .child(
+                // Songs queued while the panel is shut: "+3" rises off the
+                // button and fades, so they visibly land somewhere
+                div().relative().flex_none().child(
+                transport_button("bar-queue", "icons/list-music.svg", 32., self.queue_open || self.queue_spring.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.queue_open = !this.queue_open;
+                        cx.notify();
+                    }))
+                    // Songs dragged here: the button lights, the panel springs
+                    // open after a moment, and a drop on the button queues them
+                    .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(ca(ACCENT, 0.14)))
+                    .drag_over::<DraggedCollection>(|s, _, _, _| s.bg(ca(ACCENT, 0.14)))
+                    .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedCollection>, _, cx| {
+                        this.spring_queue(ev.bounds.contains(&ev.event.position), cx)
+                    }))
+                    .on_drop(cx.listener(|this, d: &DraggedCollection, _, cx| this.drop_collection_on_queue(d.route.clone(), None, cx)))
+                    .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedTracks>, _, cx| {
+                        this.spring_queue(ev.bounds.contains(&ev.event.position), cx)
+                    }))
+                    .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| {
+                        this.queue_spring = None;
+                        this.place_tracks(d.0.to_vec(), Placement::Last, None, cx);
+                    })),
+                )
+                .children(self.queued_bubble()),
+            )
+            .child(
+                transport_button(
+                    "bar-mute",
+                    if now.volume <= 0.001 {
+                        "icons/volume-x.svg"
+                    } else if now.volume < 0.5 {
+                        "icons/volume-1.svg"
+                    } else {
+                        "icons/volume-2.svg"
+                    },
+                    32.,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, _| this.toggle_mute())),
+            )
+            .child(
+                div()
+                    .id("bar-volume")
+                    .group("bar-volume")
+                    .relative()
+                    .w(px(96.))
+                    .h(px(14.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(match self.sliding {
+                        Some((Slider::Volume, f)) => slider_line(f, 4., "bar-volume", true, true),
+                        _ => quiet_seek_line(now.volume, 4., "bar-volume"),
+                    })
+                    .child(bounds_probe(self.volume_bounds.clone()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| this.slide_to(Slider::Volume, ev.position.x, cx)),
+                    ),
+            );
+
+        div()
+            .id("now-playing")
+            .flex_none()
+            .h(px(BAR_HEIGHT))
+            // 20: the cover lines up with the sidebar's art above it
+            .px(px(20.))
+            .flex()
+            .items_center()
+            .gap(px(24.))
+            .relative()
+            // Over lyrics the bar has no ground of its own: the page shows through
+            .when(!self.lyrics_open, |d| {
+                d.bg(c(BG))
+                    .children(bar_layers.into_iter().map(|(t, o)| div().absolute().inset_0().opacity(o).bg(t.bar_fade())))
+                    // The tint rises from the art corner: the bar's top edge is BG,
+                    // where the page's bottom fade ends, so no line is drawn
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(24.))
+                            .bg(linear_gradient(180., linear_color_stop(c(BG), 0.), linear_color_stop(ca(BG, 0.), 1.))),
+                    )
+            })
+            .child(left)
+            .child(center)
+            .child(right)
+            .into_any_element()
+    }
+
+    fn render_queue(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let now = self.now.clone();
+        let mut children: Vec<AnyElement> = Vec::new();
+        children.push(
+            div()
+                .flex()
+                .items_center()
+                .h(px(TOP_ROW))
+                .child(page_title("Queue").flex_1())
+                .child(
+                    transport_button("queue-close", "icons/x.svg", 28., false).on_click(cx.listener(|this, _, _, cx| {
+                        this.queue_open = false;
+                        this.area = Area::Page;
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+        );
+        match &now.track {
+            // Songs queued with nothing loaded start at once, so this is rare;
+            // the queued songs still show below
+            None if now.manual > 0 => children.push(section_label("Nothing playing").into_any_element()),
+            None => children.push(
+                div()
+                    .pt(px(24.))
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(c(LABEL))
+                    .child("Nothing playing. Double-click a song, or drag songs here.")
+                    .into_any_element(),
+            ),
+            Some(t) => {
+                children.push(section_label("Now playing").into_any_element());
+                children.push(self.queue_row(None, t.clone(), None, cx));
+            }
+        }
+        if now.manual > 0 {
+            // "Clear" lives with what it clears, away from the panel's ×
+            children.push(
+                section_row()
+                    .child(div().flex_1().child("Next in queue"))
+                    .child(trailing_actions().child(text_action(
+                        "queue-clear",
+                        "Clear",
+                        false,
+                        Box::new(cx.listener(|this, _, _, cx| this.clear_queue(cx))),
+                    )))
+                    .into_any_element(),
+            );
+            for (i, t) in now.upcoming.iter().take(now.manual).enumerate() {
+                children.push(self.queue_row(Some(i), t.clone(), None, cx));
+            }
+        }
+        if now.track.is_some() {
+            let rest: Vec<Track> = now.upcoming.iter().skip(now.manual).cloned().collect();
+            if !rest.is_empty() {
+                let from = self.context_name(now.context_uri.as_deref());
+                children.push(section_row().child(div().min_w_0().truncate().child(format!("Next from {from}"))).into_any_element());
+                // From one album, the label already names it: rows drop the
+                // repeated cover and artist, and keep only featured artists
+                let album = now.context_uri.as_deref().filter(|u| u.starts_with("spotify:album:"));
+                let main = rest[0].artists.first().map(|a| a.uri.clone());
+                let compact = album.is_some() && rest.iter().all(|t| Some(&t.album.uri) == rest.first().map(|r| &r.album.uri));
+                for (k, t) in rest.into_iter().enumerate() {
+                    let with = compact.then(|| {
+                        let others: Vec<&ArtistRef> = t.artists.iter().filter(|a| Some(&a.uri) != main.as_ref()).collect();
+                        if others.is_empty() { Linked::default() } else { Linked::artists("with ", others) }
+                    });
+                    children.push(self.queue_row(Some(now.manual + k), t, with, cx));
+                }
+            }
+        }
+        // The keys, pinned under the list while the queue has the keyboard
+        // (a long queue would scroll them out of sight)
+        let footer = (self.area == Area::Queue && !now.upcoming.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .relative()
+                .px(px(20.))
+                .pt(px(10.))
+                .pb(px(14.))
+                .bg(c(PANEL))
+                .flex()
+                .flex_wrap()
+                .gap_x(px(14.))
+                .gap_y(px(4.))
+                .children(["↩ play", "⌥↑/↓ move", "⌫ remove", "⌘Z undo"].map(key_hint))
+        });
+        let list = div()
+            .id("queue-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pt(px(DRAG_BAND + PAGE_TOP))
+            .px(px(20.))
+            .pb(px(24.))
+            .flex()
+            .flex_col()
+            .children(children);
+        div()
+            .id("queue-panel")
+            .flex_none()
+            .w(px(QUEUE_PANEL))
+            .h_full()
+            // A veil, so the cover's wash runs on under the panel instead of
+            // stopping at a hard edge (the bottom, over plain BG, is PANEL)
+            .bg(veil(PANEL))
+            .flex()
+            .flex_col()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.area = Area::Queue;
+                cx.notify();
+            }))
+            // Songs, albums and playlists dragged from a page land at the end
+            .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
+            .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.to_vec(), None, cx)))
+            .drag_over::<DraggedCollection>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
+            .on_drop(cx.listener(|this, d: &DraggedCollection, _, cx| this.drop_collection_on_queue(d.route.clone(), None, cx)))
+            // The list fades out at its foot (above the keys, or the bar)
+            // instead of being cut
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(24.))
+                            .bg(linear_gradient(180., linear_color_stop(ca(PANEL, 0.), 0.), linear_color_stop(c(PANEL), 1.))),
+                    ),
+            )
+            .children(footer)
+            .into_any_element()
+    }
+
+    /// What the queue calls the context it's playing from
+    /// Over the seek line: a faint ghost from the fill to the pointer (the
+    /// clock on the left reads the pointer's time meanwhile)
+    fn seek_ghost(&self, scrub: Option<f32>, played: f32) -> Option<AnyElement> {
+        let f = self.seek_hover.filter(|_| scrub.is_none())?;
+        let width = f32::from(self.progress_bounds.get().size.width);
+        // Only ahead of the fill: behind it the line is already lit
+        (width > 0. && f > played).then(|| {
+            div()
+                .absolute()
+                .left(px(played * width))
+                .w(px((f - played) * width))
+                .top(px(5.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(ca(INK, 0.22))
+                .into_any_element()
+        })
+    }
+
+    /// "+N" over the queue button for a moment after songs are queued with
+    /// the panel shut: it rises 14 pt and fades out
+    fn queued_bubble(&self) -> Option<AnyElement> {
+        if self.queue_open {
+            return None;
+        }
+        let (at, uris) = self.flash.as_ref()?;
+        let t = (at.elapsed().as_secs_f32() * 1000. / crate::interact::FLASH_MS as f32).clamp(0., 1.);
+        if t >= 1. {
+            return None;
+        }
+        // Ease out: quick off the button, slow at the top
+        let rise = 1. - (1. - t) * (1. - t);
+        let fade = if t < 0.5 { 1. } else { 1. - (t - 0.5) * 2. };
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(30. + 14. * rise))
+                .flex()
+                .justify_center()
+                .opacity(fade)
+                .child(
+                    div()
+                        .px(px(6.))
+                        .h(px(18.))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(c(ACCENT))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(tabular())
+                        .text_color(c(ON_ACCENT))
+                        .child(format!("+{}", uris.len())),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// An artist's name from what's at hand: the library, the page on
+    /// screen, the playing song, the liked songs
+    pub(crate) fn artist_name(&self, uri: &str) -> Option<String> {
+        if let Some(a) = self.library.artists.iter().find(|a| a.uri == uri) {
+            return Some(a.name.clone());
+        }
+        match &self.page {
+            Page::Artist(a) if a.artist.uri == uri => return Some(a.artist.name.clone()),
+            Page::ArtistLiked(a) if a.uri == uri => return Some(a.name.clone()),
+            _ => {}
+        }
+        self.now.track.iter().chain(&self.library.liked).flat_map(|t| &t.artists).find(|a| a.uri == uri).map(|a| a.name.clone())
+    }
+
+    pub(crate) fn context_name(&self, uri: Option<&str>) -> String {
+        let Some(uri) = uri else { return "your selection".into() };
+        if uri == LIKED_SONGS {
+            return "Liked Songs".into();
+        }
+        if let Some(artist) = crate::views::pages::liked_context_artist(uri) {
+            return format!("Liked songs by {}", self.artist_name(&artist).unwrap_or_else(|| "this artist".into()));
+        }
+        // The library's own names first (mixes, albums and artists too), then the page on screen
+        let lib = &self.library;
+        if let Some(p) = lib.playlists.iter().chain(&lib.mixes).find(|p| p.uri == uri) {
+            return p.name.clone();
+        }
+        if let Some(a) = lib.albums.iter().find(|a| a.uri == uri) {
+            return a.name.clone();
+        }
+        if let Some(a) = lib.artists.iter().find(|a| a.uri == uri) {
+            return a.name.clone();
+        }
+        match &self.page {
+            Page::Album(a) if a.uri == uri => return a.name.clone(),
+            Page::Playlist(p) if p.uri == uri => return p.name.clone(),
+            Page::Artist(a) if a.artist.uri == uri => return a.artist.name.clone(),
+            _ => {}
+        }
+        match uri_kind(uri) {
+            UriKind::Album => "this album".into(),
+            UriKind::Artist => "this artist".into(),
+            UriKind::Playlist => "this playlist".into(),
+            _ => "your selection".into(),
+        }
+    }
+
+    /// A queue row; `index` is its place in `now.upcoming` (None: the song playing)
+    /// One song in the queue. `compact` (the featured artists, maybe none)
+    /// draws a one-line row without art, for songs from the album the
+    /// section label names.
+    fn queue_row(&mut self, index: Option<usize>, t: Track, compact: Option<Linked>, cx: &mut Context<Self>) -> AnyElement {
+        let current = index.is_none();
+        // Only the songs the owner queued light up, not the context's copy
+        let flash = match index {
+            Some(i) if i < self.now.manual => self.flash_level(&t.uri),
+            _ => 0.,
+        };
+        let several = self.queue_sel.len() > 1;
+        let in_sel = index.is_some_and(|i| self.queue_sel.contains(i));
+        let selected = in_sel && (self.area == Area::Queue || several);
+        let id: ElementId = match index {
+            Some(i) => ("queue-row", i).into(),
+            None => "queue-now".into(),
+        };
+        let row = div()
+            .id(id)
+            .mx(px(-8.))
+            .px(px(8.))
+            .h(px(if compact.is_some() { 36. } else { 52. }))
+            // A fixed pitch: the list's column must not squeeze rows
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .rounded(px(8.))
+            .group(ROW_GROUP)
+            .when(selected && several, |d| d.bg(ca(ACCENT, 0.11)))
+            .when(selected && !several, |d| d.bg(c(HOVER_STRONG)))
+            .when(!selected && flash > 0., |d| d.bg(ca(ACCENT, 0.2 * flash)))
+            .when(!selected, |d| d.hover(|s| s.bg(c(HOVER))))
+            .when(self.area == Area::Queue && index.is_some() && index == self.queue_sel.cursor, |d| {
+                d.relative().child(bounds_probe(self.key_anchor.clone()))
+            });
+        let title = div().truncate().text_size(px(13.5)).text_color(c(if current { ACCENT } else { STRONG })).child(t.name.clone());
+        let row = match compact {
+            Some(with) => row.child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(6.))
+                    .child(title.flex_shrink(1.).min_w_0())
+                    .when(!with.text.is_empty(), |d| {
+                        d.child(div().flex_shrink(2.).min_w_0().truncate().text_size(px(12.)).text_color(c(META)).child(Self::link_line(
+                            "queue-with",
+                            with,
+                            BODY,
+                            cx,
+                        )))
+                    }),
+            ),
+            None => {
+                let (image, color) = self.cover(&t.album.art, 40., cx);
+                row.child(artwork(image, color, 40.)).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(title)
+                        .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(Self::link_line(
+                            "queue-artists",
+                            Linked::artists("", &t.artists),
+                            BODY,
+                            cx,
+                        ))),
+                )
+            }
+        };
+        let Some(i) = index else {
+            return row
+                .child(div().flex_none().text_size(px(12.5)).font_features(tabular()).text_color(c(QUIET)).child(fmt_duration(t.duration_ms)))
+                .into_any_element();
+        };
+        let drag = DraggedQueueItem(i, t.clone());
+        let editable = i < self.now.editable;
+        row.cursor_pointer()
+            // The × takes the duration's place on hover, so titles get the
+            // whole width at rest (and line up with "Now playing")
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .min_w(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_features(tabular())
+                            .text_color(c(QUIET))
+                            .when(editable, |d| d.group_hover(ROW_GROUP, |s| s.invisible()))
+                            .child(fmt_duration(t.duration_ms)),
+                    )
+                    // Repeat's wrap-around rows can't be removed: no ×
+                    .when(editable, |d| d.child(
+                        div()
+                            .absolute()
+                            .right(px(-6.))
+                            .top(px(-14.))
+                            .bottom(px(-14.))
+                            .flex()
+                            .items_center()
+                            .invisible()
+                            .group_hover(ROW_GROUP, |s| s.visible())
+                            .child(
+                                // Pulled out short of the row's padding (8),
+                                // so the ground stays inside the row
+                                glyph_button(("queue-remove", i), "icons/x.svg", QUEUE_ICON, QUEUE_GLYPH)
+                                    .tooltip(tip("Remove  ⌫"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.queue_sel.single(i);
+                                        this.remove_queue_selection(cx);
+                                    })),
+                            ),
+                    )),
+            )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.area = Area::Queue;
+                if ev.click_count() >= 2 {
+                    this.play_upcoming(i, cx);
+                } else {
+                    // Repeat's wrap-around rows can be played, not picked
+                    if i < this.now.editable {
+                        let m = ev.modifiers();
+                        this.queue_sel.click(i, m.shift, m.platform);
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.queue_menu(i, ev.position, cx)))
+            .on_drag(drag, |d: &DraggedQueueItem, _, _, cx| cx.new(|_| DragPreview::text(d.1.name.clone())))
+            .drag_over::<DraggedQueueItem>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
+            .drag_over::<DraggedTracks>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
+            .drag_over::<DraggedCollection>(|s, _, _, _| s.border_t_2().border_color(c(ACCENT)))
+            .on_drop(cx.listener(move |this, d: &DraggedCollection, _, cx| {
+                cx.stop_propagation();
+                this.drop_collection_on_queue(d.route.clone(), Some(i), cx)
+            }))
+            .on_drop(cx.listener(move |this, d: &DraggedQueueItem, _, cx| {
+                cx.stop_propagation();
+                let to = if d.0 < i { i - 1 } else { i };
+                this.move_queue_item(d.0, to, cx)
+            }))
+            .on_drop(cx.listener(move |this, d: &DraggedTracks, _, cx| {
+                cx.stop_propagation();
+                this.drop_tracks_on_queue(d.0.to_vec(), Some(i), cx)
+            }))
+            .into_any_element()
+    }
+}
+
+impl MarkifyApp {
+    /// Something dragged over the bar's queue button: it springs the panel
+    /// open after a moment there, and forgets once the drag leaves
+    fn spring_queue(&mut self, inside: bool, cx: &mut Context<Self>) {
+        match (inside, self.queue_spring) {
+            (true, None) => {
+                let start = std::time::Instant::now();
+                self.queue_spring = Some(start);
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SPRING).await;
+                    this.update(cx, |this, cx| {
+                        if this.queue_spring == Some(start) && !this.queue_open {
+                            this.queue_open = true;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            (false, Some(_)) => {
+                self.queue_spring = None;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Liked Songs in the sidebar, with its cover (the same mosaic as everywhere)
+fn liked_row(active: bool, playing: bool, cover: AnyElement) -> Stateful<Div> {
+    div()
+        .id("sidebar-liked")
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .h(px(36.))
+        .px(px(6.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .text_size(px(13.5))
+        .when(active, |d| d.bg(veil(HOVER)))
+        .hover(|s| s.bg(veil(HOVER)))
+        .child(cover)
+        .child(div().flex_1().min_w_0().truncate().text_color(c(if active || playing { INK } else { MUTED })).child("Liked Songs"))
+        // Playing from Liked Songs: the speaker, as on the other playlists
+        .when(playing, |d| d.child(svg().path("icons/volume-2.svg").size(px(13.)).flex_none().text_color(c(ACCENT))))
+}
+
+/// The Liked Songs placeholder: a blue tile with a heart, for while there
+/// aren't four liked covers yet (empty, or still loading)
+pub fn liked_art(size: f32) -> Div {
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(px(art_radius(size)))
+        .bg(c(hearth::art::mix(BG, ACCENT, 0.32)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(svg().path("icons/heart.svg").size(px((size * 0.42).max(11.))).text_color(c(ACCENT_LIGHT)))
+}
+
+impl MarkifyApp {
+    /// Liked Songs' cover: the four latest liked songs' covers as a 2×2
+    /// mosaic, so it changes as the owner's taste does, at every size (the
+    /// sidebar, lists, ⌘K, cards, the header). The heart tile stands in until
+    /// there are four covers; the heart disc rides on it from 120 pt up.
+    /// Returns the mosaic's color too (for the page's wash).
+    pub fn liked_cover(&mut self, size: f32, cx: &mut Context<Self>) -> (AnyElement, Option<u32>) {
+        // A few albums past the fourth, so a cover that failed to load gives
+        // its place to the next album's rather than leaving a hole
+        let mut arts: Vec<Art> = Vec::new();
+        for t in &self.library.liked {
+            if !t.album.art.is_none() && !arts.contains(&t.album.art) {
+                arts.push(t.album.art.clone());
+                if arts.len() == LIKED_CANDIDATES {
+                    break;
+                }
+            }
+        }
+        if arts.len() < 4 {
+            return (liked_art(size).into_any_element(), None);
+        }
+        let half = size / 2.;
+        let mut color = None;
+        let mut tiles: Vec<AnyElement> = Vec::new();
+        // overflow_hidden clips to a rectangle, not the rounded corners, so
+        // each quadrant rounds its own outer corner
+        let r = px(art_radius(size));
+        for art in &arts {
+            let i = tiles.len();
+            let (image, c0) = self.cover(art, half, cx);
+            if matches!(image, hearth::art::Cover::Missing) {
+                continue;
+            }
+            color = color.or(c0);
+            let ground = c(c0.map(|f| hearth::art::mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG));
+            tiles.push(match image {
+                // the ground rounds its corner too, or its square corner
+                // shows behind the image's rounded one
+                hearth::art::Cover::Ready(image, fade) => quadrant_corner(i, r, div().size_full().bg(ground))
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover).opacity(fade).map(|im| quadrant_corner(i, r, im)))
+                    .into_any_element(),
+                _ => quadrant_corner(i, r, div().size_full().bg(ground)).into_any_element(),
+            });
+            if tiles.len() == 4 {
+                break;
+            }
+        }
+        if tiles.len() < 4 {
+            return (liked_art(size).into_any_element(), None);
+        }
+        let heart = (size >= 120.).then(|| {
+            let d = (size * 0.16).clamp(26., 40.);
+            div()
+                .absolute()
+                .left(px(size * 0.05))
+                .bottom(px(size * 0.05))
+                .size(px(d))
+                .rounded_full()
+                .bg(ca(0x000000, 0.55))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(svg().path("icons/heart-fill.svg").size(px(d * 0.5)).text_color(c(ACCENT)))
+        });
+        let cover = quadrants(size, tiles).children(heart);
+        (cover.into_any_element(), color)
+    }
+}
+
+/// How many of the latest liked albums Liked Songs' cover looks at for its
+/// four tiles (the extra ones stand in for covers that failed to load)
+const LIKED_CANDIDATES: usize = 8;
+
+/// Rounds the one outer corner of quadrant `i` (0 top left, 1 top right, 2
+/// bottom left, 3 bottom right)
+fn quadrant_corner<E: Styled>(i: usize, r: Pixels, e: E) -> E {
+    match i {
+        0 => e.rounded_tl(r),
+        1 => e.rounded_tr(r),
+        2 => e.rounded_bl(r),
+        _ => e.rounded_br(r),
+    }
+}
+
+/// A `size`-pt square with up to four `tiles` as its quadrants, left to
+/// right and top to bottom. Each tile is placed at a fixed corner at half
+/// the square's size, as a fraction of it. Not a wrapping row of `size / 2`
+/// tiles: GPUI rounds every length to device pixels before layout, so at a
+/// zoom or size where half the square rounds up, two tiles come out wider
+/// than the square, every tile wraps onto its own line, and the right
+/// column is left empty (tile 1 lands under tile 0).
+pub fn quadrants(size: f32, tiles: Vec<AnyElement>) -> Div {
+    let r = px(art_radius(size));
+    let quadrant = move |(i, tile): (usize, AnyElement)| {
+        let (x, y) = ((i % 2) as f32 * 0.5, (i / 2) as f32 * 0.5);
+        quadrant_corner(i, r, div().absolute().left(relative(x)).top(relative(y)).size(relative(0.5)).overflow_hidden().child(tile))
+    };
+    div().flex_none().relative().size(px(size)).rounded(r).overflow_hidden().children(tiles.into_iter().take(4).enumerate().map(quadrant))
+}
+
+/// An invisible element that records its own bounds after layout
+pub fn bounds_probe(cell: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {}).absolute().inset_0()
+}
+
+#[cfg(test)]
+mod row_window_tests {
+    use super::row_range;
+
+    #[test]
+    fn a_long_list_builds_the_rows_near_the_view_only() {
+        // 3000 rows of 56 under a 400 pt header, 800 pt view, 600 pt around it
+        let r = row_range(3000, 56., 600., 0., 800., Some(400.), None, None);
+        assert_eq!(r, 0..18);
+        // 10 000 pt down: rows from (10000 - 400 - 600) / 56 to (10000 - 400 + 1400) / 56
+        let r = row_range(3000, 56., 600., 10_000., 800., Some(400.), None, None);
+        assert_eq!(r, 160..197);
+        // The end of the list
+        let r = row_range(3000, 56., 600., 167_000., 800., Some(400.), None, None);
+        assert_eq!(r.end, 3000);
+    }
+
+    #[test]
+    fn before_the_first_layout_rows_might_start_at_the_top() {
+        let r = row_range(3000, 56., 600., 0., 800., None, None, None);
+        assert_eq!(r, 0..26);
+        assert_eq!(row_range(10, 56., 600., 0., 800., None, None, None), 0..10);
+        assert_eq!(row_range(0, 56., 600., 0., 800., None, None, None), 0..0);
+    }
+
+    #[test]
+    fn a_revealed_row_brings_its_screen() {
+        let r = row_range(3000, 56., 600., 0., 800., Some(400.), Some(2000), None);
+        assert!(r.contains(&1998) && r.contains(&(2000 + 800 / 56)));
+        assert!(r.len() < 80, "{r:?}");
+        // Near the start, the page goes to its top
+        assert_eq!(row_range(3000, 56., 600., 5000., 800., Some(400.), Some(3), None).start, 0);
+    }
+
+    #[test]
+    fn the_keyboards_row_brings_its_screen_when_it_is_far() {
+        // Near the view: nothing changes
+        let here = row_range(3000, 56., 600., 0., 800., Some(400.), None, None);
+        assert_eq!(row_range(3000, 56., 600., 0., 800., Some(400.), None, Some(10)), here);
+        // Far: the rows on either side of it, a view and more each way
+        let r = row_range(3000, 56., 600., 0., 800., Some(400.), None, Some(2500));
+        assert!(r.contains(&(2500 - 800 / 56)) && r.contains(&(2500 + 800 / 56)), "{r:?}");
+        assert!(r.len() < 60, "{r:?}");
+    }
+}
+
+/// Real GPUI layout (its test window is 2×, like a Retina Mac). Needs the
+/// test platform, which `--features screenshots` brings:
+/// `cargo test -p markify --features screenshots layout`.
+#[cfg(all(test, feature = "screenshots"))]
+mod layout {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    type Probe = Rc<Cell<Bounds<Pixels>>>;
+
+    /// `n` elements that record where layout put them, made by `make`
+    fn probed(n: usize, make: impl Fn() -> Div) -> (Vec<Probe>, Vec<AnyElement>) {
+        let probes: Vec<Probe> = (0..n).map(|_| Rc::new(Cell::new(Bounds::default()))).collect();
+        let els = probes.iter().map(|p| make().relative().child(bounds_probe(p.clone())).into_any_element()).collect();
+        (probes, els)
+    }
+
+    fn lay_out(el: AnyElement) {
+        let mut cx = gpui::TestAppContext::single();
+        let win = cx.add_empty_window();
+        win.draw(point(gpui_kit::px(0.), gpui_kit::px(0.)), size(gpui_kit::px(3000.), gpui_kit::px(3000.)), |_, _| el);
+    }
+
+    fn at(p: &Probe) -> (f32, f32) {
+        let o = p.get().origin;
+        (f32::from(o.x), f32::from(o.y))
+    }
+
+    /// 28.6 pt is the sidebar's 26-pt icon at 110% zoom: the square is
+    /// 57.2 device pixels, which rounds to 57, and half of it, 28.6, rounds
+    /// to 29, so two tiles don't fit across. Any size whose half is n.5 to
+    /// n.75 device pixels does the same (a Home card at 110% whose art is
+    /// 176 or 177 pt: 193.6 or 194.7 pt).
+    #[::core::prelude::v1::test]
+    fn a_mosaic_keeps_its_quadrants_when_half_its_size_rounds_up() {
+        for size in [24., 28., 28.6, 30.8, 52.8, 165., 193.6, 194.7, 232.1] {
+            let (probes, tiles) = probed(4, || div().size_full());
+            lay_out(quadrants(size, tiles).into_any_element());
+            let [a, b, c, d] = [0, 1, 2, 3].map(|i| at(&probes[i]));
+            assert!(b.0 > a.0 && b.1 == a.1, "{size}: the second cover is right of the first: {a:?} {b:?}");
+            assert!(c.0 == a.0 && c.1 > a.1, "{size}: the third is under the first: {a:?} {c:?}");
+            assert!(d.0 == b.0 && d.1 == c.1, "{size}: the fourth is bottom right: {d:?}");
+        }
+        // What it was: a wrapping row of four half-size tiles, which wraps
+        // every tile onto a line of its own at this size
+        let half = 28.6 / 2.;
+        let (probes, tiles) = probed(4, || div().flex_none().size(px(half)));
+        lay_out(div().flex_none().size(px(28.6)).flex().flex_wrap().children(tiles).into_any_element());
+        let (a, b) = (at(&probes[0]), at(&probes[1]));
+        assert!(b.0 == a.0 && b.1 > a.1, "GPUI no longer wraps here ({a:?} {b:?}): the test's premise changed");
+    }
+
+    /// A one-row shelf of `width / columns` cards stays one row
+    #[::core::prelude::v1::test]
+    fn a_row_of_cards_does_not_wrap_when_their_widths_round_up() {
+        let (width, columns) = (1001.3_f32, 5);
+        let card = width / columns as f32;
+        let (probes, cards) = probed(columns, || div().w(px(card)).h(px(10.)));
+        lay_out(div().w(px(width)).child(crate::views::pages::grid_rows(cards, columns, 0.)).into_any_element());
+        let ys: Vec<f32> = probes.iter().map(|p| at(p).1).collect();
+        assert!(ys.iter().all(|y| *y == ys[0]), "one row: {ys:?}");
+        // What it was: the last card wrapped to a second row
+        let (probes, cards) = probed(columns, || div().w(px(card)).h(px(10.)));
+        lay_out(div().w(px(width)).child(div().flex().flex_wrap().children(cards)).into_any_element());
+        assert!(at(&probes[4]).1 > at(&probes[0]).1, "GPUI no longer wraps here: the test's premise changed");
+    }
+}

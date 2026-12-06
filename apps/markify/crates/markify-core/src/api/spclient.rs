@@ -1,0 +1,239 @@
+//! Spotify's internal API ("spclient"), the one the official clients use,
+//! through the librespot session. Only reads: a fixed set of endpoints that
+//! fetch things (some of them take their query as a POST body, like the
+//! batched metadata lookup and the collection pager).
+
+use crate::session::Session;
+use anyhow::{anyhow, Result};
+
+/// Read-only spclient calls
+#[derive(Clone)]
+pub struct Spclient {
+    session: Session,
+}
+
+impl Spclient {
+    pub fn new(session: Session) -> Self {
+        Spclient { session }
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// GET an endpoint (`/playlist/v2/...`), JSON or protobuf as it comes
+    pub fn get(&self, endpoint: &str, json: bool) -> Result<Vec<u8>> {
+        let mut headers = http::HeaderMap::new();
+        if json {
+            headers.insert(http::header::ACCEPT, http::HeaderValue::from_static("application/json"));
+        }
+        self.send(http::Method::GET, endpoint, headers, Vec::new())
+    }
+
+    /// POST a protobuf query to one of the read endpoints below
+    pub fn query(&self, endpoint: ReadEndpoint, body: Vec<u8>) -> Result<Vec<u8>> {
+        let mut headers = http::HeaderMap::new();
+        let kind = http::HeaderValue::from_static(endpoint.content_type());
+        headers.insert(http::header::CONTENT_TYPE, kind.clone());
+        headers.insert(http::header::ACCEPT, kind);
+        self.send(http::Method::POST, endpoint.path(), headers, body)
+    }
+
+    /// One request with Spotify's retry rules ([`next_step`]): 429 waits
+    /// for Retry-After, 5xx and network errors back off, 404 is
+    /// [`super::NotFound`]
+    fn send(&self, method: http::Method, endpoint: &str, headers: http::HeaderMap, body: Vec<u8>) -> Result<Vec<u8>> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let res = self.raw(method.clone(), endpoint, headers.clone(), body.clone());
+            let (status, retry_after) = match &res {
+                Ok(r) => (Some(r.status), r.retry_after),
+                Err(_) => (None, None),
+            };
+            match next_step(status, retry_after, attempt) {
+                Step::Done => return Ok(res.expect("a response").body),
+                Step::Retry(wait) => {
+                    log::info!("[spclient] {} {}: {status:?}; retrying in {wait:?}", method, strip(endpoint));
+                    std::thread::sleep(wait);
+                }
+                Step::NotFound => return Err(super::NotFound(strip(endpoint).to_string()).into()),
+                Step::RateLimited(retry_after) => return Err(super::RateLimited { retry_after }.into()),
+                Step::Fail => {
+                    return Err(match res {
+                        Ok(r) => anyhow!("spclient {} {}: HTTP {}", method, strip(endpoint), r.status),
+                        Err(e) => e.context(format!("spclient {} {}", method, strip(endpoint))),
+                    })
+                }
+            }
+        }
+    }
+
+    /// One HTTP round trip with the session's tokens; the status as it came
+    fn raw(
+        &self,
+        method: http::Method,
+        endpoint: &str,
+        headers: http::HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<super::http::Response> {
+        self.session.ensure_connected()?;
+        let s = self.session.librespot();
+        let endpoint = endpoint.to_string();
+        self.session.block_on(async move {
+            let sp = s.spclient();
+            let url = format!("{}{endpoint}", sp.base_url().await.map_err(|e| anyhow!("spclient address: {e}"))?);
+            let token = s.login5().auth_token().await.map_err(|e| anyhow!("token: {e}"))?;
+            let mut req = http::Request::builder()
+                .method(method)
+                .uri(url)
+                .header(http::header::AUTHORIZATION, format!("{} {}", token.token_type, token.access_token))
+                .header(http::header::CONTENT_LENGTH, body.len())
+                .body(bytes::Bytes::from(body))?;
+            req.headers_mut().extend(headers);
+            if let Ok(client_token) = sp.client_token().await {
+                if let Ok(v) = http::HeaderValue::from_str(&client_token) {
+                    req.headers_mut().insert("client-token", v);
+                }
+            }
+            response(&s, req).await
+        })
+    }
+}
+
+async fn response(s: &librespot_core::Session, req: http::Request<bytes::Bytes>) -> Result<super::http::Response> {
+    let res = s.http_client().request_fut(req).map_err(|e| anyhow!("{e}"))?.await?;
+    let status = res.status().as_u16();
+    let retry_after = res
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(std::time::Duration::from_secs);
+    use http_body_util::BodyExt;
+    let body = res.into_body().collect().await?.to_bytes().to_vec();
+    Ok(super::http::Response { status, retry_after, body })
+}
+
+/// What to do after an attempt
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    Done,
+    Retry(std::time::Duration),
+    NotFound,
+    RateLimited(std::time::Duration),
+    Fail,
+}
+
+/// Tries per request
+pub const ATTEMPTS: u32 = 4;
+/// Longest Retry-After worth waiting for inside a call
+pub const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Spotify's retry rules: `status` is `None` for a network error
+pub fn next_step(status: Option<u16>, retry_after: Option<std::time::Duration>, attempt: u32) -> Step {
+    use std::time::Duration;
+    let last = attempt >= ATTEMPTS;
+    let backoff = Duration::from_millis(500 << (attempt.saturating_sub(1)).min(4));
+    match status {
+        Some(200..=299) => Step::Done,
+        Some(404) | Some(410) => Step::NotFound,
+        Some(429) => {
+            let wait = retry_after.unwrap_or(backoff * 2);
+            if last || wait > MAX_WAIT {
+                Step::RateLimited(wait)
+            } else {
+                Step::Retry(wait)
+            }
+        }
+        // A token may have just expired: once more
+        Some(401) if attempt == 1 => Step::Retry(Duration::from_millis(200)),
+        Some(500..=599) | None if !last => Step::Retry(retry_after.unwrap_or(backoff).min(MAX_WAIT)),
+        _ => Step::Fail,
+    }
+}
+
+/// The only POST endpoints Markify calls: each is a read with its query in
+/// the body
+#[derive(Clone, Copy, Debug)]
+pub enum ReadEndpoint {
+    /// Pages of a collection set (Liked Songs, saved albums, followed artists)
+    CollectionPage,
+    /// Metadata for many entities at once
+    ExtendedMetadata,
+}
+
+impl ReadEndpoint {
+    fn path(self) -> &'static str {
+        match self {
+            ReadEndpoint::CollectionPage => "/collection/v2/paging",
+            ReadEndpoint::ExtendedMetadata => "/extended-metadata/v0/extended-metadata",
+        }
+    }
+}
+
+impl ReadEndpoint {
+    fn content_type(self) -> &'static str {
+        match self {
+            ReadEndpoint::CollectionPage => "application/vnd.collection-v2.spotify.proto",
+            ReadEndpoint::ExtendedMetadata => "application/x-protobuf",
+        }
+    }
+}
+
+fn strip(endpoint: &str) -> &str {
+    endpoint.split('?').next().unwrap_or(endpoint)
+}
+
+impl Spclient {
+    /// POST a persisted GraphQL query to the web player's API
+    /// ("pathfinder"). The status comes back as is; see `pathfinder.rs`.
+    pub fn pathfinder_post(&self, body: String, token: &str) -> Result<super::http::Response> {
+        self.session.ensure_connected()?;
+        let s = self.session.librespot();
+        let auth = format!("Bearer {token}");
+        self.session.block_on(async move {
+            let sp = s.spclient();
+            let client_token = sp.client_token().await.map_err(|e| anyhow!("client token: {e}"))?;
+            let req = http::Request::builder()
+                .method(http::Method::POST)
+                .uri(PATHFINDER)
+                .header(http::header::AUTHORIZATION, auth)
+                .header("client-token", client_token)
+                .header(http::header::CONTENT_TYPE, "application/json;charset=UTF-8")
+                .header(http::header::ACCEPT, "application/json")
+                .header("app-platform", "WebPlayer")
+                .body(bytes::Bytes::from(body))?;
+            response(&s, req).await
+        })
+    }
+}
+
+/// The web player's GraphQL endpoint
+pub const PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn retry_rules() {
+        assert_eq!(next_step(Some(200), None, 1), Step::Done);
+        assert_eq!(next_step(Some(404), None, 1), Step::NotFound);
+        // 429: wait as told, give up past 30 s or on the last try
+        assert_eq!(next_step(Some(429), Some(Duration::from_secs(3)), 1), Step::Retry(Duration::from_secs(3)));
+        assert_eq!(next_step(Some(429), Some(Duration::from_secs(59)), 1), Step::RateLimited(Duration::from_secs(59)));
+        assert_eq!(next_step(Some(429), None, 1), Step::Retry(Duration::from_secs(1)));
+        assert!(matches!(next_step(Some(429), Some(Duration::from_secs(1)), ATTEMPTS), Step::RateLimited(_)));
+        // 5xx and network errors back off: 0.5, 1, 2 s, then fail
+        assert_eq!(next_step(Some(503), None, 1), Step::Retry(Duration::from_millis(500)));
+        assert_eq!(next_step(None, None, 2), Step::Retry(Duration::from_secs(1)));
+        assert_eq!(next_step(Some(502), None, 3), Step::Retry(Duration::from_secs(2)));
+        assert_eq!(next_step(Some(502), None, ATTEMPTS), Step::Fail);
+        // 401 once, other 4xx never
+        assert!(matches!(next_step(Some(401), None, 1), Step::Retry(_)));
+        assert_eq!(next_step(Some(401), None, 2), Step::Fail);
+        assert_eq!(next_step(Some(400), None, 1), Step::Fail);
+    }
+}

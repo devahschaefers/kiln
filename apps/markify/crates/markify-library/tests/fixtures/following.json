@@ -1,0 +1,36 @@
+{
+  "artists": {
+    "href": "https://api.spotify.com/v1/me/following?type=artist&limit=50",
+    "limit": 50,
+    "next": null,
+    "cursors": { "after": null },
+    "total": 2,
+    "items": [
+      {
+        "external_urls": { "spotify": "https://open.spotify.com/artist/0aaaaaaaaaaaaaaaaaaaa3" },
+        "followers": { "href": null, "total": 123456 },
+        "genres": ["dream pop", "indie"],
+        "href": "https://api.spotify.com/v1/artists/0aaaaaaaaaaaaaaaaaaaa3",
+        "id": "0aaaaaaaaaaaaaaaaaaaa3",
+        "images": [
+          { "height": 640, "url": "https://i.example.invalid/artist/a3-640", "width": 640 },
+          { "height": 160, "url": "https://i.example.invalid/artist/a3-160", "width": 160 }
+        ],
+        "name": "Daisy Vane",
+        "popularity": 55,
+        "type": "artist",
+        "uri": "spotify:artist:0aaaaaaaaaaaaaaaaaaaa3"
+      },
+      {
+        "followers": { "href": null, "total": 999 },
+        "genres": [],
+        "id": "0aaaaaaaaaaaaaaaaaaaa9",
+        "images": [],
+        "name": "Motörvane",
+        "popularity": 20,
+        "type": "artist",
+        "uri": "spotify:artist:0aaaaaaaaaaaaaaaaaaaa9"
+      }
+    ]
+  }
+}
