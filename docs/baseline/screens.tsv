@@ -1,0 +1,21 @@
+# Baseline screens for tools/linux-render/baseline.sh. Tab-separated; env is space-separated VAR=value or -.
+# sha256 is the stored PNG's (~/.local/share/kiln-render/baseline/<app>/<name>.png), filled in by baseline.sh --record.
+app	name	steps	env	sha256
+markify	home	home	MARKIFY_SIZE=1440x900	-
+markify	album	album:0	MARKIFY_SIZE=1440x900	-
+markify	liked	liked	MARKIFY_SIZE=1440x900	-
+markify	library	library	MARKIFY_SIZE=1440x900	-
+markify	library-albums	library:albums	MARKIFY_SIZE=1440x900	-
+markify	artist	artist:0	MARKIFY_SIZE=1440x900	-
+markify	search	search:tide	MARKIFY_SIZE=1440x900	-
+markify	palette	palette	MARKIFY_SIZE=1440x900	-
+markify	menu	album:0,menu:2	MARKIFY_SIZE=1440x900	-
+markify	queue	album:0,play,pause,queue	MARKIFY_SIZE=1440x900	-
+markify	lyrics	album:0,play,lyrics:30,pause	MARKIFY_SIZE=1440x900	-
+markify	nowplaying	album:0,play,pause,nowplaying	MARKIFY_SIZE=1440x900	-
+flint	list	list	-	-
+flint	thread	thread:0	-	-
+flint	search	search:garden	-	-
+flint	compose	compose	-	-
+flint	settings	settings	-	-
+flint	context	context	-	-

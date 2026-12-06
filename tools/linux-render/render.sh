@@ -14,7 +14,8 @@
 #   flint    FLINT_OPEN=<step> (one step, crates/flint/src/dev.rs; debug builds only);
 #            `list` or `-` opens nothing. A fresh demo mailbox is seeded for every run
 #            (crates/flint/dev/seed_demo.py) and passed as FLINT_DB.
-# Both apps run with a private, empty HOME, TZ=UTC and the wall clock pinned to
+# Both apps run with a private, empty HOME, no session D-Bus (so the desktop's light/dark
+# setting and a11y bus can't leak in), TZ=UTC and the wall clock pinned to
 # KILN_FAKE_EPOCH (default 2026-11-04 10:30 UTC, a Wednesday) through an LD_PRELOAD shim
 # (fakeclock.c), so dates in the demo mailbox render the same on every run.
 #
@@ -93,9 +94,9 @@ setup_clock() {
     if [[ ! -f $so || $SELF_DIR/fakeclock.c -nt $so ]]; then
         cc -O2 -shared -fPIC -o "$so" "$SELF_DIR/fakeclock.c" -ldl || die 5 "can't build fakeclock.so"
     fi
-    CLOCK_ENV=(TZ=UTC)
-    [[ $CLOCK == fixed ]] && CLOCK_ENV+=(LD_PRELOAD="$so" KILN_FAKE_EPOCH="$FAKE_EPOCH")
     [[ $CLOCK =~ ^(fixed|real)$ ]] || die 2 "RENDER_CLOCK must be fixed or real"
+    CLOCK_ENV=(TZ=UTC)
+    if [[ $CLOCK == fixed ]]; then CLOCK_ENV+=(LD_PRELOAD="$so" KILN_FAKE_EPOCH="$FAKE_EPOCH"); fi
 }
 
 # --- display and Vulkan -----------------------------------------------------
@@ -186,8 +187,8 @@ cleanup() {
         kill -KILL "$APP_PID" 2>/dev/null || true
     fi
     # timeout(1) forwards TERM but not KILL; make sure the app itself is gone
-    [[ -n ${BIN:-} ]] && pkill -KILL -f "^$BIN( |\$)" 2>/dev/null || true
-    [[ -n ${WORK:-} && ${RENDER_KEEP_WORK:-0} != 1 ]] && rm -rf "$WORK" || true
+    if [[ -n ${BIN:-} ]]; then pkill -KILL -f "^$BIN( |\$)" 2>/dev/null || true; fi
+    if [[ -n ${WORK:-} && ${RENDER_KEEP_WORK:-0} != 1 ]]; then rm -rf "$WORK"; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
@@ -203,7 +204,7 @@ app_env() { # fills APP_ENV for $APP
                 python3 -I "$WT/apps/flint/crates/flint/dev/seed_demo.py" "$db" >"$WORK/seed.log" 2>&1 \
                 || { cat "$WORK/seed.log" >&2; die 6 "seeding the demo mailbox failed"; }
             APP_ENV=(FLINT_DB="$db")
-            [[ $STEPS != list && $STEPS != - && -n $STEPS ]] && APP_ENV+=(FLINT_OPEN="$STEPS") ;;
+            if [[ $STEPS != list && $STEPS != - && -n $STEPS ]]; then APP_ENV+=(FLINT_OPEN="$STEPS"); fi ;;
         probe) APP_ENV=() ;;
     esac
 }
@@ -219,6 +220,7 @@ start_app() {
     env -i PATH="$PATH" HOME="$WORK/home" USER="${USER:-render}" LANG=C.UTF-8 \
         DISPLAY="$DISPLAY_NUM" XDG_SESSION_TYPE=x11 GPUI_X11_SCALE_FACTOR="$SCALE" \
         FONTCONFIG_FILE="$HOME_DIR/fonts.conf" MESA_SHADER_CACHE_DIR="$HOME_DIR/mesa-cache" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$HOME_DIR/no-dbus" \
         RUST_LOG="${RUST_LOG:-info}" RUST_BACKTRACE=1 \
         "${CLOCK_ENV[@]}" "${vk[@]}" "${APP_ENV[@]}" "${EXTRA_ENV[@]}" \
         timeout --kill-after=5 "$RUN_TIMEOUT" "$BIN" >>"$WORK/app.log" 2>&1 </dev/null 9>&- &
