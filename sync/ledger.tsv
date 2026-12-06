@@ -33,3 +33,7 @@ markify	crates/markify-library/src/time.rs	kiln-core::time	only Millis and now_m
 markify	crates/markify-lyrics/src/source.rs	kiln-core::dirs, kiln-core::time	only default_cache_dir and now_secs; the cache's own json.tmp write stays (fix pending)
 markify	crates/hearth/src/assets.rs	kiln-ui::assets	now Layered::new(OWN); the icon list and its svg test stay here
 markify	crates/markify-core/src/api/spclient.rs	kiln-net::retry	only next_step: now kiln_net::retry::Policy (Policy::default() is these rules) mapped onto the app Step; a Reauth is the 200 ms retry; ATTEMPTS, MAX_WAIT, the send loop, the seconds-only Retry-After read and its tests stay here
+markify	crates/markify-core/src/api/http.rs	kiln-net::client	Ureq is now a kiln_net::Client (30 s, Markify/<ver> UA, 32 MiB, statuses as responses); redact is pub use kiln_net::redact; the Http trait, Response, the GET-only seam, the seconds-only Retry-After and the "GET <url>:"/"reading <url>:" wording stay here
+markify	crates/markify-lyrics/src/source.rs	kiln-net::client	only Ureq: now a kiln_net::Client (5 s connect, 12 s, MAX_BODY + 1, statuses as replies); the Http trait, "GET failed:" wording and every source stay here
+markify	crates/markify-core/src/artwork.rs	kiln-net::client	only fetch_http's agent: a kiln_net::Client (20 s, 8 MiB, status_as_error); the cache stays here
+markify	crates/markify-core/src/soloist/process.rs	kiln-net::client	only install_official's download: kiln_net::Client::stream (no timeout, status_as_error); the rest stays here

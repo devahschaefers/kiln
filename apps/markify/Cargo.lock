@@ -4535,7 +4535,6 @@ dependencies = [
  "sha1",
  "tokio",
  "tungstenite",
- "ureq",
 ]
 
 [[package]]
@@ -4558,13 +4557,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "kiln-core",
+ "kiln-net",
  "librespot-core",
  "log",
  "serde",
  "serde_json",
  "serde_yaml",
  "tokio",
- "ureq",
 ]
 
 [[package]]
