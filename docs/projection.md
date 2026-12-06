@@ -147,3 +147,72 @@ So what each surface shows:
   Release builds and normal runs blink as before (500 ms).
 
 ## Renders
+
+Main (31d97c2) against `projection`, each built once and rendered back to back on a private
+display (`:98`, `RENDER_SCALE=2`, so pixel coordinates are twice the points). States with a
+focused field were driven with xdotool (`windowfocus`, typing, `shift+Left`/`shift+Home`
+for a selection, a hover over the textarea's scrollbar track); xdotool focus makes the
+window active, which gpui-base needs before it paints a selection or a blinking caret.
+
+PNGs, one pair per state: `~/.local/share/kiln-render/projection/<state>.{main,proj}.png`,
+plus `<state>.sbs.png` (main left, projection right, cropped to the change with an 80 px
+margin) and `<state>.diff.png` (changed pixels in red) for every pair that differs. The
+scripts and state list are in `/mnt/hdd/devah-home/kiln-render/projection/`
+(`states.sh`, `states.tsv`, `run.sh`, `collect.py`).
+
+Main's Flint caret blinks in dev runs, so its focused states never held still (render.sh
+exit 8, last frame kept): in those frames main's caret is `#0a0a0a` either way, on or off.
+
+### Baseline (16 screens, baseline.sh)
+
+12 identical. 4 differ, all placeholders only (`#737373` → `#999999`, max channel delta 38):
+
+| screen | what changed |
+|---|---|
+| flint `compose` | "To", "Subject", "Write something..." placeholders |
+| markify `library`, `library-albums` | the "Filter" placeholder |
+| markify `palette` | "Go to, play, queue…" placeholder (hearth's caret unchanged) |
+
+Identical: flint `list`, `thread`, `search` (the field holds "garden"; the window isn't
+active, so no caret), `settings` (the signature holds "— Alex"), `context`; markify `home`,
+`album`, `liked`, `artist`, `search` ("tide"), `menu`, `queue`.
+
+### Focused fields, selections, scrollbars (25 states)
+
+Every pair that changed, and why:
+
+| state | change | cause |
+|---|---|---|
+| flint `search-empty-focus` | caret appears; "Search mail…" brighter | caret `fg`; placeholder `fg_muted` |
+| flint `search-caret` ("garden", end) | caret appears | caret `fg` |
+| flint `search-selection` ("party" selected) | selection grey → blue; caret appears | `accent` 0.4; `fg` |
+| flint `compose-to-caret` | To caret appears; three placeholders brighter | as above |
+| flint `compose-to-selection` | To selection grey → blue; Subject/body placeholders brighter | as above |
+| flint `compose-body-selection` | body selection grey → blue; To/Subject placeholders brighter | as above |
+| flint `compose-body-scroll-z1` | scrollbar thumb `#a3a3a3` → `#525252`; caret; placeholders | gpui-kit dark scrollbar; as above |
+| flint `compose-body-scroll-z2` (zoom ×2.0) | same at zoom 2 (the thumb keeps its unzoomed width: gpui-kit sizes it, not kiln zoom) | same |
+| flint `settings-signature-selection` | selection grey → blue; caret appears | as above |
+| flint `settings-signature-scroll-z1` | thumb darker; caret appears | as above |
+| flint `settings-account-form` (Add iCloud account) | email caret appears; the three placeholders brighter (incl. the masked password's) | as above |
+| flint `settings-account-typed` | email selection grey → blue; two placeholders brighter | as above |
+| flint `reply-focus` | reply caret appears; "Reply to Dana…" brighter | as above |
+| flint `reply-selection` | selection grey → blue; caret appears | as above |
+| markify `search-empty-focus`, `libsearch-focus` | placeholder brighter | `fg_muted` |
+| markify `search-selection`, `search-selection-z2` | selection grey → blue | `accent` 0.4 |
+| markify `palette-focus`, `palette-z2` | placeholder brighter | `fg_muted` |
+| markify `palette-selection` | selection grey → blue | `accent` 0.4 |
+| markify `libfilter-focus` | "Filter" brighter | `fg_muted` |
+| markify `libfilter-selection` | selection grey → blue | `accent` 0.4 |
+
+Identical: markify `liked-scrolled-z1` and `liked-scrolled-z2` (wheel-scrolled with the
+pointer over the list: Markify has no gpui-kit scrollbar). In every Markify pair the caret
+(hearth's, ACCENT, 2 pt) is pixel-identical.
+
+No change was found that projection doesn't explain: in each diff image the red pixels are
+only placeholders, carets, selections and the textarea scrollbar thumb.
+
+Most telling pairs:
+- Flint: `flint-search-selection`, `flint-compose-to-caret`, `flint-compose-body-scroll-z2`,
+  `flint-settings-account-form`, `flint-reply-selection` (`.sbs.png`).
+- Markify: `markify-search-selection`, `markify-search-empty-focus`,
+  `markify-libfilter-selection`, `markify-palette-focus` (`.sbs.png`).
