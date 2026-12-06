@@ -12,6 +12,7 @@ Features and ideas. Milestones live in PLAN.md.
 - Queue: undo for play now and new contexts (needs the previous track and position), and editing of tracks that are only upcoming because repeat wraps around.
 - Artwork: let the UI pass its scale factor and prefetch the next screen of covers while scrolling.
 - Recently played: per-track history (spclient gives 50 contexts with their last track; the Recents shelf may give more).
+- Later (owner, 2026-12-06): features Spotify's public API retired for new apps, all available the way Spotify's own clients get them (pathfinder / spclient, no developer app): "Fans also like" on artist pages, song and artist radio, Browse genres & moods on the empty Search page, and per-song details (tempo, key, energy; least certain). Autoplay should come with the Connect controller work.
 
 ## From design review round 1 (still open)
 
