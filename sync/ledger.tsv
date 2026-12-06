@@ -1,0 +1,3 @@
+# app	path in the app (as upstream sees it)	shared crate/module	note
+# One line per file (or directory) whose behaviour moved into crates/. script/sync lists
+# upstream commits that touch these paths so their changes get ported to the shared crate.
