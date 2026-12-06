@@ -2,12 +2,12 @@
 //! and a few Lucide icons (ISC, see `assets/LICENSE-LUCIDE`), with GPUI Kit's
 //! icon set behind them for anything the components ask for.
 
-use gpui_kit::{AssetSource, Result, SharedString};
-use std::borrow::Cow;
+use kiln_ui::assets::{Layered, Own};
 
-pub struct Assets;
+/// The app's asset source: its own files (`OWN`) in front of GPUI Kit's icons
+pub const ASSETS: Layered = Layered::new(OWN);
 
-const OWN: &[(&str, &[u8])] = &[
+const OWN: Own = &[
     ("icons/arrow-down.svg", include_bytes!("../assets/icons/arrow-down.svg")),
     ("icons/arrow-up.svg", include_bytes!("../assets/icons/arrow-up.svg")),
     ("icons/car.svg", include_bytes!("../assets/icons/car.svg")),
@@ -63,21 +63,6 @@ const OWN: &[(&str, &[u8])] = &[
     ("icons/wifi-off.svg", include_bytes!("../assets/icons/wifi-off.svg")),
     ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
 ];
-
-impl AssetSource for Assets {
-    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = OWN.iter().find(|(p, _)| *p == path) {
-            return Ok(Some(Cow::Borrowed(bytes)));
-        }
-        gpui_kit::assets::Assets.load(path)
-    }
-
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut out: Vec<SharedString> = OWN.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| (*p).into()).collect();
-        out.extend(gpui_kit::assets::Assets.list(path)?);
-        Ok(out)
-    }
-}
 
 #[cfg(test)]
 mod tests {

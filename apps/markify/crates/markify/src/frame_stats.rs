@@ -35,7 +35,7 @@ struct Stats {
 
 thread_local! {
     static STATS: RefCell<Stats> = RefCell::new(Stats::default());
-    static ENABLED: bool = std::env::var("MARKIFY_FRAME_STATS").is_ok_and(|v| !v.is_empty() && v != "0");
+    static ENABLED: bool = kiln_core::env::flag("MARKIFY_FRAME_STATS");
 }
 
 pub fn enabled() -> bool {

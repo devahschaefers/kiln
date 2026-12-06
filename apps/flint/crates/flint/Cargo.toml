@@ -6,7 +6,8 @@ edition.workspace = true
 [dependencies]
 flint-core = { path = "../flint-core" }
 flint-html = { path = "../flint-html" }
-# Kiln's shared crate (zoom)
+# Kiln's shared crates (zoom, theme, assets; logging, instance lock)
+kiln-core = { path = "../../../../crates/kiln-core", features = ["log"] }
 kiln-ui = { path = "../../../../crates/kiln-ui" }
 gpui-kit = "0.9.0"
 serde.workspace = true
@@ -18,6 +19,8 @@ ammonia = "4"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 regex = "1"
 uuid = { version = "1", features = ["v4"] }
+# Set up through kiln_core::log; named here for its default features (filter
+# regexes, colours, timestamps), which kiln-core leaves to the app
 env_logger = "0.11"
 futures = "0.3"
 ureq = "3"
@@ -25,9 +28,6 @@ sha1 = "0.10"
 gpui-pre = { version = "=0.3.11", optional = true, features = ["test-support"] }
 gpui-pre-platform = { version = "=0.3.11", optional = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 [features]
 # Debug aid: FLINT_SHOT=<file.png> saves the window's frame and quits (needs no screen-recording permission)

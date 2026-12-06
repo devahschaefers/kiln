@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// Items read to find four distinct albums
 pub const HEAD: usize = 20;
@@ -62,9 +62,7 @@ pub struct CoverCache {
     map: Mutex<Option<HashMap<String, Entry>>>,
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
+use kiln_core::time::now_secs as now;
 
 impl CoverCache {
     pub fn new(path: Option<PathBuf>) -> CoverCache {
@@ -101,16 +99,8 @@ impl CoverCache {
             self.path.as_ref().and_then(|_| serde_json::to_vec(&*m).ok())
         });
         if let (Some(path), Some(bytes)) = (&self.path, bytes) {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            // A name of its own, so two writers never share a half-written file
-            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
-            if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
+            // A temporary name of its own, so two writers never share a half-written file
+            let _ = kiln_core::fs::write_atomic(path, &bytes);
         }
     }
 }

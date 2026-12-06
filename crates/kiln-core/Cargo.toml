@@ -1,8 +1,18 @@
 [package]
 name = "kiln-core"
-description = "Kiln's shared plumbing with no GPUI: colour maths, list selection"
+description = "Kiln's shared plumbing with no GPUI: colour maths, list selection, env, folders, atomic writes, time, logging, instance lock"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
 [dependencies]
+# Only with the `log` feature. No default features, so an app's own choice of
+# env_logger features is all it gets.
+env_logger = { version = "0.11", default-features = false, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[features]
+# kiln_core::log: env_logger setup and the bundled app's log file
+log = ["dep:env_logger", "dep:libc"]
