@@ -254,6 +254,8 @@ pub struct MarkifyApp {
     /// A row the keyboard moved to, to scroll into view on the next frame
     /// (page_frame knows which of the page's children it is)
     pub scroll_row: Option<usize>,
+    /// The same for the sidebar's list (0 is Liked Songs)
+    pub sidebar_scroll_row: Option<usize>,
     /// Which of the page's track rows to build this frame (the rest are
     /// spacers), see `views::root::RowWindow`
     pub row_window: Option<crate::views::root::RowWindow>,
@@ -399,6 +401,7 @@ impl MarkifyApp {
             reveal: None,
             reveal_row: None,
             scroll_row: None,
+            sidebar_scroll_row: None,
             row_window: None,
             rows_laid_out: None,
             progress_bounds: Default::default(),

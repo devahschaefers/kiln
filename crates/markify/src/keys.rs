@@ -898,7 +898,7 @@ impl MarkifyApp {
         let Some(i) = sidebar_next(list.len(), list.iter().position(|r| *r == self.route), delta) else {
             return;
         };
-        self.sidebar_scroll.scroll_to_item(i);
+        self.sidebar_scroll_row = Some(i);
         self.navigate(list[i].clone(), cx);
     }
 

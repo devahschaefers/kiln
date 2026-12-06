@@ -215,6 +215,10 @@ pub struct RowWindow {
     pub n: usize,
 }
 
+/// A sidebar row and the gap after it (`sidebar_playlist`, `liked_row`)
+const SIDEBAR_PITCH: f32 = 38.;
+const SIDEBAR_GAP: f32 = 2.;
+
 /// How far past the view rows are still built, in points. Every frame
 /// builds its rows afresh, so this only has to cover small slips (a new
 /// row's first frame is no costlier than any other)
@@ -535,9 +539,29 @@ impl MarkifyApp {
                     .into_any_element(),
             );
         }
-        let list: Vec<(String, String, Art)> =
-            self.library.playlists.iter().map(|p| (p.uri.clone(), p.name.clone(), p.art.clone())).collect();
-        for (i, (uri, name, art)) in list.into_iter().enumerate() {
+        // A long list builds only the rows near the view, as a page's songs
+        // do (RowWindow); a run of the others is one spacer as tall as they
+        // are. Liked Songs is row 0 of the list.
+        let rows = self.sidebar_rows();
+        let jump = self.sidebar_scroll_row.take();
+        let mut row_child = vec![0];
+        let spacer = |run: usize| div().flex_none().h(px(SIDEBAR_PITCH * run as f32 - SIDEBAR_GAP)).into_any_element();
+        let list: Vec<(usize, String, String, Art)> = self
+            .library
+            .playlists
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| rows.contains(&(i + 1)))
+            .map(|(i, p)| (i, p.uri.clone(), p.name.clone(), p.art.clone()))
+            .collect();
+        let mut next = 0;
+        for (i, uri, name, art) in list {
+            row_child.extend((next..i).map(|_| playlists.len()));
+            if i > next {
+                playlists.push(spacer(i - next));
+            }
+            next = i + 1;
+            row_child.push(playlists.len());
             let (image, color) = self.cover(&art, 26., cx);
             let active = route == Route::Playlist(uri.clone());
             let playing = playing_ctx.as_deref() == Some(uri.as_str());
@@ -552,6 +576,15 @@ impl MarkifyApp {
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(Route::Playlist(uri.clone()), cx)))
                     .into_any_element(),
             );
+        }
+        let total = self.library.playlists.len();
+        row_child.extend((next..total).map(|_| playlists.len()));
+        if total > next {
+            playlists.push(spacer(total - next));
+        }
+        // The keyboard's playlist comes into view
+        if let Some(child) = jump.and_then(|k| row_child.get(k)) {
+            self.sidebar_scroll.scroll_to_item(*child);
         }
 
         div()
@@ -646,6 +679,21 @@ impl MarkifyApp {
                 )
             })
             .into_any_element()
+    }
+
+    /// Which of the sidebar's rows (Liked Songs, then the playlists) to
+    /// build: those near its view, and the keyboard's next one
+    fn sidebar_rows(&self) -> std::ops::Range<usize> {
+        let n = 1 + self.library.playlists.len();
+        let view = self.sidebar_scroll.bounds();
+        let view_h = if view.size.height > px(0.) { f32::from(view.size.height) } else { f32::from(self.viewport.height) };
+        let max = f32::from(self.sidebar_scroll.max_offset().y);
+        let y = -f32::from(self.sidebar_scroll.offset().y);
+        let y = if max > 0. { y.min(max) } else { y };
+        let (pitch, over) = (f32::from(hearth::px(SIDEBAR_PITCH)), f32::from(hearth::px(ROW_OVERSCAN)));
+        let mut rows = row_range(n, pitch, over, y, view_h, Some(0.), None, self.sidebar_scroll_row);
+        rows.start = rows.start.max(1).min(rows.end.max(1));
+        rows
     }
 
     /// The sidebar's foot while the library comes from the mirror because
