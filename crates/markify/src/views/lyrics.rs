@@ -44,6 +44,7 @@ use crate::app::MarkifyApp;
 use crate::session::{Mode, Shared};
 use crate::views::now_playing::{close_button, close_corner};
 use backdrop::{Backdrop, Overlays};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use hearth::theme::*;
 use layout::Page;
@@ -1190,7 +1191,7 @@ impl LyricsView {
             .justify_center()
             .gap(px(8.))
             .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).text_color(white(0.92)).child(title.to_string()))
-            .child(div().text_size(px(14.)).text_color(white(0.45)).child(detail.to_string()))
+            .when(!detail.is_empty(), |d| d.child(div().text_size(px(14.)).text_color(white(0.45)).child(detail.to_string())))
             .into_any_element()
     }
 
@@ -1281,7 +1282,7 @@ impl Render for LyricsView {
                 .size_full()
                 .into_any_element()
             }
-            Load::Idle => self.message("Nothing playing", "Play a song and its lyrics show up here."),
+            Load::Idle => self.message("Nothing playing", ""),
             Load::Loading => {
                 loading = true;
                 // Three dots where the first line will be, unless the

@@ -81,6 +81,7 @@ fn countdown(at: Instant) -> String {
 
 /// A centred message: glyph, title, sentence, then an action row
 pub fn message(icon: &'static str, title: impl Into<SharedString>, detail: impl Into<SharedString>, actions: Option<AnyElement>) -> Div {
+    let detail: SharedString = detail.into();
     div()
         .flex()
         .flex_col()
@@ -88,7 +89,7 @@ pub fn message(icon: &'static str, title: impl Into<SharedString>, detail: impl 
         .pt(px(140.))
         .child(badge(icon))
         .child(div().mt(px(16.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(title.into()))
-        .child(
+        .when(!detail.is_empty(), |d| d.child(
             div()
                 .mt(px(6.))
                 .max_w(px(400.))
@@ -97,8 +98,8 @@ pub fn message(icon: &'static str, title: impl Into<SharedString>, detail: impl 
                 .line_height(px(20.))
                 // QUIET, not LABEL: a sentence to read needs 4.5:1
                 .text_color(c(QUIET))
-                .child(detail.into()),
-        )
+                .child(detail),
+        ))
         .when_some(actions, |d, a| d.child(div().mt(px(18.)).child(a)))
 }
 
@@ -349,7 +350,7 @@ impl MarkifyApp {
         message(
             "icons/library.svg",
             "Your library is empty",
-            "Playlists, albums and artists you save in Spotify show up here. Search to find something to start with.",
+            "",
             Some(actions.into_any_element()),
         )
         .into_any_element()
@@ -364,7 +365,7 @@ impl MarkifyApp {
                 let body = message(
                     "icons/check.svg",
                     "Playback is ready",
-                    "Nothing to set up. Pick something and press play.",
+                    "",
                     None,
                 );
                 return self.page_frame("page-setup", vec![header.into_any_element(), body.into_any_element()], vec![], vec![], None);

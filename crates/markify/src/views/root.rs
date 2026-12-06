@@ -1125,7 +1125,7 @@ impl MarkifyApp {
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .text_color(c(LABEL))
-                    .child("Nothing playing. Double-click a song, or drag songs here.")
+                    .child("Nothing playing")
                     .into_any_element(),
             ),
             Some(t) => {
@@ -1179,14 +1179,6 @@ impl MarkifyApp {
             // played from here, not edited
             if now.autoplay > 0 {
                 children.push(section_row().child(div().flex_1().child("Autoplay")).into_any_element());
-                children.push(
-                    div()
-                        .pb(px(6.))
-                        .text_size(px(12.5))
-                        .text_color(c(LABEL))
-                        .child("Similar songs Spotify plays when this ends")
-                        .into_any_element(),
-                );
                 for (k, t) in now.upcoming.iter().skip(context_end).cloned().enumerate() {
                     children.push(self.queue_row(Some(context_end + k), t, None, cx));
                 }

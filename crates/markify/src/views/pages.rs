@@ -982,19 +982,10 @@ impl MarkifyApp {
         }
         self.plan_rows(playlist.tracks.len(), TRACK_ROW);
         let rows = self.track_rows("playlist-track", &playlist.tracks, Rows::List, cx);
-        let footer = if playlist.tracks.is_empty() {
-            // The facts already say it's empty: say how that changes (or,
-            // from the mirror with nothing in it, that Spotify won't say)
-            let hint = if let Some(why) = &stale {
-                stale_empty_hint(why)
-            } else if liked {
-                "Songs you like in Spotify show up here."
-            } else {
-                "Songs added to this playlist in Spotify show up here."
-            };
-            vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element()]
-        } else {
-            vec![]
+        // The facts already say it's empty; a page from the mirror says why
+        let footer = match (&stale, playlist.tracks.is_empty()) {
+            (Some(why), true) => vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child(stale_empty_hint(why)).into_any_element()],
+            _ => vec![],
         };
         self.page_frame("page-playlist", header, rows, footer, tint)
     }
