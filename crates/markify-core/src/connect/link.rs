@@ -105,9 +105,12 @@ pub fn observer_request_bytes() -> Vec<u8> {
     observer_request().write_to_bytes().unwrap_or_default()
 }
 
+/// Gets Markify's session (logging in the first time; blocking)
+pub type GetSession = Box<dyn Fn() -> Result<Session> + Send + Sync>;
+
 /// The real link, over Markify's session
 pub struct LiveLink {
-    session: Session,
+    session: GetSession,
     /// The librespot session whose dealer was started (one start per
     /// session: librespot's `DealerManager::start` takes its builder)
     started: Mutex<Option<String>>,
@@ -115,11 +118,16 @@ pub struct LiveLink {
 
 impl LiveLink {
     pub fn new(session: Session) -> LiveLink {
+        LiveLink::lazy(Box::new(move || Ok(session.clone())))
+    }
+
+    /// Logs in when first opened (the app's session is made on demand)
+    pub fn lazy(session: GetSession) -> LiveLink {
         LiveLink { session, started: Mutex::new(None) }
     }
 
-    fn spclient(&self) -> crate::api::spclient::Spclient {
-        crate::api::spclient::Spclient::new(self.session.clone())
+    fn spclient(&self) -> Result<crate::api::spclient::Spclient> {
+        Ok(crate::api::spclient::Spclient::new((self.session)()?))
     }
 }
 
@@ -131,14 +139,15 @@ impl Link for LiveLink {
     fn open(&self) -> Result<Channel> {
         use futures_util::StreamExt;
         use librespot_core::dealer::protocol::{Message as DealerMessage, PayloadValue};
-        self.session.ensure_connected()?;
-        let s = self.session.librespot();
+        let markify = (self.session)()?;
+        markify.ensure_connected()?;
+        let s = markify.librespot();
         let (tx, rx) = channel();
         let closed = Arc::new(AtomicBool::new(false));
         let already = self.started.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(s.session_id().as_str());
         let session = s.clone();
         let stop = closed.clone();
-        let started = self.session.block_on(async move {
+        let started = markify.block_on(async move {
             // Listen before the dealer starts: the connection id is its first message
             let mut ids = session.dealer().listen_for(CONNECTIONS, |m: DealerMessage| {
                 m.headers.get("Spotify-Connection-Id").cloned().ok_or_else(|| librespot_core::Error::invalid_argument("no connection id"))
@@ -205,24 +214,24 @@ impl Link for LiveLink {
         headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("application/x-protobuf"));
         headers.insert(http::header::ACCEPT, http::HeaderValue::from_static("application/x-protobuf"));
         let path = format!("/connect-state/v1/devices/{device_id}");
-        expect_ok(self.spclient().connect_state(http::Method::PUT, &path, headers, request.to_vec())?, &path)
+        expect_ok(self.spclient()?.connect_state(http::Method::PUT, &path, headers, request.to_vec())?, &path)
     }
 
     fn command(&self, from: &str, to: &str, body: &Value) -> Result<()> {
         let path = format!("/connect-state/v1/player/command/from/{from}/to/{to}");
-        expect_ok(self.spclient().connect_state(http::Method::POST, &path, json_headers(), body.to_string().into_bytes())?, &path)
+        expect_ok(self.spclient()?.connect_state(http::Method::POST, &path, json_headers(), body.to_string().into_bytes())?, &path)
             .map(drop)
     }
 
     fn transfer(&self, from: &str, to: &str, body: &Value) -> Result<()> {
         let path = format!("/connect-state/v1/connect/transfer/from/{from}/to/{to}");
-        expect_ok(self.spclient().connect_state(http::Method::POST, &path, json_headers(), body.to_string().into_bytes())?, &path)
+        expect_ok(self.spclient()?.connect_state(http::Method::POST, &path, json_headers(), body.to_string().into_bytes())?, &path)
             .map(drop)
     }
 
     fn unregister(&self, device_id: &str) -> Result<()> {
         let path = format!("/connect-state/v1/devices/{device_id}");
-        expect_ok(self.spclient().connect_state(http::Method::DELETE, &path, http::HeaderMap::new(), Vec::new())?, &path).map(drop)
+        expect_ok(self.spclient()?.connect_state(http::Method::DELETE, &path, http::HeaderMap::new(), Vec::new())?, &path).map(drop)
     }
 }
 

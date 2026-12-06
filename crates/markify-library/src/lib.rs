@@ -38,7 +38,6 @@ pub mod fake;
 pub mod ingest;
 mod model;
 mod normalize;
-pub mod player;
 mod queries;
 pub mod search;
 mod source;

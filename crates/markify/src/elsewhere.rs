@@ -1,31 +1,21 @@
 //! "Playing on Kitchen": the account's playback on another device.
 //!
-//! When the owner plays on their phone or a speaker, the bar shows that song,
-//! its progress (run forward between polls) and the device, as Spotify's own
-//! desktop app does. It's read-only: Markify can't control another device
-//! (the token's transport here is GET-only, and Spotify Connect commands
-//! would need Markify registered as a Connect controller), so the transport
-//! goes quiet instead of starting the song here. See
-//! `markify_library::player` for the poll schedule and what's shown.
+//! When the owner plays on their phone or a speaker, the bar shows that
+//! song, its progress and the device, as Spotify's own desktop app does.
+//! The state comes from Spotify Connect's cluster, pushed to Markify's
+//! hidden controller (`markify_core::connect`): no polling.
 //!
 //! Local playback always wins: the moment Markify plays or loads a song,
-//! its own state shows and the other device's is dropped.
+//! its own state shows and the other device's is set aside.
 
 use crate::app::MarkifyApp;
 use gpui_kit::Context;
-use markify_core::model::{AlbumRef, Art, ArtistRef, Track};
+use markify_core::connect::cluster::DeviceKind;
+use markify_core::connect::{view, Connect};
 use markify_core::player::{Command, PlayerState};
-use markify_core::queue::Repeat;
-use markify_library::api;
-use markify_library::player::{Conditions, DeviceKind, Outcome, PlaybackState, Poller, Remote};
-use markify_library::SourceResult;
-use std::sync::Arc;
-use std::time::Instant;
 
-/// Asks `GET /me/player` (blocking; run off the UI thread)
-pub type Fetch = Arc<dyn Fn() -> SourceResult<Option<PlaybackState>> + Send + Sync>;
-
-/// Markify's own Connect device, whose state its engine reports better
+/// Markify's own Connect device (its Soloist), whose state the player
+/// reports itself
 pub const OWN_DEVICE: &str = markify_core::soloist::DEVICE_NAME;
 
 /// Another device's playback, ready to draw
@@ -35,53 +25,48 @@ pub struct ElsewhereNow {
     pub kind: DeviceKind,
     /// The song and its position (run forward while playing), shaped like
     /// the local player's state so the bar, Now Playing and lyrics draw it
-    /// as they draw their own. No queue: `/me/player` doesn't carry it.
+    /// as they draw their own
     pub state: PlayerState,
 }
 
-/// The poller and the last answer
+/// The controller, and what it last said
 #[derive(Default)]
 pub struct Elsewhere {
-    /// None: not asked at all (signed out, `MARKIFY_NO_SYNC`, a fixture
+    /// None: not watched (signed out, `MARKIFY_NO_SYNC`, a fixture run
     /// without `MARKIFY_REMOTE_FIXTURE`)
-    pub fetch: Option<Fetch>,
-    pub poller: Poller,
+    pub connect: Option<Connect>,
     pub now: Option<ElsewhereNow>,
-    pub focused: bool,
 }
 
 impl Elsewhere {
-    pub fn new(fetch: Option<Fetch>, focused: bool) -> Elsewhere {
-        Elsewhere { fetch, poller: Poller::new(), now: None, focused }
+    pub fn new(connect: Option<Connect>) -> Elsewhere {
+        let mut e = Elsewhere { connect, now: None };
+        e.refresh();
+        e
     }
 
-    pub fn conditions(&self, local: &PlayerState) -> Conditions {
-        Conditions { local_active: local_active(local), focused: self.focused }
-    }
-
-    /// An answer arrived at `at`
-    pub fn answered(&mut self, answer: SourceResult<Option<PlaybackState>>, local: &PlayerState, at: Instant) {
-        let c = self.conditions(local);
-        match answer {
-            Ok(state) => {
-                // Markify started playing while it was asked: that answer is old news
-                let state = state.filter(|_| !local_active(local));
-                let remote = Remote::from_state(state, OWN_DEVICE, at);
-                let ends_in = remote.as_ref().and_then(|r| r.ends_in(at));
-                self.now = remote.map(|r| shown(&r, local.volume));
-                self.poller.finished(at, &Outcome::Answer { ends_in }, c);
-            }
-            Err(e) => {
-                log::debug!("[elsewhere] {e}");
-                self.poller.finished(at, &Outcome::Failed(e), c);
-            }
-        }
+    /// Read the controller's latest cluster
+    pub fn refresh(&mut self) {
+        self.now = self.connect.as_ref().and_then(|c| shown(&c.snapshot()));
     }
 
     /// What shows instead of the local player, if anything
     pub fn shown(&self, local: &PlayerState) -> Option<&ElsewhereNow> {
         self.now.as_ref().filter(|_| !local_active(local))
     }
+}
+
+/// The active device's playback, unless that device is Markify's own
+pub fn shown(s: &markify_core::connect::Snapshot) -> Option<ElsewhereNow> {
+    let now = view::now(s)?;
+    if now.device.name == OWN_DEVICE {
+        return None;
+    }
+    // Another device's queue isn't Markify's to show yet
+    let mut state = now.state;
+    state.upcoming.clear();
+    (state.manual, state.editable, state.autoplay) = (0, 0, 0);
+    Some(ElsewhereNow { device: now.device.name, kind: now.device.kind, state })
 }
 
 /// The commands that act on what's playing: while another device's song
@@ -115,87 +100,16 @@ impl MarkifyApp {
         self.show_toast(format!("Playing on {device}. Control it there, or play a song here."), false, cx);
     }
 
-    /// Ask, if it's time
-    pub fn elsewhere_tick(&mut self, cx: &mut Context<Self>) {
-        let Some(fetch) = self.elsewhere.fetch.clone() else { return };
-        let c = self.elsewhere.conditions(&self.now);
-        if !self.elsewhere.poller.due(Instant::now(), c) {
-            return;
-        }
-        self.elsewhere.poller.started();
-        let task = cx.background_executor().spawn(async move { fetch() });
-        self.push_task(cx.spawn(async move |this, cx| {
-            let answer = task.await;
-            this.update(cx, |this, cx| {
-                let local = this.now.clone();
-                this.elsewhere.answered(answer, &local, Instant::now());
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
-    pub fn elsewhere_focus(&mut self, focused: bool, cx: &mut Context<Self>) {
-        self.elsewhere.focused = focused;
-        self.elsewhere.poller.focus(Instant::now(), focused);
-        if focused {
-            self.elsewhere_tick(cx);
-        }
-    }
-
-    /// The player changed: playing here drops the other device's song;
-    /// stopping here (paused, or playback moved away) asks who plays now
-    pub fn elsewhere_local_changed(&mut self, was_active: bool) {
-        if local_active(&self.now) {
-            self.elsewhere.now = None;
-        } else if was_active {
-            self.elsewhere.poller.local_stopped(Instant::now());
-        }
+    /// The controller heard something
+    pub fn elsewhere_changed(&mut self, cx: &mut Context<Self>) {
+        self.elsewhere.refresh();
+        cx.notify();
     }
 }
 
 /// Markify is playing (or starting) a song: it's the active device
 pub fn local_active(local: &PlayerState) -> bool {
     local.track.is_some() && (local.playing || local.loading)
-}
-
-/// The other device's state, shaped like the player's
-pub fn shown(r: &Remote, volume: f32) -> ElsewhereNow {
-    let mut state = PlayerState::default();
-    state.track = Some(track(&r.track));
-    state.playing = r.playing;
-    state.volume = volume;
-    state.shuffle = r.shuffle;
-    state.repeat = match r.repeat.as_str() {
-        "track" => Repeat::One,
-        "context" => Repeat::All,
-        _ => Repeat::Off,
-    };
-    state.context_uri = r.context_uri.clone();
-    let state = state.with_position(r.progress_ms.min(u32::MAX as u64) as u32, r.fetched_at);
-    ElsewhereNow { device: r.device_name.clone(), kind: r.device_kind, state }
-}
-
-/// A Web API track as the app's
-pub fn track(t: &api::Track) -> Track {
-    let album = t.album.clone().unwrap_or_default();
-    let art = match album.images.first().map(|i| i.url.as_str()) {
-        // The fixture's covers are drawn, not fetched (MARKIFY_REMOTE_FIXTURE)
-        Some(u) if u.starts_with(FIXTURE_ART) => u[FIXTURE_ART.len()..].parse().map(Art::Generated).unwrap_or_default(),
-        Some(_) => Art::Urls(album.images.iter().filter(|i| !i.url.is_empty()).map(|i| (i.url.clone(), i.width.unwrap_or(0))).collect()),
-        None => Art::None,
-    };
-    Track {
-        uri: t.uri.clone().unwrap_or_default(),
-        name: t.name.clone(),
-        artists: t.artists.iter().map(|a| ArtistRef { uri: a.uri.clone().unwrap_or_default(), name: a.name.clone() }).collect(),
-        album: AlbumRef { uri: album.uri.unwrap_or_default(), name: album.name, art },
-        duration_ms: t.duration_ms,
-        explicit: t.explicit,
-        track_number: t.track_number,
-        disc_number: t.disc_number,
-        playable: t.is_playable.unwrap_or(true),
-    }
 }
 
 /// The glyph for a kind of device
@@ -210,160 +124,129 @@ pub fn device_icon(kind: DeviceKind) -> &'static str {
     }
 }
 
-const FIXTURE_ART: &str = "fixture-art:";
-
-/// `MARKIFY_REMOTE_FIXTURE=playing|paused|none` (fixture runs only): the
-/// account plays `t` on a phone called "Pixel 9", 37% in. Nothing is asked
-/// of Spotify.
-pub fn fixture_fetch(mode: &str, t: &Track) -> Option<Fetch> {
+/// `MARKIFY_REMOTE_FIXTURE=playing|paused|none` (fixture runs only): a
+/// pretend Spotify (`connect::fake`) where a phone called "Pixel 9" plays
+/// `album`'s third song, 37% in, or nothing plays anywhere. The controller
+/// watches it as it would watch Spotify; nothing leaves the process.
+pub fn fixture_connect(
+    mode: &str,
+    album: &markify_core::model::Album,
+    resolve: markify_core::connect::Resolve,
+) -> Option<Connect> {
+    use markify_core::connect::fake::{FakeSpotify, PHONE_ID};
+    use markify_core::connect::{link, Options};
     let playing = match mode {
         "playing" => true,
-        "paused" => false,
-        "none" => return Some(Arc::new(|| Ok(None))),
+        "paused" | "none" => false,
         _ => return None,
     };
-    let images = match &t.album.art {
-        Art::Generated(seed) => vec![api::Image { url: format!("{FIXTURE_ART}{seed}"), width: Some(640), height: Some(640) }],
-        Art::Urls(urls) => urls.iter().map(|(u, w)| api::Image { url: u.clone(), width: Some(*w), height: None }).collect(),
-        _ => Vec::new(),
-    };
-    let item = api::Track {
-        uri: Some(t.uri.clone()),
-        name: t.name.clone(),
-        artists: t.artists.iter().map(|a| api::SimplifiedArtist { id: None, uri: Some(a.uri.clone()), name: a.name.clone() }).collect(),
-        album: Some(api::SimplifiedAlbum { uri: Some(t.album.uri.clone()), name: t.album.name.clone(), images, ..Default::default() }),
-        duration_ms: t.duration_ms,
-        explicit: t.explicit,
-        track_number: t.track_number,
-        disc_number: t.disc_number,
-        kind: Some("track".into()),
-        ..Default::default()
-    };
-    let state = PlaybackState {
-        device: Some(markify_library::player::Device { name: "Pixel 9".into(), kind: "Smartphone".into(), is_active: Some(true), ..Default::default() }),
-        is_playing: playing,
-        progress_ms: Some(t.duration_ms * 37 / 100),
-        repeat_state: "off".into(),
-        context: Some(api::Context { uri: t.album.uri.clone(), kind: "album".into() }),
-        currently_playing_type: "track".into(),
-        item: Some(item),
-        ..Default::default()
-    };
-    Some(Arc::new(move || Ok(Some(state.clone()))))
+    let fake = FakeSpotify::new();
+    for t in &album.tracks {
+        fake.set_duration(&t.uri, t.duration_ms as i64);
+    }
+    fake.add_context(&album.uri, album.tracks.iter().map(|t| t.uri.clone()).collect());
+    // The pretend server's clock stands still, so the shown position does too
+    fake.freeze_clock(1_765_000_000_000);
+    if mode != "none" {
+        let t = album.tracks.get(2)?;
+        fake.play_on(PHONE_ID, &album.uri, 2, (t.duration_ms * 37 / 100) as i64, playing);
+    }
+    let c = Connect::start(std::sync::Arc::new(fake), Options { device_id: link::observer_id(), resolve: Some(resolve) });
+    // Registered and the song looked up before the first frame, so
+    // screenshots don't race the controller
+    c.wait_for(std::time::Duration::from_secs(5), |s| s.online && (mode == "none" || shown(s).is_some()));
+    Some(c)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use markify_library::player::parse_player;
-    use markify_library::SourceError;
+    use markify_core::connect::fake::{FakeSpotify, PHONE_ID, SOLOIST_ID};
+    use markify_core::connect::{link, Options, Resolve, Snapshot};
+    use markify_core::fixture::Fixture;
+    use markify_core::model::{Album, Track};
+    use markify_core::queue::Repeat;
+    use std::sync::Arc;
     use std::time::Duration;
 
-    const PLAYING: &str = include_str!("../../markify-library/tests/fixtures/me_player.json");
-    const OURS: &str = include_str!("../../markify-library/tests/fixtures/me_player_markify.json");
-
-    fn local(playing: bool, loading: bool) -> PlayerState {
-        let t = track(&parse_player(PLAYING.as_bytes()).unwrap().unwrap().item.unwrap());
-        let mut s = PlayerState::default();
-        s.track = Some(Track { uri: "spotify:track:local".into(), ..t });
-        (s.playing, s.loading) = (playing, loading);
-        s
+    fn resolver(tracks: Vec<Track>) -> Resolve {
+        Arc::new(move |uris: &[String]| tracks.iter().filter(|t| uris.contains(&t.uri)).cloned().collect())
     }
 
-    fn answered(body: &str, local: &PlayerState, at: Instant) -> Elsewhere {
-        let mut e = Elsewhere::new(None, true);
-        e.answered(parse_player(body.as_bytes()), local, at);
-        e
+    fn album() -> Album {
+        Fixture::generate(1).albums.into_iter().find(|a| a.tracks.len() >= 4).expect("an album")
     }
 
-    #[test]
-    fn another_device_shows_while_markify_is_idle_or_paused() {
-        let at = Instant::now();
-        let idle = PlayerState::default();
-        let e = answered(PLAYING, &idle, at);
-        let shown = e.shown(&idle).expect("shown");
-        assert_eq!((shown.device.as_str(), shown.kind), ("Pixel 9", DeviceKind::Phone));
-        let t = shown.state.track.as_ref().unwrap();
-        assert_eq!((t.name.as_str(), t.uri.as_str()), ("The Funeral", "spotify:track:3TO7bbrUKrOSPGRTB5MeCz"));
-        assert_eq!(t.artist_names(), "Band of Horses, Guest Singer");
-        assert_eq!(t.artists[1].uri, "", "an artist without a page isn't linked");
-        assert_eq!(t.album.name, "Everything All the Time");
-        assert!(matches!(&t.album.art, Art::Urls(u) if u.len() == 3 && u[0].1 == 640));
-        assert_eq!((shown.state.shuffle, shown.state.repeat), (true, Repeat::All));
-        assert!(shown.state.upcoming.is_empty());
-        // Paused here: the other device is the active one
-        assert!(e.shown(&local(false, false)).is_some());
+    fn setup() -> (FakeSpotify, Album, Connect) {
+        let a = album();
+        let fake = FakeSpotify::new();
+        fake.add_context(&a.uri, a.tracks.iter().map(|t| t.uri.clone()).collect());
+        fake.freeze_clock(1_000_000);
+        let c = Connect::start(Arc::new(fake.clone()), Options { device_id: link::observer_id(), resolve: Some(resolver(a.tracks.clone())) });
+        c.wait_for(Duration::from_secs(5), |s| s.online).unwrap();
+        (fake, a, c)
+    }
+
+    fn wait(c: &Connect, what: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        c.wait_for(Duration::from_secs(5), what).expect("timed out")
     }
 
     #[test]
-    fn local_playback_wins_at_once() {
-        let at = Instant::now();
-        let e = answered(PLAYING, &PlayerState::default(), at);
-        assert!(e.shown(&local(true, false)).is_none());
-        assert!(e.shown(&local(false, true)).is_none(), "a song loading here wins too");
-        // …and while it plays, nothing is asked
-        assert!(!e.poller.due(at + Duration::from_secs(60), e.conditions(&local(true, false))));
+    fn the_phone_shows_while_markify_is_idle_or_paused() {
+        let (fake, a, c) = setup();
+        fake.play_on(PHONE_ID, &a.uri, 1, 30_000, true);
+        let s = wait(&c, |s| shown(s).is_some());
+        let e = shown(&s).unwrap();
+        assert_eq!((e.device.as_str(), e.kind), ("Pixel 9", DeviceKind::Phone));
+        assert_eq!(e.state.track.as_ref().unwrap(), &a.tracks[1]);
+        assert_eq!(e.state.context_uri.as_deref(), Some(a.uri.as_str()));
+        assert_eq!(e.state.repeat, Repeat::Off);
+        assert!(e.state.playing);
+        assert!(e.state.upcoming.is_empty());
+        let mut el = Elsewhere::new(Some(c.clone()));
+        el.refresh();
+        assert!(el.shown(&PlayerState::default()).is_some());
+        // Playing here wins
+        let mut local = PlayerState::default();
+        (local.track, local.playing) = (Some(a.tracks[0].clone()), true);
+        assert!(el.shown(&local).is_none());
+        local.playing = false;
+        assert!(el.shown(&local).is_some(), "paused here: the phone is what plays");
+        c.shutdown();
     }
 
     #[test]
     fn markifys_own_device_never_shows() {
-        let e = answered(OURS, &PlayerState::default(), Instant::now());
-        assert!(e.now.is_none());
+        let (fake, a, c) = setup();
+        fake.play_on(SOLOIST_ID, &a.uri, 0, 0, true);
+        let s = wait(&c, |s| s.cluster.as_ref().is_some_and(|c| c.active().is_some()) && !s.tracks.is_empty());
+        assert!(shown(&s).is_none());
+        c.shutdown();
     }
 
     #[test]
     fn nothing_playing_anywhere_clears_it() {
-        let at = Instant::now();
-        let mut e = answered(PLAYING, &PlayerState::default(), at);
-        e.answered(parse_player(b""), &PlayerState::default(), at);
-        assert!(e.now.is_none());
+        let (fake, a, c) = setup();
+        fake.play_on(PHONE_ID, &a.uri, 0, 0, true);
+        wait(&c, |s| shown(s).is_some());
+        fake.stop_everything();
+        let s = wait(&c, |s| shown(s).is_none());
+        assert!(s.cluster.unwrap().playback.is_some(), "Spotify still remembers the last song");
+        c.shutdown();
     }
 
     #[test]
-    fn a_failed_poll_keeps_what_shows() {
-        let at = Instant::now();
-        let mut e = answered(PLAYING, &PlayerState::default(), at);
-        e.answered(Err(SourceError::RateLimited { retry_after: Duration::from_secs(59) }), &PlayerState::default(), at);
-        assert!(e.now.is_some());
-        assert!(!e.poller.due(at + Duration::from_secs(30), e.conditions(&PlayerState::default())));
-    }
-
-    #[test]
-    fn the_progress_runs_forward_between_polls() {
-        let at = Instant::now() - Duration::from_secs(3);
-        let e = answered(PLAYING, &PlayerState::default(), at);
-        let ms = e.now.as_ref().unwrap().state.position_ms();
-        assert!((86_400..87_500).contains(&ms), "{ms}");
-        // Paused there: it holds still
-        let paused = PLAYING.replace("\"is_playing\": true", "\"is_playing\": false");
-        let e = answered(&paused, &PlayerState::default(), at);
-        assert_eq!(e.now.as_ref().unwrap().state.position_ms(), 83_412);
-    }
-
-    #[test]
-    fn the_fixture_plays_a_fixture_song_with_its_drawn_cover() {
-        let t = Track {
-            uri: "spotify:track:x".into(),
-            name: "Song".into(),
-            artists: vec![ArtistRef { uri: "spotify:artist:a".into(), name: "A".into() }],
-            album: AlbumRef { uri: "spotify:album:b".into(), name: "B".into(), art: Art::Generated(42) },
-            duration_ms: 200_000,
-            explicit: false,
-            track_number: 1,
-            disc_number: 1,
-            playable: true,
-        };
-        let at = Instant::now();
-        let mut e = Elsewhere::new(fixture_fetch("paused", &t), true);
-        let answer = (e.fetch.as_ref().unwrap())();
-        e.answered(answer, &PlayerState::default(), at);
-        let shown = e.now.as_ref().unwrap();
-        assert_eq!(shown.state.track.as_ref().unwrap(), &t);
-        assert_eq!((shown.state.playing, shown.state.position_ms()), (false, 74_000));
-        let mut none = Elsewhere::new(fixture_fetch("none", &t), true);
-        let answer = (none.fetch.as_ref().unwrap())();
-        none.answered(answer, &PlayerState::default(), at);
-        assert!(none.now.is_none());
-        assert!(fixture_fetch("bogus", &t).is_none());
+    fn the_fixture_plays_the_third_song_on_the_phone() {
+        let a = album();
+        let resolve = resolver(a.tracks.clone());
+        let c = fixture_connect("paused", &a, resolve.clone()).unwrap();
+        let e = shown(&c.snapshot()).expect("ready before the first frame");
+        assert_eq!(e.state.track.as_ref().unwrap(), &a.tracks[2]);
+        assert_eq!((e.state.playing, e.state.position_ms()), (false, (a.tracks[2].duration_ms * 37 / 100) as u32));
+        c.shutdown();
+        let none = fixture_connect("none", &a, resolve.clone()).unwrap();
+        assert!(shown(&none.snapshot()).is_none());
+        none.shutdown();
+        assert!(fixture_connect("bogus", &a, resolve).is_none());
     }
 }

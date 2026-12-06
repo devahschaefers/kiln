@@ -28,6 +28,7 @@ pub mod cluster;
 pub mod command;
 pub mod fake;
 pub mod link;
+pub mod view;
 
 use crate::model::Track;
 use cluster::Cluster;

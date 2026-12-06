@@ -70,6 +70,9 @@ pub struct PlayerState {
     /// How many of `upcoming` can be moved or removed; with repeat on, the
     /// rows past it are the context wrapping back to its start
     pub editable: usize,
+    /// How many rows at the end of `upcoming` are Spotify's autoplay (after
+    /// the album or playlist ends; Spotify Connect playback only)
+    pub autoplay: usize,
     /// ⌘Z would change something: there's an edit to undo, made while this
     /// song was playing (undo never changes the song)
     pub can_undo: bool,

@@ -298,6 +298,10 @@ impl MarkifyApp {
                 log::warn!("the player didn't stop within 2 s of quitting");
             }
             this.stop_sync(Duration::from_secs(2));
+            // Take the hidden controller off the account
+            if let Some(c) = &this.elsewhere.connect {
+                c.shutdown();
+            }
             async {}
         })
         .detach();
@@ -348,17 +352,23 @@ impl MarkifyApp {
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        // Another device's playback: asked on a one-second tick (the poller
-        // decides when), and at once when the window gains focus
-        tasks.push(cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            if this.update(cx, |this, cx| this.elsewhere_tick(cx)).is_err() {
-                break;
-            }
-        }));
-        cx.observe_window_activation(window, |this, window, cx| this.elsewhere_focus(window.is_window_active(), cx)).detach();
+        // Another device's playback: the controller pushes, the app redraws
+        if let Some(connect) = &elsewhere {
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+            connect.subscribe(move || {
+                let _ = tx.unbounded_send(());
+            });
+            tasks.push(cx.spawn(async move |this, cx| {
+                while rx.next().await.is_some() {
+                    while rx.try_recv().is_ok() {}
+                    if this.update(cx, |this, cx| this.elsewhere_changed(cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
         let mut app = MarkifyApp {
-            elsewhere: crate::elsewhere::Elsewhere::new(elsewhere, window.is_window_active()),
+            elsewhere: crate::elsewhere::Elsewhere::new(elsewhere),
             now: player.state(),
             now_playing,
             np_cover: None,
@@ -442,15 +452,6 @@ impl MarkifyApp {
                 .ok();
             }));
         }
-        // A fixture's other device (MARKIFY_REMOTE_FIXTURE) is there from
-        // the first frame, so screenshots don't race the poll
-        if matches!(app.mode, Mode::Fixture) {
-            if let Some(fetch) = app.elsewhere.fetch.clone() {
-                app.elsewhere.poller.started();
-                let local = app.now.clone();
-                app.elsewhere.answered(fetch(), &local, std::time::Instant::now());
-            }
-        }
         app.load_library(cx);
         app.start_sync(cx);
         #[cfg(feature = "screenshots")]
@@ -478,9 +479,7 @@ impl MarkifyApp {
     }
 
     fn player_changed(&mut self, cx: &mut Context<Self>) {
-        let was_active = crate::elsewhere::local_active(&self.now);
         self.now = self.player.state();
-        self.elsewhere_local_changed(was_active);
         if self.now.track.is_some() || self.now.error.is_some() {
             self.starting = None;
         }

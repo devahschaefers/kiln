@@ -93,10 +93,10 @@ pub struct Start {
     /// about a second), run off the UI thread once the window is up; its
     /// answer replaces `playback`
     pub engine_check: Option<EngineCheck>,
-    /// What the account plays on other devices (`GET /me/player`), for
-    /// "Playing on Kitchen" in the bar. Live runs without `MARKIFY_NO_SYNC`,
-    /// and fixture runs with `MARKIFY_REMOTE_FIXTURE=playing|paused|none`.
-    pub elsewhere: Option<crate::elsewhere::Fetch>,
+    /// Spotify Connect's controller, for "Playing on Kitchen" in the bar.
+    /// Live runs without `MARKIFY_NO_SYNC`, and fixture runs with
+    /// `MARKIFY_REMOTE_FIXTURE=playing|paused|none` (a pretend Spotify).
+    pub elsewhere: Option<markify_core::connect::Connect>,
 }
 
 pub type EngineCheck = Box<dyn FnOnce() -> Playback + Send>;
@@ -132,8 +132,8 @@ pub fn start() -> Start {
             _ => Playback::Ready,
         };
         let elsewhere = env_set("MARKIFY_REMOTE_FIXTURE").and_then(|mode| {
-            let t = fixture_remote_track(source.as_ref())?;
-            crate::elsewhere::fixture_fetch(&mode, &t)
+            let album = fixture_remote_album(source.as_ref())?;
+            crate::elsewhere::fixture_connect(&mode, &album, fixture_resolve(source.clone()))
         });
         return Start {
             mode: Mode::Fixture,
@@ -254,13 +254,26 @@ fn live() -> Start {
             }),
         ))
     });
-    // What plays on the owner's other devices: read-only, and not on an
-    // agent's run (MARKIFY_NO_SYNC keeps those off the account)
-    let elsewhere: Option<crate::elsewhere::Fetch> = if env_set("MARKIFY_NO_SYNC").is_some() {
+    // What plays on the owner's other devices, through Spotify Connect's
+    // hidden controller. Not on an agent's run (MARKIFY_NO_SYNC keeps those
+    // off the account: registering is a write).
+    let elsewhere = if env_set("MARKIFY_NO_SYNC").is_some() {
         None
     } else {
-        let live = live.clone();
-        Some(Arc::new(move || player_state(&live)))
+        use markify_core::connect::{link, Connect, Options};
+        let get = session.clone();
+        let link = link::LiveLink::lazy(Box::new(move || get.get()));
+        let resolve: markify_core::connect::Resolve = {
+            let live = live.clone();
+            Arc::new(move |uris: &[String]| match live.get().and_then(|l| l.metadata().tracks(uris)) {
+                Ok(tracks) => tracks,
+                Err(e) => {
+                    log::warn!("[connect] looking up {} songs: {e:#}", uris.len());
+                    Vec::new()
+                }
+            })
+        };
+        Some(Connect::start(Arc::new(link), Options { device_id: link::observer_id(), resolve: Some(resolve) }))
     };
     // Covers through the core's disk cache; it calls back on its fetcher
     // threads, or at once (from memory, or with None for no art)
@@ -294,22 +307,22 @@ fn live() -> Start {
     }
 }
 
-/// `GET /me/player` through the session (read-only)
-fn player_state(live: &Shared<Live>) -> markify_library::SourceResult<Option<markify_library::player::PlaybackState>> {
-    use markify_library::SourceError;
-    let live = live.get().map_err(|e| SourceError::Network(format!("{e:#}")))?;
-    let res = live.player_state(markify_library::player::PLAYER_PATH).map_err(|e| SourceError::Network(format!("{e:#}")))?;
-    match res.status {
-        200..=299 => markify_library::player::parse_player(&res.body),
-        status => Err(SourceError::from_status(status, res.retry_after.map(|d| d.as_secs()), "/me/player")),
-    }
+/// The album `MARKIFY_REMOTE_FIXTURE` plays "on a phone" (its third song:
+/// one that isn't the bar's resume suggestion)
+fn fixture_remote_album(source: &dyn Source) -> Option<markify_core::model::Album> {
+    let albums = source.saved_albums().ok()?;
+    albums.iter().skip(2).chain(albums.iter()).find_map(|a| source.album(&a.uri).ok().filter(|a| a.tracks.len() > 2))
 }
 
-/// The song `MARKIFY_REMOTE_FIXTURE` plays "on a phone": a fixture album's
-/// third song (one that isn't the bar's resume suggestion)
-fn fixture_remote_track(source: &dyn Source) -> Option<markify_core::model::Track> {
-    let albums = source.saved_albums().ok()?;
-    albums.iter().skip(2).chain(albums.iter()).find_map(|a| source.album(&a.uri).ok().and_then(|a| a.tracks.get(2).cloned()))
+/// Looks fixture songs up by URI (every saved album's and liked song)
+fn fixture_resolve(source: Arc<dyn Source>) -> markify_core::connect::Resolve {
+    Arc::new(move |uris: &[String]| {
+        let mut all: Vec<markify_core::model::Track> = source.playlist(markify_core::model::LIKED_SONGS).map(|p| p.tracks).unwrap_or_default();
+        for a in source.saved_albums().unwrap_or_default() {
+            all.extend(source.album(&a.uri).map(|a| a.tracks).unwrap_or_default());
+        }
+        uris.iter().filter_map(|u| all.iter().find(|t| &t.uri == u).cloned()).collect()
+    })
 }
 
 /// What playback needs at launch, from this Mac alone (Soloist's binary,

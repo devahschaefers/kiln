@@ -1568,7 +1568,7 @@ impl MarkifyApp {
 /// "Playing on Kitchen" under the bar's song: the device's glyph and name,
 /// in the accent, as Spotify marks a song playing elsewhere. `short`: the
 /// glyph and the name alone (a narrow bar would cut the name off).
-pub fn playing_on(device: &str, kind: markify_library::player::DeviceKind, size: f32, short: bool) -> Div {
+pub fn playing_on(device: &str, kind: markify_core::connect::cluster::DeviceKind, size: f32, short: bool) -> Div {
     div()
         .flex()
         .items_center()
