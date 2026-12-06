@@ -177,7 +177,8 @@ impl Look for PopoverLook {
             item: PopoverItemLook {
                 gap: Slot::Set(t.space.sm),
                 pad_x: Slot::Set(t.space.lg),
-                pad_y: Slot::Set(t.space.xs + 2.),
+                // Halfway between the two smallest space steps
+                pad_y: Slot::Set((t.space.xs + t.space.sm) / 2.),
                 rest: Paint { fg: Slot::Set(p.fg_muted), ..Paint::INHERIT },
                 current: Paint { fg: Slot::Set(p.fg), ..Paint::INHERIT },
                 hover: Paint { bg: Slot::Set(p.fill_hover), fg: Slot::Set(p.fg), ..Paint::INHERIT },

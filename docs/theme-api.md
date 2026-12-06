@@ -147,8 +147,17 @@ impl Button {   // inherent methods shadow the trait ones: they merge, never ass
 - An SVG glyph inside a component gets its colour from `Paint::icon` through
   `group`/`group_hover`. A disabled button's glyph takes `Disabled::Paint`'s `icon` over
   rest's (with `Disabled::Opacity`, rest's at that opacity) and gets no hover.
-- App wrappers keep their old names and signatures and return the concrete kiln type, so
-  `.ml()`, `.tooltip()`, `.when()` and `.child()` at call sites keep compiling:
+- **Glyph colour precedence** (`Button::glyph_color`), highest first:
+  1. disabled, with a `Disabled::Paint` whose `icon` is `Set`: that icon. It beats the call
+     site's `icon_color` too, so a dimmed glyph can't be re-lit by the caller;
+  2. the call site's `icon_color`;
+  3. the resting look's `rest.icon`.
+  Hover (`hover.icon`, through the group) applies only to an enabled button.
+- App wrappers keep their old names and parameters and now return the concrete kiln type
+  instead of `Div`/`Stateful<Div>`, so `.ml()`, `.tooltip()`, `.when()` and `.child()` at
+  call sites keep compiling. App-internal helpers that took the old type as an argument
+  take `impl IntoElement` instead (Markify's `with_key`/`glyph_with_key` in
+  `views/overlays.rs`); that is the only signature change.
 
 ```rust
 pub fn pill_button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool, on: OnClick) -> kiln_ui::Button {
@@ -164,10 +173,51 @@ chaining.
   the apps.
 - Themed presets that return a `Div` today (`popover_panel`, `pill`, `section_row`) become
   small components that forward `ParentElement` and `Styled`.
-- Caveat (Opus): a `RenderOnce` wraps its children in an id scope named after its type, so
-  global element ids inside change. Markify's dev steps click by coordinates, so this
-  doesn't affect pixels or tooling. Re-check before moving anything that hosts scroll
-  state, such as the bounded popover panel.
+- Element ids (Opus's caveat, closed in verify-3): a `RenderOnce` wraps its children in an
+  id scope named after its type, so the global ids inside change, but they are stable
+  from frame to frame, so hover, click, tooltip and scroll state stay put. The bounded
+  popover panel's scroll id is `popover-panel` inside the `PopoverPanel` scope
+  (popover.rs); nothing outside reads it (no `ScrollHandle`, `track_scroll` or
+  `scroll_to` on any popover in either app), and dev steps click by coordinates. A
+  component that hosts scroll state someone *does* read by id must take a
+  `ScrollHandle` instead.
+
+### Other components
+
+Each is a component in the sense above (forwards `Styled`, `ParentElement`, and the
+interactive traits where it is interactive) and reads one `Look` from the theme. Every
+look has `resolve(theme)`: the installed look with each `Token` taken from `from_tokens`.
+`PopoverLook`, `ToggleLook` and `KeyHintLook` also have an `INHERIT` constant to build app
+looks from.
+
+```rust
+// popover.rs: the floating panel and the parts of a menu
+pub struct PopoverLook { pub panel: PanelLook, pub label: PopoverLabelLook, pub item: PopoverItemLook, pub divider: DividerLook }
+pub struct PanelLook { pad_y, radius, border_w /* hairline */, text, paint: Paint /* bg, fg (Inherit keeps the parent's), border */, shadow }
+pub struct PopoverLabelLook { pad_x, pad_top, pad_bottom, text, weight, fg, uppercase: Slot<bool> }
+pub struct PopoverItemLook { gap, pad_x, pad_y, rest: Paint, current: Paint /* laid over rest */, hover: Paint }
+pub struct DividerLook { my, thickness /* zoomed */, color }
+PopoverPanel::new(width_pt)          // occludes: clicks never reach what's behind
+    .bounded(max_h: Pixels)          // max height; scrolls vertically only past it (id "popover-panel")
+PopoverLabel::new(label)             // the label first, then any children
+PopoverItem::new(id, current: bool)  // + .hover(f) merged over the look's; InteractiveElement + StatefulInteractiveElement
+PopoverDivider::new()
+
+// toggle.rs
+pub struct ToggleLook { track_w, track_h, knob, inset, on: Slot<Hsla>, off: Slot<Hsla>, knob_color }
+Toggle::new(id, on: bool)            // a track with a knob; forwards Styled + the interactive traits
+pub struct KeyHintLook { text, fg }
+KeyHint::new(text)                   // flex_none + nowrap; the text first, then any children
+
+// tooltip.rs
+pub struct TooltipLook { font: Slot<SharedString> /* Token: fonts.ui */, pad_x, pad_y, radius, border_w, text, paint }
+tooltip(text) -> impl Fn(&mut Window, &mut App) -> AnyView   // for `.tooltip(..)`
+```
+
+- A tooltip is drawn as a view of its own and inherits nothing, so its look sets the font.
+- `from_tokens` for each is a neutral default derived from the tokens (for example the
+  switch is as tall as a line of body text). Flint and Markify set every field, so their
+  pixels don't depend on these defaults.
 
 ## 5. Migration (pixels unchanged)
 1. Done in extract-1: `kiln_ui::zoom` owns the one zoom atomic, and both apps re-export it.
