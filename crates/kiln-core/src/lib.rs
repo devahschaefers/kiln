@@ -7,5 +7,7 @@ pub mod color;
 pub mod dirs;
 pub mod env;
 pub mod fs;
+#[cfg(feature = "log")]
+pub mod log;
 pub mod selection;
 pub mod time;

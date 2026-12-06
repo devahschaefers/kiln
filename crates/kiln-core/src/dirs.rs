@@ -107,6 +107,23 @@ pub fn downloads_dir() -> PathBuf {
     home_or_dot().join("Downloads")
 }
 
+/// Is `exe` an installed app: inside a `.app` bundle (`X.app/Contents/MacOS/exe`)
+/// that isn't under a `target/` build folder? (Markify's test, which leaves out
+/// a bundle built by `script/app --bundle-only`.)
+pub fn is_installed_app(exe: &Path) -> bool {
+    let in_bundle = exe.parent().is_some_and(|macos| {
+        macos.ends_with("Contents/MacOS")
+            && macos.parent().and_then(|c| c.parent()).is_some_and(|app| app.extension().is_some_and(|e| e == "app"))
+    });
+    in_bundle && !exe.components().any(|c| c.as_os_str() == "target")
+}
+
+/// Does `exe`'s path run through an app bundle (`.app/Contents/MacOS/`)?
+/// Flint's test: unlike [`is_installed_app`], a bundle under `target/` counts.
+pub fn in_app_bundle(exe: &Path) -> bool {
+    exe.to_string_lossy().contains(".app/Contents/MacOS/")
+}
+
 fn data_dir(home: &Path, id: &str, macos: bool, xdg_config: Option<PathBuf>) -> PathBuf {
     if macos {
         home.join("Library/Application Support").join(id)
@@ -146,6 +163,19 @@ mod tests {
         assert_eq!(cache_dir(home, "demo", false, Some("/c".into())), Path::new("/c/demo"));
         // An empty XDG variable is taken as set, as the apps always did
         assert_eq!(cache_dir(home, "demo", false, Some("".into())), Path::new("demo"));
+    }
+
+    #[test]
+    fn installed_app_or_any_bundle() {
+        let installed = Path::new("/Applications/Markify.app/Contents/MacOS/markify");
+        let home = Path::new("/Users/me/Applications/Markify.app/Contents/MacOS/markify");
+        let bundle_only = Path::new("/Users/me/src/Markify/target/release/Markify.app/Contents/MacOS/markify");
+        let cargo_run = Path::new("/Users/me/src/Markify/target/debug/markify");
+        let not_app = Path::new("/opt/Markify.bundle/Contents/MacOS/markify");
+        assert!(is_installed_app(installed) && is_installed_app(home));
+        assert!(!is_installed_app(bundle_only) && !is_installed_app(cargo_run) && !is_installed_app(not_app));
+        assert!(in_app_bundle(installed) && in_app_bundle(bundle_only));
+        assert!(!in_app_bundle(cargo_run) && !in_app_bundle(not_app));
     }
 
     #[test]

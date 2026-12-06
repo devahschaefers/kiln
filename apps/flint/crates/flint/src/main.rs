@@ -2,7 +2,6 @@
 //! GPUI. Only one copy may run at a time (see single.rs).
 
 mod app;
-#[cfg(target_os = "macos")]
 mod applog;
 mod assets;
 mod attachments;
@@ -22,9 +21,7 @@ use flint_core::{Engine, Store};
 use gpui_kit::*;
 
 fn main() {
-    #[cfg(target_os = "macos")]
-    applog::to_file_when_bundled();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    kiln_core::log::init(&applog::setup());
 
     let path = Store::default_path();
     let _instance = match single::acquire(&path) {

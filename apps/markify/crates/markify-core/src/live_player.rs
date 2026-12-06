@@ -68,13 +68,7 @@ impl Output {
 /// Is `exe` the installed app: inside a `.app` bundle that isn't under a
 /// `target/` build directory? (`open` and Finder don't pass environment
 /// variables, so the installed app can't be told `MARKIFY_AUDIO=1`.)
-pub fn is_installed_app(exe: &std::path::Path) -> bool {
-    let in_bundle = exe.parent().is_some_and(|macos| {
-        macos.ends_with("Contents/MacOS")
-            && macos.parent().and_then(|c| c.parent()).is_some_and(|app| app.extension().is_some_and(|e| e == "app"))
-    });
-    in_bundle && !exe.components().any(|c| c.as_os_str() == "target")
-}
+pub use kiln_core::dirs::is_installed_app;
 
 /// Something that wants to see every event the backend reports (logs, tests)
 pub type EventTap = Arc<dyn Fn(&BackendEvent) + Send + Sync>;
