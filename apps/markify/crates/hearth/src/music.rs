@@ -383,9 +383,16 @@ pub fn cover_card(
         .child(div().truncate().text_size(px(12.5)).text_color(c(META)).when(round, |d| d.text_center()).child(subtitle.into()))
 }
 
+/// A transport glyph's square box, `size` points, in one of the transport
+/// looks (`HearthButtons` in the theme's `kiln_theme()`); the glyph is
+/// `glyph` of the box
+fn transport_glyph(id: impl Into<ElementId>, look: fn(&kiln_ui::Theme) -> kiln_ui::ButtonLook, icon: &'static str, size: f32, glyph: f32) -> Button {
+    Button::bare(id).variant(ButtonVariant::Themed(look)).icon(icon).icon_size(size * glyph).size(px(size))
+}
+
 /// A plain glyph control among the transport ones (a page's queue verbs
 /// beside its shuffle): Shuffle-off's quiet glyph and hover ground
-pub fn icon_button(id: impl Into<ElementId>, icon: &'static str, size: f32) -> Stateful<Div> {
+pub fn icon_button(id: impl Into<ElementId>, icon: &'static str, size: f32) -> Button {
     toggle_button(id, icon, size, false)
 }
 
@@ -393,20 +400,11 @@ pub fn icon_button(id: impl Into<ElementId>, icon: &'static str, size: f32) -> S
 /// the accent (shuffle on, the queue open).
 /// Shuffle and repeat: accent when on, a step quieter than previous and
 /// next when off, so the two kinds of control read apart
-pub fn toggle_button(id: impl Into<ElementId>, icon: &'static str, size: f32, on: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .hover(|s| s.bg(veil(HOVER)))
+/// (Its look is `HearthButtons::toggle`.)
+pub fn toggle_button(id: impl Into<ElementId>, icon: &'static str, size: f32, on: bool) -> Button {
+    transport_glyph(id, |t| t.look::<HearthButtons>().toggle, icon, size, 0.5)
         .relative()
-        .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if on { ACCENT } else { QUIET })))
-        .when(on, |d| d.child(on_dot(size)))
+        .when(on, |b| b.icon_color(c(ACCENT)).child(on_dot(size)))
 }
 
 /// A 3 pt accent dot under a toggle that's on: the state reads without
@@ -422,69 +420,31 @@ fn on_dot(size: f32) -> Div {
         .child(div().size(px(3.)).rounded_full().bg(c(ACCENT)))
 }
 
-pub fn transport_button(id: impl Into<ElementId>, icon: &'static str, size: f32, active: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .hover(|s| s.bg(veil(HOVER)))
+/// (Its look is `HearthButtons::transport`.)
+pub fn transport_button(id: impl Into<ElementId>, icon: &'static str, size: f32, active: bool) -> Button {
+    transport_glyph(id, |t| t.look::<HearthButtons>().transport, icon, size, 0.5)
         .relative()
-        .child(svg().path(icon).size(px(size * 0.5)).text_color(c(if active { ACCENT } else { MUTED })))
-        .when(active, |d| d.child(on_dot(size)))
+        .when(active, |b| b.icon_color(c(ACCENT)).child(on_dot(size)))
 }
 
 /// A transport button with nothing to act on: a faint glyph, no hover, no
-/// pointer (the bar while nothing can play)
-pub fn inert_button(id: impl Into<ElementId>, icon: &'static str, size: f32) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .child(svg().path(icon).size(px(size * 0.5)).text_color(c(HINT)))
+/// pointer (the bar while nothing can play). It still takes a click; the
+/// call site decides what that does. (Its look is `HearthButtons::inert`.)
+pub fn inert_button(id: impl Into<ElementId>, icon: &'static str, size: f32) -> Button {
+    transport_glyph(id, |t| t.look::<HearthButtons>().inert, icon, size, 0.5)
 }
 
 /// The play disc with nothing to play: Flint's disabled look, a grey disc
-/// with a grey glyph
-pub fn inert_play_button(id: impl Into<ElementId>, size: f32) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .rounded_full()
-        .bg(c(LINE_STRONG))
-        .child(svg().path("icons/play-fill.svg").size(px(size * 0.42)).text_color(c(LABEL)))
+/// with a grey glyph (Its look is `HearthButtons::inert_play`.)
+pub fn inert_play_button(id: impl Into<ElementId>, size: f32) -> Button {
+    transport_glyph(id, |t| t.look::<HearthButtons>().inert_play, "icons/play-fill.svg", size, 0.42).rounded_full()
 }
 
 /// The round play / pause button: the accent, like every control
-pub fn play_button(id: impl Into<ElementId>, playing: bool, size: f32) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .rounded_full()
-        .bg(c(ACCENT))
-        .cursor_pointer()
-        .hover(|s| s.bg(c(ACCENT_HOVER)))
-        .child(
-            svg()
-                .path(if playing { "icons/pause-fill.svg" } else { "icons/play-fill.svg" })
-                .size(px(size * 0.42))
-                .text_color(c(ON_ACCENT)),
-        )
+/// (Its look is `HearthButtons::play`.)
+pub fn play_button(id: impl Into<ElementId>, playing: bool, size: f32) -> Button {
+    let icon = if playing { "icons/pause-fill.svg" } else { "icons/play-fill.svg" };
+    transport_glyph(id, |t| t.look::<HearthButtons>().play, icon, size, 0.42).rounded_full()
 }
 
 /// A thin progress line: the played part in the accent

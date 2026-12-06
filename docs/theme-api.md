@@ -84,6 +84,7 @@ pub struct ButtonLook {
     pub no_shrink: Slot<bool>,    // Set(true): flex_none
     pub center: Slot<bool>,       // Set(true): justify_center
     pub nowrap: Slot<bool>,       // Set(true): whitespace_nowrap
+    pub cursor: Slot<CursorStyle>, // Token: the pointing hand; Inherit: none (a control with nothing to act on)
     pub rest: Paint, pub hover: Paint, pub active: Paint, pub disabled: Disabled,
     pub shadow: Slot<ShadowSpec>,
 }
@@ -142,6 +143,13 @@ impl Button {   // inherent methods shadow the trait ones: they merge, never ass
   `.hover(|_| merged)`.
 - Disabled buttons still get `.hover(|s| s)`, to dodge gpui-component's stale-hover quirk,
   plus no cursor and no click.
+- An enabled button whose hover changes nothing (the look's `hover` all `Inherit`, no
+  `.hover` from wrapper or call site) gets no hover style at all, as a plain div has; with
+  `cursor: Inherit` too, it is a control with nothing to act on that still takes its
+  click (Markify's `inert_button`). Unlike `.disabled(true)`, its `on_click` runs.
+- `cursor` is a look field like any other, so an app look built from
+  `ButtonLook::INHERIT` sets `cursor: Slot::Token` to keep the pointer (both apps' theme
+  tests check every look but the inert ones does).
 - `Styled` sets the resting look; `.hover` / `.active` / ... set states. Wrappers can't beat
   call sites, because there is only one channel.
 - An SVG glyph inside a component gets its colour from `Paint::icon` through
