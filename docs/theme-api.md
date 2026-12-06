@@ -129,6 +129,7 @@ impl Button {   // inherent methods shadow the trait ones: they merge, never ass
     pub fn variant(self, ButtonVariant) -> Self; pub fn disabled(self, bool) -> Self;
     pub fn icon(self, path) -> Self;          // SVG glyph before the label, coloured by Paint::icon
     pub fn icon_color(self, color) -> Self;   // the glyph's resting colour, over the look's
+    pub fn icon_size(self, points) -> Self;   // the glyph's size, over the look's (Button::bare + icon is the icon button)
     pub fn group(self, name) -> Self;         // default "kiln-button" when there is a glyph
     pub fn on_click(self, f) -> Self;         // inherent, not the trait's: dropped when disabled; several run in order
     pub fn hover(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self;

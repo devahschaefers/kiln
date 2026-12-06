@@ -100,7 +100,7 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
     use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
-    use kiln_ui::{ButtonLook, ButtonLooks, KeyHintLook, PopoverLook};
+    use kiln_ui::{ButtonLook, ButtonLooks, KeyHintLook, PopoverLook, TooltipLook};
     let palette = Palette {
         surface: h(BG),
         raised: h(PANEL),
@@ -218,6 +218,17 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             hover: Paint { bg: pill.hover.bg, icon: Slot::Set(h(INK)), ..Paint::INHERIT },
             ..pill
         },
+        // glyph_button, row_icon_button (a row's or a card's queue verbs, the
+        // queue's ×): no ground until hovered, then the glyph brightens. The
+        // box and the glyph are sized per call.
+        glyph: ButtonLook {
+            radius: Slot::Set(7.),
+            no_shrink: Slot::Set(true),
+            center: Slot::Set(true),
+            rest: Paint { icon: Slot::Set(h(QUIET)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), icon: Slot::Set(h(INK)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
     });
     // The popover parts (widgets.rs popover_*), today's values exactly
     t.set_look(PopoverLook {
@@ -250,6 +261,16 @@ pub fn kiln_theme() -> kiln_ui::Theme {
     });
     // key_hint ("esc", "⌘,")
     t.set_look(KeyHintLook { text: Slot::Set(11.5), fg: Slot::Set(h(LABEL)) });
+    // tip (tooltips): the popover's ground, in the app's font
+    t.set_look(TooltipLook {
+        font: Slot::Token,
+        pad_x: Slot::Set(9.),
+        pad_y: Slot::Set(5.),
+        radius: Slot::Set(7.),
+        border_w: Slot::Set(1.),
+        text: Slot::Set(12.),
+        paint: Paint { bg: Slot::Set(h(POPOVER)), fg: Slot::Set(h(BODY)), border: Slot::Set(h(EDGE)), icon: Slot::Inherit },
+    });
     t
 }
 
@@ -259,12 +280,13 @@ pub fn kiln_theme() -> kiln_ui::Theme {
 pub struct HearthButtons {
     pub text_action: kiln_ui::ButtonLook,
     pub pill_icon: kiln_ui::ButtonLook,
+    pub glyph: kiln_ui::ButtonLook,
 }
 
 impl kiln_ui::theme::Look for HearthButtons {
     fn from_tokens(t: &kiln_ui::Theme) -> Self {
         let ghost = kiln_ui::ButtonLooks::from_tokens(t).ghost;
-        HearthButtons { text_action: ghost, pill_icon: ghost }
+        HearthButtons { text_action: ghost, pill_icon: ghost, glyph: ghost }
     }
 }
 

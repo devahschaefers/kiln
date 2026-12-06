@@ -263,6 +263,7 @@ pub struct Button {
     label: Option<SharedString>,
     icon: Option<SharedString>,
     icon_color: Option<Hsla>,
+    icon_size: Option<f32>,
     group: Option<SharedString>,
     children: Vec<AnyElement>,
     variant: ButtonVariant,
@@ -289,6 +290,7 @@ impl Button {
             label: None,
             icon: None,
             icon_color: None,
+            icon_size: None,
             group: None,
             children: Vec::new(),
             variant: ButtonVariant::Secondary,
@@ -323,6 +325,12 @@ impl Button {
     /// The glyph's resting colour, over the look's
     pub fn icon_color(mut self, color: impl Into<Hsla>) -> Self {
         self.icon_color = Some(color.into());
+        self
+    }
+
+    /// The glyph's size in unzoomed points, over the look's `icon_size`
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = Some(size);
         self
     }
 
@@ -433,6 +441,7 @@ impl RenderOnce for Button {
             label,
             icon,
             icon_color,
+            icon_size,
             group,
             children,
             disabled,
@@ -481,7 +490,7 @@ impl RenderOnce for Button {
         }
         if let Some(path) = icon {
             let mut glyph = svg().path(path);
-            if let Some(size) = look.icon_size.value() {
+            if let Some(size) = icon_size.or(look.icon_size.value()) {
                 glyph = glyph.size(px(size));
             }
             if let Some(color) = Self::glyph_color(&look, disabled, icon_color) {

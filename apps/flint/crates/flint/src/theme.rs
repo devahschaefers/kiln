@@ -200,6 +200,19 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(ACCENT)), ..Paint::INHERIT },
             ..ButtonLook::INHERIT
         },
+        // The strip's glyphs (filter, search, compose): the ground comes up
+        // on hover; the glyph keeps its colour (an svg takes none from its
+        // parent, and this look gives it no hover colour)
+        strip: ButtonLook {
+            height: Slot::Set(DensityTable::all(STRIP_BUTTON)),
+            width: Slot::Set(STRIP_BUTTON),
+            radius: Slot::Set(9.),
+            center: Slot::Set(true),
+            icon_size: Slot::Set(18.),
+            rest: Paint { fg: Slot::Set(h(QUIET)), icon: Slot::Set(h(QUIET)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(HOVER)), fg: Slot::Set(h(BODY)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
     });
     // The popover parts (widgets.rs popover_*), today's values exactly
     t.set_look(PopoverLook {
@@ -251,11 +264,12 @@ pub fn kiln_theme() -> kiln_ui::Theme {
 pub struct FlintButtons {
     pub text_action: kiln_ui::ButtonLook,
     pub row_action: kiln_ui::ButtonLook,
+    pub strip: kiln_ui::ButtonLook,
 }
 
 impl kiln_ui::theme::Look for FlintButtons {
     fn from_tokens(t: &kiln_ui::Theme) -> Self {
         let ghost = kiln_ui::ButtonLooks::from_tokens(t).ghost;
-        FlintButtons { text_action: ghost, row_action: ghost }
+        FlintButtons { text_action: ghost, row_action: ghost, strip: ghost }
     }
 }
