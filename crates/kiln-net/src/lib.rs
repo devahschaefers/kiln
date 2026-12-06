@@ -11,10 +11,12 @@
 //! - [`retry_after::parse`]: `Retry-After` in both of its forms.
 //! - [`redact`]: a URL fit for logs.
 
+mod client;
 mod error;
 pub mod retry;
 pub mod retry_after;
 
+pub use client::{Client, Config, Response, Stream};
 pub use error::{Error, ErrorKind};
 
 /// A URL for logs and error text: no query string (search terms and tokens
