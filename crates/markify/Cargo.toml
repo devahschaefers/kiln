@@ -20,6 +20,8 @@ env_logger = "0.11"
 futures = "0.3"
 serde.workspace = true
 serde_json.workspace = true
+# The scroll benchmark times the main thread's CPU (frame_stats.rs)
+libc = "0.2"
 gpui-pre = { version = "=0.3.11", optional = true, features = ["test-support"] }
 gpui-pre-platform = { version = "=0.3.11", optional = true, features = ["test-support"] }
 

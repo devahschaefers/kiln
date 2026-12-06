@@ -122,6 +122,7 @@ pub const BENCH_FRAMES: usize = 150;
 pub async fn scroll_bench(this: &WeakEntity<MarkifyApp>, arg: &str, cx: &mut AsyncWindowContext) {
     let step: f32 = arg.parse().unwrap_or(40.);
     let mut draws: Vec<f32> = Vec::new();
+    let mut cpu: Vec<f32> = Vec::new();
     let mut renders = 0;
     // Settle first: the page's covers decode, the layout knows its height
     for _ in 0..20 {
@@ -147,11 +148,12 @@ pub async fn scroll_bench(this: &WeakEntity<MarkifyApp>, arg: &str, cx: &mut Asy
         }) else {
             return;
         };
-        let started = Instant::now();
+        let (started, cpu_started) = (Instant::now(), thread_cpu());
         if cx.update(|window, cx| window.draw(cx).clear(cx)).is_err() {
             return;
         }
         draws.push(ms(started.elapsed()));
+        cpu.push(ms(thread_cpu().saturating_sub(cpu_started)));
         renders += 1;
         // Let what the frame started land (covers, fades), as between real frames
         cx.background_executor().timer(Duration::from_millis(2)).await;
@@ -163,4 +165,17 @@ pub async fn scroll_bench(this: &WeakEntity<MarkifyApp>, arg: &str, cx: &mut Asy
         }
     }
     log::info!("scrollbench: {page}, {rows} rows, {step} pt/frame, {renders} frames, draw {}", summary(&mut draws));
+    // The main thread's own CPU time: what other programs on the machine
+    // don't change much
+    log::info!("scrollbench: draw cpu {}", summary(&mut cpu));
+}
+
+/// CPU time this thread has used
+fn thread_cpu() -> Duration {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a valid out-pointer to a timespec
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } != 0 {
+        return Duration::ZERO;
+    }
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }

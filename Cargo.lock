@@ -4460,6 +4460,7 @@ dependencies = [
  "gpui-pre-platform",
  "hearth",
  "image",
+ "libc",
  "log",
  "markify-core",
  "markify-library",
