@@ -12,7 +12,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use hearth::art::{artist_picture, artwork};
-use hearth::music::{row_icon_button, row_verbs, tabular, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_VERBS_GAP};
+use hearth::music::{row_icon_button, row_verbs, tabular, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_TEXT_MIN, ROW_VERBS_GAP, ROW_VERBS_W};
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
@@ -401,6 +401,11 @@ impl MarkifyApp {
         // (about 7 pt a character at 13 pt, figures tabular), so the queue
         // glyphs left of it line up down the list
         let trail_w = cards.iter().map(|(_, t)| t.chars().count()).max().unwrap_or(0) as f32 * 7.;
+        // A narrow page gives up the verbs' room, then the sort's value, so
+        // the name and the line under it stay readable
+        let text = self.content_width() - 40. - 2. * 14.;
+        let verbs = text - (ROW_VERBS_W + ROW_VERBS_GAP) - trail_w >= ROW_TEXT_MIN;
+        let trail_shown = verbs || text - trail_w >= ROW_TEXT_MIN;
         for (i, (card, trail)) in cards.into_iter().enumerate() {
             let art = if card.liked {
                 self.liked_cover(40., cx).0
@@ -451,13 +456,13 @@ impl MarkifyApp {
                     )
                     // The queue verbs on hover, just left of the sort's value,
                     // which stays; they hold their place while hidden
-                    .child(
+                    .when(trail_shown, |d| d.child(
                         div()
                             .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(ROW_VERBS_GAP))
-                            .child(
+                            .when(verbs, |d| d.child(
                                 row_verbs()
                                     .invisible()
                                     .group_hover(CARD_GROUP, |s| s.visible())
@@ -477,7 +482,7 @@ impl MarkifyApp {
                                                 this.place_collection(last_route.clone(), Placement::Last, cx)
                                             })),
                                     ),
-                            )
+                            ))
                             .child(
                                 div()
                                     .flex_none()
@@ -490,7 +495,7 @@ impl MarkifyApp {
                                     .text_color(c(META))
                                     .child(trail),
                             ),
-                    )
+                    ))
                     .into_any_element(),
             );
         }

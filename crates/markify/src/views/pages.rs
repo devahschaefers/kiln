@@ -590,6 +590,7 @@ impl MarkifyApp {
         let words: Vec<String> = search.map(|st| query_words(&st.query)).unwrap_or_default();
         let field_focused = search.is_some_and(|st| st.focused);
         let window = self.row_window.clone();
+        let room = self.content_width();
         // The selection's playable songs, once for all its rows' drags
         let mut picked: Option<std::rc::Rc<[Track]>> = None;
         for (i, t) in tracks.iter().enumerate() {
@@ -670,6 +671,7 @@ impl MarkifyApp {
                     artists: linked.ranges,
                     on_album: album_route(&t.album).filter(|_| matches!(style, Rows::List | Rows::Artist(_))).map(|r| Self::on_link(vec![r], cx)),
                 },
+                room,
             };
             let app = cx.entity().downgrade();
             let dragged: std::rc::Rc<[Track]> = if selected {
