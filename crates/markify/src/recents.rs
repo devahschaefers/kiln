@@ -219,16 +219,17 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Where the lists live:
 /// - `MARKIFY_RECENTS_FILE=<path>`, when set (to try persistence in a
 ///   fixture run)
-/// - nowhere for a fixture, screenshot or `MARKIFY_OPEN` run: each starts
-///   empty and keeps its picks in memory, so renders don't depend on what
-///   an earlier run picked and no dev run writes the owner's file
-///   (`recents:seed` fills them)
+/// - nowhere for a fixture, screenshot, `MARKIFY_OPEN` or `MARKIFY_NO_SYNC`
+///   (agent) run: each starts empty and keeps its picks in memory, so
+///   renders don't depend on what an earlier run picked and no dev run
+///   writes the owner's file (`recents:seed` fills them)
 /// - `~/Library/Application Support/markify/recent-searches.json`
 pub fn store_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("MARKIFY_RECENTS_FILE").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    if crate::session::fixture_requested() || crate::dev::shot_requested() || crate::dev::open_request().is_some() {
+    let no_sync = std::env::var("MARKIFY_NO_SYNC").is_ok_and(|v| !v.is_empty() && v != "0");
+    if no_sync || crate::session::fixture_requested() || crate::dev::shot_requested() || crate::dev::open_request().is_some() {
         return None;
     }
     Some(markify_core::session::support_dir().join("recent-searches.json"))

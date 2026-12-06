@@ -270,7 +270,7 @@ impl MarkifyApp {
                     if current {
                         this.send(Command::Toggle);
                     } else {
-                        this.place_collection(play_route.clone(), Placement::Now, cx);
+                        this.place_card(play_route.clone().into(), Placement::Now, cx);
                     }
                 }));
             // Hover: the subtitle line gives way to the queue verbs, as
@@ -297,7 +297,7 @@ impl MarkifyApp {
                         .tooltip(tip("Play next  ⌥↩"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.place_collection(next_route.clone(), Placement::Next, cx)
+                            this.place_card(next_route.clone().into(), Placement::Next, cx)
                         })),
                 )
                 .child(
@@ -305,7 +305,7 @@ impl MarkifyApp {
                         .tooltip(tip("Add to queue  ⇧↩"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.place_collection(last_route.clone(), Placement::Last, cx)
+                            this.place_card(last_route.clone().into(), Placement::Last, cx)
                         })),
                 );
             items.push(
@@ -320,7 +320,7 @@ impl MarkifyApp {
                     .child(verbs)
                     .when(on, |d| d.child(cursor_ring(10.)))
                     .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_card(route.clone().into(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.card_menu(menu_route.clone(), ev.position, cx)),
@@ -357,13 +357,13 @@ impl MarkifyApp {
                     .tooltip(tip("Play next  ⌥↩"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.place_collection(next_route.clone(), Placement::Next, cx)
+                        this.place_card(next_route.clone().into(), Placement::Next, cx)
                     })),
                 glyph_button((id, 20_000 + i), ADD_TO_QUEUE_ICON, size, glyph)
                     .tooltip(tip("Add to queue  ⇧↩"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.place_collection(last_route.clone(), Placement::Last, cx)
+                        this.place_card(last_route.clone().into(), Placement::Last, cx)
                     })),
             ];
             // One home for the glyphs: beside the title, or in the subtitle's line
@@ -387,7 +387,7 @@ impl MarkifyApp {
                     .hover(|s| s.bg(c(ROW)))
                     .cursor_pointer()
                     .group(CARD_GROUP)
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_card(route.clone().into(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.card_menu(menu_route.clone(), ev.position, cx)),

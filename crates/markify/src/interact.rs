@@ -500,9 +500,6 @@ impl MarkifyApp {
     /// Queue (or play) a whole album, playlist or artist's top songs; their
     /// tracks load first when the page isn't open
     pub fn place_collection(&mut self, route: Route, placement: Placement, cx: &mut Context<Self>) {
-        if let Some(uri) = CardTarget::Page(route.clone()).uri() {
-            self.note_search_pick(uri, cx);
-        }
         self.with_collection(route, placement, move |this, tracks, context, cx| this.place_tracks(tracks, placement, context, cx), cx)
     }
 
@@ -758,7 +755,14 @@ impl MarkifyApp {
     /// Play, or queue at the front or back, what a card stands for
     pub fn place_card(&mut self, target: CardTarget, placement: Placement, cx: &mut Context<Self>) {
         match target {
-            CardTarget::Page(route) => self.place_collection(route, placement, cx),
+            CardTarget::Page(route) => {
+                // A card's play or queue, not ⌘K's or the Library's: those
+                // aren't picks from the results
+                if let Some(uri) = CardTarget::Page(route.clone()).uri() {
+                    self.note_search_pick(uri, cx);
+                }
+                self.place_collection(route, placement, cx)
+            }
             CardTarget::ArtistLiked(uri) => {
                 let (context, tracks) = artist_liked_play(&self.library.liked, &uri);
                 if tracks.iter().any(|t| t.playable) {
