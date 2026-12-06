@@ -5,6 +5,7 @@ use crate::theme::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use crate::zoom::px;
+use kiln_ui::{Button, ButtonVariant};
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -67,40 +68,25 @@ pub fn trailing_actions() -> Div {
 }
 
 /// Small text action ("Mark all done", "Done", "Pin")
-pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent_hover: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .h(px(BUTTON_SMALL))
-        .whitespace_nowrap()
-        .rounded(px(7.))
-        .px(px(BUTTON_PAD))
-        .text_size(px(13.))
-        .text_color(c(DIM))
-        .cursor_pointer()
-        .hover(move |s| s.bg(c(HOVER)).text_color(c(if accent_hover { ACCENT } else { INK })))
+/// (Its look is `FlintButtons::text_action` in the theme's `kiln_theme()`.)
+pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent_hover: bool, on_click: OnClick) -> Button {
+    Button::new(id, label)
+        .variant(ButtonVariant::Themed(|t| t.look::<FlintButtons>().text_action))
+        .when(accent_hover, |b| b.hover(|s| s.text_color(c(ACCENT))))
         .on_click(on_click)
-        .child(label.into())
 }
 
 /// A verb under the cursor; appears on row hover in place of the date
-pub fn row_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .h(px(BUTTON_SMALL))
-        .rounded(px(7.))
-        .px(px(BUTTON_PAD))
-        .cursor_pointer()
-        .when(accent, |d| d.text_color(c(ACCENT)))
-        .hover(|s| s.bg(c(LINE_STRONG)).text_color(c(ACCENT)))
+/// (Its look is `FlintButtons::row_action` in the theme's `kiln_theme()`.)
+pub fn row_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent: bool, on_click: OnClick) -> Button {
+    Button::new(id, label)
+        .variant(ButtonVariant::Themed(|t| t.look::<FlintButtons>().row_action))
+        .when(accent, |b| b.text_color(c(ACCENT)))
+        // The row under it has its own click
         .on_click(move |ev, window, cx| {
             cx.stop_propagation();
             on_click(ev, window, cx)
         })
-        .child(label.into())
 }
 
 /// A popover panel that scrolls rather than running off a short window
@@ -203,44 +189,15 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, on_click: OnClick) -> Stateful
 }
 
 /// Primary accent button ("Send", "Add account")
-pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .h(px(BUTTON))
-        .min_w(px(76.))
-        .rounded(px(8.))
-        .px(px(18.))
-        .text_size(px(13.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        // Disabled reads as a plain grey button, not a dimmed blue one
-        .when(!enabled, |d| d.bg(c(LINE_STRONG)).text_color(c(LABEL)))
-        .when(enabled, |d| {
-            d.bg(c(ACCENT)).text_color(c(ON_ACCENT)).cursor_pointer().hover(|s| s.bg(c(ACCENT_HOVER))).on_click(on_click)
-        })
-        .child(label.into())
+/// (Its look is `ButtonLooks::primary` in the theme's `kiln_theme()`.)
+pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Button {
+    Button::new(id, label).variant(ButtonVariant::Primary).disabled(!enabled).on_click(on_click)
 }
 
 /// Quiet secondary button ("Save draft", "Cancel")
-pub fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(BUTTON))
-        .rounded(px(8.))
-        .px(px(12.))
-        .text_size(px(13.5))
-        .text_color(c(DIM))
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(c(LINE_STRONG)).text_color(c(BODY))).on_click(on_click)
-        })
-        .child(label.into())
+/// (Its look is `ButtonLooks::secondary` in the theme's `kiln_theme()`.)
+pub fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Button {
+    Button::new(id, label).variant(ButtonVariant::Secondary).disabled(!enabled).on_click(on_click)
 }
 
 /// The pill shape used by the toast and the outbox banner
@@ -268,22 +225,13 @@ pub fn pill() -> Div {
         }])
 }
 
-pub fn pill_button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .flex()
-        .items_center()
-        .h(px(BUTTON_SMALL))
-        .rounded(px(7.))
-        .px(px(BUTTON_PAD))
-        .my(px(-4.))
-        .cursor_pointer()
-        .when(primary, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(ACCENT)))
-        .when(!primary, |d| d.text_color(c(QUIET)))
-        .hover(|s| s.bg(c(BUTTON_HOVER)).text_color(c(INK)))
+/// A text verb in a pill. `primary` lights it in the accent. (Its look is
+/// `ButtonLooks::ghost` in the theme's `kiln_theme()`.)
+pub fn pill_button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool, on_click: OnClick) -> Button {
+    Button::new(id, label)
+        .variant(ButtonVariant::Ghost)
+        .when(primary, |b| b.font_weight(FontWeight::SEMIBOLD).text_color(c(ACCENT)))
         .on_click(on_click)
-        .child(label.into())
 }
 
 /// Small in-flight marker (the CSS spinner's stand-in)

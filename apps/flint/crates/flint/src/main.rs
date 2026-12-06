@@ -53,6 +53,7 @@ fn main() {
         .with_http_client(std::sync::Arc::new(http::ImageFetcher::new()))
         .run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        kiln_ui::install(theme::kiln_theme(), cx);
         app::bind_keys(cx);
         menus::install(cx);
         cx.on_window_closed(|cx, _| {

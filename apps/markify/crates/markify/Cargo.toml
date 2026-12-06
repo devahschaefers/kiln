@@ -12,8 +12,9 @@ markify-library = { path = "../markify-library" }
 # Now Playing in Control Center, the lock screen and AirPods, and the media
 # keys (does nothing on other platforms)
 markify-macos = { path = "../markify-macos" }
-# Kiln's shared crate (list selection)
+# Kiln's shared crates (list selection; the theme it installs at startup)
 kiln-core = { path = "../../../../crates/kiln-core" }
+kiln-ui = { path = "../../../../crates/kiln-ui" }
 gpui-kit.workspace = true
 anyhow.workspace = true
 log.workspace = true

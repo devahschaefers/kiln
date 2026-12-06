@@ -84,6 +84,165 @@ pub fn veil(grey: u32) -> Rgba {
     ca(INK, (level(grey) - level(BG)) / (255. - level(BG)))
 }
 
+/// `hex` as the `Hsla` kiln-ui's tokens hold (the same conversion GPUI makes
+/// from `c(hex)` when it styles an element)
+fn h(hex: u32) -> kiln_ui::theme::Hsla {
+    c(hex).into()
+}
+
+/// Hearth's theme for kiln-ui: the consts above mapped onto its roles, plus
+/// the looks of the widgets kiln-ui draws for Hearth. The app installs it
+/// once at startup (`kiln_ui::install(hearth::theme::kiln_theme(), cx)`).
+pub fn kiln_theme() -> kiln_ui::Theme {
+    use kiln_ui::theme::*;
+    use kiln_ui::{ButtonLook, ButtonLooks};
+    let palette = Palette {
+        surface: h(BG),
+        raised: h(PANEL),
+        overlay: h(POPOVER),
+        fg: h(STRONG),
+        fg_muted: h(DIM),
+        fg_subtle: h(LABEL),
+        fg_disabled: h(HINT),
+        border: h(LINE),
+        border_strong: h(EDGE),
+        // Hovers are veils, so they lift a cover's wash instead of greying it
+        fill_hover: veil(HOVER).into(),
+        fill_pressed: h(LINE_STRONG),
+        fill_selected: veil(HOVER_STRONG).into(),
+        control_off: h(OFF),
+        accent: h(ACCENT),
+        accent_hover: h(ACCENT_HOVER),
+        accent_soft: ca(ACCENT, 0.15).into(),
+        on_accent: h(ON_ACCENT),
+        danger: h(DANGER),
+        on_danger: h(INK),
+        warn: h(WARN),
+        // Hearth has no success colour of its own
+        success: Palette::neutral_dark().success,
+        focus_ring: ca(ACCENT, 0.6).into(),
+        selection: ca(ACCENT, 0.3).into(),
+        caret: h(INK),
+        scrim: ca(0x000000, 0.5).into(),
+    };
+    let mut t = Theme::new(Appearance::Dark, palette);
+    t.fonts = Fonts { ui: FONT.into(), mono: MONO.into() };
+    t.text = TypeScale {
+        caption: TextSize::new(10.5, 14.),
+        small: TextSize::new(12.5, 16.),
+        body: TextSize::new(13.5, 20.),
+        ui: TextSize::new(13.5, 18.),
+        title: TextSize::new(18., 24.),
+        page: TextSize::new(24., 30.),
+    };
+    t.radii = Radii { sm: 7., md: 8., lg: 10., pill: 20. };
+    t.space = Spacing { xs: 4., sm: 8., md: 12., lg: 16., xl: 28. };
+    let shade = kiln_ui::theme::hsla(0., 0., 0., 0.5);
+    t.elevation = Elevation {
+        popover: ShadowSpec { color: shade, x: 0., y: 16., blur: 48., spread: 0. },
+        toast: ShadowSpec { color: shade, x: 0., y: 6., blur: 20., spread: 0. },
+    };
+
+    // The button family (widgets.rs wrappers), each look today's values exactly.
+    // A variant no widget uses keeps the token-derived look.
+    let buttons = ButtonLooks {
+        // primary_button ("Send", "Add account")
+        primary: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON)),
+            min_w: Slot::Set(76.),
+            pad_x: Slot::Set(18.),
+            radius: Slot::Set(8.),
+            text: Slot::Set(13.5),
+            weight: Slot::Set(FontWeight::SEMIBOLD),
+            no_shrink: Slot::Set(true),
+            center: Slot::Set(true),
+            rest: Paint { bg: Slot::Set(h(ACCENT)), fg: Slot::Set(h(ON_ACCENT)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(ACCENT_HOVER)), ..Paint::INHERIT },
+            // Disabled reads as a plain grey button, not a dimmed blue one
+            disabled: Disabled::Paint(Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(LABEL)), ..Paint::INHERIT }),
+            ..ButtonLook::INHERIT
+        },
+        // quiet_button ("Save draft", "Cancel")
+        secondary: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON)),
+            pad_x: Slot::Set(12.),
+            radius: Slot::Set(8.),
+            text: Slot::Set(13.5),
+            no_shrink: Slot::Set(true),
+            rest: Paint { fg: Slot::Set(h(DIM)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(BODY)), ..Paint::INHERIT },
+            disabled: Disabled::Opacity(0.4),
+            ..ButtonLook::INHERIT
+        },
+        // pill_button's look (text size and weight from the pill around it).
+        // widgets.rs still draws pill_button itself: Markify's `with_key`
+        // (views/overlays.rs) takes it as a `Stateful<Div>`
+        ghost: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+            pad_x: Slot::Set(BUTTON_PAD),
+            my: Slot::Set(-4.),
+            radius: Slot::Set(7.),
+            no_shrink: Slot::Set(true),
+            rest: Paint { fg: Slot::Set(h(QUIET)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
+        // outline_button ("Try again", "Search"): pill_button's shape, set
+        // apart at rest by a hairline; text size and weight inherited
+        outline: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+            pad_x: Slot::Set(14.),
+            my: Slot::Set(0.),
+            radius: Slot::Set(7.),
+            border_w: Slot::Set(1.),
+            no_shrink: Slot::Set(true),
+            rest: Paint { fg: Slot::Set(h(BODY)), border: Slot::Set(h(LINE_STRONG)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
+        ..ButtonLooks::from_tokens(&t)
+    };
+    t.set_look(buttons);
+    t.set_look(HearthButtons {
+        // text_action ("Mark all done", "Done", "Pin")
+        text_action: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+            pad_x: Slot::Set(BUTTON_PAD),
+            radius: Slot::Set(7.),
+            text: Slot::Set(13.),
+            nowrap: Slot::Set(true),
+            rest: Paint { fg: Slot::Set(h(DIM)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(veil(HOVER).into()), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
+        // row_action: a verb that appears on row hover; text size and colour
+        // from the row unless the wrapper lights it
+        row_action: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+            pad_x: Slot::Set(BUTTON_PAD),
+            radius: Slot::Set(7.),
+            hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(ACCENT)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
+    });
+    t
+}
+
+/// Looks of this app's own button widgets (widgets.rs), beyond kiln-ui's five
+/// variants; set in [`kiln_theme`], read when the button renders
+#[derive(Clone, Copy, Debug)]
+pub struct HearthButtons {
+    pub text_action: kiln_ui::ButtonLook,
+    pub row_action: kiln_ui::ButtonLook,
+}
+
+impl kiln_ui::theme::Look for HearthButtons {
+    fn from_tokens(t: &kiln_ui::Theme) -> Self {
+        let ghost = kiln_ui::ButtonLooks::from_tokens(t).ghost;
+        HearthButtons { text_action: ghost, row_action: ghost }
+    }
+}
+
 // Music pieces (Markify's own; everything above is Flint's)
 /// Album art in a track row
 pub const ROW_ART: f32 = 40.;
