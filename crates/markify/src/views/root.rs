@@ -17,6 +17,21 @@ use markify_core::player::Command;
 use markify_core::queue::Repeat;
 use markify_core::*;
 
+/// A queue row's title, and the room its duration (or the × in its place)
+/// and the gap before it take
+const QUEUE_TITLE: f32 = 13.5;
+const QUEUE_TRAIL: f32 = 12. + 32.;
+/// What a "with" credit keeps beside a title before it goes
+const QUEUE_CREDIT_MIN: f32 = 60.;
+
+/// How a queue row's words fit `room` points: whether the "with" credit
+/// (`with_w` wide) stays beside the title (`title_w` wide), and whether the
+/// title takes two lines. The title comes first.
+pub fn queue_words(room: f32, title_w: f32, with_w: Option<f32>) -> (bool, bool) {
+    let credit = with_w.is_some_and(|w| title_w + 6. + w.min(QUEUE_CREDIT_MIN) <= room);
+    (credit, title_w > room)
+}
+
 /// The queue's × button: its ground as tall as a one-line queue row, and
 /// its glyph (a × reads larger than the list glyphs, so a step smaller)
 const QUEUE_ICON: f32 = 36.;
@@ -136,7 +151,7 @@ impl Render for MarkifyApp {
             let sidebar = hearth::zoom::scoped(frame.sidebar_zoom, || self.render_sidebar(cx));
             let page = self.render_page(window, cx);
             let mini_t = self.mini_header_t();
-            let queue = self.queue_open.then(|| hearth::zoom::scoped(frame.queue_zoom, || self.render_queue(frame.queue / frame.queue_zoom, cx)));
+            let queue = self.queue_open.then(|| hearth::zoom::scoped(frame.queue_zoom, || self.render_queue(frame.queue / frame.queue_zoom, window, cx)));
             // Where the page would be too narrow beside it, the queue lies
             // over it as a drawer: the page and sidebar dim under it, a click
             // on them closes it, and nothing under it takes the pointer
@@ -1229,7 +1244,9 @@ impl MarkifyApp {
     }
 
     /// The queue, `width` zoomed points wide
-    fn render_queue(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_queue(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // What a row's words have, beside its duration (and cover)
+        let room = width - 2. * 20. - QUEUE_TRAIL;
         let now = self.now.clone();
         let mut children: Vec<AnyElement> = Vec::new();
         children.push(
@@ -1261,7 +1278,7 @@ impl MarkifyApp {
             ),
             Some(t) => {
                 children.push(section_label("Now playing").into_any_element());
-                children.push(self.queue_row(None, t.clone(), None, cx));
+                children.push(self.queue_row(None, t.clone(), None, room, window, cx));
                 // Another device's queue: it's that device's, edited here
                 if let Some(d) = self.playing_elsewhere() {
                     let (name, kind) = (d.name.clone(), d.kind);
@@ -1283,7 +1300,7 @@ impl MarkifyApp {
                     .into_any_element(),
             );
             for (i, t) in now.upcoming.iter().take(now.manual).enumerate() {
-                children.push(self.queue_row(Some(i), t.clone(), None, cx));
+                children.push(self.queue_row(Some(i), t.clone(), None, room, window, cx));
             }
         }
         if now.track.is_some() {
@@ -1303,7 +1320,7 @@ impl MarkifyApp {
                         let others: Vec<&ArtistRef> = t.artists.iter().filter(|a| Some(&a.uri) != main.as_ref()).collect();
                         if others.is_empty() { Linked::default() } else { Linked::artists("with ", others) }
                     });
-                    children.push(self.queue_row(Some(now.manual + k), t, with, cx));
+                    children.push(self.queue_row(Some(now.manual + k), t, with, room, window, cx));
                 }
             }
             // What Spotify plays when the album or playlist ends: it can be
@@ -1311,7 +1328,7 @@ impl MarkifyApp {
             if now.autoplay > 0 {
                 children.push(section_row().child(div().flex_1().child("Autoplay")).into_any_element());
                 for (k, t) in now.upcoming.iter().skip(context_end).cloned().enumerate() {
-                    children.push(self.queue_row(Some(context_end + k), t, None, cx));
+                    children.push(self.queue_row(Some(context_end + k), t, None, room, window, cx));
                 }
             }
         }
@@ -1479,7 +1496,9 @@ impl MarkifyApp {
     /// One song in the queue. `compact` (the featured artists, maybe none)
     /// draws a one-line row without art, for songs from the album the
     /// section label names.
-    fn queue_row(&mut self, index: Option<usize>, t: Track, compact: Option<Linked>, cx: &mut Context<Self>) -> AnyElement {
+    /// `room`: what the row's words and cover have beside the duration
+    #[allow(clippy::too_many_arguments)]
+    fn queue_row(&mut self, index: Option<usize>, t: Track, compact: Option<Linked>, room: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let current = index.is_none();
         // Only the songs the owner queued light up, not the context's copy
         let flash = match index {
@@ -1493,11 +1512,22 @@ impl MarkifyApp {
             Some(i) => ("queue-row", i).into(),
             None => "queue-now".into(),
         };
+        // The title comes first: a credit beside it goes before it's cut,
+        // and it takes a second line before it's cut
+        let words = if compact.is_some() { room } else { room - 40. - 12. };
+        let title_w = hearth::theme::text_width(window, &t.name, FontWeight::NORMAL, QUEUE_TITLE);
+        let with_w = compact.as_ref().filter(|w| !w.text.is_empty()).map(|w| hearth::theme::text_width(window, &w.text, FontWeight::NORMAL, 12.));
+        let (credit, two_lines) = queue_words(words, title_w, with_w);
+        let compact = compact.map(|w| if credit { w } else { Linked::default() });
         let row = div()
             .id(id)
             .mx(px(-8.))
             .px(px(8.))
-            .h(px(if compact.is_some() { 36. } else { 52. }))
+            .h(px(match (compact.is_some(), two_lines) {
+                (true, false) => 36.,
+                (true, true) | (false, false) => 52.,
+                (false, true) => 68.,
+            }))
             // A fixed pitch: the list's column must not squeeze rows
             .flex_none()
             .flex()
@@ -1512,7 +1542,12 @@ impl MarkifyApp {
             .when(self.area == Area::Queue && index.is_some() && index == self.queue_sel.cursor, |d| {
                 d.relative().child(bounds_probe(self.key_anchor.clone()))
             });
-        let title = div().truncate().text_size(px(13.5)).text_color(c(if current { ACCENT } else { STRONG })).child(t.name.clone());
+        let title = div()
+            .when(two_lines, |d| d.line_clamp(2).text_ellipsis())
+            .when(!two_lines, |d| d.truncate())
+            .text_size(px(QUEUE_TITLE))
+            .text_color(c(if current { ACCENT } else { STRONG }))
+            .child(t.name.clone());
         let row = match compact {
             Some(with) => row.child(
                 div()
@@ -1521,9 +1556,9 @@ impl MarkifyApp {
                     .flex_1()
                     .min_w_0()
                     .gap(px(6.))
-                    .child(title.flex_shrink(1.).min_w_0())
+                    .child(title.when(credit, |d| d.flex_none()).when(!credit, |d| d.flex_1().min_w_0()))
                     .when(!with.text.is_empty(), |d| {
-                        d.child(div().flex_shrink(2.).min_w_0().truncate().text_size(px(12.)).text_color(c(META)).child(Self::link_line(
+                        d.child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(META)).child(Self::link_line(
                             "queue-with",
                             with,
                             BODY,
@@ -1869,6 +1904,17 @@ mod frame_tests {
         let f = frame_layout(1440., 900., 3.0, false);
         assert_eq!((f.sidebar, f.bar), (288., 108.));
         assert!(f.content > 300.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_queue_rows_title_comes_before_its_credit() {
+        // Room for both: both, on one line
+        assert_eq!(queue_words(256., 120., Some(90.)), (true, false));
+        // Short of room: the credit goes, the title stays whole
+        assert_eq!(queue_words(150., 120., Some(90.)), (false, false));
+        // A title wider than the row: no credit, two lines
+        assert_eq!(queue_words(120., 200., Some(40.)), (false, true));
+        assert_eq!(queue_words(120., 200., None), (false, true));
     }
 
     #[::core::prelude::v1::test]
