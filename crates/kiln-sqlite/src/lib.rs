@@ -2,10 +2,12 @@
 //!
 //! - [`open`], [`configure`]: a connection with the pragmas an app names in
 //!   [`Options`] (WAL, busy timeout, foreign keys, durability, caches).
+//! - [`migrate`]: bring a schema up to date, marked by `PRAGMA user_version`
+//!   or a `schema_migrations`-style table ([`Migrations`]).
 //! - [`write_tx`]: a `BEGIN IMMEDIATE` transaction, which can't fail with
 //!   `SQLITE_BUSY` half way when another connection writes.
 //! - [`has_table`], [`column_names`], [`foreign_key_violations`]: what
-//!   a migration asks of a schema.
+//!   migrations ask of a schema.
 //! - `testing::TempDb` (feature `testing`): a database in a folder that goes
 //!   away.
 //!
@@ -13,10 +15,12 @@
 //! app; an existing app spells out what it has always used, so moving onto
 //! this crate changes nothing.
 
+mod migrate;
 mod open;
 #[cfg(feature = "testing")]
 pub mod testing;
 
+pub use migrate::{migrate, Marker, MigrateError, Migrated, Migrations, Step};
 pub use open::{configure, open, open_in_memory, Configured, Options, Synchronous, Wal};
 pub use rusqlite;
 
