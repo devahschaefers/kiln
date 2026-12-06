@@ -220,22 +220,9 @@ pub fn outline_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
 }
 
 /// Quiet secondary button ("Save draft", "Cancel")
-pub fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(BUTTON))
-        .rounded(px(8.))
-        .px(px(12.))
-        .text_size(px(13.5))
-        .text_color(c(DIM))
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(c(LINE_STRONG)).text_color(c(BODY))).on_click(on_click)
-        })
-        .child(label.into())
+/// (Its look is `ButtonLooks::secondary` in the theme's `kiln_theme()`.)
+pub fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Button {
+    Button::new(id, label).variant(ButtonVariant::Secondary).disabled(!enabled).on_click(on_click)
 }
 
 /// The pill shape used by the toast and the outbox banner

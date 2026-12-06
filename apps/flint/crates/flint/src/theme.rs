@@ -151,6 +151,18 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             disabled: Disabled::Paint(Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(LABEL)), ..Paint::INHERIT }),
             ..ButtonLook::INHERIT
         },
+        // quiet_button ("Save draft", "Cancel")
+        secondary: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON)),
+            pad_x: Slot::Set(12.),
+            radius: Slot::Set(8.),
+            text: Slot::Set(13.5),
+            no_shrink: Slot::Set(true),
+            rest: Paint { fg: Slot::Set(h(DIM)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(BODY)), ..Paint::INHERIT },
+            disabled: Disabled::Opacity(0.4),
+            ..ButtonLook::INHERIT
+        },
         ..ButtonLooks::from_tokens(&t)
     };
     t.set_look(buttons);
