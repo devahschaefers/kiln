@@ -254,10 +254,19 @@ impl Worker {
                 };
                 let Some(track) = tracks.get(index).cloned() else { return };
                 let uris: Vec<String> = tracks.iter().map(|t| t.uri.clone()).collect();
-                let context = match context_uri.as_deref().filter(|u| is_spotify_context(u)) {
+                // Liked Songs goes as the account's collection; without a
+                // username it's played as the list of its songs
+                let spotify_context = context_uri.as_deref().filter(|u| is_spotify_context(u)).and_then(|u| {
+                    if same_context(u, "spotify:collection:tracks") {
+                        self.connect.liked_context()
+                    } else {
+                        Some(u.to_string())
+                    }
+                });
+                let context = match spotify_context {
                     Some(uri) => {
                         self.list = None;
-                        PlayContext::Uri(uri.to_string())
+                        PlayContext::Uri(uri)
                     }
                     None => {
                         self.list = Some((context_uri.clone(), uris.clone()));

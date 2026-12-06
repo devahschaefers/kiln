@@ -105,6 +105,19 @@ fn an_album_started_mid_way_plays_its_context_on_markify() {
 }
 
 #[test]
+fn liked_songs_play_as_the_accounts_collection() {
+    let fake = FakeSpotify::new();
+    let liked: Vec<String> = ["l1", "l2", "l3"].iter().map(|s| format!("spotify:track:{s}")).collect();
+    fake.add_context("spotify:user:owner:collection", liked.clone());
+    let rig = Rig::new(fake);
+    rig.player.send(Command::PlayContext { context_uri: Some("spotify:collection:tracks".into()), tracks: songs(&liked), index: 1 });
+    let s = rig.wait(|s| s.track.as_ref().is_some_and(|t| t.uri.ends_with("l2")) && s.device.is_some() && !s.loading);
+    // Spotify refuses `spotify:collection:tracks` (403); its apps send this
+    assert_eq!(rig.last_body()["command"]["context"]["uri"], "spotify:user:owner:collection");
+    assert_eq!(s.context_uri.as_deref(), Some("spotify:collection:tracks"), "shown as Markify's Liked Songs");
+}
+
+#[test]
 fn a_markify_only_list_plays_as_tracks_and_keeps_its_name() {
     let rig = Rig::new(fake_with_album());
     let list: Vec<String> = ["s1", "s2", "s3"].iter().map(|s| format!("spotify:track:{s}")).collect();

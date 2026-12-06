@@ -52,6 +52,11 @@ pub trait Link: Send + Sync + 'static {
     fn transfer(&self, from: &str, to: &str, body: &Value) -> Result<()>;
     /// `DELETE /connect-state/v1/devices/{device_id}`
     fn unregister(&self, device_id: &str) -> Result<()>;
+    /// The signed-in account's username, for contexts spelled with it
+    /// (Liked Songs is `spotify:user:<username>:collection`)
+    fn username(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The hidden observer's device id: `hobs_` and 35 hex digits (40 in all,
@@ -136,6 +141,10 @@ const CONNECTIONS: &str = "hm://pusher/v1/connections/";
 const CLUSTER: &str = "hm://connect-state/v1/cluster";
 
 impl Link for LiveLink {
+    fn username(&self) -> Option<String> {
+        (self.session)().ok().map(|s| s.username()).filter(|u| !u.is_empty())
+    }
+
     fn open(&self) -> Result<Channel> {
         use futures_util::StreamExt;
         use librespot_core::dealer::protocol::{Message as DealerMessage, PayloadValue};

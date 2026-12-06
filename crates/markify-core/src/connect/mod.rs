@@ -121,6 +121,13 @@ pub struct Connect {
 }
 
 impl Connect {
+    /// Liked Songs as a context Spotify plays: `spotify:user:<username>:collection`,
+    /// the spelling its own apps send. Spotify refuses a play of
+    /// `spotify:collection:tracks` (HTTP 403, seen live 2026-12-06).
+    pub fn liked_context(&self) -> Option<String> {
+        self.inner.link.username().map(|u| format!("spotify:user:{u}:collection"))
+    }
+
     pub fn start(link: Arc<dyn Link>, options: Options) -> Connect {
         let inner = Arc::new(Inner {
             link,

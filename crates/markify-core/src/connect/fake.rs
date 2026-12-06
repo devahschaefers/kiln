@@ -579,6 +579,10 @@ impl World {
 }
 
 impl Link for FakeSpotify {
+    fn username(&self) -> Option<String> {
+        Some("owner".into())
+    }
+
     fn open(&self) -> Result<Channel> {
         let (tx, rx) = channel();
         self.with(|w| {
