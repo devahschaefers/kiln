@@ -70,11 +70,24 @@ pub fn frame_layout(w: f32, h: f32, zoom: f32, queue_open: bool) -> FrameLayout 
     let (sidebar, queue) = (SIDEBAR * sidebar_zoom, QUEUE_PANEL * queue_zoom);
     let page = |beside: f32| (w - sidebar - beside - 2. * page_x) / zoom;
     let queue_over = queue_open && page(queue) < PAGE_MIN;
-    // Over the page, as a drawer, it may take most of the window
-    let queue_zoom = if queue_over { cap(zoom, QUEUE_PANEL, w * DRAWER_SHARE) } else { queue_zoom };
-    let queue = QUEUE_PANEL * queue_zoom;
+    // Over the page, as a drawer, it's the view: it may take most of the
+    // window's width, and what's in it keeps growing at every step past
+    // that (its rows give way, see `queue_row`)
+    let (queue_zoom, queue) = if queue_over { (zoom, (QUEUE_PANEL * zoom).min(w * DRAWER_SHARE)) } else { (queue_zoom, queue) };
     let content = page(if queue_open && !queue_over { queue } else { 0. });
     FrameLayout { sidebar_zoom, queue_zoom, bar_zoom, sidebar, queue, bar: BAR_HEIGHT * bar_zoom, page_x, queue_over, content }
+}
+
+/// The bar's song (cover, title and artist) and its buttons each keep this
+/// much; the seek line between them gives way first, down to [`BAR_CENTER_MIN`]
+const BAR_SIDE_MIN: f32 = BAR_ART + 14. + 150.;
+const BAR_CENTER: f32 = 520.;
+const BAR_CENTER_MIN: f32 = 280.;
+
+/// How wide the bar's middle (the transport over the seek line) is, in a
+/// bar `bar_w` points wide at its zoom (its padding and gaps taken off)
+pub fn bar_center(bar_w: f32) -> f32 {
+    (bar_w - 2. * 20. - 2. * 24. - 2. * BAR_SIDE_MIN).clamp(BAR_CENTER_MIN, BAR_CENTER)
 }
 
 /// `n` rows `h` zoomed points tall, built one by one, take this many window
@@ -123,7 +136,7 @@ impl Render for MarkifyApp {
             let sidebar = hearth::zoom::scoped(frame.sidebar_zoom, || self.render_sidebar(cx));
             let page = self.render_page(window, cx);
             let mini_t = self.mini_header_t();
-            let queue = self.queue_open.then(|| hearth::zoom::scoped(frame.queue_zoom, || self.render_queue(cx)));
+            let queue = self.queue_open.then(|| hearth::zoom::scoped(frame.queue_zoom, || self.render_queue(frame.queue / frame.queue_zoom, cx)));
             // Where the page would be too narrow beside it, the queue lies
             // over it as a drawer: the page and sidebar dim under it, a click
             // on them closes it, and nothing under it takes the pointer
@@ -960,9 +973,8 @@ impl MarkifyApp {
             .flex_col()
             .items_center()
             .gap(px(6.))
-            .w(px(520.))
-            .flex_shrink(1.)
-            .min_w(px(280.))
+            .w(px(bar_center(f32::from(self.viewport.width) / self.frame().bar_zoom)))
+            .flex_none()
             .child(
                 div()
                     .flex()
@@ -1216,7 +1228,8 @@ impl MarkifyApp {
             .into_any_element()
     }
 
-    fn render_queue(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The queue, `width` zoomed points wide
+    fn render_queue(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let now = self.now.clone();
         let mut children: Vec<AnyElement> = Vec::new();
         children.push(
@@ -1302,22 +1315,6 @@ impl MarkifyApp {
                 }
             }
         }
-        // The keys, pinned under the list while the queue has the keyboard
-        // (a long queue would scroll them out of sight)
-        let footer = (self.area == Area::Queue && !now.upcoming.is_empty()).then(|| {
-            div()
-                .flex_none()
-                .relative()
-                .px(px(20.))
-                .pt(px(10.))
-                .pb(px(14.))
-                .bg(c(PANEL))
-                .flex()
-                .flex_wrap()
-                .gap_x(px(14.))
-                .gap_y(px(4.))
-                .children(["↩ play", "⌥↑/↓ move", "⌫ remove", "⌘Z undo"].map(key_hint))
-        });
         let list = div()
             .id("queue-list")
             .flex_1()
@@ -1332,7 +1329,7 @@ impl MarkifyApp {
         div()
             .id("queue-panel")
             .flex_none()
-            .w(px(QUEUE_PANEL))
+            .w(px(width))
             .h_full()
             // A veil, so the cover's wash runs on under the panel instead of
             // stopping at a hard edge (the bottom, over plain BG, is PANEL)
@@ -1348,8 +1345,7 @@ impl MarkifyApp {
             .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.to_vec(), None, cx)))
             .drag_over::<DraggedCollection>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
             .on_drop(cx.listener(|this, d: &DraggedCollection, _, cx| this.drop_collection_on_queue(d.route.clone(), None, cx)))
-            // The list fades out at its foot (above the keys, or the bar)
-            // instead of being cut
+            // The list fades out at its foot instead of being cut
             .child(
                 div()
                     .relative()
@@ -1368,7 +1364,6 @@ impl MarkifyApp {
                             .bg(linear_gradient(180., linear_color_stop(ca(PANEL, 0.), 0.), linear_color_stop(c(PANEL), 1.))),
                     ),
             )
-            .children(footer)
             .into_any_element()
     }
 
@@ -1861,8 +1856,10 @@ mod frame_tests {
                 let page = w - f.sidebar - 2. * f.page_x - if f.queue_over { 0. } else { f.queue };
                 assert!((page / zoom - f.content).abs() < 0.01 && page > 0., "{at}: page {page}");
                 if f.queue_over {
-                    // A drawer grows with the zoom until it has its share
+                    // A drawer grows with the zoom until it has its share,
+                    // and what's in it at every step after that
                     assert!(f.queue >= last.queue.min(w * 0.85 - 0.01) || !last.queue_over, "{at}: drawer {} after {}", f.queue, last.queue);
+                    assert_eq!(f.queue_zoom, zoom, "{at}: the drawer's contents");
                 }
                 last = f;
             }
@@ -1872,6 +1869,16 @@ mod frame_tests {
         let f = frame_layout(1440., 900., 3.0, false);
         assert_eq!((f.sidebar, f.bar), (288., 108.));
         assert!(f.content > 300.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_bars_seek_line_gives_way_before_the_song() {
+        // A laptop's window: as it always was
+        assert_eq!(bar_center(1440.), BAR_CENTER);
+        // The narrowest: the song and the buttons keep their room
+        let center = bar_center(900.);
+        assert!((BAR_CENTER_MIN..BAR_CENTER).contains(&center));
+        assert!((900. - 2. * 20. - 2. * 24. - center) / 2. >= BAR_SIDE_MIN - 0.01);
     }
 
     #[::core::prelude::v1::test]
