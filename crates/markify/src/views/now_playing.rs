@@ -177,10 +177,20 @@ pub fn art_side(w: f32, h: f32) -> f32 {
     }
 }
 
-/// The zoom Now Playing is drawn at, in a window `window_h` points tall:
-/// as chosen, as far as its column without the cover still fits
-pub fn np_zoom(window_h: f32) -> f32 {
-    hearth::zoom::cap(hearth::zoom::chosen(), BELOW + 2. * MARGIN_MIN, window_h)
+/// Now Playing needs this much width: the transport, and the corner's
+/// buttons clear of the column
+const NP_MIN_W: f32 = 480.;
+
+/// The zoom Now Playing is drawn at, in a window `window_w`×`window_h`
+/// points: as chosen, as far as its column without the cover still fits
+/// the height, and the transport and corner the width
+pub fn np_zoom(window_w: f32, window_h: f32) -> f32 {
+    np_zoom_at(hearth::zoom::chosen(), window_w, window_h)
+}
+
+fn np_zoom_at(zoom: f32, window_w: f32, window_h: f32) -> f32 {
+    use hearth::zoom::cap;
+    cap(zoom, BELOW + 2. * MARGIN_MIN, window_h).min(cap(zoom, NP_MIN_W, window_w))
 }
 
 /// The column's width for a cover `side` across
@@ -571,7 +581,7 @@ impl MarkifyApp {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
                 this.update(cx, |this, cx| {
-                    let zoom = np_zoom(this.viewport.height.into());
+                    let zoom = np_zoom(this.viewport.width.into(), this.viewport.height.into());
                     let (w, h) = (f32::from(this.viewport.width) / zoom, f32::from(this.viewport.height) / zoom);
                     let side = art_side(w, h);
                     let at = point(gpui_kit::px((w / 2. + side * 0.12) * zoom), gpui_kit::px((column_top(h, side, 0.) + side * 0.42) * zoom));
@@ -649,7 +659,7 @@ impl MarkifyApp {
 
     /// The view, drawn over the whole window (None while closed)
     pub fn render_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        hearth::zoom::scoped(np_zoom(self.viewport.height.into()), || self.render_now_playing_at(window, cx))
+        hearth::zoom::scoped(np_zoom(self.viewport.width.into(), self.viewport.height.into()), || self.render_now_playing_at(window, cx))
     }
 
     fn render_now_playing_at(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1225,10 +1235,10 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn the_column_fits_at_every_zoom() {
-        use hearth::zoom::{cap, STEPS};
+        use hearth::zoom::STEPS;
         for (ww, wh) in [(900., 600.), (1440., 900.), (900., 1400.), (2560., 1600.)] {
             for chosen in STEPS {
-                let zoom = cap(chosen, BELOW + 2. * MARGIN_MIN, wh);
+                let zoom = np_zoom_at(chosen, ww, wh);
                 let (w, h) = (ww / zoom, wh / zoom);
                 let at = format!("{ww}×{wh} at {chosen} ({zoom})");
                 let side = art_side(w, h);
@@ -1236,8 +1246,12 @@ mod tests {
                 let top = column_top(h, side, 0.);
                 assert!(top >= MARGIN_MIN - 0.01 && top + side + BELOW <= h - MARGIN_MIN + 0.01, "{at}: {top} + {side}");
                 assert!(column_w(side) <= w - 2. * EDGE_X, "{at}: column {} in {w}", column_w(side));
-                // The full zoom wherever the column fits
-                assert!(zoom == chosen || chosen > 2.0, "{at}");
+                // The transport (about 290 pt) fits across, and the
+                // column clears the corner's buttons
+                assert!(w >= NP_MIN_W - 0.01, "{at}: {w} wide");
+                assert!((w + column_w(side)) / 2. <= w - (CLOSE_RIGHT + CLOSE_SIZE * 2. + 4.), "{at}: the column under the corner");
+                // The full zoom wherever the view fits
+                assert!(zoom == chosen || chosen > 1.5, "{at}");
             }
         }
         // At 100% the cover is as it always was

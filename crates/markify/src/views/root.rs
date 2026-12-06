@@ -112,7 +112,11 @@ impl Render for MarkifyApp {
             let mini_t = self.mini_header_t();
             let queue = self.queue_open.then(|| hearth::zoom::scoped(frame.queue_zoom, || self.render_queue(cx)));
             // Where the page would be too narrow beside it, the queue lies over it
-            let queue = queue.map(|q| if frame.queue_over { div().absolute().top_0().bottom_0().right_0().bg(c(BG)).child(q).into_any_element() } else { q });
+            let queue = queue.map(|q| if frame.queue_over { {
+                    // A drawer over the page: its edge casts a shadow on it
+                    let shadow = BoxShadow { color: hsla(0., 0., 0., 0.5), offset: point(px(-8.), px(0.)), blur_radius: px(32.), spread_radius: px(0.), inset: false };
+                    div().absolute().top_0().bottom_0().right_0().bg(c(BG)).shadow(vec![shadow]).child(q).into_any_element()
+                } } else { q });
             let selection = self.render_selection_bar(cx);
             page_toast_bottom = Some(if selection.is_some() { 16. + 46. + 10. } else { 16. });
             div()

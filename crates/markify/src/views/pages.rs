@@ -435,10 +435,13 @@ impl MarkifyApp {
     /// Compact tiles (art 48, title over subtitle), four to a row: quick
     /// ways back into things
     fn tiles(&mut self, id: &'static str, cards: Vec<Card>, cx: &mut Context<Self>) -> AnyElement {
-        const COLUMNS: usize = 4;
         const GAP: f32 = 12.;
+        // Four across, fewer where four would leave a tile no room for its
+        // title (a narrow page: zoomed in, or the queue open in a small window)
+        const TILE_MIN: f32 = 2. * TILE_PAD + 48. + 12. + 48.;
         let width = self.content_width();
-        let tile_w = ((width - GAP * (COLUMNS as f32 - 1.)) / COLUMNS as f32).floor();
+        let columns = (((width + GAP) / (TILE_MIN + GAP)).floor() as usize).clamp(1, 4);
+        let tile_w = ((width - GAP * (columns as f32 - 1.)) / columns as f32).floor();
         // Wide enough for the hover glyphs beside the title
         let roomy = tile_w >= TILE_ROOMY;
         let mut items: Vec<AnyElement> = Vec::new();
@@ -555,7 +558,7 @@ impl MarkifyApp {
                     .into_any_element(),
             );
         }
-        grid_rows(items, COLUMNS, GAP).into_any_element()
+        grid_rows(items, columns, GAP).into_any_element()
     }
 
     /// A section heading over a shelf or list, with an optional "Show all"
