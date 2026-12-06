@@ -775,6 +775,9 @@ impl MarkifyApp {
         self.artist_more = false;
         self.page_stale = None;
         self.card_cursor = None;
+        // A dwell started on the page we're leaving must not fire: the link
+        // under the pointer is gone, and removal sends no hover-off
+        self.prefetch.focus(None);
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.page_seq += 1;
         let seq = self.page_seq;
