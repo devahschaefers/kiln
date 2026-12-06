@@ -67,6 +67,8 @@ pub struct RowLinks {
     pub artists: Vec<std::ops::Range<usize>>,
     /// Follows the artist link at this index
     pub on_artist: Option<crate::link::OnLink>,
+    /// The pointer moved onto, off or between the artist links
+    pub on_artist_hover: Option<crate::link::OnHoverLink>,
     /// Opens the album (None: the album's name is plain text)
     pub on_album: Option<crate::link::OnLink>,
 }
@@ -219,9 +221,15 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
     let title_color = c(if row.playing { ACCENT } else { STRONG });
     let Marks { title: title_marks, artists: artist_marks, album: album_marks } = row.marks;
     // The artists (META) and album (DIM) brighten to BODY under the pointer
-    let RowLinks { artists: artist_links, on_artist, on_album } = row.links;
+    let RowLinks { artists: artist_links, on_artist, on_artist_hover, on_album } = row.links;
     let artists_text = |text: SharedString, marks: Vec<std::ops::Range<usize>>| match &on_artist {
-        Some(on) => link_text((id.clone(), "artists"), text).marks(marks).links(artist_links.clone(), on.clone()).into_any_element(),
+        Some(on) => {
+            let text = link_text((id.clone(), "artists"), text).marks(marks).links(artist_links.clone(), on.clone());
+            match &on_artist_hover {
+                Some(h) => text.on_hover_link(h.clone()).into_any_element(),
+                None => text.into_any_element(),
+            }
+        }
         None => marked_text(text, marks),
     };
     let title_line = div()

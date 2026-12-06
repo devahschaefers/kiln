@@ -221,6 +221,10 @@ pub struct MarkifyApp {
     pub card_scroll: std::rc::Rc<std::cell::Cell<bool>>,
     pub page: Page,
     page_seq: u64,
+    /// Artist pages fetched lately (Back draws them at once)
+    pub artist_pages: crate::prefetch::ArtistPages,
+    /// The artist page fetched ahead of a click
+    pub prefetch: crate::prefetch::Prefetch,
     /// Selection in the page's track list
     pub sel: Selection,
     /// Selection in the queue panel (indices into `now.upcoming`)
@@ -381,6 +385,8 @@ impl MarkifyApp {
             card_scroll: Default::default(),
             page: Page::Static,
             page_seq: 0,
+            artist_pages: Default::default(),
+            prefetch: Default::default(),
             sel: Selection::default(),
             queue_sel: Selection::default(),
             area: Area::Page,
@@ -769,6 +775,9 @@ impl MarkifyApp {
         self.artist_more = false;
         self.page_stale = None;
         self.card_cursor = None;
+        // A dwell started on the page we're leaving must not fire: the link
+        // under the pointer is gone, and removal sends no hover-off
+        self.prefetch.focus(None);
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.page_seq += 1;
         let seq = self.page_seq;
@@ -781,6 +790,23 @@ impl MarkifyApp {
             Artist(ArtistPage),
             ArtistLiked(Artist),
         }
+        // An artist page fetched lately draws at once; one being fetched
+        // ahead (the pointer rested on its link) is waited for, not asked
+        // for again
+        if let Route::Artist(uri) = &self.route {
+            if let Some(page) = self.artist_pages.get(uri, std::time::Instant::now()) {
+                log::debug!("[page] {uri}: fetched lately");
+                self.show_artist(page, cx);
+                return;
+            }
+            if self.prefetch.in_flight() == Some(uri.as_str()) {
+                log::debug!("[page] {uri}: waiting for its prefetch");
+                self.page = Page::Loading;
+                self.prefetch.adopt = Some(seq);
+                cx.notify();
+                return;
+            }
+        }
         // The liked songs' artist is often at hand (their page was just
         // open, or they're followed): no load
         if let Route::ArtistLiked(uri) = &self.route {
@@ -788,7 +814,8 @@ impl MarkifyApp {
                 Page::Artist(a) if &a.artist.uri == uri => Some(a.artist.clone()),
                 Page::ArtistLiked(a) if &a.uri == uri => Some((**a).clone()),
                 _ => self.library.artists.iter().find(|a| &a.uri == uri).cloned(),
-            };
+            }
+            .or_else(|| self.artist_pages.get(uri, std::time::Instant::now()).map(|p| p.artist.clone()));
             if let Some(a) = known {
                 self.page = Page::ArtistLiked(Rc::new(a));
                 // ⌘J's song, as a loaded page applies it
@@ -816,7 +843,10 @@ impl MarkifyApp {
                     }
                 }))
             }
-            Route::Artist(uri) => Some(cx.background_executor().spawn(async move { source.artist(&uri).map(Loaded::Artist) })),
+            Route::Artist(uri) => {
+                log::debug!("[page] {uri}: loading");
+                Some(cx.background_executor().spawn(async move { source.artist(&uri).map(Loaded::Artist) }))
+            }
             Route::ArtistLiked(uri) => Some(cx.background_executor().spawn(async move { source.artist(&uri).map(|p| Loaded::ArtistLiked(p.artist)) })),
         };
         match load {
@@ -842,9 +872,7 @@ impl MarkifyApp {
                                 Loaded::ArtistLiked(_) => None,
                             };
                             if let Some((route, title, kind, art)) = visit {
-                                this.visited.retain(|v| v.0 != route);
-                                this.visited.insert(0, (route, title, kind, art));
-                                this.visited.truncate(8);
+                                this.visit(route, title, kind, art);
                             }
                         }
                         this.page = match result {
@@ -865,7 +893,11 @@ impl MarkifyApp {
                                 this.page_stale = Some(why);
                                 Page::Playlist(Rc::new(p))
                             }
-                            Ok(Loaded::Artist(a)) => Page::Artist(Rc::new(a)),
+                            Ok(Loaded::Artist(a)) => {
+                                let a = Rc::new(a);
+                                this.artist_pages.put(a.clone(), std::time::Instant::now());
+                                Page::Artist(a)
+                            }
                             Ok(Loaded::ArtistLiked(a)) => Page::ArtistLiked(Rc::new(a)),
                             Err(e) => {
                                 log::warn!("page: {e:#}");
@@ -880,6 +912,113 @@ impl MarkifyApp {
             }
         }
         cx.notify();
+    }
+
+    /// ⌘K's Recent: a page just opened goes first
+    fn visit(&mut self, route: Route, title: String, kind: &'static str, art: Art) {
+        self.visited.retain(|v| v.0 != route);
+        self.visited.insert(0, (route, title, kind, art));
+        self.visited.truncate(8);
+    }
+
+    /// An artist page that's at hand, on screen now
+    fn show_artist(&mut self, page: Rc<ArtistPage>, cx: &mut Context<Self>) {
+        let a = &page.artist;
+        self.visit(Route::Artist(a.uri.clone()), a.name.clone(), "Artist", a.art.clone());
+        self.page = Page::Artist(page);
+        self.apply_reveal();
+        cx.notify();
+    }
+
+    /// The pointer moved onto (`on`) or off an artist's name or card: their
+    /// page is fetched if it rests there (see `prefetch`)
+    pub fn artist_hover(&mut self, uri: &str, on: bool, cx: &mut Context<Self>) {
+        if self.prefetch.hover(uri, on) {
+            self.dwell(uri.to_string(), cx);
+        }
+    }
+
+    /// The keyboard's card moved: an artist's page is fetched if it rests there
+    pub fn card_focused(&mut self, cx: &mut Context<Self>) {
+        let artist = match self.card_cursor.and_then(|k| self.cards.get(k)) {
+            Some(crate::views::pages::CardTarget::Page(Route::Artist(uri))) => Some(uri.clone()),
+            _ => None,
+        };
+        if self.prefetch.focus(artist.as_deref()) {
+            if let Some(uri) = artist {
+                self.dwell(uri, cx);
+            }
+        }
+    }
+
+    fn dwell(&mut self, uri: String, cx: &mut Context<Self>) {
+        if self.route == Route::Artist(uri.clone()) || self.artist_pages.get(&uri, std::time::Instant::now()).is_some() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::prefetch::DWELL).await;
+            this.update(cx, |this, cx| this.start_prefetch(uri, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn start_prefetch(&mut self, uri: String, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        if self.route == Route::Artist(uri.clone()) || self.artist_pages.get(&uri, now).is_some() || !self.prefetch.may_start(&uri, now) {
+            return;
+        }
+        log::debug!("[prefetch] {uri}: fetching");
+        let source = self.source.clone();
+        let task = cx.background_executor().spawn({
+            let uri = uri.clone();
+            async move { source.artist(&uri) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| this.prefetched(uri, result, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn prefetched(&mut self, uri: String, result: anyhow::Result<ArtistPage>, cx: &mut Context<Self>) {
+        self.prefetch.finished();
+        // The page opened while this ran, and still waits for it
+        let adopted = self.prefetch.adopt.take().is_some_and(|seq| seq == self.page_seq && self.route == Route::Artist(uri.clone()));
+        match result {
+            Ok(page) => {
+                let page = Rc::new(page);
+                self.artist_pages.put(page.clone(), std::time::Instant::now());
+                self.warm_covers(&page);
+                log::debug!("[prefetch] {uri}: ready{}", if adopted { ", showing it" } else { "" });
+                if adopted {
+                    self.show_artist(page, cx);
+                }
+            }
+            Err(e) => {
+                log::debug!("[prefetch] {uri}: {e:#}");
+                // The page's own load, with its error page if it fails too
+                if adopted {
+                    self.open_route(cx);
+                }
+            }
+        }
+    }
+
+    /// Ask for the covers an artist page shows first (its picture, the
+    /// first songs', the first row of releases), so they're decoded by the
+    /// time it opens
+    fn warm_covers(&self, page: &ArtistPage) {
+        let Some(fetch) = self.art.fetch.clone() else { return };
+        let (columns, card) = self.card_art();
+        let first: Vec<(&Art, f32)> = std::iter::once((&page.artist.art, crate::views::pages::HEADER))
+            .chain(page.top_tracks.iter().take(5).map(|t| (&t.album.art, hearth::theme::ROW_ART)))
+            .chain(page.albums.iter().chain(&page.singles).take(columns).map(|a| (&a.art, card)))
+            .collect();
+        for (art, size) in first {
+            if matches!(art, Art::Urls(_)) {
+                fetch(art, art::bucket(size), Box::new(|_| {}));
+            }
+        }
     }
 
     /// Search Spotify's catalog (the Search page)

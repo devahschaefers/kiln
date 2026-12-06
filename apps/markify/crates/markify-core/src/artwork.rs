@@ -21,7 +21,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Downloads in flight at once
-const PARALLEL: usize = 4;
+const PARALLEL: usize = 8;
 /// One image's whole request
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// Covers are well under this
@@ -218,7 +218,7 @@ impl Artwork {
     }
 }
 
-fn fetch_http(url: &str) -> Option<Vec<u8>> {
+pub fn fetch_http(url: &str) -> Option<Vec<u8>> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).build().into());
     let mut res = agent.get(url).call().ok()?;
