@@ -51,6 +51,7 @@ fn main() {
         })
         .detach();
 
+        dev::apply_zoom();
         let (w, h) = dev::window_size();
         let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
         let options = WindowOptions {
