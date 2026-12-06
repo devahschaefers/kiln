@@ -907,7 +907,7 @@ impl MarkifyApp {
     /// card, opened beside it, with its first entry picked
     fn open_menu_by_key(&mut self, cx: &mut Context<Self>) {
         let b = self.key_anchor.get();
-        let at = point(b.origin.x + px(48.), b.origin.y + b.size.height - px(4.));
+        let at = point(b.origin.x + hearth::px(48.), b.origin.y + b.size.height - hearth::px(4.));
         let on_queue = self.area == Area::Queue && self.queue_open;
         let target = menu_target(on_queue, self.queue_sel.cursor, self.sel.cursor, self.page_track_count(), self.card_cursor.filter(|_| !self.rows_hold_keys()));
         match target {

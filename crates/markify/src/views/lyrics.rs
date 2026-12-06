@@ -1454,7 +1454,7 @@ impl Render for LyricsView {
         // through the song is
         let hairline = self.track.as_ref().filter(|_| self.has_page()).map(|track| {
             let done = (self.clock.position(now) / track.duration_ms.max(1) as f64).clamp(0.0, 1.0) as f32;
-            div().absolute().left_0().bottom_0().h(px(2.)).w(area.width * done).bg(white(0.35 * (1.0 - self.bar_opacity())))
+            div().absolute().left_0().bottom_0().h(px(2. * chrome_zoom())).w(area.width * done).bg(white(0.35 * (1.0 - self.bar_opacity())))
         });
         // Arriving: the page comes up out of the app's own ground
         let veil = (appear < 1.0).then(|| div().absolute().inset_0().bg(c(BG)).opacity(1.0 - ease_out_cubic(appear)));

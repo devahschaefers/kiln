@@ -153,9 +153,39 @@ pub(crate) fn close_button(id: &'static str) -> Stateful<Div> {
         .child(svg().path("icons/minimize.svg").size(px(16.)).text_color(c(BRIGHT)))
 }
 
-/// The cover's side for a window of `w`×`h` points
+/// The column keeps at least this margin above and below it
+const MARGIN_MIN: f32 = 40.;
+/// A cover smaller than this isn't shown at all
+const COVER_MIN: f32 = 96.;
+/// The column is at least this wide, cover or not (the transport's room;
+/// the cover is never narrower at 100%)
+const COLUMN_MIN: f32 = 216.;
+
+/// The cover's side for a window of `w`×`h` points. Where the window is
+/// too short for the column with a 160 pt cover (zoomed far in), the cover
+/// gives way, and goes (0) once it would be a thumbnail.
 pub fn art_side(w: f32, h: f32) -> f32 {
-    (h - BELOW - 2. * MARGIN_Y).min(w * 0.4).clamp(160., 620.)
+    let side = (h - BELOW - 2. * MARGIN_Y).min(w * 0.4).clamp(160., 620.);
+    if side + BELOW <= h - 2. * MARGIN_MIN {
+        return side;
+    }
+    let side = (h - BELOW - 2. * MARGIN_MIN).min(w * 0.4);
+    if side >= COVER_MIN {
+        side.floor()
+    } else {
+        0.
+    }
+}
+
+/// The zoom Now Playing is drawn at, in a window `window_h` points tall:
+/// as chosen, as far as its column without the cover still fits
+pub fn np_zoom(window_h: f32) -> f32 {
+    hearth::zoom::cap(hearth::zoom::chosen(), BELOW + 2. * MARGIN_MIN, window_h)
+}
+
+/// The column's width for a cover `side` across
+pub fn column_w(side: f32) -> f32 {
+    side.max(COLUMN_MIN)
 }
 
 /// Where the column's top sits: centred with its controls, or (in ambient)
@@ -169,6 +199,9 @@ pub fn column_top(h: f32, side: f32, amb: f32) -> f32 {
 /// How much the cover grows in ambient (it settles back when the controls
 /// return): a little more room on taller windows, at most 44 pt
 pub fn ambient_grow(h: f32, side: f32) -> f32 {
+    if side <= 0. {
+        return 0.;
+    }
     ((h - side - 160.).max(0.) * 0.14).clamp(0., 44.).floor()
 }
 
@@ -538,7 +571,7 @@ impl MarkifyApp {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
                 this.update(cx, |this, cx| {
-                    let zoom = hearth::zoom::zoom();
+                    let zoom = np_zoom(this.viewport.height.into());
                     let (w, h) = (f32::from(this.viewport.width) / zoom, f32::from(this.viewport.height) / zoom);
                     let side = art_side(w, h);
                     let at = point(gpui_kit::px((w / 2. + side * 0.12) * zoom), gpui_kit::px((column_top(h, side, 0.) + side * 0.42) * zoom));
@@ -616,6 +649,10 @@ impl MarkifyApp {
 
     /// The view, drawn over the whole window (None while closed)
     pub fn render_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        hearth::zoom::scoped(np_zoom(self.viewport.height.into()), || self.render_now_playing_at(window, cx))
+    }
+
+    fn render_now_playing_at(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = Instant::now();
         // Closed by navigation (no window then): hand the keys back to the root
         if let Some(f) = state(cx).focus.clone() {
@@ -777,7 +814,8 @@ impl MarkifyApp {
         let side = side + ambient_grow(h, side) * a;
         let rise = (1. - ease_out(shown)) * 18.;
         let top = column_top(h, side, a) + rise;
-        let left = (w - side) / 2.;
+        let col_w = column_w(side);
+        let left = (w - col_w) / 2.;
 
         let cover = {
             let radius = px(art_radius(side));
@@ -960,10 +998,10 @@ impl MarkifyApp {
             .absolute()
             .left(px(left))
             .top(px(top))
-            .w(px(side))
+            .w(px(col_w))
             .flex()
             .flex_col()
-            .child(cover)
+            .when(side > 0., |d| d.child(cover))
             .child(title)
             .children(subtitle)
             .children(resume)
@@ -984,7 +1022,9 @@ impl MarkifyApp {
             );
 
         // Top left: where the music comes from
-        let from = self.np_context_name().map(|(name, route)| {
+        // (Left out where the column leaves it no room)
+        let from_w = (w - col_w) / 2. - EDGE_X - 24.;
+        let from = self.np_context_name().filter(|_| from_w >= 80.).map(|(name, route)| {
             div()
                 .absolute()
                 .left(px(EDGE_X))
@@ -992,7 +1032,7 @@ impl MarkifyApp {
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .max_w(px(((w - side) / 2. - EDGE_X - 24.).max(120.)))
+                .max_w(px(from_w))
                 .child(div().text_size(px(12.)).text_color(c(META)).child("Playing from"))
                 .child(
                     div()
@@ -1032,7 +1072,7 @@ impl MarkifyApp {
         // Bottom right: the next three, quieter as they go
         let next: Vec<Track> = now_state.upcoming.iter().take(3).cloned().collect();
         let peek_w = 260.;
-        let peek = (!next.is_empty() && w >= side + 2. * (peek_w + EDGE_X)).then(|| {
+        let peek = (!next.is_empty() && w >= col_w + 2. * (peek_w + EDGE_X)).then(|| {
             let mut rows: Vec<AnyElement> = Vec::new();
             for (i, t) in next.into_iter().enumerate() {
                 let (image, color) = self.cover(&t.album.art, 36., cx);
@@ -1172,6 +1212,7 @@ mod tests {
         for (w, h) in [(1440., 900.), (1200., 800.), (960., 640.), (2560., 1440.), (800., 1200.)] {
             let side = art_side(w, h);
             assert!((160. ..=620.).contains(&side));
+            assert_eq!(column_w(side), side);
             assert!(side <= w * 0.4 + 0.5, "{w}x{h}: {side}");
             let top = column_top(h, side, 0.);
             if h >= 640. {
@@ -1180,6 +1221,30 @@ mod tests {
                 assert!(top + side + BELOW <= h - 40., "{w}x{h}");
             }
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_column_fits_at_every_zoom() {
+        use hearth::zoom::{cap, STEPS};
+        for (ww, wh) in [(900., 600.), (1440., 900.), (900., 1400.), (2560., 1600.)] {
+            for chosen in STEPS {
+                let zoom = cap(chosen, BELOW + 2. * MARGIN_MIN, wh);
+                let (w, h) = (ww / zoom, wh / zoom);
+                let at = format!("{ww}×{wh} at {chosen} ({zoom})");
+                let side = art_side(w, h);
+                assert!(side == 0. || side >= COVER_MIN, "{at}: a {side} pt cover");
+                let top = column_top(h, side, 0.);
+                assert!(top >= MARGIN_MIN - 0.01 && top + side + BELOW <= h - MARGIN_MIN + 0.01, "{at}: {top} + {side}");
+                assert!(column_w(side) <= w - 2. * EDGE_X, "{at}: column {} in {w}", column_w(side));
+                // The full zoom wherever the column fits
+                assert!(zoom == chosen || chosen > 2.0, "{at}");
+            }
+        }
+        // At 100% the cover is as it always was
+        assert_eq!(art_side(900., 600.), 216.);
+        // Zoomed into a short window, it gives way, then goes
+        assert_eq!(art_side(480., 300.), 0.);
+        assert!((COVER_MIN..160.).contains(&art_side(640., 400.)));
     }
 
     #[::core::prelude::v1::test]
