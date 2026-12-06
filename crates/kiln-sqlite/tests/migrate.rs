@@ -62,7 +62,8 @@ fn up_to_date_never_takes_the_write_lock() {
 #[test]
 fn threads_opening_a_new_file_at_once() {
     for round in 0..10 {
-        let db = TempDb::new(&format!("c{round}.sqlite3"));
+        // NVMe target dir, not $TMPDIR (which can be a slow disk): see verify-net-sqlite finding 1
+        let db = TempDb::new_in(env!("CARGO_TARGET_TMPDIR"), &format!("c{round}.sqlite3"));
         let barrier = Arc::new(Barrier::new(8));
         let handles: Vec<_> = (0..8)
             .map(|_| {
