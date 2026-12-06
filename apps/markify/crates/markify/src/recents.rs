@@ -225,10 +225,10 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 ///   writes the owner's file (`recents:seed` fills them)
 /// - `~/Library/Application Support/markify/recent-searches.json`
 pub fn store_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("MARKIFY_RECENTS_FILE").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p));
+    if let Some(p) = kiln_core::env::path("MARKIFY_RECENTS_FILE") {
+        return Some(p);
     }
-    let no_sync = std::env::var("MARKIFY_NO_SYNC").is_ok_and(|v| !v.is_empty() && v != "0");
+    let no_sync = kiln_core::env::flag("MARKIFY_NO_SYNC");
     if no_sync || crate::session::fixture_requested() || crate::dev::shot_requested() || crate::dev::open_request().is_some() {
         return None;
     }

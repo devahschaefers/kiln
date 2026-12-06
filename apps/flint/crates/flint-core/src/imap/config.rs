@@ -83,7 +83,7 @@ impl ImapConfig {
         if !cfg!(debug_assertions) {
             return self;
         }
-        let Some(spec) = std::env::var("FLINT_IMAP_OVERRIDE").ok().filter(|s| !s.is_empty()) else { return self };
+        let Some(spec) = kiln_core::env::non_empty("FLINT_IMAP_OVERRIDE") else { return self };
         let parts: Vec<&str> = spec.split(':').collect();
         if let [host, imap, smtp] = parts[..] {
             if let (Ok(imap), Ok(smtp)) = (imap.parse(), smtp.parse()) {

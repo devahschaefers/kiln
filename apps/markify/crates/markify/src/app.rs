@@ -1450,7 +1450,7 @@ impl MarkifyApp {
     /// library never reaches Spotify, so it syncs either way.
     pub fn start_sync(&mut self, cx: &mut Context<Self>) {
         let Some(mirror) = self.mirror.clone() else { return };
-        let no_sync = std::env::var("MARKIFY_NO_SYNC").is_ok_and(|v| !v.is_empty() && v != "0");
+        let no_sync = kiln_core::env::flag("MARKIFY_NO_SYNC");
         if self.sync.is_some() || (no_sync && matches!(self.mode, Mode::Live)) {
             return;
         }

@@ -115,7 +115,7 @@ impl PlayerKind {
 }
 
 fn env_set(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty() && v != "0")
+    kiln_core::env::value(name)
 }
 
 pub fn fixture_requested() -> bool {

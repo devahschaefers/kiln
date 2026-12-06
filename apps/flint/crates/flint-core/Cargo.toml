@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# Kiln's shared plumbing (env, dirs, atomic writes, time)
+kiln-core = { path = "../../../../crates/kiln-core" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

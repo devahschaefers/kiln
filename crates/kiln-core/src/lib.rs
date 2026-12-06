@@ -4,4 +4,5 @@
 //! selection in a list. Nothing here holds an app's look or knows about an app.
 
 pub mod color;
+pub mod env;
 pub mod selection;
