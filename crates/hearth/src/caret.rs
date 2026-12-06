@@ -26,10 +26,20 @@ use gpui_kit::base::Theme;
 use gpui_kit::base::input::{CursorBlink, InputEditorStyle, InputEvent, InputState};
 use gpui_kit::*;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// The caret's width in points, before zoom
 pub const CARET_WIDTH: f32 = 2.;
+
+static ANY_WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// Draw focused carets in windows that aren't the active one too. For
+/// screenshot runs: a window on a bare X server (no window manager) is never
+/// activated, and macOS-style fields hide their caret in inactive windows.
+pub fn show_in_inactive_windows(show: bool) {
+    ANY_WINDOW.store(show, Ordering::Relaxed);
+}
 
 pub struct Caret {
     input: Entity<InputState>,
@@ -145,7 +155,7 @@ impl Render for Caret {
         canvas(
             |_, _, _| {},
             move |_, _, window, cx| {
-                if !shown || !window.is_window_active() {
+                if !shown || !(window.is_window_active() || ANY_WINDOW.load(Ordering::Relaxed)) {
                     return;
                 }
                 let state = input.read(cx);
@@ -181,7 +191,9 @@ fn snap(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Not `super::*`: GPUI's `test` attribute would shadow the standard one
+    use super::{blink_phase, CursorBlink};
+    use std::time::Duration;
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
 

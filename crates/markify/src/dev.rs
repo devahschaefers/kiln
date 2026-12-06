@@ -20,9 +20,10 @@
 //!   `MARKIFY_FIXTURE_DELAY` / `MARKIFY_FIXTURE_PAGE_DELAY`).
 //! - `MARKIFY_SIZE=<w>x<h>` sizes the window (default 1440×900).
 //! - `MARKIFY_HOUR=<0..23>` fixes Home's greeting (for stable screenshots).
-//! - Text carets hold still (shown, no blink) whenever `MARKIFY_SHOT` or
-//!   `MARKIFY_OPEN` is set, so a frame always has them. `MARKIFY_BLINK=1`
-//!   keeps them blinking.
+//! - Whenever `MARKIFY_SHOT` or `MARKIFY_OPEN` is set, a focused field's
+//!   caret shows even in a window that isn't active (as on a bare X server)
+//!   and holds still instead of blinking, so a frame always has it.
+//!   `MARKIFY_BLINK=1` keeps the blink.
 
 use crate::app::*;
 use crate::interact::*;

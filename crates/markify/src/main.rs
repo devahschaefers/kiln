@@ -31,6 +31,10 @@ fn main() {
 
     gpui_kit::application().with_assets(hearth::assets::Assets).run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        // Dev runs: carets a capture can always see
+        if dev::shot_requested() || dev::open_request().is_some() {
+            hearth::caret::show_in_inactive_windows(true);
+        }
         if dev::still_caret() {
             gpui_kit::base::Theme::global_mut(cx).cursor_blink = gpui_kit::base::input::CursorBlink::steady();
         }
