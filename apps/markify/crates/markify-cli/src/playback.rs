@@ -219,6 +219,7 @@ fn setup(new_key: bool) -> Result<()> {
                     tap_log.lock().unwrap().push(e.clone());
                 })),
                 sign_in_grace_ms: markify_core::soloist::tracker::SIGN_IN_GRACE_MS,
+                device_id: None,
             };
             Box::new(SoloistBackend::new(options, sink))
         },

@@ -1,16 +1,20 @@
-//! Spotify Soloist as Markify's playback engine.
+//! Spotify Soloist as Markify's speaker.
 //!
 //! [Soloist](https://developer.spotify.com/documentation/soloist) is
-//! Spotify's official headless Spotify Connect client. Markify keeps its own
-//! UI, library and queue; Soloist does the audio. It runs as a child process
-//! with a private data directory, takes commands over its local WebSocket
-//! API, and is paired once by choosing it in a Spotify app's device picker.
+//! Spotify's official headless Spotify Connect client. It runs as a child
+//! process with a private data directory, talks over a local WebSocket API,
+//! and is paired once by choosing it in a Spotify app's device picker.
+//! Markify plays on it through Spotify Connect ([`crate::connect`]); the
+//! local WebSocket only carries its volume, its sign-in state and "ready",
+//! and its log gives its Connect device id.
 //!
 //! * [`protocol`]: the WebSocket messages.
-//! * [`tracker`]: Soloist's events ↔ Markify's player (pure, tested offline).
+//! * [`tracker`]: Soloist's events ↔ Markify (pure, tested offline).
 //! * [`process`]: finding, starting and supervising the binary.
 //! * [`client`]: the WebSocket connection.
-//! * [`backend`]: [`crate::player::Backend`] over all of it.
+//! * [`speaker`]: what the app uses: status and volume, nothing else.
+//! * [`backend`]: [`crate::player::Backend`] over one track at a time, for
+//!   the CLI's hand checks.
 //!
 //! The API key lives in the macOS Keychain ([`keychain`]) and is handed to
 //! Soloist over stdin (`soloist setup-api-key`), never on a command line.
@@ -24,6 +28,7 @@ pub mod keychain;
 pub mod mock;
 pub mod process;
 pub mod protocol;
+pub mod speaker;
 pub mod tracker;
 
 #[cfg(test)]

@@ -109,6 +109,9 @@ pub enum Event {
         is_active: bool,
         #[serde(default)]
         device_name: String,
+        /// Soloist's Spotify Connect device id, if it says (not documented)
+        #[serde(default)]
+        device_id: Option<String>,
     },
     PlaybackState {
         #[serde(default)]
@@ -143,6 +146,8 @@ pub enum Event {
         is_active: bool,
         #[serde(default)]
         device_name: String,
+        #[serde(default)]
+        device_id: Option<String>,
     },
     ContextChanged {
         #[serde(default)]
@@ -268,7 +273,18 @@ mod tests {
         let e =
             Event::parse(r#"{"type":"auth_state","logged_in":true,"is_active":true,"device_name":"Kitchen speaker"}"#)
                 .unwrap();
-        assert_eq!(e, Event::AuthState { logged_in: true, is_active: true, device_name: "Kitchen speaker".into() });
+        assert_eq!(
+            e,
+            Event::AuthState {
+                logged_in: true,
+                is_active: true,
+                device_name: "Kitchen speaker".into(),
+                device_id: None
+            }
+        );
+        // A device id, should Soloist send one
+        let e = Event::parse(r#"{"type":"auth_state","logged_in":true,"device_id":"ab12"}"#).unwrap();
+        assert!(matches!(e, Event::AuthState { device_id: Some(id), .. } if id == "ab12"));
         let e = Event::parse(
             r#"{"type":"playback_state","status":"playing",
                 "item":{"uri":"spotify:track:2JRo0gjbX4GrCqBYdRohoo","entity_type":"track",

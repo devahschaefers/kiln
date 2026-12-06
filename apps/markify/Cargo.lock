@@ -4505,6 +4505,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "env_logger",
+ "futures-util",
  "http",
  "http-body-util",
  "image",

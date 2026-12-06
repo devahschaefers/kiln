@@ -1,15 +1,17 @@
 //! [`Backend`] over Soloist: the supervisor keeps the process running, a
 //! link thread keeps the WebSocket connected (reconnecting after restarts),
-//! and the [`Tracker`] translates both ways.
+//! and the [`Tracker`] translates both ways. One track at a time: the
+//! CLI's hand checks use it; the app plays through Spotify Connect and uses
+//! [`super::speaker::Speaker`].
 //!
 //! Silent by default: unless [`SoloistOptions::silent`] is off (the app sets
 //! it from `MARKIFY_AUDIO=1`), Soloist starts at volume 0 and every volume
 //! change is held at 0.
 //!
-//! **Drop the backend when the app quits** (the player worker does when
-//! it gets `Command::Shutdown`): dropping it stops Soloist. If Markify
-//! crashes instead, Soloist keeps running until the next start, which
-//! finds it by its pid file and stops it before starting a new one.
+//! **Drop the backend when done** (the player worker does when it gets
+//! `Command::Shutdown`): dropping it stops Soloist. If Markify crashes
+//! instead, Soloist keeps running until the next start, which finds it by
+//! its pid file and stops it before starting a new one.
 
 use super::process::{Health, ProcessConfig, Supervisor};
 use super::protocol::Cmd;
@@ -19,7 +21,7 @@ use crate::model::Track;
 use crate::player::{Backend, BackendEvent, EventSink};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// Where to find Soloist's WebSocket
@@ -41,6 +43,9 @@ pub struct SoloistOptions {
     /// How long Soloist may say it's signed out before Markify believes it
     /// (it says so while restoring its session)
     pub sign_in_grace_ms: f64,
+    /// Soloist's Connect device id when something else runs it
+    /// ([`Endpoint::Port`]); a supervised Soloist's comes from its log
+    pub device_id: Option<String>,
 }
 
 impl SoloistOptions {
@@ -52,17 +57,25 @@ impl SoloistOptions {
             volume: 0.0,
             tap: None,
             sign_in_grace_ms: super::tracker::SIGN_IN_GRACE_MS,
+            device_id: None,
         }
     }
 }
 
-struct Shared {
+pub(super) type OnChange = Arc<dyn Fn() + Send + Sync>;
+
+/// The tracker and the WebSocket link, shared by the link thread and its
+/// owner ([`SoloistBackend`] or the speaker)
+pub(super) struct Shared {
     tracker: Mutex<Tracker>,
     out: Mutex<Option<Sender<Cmd>>>,
     sink: EventSink,
     tap: Option<EventTap>,
     stop: AtomicBool,
-    supervisor: Option<Supervisor>,
+    pub(super) supervisor: Option<Supervisor>,
+    pub(super) silent: bool,
+    pub(super) device_id: Option<String>,
+    on_change: Option<OnChange>,
     /// Noted that Soloist signed in (for the setup status)
     paired_noted: AtomicBool,
 }
@@ -70,6 +83,42 @@ struct Shared {
 type Step<T> = (Vec<BackendEvent>, Vec<Cmd>, T);
 
 impl Shared {
+    /// Set up the tracker from `options` and start the link thread
+    pub(super) fn start(options: SoloistOptions, sink: EventSink, on_change: Option<OnChange>) -> Arc<Shared> {
+        let mut tracker = Tracker::new();
+        tracker.set_sign_in_grace(options.sign_in_grace_ms);
+        if options.silent {
+            tracker.hold_volume_at_zero();
+        }
+        tracker.set_volume(if options.silent { 0.0 } else { options.volume });
+        let (supervisor, port) = match options.endpoint {
+            Endpoint::Supervised(s) => (Some(s), None),
+            Endpoint::Port(p) => (None, Some(p)),
+        };
+        let shared = Arc::new(Shared {
+            tracker: Mutex::new(tracker),
+            out: Mutex::new(None),
+            sink,
+            tap: options.tap,
+            stop: AtomicBool::new(false),
+            supervisor,
+            silent: options.silent,
+            device_id: options.device_id,
+            on_change,
+            paired_noted: AtomicBool::new(false),
+        });
+        let link = shared.clone();
+        std::thread::Builder::new()
+            .name("markify-soloist-link".into())
+            .spawn(move || run_link(link, port))
+            .expect("spawn the Soloist link");
+        shared
+    }
+
+    pub(super) fn tracker(&self) -> MutexGuard<'_, Tracker> {
+        self.tracker.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn send(&self, cmds: Vec<Cmd>) {
         if cmds.is_empty() {
             return;
@@ -90,22 +139,29 @@ impl Shared {
         }
     }
 
-    fn connected(&self) -> bool {
+    pub(super) fn changed(&self) {
+        if let Some(f) = &self.on_change {
+            f();
+        }
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn connected(&self) -> bool {
         self.out.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
-    /// Why nothing can play right now, if Soloist itself is the problem
-    fn health_problem(&self) -> Option<String> {
+    /// Why nothing can play right now, if Soloist itself is stuck
+    pub(super) fn health_problem(&self) -> Option<String> {
         let h = self.supervisor.as_ref()?.health();
-        (!matches!(h, Health::Running { .. })).then(|| h.message())
+        h.is_stuck().then(|| h.message())
     }
 
     /// Run the tracker, then send and report what it says
-    fn with<T>(&self, f: impl FnOnce(&mut Tracker) -> Step<T>) -> T {
-        let (events, cmds, value) = {
-            let mut t = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-            f(&mut t)
-        };
+    pub(super) fn with<T>(&self, f: impl FnOnce(&mut Tracker) -> Step<T>) -> T {
+        let (events, cmds, value) = f(&mut self.tracker());
         self.send(cmds);
         self.emit(self.explain(events));
         value
@@ -115,8 +171,7 @@ impl Shared {
     /// While Soloist can't start at all (no key, expired), say why instead
     /// of waiting quietly.
     fn explain(&self, mut events: Vec<BackendEvent>) -> Vec<BackendEvent> {
-        let held = self.tracker.lock().unwrap_or_else(|e| e.into_inner()).held();
-        if held && !self.connected() && self.stuck() {
+        if self.tracker().held() && !self.connected() {
             if let Some(problem) = self.health_problem() {
                 events.push(BackendEvent::Error(problem));
             }
@@ -124,50 +179,19 @@ impl Shared {
         events
     }
 
-    fn stuck(&self) -> bool {
-        self.supervisor.as_ref().is_some_and(|s| s.health().is_stuck())
-    }
-}
-
-pub struct SoloistBackend {
-    shared: Arc<Shared>,
-    silent: bool,
-}
-
-impl SoloistBackend {
-    pub fn new(options: SoloistOptions, sink: EventSink) -> SoloistBackend {
-        let mut tracker = Tracker::new();
-        tracker.set_sign_in_grace(options.sign_in_grace_ms);
-        if options.silent {
-            tracker.hold_volume_at_zero();
+    /// Stop the link and Soloist
+    pub(super) fn shut_down(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(s) = &self.supervisor {
+            s.shutdown();
         }
-        tracker.set_volume(if options.silent { 0.0 } else { options.volume });
-        let (supervisor, port) = match options.endpoint {
-            Endpoint::Supervised(s) => (Some(s), None),
-            Endpoint::Port(p) => (None, Some(p)),
-        };
-        let shared = Arc::new(Shared {
-            tracker: Mutex::new(tracker),
-            out: Mutex::new(None),
-            sink,
-            tap: options.tap,
-            stop: AtomicBool::new(false),
-            supervisor,
-            paired_noted: AtomicBool::new(false),
-        });
-        let link = shared.clone();
-        std::thread::Builder::new()
-            .name("markify-soloist-link".into())
-            .spawn(move || run_link(link, port))
-            .expect("spawn the Soloist link");
-        SoloistBackend { shared, silent: options.silent }
     }
 }
 
-/// Keep a connection to Soloist open for as long as the backend lives
+/// Keep a connection to Soloist open until `stop`
 fn run_link(shared: Arc<Shared>, fixed_port: Option<u16>) {
     let mut last_problem: Option<String> = None;
-    while !shared.stop.load(Ordering::Relaxed) {
+    while !shared.stopping() {
         let port = match (fixed_port, &shared.supervisor) {
             (Some(p), _) => p,
             (None, Some(sup)) => match sup.wait_ready(Duration::from_millis(500)) {
@@ -177,9 +201,10 @@ fn run_link(shared: Arc<Shared>, fixed_port: Option<u16>) {
                     let msg = h.message();
                     if last_problem.as_ref() != Some(&msg) {
                         last_problem = Some(msg.clone());
-                        if shared.tracker.lock().unwrap_or_else(|e| e.into_inner()).wanted().is_some() {
+                        if shared.tracker().wanted().is_some() {
                             shared.emit(vec![BackendEvent::Error(msg)]);
                         }
+                        shared.changed();
                     }
                     sup.wait_change(&h, Duration::from_millis(500));
                     continue;
@@ -190,10 +215,11 @@ fn run_link(shared: Arc<Shared>, fixed_port: Option<u16>) {
         };
         last_problem = None;
         let (tx, rx) = channel();
-        for c in shared.tracker.lock().unwrap_or_else(|e| e.into_inner()).connected() {
+        for c in shared.tracker().connected() {
             let _ = tx.send(c);
         }
         *shared.out.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        shared.changed();
         let events = shared.clone();
         let result = super::client::run(port, &rx, &shared.stop, &mut |event| {
             if std::env::var_os("MARKIFY_SOLOIST_TRACE").is_some() {
@@ -211,16 +237,28 @@ fn run_link(shared: Arc<Shared>, fixed_port: Option<u16>) {
                     let _ = std::fs::write(&marker, b"");
                 }
             }
+            events.changed();
         });
         *shared.out.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        shared.tracker.lock().unwrap_or_else(|e| e.into_inner()).disconnected(now());
+        shared.tracker().disconnected(now());
+        shared.changed();
         if let Err(e) = result {
             log::info!("[soloist] link: {e:#}");
         }
-        if shared.stop.load(Ordering::Relaxed) {
+        if shared.stopping() {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+pub struct SoloistBackend {
+    shared: Arc<Shared>,
+}
+
+impl SoloistBackend {
+    pub fn new(options: SoloistOptions, sink: EventSink) -> SoloistBackend {
+        SoloistBackend { shared: Shared::start(options, sink, None) }
     }
 }
 
@@ -232,20 +270,14 @@ impl Backend for SoloistBackend {
         }
         let duration = track.duration_ms.min(u32::MAX as u64) as u32;
         self.shared.with(|t| {
-            let (e, c) = t.load(&track.uri, duration, play, position_ms, now());
+            let (e, c) = t.load(&track.uri, duration, play, position_ms);
             (e, c, ())
         });
     }
 
-    fn preload(&mut self, track: &Track) {
-        if track.playable {
-            self.shared.with(|t| (vec![], t.preload(&track.uri), ()));
-        }
-    }
-
     fn play(&mut self) {
         self.shared.with(|t| {
-            let (e, c) = t.play(now());
+            let (e, c) = t.play();
             (e, c, ())
         });
     }
@@ -269,7 +301,7 @@ impl Backend for SoloistBackend {
     }
 
     fn set_volume(&mut self, volume: f32) {
-        let v = if self.silent { 0.0 } else { volume };
+        let v = if self.shared.silent { 0.0 } else { volume };
         self.shared.with(|t| (vec![], t.set_volume(v), ()));
     }
 
@@ -280,9 +312,6 @@ impl Backend for SoloistBackend {
 
 impl Drop for SoloistBackend {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
-        if let Some(s) = &self.shared.supervisor {
-            s.shutdown();
-        }
+        self.shared.shut_down();
     }
 }

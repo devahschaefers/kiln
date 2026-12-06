@@ -177,6 +177,7 @@ pub fn run(live: &Live, args: &[String]) -> Result<()> {
                 volume,
                 tap: Some(tap),
                 sign_in_grace_ms: markify_core::soloist::tracker::SIGN_IN_GRACE_MS,
+                device_id: None,
             };
             let player =
                 markify_core::player::Player::start(move |sink| Box::new(SoloistBackend::new(options, sink)), || {});

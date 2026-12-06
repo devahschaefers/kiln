@@ -1,21 +1,15 @@
 //! A stand-in Soloist for offline tests: a loopback WebSocket server that
-//! speaks the documented protocol and plays tracks on a fast clock.
+//! speaks the documented protocol and plays one track at a time on a fast
+//! clock.
 //!
 //! It keeps Soloist's behaviour where it matters: `play` with a URI starts
-//! it; `add_to_queue` appends; at the end of a track it plays the next
-//! queued one or goes idle; commands before login get
-//! `"command requires authentication"`; every event Soloist documents is
+//! it, and at its end Soloist goes idle; commands before login get
+//! `"command requires authentication"`; the events Soloist documents are
 //! sent when its state changes.
-//!
-//! Spotify's repeat starts on (left on from earlier, as it may be for the
-//! owner): `play` with a URI makes that one track the context, so at the end
-//! of it, with nothing queued, it starts again. Repeat track replays the
-//! current track ahead of the queue. `set_repeat_*` and `set_shuffle` change
-//! the options and announce them with `options_changed`.
 
 use super::protocol::Status;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -33,10 +27,8 @@ struct Playing {
 
 struct State {
     logged_in: bool,
-    active: bool,
     volume: u8,
     playing: Playing,
-    queue: VecDeque<String>,
     durations: HashMap<String, u64>,
     /// URIs that fail to play
     bad: Vec<String>,
@@ -44,18 +36,8 @@ struct State {
     log: Vec<(String, Value)>,
     /// Waiting to go to each client
     outbox: Vec<Vec<String>>,
-    /// Every playback start, in order (a repeat of the same track counts)
+    /// Every playback start, in order
     starts: Vec<String>,
-    /// Don't announce queue changes (a Soloist whose queue_changed is late)
-    quiet_queue: bool,
-    /// Send the queue as it was just before each add_to_queue, ahead of its
-    /// answer (a snapshot Soloist built before it handled the add)
-    stale_queue: bool,
-    /// What the last `play` with a URI started: Spotify's context
-    context: Option<String>,
-    repeat_context: bool,
-    repeat_track: bool,
-    shuffle: bool,
 }
 
 pub struct MockSoloist {
@@ -112,42 +94,9 @@ impl State {
 
     fn snapshot(&self) -> Value {
         let item = self.playing.uri.as_ref().map(|u| entity(u, self.duration(u)));
-        let context = self.context.as_ref().map(|u| entity(u, self.duration(u)));
-        json!({"type": "playback_state", "status": self.status_name(), "item": item, "context": context,
-               "position": self.position_json(), "volume": self.volume, "is_active": self.active,
-               "options": self.options_json(), "available_actions": {}})
-    }
-
-    fn options_json(&self) -> Value {
-        let repeat = if self.repeat_track {
-            "track"
-        } else if self.repeat_context {
-            "context"
-        } else {
-            "off"
-        };
-        json!({"shuffle": self.shuffle, "repeat": repeat, "playback_speed": 1.0, "modes": {}})
-    }
-
-    fn broadcast_options(&mut self) {
-        let o = self.options_json();
-        self.broadcast(json!({"type": "options_changed", "options": o}));
-    }
-
-    fn queue_json(&self) -> Value {
-        let up: Vec<Value> = self
-            .queue
-            .iter()
-            .map(|u| json!({"uid": u, "source": "queue", "item": entity(u, self.duration(u))}))
-            .collect();
-        json!({"type": "queue_changed", "previous": [], "upcoming": up})
-    }
-
-    fn broadcast_queue(&mut self) {
-        if !self.quiet_queue {
-            let q = self.queue_json();
-            self.broadcast(q);
-        }
+        json!({"type": "playback_state", "status": self.status_name(), "item": item, "context": item,
+               "position": self.position_json(), "volume": self.volume, "is_active": item.is_some(),
+               "options": {"shuffle": false, "repeat": "off"}, "available_actions": {}})
     }
 
     fn set_status(&mut self, status: Status) {
@@ -161,10 +110,6 @@ impl State {
     }
 
     fn start(&mut self, uri: &str) {
-        if !self.active {
-            self.active = true;
-            self.broadcast(json!({"type": "device_changed", "is_active": true, "device_name": "Markify"}));
-        }
         self.playing =
             Playing { uri: Some(uri.into()), status: Status::Playing, position: 0., since: Some(Instant::now()) };
         self.starts.push(uri.into());
@@ -175,28 +120,12 @@ impl State {
         self.broadcast(json!({"type": "position_sync", "position": p}));
     }
 
+    /// At the end of the track: idle
     fn tick(&mut self) {
         let Some(uri) = self.playing.uri.clone() else { return };
-        if self.playing.status != Status::Playing || self.position() < self.duration(&uri) as f64 {
-            return;
-        }
-        if self.repeat_track {
-            return self.start(&uri);
-        }
-        match self.queue.pop_front() {
-            Some(next) => {
-                self.start(&next);
-                self.broadcast_queue();
-            }
-            // The context (one track) is over: with repeat, from the top
-            None if self.repeat_context && self.context.is_some() => {
-                let c = self.context.clone().expect("checked");
-                self.start(&c);
-            }
-            None => {
-                self.playing.position = self.duration(&uri) as f64;
-                self.set_status(Status::Idle);
-            }
+        if self.playing.status == Status::Playing && self.position() >= self.duration(&uri) as f64 {
+            self.playing.position = self.duration(&uri) as f64;
+            self.set_status(Status::Idle);
         }
     }
 
@@ -209,20 +138,17 @@ impl State {
         }
         let name = v["command"].as_str().unwrap_or("").to_string();
         self.log.push((name.clone(), v.clone()));
-        let needs_login = !matches!(name.as_str(), "get_auth_state");
-        if needs_login && !self.logged_in {
+        if name != "get_auth_state" && !self.logged_in {
             return reply.push(err("command requires authentication"));
         }
         let ok = json!({"type": "command_result", "command": name}).to_string();
         match name.as_str() {
             "get_auth_state" => reply.push(self.auth().to_string()),
             "get_state" => reply.push(self.snapshot().to_string()),
-            "get_queue" => reply.push(self.queue_json().to_string()),
             "play" => match v["uri"].as_str() {
                 Some(uri) if self.bad.iter().any(|b| b == uri) => reply.push(err("playback failed: track unavailable")),
                 Some(uri) => {
                     reply.push(ok);
-                    self.context = Some(uri.into());
                     self.start(uri);
                 }
                 None => {
@@ -243,13 +169,6 @@ impl State {
                 let p = self.position_json();
                 self.broadcast(json!({"type": "position_sync", "position": p}));
             }
-            "skip_next" => {
-                reply.push(ok);
-                if let Some(next) = self.queue.pop_front() {
-                    self.start(&next);
-                    self.broadcast_queue();
-                }
-            }
             "set_volume" => match v["volume"].as_u64() {
                 Some(vol) if vol <= 100 => {
                     reply.push(ok);
@@ -258,36 +177,12 @@ impl State {
                 }
                 _ => reply.push(err("invalid volume")),
             },
-            "add_to_queue" => match v["uri"].as_str() {
-                Some(uri) if uri.starts_with("spotify:track:") => {
-                    if self.stale_queue {
-                        reply.push(self.queue_json().to_string());
-                    }
-                    reply.push(ok);
-                    self.queue.push_back(uri.into());
-                    self.broadcast_queue();
-                }
-                _ => reply.push(err("add_to_queue accepts only a Spotify track URI")),
-            },
-            "set_shuffle" | "set_repeat_context" | "set_repeat_track" => match v["enabled"].as_bool() {
-                Some(on) => {
-                    reply.push(ok);
-                    match name.as_str() {
-                        "set_shuffle" => self.shuffle = on,
-                        "set_repeat_context" => self.repeat_context = on,
-                        _ => self.repeat_track = on,
-                    }
-                    self.broadcast_options();
-                }
-                None => reply.push(err("enabled must be a boolean")),
-            },
-            "activate" | "deactivate" | "skip_prev" => reply.push(ok),
             _ => reply.push(err("unknown command")),
         }
     }
 
     fn auth(&self) -> Value {
-        json!({"type": "auth_state", "logged_in": self.logged_in, "is_active": self.active, "device_name": "Markify"})
+        json!({"type": "auth_state", "logged_in": self.logged_in, "is_active": self.playing.uri.is_some(), "device_name": "Markify"})
     }
 }
 
@@ -298,21 +193,13 @@ impl MockSoloist {
         listener.set_nonblocking(true).unwrap();
         let state = Arc::new(Mutex::new(State {
             logged_in,
-            active: false,
             volume: 40,
             playing: Playing::default(),
-            queue: VecDeque::new(),
             durations: HashMap::new(),
             bad: Vec::new(),
             log: Vec::new(),
             outbox: Vec::new(),
             starts: Vec::new(),
-            quiet_queue: false,
-            stale_queue: false,
-            context: None,
-            repeat_context: true,
-            repeat_track: false,
-            shuffle: false,
         }));
         let (stop, kick) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let slow = Arc::new(Mutex::new(Duration::ZERO));
@@ -387,32 +274,9 @@ impl MockSoloist {
         *self.slow.lock().unwrap() = d;
     }
 
-    /// Stop announcing queue changes (they're late, or lost)
-    pub fn quiet_queue(&self) {
-        self.state.lock().unwrap().quiet_queue = true;
-    }
-
-    /// Answer each add_to_queue with the queue from before it first
-    pub fn stale_queue(&self) {
-        self.state.lock().unwrap().stale_queue = true;
-    }
-
     /// Every playback start so far
     pub fn starts(&self) -> Vec<String> {
         self.state.lock().unwrap().starts.clone()
-    }
-
-    /// Soloist crashed and came back: nothing playing, not the active
-    /// device, an empty queue, every connection dropped
-    pub fn restart(&self) {
-        {
-            let mut s = self.state.lock().unwrap();
-            s.playing = Playing::default();
-            s.context = None;
-            s.active = false;
-            s.queue.clear();
-        }
-        self.kick();
     }
 
     /// The volume changed from another Spotify app
@@ -436,35 +300,6 @@ impl MockSoloist {
         s.logged_in = true;
         let a = s.auth();
         s.broadcast(a);
-    }
-
-    /// Another Spotify app plays something on this device
-    pub fn play_from_elsewhere(&self, uri: &str) {
-        let mut s = self.state.lock().unwrap();
-        s.context = Some(uri.into());
-        s.start(uri);
-    }
-
-    /// Another Spotify app (the owner's phone) sets repeat
-    pub fn repeat_from_elsewhere(&self, context: bool, track: bool) {
-        let mut s = self.state.lock().unwrap();
-        s.repeat_context = context;
-        s.repeat_track = track;
-        s.broadcast_options();
-    }
-
-    /// Spotify's repeat now: (context, track)
-    pub fn repeat(&self) -> (bool, bool) {
-        let s = self.state.lock().unwrap();
-        (s.repeat_context, s.repeat_track)
-    }
-
-    /// Another device takes over
-    pub fn deactivate(&self) {
-        let mut s = self.state.lock().unwrap();
-        s.active = false;
-        s.set_status(Status::Paused);
-        s.broadcast(json!({"type": "device_changed", "is_active": false, "device_name": "Markify"}));
     }
 
     /// Drop every connection (as a restart would)

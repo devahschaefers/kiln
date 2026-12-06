@@ -447,8 +447,10 @@ impl MarkifyApp {
     /// Open what the song plays from (the album when there's no context) and
     /// put the keyboard cursor on its row, scrolled into view
     pub fn reveal_playing(&mut self, cx: &mut Context<Self>) {
-        let Some(t) = self.now.track.clone() else { return };
-        let route = context_route(self.now.context_uri.as_deref(), &t.album.uri);
+        // The song playing, here or on another device
+        let now = self.now.clone();
+        let Some(t) = now.track.clone() else { return };
+        let route = context_route(now.context_uri.as_deref(), &t.album.uri);
         self.reveal = Some(t.uri);
         self.uncover(cx);
         if route == self.route && !matches!(self.page, Page::Loading) {
@@ -680,12 +682,41 @@ impl MarkifyApp {
         self.send(Command::Volume(v));
     }
 
+    /// The bar's devices button: the account's Spotify Connect devices,
+    /// the one playing checked. Choosing another moves playback there (the
+    /// only way Markify ever transfers it).
+    pub fn devices_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let entries: Vec<MenuEntry> = self
+            .now
+            .devices
+            .iter()
+            .map(|d| {
+                let label = if d.ours { format!("{} (this Mac)", d.name) } else { d.name.clone() };
+                let (id, active) = (d.id.clone(), d.active);
+                MenuEntry::Choice(
+                    label,
+                    active,
+                    Rc::new(move |this, _, _| {
+                        if !active {
+                            this.send(Command::Transfer(id.clone()));
+                        }
+                    }),
+                )
+            })
+            .collect();
+        if !entries.is_empty() {
+            self.show_context_menu(position, entries, cx);
+        }
+    }
+
     /// Right-click on the bar's song: where it plays from, its album and
     /// artists, its link
     pub fn now_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(t) = self.now.track.clone() else { return };
+        // The song playing: here, or on another device
+        let now = self.now.clone();
+        let Some(t) = now.track.clone() else { return };
         // ⌘J opens the context, or the album when there's none
-        let context = self.now.context_uri.clone();
+        let context = now.context_uri.clone();
         let show = match context.as_deref() {
             Some(u) if u != t.album.uri => Some(format!("Show in {}", self.context_name(Some(u)))),
             // No album to show it in (a local file, a bare track): no entry
@@ -697,7 +728,7 @@ impl MarkifyApp {
         let (again_next, again_last) = (t.clone(), t.clone());
         entries.push(MenuEntry::Item("Play next".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_next.clone()], Placement::Next, None, cx))));
         entries.push(MenuEntry::Item("Add to queue".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_last.clone()], Placement::Last, None, cx))));
-        entries.push(MenuEntry::Separator);
+        push_separator(&mut entries);
         let album = t.album.uri.clone();
         if !album.is_empty() && context.is_some_and(|c| c != album) {
             entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(album.clone()), cx))));

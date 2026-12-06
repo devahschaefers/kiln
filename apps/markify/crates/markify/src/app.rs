@@ -6,7 +6,7 @@ use crate::interact::*;
 use markify_macos::{NowPlaying, RemoteCommand as Remote};
 use crate::selection::Selection;
 use crate::views::palette::Palette;
-use crate::session::{Mode, Playback, Problem, Start};
+use crate::session::{Mode, Playback, PlayerKind, Problem, Start};
 use hearth::art::Cover;
 use futures::StreamExt;
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -171,6 +171,10 @@ pub struct MarkifyApp {
     pub source: Arc<dyn Source>,
     pub player: Player,
     pub now: PlayerState,
+    /// What the account plays on another device ("Playing on Kitchen")
+    /// The player is Spotify Connect's (the account's playback), not a
+    /// local queue
+    pub spotify_connect: bool,
     pub art: ArtStore,
     pub library: Library,
     pub route: Route,
@@ -282,13 +286,18 @@ pub struct MarkifyApp {
 
 impl MarkifyApp {
     pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Start { mode, source, make_backend, playback, art: art_fetch, mirror, engine_check } = start;
+        let Start { mode, source, player, playback, art: art_fetch, mirror } = start;
 
         // The player's worker pings this channel on every change
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
-        let player = Player::start(make_backend, move || {
+        let changed = move || {
             let _ = tx.unbounded_send(());
-        });
+        };
+        let spotify_connect = matches!(player, PlayerKind::Connect { .. });
+        let player = match player {
+            PlayerKind::Local(make_backend) => Player::start(make_backend, changed),
+            PlayerKind::Connect { connect, speaker } => markify_core::connect::player::start(connect, speaker, changed),
+        };
         // On quit, stop playback and drop the engine (a Soloist process
         // must not outlive the app)
         cx.on_app_quit(|this, _| {
@@ -347,6 +356,7 @@ impl MarkifyApp {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut app = MarkifyApp {
+            spotify_connect,
             now: player.state(),
             now_playing,
             np_cover: None,
@@ -419,17 +429,6 @@ impl MarkifyApp {
             fade_pump: false,
             _tasks: tasks,
         };
-        if let Some(check) = engine_check {
-            let task = cx.background_executor().spawn(async move { check() });
-            app.push_task(cx.spawn(async move |this, cx| {
-                let playback = task.await;
-                this.update(cx, |this, cx| {
-                    this.playback = playback;
-                    cx.notify();
-                })
-                .ok();
-            }));
-        }
         app.load_library(cx);
         app.start_sync(cx);
         #[cfg(feature = "screenshots")]
@@ -546,6 +545,9 @@ impl MarkifyApp {
     /// A media key, AirPods or Control Center
     fn remote(&mut self, remote: Remote, cx: &mut Context<Self>) {
         match remote {
+            // Only Markify's own playback: never another device's, and
+            // never a start from nothing (AirPods connecting send Play)
+            _ if !self.media_keys_reach() => {}
             // Nothing loaded: what space does (the queue, the cursor's row,
             // or the songs played last)
             Remote::Play | Remote::Toggle if self.now.track.is_none() => self.resume(cx),
@@ -1221,6 +1223,8 @@ impl MarkifyApp {
     pub fn can_play(&mut self, cx: &mut Context<Self>) -> bool {
         match &self.playback {
             Playback::Ready => true,
+            // Another device plays: commands go there
+            Playback::NeedsSetup { .. } if self.playing_elsewhere().is_some() => true,
             Playback::NeedsSetup { reason, .. } => {
                 let reason = reason.clone();
                 // A toast is a line, not a sentence: no full stop

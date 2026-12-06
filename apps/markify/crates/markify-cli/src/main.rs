@@ -16,6 +16,7 @@
 //!                                          (after another artist's overview, when given)
 //! markify-cli play <uri> [--seconds N]     play silently (null sink) and log player events
 //! markify-cli playback setup|status|update set up Spotify Soloist (the owner, once)
+//! markify-cli connect watch [--seconds N]  Spotify Connect's cluster, as pushed (read-only)
 //! ```
 //!
 //! Sound only with `MARKIFY_AUDIO=1` (then add `--volume 0..100`; it starts
@@ -27,6 +28,7 @@ use markify_core::Source;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod connect;
 mod play;
 mod playback;
 
@@ -41,7 +43,7 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: markify-cli <whoami | library | search <query> | page <uri> | art <uri> [px] | covers [n] | play <uri> [--seconds N] [--volume 0-100] [--exercise] [--engine E] | playback <setup|status|update>>"
+        "usage: markify-cli <whoami | library | search <query> | page <uri> | art <uri> [px] | covers [n] | play <uri> [--seconds N] [--volume 0-100] [--exercise] [--engine E] | playback <setup|status|update> | connect watch [--seconds N]>"
     );
     std::process::exit(2)
 }
@@ -98,6 +100,7 @@ fn run(args: &[String]) -> Result<()> {
             _ => usage(),
         },
         "play" => play::run(&live, &args[1..]),
+        "connect" => connect::run(&live, &args[1..]),
         _ => usage(),
     };
     live.session().shutdown();

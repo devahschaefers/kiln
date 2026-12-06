@@ -332,7 +332,7 @@ impl MarkifyApp {
     }
 
     pub fn open_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.now.track.is_none() {
+        if self.now.clone().track.is_none() {
             self.show_toast("Nothing is playing".into(), false, cx);
             return;
         }
@@ -392,7 +392,7 @@ impl MarkifyApp {
 
     /// The cover's right-click menu: where the song lives, its link, lyrics
     fn np_cover_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(track) = self.now.track.clone() else { return };
+        let Some(track) = self.now.clone().track else { return };
         let mut entries = Vec::new();
         if !track.album.uri.is_empty() {
             let uri = track.album.uri.clone();
@@ -453,7 +453,7 @@ impl MarkifyApp {
             this.menu_key(0, window, cx);
         }))
         .on_action(cx.listener(|this, _: &NowPlayingLyrics, window, cx| {
-            if this.now.track.is_none() {
+            if this.now.clone().track.is_none() {
                 return;
             }
             // The lyrics view is the existing entry point; it brings the bar
@@ -481,8 +481,9 @@ impl MarkifyApp {
             cx.background_executor().timer(DRIFT_FRAME).await;
             let alive = this
                 .update(cx, |this, cx| {
-                    let playing = this.now.playing;
-                    let can_calm = this.now.track.is_some() && this.palette.is_none() && this.context_menu.is_none() && this.sliding.is_none();
+                    let shown = this.now.clone();
+                    let playing = shown.playing;
+                    let can_calm = shown.track.is_some() && this.palette.is_none() && this.context_menu.is_none() && this.sliding.is_none();
                     let st = state(cx);
                     let alive = st.open || st.shown > 0.;
                     // Frames only for the drift (while music plays) and for
@@ -507,10 +508,12 @@ impl MarkifyApp {
 
     /// Dev hook (`MARKIFY_OPEN=nowplaying[:<album>]`, `nowplaying-ambient`,
     /// `nowplaying-menu`): play a fixture album from its second song if
-    /// nothing plays, open the view (held in ambient, or with the cover's
+    /// nothing plays (here or, with `MARKIFY_REMOTE_FIXTURE`, on another device), open the view (held in ambient, or with the cover's
     /// menu up), and hold the drift still so screenshots come out the same
     pub fn dev_now_playing(&mut self, album: usize, variant: &str, window: &mut Window, cx: &mut Context<Self>) {
         let ambient = variant == "nowplaying-ambient";
+        // A song already playing (here or, with MARKIFY_REMOTE_FIXTURE, on
+        // another device) is what shows: play nothing
         if self.now.track.is_none() {
             // The album asked for, or the next one with songs enough left
             // for the queue to show
@@ -549,9 +552,10 @@ impl MarkifyApp {
 
     /// Where the music comes from, as the owner would name it
     fn np_context_name(&self) -> Option<(String, Route)> {
-        let uri = self.now.context_uri.as_deref()?;
+        let now = self.now.clone();
+        let uri = now.context_uri.as_deref()?;
         // Nothing plays, or the song's own album is already named under the title
-        if self.now.track.as_ref().is_none_or(|t| t.album.uri == uri) {
+        if now.track.as_ref().is_none_or(|t| t.album.uri == uri) {
             return None;
         }
         if uri == LIKED_SONGS {
@@ -621,8 +625,9 @@ impl MarkifyApp {
         }
         let (open, shown, amb, still, drift, focus, calm) = {
             let menus_up = self.palette.is_some() || self.context_menu.is_some() || self.sliding.is_some();
-            let has_track = self.now.track.is_some();
-            let playing = self.now.playing;
+            let shown = self.now.clone();
+            let has_track = shown.track.is_some();
+            let playing = shown.playing;
             let st = state(cx);
             let dt = st.last_frame.map(|t| now.duration_since(t).as_secs_f32().min(0.1)).unwrap_or(0.);
             if !st.open && st.shown <= 0. {
@@ -659,7 +664,9 @@ impl MarkifyApp {
         let h = f32::from(self.viewport.height) / zoom;
         let side = art_side(w, h);
 
+        // Another device's song shows here too, with where it plays
         let now_state = self.now.clone();
+        let elsewhere = self.playing_elsewhere().map(|d| (d.name.clone(), d.kind));
         let track = now_state.track.clone();
         let art = track.as_ref().map(|t| t.album.art.clone()).unwrap_or_default();
 
@@ -969,7 +976,11 @@ impl MarkifyApp {
                     .when(controls <= 0.01 || empty, |d| d.invisible())
                     .child(seek)
                     .child(times)
-                    .child(transport),
+                    .child(transport)
+                    // The transport controls that device; say which
+                    .children(elsewhere.map(|(device, kind)| {
+                        div().mt(px(10.)).flex().justify_center().child(crate::views::root::playing_on(&device, kind, 13., false))
+                    })),
             );
 
         // Top left: where the music comes from

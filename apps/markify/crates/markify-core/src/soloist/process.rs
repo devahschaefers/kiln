@@ -288,6 +288,8 @@ struct State {
     pid: Option<u32>,
     log: VecDeque<String>,
     expires_in_days: Option<i64>,
+    /// Soloist's Spotify Connect device id, from its "ready" line
+    device_id: Option<String>,
     /// Bumped by retry(): start again after a stuck state
     retries: u64,
 }
@@ -327,6 +329,7 @@ impl Supervisor {
                 pid: None,
                 log: VecDeque::new(),
                 expires_in_days: None,
+                device_id: None,
                 retries: 0,
             }),
             changed: Condvar::new(),
@@ -411,9 +414,56 @@ impl Supervisor {
         self.inner().lock().expires_in_days
     }
 
+    /// Soloist's Spotify Connect device id, once it has logged it (it
+    /// stays the same across restarts: it lives in the data directory)
+    pub fn device_id(&self) -> Option<String> {
+        self.inner().lock().device_id.clone()
+    }
+
     pub fn shutdown(&self) {
         self.inner().shutdown();
     }
+}
+
+/// The device id in a line Soloist logs, e.g. `ready, device_name=Markify
+/// device_id=<hex>`. The exact shape isn't documented, so this is lenient:
+/// colour codes are dropped, `device_id=` or `device_id: ` (quoted or not)
+/// is found anywhere, and the id runs to whitespace, a comma, a quote or a
+/// closing bracket.
+pub fn parse_device_id(line: &str) -> Option<String> {
+    let plain = strip_ansi(line);
+    let quote = |c: char| matches!(c, '"' | '\'');
+    plain.match_indices("device_id").find_map(|(at, key)| {
+        let rest = plain[at + key.len()..].trim_start_matches(quote).trim_start();
+        let rest = rest.strip_prefix('=').or_else(|| rest.strip_prefix(':'))?;
+        let id: String = rest
+            .trim_start()
+            .trim_start_matches(quote)
+            .chars()
+            .take_while(|c| !c.is_whitespace() && !quote(*c) && !matches!(c, ',' | ';' | ')' | ']' | '}'))
+            .collect();
+        (!id.is_empty()).then_some(id)
+    })
+}
+
+/// `line` without terminal colour codes (`ESC [ ... letter`)
+fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 impl Inner {
@@ -640,6 +690,15 @@ fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path
                         i.lock().expires_in_days = Some(days);
                     }
                 }
+                if let Some(id) = parse_device_id(&line) {
+                    if let Some(i) = weak.upgrade() {
+                        let mut s = i.lock();
+                        if s.device_id.as_deref() != Some(id.as_str()) {
+                            log::info!("[soloist] Connect device id {id}");
+                            s.device_id = Some(id);
+                        }
+                    }
+                }
                 if let Some(i) = weak.upgrade() {
                     let mut s = i.lock();
                     s.log.push_back(line.clone());
@@ -736,6 +795,24 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn finds_the_device_id_in_the_ready_line() {
+        let id = |l: &str| parse_device_id(l);
+        assert_eq!(id("ready, device_name=Markify device_id=0a1b2c3d").as_deref(), Some("0a1b2c3d"));
+        assert_eq!(id("ready, device_id=0a1b2c3d, device_name=Markify").as_deref(), Some("0a1b2c3d"));
+        assert_eq!(
+            id("2026-12-05T10:00:00Z  INFO soloist: ready device_name=\"Markify\" device_id=\"ff00\"").as_deref(),
+            Some("ff00")
+        );
+        assert_eq!(id(r#"{"msg":"ready","device_id":"abc123"}"#).as_deref(), Some("abc123"));
+        assert_eq!(id("ready (device_id: abc123)").as_deref(), Some("abc123"));
+        assert_eq!(id("\x1b[2mready\x1b[0m \x1b[3mdevice_id\x1b[0m\x1b[2m=\x1b[0mbeef").as_deref(), Some("beef"));
+        assert_eq!(id("device_identity=x device_id=y").as_deref(), Some("y"));
+        assert_eq!(id("ready, device_name=Markify"), None);
+        assert_eq!(id("device_id="), None);
+        assert_eq!(id("client expires in 42 days"), None);
+    }
+
+    #[test]
     fn reads_the_version_and_expiry() {
         let v = Version::parse("soloist 2.0.0.5 build 1796407327 (20261204) (g9ed23c064a) (macos/aarch64)\n");
         assert_eq!(v.built, Some((2026, 12, 4)));
@@ -797,7 +874,8 @@ echo "client expires in 42 days"
         d
     }
 
-    const RUNS: &str = r#"echo 4242 > "$DATA/ws.port"; echo 127.0.0.1 > "$DATA/ws.addr"; echo $$ > "$DATA/soloist.pid"
+    const RUNS: &str = r#"echo "ready, device_name=Markify device_id=d3adb33f" >&2
+echo 4242 > "$DATA/ws.port"; echo 127.0.0.1 > "$DATA/ws.addr"; echo $$ > "$DATA/soloist.pid"
 trap 'rm -f "$DATA/ws.port" "$DATA/ws.addr"; exit 0' TERM
 while true; do sleep 0.1; done"#;
 
@@ -817,6 +895,7 @@ while true; do sleep 0.1; done"#;
         assert_eq!(mode, 0o700, "the data directory is private");
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(sup.expires_in_days(), Some(42));
+        assert_eq!(sup.device_id().as_deref(), Some("d3adb33f"), "from its ready line");
         sup.shutdown();
         assert_eq!(sup.health(), Health::Stopped);
         assert!(!alive(pid), "soloist was stopped");

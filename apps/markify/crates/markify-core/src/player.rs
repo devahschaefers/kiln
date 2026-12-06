@@ -70,6 +70,14 @@ pub struct PlayerState {
     /// How many of `upcoming` can be moved or removed; with repeat on, the
     /// rows past it are the context wrapping back to its start
     pub editable: usize,
+    /// How many rows at the end of `upcoming` are Spotify's autoplay (after
+    /// the album or playlist ends; Spotify Connect playback only)
+    pub autoplay: usize,
+    /// The device playing (Spotify Connect playback; None: nothing active,
+    /// or the local player)
+    pub device: Option<DeviceChoice>,
+    /// Devices playback can move to (the device picker)
+    pub devices: Vec<DeviceChoice>,
     /// ⌘Z would change something: there's an edit to undo, made while this
     /// song was playing (undo never changes the song)
     pub can_undo: bool,
@@ -91,6 +99,15 @@ impl PlayerState {
         }
     }
 
+    /// The same state with its position set: `position_ms` at `at`, run
+    /// forward from there while playing. For drawing playback the player
+    /// doesn't own (another device's).
+    pub fn with_position(mut self, position_ms: u32, at: Instant) -> PlayerState {
+        self.position_ms = position_ms;
+        self.at = Some(at);
+        self
+    }
+
     pub fn fraction(&self) -> f32 {
         match &self.track {
             Some(t) if t.duration_ms > 0 => self.position_ms() as f32 / t.duration_ms as f32,
@@ -101,6 +118,17 @@ impl PlayerState {
     pub fn is_current(&self, uri: &str) -> bool {
         self.track.as_ref().is_some_and(|t| t.uri == uri)
     }
+}
+
+/// A Spotify Connect device, for the bar and the picker
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceChoice {
+    pub id: String,
+    pub name: String,
+    pub kind: crate::connect::cluster::DeviceKind,
+    pub active: bool,
+    /// Markify's own speaker (its Soloist)
+    pub ours: bool,
 }
 
 pub enum Command {
@@ -137,12 +165,17 @@ pub enum Command {
     /// Undo the last queue edit (play next, add, remove, move, clear)
     Undo,
     Stop,
+    /// Move playback to this Connect device (the device picker; Spotify
+    /// Connect playback only)
+    Transfer(String),
     Shutdown,
 }
 
-enum Input {
+pub(crate) enum Input {
     Command(Command),
     Backend(BackendEvent),
+    /// Something outside changed (the cluster, the speaker)
+    Wake,
 }
 
 #[derive(Clone)]
@@ -160,21 +193,32 @@ impl Player {
         make_backend: impl FnOnce(EventSink) -> Box<dyn Backend> + Send + 'static,
         on_change: impl Fn() + Send + 'static,
     ) -> Player {
+        Player::spawn(move |rx, tx, state| {
+            let sink: EventSink = Box::new(move |e| {
+                let _ = tx.send(Input::Backend(e));
+            });
+            let backend = make_backend(sink);
+            // run() takes the worker, so the backend is dropped (an engine
+            // process stopped) before this returns
+            Worker { backend, queue: Queue::new(seed()), undo: Vec::new(), state, on_change: Box::new(on_change) }.run(rx);
+        })
+    }
+
+    /// A player whose worker is `run`: it gets the inputs, a sender for
+    /// more (to wake itself), and the state to publish. The local queue's
+    /// worker above, or Spotify Connect's (`crate::connect::player`).
+    pub(crate) fn spawn(
+        run: impl FnOnce(Receiver<Input>, Sender<Input>, Arc<Mutex<PlayerState>>) + Send + 'static,
+    ) -> Player {
         let (tx, rx) = channel();
         let state = Arc::new(Mutex::new(PlayerState { volume: 0.7, ..Default::default() }));
-        let events = tx.clone();
-        let sink: EventSink = Box::new(move |e| {
-            let _ = events.send(Input::Backend(e));
-        });
         let worker_state = state.clone();
+        let wake = tx.clone();
         let (stopped_tx, stopped) = channel();
         std::thread::Builder::new()
             .name("markify-player".into())
             .spawn(move || {
-                let backend = make_backend(sink);
-                // run() takes the worker, so the backend is dropped (an engine
-                // process stopped) before this says so
-                Worker { backend, queue: Queue::new(seed()), undo: Vec::new(), state: worker_state, on_change: Box::new(on_change) }.run(rx);
+                run(rx, wake, worker_state);
                 let _ = stopped_tx.send(());
             })
             .expect("spawn player");
@@ -222,7 +266,7 @@ impl Worker {
                 }
                 Ok(Input::Command(c)) => self.command(c),
                 Ok(Input::Backend(e)) => self.event(e),
-                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Input::Wake) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     self.backend.stop();
                     return;
@@ -410,7 +454,8 @@ impl Worker {
                     s.can_undo = false;
                 });
             }
-            Command::Shutdown => {}
+            // Spotify Connect's; the local queue has one device
+            Command::Transfer(_) | Command::Shutdown => {}
         }
     }
 

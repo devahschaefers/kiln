@@ -42,6 +42,8 @@ owner's personal use with their own Premium account. Read PLAN.md before startin
 
 Do this after every visible change. Don't commit UI you haven't looked at.
 
+No explainer text in the UI. Don't add sentences that explain a section ("Similar songs Spotify plays when this ends"), and don't add how-to hints in empty states ("Double-click a song…"). Titles and labels are enough: an empty state gets a short title at most. Errors may still say what went wrong and offer an action.
+
 ```bash
 # Fake library with generated cover art: no network, no account, no sound
 MARKIFY_FIXTURE=1 MARKIFY_OPEN=album:0 MARKIFY_SHOT=/tmp/markify-album.png \

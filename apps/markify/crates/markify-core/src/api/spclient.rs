@@ -1,7 +1,10 @@
 //! Spotify's internal API ("spclient"), the one the official clients use,
 //! through the librespot session. Only reads: a fixed set of endpoints that
 //! fetch things (some of them take their query as a POST body, like the
-//! batched metadata lookup and the collection pager).
+//! batched metadata lookup and the collection pager). The one exception is
+//! [`Spclient::connect_state`], Spotify Connect's state service, which
+//! `crate::connect` uses to register its hidden controller and send the
+//! owner's player commands.
 
 use crate::session::Session;
 use anyhow::{anyhow, Result};
@@ -206,6 +209,26 @@ impl Spclient {
                 .body(bytes::Bytes::from(body))?;
             response(&s, req).await
         })
+    }
+}
+
+impl Spclient {
+    /// The one write path: Spotify Connect's state service
+    /// (`/connect-state/v1/...`), for registering Markify's hidden
+    /// controller and sending player commands. Everything else here stays
+    /// read-only. No retries: a command sent twice would act twice. The
+    /// status comes back as is.
+    pub fn connect_state(
+        &self,
+        method: http::Method,
+        endpoint: &str,
+        headers: http::HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<super::http::Response> {
+        if !endpoint.starts_with("/connect-state/v1/") {
+            return Err(anyhow!("connect_state writes /connect-state/v1/ only"));
+        }
+        self.raw(method, endpoint, headers, body)
     }
 }
 
