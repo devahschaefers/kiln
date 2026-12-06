@@ -36,10 +36,13 @@ pub struct Card {
 
 pub const CARD_GROUP: &str = "card";
 
-/// How a list of tracks reads
+/// The queue glyphs in a card's hover strip
+const CARD_GLYPH: f32 = 14.;
+
 /// Liked songs an artist page shows before "Show all"
 const ARTIST_LIKED: usize = 3;
 
+/// How a list of tracks reads
 pub enum Rows {
     /// Art, title over artists, album, duration (playlists, search, home)
     List,
@@ -210,7 +213,8 @@ impl MarkifyApp {
                         this.place_collection(play_route.clone(), Placement::Now, cx);
                     }
                 }));
-            // Hover: the subtitle line gives way to the queue verbs
+            // Hover: the subtitle line gives way to the queue verbs, as
+            // glyphs; the first glyph lines up with the title's left edge
             let (next_route, last_route) = (route.clone(), route.clone());
             let verbs = div()
                 .absolute()
@@ -221,26 +225,26 @@ impl MarkifyApp {
                 .bg(c(ROW))
                 .flex()
                 .items_center()
+                .gap(px(2.))
                 .when(card.round, |d| d.justify_center())
-                .text_size(px(12.5))
                 .invisible()
                 .group_hover(CARD_GROUP, |s| s.visible())
                 .child(
-                    row_action((id, 20_000 + i), "Next", false, Box::new(cx.listener(move |this, _, _, cx| {
-                        this.place_collection(next_route.clone(), Placement::Next, cx)
-                    })))
-                    .h(px(22.))
-                    .when(!card.round, |d| d.ml(px(-BUTTON_PAD)))
-                    .text_color(c(DIM))
-                    .tooltip(tip("Play next")),
+                    glyph_button((id, 20_000 + i), PLAY_NEXT_ICON, 22., CARD_GLYPH)
+                        .when(!card.round, |d| d.ml(px(-(22. - CARD_GLYPH) / 2.)))
+                        .tooltip(tip("Play next  ⌥↩"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.place_collection(next_route.clone(), Placement::Next, cx)
+                        })),
                 )
                 .child(
-                    row_action((id, 30_000 + i), "Queue", false, Box::new(cx.listener(move |this, _, _, cx| {
-                        this.place_collection(last_route.clone(), Placement::Last, cx)
-                    })))
-                    .h(px(22.))
-                    .text_color(c(DIM))
-                    .tooltip(tip("Add to queue")),
+                    glyph_button((id, 30_000 + i), ADD_TO_QUEUE_ICON, 22., CARD_GLYPH)
+                        .tooltip(tip("Add to queue  ⇧↩"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.place_collection(last_route.clone(), Placement::Last, cx)
+                        })),
                 );
             items.push(
                 el.w(px(card_w))
@@ -330,25 +334,25 @@ impl MarkifyApp {
                                             .inset_0()
                                             .flex()
                                             .items_center()
-                                            .ml(px(-BUTTON_PAD))
-                                            .text_size(px(12.))
+                                            .gap(px(2.))
+                                            .ml(px(-(20. - CARD_GLYPH) / 2.))
                                             .invisible()
                                             .group_hover(CARD_GROUP, |s| s.visible())
                                             .child(
-                                                row_action((id, 10_000 + i), "Next", false, Box::new(cx.listener(move |this, _, _, cx| {
-                                                    this.place_collection(next_route.clone(), Placement::Next, cx)
-                                                })))
-                                                .h(px(20.))
-                                                .text_color(c(DIM))
-                                                .tooltip(tip("Play next")),
+                                                glyph_button((id, 10_000 + i), PLAY_NEXT_ICON, 20., CARD_GLYPH)
+                                                    .tooltip(tip("Play next  ⌥↩"))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.place_collection(next_route.clone(), Placement::Next, cx)
+                                                    })),
                                             )
                                             .child(
-                                                row_action((id, 20_000 + i), "Queue", false, Box::new(cx.listener(move |this, _, _, cx| {
-                                                    this.place_collection(last_route.clone(), Placement::Last, cx)
-                                                })))
-                                                .h(px(20.))
-                                                .text_color(c(DIM))
-                                                .tooltip(tip("Add to queue")),
+                                                glyph_button((id, 20_000 + i), ADD_TO_QUEUE_ICON, 20., CARD_GLYPH)
+                                                    .tooltip(tip("Add to queue  ⇧↩"))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.place_collection(last_route.clone(), Placement::Last, cx)
+                                                    })),
                                             ),
                                     ),
                             ),
@@ -407,19 +411,24 @@ impl MarkifyApp {
             // (unless a row was picked since; then that one does)
             let cue = id == "search-track" && self.search.focused && (self.sel.is_empty() || self.sel.cursor == Some(0));
             let cursor = if cue { i == 0 } else { self.area == Area::Page && self.sel.cursor == Some(i) && (in_sel || self.sel.is_empty()) };
-            let verb = |label: &'static str, key: &'static str, n: usize, placement: Placement, cx: &mut Context<Self>| {
-                row_action((id, i * 2 + n), label, false, Box::new(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.row_place(i, placement, cx)
-                })))
-                .tooltip(tip(key))
-                .into_any_element()
+            let verb = |icon: &'static str, label: &'static str, n: usize, placement: Placement, cx: &mut Context<Self>| {
+                row_icon_button((id, i * 2 + n), icon)
+                    .tooltip(tip(label))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.row_place(i, placement, cx)
+                    }))
+                    .into_any_element()
             };
             let hover_actions = if t.playable {
-                vec![verb("Next", "Play next  ⌥↩", 1_000_000, Placement::Next, cx), verb("Queue", "Add to queue  ⇧↩", 1_000_001, Placement::Last, cx)]
+                vec![
+                    verb(PLAY_NEXT_ICON, "Play next  ⌥↩", 1_000_000, Placement::Next, cx),
+                    verb(ADD_TO_QUEUE_ICON, "Add to queue  ⇧↩", 1_000_001, Placement::Last, cx),
+                ]
             } else {
-                // Say why it's grey, in the duration's place
-                vec![div().pr(px(BUTTON_PAD)).text_size(px(12.5)).text_color(c(META)).whitespace_nowrap().child("Not available").into_any_element()]
+                // Say why it's grey, in the duration's place (which the
+                // verbs are pulled past by their inset)
+                vec![div().pr(px(ROW_ICON_INSET)).text_size(px(12.5)).text_color(c(META)).whitespace_nowrap().child("Not available").into_any_element()]
             };
             let artist_marks = word_marks(&words, &artists);
             let row = TrackRow {
@@ -687,23 +696,17 @@ impl MarkifyApp {
                     }
                 })),
             )
-            // The whole page to the front or back of the queue. Pulled left
-            // by its padding, so the words sit as far from the shuffle glyph
-            // as the glyph sits from the play disc
+            // The whole page to the front or back of the queue: glyphs the
+            // size and grey of the shuffle beside them, at the same spacing
             .child(
-                div()
-                    .ml(px(-BUTTON_PAD))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(
-                        text_action("page-next", "Play next", false, Box::new(cx.listener(|this, _, _, cx| this.place_page(Placement::Next, cx))))
-                            .tooltip(tip("Play all next")),
-                    )
-                    .child(
-                        text_action("page-queue", "Add to queue", false, Box::new(cx.listener(|this, _, _, cx| this.place_page(Placement::Last, cx))))
-                            .tooltip(tip("Add all to the queue")),
-                    ),
+                icon_button("page-next", PLAY_NEXT_ICON, 36.)
+                    .tooltip(tip("Play all next  ⌥↩"))
+                    .on_click(cx.listener(|this, _, _, cx| this.place_page(Placement::Next, cx))),
+            )
+            .child(
+                icon_button("page-queue", ADD_TO_QUEUE_ICON, 36.)
+                    .tooltip(tip("Add all to queue  ⇧↩"))
+                    .on_click(cx.listener(|this, _, _, cx| this.place_page(Placement::Last, cx))),
             );
         vec![head.into_any_element(), actions.into_any_element()]
     }

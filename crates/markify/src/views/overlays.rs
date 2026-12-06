@@ -5,13 +5,15 @@ use crate::app::*;
 use crate::interact::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use hearth::music::{ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON};
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
 
 impl MarkifyApp {
-    /// Several rows selected: how many, and the two queue verbs, floating
-    /// over the bottom of the page column
+    /// Several rows selected: how many, and the two queue verbs (glyphs,
+    /// with their keys beside them), floating over the bottom of the page
+    /// column
     pub fn render_selection_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.sel.len() < 2 {
             return None;
@@ -35,12 +37,14 @@ impl MarkifyApp {
                     pill()
                         .occlude()
                         .child(div().flex_none().text_color(c(INK)).child(summary))
-                        .child(with_key(
-                            pill_button("sel-next", "Play next", true, Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Next, cx)))),
+                        .child(glyph_with_key(
+                            pill_icon_button("sel-next", PLAY_NEXT_ICON, true, Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Next, cx))))
+                                .tooltip(tip("Play next  ⌥↩")),
                             "⌥↩",
                         ))
-                        .child(with_key(
-                            pill_button("sel-queue", "Add to queue", false, Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Last, cx)))),
+                        .child(glyph_with_key(
+                            pill_icon_button("sel-queue", ADD_TO_QUEUE_ICON, false, Box::new(cx.listener(|this, _, _, cx| this.place_selection(Placement::Last, cx))))
+                                .tooltip(tip("Add to queue  ⇧↩")),
                             "⇧↩",
                         ))
                         // esc clears the selection; so does a click on it
@@ -280,4 +284,11 @@ impl Render for DragPreview {
 /// ("Undo ⌘Z"), instead of the key inside the button's accent label
 fn with_key(button: Stateful<Div>, key: &'static str) -> Div {
     div().flex().flex_none().items_center().child(button).child(key_hint(key).ml(px(-6.)))
+}
+
+/// The same for a glyph button: the key sits as far from the glyph as it
+/// does from a word in `with_key`
+fn glyph_with_key(button: Stateful<Div>, key: &'static str) -> Div {
+    let inset = (BUTTON_SMALL - PILL_GLYPH) / 2.;
+    div().flex().flex_none().items_center().child(button).child(key_hint(key).ml(px(BUTTON_PAD - 6. - inset)))
 }

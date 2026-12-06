@@ -10,6 +10,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use hearth::art::{artist_picture, artwork};
+use hearth::music::{row_icon_button, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_ICON_INSET};
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
@@ -426,27 +427,29 @@ impl MarkifyApp {
                             .child(trail),
                     )
                     .child(
+                        // Pulled out by the glyphs' inset, so the last glyph
+                        // ends where the trailing text does
                         trailing_actions()
+                            .mr(px(-ROW_ICON_INSET))
                             .absolute()
                             .right(px(10.))
                             .invisible()
                             .group_hover(CARD_GROUP, |s| s.visible())
-                            .text_size(px(13.))
                             .child(
-                                row_action(("lib-next", i), "Next", false, Box::new(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.place_collection(next_route.clone(), Placement::Next, cx)
-                                })))
-                                .text_color(c(DIM))
-                                .tooltip(tip("Play next")),
+                                row_icon_button(("lib-next", i), PLAY_NEXT_ICON)
+                                    .tooltip(tip("Play next  ⌥↩"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.place_collection(next_route.clone(), Placement::Next, cx)
+                                    })),
                             )
                             .child(
-                                row_action(("lib-queue", i), "Queue", false, Box::new(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.place_collection(last_route.clone(), Placement::Last, cx)
-                                })))
-                                .text_color(c(DIM))
-                                .tooltip(tip("Add to queue")),
+                                row_icon_button(("lib-queue", i), ADD_TO_QUEUE_ICON)
+                                    .tooltip(tip("Add to queue  ⇧↩"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.place_collection(last_route.clone(), Placement::Last, cx)
+                                    })),
                             ),
                     )
                     .into_any_element(),

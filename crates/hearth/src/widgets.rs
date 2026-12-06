@@ -296,6 +296,36 @@ pub fn pill_button(id: impl Into<ElementId>, label: impl Into<SharedString>, pri
         .child(label.into())
 }
 
+/// A glyph in the pill (the selection bar's queue verbs), sized and
+/// grounded like `pill_button`. `primary` lights the glyph in the accent
+pub fn pill_icon_button(id: impl Into<ElementId>, icon: &'static str, primary: bool, on_click: OnClick) -> Stateful<Div> {
+    div()
+        .id(id)
+        .group(PILL_GLYPH_GROUP)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(BUTTON_SMALL))
+        .rounded(px(7.))
+        .my(px(-4.))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(BUTTON_HOVER)))
+        .on_click(on_click)
+        // An svg takes no colour from its parent: the hover rides on the group
+        .child(
+            svg()
+                .path(icon)
+                .size(px(PILL_GLYPH))
+                .text_color(c(if primary { ACCENT } else { QUIET }))
+                .group_hover(PILL_GLYPH_GROUP, |s| s.text_color(c(INK))),
+        )
+}
+
+/// The glyph inside a `pill_icon_button`
+pub const PILL_GLYPH: f32 = 16.;
+const PILL_GLYPH_GROUP: &str = "hearth-pill-glyph";
+
 /// Small in-flight marker (the CSS spinner's stand-in)
 pub fn spinner() -> Div {
     div()

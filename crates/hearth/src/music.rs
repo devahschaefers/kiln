@@ -43,7 +43,9 @@ pub struct TrackRow {
     pub compact: bool,
     /// Greyed out: not playable in the owner's market
     pub unavailable: bool,
-    /// Text verbs ("Next", "Queue") that take the duration's place on hover
+    /// Glyph verbs (`row_icon_button`s: play next, add to queue) that take
+    /// the duration's place on hover, pulled out by `ROW_ICON_INSET` so the
+    /// last glyph ends where the duration does
     pub hover_actions: Vec<AnyElement>,
     /// Play this row: the lead turns into ▶ on hover
     pub on_play: Option<crate::widgets::OnClick>,
@@ -246,7 +248,7 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
             d.child(
                 div()
                     .absolute()
-                    .right(px(-BUTTON_PAD))
+                    .right(px(-ROW_ICON_INSET))
                     .top_0()
                     .bottom_0()
                     .flex()
@@ -296,21 +298,42 @@ pub fn explicit_mark() -> Div {
         .child("E")
 }
 
-/// A small, quiet glyph button for a row's hover actions ("Play next", "Add
-/// to queue"): no ground until hovered, the glyph brightens
-pub fn row_icon_button(id: impl Into<ElementId>, icon: &'static str) -> Stateful<Div> {
+/// The glyph for "Play next": the front of the queue
+pub const PLAY_NEXT_ICON: &str = "icons/list-start.svg";
+/// The glyph for "Add to queue": the back of the queue
+pub const ADD_TO_QUEUE_ICON: &str = "icons/list-end.svg";
+
+/// A row's hover glyph button: its box and the glyph inside it
+pub const ROW_ICON: f32 = 28.;
+pub const ROW_ICON_GLYPH: f32 = 15.;
+/// The space between a row glyph button's edge and its glyph: pull a run of
+/// them out by this, so the glyphs end on the column edge
+pub const ROW_ICON_INSET: f32 = (ROW_ICON - ROW_ICON_GLYPH) / 2.;
+
+const GLYPH_GROUP: &str = "hearth-glyph-button";
+
+/// A small, quiet glyph button: no ground until hovered, then the ground
+/// comes up and the glyph brightens. `size` is the box, `glyph` the icon
+pub fn glyph_button(id: impl Into<ElementId>, icon: &'static str, size: f32, glyph: f32) -> Stateful<Div> {
     div()
         .id(id)
+        .group(GLYPH_GROUP)
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(28.))
+        .size(px(size))
         .rounded(px(7.))
         .cursor_pointer()
-        .text_color(c(QUIET))
-        .hover(|s| s.bg(c(BUTTON_HOVER)).text_color(c(INK)))
-        .child(svg().path(icon).size(px(15.)).text_color(c(QUIET)))
+        .hover(|s| s.bg(c(BUTTON_HOVER)))
+        // An svg takes no colour from its parent, so the brightening rides on
+        // the button's group
+        .child(svg().path(icon).size(px(glyph)).text_color(c(QUIET)).group_hover(GLYPH_GROUP, |s| s.text_color(c(INK))))
+}
+
+/// A row's hover actions ("Play next", "Add to queue", the queue's ×)
+pub fn row_icon_button(id: impl Into<ElementId>, icon: &'static str) -> Stateful<Div> {
+    glyph_button(id, icon, ROW_ICON, ROW_ICON_GLYPH)
 }
 
 /// A cover in a grid (home shelves, the library): art over title (STRONG)
@@ -338,6 +361,12 @@ pub fn cover_card(
         .child(div().mb(px(9.)).child(if round { artist_picture(image, fallback, size) } else { artwork(image, fallback, size) }))
         .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).when(round, |d| d.text_center()).child(title.into()))
         .child(div().truncate().text_size(px(12.5)).text_color(c(META)).when(round, |d| d.text_center()).child(subtitle.into()))
+}
+
+/// A plain glyph control among the transport ones (a page's queue verbs
+/// beside its shuffle): Shuffle-off's quiet glyph and hover ground
+pub fn icon_button(id: impl Into<ElementId>, icon: &'static str, size: f32) -> Stateful<Div> {
+    toggle_button(id, icon, size, false)
 }
 
 /// A transport glyph (previous, next, shuffle, queue). `active` lights it in
