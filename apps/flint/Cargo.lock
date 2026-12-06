@@ -2258,6 +2258,7 @@ dependencies = [
  "chrono",
  "futures",
  "kiln-core",
+ "kiln-net",
  "lettre",
  "log",
  "mail-builder",

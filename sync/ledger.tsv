@@ -39,3 +39,4 @@ markify	crates/markify-core/src/artwork.rs	kiln-net::client	only fetch_http's ag
 markify	crates/markify-core/src/soloist/process.rs	kiln-net::client	only install_official's download: kiln_net::Client::stream (no timeout, status_as_error); the rest stays here
 flint	crates/flint/src/http.rs	kiln-net::client	only the agent and the GET: a kiln_net::Client (20 s, 16 MiB, ureq's UA, web_only, statuses as responses); the GPUI HttpClient impl and its thread per request stay here
 flint	crates/flint/src/images.rs	kiln-net::client	only the agent and get(): a kiln_net::Client (15 s, 16 MiB, status_as_error); the cache, its folders and fetch loop stay here
+flint	crates/flint-core/src/google/gmail.rs	kiln-net::retry	only call()'s retry decision: kiln_net::retry::Policy from retry_policy() (4 tries, 1/2/4 s, 429/500/502/503, no transport retry, Retry-After ignored, Reauth::Once); the loop, the token refresh, the tokio sleep, GmailError and its wording stay here
