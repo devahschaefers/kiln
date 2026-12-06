@@ -1,0 +1,25 @@
+{
+  "device": {
+    "id": "bb22",
+    "is_active": true,
+    "name": "Kitchen",
+    "type": "Speaker",
+    "volume_percent": 40
+  },
+  "shuffle_state": false,
+  "repeat_state": "off",
+  "timestamp": 1764932400000,
+  "context": null,
+  "progress_ms": 1200000,
+  "item": {
+    "type": "episode",
+    "uri": "spotify:episode:512ojhOuo1ktJprKbVcKyQ",
+    "name": "A podcast episode",
+    "duration_ms": 3600000,
+    "show": {
+      "name": "Some show"
+    }
+  },
+  "currently_playing_type": "episode",
+  "is_playing": true
+}
