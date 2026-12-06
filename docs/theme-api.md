@@ -79,9 +79,15 @@ pub enum Disabled { Opacity(f32), Paint(Paint) }
 pub struct ButtonLook {
     pub height: Slot<DensityTable>, pub min_w: Slot<f32>, pub pad_x: Slot<f32>, pub my: Slot<f32>,
     pub radius: Slot<f32>, pub text: Slot<f32>, pub weight: Slot<FontWeight>,
+    pub border_w: Slot<f32>,      // a hairline: device pixels, not zoomed (like GPUI's border_1)
+    pub icon_size: Slot<f32>,     // the glyph added with Button::icon
+    pub no_shrink: Slot<bool>,    // Set(true): flex_none
+    pub center: Slot<bool>,       // Set(true): justify_center
+    pub nowrap: Slot<bool>,       // Set(true): whitespace_nowrap
     pub rest: Paint, pub hover: Paint, pub active: Paint, pub disabled: Disabled,
     pub shadow: Slot<ShadowSpec>,
 }
+impl ButtonLook { pub const INHERIT: ButtonLook; pub const TOKEN: ButtonLook; pub fn or_token(&self, &ButtonLook) -> ButtonLook; }
 pub trait Look: Clone + Send + Sync + 'static { fn from_tokens(t: &Theme) -> Self; }
 pub struct ButtonLooks { pub primary: ButtonLook, pub secondary: ButtonLook, pub ghost: ButtonLook, pub outline: ButtonLook, pub danger: ButtonLook }
 impl Theme { pub fn set_look<L: Look>(&mut self, l: L); pub fn look<L: Look>(&self) -> Arc<L>; } // fallback: L::from_tokens
@@ -93,6 +99,16 @@ impl Theme { pub fn set_look<L: Look>(&mut self, l: L); pub fn look<L: Look>(&se
   `from_tokens`.
 - `Slot::Inherit` keeps pixel identity where today's widget sets no text size or colour and
   inherits from its parent.
+- **Token resolution.** A built-in variant resolves its installed look's `Token` fields
+  against that variant's own `from_tokens` look (`Primary` against the token primary, and so
+  on). `Custom` and `Themed` looks have no variant of their own, so their `Token` fields
+  resolve against **Secondary's** token look. A `Disabled::Paint` that is all `Token` takes the
+  token rule whole (it may be `Disabled::Opacity`); otherwise its `Token` fields resolve
+  field by field.
+- `ButtonVariant::Themed(fn(&Theme) -> ButtonLook)` exists because app wrappers take no `cx`:
+  an app keeps its own widgets' looks in a `Look` of its own (`FlintButtons`,
+  `HearthButtons`) and the wrapper names it with a plain fn pointer, read when the button
+  renders. `Custom(Arc<ButtonLook>)` is for a look fixed at build time.
 
 ## 4. Components: one base channel, state refinements merged
 
@@ -101,12 +117,20 @@ impl Theme { pub fn set_look<L: Look>(&mut self, l: L); pub fn look<L: Look>(&se
 pub struct Button { base: Stateful<Div>, label: Option<SharedString>, variant: ButtonVariant,
                     disabled: bool, hover: Option<Box<StyleRefinement>>, active: Option<Box<StyleRefinement>>,
                     focus_visible: Option<Box<StyleRefinement>>, disabled_style: Option<Box<StyleRefinement>> }
-pub enum ButtonVariant { Primary, Secondary, Ghost, Outline, Danger, Custom(Arc<ButtonLook>) }
+pub enum ButtonVariant { Primary, Secondary, Ghost, Outline, Danger,
+                        Custom(Arc<ButtonLook>),         // a look of its own, fixed when the button is built
+                        Themed(fn(&Theme) -> ButtonLook) } // a look read from the installed theme at render
 
 // Forwarded to the inner Stateful<Div>, so everything chains as it does today:
 impl Styled for Button { .. }  impl InteractiveElement for Button { .. }
 impl StatefulInteractiveElement for Button {}  impl ParentElement for Button { .. }   // + FluentBuilder (free)
 impl Button {   // inherent methods shadow the trait ones: they merge, never assert
+    pub fn new(id, label) -> Self; pub fn bare(id) -> Self;   // bare: no label (a glyph or children)
+    pub fn variant(self, ButtonVariant) -> Self; pub fn disabled(self, bool) -> Self;
+    pub fn icon(self, path) -> Self;          // SVG glyph before the label, coloured by Paint::icon
+    pub fn icon_color(self, color) -> Self;   // the glyph's resting colour, over the look's
+    pub fn group(self, name) -> Self;         // default "kiln-button" when there is a glyph
+    pub fn on_click(self, f) -> Self;         // inherent, not the trait's: dropped when disabled; several run in order
     pub fn hover(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self;
     pub fn active(..) -> Self; pub fn focus_visible(..) -> Self; pub fn disabled_style(..) -> Self;
 }
@@ -120,7 +144,8 @@ impl Button {   // inherent methods shadow the trait ones: they merge, never ass
 - `Styled` sets the resting look; `.hover` / `.active` / ... set states. Wrappers can't beat
   call sites, because there is only one channel.
 - An SVG glyph inside a component gets its colour from `Paint::icon` through
-  `group`/`group_hover`.
+  `group`/`group_hover`. A disabled button's glyph takes `Disabled::Paint`'s `icon` over
+  rest's (with `Disabled::Opacity`, rest's at that opacity) and gets no hover.
 - App wrappers keep their old names and signatures and return the concrete kiln type, so
   `.ml()`, `.tooltip()`, `.when()` and `.child()` at call sites keep compiling:
 
@@ -157,3 +182,10 @@ chaining.
 4. gpui-kit projection is turned on in its own step, as an intended, visible change.
 5. App view code (`c(CONST)` at about 470 sites) stays as it is. It belongs to the apps, and
    moving it onto tokens is only needed for live theme switching.
+
+## 6. Build and test notes
+- kiln-ui depends on `gpui-kit` only. Its tests need GPUI's `TestAppContext`, which comes
+  from a dev-dependency on `gpui-pre = "=0.3.11"` with `test-support`: gpui-kit's own
+  `test-support` pulls in gpui-fast, which pins an older taffy that doesn't build with this
+  tree. Flint's screenshots feature takes the same route. Keep the version in step with the
+  `gpui-pre` gpui-kit resolves to.
