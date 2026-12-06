@@ -7,3 +7,8 @@ license = "MIT"
 
 [dependencies]
 gpui-kit = "0.9.0"
+
+[dev-dependencies]
+# TestAppContext for the install/read tests (gpui-kit's own test-support pulls in
+# gpui-fast, which pins an older taffy; Flint takes the same route for screenshots)
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
