@@ -86,7 +86,8 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
     use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
-    use kiln_ui::{ButtonLook, ButtonLooks, KeyHintLook, ToggleLook, PopoverLook};
+    use kiln_ui::{ButtonLook, ButtonLooks, ContextMenuLook, KeyHintLook, ModalLook, PopoverLook, StatesLook, ToastLook, ToggleLook};
+    use kiln_ui::states::NoticeLook;
     let palette = Palette {
         surface: h(BG),
         raised: h(PANEL),
@@ -131,6 +132,8 @@ pub fn kiln_theme() -> kiln_ui::Theme {
     t.elevation = Elevation {
         popover: ShadowSpec { color: shade, x: 0., y: 16., blur: 48., spread: 0. },
         toast: ShadowSpec { color: shade, x: 0., y: 6., blur: 20., spread: 0. },
+        // The search sheet
+        modal: ShadowSpec { color: kiln_ui::theme::hsla(0., 0., 0., 0.55), x: 0., y: 24., blur: 70., spread: 0. },
     };
 
     // The button family (widgets.rs wrappers), each look today's values exactly.
@@ -150,6 +153,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             hover: Paint { bg: Slot::Set(h(ACCENT_HOVER)), ..Paint::INHERIT },
             // Disabled reads as a plain grey button, not a dimmed blue one
             disabled: Disabled::Paint(Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(LABEL)), ..Paint::INHERIT }),
+            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         // quiet_button ("Save draft", "Cancel")
@@ -162,6 +166,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             rest: Paint { fg: Slot::Set(h(DIM)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(BODY)), ..Paint::INHERIT },
             disabled: Disabled::Opacity(0.4),
+            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         // pill_button (the toast's "Undo", the outbox banner's verbs): text
@@ -174,6 +179,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             no_shrink: Slot::Set(true),
             rest: Paint { fg: Slot::Set(h(QUIET)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         ..ButtonLooks::from_tokens(&t)
@@ -189,6 +195,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             nowrap: Slot::Set(true),
             rest: Paint { fg: Slot::Set(h(DIM)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         // row_action: a verb that appears on row hover; text size and colour
@@ -198,6 +205,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             pad_x: Slot::Set(BUTTON_PAD),
             radius: Slot::Set(7.),
             hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(ACCENT)), ..Paint::INHERIT },
+            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         // The strip's glyphs (filter, search, compose): the ground comes up
@@ -211,6 +219,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             icon_size: Slot::Set(18.),
             rest: Paint { fg: Slot::Set(h(QUIET)), icon: Slot::Set(h(QUIET)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(HOVER)), fg: Slot::Set(h(BODY)), ..Paint::INHERIT },
+            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
     });
@@ -255,6 +264,36 @@ pub fn kiln_theme() -> kiln_ui::Theme {
     });
     // key_hint ("esc", "⌘,")
     t.set_look(KeyHintLook { text: Slot::Set(11.5), fg: Slot::Set(h(LABEL)) });
+    // pill (the toast, the outbox banner): a raised row with a hairline,
+    // today's values exactly
+    t.set_look(ToastLook {
+        gap: Slot::Set(12.),
+        radius: Slot::Set(20.),
+        border_w: Slot::Set(1.),
+        pad_y: Slot::Set(8.),
+        pad_l: Slot::Set(18.),
+        pad_r: Slot::Set(8.),
+        text: Slot::Set(13.),
+        paint: Paint { bg: Slot::Set(h(HOVER_STRONG)), fg: Slot::Set(h(STRONG)), border: Slot::Set(h(EDGE)), icon: Slot::Inherit },
+        shadow: Slot::Set(t.elevation.toast),
+    });
+    // empty_notice ("Nothing in Drafts"), today's values exactly. Flint has
+    // no ghosts or centred messages.
+    t.set_look(StatesLook {
+        notice: NoticeLook { pad_y: Slot::Set(60.), text: Slot::Set(14.), fg: Slot::Set(h(META)) },
+        ..StatesLook::from_tokens(&t)
+    });
+    // context_menu (a row's right-click menu), today's values exactly
+    t.set_look(ContextMenuLook { width: Slot::Set(190.), margin: Slot::Set(8.), text: Slot::Inherit, fg: Slot::Set(h(MUTED)) });
+    // The search sheet (views/search.rs) and the scrim behind it, today's
+    // values exactly
+    t.set_look(ModalLook {
+        scrim: Slot::Set(kiln_ui::theme::hsla(0., 0., 0., 0.35)),
+        radius: Slot::Set(14.),
+        border_w: Slot::Set(1.),
+        paint: Paint { bg: Slot::Set(h(PANEL)), border: Slot::Set(h(EDGE)), ..Paint::INHERIT },
+        shadow: Slot::Set(t.elevation.modal),
+    });
     t
 }
 
@@ -271,5 +310,30 @@ impl kiln_ui::theme::Look for FlintButtons {
     fn from_tokens(t: &kiln_ui::Theme) -> Self {
         let ghost = kiln_ui::ButtonLooks::from_tokens(t).ghost;
         FlintButtons { text_action: ghost, row_action: ghost, strip: ghost }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_button_look_keeps_the_pointer() {
+        use kiln_ui::theme::{CursorStyle, Slot};
+        use kiln_ui::{ButtonLooks, ButtonVariant};
+        let t = kiln_theme();
+        let looks = t.look::<ButtonLooks>();
+        let f = t.look::<FlintButtons>();
+        for (name, look) in [
+            ("primary", looks.primary),
+            ("secondary", looks.secondary),
+            ("ghost", looks.ghost),
+            ("text_action", f.text_action),
+            ("row_action", f.row_action),
+            ("strip", f.strip),
+        ] {
+            let r = ButtonVariant::Custom(std::sync::Arc::new(look)).resolve(&t);
+            assert_eq!(r.cursor, Slot::Set(CursorStyle::PointingHand), "{name}");
+        }
     }
 }

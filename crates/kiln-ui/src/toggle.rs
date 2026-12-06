@@ -67,11 +67,16 @@ impl ToggleLook {
 impl Look for ToggleLook {
     fn from_tokens(t: &Theme) -> Self {
         let p = &t.palette;
+        // As tall as a line of body text, the knob inset half the smallest
+        // space step, and the knob's travel its own width
+        let track_h = t.text.body.line;
+        let inset = t.space.xs / 2.;
+        let knob = track_h - 2. * inset;
         ToggleLook {
-            track_w: Slot::Set(36.),
-            track_h: Slot::Set(20.),
-            knob: Slot::Set(16.),
-            inset: Slot::Set(2.),
+            track_w: Slot::Set(track_h + knob),
+            track_h: Slot::Set(track_h),
+            knob: Slot::Set(knob),
+            inset: Slot::Set(inset),
             on: Slot::Set(p.accent),
             off: Slot::Set(p.control_off),
             knob_color: Slot::Set(p.fg),
@@ -246,10 +251,12 @@ mod tests {
 
     #[test]
     fn the_knob_sits_right_when_on() {
-        let look = ToggleLook::from_tokens(&Theme::dark());
-        assert_eq!(look.knob_left(false), 2.);
-        assert_eq!(look.knob_left(true), 36. - 16. - 2.);
         let t = Theme::dark();
+        let look = ToggleLook::from_tokens(&t);
+        let (w, k, i) = (look.track_w.value().unwrap(), look.knob.value().unwrap(), look.inset.value().unwrap());
+        assert_eq!(look.knob_left(false), i);
+        assert_eq!(look.knob_left(true), w - k - i);
+        assert_eq!(look.track_h, Slot::Set(k + 2. * i), "the knob fills the track's height less its inset");
         let on = Toggle::track_style(&look, true);
         let off = Toggle::track_style(&look, false);
         assert_eq!(on.background, Some(t.palette.accent.into()));

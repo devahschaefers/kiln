@@ -100,7 +100,8 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
     use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
-    use kiln_ui::{ButtonLook, ButtonLooks, KeyHintLook, PopoverLook, TooltipLook};
+    use kiln_ui::{AppearLook, BreatheLook, ButtonLook, ButtonLooks, ContextMenuLook, Easing, KeyHintLook, ModalLook, PopoverLook, StatesLook, ToastLook, TooltipLook};
+    use kiln_ui::states::{GhostLook, MessageLook};
     let palette = Palette {
         surface: h(BG),
         raised: h(PANEL),
@@ -146,6 +147,8 @@ pub fn kiln_theme() -> kiln_ui::Theme {
     t.elevation = Elevation {
         popover: ShadowSpec { color: shade, x: 0., y: 16., blur: 48., spread: 0. },
         toast: ShadowSpec { color: shade, x: 0., y: 6., blur: 20., spread: 0. },
+        // The command palette
+        modal: ShadowSpec { color: kiln_ui::theme::hsla(0., 0., 0., 0.55), x: 0., y: 24., blur: 64., spread: 0. },
     };
 
     // The button family (widgets.rs wrappers), each look today's values exactly.
@@ -160,6 +163,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         no_shrink: Slot::Set(true),
         rest: Paint { fg: Slot::Set(h(QUIET)), ..Paint::INHERIT },
         hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+        cursor: Slot::Token,
         ..ButtonLook::INHERIT
     };
     let buttons = ButtonLooks {
@@ -177,6 +181,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             hover: Paint { bg: Slot::Set(h(ACCENT_HOVER)), ..Paint::INHERIT },
             // Disabled reads as a plain grey button, not a dimmed blue one
             disabled: Disabled::Paint(Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(LABEL)), ..Paint::INHERIT }),
+            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         ghost: pill,
@@ -192,6 +197,38 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         ..ButtonLooks::from_tokens(&t)
     };
     t.set_look(buttons);
+    // The transport glyphs (music.rs): a square box sized per call, the glyph
+    // inside it a fraction of that, no ground until hovered. The inert ones
+    // (nothing to act on) set no pointer and change nothing on hover.
+    let glyph_box = ButtonLook { no_shrink: Slot::Set(true), center: Slot::Set(true), ..ButtonLook::INHERIT };
+    // transport_button (previous, next, lyrics, queue, devices, mute)
+    let transport = ButtonLook {
+        radius: Slot::Set(8.),
+        cursor: Slot::Token,
+        rest: Paint { icon: Slot::Set(h(MUTED)), ..Paint::INHERIT },
+        hover: Paint { bg: Slot::Set(veil(HOVER).into()), ..Paint::INHERIT },
+        ..glyph_box
+    };
+    let transport_looks = TransportLooks {
+        transport,
+        // toggle_button, icon_button (shuffle and repeat off, a page's queue
+        // verbs): a step quieter than previous and next
+        toggle: ButtonLook { rest: Paint { icon: Slot::Set(h(QUIET)), ..Paint::INHERIT }, ..transport },
+        // inert_button: a faint glyph
+        inert: ButtonLook { rest: Paint { icon: Slot::Set(h(HINT)), ..Paint::INHERIT }, ..glyph_box },
+        // play_button: the accent disc (round per call)
+        play: ButtonLook {
+            cursor: Slot::Token,
+            rest: Paint { bg: Slot::Set(h(ACCENT)), icon: Slot::Set(h(ON_ACCENT)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(ACCENT_HOVER)), ..Paint::INHERIT },
+            ..glyph_box
+        },
+        // inert_play_button: Flint's disabled look, a grey disc, a grey glyph
+        inert_play: ButtonLook {
+            rest: Paint { bg: Slot::Set(h(LINE_STRONG)), icon: Slot::Set(h(LABEL)), ..Paint::INHERIT },
+            ..glyph_box
+        },
+    };
     t.set_look(HearthButtons {
         // text_action ("Search your library", "Search Spotify")
         text_action: ButtonLook {
@@ -202,6 +239,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             nowrap: Slot::Set(true),
             rest: Paint { fg: Slot::Set(h(DIM)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(veil(HOVER).into()), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         // pill_icon_button (the selection bar's queue verbs): a square glyph
@@ -227,8 +265,14 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             center: Slot::Set(true),
             rest: Paint { icon: Slot::Set(h(QUIET)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), icon: Slot::Set(h(INK)), ..Paint::INHERIT },
+            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
+        transport: transport_looks.transport,
+        toggle: transport_looks.toggle,
+        inert: transport_looks.inert,
+        play: transport_looks.play,
+        inert_play: transport_looks.inert_play,
     });
     // The popover parts (widgets.rs popover_*), today's values exactly
     t.set_look(PopoverLook {
@@ -271,6 +315,59 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         text: Slot::Set(12.),
         paint: Paint { bg: Slot::Set(h(POPOVER)), fg: Slot::Set(h(BODY)), border: Slot::Set(h(EDGE)), icon: Slot::Inherit },
     });
+    // pill (the toast, the selection bar): a raised row with a hairline,
+    // today's values exactly
+    t.set_look(ToastLook {
+        gap: Slot::Set(12.),
+        radius: Slot::Set(20.),
+        border_w: Slot::Set(1.),
+        pad_y: Slot::Set(8.),
+        pad_l: Slot::Set(18.),
+        pad_r: Slot::Set(8.),
+        text: Slot::Set(13.),
+        paint: Paint { bg: Slot::Set(h(HOVER_STRONG)), fg: Slot::Set(h(STRONG)), border: Slot::Set(h(EDGE)), icon: Slot::Inherit },
+        shadow: Slot::Set(t.elevation.toast),
+    });
+    // The toast's entrance: it rises 8 pt into place as it fades in
+    t.set_look(AppearLook { duration_ms: Slot::Set(180), rise: Slot::Set(8.), easing: Slot::Set(Easing::EaseOutQuint) });
+    // The in-between states (markify views/states.rs), today's values exactly:
+    // ghost (a loading placeholder) and message (a problem, an empty library).
+    // Hearth has no one-line notice.
+    t.set_look(StatesLook {
+        ghost: GhostLook { bg: Slot::Set(h(HOVER)), max_radius: Slot::Set(6.) },
+        message: MessageLook {
+            pad_top: Slot::Set(140.),
+            badge: Slot::Set(44.),
+            badge_bg: Slot::Set(h(HOVER)),
+            glyph: Slot::Set(20.),
+            glyph_color: Slot::Set(h(DIM)),
+            title_gap: Slot::Set(16.),
+            title_text: Slot::Set(15.),
+            title_weight: Slot::Set(FontWeight::SEMIBOLD),
+            title_fg: Slot::Set(h(INK)),
+            detail_gap: Slot::Set(6.),
+            detail_max_w: Slot::Set(400.),
+            detail_text: Slot::Set(13.),
+            detail_line: Slot::Set(20.),
+            // QUIET, not LABEL: a sentence to read needs 4.5:1
+            detail_fg: Slot::Set(h(QUIET)),
+            actions_gap: Slot::Set(18.),
+        },
+        notice: StatesLook::from_tokens(&t).notice,
+    });
+    // breathing (the loading ghosts): 1.4 s, between 0.55 and full
+    t.set_look(BreatheLook { period_ms: Slot::Set(1400), low: Slot::Set(0.55), high: Slot::Set(1.), easing: Slot::Set(Easing::BounceInOut) });
+    // context_menu (a row's or a card's right-click menu), today's values exactly
+    t.set_look(ContextMenuLook { width: Slot::Set(220.), margin: Slot::Set(8.), text: Slot::Set(13.5), fg: Slot::Set(h(BODY)) });
+    // The command palette (markify views/palette.rs) and the scrim behind it,
+    // today's values exactly
+    t.set_look(ModalLook {
+        scrim: Slot::Set(kiln_ui::theme::hsla(0., 0., 0., 0.35)),
+        radius: Slot::Set(12.),
+        border_w: Slot::Set(1.),
+        paint: Paint { bg: Slot::Set(h(POPOVER)), border: Slot::Set(h(EDGE)), ..Paint::INHERIT },
+        shadow: Slot::Set(t.elevation.modal),
+    });
     t
 }
 
@@ -281,12 +378,27 @@ pub struct HearthButtons {
     pub text_action: kiln_ui::ButtonLook,
     pub pill_icon: kiln_ui::ButtonLook,
     pub glyph: kiln_ui::ButtonLook,
+    /// music.rs's transport glyphs
+    pub transport: kiln_ui::ButtonLook,
+    pub toggle: kiln_ui::ButtonLook,
+    pub inert: kiln_ui::ButtonLook,
+    pub play: kiln_ui::ButtonLook,
+    pub inert_play: kiln_ui::ButtonLook,
+}
+
+/// The transport looks, built together in [`kiln_theme`]
+struct TransportLooks {
+    transport: kiln_ui::ButtonLook,
+    toggle: kiln_ui::ButtonLook,
+    inert: kiln_ui::ButtonLook,
+    play: kiln_ui::ButtonLook,
+    inert_play: kiln_ui::ButtonLook,
 }
 
 impl kiln_ui::theme::Look for HearthButtons {
     fn from_tokens(t: &kiln_ui::Theme) -> Self {
         let ghost = kiln_ui::ButtonLooks::from_tokens(t).ghost;
-        HearthButtons { text_action: ghost, pill_icon: ghost, glyph: ghost }
+        HearthButtons { text_action: ghost, pill_icon: ghost, glyph: ghost, transport: ghost, toggle: ghost, inert: ghost, play: ghost, inert_play: ghost }
     }
 }
 
@@ -334,11 +446,40 @@ mod tests {
             no_shrink: Slot::Set(true),
             rest: Paint { fg: Slot::Set(h(BODY)), border: Slot::Set(h(LINE_STRONG)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         };
         assert_eq!(looks.outline, outline);
         // and it follows the pill: everything it doesn't set is the pill's
         assert_eq!(ButtonLook { pad_x: looks.ghost.pad_x, my: looks.ghost.my, border_w: looks.ghost.border_w, rest: looks.ghost.rest, ..looks.outline }, looks.ghost);
+    }
+
+    #[test]
+    fn every_button_points_but_the_inert_ones_which_also_never_change_on_hover() {
+        use kiln_ui::theme::{CursorStyle, Paint, Slot};
+        use kiln_ui::{ButtonLooks, ButtonVariant};
+        let t = kiln_theme();
+        let pointer = Slot::Set(CursorStyle::PointingHand);
+        let looks = t.look::<ButtonLooks>();
+        let h = t.look::<HearthButtons>();
+        for (name, look) in [
+            ("primary", looks.primary),
+            ("ghost", looks.ghost),
+            ("outline", looks.outline),
+            ("text_action", h.text_action),
+            ("pill_icon", h.pill_icon),
+            ("glyph", h.glyph),
+            ("transport", h.transport),
+            ("toggle", h.toggle),
+            ("play", h.play),
+        ] {
+            assert_eq!(ButtonVariant::Custom(std::sync::Arc::new(look)).resolve(&t).cursor, pointer, "{name}");
+        }
+        for (name, look) in [("inert", h.inert), ("inert_play", h.inert_play)] {
+            let r = ButtonVariant::Custom(std::sync::Arc::new(look)).resolve(&t);
+            assert_eq!(r.cursor, Slot::Inherit, "{name}: no pointer");
+            assert_eq!((r.hover, r.active), (Paint::INHERIT, Paint::INHERIT), "{name}: nothing on hover or press");
+        }
     }
 
     #[test]

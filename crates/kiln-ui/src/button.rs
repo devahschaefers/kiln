@@ -17,7 +17,7 @@ use crate::theme::{
 };
 use crate::zoom::px;
 use gpui_kit::{
-    svg, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement,
+    svg, AnyElement, App, ClickEvent, CursorStyle, Div, ElementId, FontWeight, Hsla, InteractiveElement,
     Interactivity, IntoElement, ParentElement, Refineable, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, ViewElement, Window,
 };
@@ -49,6 +49,10 @@ pub struct ButtonLook {
     pub center: Slot<bool>,
     /// `Set(true)`: keep the label on one line
     pub nowrap: Slot<bool>,
+    /// The pointer over an enabled button. `Token`: the pointing hand.
+    /// `Inherit`: set none, so whatever is under the button shows (a control
+    /// with nothing to act on). A disabled button never sets one.
+    pub cursor: Slot<CursorStyle>,
     pub rest: Paint,
     pub hover: Paint,
     pub active: Paint,
@@ -73,6 +77,7 @@ impl ButtonLook {
         no_shrink: Slot::Inherit,
         center: Slot::Inherit,
         nowrap: Slot::Inherit,
+        cursor: Slot::Inherit,
         rest: Paint::INHERIT,
         hover: Paint::INHERIT,
         active: Paint::INHERIT,
@@ -95,6 +100,7 @@ impl ButtonLook {
         no_shrink: Slot::Token,
         center: Slot::Token,
         nowrap: Slot::Token,
+        cursor: Slot::Token,
         rest: Paint::TOKEN,
         hover: Paint::TOKEN,
         active: Paint::TOKEN,
@@ -125,6 +131,7 @@ impl ButtonLook {
             no_shrink: self.no_shrink.or_token(token.no_shrink),
             center: self.center.or_token(token.center),
             nowrap: self.nowrap.or_token(token.nowrap),
+            cursor: self.cursor.or_token(token.cursor),
             rest: self.rest.or_token(token.rest),
             hover: self.hover.or_token(token.hover),
             active: self.active.or_token(token.active),
@@ -149,6 +156,7 @@ impl ButtonLook {
             no_shrink: Slot::Set(true),
             center: Slot::Set(true),
             nowrap: Slot::Set(true),
+            cursor: Slot::Set(CursorStyle::PointingHand),
             rest: Paint::INHERIT,
             hover: Paint::INHERIT,
             active: Paint { bg: Slot::Set(t.palette.fill_pressed), ..Paint::INHERIT },
@@ -414,8 +422,11 @@ impl Button {
         if let Some(shadow) = look.shadow.value() {
             s = s.shadow(vec![shadow.box_shadow()]);
         }
+        if let (false, Some(cursor)) = (disabled, look.cursor.value()) {
+            s = s.cursor(cursor);
+        }
         s = match (disabled, look.disabled) {
-            (false, _) => paint(s, look.rest).cursor_pointer(),
+            (false, _) => paint(s, look.rest),
             (true, Disabled::Opacity(o)) => paint(s, look.rest).opacity(o),
             (true, Disabled::Paint(p)) => paint(s, p.over(look.rest)),
         };
@@ -469,8 +480,12 @@ impl RenderOnce for Button {
             // stale hovered style when a button turns disabled under the pointer
             base = base.hover(|s| s);
         } else {
+            // No hover style at all when nothing changes on hover (a control
+            // with nothing to act on), as a plain div without `.hover` has
             let h = state_style(look.hover, hover);
-            base = base.hover(move |_| h);
+            if h != StyleRefinement::default() {
+                base = base.hover(move |_| h);
+            }
 
             let a = state_style(look.active, active);
             if a != StyleRefinement::default() {
@@ -559,6 +574,7 @@ mod tests {
             pad_x: Slot::Set(10.),
             radius: Slot::Set(7.),
             no_shrink: Slot::Set(true),
+            cursor: Slot::Set(CursorStyle::PointingHand),
             rest: Paint { fg: Slot::Set(blue()), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(red()), fg: Slot::Set(red()), ..Paint::INHERIT },
             ..ButtonLook::INHERIT
@@ -602,7 +618,22 @@ mod tests {
         assert_eq!(s.background, want.background);
         assert_eq!(s.text.color, want.text.color, "rest's colour shows through Inherit");
         assert_eq!(s.mouse_cursor, None, "no pointer when disabled");
-        assert!(Button::look_style(&look, &t, false).mouse_cursor.is_some());
+        assert_eq!(Button::look_style(&look, &t, false).mouse_cursor, Some(CursorStyle::PointingHand));
+    }
+
+    #[test]
+    fn the_cursor_comes_from_the_look() {
+        let t = Theme::dark();
+        let tokens = ButtonLooks::from_tokens(&t);
+        assert_eq!(tokens.ghost.cursor, Slot::Set(CursorStyle::PointingHand), "the token rule: a pointing hand");
+        let inert = ButtonLook { cursor: Slot::Inherit, hover: Paint::INHERIT, ..pill() };
+        assert_eq!(Button::look_style(&inert, &t, false).mouse_cursor, None, "Inherit sets none");
+        let text = ButtonLook { cursor: Slot::Set(CursorStyle::IBeam), ..pill() };
+        assert_eq!(Button::look_style(&text, &t, false).mouse_cursor, Some(CursorStyle::IBeam));
+        assert_eq!(Button::look_style(&text, &t, true).mouse_cursor, None, "never when disabled");
+        // A Token cursor in an app look takes the variant's
+        let resolved = ButtonVariant::Custom(Arc::new(ButtonLook { cursor: Slot::Token, ..pill() })).resolve(&t);
+        assert_eq!(resolved.cursor, Slot::Set(CursorStyle::PointingHand));
     }
 
     #[test]

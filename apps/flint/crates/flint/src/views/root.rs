@@ -271,7 +271,7 @@ impl FlintApp {
 
     fn render_context_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
-        let mut panel = bounded_popover_panel(190., self.popover_max_height()).text_color(c(MUTED));
+        let mut panel = context_menu(menu.position, self.popover_max_height());
         for (i, entry) in menu.entries.iter().enumerate() {
             panel = match entry {
                 MenuEntry::Separator => panel.child(popover_divider()),
@@ -293,16 +293,7 @@ impl FlintApp {
                 }
             };
         }
-        Some(
-            deferred(
-                anchored()
-                    .position(menu.position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(panel),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
+        Some(panel.into_any_element())
     }
 
     pub fn show_context_menu(&mut self, position: Point<Pixels>, entries: Vec<MenuEntry>, cx: &mut Context<Self>) {

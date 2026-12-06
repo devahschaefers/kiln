@@ -84,6 +84,7 @@ pub struct ButtonLook {
     pub no_shrink: Slot<bool>,    // Set(true): flex_none
     pub center: Slot<bool>,       // Set(true): justify_center
     pub nowrap: Slot<bool>,       // Set(true): whitespace_nowrap
+    pub cursor: Slot<CursorStyle>, // Token: the pointing hand; Inherit: none (a control with nothing to act on)
     pub rest: Paint, pub hover: Paint, pub active: Paint, pub disabled: Disabled,
     pub shadow: Slot<ShadowSpec>,
 }
@@ -142,13 +143,29 @@ impl Button {   // inherent methods shadow the trait ones: they merge, never ass
   `.hover(|_| merged)`.
 - Disabled buttons still get `.hover(|s| s)`, to dodge gpui-component's stale-hover quirk,
   plus no cursor and no click.
+- An enabled button whose hover changes nothing (the look's `hover` all `Inherit`, no
+  `.hover` from wrapper or call site) gets no hover style at all, as a plain div has; with
+  `cursor: Inherit` too, it is a control with nothing to act on that still takes its
+  click (Markify's `inert_button`). Unlike `.disabled(true)`, its `on_click` runs.
+- `cursor` is a look field like any other, so an app look built from
+  `ButtonLook::INHERIT` sets `cursor: Slot::Token` to keep the pointer (both apps' theme
+  tests check every look but the inert ones does).
 - `Styled` sets the resting look; `.hover` / `.active` / ... set states. Wrappers can't beat
   call sites, because there is only one channel.
 - An SVG glyph inside a component gets its colour from `Paint::icon` through
   `group`/`group_hover`. A disabled button's glyph takes `Disabled::Paint`'s `icon` over
   rest's (with `Disabled::Opacity`, rest's at that opacity) and gets no hover.
-- App wrappers keep their old names and signatures and return the concrete kiln type, so
-  `.ml()`, `.tooltip()`, `.when()` and `.child()` at call sites keep compiling:
+- **Glyph colour precedence** (`Button::glyph_color`), highest first:
+  1. disabled, with a `Disabled::Paint` whose `icon` is `Set`: that icon. It beats the call
+     site's `icon_color` too, so a dimmed glyph can't be re-lit by the caller;
+  2. the call site's `icon_color`;
+  3. the resting look's `rest.icon`.
+  Hover (`hover.icon`, through the group) applies only to an enabled button.
+- App wrappers keep their old names and parameters and now return the concrete kiln type
+  instead of `Div`/`Stateful<Div>`, so `.ml()`, `.tooltip()`, `.when()` and `.child()` at
+  call sites keep compiling. App-internal helpers that took the old type as an argument
+  take `impl IntoElement` instead (Markify's `with_key`/`glyph_with_key` in
+  `views/overlays.rs`); that is the only signature change.
 
 ```rust
 pub fn pill_button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool, on: OnClick) -> kiln_ui::Button {
@@ -164,10 +181,96 @@ chaining.
   the apps.
 - Themed presets that return a `Div` today (`popover_panel`, `pill`, `section_row`) become
   small components that forward `ParentElement` and `Styled`.
-- Caveat (Opus): a `RenderOnce` wraps its children in an id scope named after its type, so
-  global element ids inside change. Markify's dev steps click by coordinates, so this
-  doesn't affect pixels or tooling. Re-check before moving anything that hosts scroll
-  state, such as the bounded popover panel.
+- Element ids (Opus's caveat, closed in verify-3): a `RenderOnce` wraps its children in an
+  id scope named after its type, so the global ids inside change, but they are stable
+  from frame to frame, so hover, click, tooltip and scroll state stay put. The bounded
+  popover panel's scroll id is `popover-panel` inside the `PopoverPanel` scope
+  (popover.rs); nothing outside reads it (no `ScrollHandle`, `track_scroll` or
+  `scroll_to` on any popover in either app), and dev steps click by coordinates. A
+  component that hosts scroll state someone *does* read by id must take a
+  `ScrollHandle` instead.
+
+### Other components
+
+Each is a component in the sense above (forwards `Styled`, `ParentElement`, and the
+interactive traits where it is interactive) and reads one `Look` from the theme. Every
+look has `resolve(theme)`: the installed look with each `Token` taken from `from_tokens`.
+`PopoverLook`, `ToggleLook` and `KeyHintLook` also have an `INHERIT` constant to build app
+looks from.
+
+```rust
+// popover.rs: the floating panel and the parts of a menu
+pub struct PopoverLook { pub panel: PanelLook, pub label: PopoverLabelLook, pub item: PopoverItemLook, pub divider: DividerLook }
+pub struct PanelLook { pad_y, radius, border_w /* hairline */, text, paint: Paint /* bg, fg (Inherit keeps the parent's), border */, shadow }
+pub struct PopoverLabelLook { pad_x, pad_top, pad_bottom, text, weight, fg, uppercase: Slot<bool> }
+pub struct PopoverItemLook { gap, pad_x, pad_y, rest: Paint, current: Paint /* laid over rest */, hover: Paint }
+pub struct DividerLook { my, thickness /* zoomed */, color }
+PopoverPanel::new(width_pt)          // occludes: clicks never reach what's behind
+    .bounded(max_h: Pixels)          // max height; scrolls vertically only past it (id "popover-panel")
+PopoverLabel::new(label)             // the label first, then any children
+PopoverItem::new(id, current: bool)  // + .hover(f) merged over the look's; InteractiveElement + StatefulInteractiveElement
+PopoverDivider::new()
+
+// toggle.rs
+pub struct ToggleLook { track_w, track_h, knob, inset, on: Slot<Hsla>, off: Slot<Hsla>, knob_color }
+Toggle::new(id, on: bool)            // a track with a knob; forwards Styled + the interactive traits
+pub struct KeyHintLook { text, fg }
+KeyHint::new(text)                   // flex_none + nowrap; the text first, then any children
+
+// tooltip.rs
+pub struct TooltipLook { font: Slot<SharedString> /* Token: fonts.ui */, pad_x, pad_y, radius, border_w, text, paint }
+tooltip(text) -> impl Fn(&mut Window, &mut App) -> AnyView   // for `.tooltip(..)`
+```
+
+- A tooltip is drawn as a view of its own and inherits nothing, so its look sets the font.
+
+Added in extract-4 (each app's look holds the numbers its code had inline):
+
+```rust
+// toast.rs: the floating pill a toast, a banner or a selection bar sits in
+pub struct ToastLook { gap, radius, border_w, pad_y, pad_l, pad_r, text, paint, shadow /* Token: elevation.toast */ }
+Toast::new()                         // Styled + ParentElement + InteractiveElement (.occlude())
+
+// states.rs
+pub struct StatesLook { pub ghost: GhostLook, pub message: MessageLook, pub notice: NoticeLook }
+pub struct GhostLook { bg, max_radius }          // radius = min(h / 2, max_radius)
+pub struct MessageLook { pad_top, badge, badge_bg, glyph, glyph_color, title_gap, title_text, title_weight,
+                         title_fg, detail_gap, detail_max_w, detail_text, detail_line, detail_fg, actions_gap }
+pub struct NoticeLook { pad_y, text, fg }
+Ghost::new(w_pt, h_pt)               // a loading placeholder; `.rounded_full()` at the call site wins
+Message::new(icon, title, detail).actions(Option<AnyElement>)   // disc + glyph, title, sentence (if any), actions
+Notice::new(text)                    // one quiet centred line
+
+// popover.rs
+pub struct ContextMenuLook { width, margin /* from the window's edge */, text, fg /* over the panel's */ }
+ContextMenu::new(position: Point<Pixels>, max_h: Pixels)   // a bounded PopoverPanel, anchored, deferred
+    .priority(n)                     // default CONTEXT_MENU_PRIORITY = 2
+
+// modal.rs
+pub struct ModalLook { scrim: Slot<Hsla> /* Token: palette.scrim */, radius, border_w, paint, shadow /* Token: elevation.modal */ }
+Scrim::new(id)                       // absolute, inset 0, the scrim colour; takes clicks and children
+ModalPanel::new()                    // occludes; size and layout are the call site's
+
+// motion.rs
+pub enum Easing { Linear, EaseInOut, EaseOutQuint, BounceInOut }   // GPUI's curves, named
+pub struct AppearLook { duration_ms: Slot<u32>, rise, easing: Slot<Easing> }
+pub struct BreatheLook { period_ms: Slot<u32>, low, high, easing }
+Appear::new(id, element)             // rises `rise` points into place as it fades in, once per id
+Breathe::new(id, element)            // in a plain div, opacity low..high, repeating
+```
+
+- `Elevation` gains `modal` (both apps set their modal's shadow there).
+- Where things float stays the apps' layout: the toast's bottom offset and centring row,
+  the modal's position and what closes it (each app's scrim keeps its own element tree:
+  Flint's is a non-occluding sibling under the sheet, Markify's the occluding parent).
+- A context menu's entries (and their handler types) stay the apps'; the component is the
+  panel and its placement.
+- `Appear` and `Breathe` are `RenderOnce` wrappers, because the look is read at render
+  (wrappers have no `cx`); the animation's id sits inside their type's id scope, which is
+  stable from frame to frame.
+- `from_tokens` for each is a neutral default derived from the tokens (for example the
+  switch is as tall as a line of body text). Flint and Markify set every field, so their
+  pixels don't depend on these defaults.
 
 ## 5. Migration (pixels unchanged)
 1. Done in extract-1: `kiln_ui::zoom` owns the one zoom atomic, and both apps re-export it.
@@ -177,7 +280,9 @@ chaining.
    off). No pixel change.
 3. Move one widget family per step, behind app wrappers with unchanged signatures: buttons
    (primary, quiet, pill, outline, text_action, row_action), then popover parts, then toggle and
-   key hint, then tooltip and icon button. Each step is checked by the baseline render diff
+   key hint, then tooltip and icon button (extract-1 to 3); then Markify's transport glyphs,
+   the toast, the in-between states, the context menu, the modal and the motion helpers
+   (extract-4). Each step is checked by the baseline render diff
    plus clippy and tests in all three workspaces. Hover states are checked with dev `mouse:`
    steps (Markify) where possible.
 4. gpui-kit projection is turned on in its own step, as an intended, visible change.

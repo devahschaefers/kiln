@@ -7,21 +7,34 @@
 //! - [`zoom`]: the process-wide interface zoom and the `px` every view sizes with.
 //! - [`theme`]: tokens, per-component looks, install and read.
 //! - [`button`]: the button family.
-//! - [`popover`]: the popover panel, its label, entries and divider.
+//! - [`popover`]: the popover panel, its label, entries and divider, and the
+//!   context menu built on them.
 //! - [`toggle`]: the on/off switch and the key hint.
 //! - [`tooltip`]: the small text tooltip.
+//! - [`toast`]: the floating pill toasts and banners sit in.
+//! - [`states`]: loading ghosts, the centred message, the empty notice.
+//! - [`modal`]: the scrim and the modal panel.
+//! - [`motion`]: appear (rise and fade in) and breathe.
 //! - [`assets`]: an app's bundled files in front of GPUI Kit's icons.
 
 pub mod button;
+pub mod modal;
+pub mod motion;
 pub mod popover;
+pub mod states;
 mod style;
 pub mod theme;
+pub mod toast;
 pub mod toggle;
 pub mod tooltip;
 pub mod zoom;
 
 pub use button::{Button, ButtonLook, ButtonLooks, ButtonVariant};
-pub use popover::{PopoverDivider, PopoverItem, PopoverLabel, PopoverLook, PopoverPanel};
+pub use modal::{ModalLook, ModalPanel, Scrim};
+pub use motion::{Appear, AppearLook, Breathe, BreatheLook, Easing};
+pub use popover::{ContextMenu, ContextMenuLook, PopoverDivider, PopoverItem, PopoverLabel, PopoverLook, PopoverPanel};
+pub use states::{Ghost, Message, Notice, StatesLook};
+pub use toast::{Toast, ToastLook};
 pub use toggle::{KeyHint, KeyHintLook, Toggle, ToggleLook};
 pub use tooltip::{tooltip, Tooltip, TooltipLook};
 pub use theme::{install, install_with, update_theme, Theme, ThemeExt};

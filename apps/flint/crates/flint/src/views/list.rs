@@ -819,8 +819,10 @@ pub fn can_mark_done(t: &WireThread) -> bool {
     f.contains(Folder::Inbox) && !f.any(&[Folder::Trash, Folder::Spam])
 }
 
-pub fn empty_notice(text: impl Into<SharedString>) -> Div {
-    div().py(px(60.)).text_center().text_size(px(14.)).text_color(c(META)).child(text.into())
+/// One quiet centred line for an empty list (its look is
+/// `StatesLook::notice` in the theme's `kiln_theme()`)
+pub fn empty_notice(text: impl Into<SharedString>) -> kiln_ui::Notice {
+    kiln_ui::Notice::new(text)
 }
 
 /// The round Done check of the left gutter. Hollow until the "row-done" group

@@ -81,7 +81,10 @@ impl MarkifyApp {
                 .px(px(12.))
                 .flex()
                 .justify_center()
-                .child(
+                // Each new toast rises into place as it fades in, so a quick
+                // run of them reads as a run (`AppearLook` in the theme)
+                .child(kiln_ui::Appear::new(
+                    ("toast-in", seq),
                     pill()
                         .max_w(px(560.))
                         .occlude()
@@ -114,13 +117,8 @@ impl MarkifyApp {
                                 })),
                             ))
                         })
-                        .when(action == ToastAction::None, |d| d.pr(px(18.)))
-                        // Each new toast rises 8 pt into place as it fades in,
-                        // so a quick run of them reads as a run
-                        .with_animation(("toast-in", seq), Animation::new(std::time::Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| {
-                            d.relative().top(px(8. * (1. - t))).opacity(t)
-                        }),
-                )
+                        .when(action == ToastAction::None, |d| d.pr(px(18.))),
+                ))
                 .into_any_element(),
         )
     }
@@ -137,7 +135,7 @@ impl MarkifyApp {
     pub fn render_context_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
         let max_h = self.viewport.height - px(24.);
-        let mut panel = bounded_popover_panel(220., max_h).text_size(px(13.5)).text_color(c(BODY));
+        let mut panel = context_menu(menu.position, max_h);
         let keyed = menu.selected;
         for (i, entry) in menu.entries.iter().enumerate() {
             let on = keyed == Some(i);
@@ -181,7 +179,7 @@ impl MarkifyApp {
                 }
             };
         }
-        Some(deferred(anchored().position(menu.position).snap_to_window_with_margin(px(8.)).child(panel)).with_priority(2).into_any_element())
+        Some(panel.into_any_element())
     }
 }
 

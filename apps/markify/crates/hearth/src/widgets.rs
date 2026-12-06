@@ -9,7 +9,7 @@ use crate::theme::*;
 use crate::zoom::px;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use kiln_ui::{Button, ButtonVariant, KeyHint, PopoverDivider, PopoverItem, PopoverLabel, PopoverPanel};
+use kiln_ui::{Button, ButtonVariant, ContextMenu, KeyHint, PopoverDivider, PopoverItem, PopoverLabel, PopoverPanel, Toast};
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Initials disc: the one ornament in the language, in a person's color
@@ -90,6 +90,13 @@ pub fn popover_panel(width: f32) -> PopoverPanel {
     PopoverPanel::new(width)
 }
 
+/// A right-click menu at `position`, scrolling past `max_height`: a bounded
+/// popover panel drawn over everything else
+/// (Its look is `ContextMenuLook` in the theme's `kiln_theme()`.)
+pub fn context_menu(position: Point<Pixels>, max_height: Pixels) -> ContextMenu {
+    ContextMenu::new(position, max_height)
+}
+
 pub fn popover_label(label: impl Into<SharedString>) -> PopoverLabel {
     PopoverLabel::new(label)
 }
@@ -134,28 +141,9 @@ pub fn outline_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
 }
 
 /// The pill shape used by the toast and the outbox banner
-pub fn pill() -> Div {
-    div()
-        .flex()
-        .items_center()
-        .min_w_0()
-        .gap(px(12.))
-        .rounded(px(20.))
-        .border_1()
-        .border_color(c(EDGE))
-        .bg(c(HOVER_STRONG))
-        .py(px(8.))
-        .pl(px(18.))
-        .pr(px(8.))
-        .text_size(px(13.))
-        .text_color(c(STRONG))
-        .shadow(vec![BoxShadow {
-            color: hsla(0., 0., 0., 0.5),
-            offset: point(px(0.), px(6.)),
-            blur_radius: px(20.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+/// (Its look is `ToastLook` in the theme's `kiln_theme()`.)
+pub fn pill() -> Toast {
+    Toast::new()
 }
 
 /// A text verb in a pill. `primary` lights it in the accent. (Its look is

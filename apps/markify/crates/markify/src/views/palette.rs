@@ -13,6 +13,7 @@ use hearth::art::artwork;
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
+use kiln_ui::{ModalPanel, Scrim};
 use markify_core::player::Command;
 use markify_core::queue::Repeat;
 use markify_core::*;
@@ -679,20 +680,9 @@ impl MarkifyApp {
             );
         }
         let empty = rows.is_empty();
-        let panel = div()
+        // The panel and the scrim: `ModalLook` in the theme's `kiln_theme()`
+        let panel = ModalPanel::new()
             .w(px(600.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(c(EDGE))
-            .bg(c(POPOVER))
-            .shadow(vec![BoxShadow {
-                color: hsla(0., 0., 0., 0.55),
-                offset: point(px(0.), px(24.)),
-                blur_radius: px(64.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
-            .occlude()
             .child(
                 div()
                     .flex()
@@ -727,11 +717,7 @@ impl MarkifyApp {
                     .when(empty, |d| d.child(div().px(px(20.)).py(px(14.)).text_size(px(13.5)).text_color(c(LABEL)).child("Nothing matches."))),
             );
         Some(
-            div()
-                .id("palette-backdrop")
-                .absolute()
-                .inset_0()
-                .bg(hsla(0., 0., 0., 0.35))
+            Scrim::new("palette-backdrop")
                 .flex()
                 .justify_center()
                 .pt(px(110.))
