@@ -1309,13 +1309,7 @@ impl MarkifyApp {
         let header = self.collection_header(art, "", &format!("Liked songs by {}", artist.name), facts, None, context, cx);
         self.plan_rows(tracks.len(), 48.);
         let rows = self.track_rows("artist-liked-track", &tracks, Rows::Artist(vec![artist.uri.clone()]), cx);
-        let footer = if tracks.is_empty() {
-            let hint = format!("Songs by {} you like in Spotify show up here.", artist.name);
-            vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element()]
-        } else {
-            vec![]
-        };
-        self.page_frame("page-artist-liked", header, rows, footer, tint)
+        self.page_frame("page-artist-liked", header, rows, vec![], tint)
     }
 
     // Search

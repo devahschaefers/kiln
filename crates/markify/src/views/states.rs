@@ -152,7 +152,7 @@ impl MarkifyApp {
         message(
             "icons/log-in.svg",
             "Sign in to Spotify",
-            "Markify uses your Premium account. Your sign-in stays on this Mac.",
+            "",
             Some(actions),
         )
         .into_any_element()

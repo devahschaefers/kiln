@@ -676,12 +676,7 @@ impl MarkifyApp {
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(c(LABEL))
-                            .child(match (active, item.route.is_some(), item.track.is_some(), item.hint) {
-                                (true, true, _, _) => "↩ open   ⌥↩ next   ⇧↩ queue".to_string(),
-                                (true, _, true, _) => "↩ play   ⌥↩ next   ⇧↩ queue".to_string(),
-                                (_, _, _, Some(h)) => h.to_string(),
-                                _ => String::new(),
-                            }),
+                            .children(item.hint),
                     )
                     .into_any_element(),
             );
