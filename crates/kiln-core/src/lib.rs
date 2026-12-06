@@ -6,4 +6,5 @@
 pub mod color;
 pub mod dirs;
 pub mod env;
+pub mod fs;
 pub mod selection;

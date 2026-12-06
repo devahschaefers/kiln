@@ -204,16 +204,7 @@ fn read(path: &Path) -> File {
 /// Write `bytes` to `path` whole: a temporary file, then a rename, so a
 /// crash mid-write never leaves half a file
 pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    kiln_core::fs::write_atomic(path, bytes)
 }
 
 /// Where the lists live:
