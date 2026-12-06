@@ -128,6 +128,8 @@ const EDGE_X: f32 = 40.;
 pub(crate) const CLOSE_RIGHT: f32 = EDGE_X - 8.;
 pub(crate) const CLOSE_TOP: f32 = DRAG_BAND + PAGE_TOP - 6.;
 pub(crate) const CLOSE_SIZE: f32 = 36.;
+// Below the drag band, so the window still drags from the whole top edge
+const _: () = assert!(CLOSE_TOP >= DRAG_BAND);
 
 /// The top-right corner of an immersive view, where its close button goes
 pub(crate) fn close_corner() -> Div {

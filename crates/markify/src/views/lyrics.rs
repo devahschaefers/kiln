@@ -1407,7 +1407,7 @@ impl Render for LyricsView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::now_playing::{CLOSE_RIGHT, CLOSE_SIZE, CLOSE_TOP};
+    use crate::views::now_playing::{CLOSE_RIGHT, CLOSE_SIZE};
 
     #[::core::prelude::v1::test]
     fn the_close_button_comes_and_goes_with_the_bar() {
@@ -1417,9 +1417,8 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn the_close_button_stays_clear_of_the_band_and_the_words() {
-        // Below the drag band, so the window still drags from the top edge
-        assert!(CLOSE_TOP >= DRAG_BAND);
+    fn the_close_button_stays_clear_of_the_words() {
+        // (Below the drag band is checked where CLOSE_TOP is set.)
         // Right of every line, at every window size the app allows (900×600 up)
         for w in (900..=3200).step_by(20).map(|w| w as f32) {
             for h in (600..=1800).step_by(50).map(|h| h as f32) {
