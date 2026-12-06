@@ -29,13 +29,20 @@
 //!   Otherwise it reports a pause: it never takes playback back from
 //!   another device.
 //!
+//! * Spotify's own repeat stays off while Markify drives: every track
+//!   Markify starts with `play` is a one-track Spotify context, and with
+//!   repeat on (left on from earlier) it would loop forever on a phone that
+//!   takes playback over. So a fresh start turns repeat off first, once.
+//!   Markify's repeat lives in its queue (which loads the track again).
+//!   Repeat or shuffle changed from elsewhere is noted and left alone.
+//!
 //! Soloist's queue can only be appended to. The tracker keeps at most one
 //! entry of its own there and remembers it until Soloist plays it or drops
 //! it, so nothing is queued twice. A preloaded track Markify no longer
 //! wants (the queue was edited in the last seconds of a track) plays for a
 //! moment before Markify replaces it.
 
-use super::protocol::{Cmd, Entity, Event, Position, QueueEntry, Status};
+use super::protocol::{Cmd, Entity, Event, Options, Position, QueueEntry, Status};
 use crate::player::BackendEvent;
 
 /// Ask for the next track this long before the end
@@ -114,6 +121,11 @@ pub struct Tracker {
     hold_volume: bool,
     volume: Option<u8>,
     ending_sent: bool,
+    /// Spotify's repeat and shuffle, as Soloist last reported them
+    options: Option<Options>,
+    /// Repeat commands Soloist hasn't answered yet (they go out just before
+    /// a `play`, so an error while they wait is theirs, not the play's)
+    options_unanswered: u32,
 }
 
 pub type Out = (Vec<BackendEvent>, Vec<Cmd>);
@@ -148,6 +160,18 @@ impl Tracker {
 
     pub fn status(&self) -> Status {
         self.status
+    }
+
+    /// Spotify's repeat and shuffle, as Soloist last reported them
+    pub fn options(&self) -> Option<&Options> {
+        self.options.as_ref()
+    }
+
+    fn note_options(&mut self, options: Options) {
+        if self.options.as_ref() != Some(&options) {
+            log::info!("[soloist] Spotify repeat: {:?}, shuffle: {}", options.repeat, options.shuffle);
+            self.options = Some(options);
+        }
     }
 
     /// The track Markify wants playing
@@ -220,6 +244,7 @@ impl Tracker {
         // Answers lost with the connection: the queue Soloist sends after the
         // reconnect is current
         self.adds_unanswered = 0;
+        self.options_unanswered = 0;
         // `preloaded` stays: Soloist may still have the entry; the queue it
         // sends after the reconnect settles it
     }
@@ -299,6 +324,12 @@ impl Tracker {
                 self.preloaded = None;
             }
         } else {
+            // A fresh start makes the track Spotify's whole context: repeat
+            // off first, or a phone that takes over loops it forever. Once
+            // per start, never in answer to options_changed
+            cmds.push(Cmd::SetRepeatContext { enabled: false });
+            cmds.push(Cmd::SetRepeatTrack { enabled: false });
+            self.options_unanswered += 2;
             cmds.push(Cmd::Play { uri: Some(uri.into()) });
         }
         if position_ms > 0 {
@@ -608,7 +639,10 @@ impl Tracker {
                     out.0.push(BackendEvent::Error(NOT_PAIRED.into()));
                 }
             }
-            Event::PlaybackState { status, item, position, is_active, .. } => {
+            Event::PlaybackState { status, item, position, is_active, options, .. } => {
+                if let Some(o) = options {
+                    self.note_options(o);
+                }
                 let near = self.near_end(now_ms);
                 let old = self.item.clone();
                 self.status = status;
@@ -723,14 +757,22 @@ impl Tracker {
             Event::CommandResult { command } => {
                 // An empty name: a Soloist that doesn't say which; in order,
                 // so count it as the add's answer only while one is due
-                if command == "add_to_queue" || command.is_empty() {
+                if command == "add_to_queue" || (command.is_empty() && self.adds_unanswered > 0) {
                     self.adds_unanswered = self.adds_unanswered.saturating_sub(1);
+                } else if command == "set_repeat_context" || command == "set_repeat_track" || command.is_empty() {
+                    self.options_unanswered = self.options_unanswered.saturating_sub(1);
                 }
             }
             Event::Error { message } if !self.logged_in && message.contains("requires authentication") => {
                 // A command that went before the sign-in finished; what the
                 // owner needs to know about signing in comes from auth_state
                 log::debug!("[soloist] before sign-in: {message}");
+            }
+            Event::Error { message } if self.options_unanswered > 0 && self.adds_unanswered == 0 => {
+                // Repeat refused (perhaps nothing loaded yet): the play after
+                // it still goes ahead, and isn't the owner's business
+                self.options_unanswered -= 1;
+                log::info!("[soloist] repeat off refused: {message}");
             }
             Event::Error { message } => {
                 if self.adds_unanswered > 0 {
@@ -743,7 +785,9 @@ impl Tracker {
                 self.switching = None;
                 out.0.push(BackendEvent::Error(format!("Soloist: {message}")));
             }
-            Event::ContextChanged { .. } | Event::OptionsChanged { .. } | Event::Unknown => {}
+            // Changed from elsewhere (a phone): noted, never fought
+            Event::OptionsChanged { options } => self.note_options(options),
+            Event::ContextChanged { .. } | Event::Unknown => {}
         }
         out
     }
@@ -784,6 +828,23 @@ mod tests {
         ev
     }
 
+    /// What Markify sends to start a track fresh: Spotify's repeat off, then play
+    fn start(uri: &str) -> Vec<Cmd> {
+        vec![
+            Cmd::SetRepeatContext { enabled: false },
+            Cmd::SetRepeatTrack { enabled: false },
+            Cmd::Play { uri: Some(uri.into()) },
+        ]
+    }
+
+    fn is_repeat(c: &Cmd) -> bool {
+        matches!(c, Cmd::SetRepeatContext { .. } | Cmd::SetRepeatTrack { .. })
+    }
+
+    fn options(repeat: &str, shuffle: bool) -> Options {
+        Options { shuffle, repeat: repeat.into() }
+    }
+
     const A: &str = "spotify:track:a";
     const B: &str = "spotify:track:b";
     const X: &str = "spotify:track:x";
@@ -793,7 +854,7 @@ mod tests {
         let mut t = logged_in();
         let (ev, cmds) = t.load(A, 200_000, true, 0, 0.);
         assert_eq!(ev, vec![BackendEvent::Loading { uri: A.into() }]);
-        assert_eq!(cmds, vec![Cmd::Play { uri: Some(A.into()) }]);
+        assert_eq!(cmds, start(A));
         let ev = soloist_plays(&mut t, A, 200_000, 1000.);
         assert!(ev.contains(&BackendEvent::Playing { uri: A.into(), position_ms: 0 }), "{ev:?}");
         assert!(ev.contains(&BackendEvent::Position { uri: A.into(), position_ms: 0 }));
@@ -861,7 +922,7 @@ mod tests {
         // Markify replaces it with its own next
         let ev = soloist_plays(&mut t, X, 10_000, 9_000.);
         assert_eq!(ev, vec![BackendEvent::EndOfTrack { uri: A.into() }]);
-        assert_eq!(t.load(B, 10_000, true, 0, 0.).1, vec![Cmd::Play { uri: Some(B.into()) }]);
+        assert_eq!(t.load(B, 10_000, true, 0, 0.).1, start(B));
     }
 
     #[test]
@@ -909,7 +970,7 @@ mod tests {
         assert!(cmds.is_empty(), "Soloist isn't touched");
         assert!(t.pause().1.is_empty());
         let (_, cmds) = t.play(0.);
-        assert_eq!(cmds, vec![Cmd::Play { uri: Some(A.into()) }, Cmd::Seek { position_ms: 3000 }]);
+        assert_eq!(cmds, [start(A), vec![Cmd::Seek { position_ms: 3000 }]].concat());
     }
 
     #[test]
@@ -939,7 +1000,7 @@ mod tests {
             },
             0.,
         );
-        assert_eq!(cmds, vec![Cmd::Play { uri: Some(A.into()) }]);
+        assert_eq!(cmds, start(A));
     }
 
     #[test]
@@ -962,7 +1023,7 @@ mod tests {
             },
             0.,
         );
-        assert_eq!(cmds, vec![Cmd::Play { uri: Some(A.into()) }]);
+        assert_eq!(cmds, start(A));
     }
 
     #[test]
@@ -1098,7 +1159,7 @@ mod tests {
         assert_eq!(t.preload(B), vec![Cmd::AddToQueue { uri: B.into() }]);
         reconnect_to(&mut t, Status::Idle, None, false);
         let (_, cmds) = t.load(B, 10_000, true, 0, 2_000.);
-        assert_eq!(cmds, vec![Cmd::Play { uri: Some(B.into()) }]);
+        assert_eq!(cmds, start(B));
         soloist_plays(&mut t, B, 10_000, 2_100.);
         // That was our play, not Soloist taking the queued copy: the copy
         // still waits, so nothing more goes in behind it
@@ -1132,15 +1193,127 @@ mod tests {
         t.event(queue(&[B]), 2_550.);
         t.event(Event::CommandResult { command: "add_to_queue".into() }, 2_560.);
         t.event(queue(&[]), 2_570.);
-        assert_eq!(t.load(B, 10_000, true, 0, 2_600.).1, vec![Cmd::Play { uri: Some(B.into()) }]);
+        assert_eq!(t.load(B, 10_000, true, 0, 2_600.).1, start(B));
         // Answered without ever showing up: a snapshot without it counts
         let mut t = preloaded();
         t.event(Event::CommandResult { command: "add_to_queue".into() }, 2_560.);
         t.event(queue(&[]), 2_570.);
-        assert_eq!(t.load(B, 10_000, true, 0, 2_600.).1, vec![Cmd::Play { uri: Some(B.into()) }]);
+        assert_eq!(t.load(B, 10_000, true, 0, 2_600.).1, start(B));
         // The add failed: B isn't there, so it's played, not skipped to
         let mut t = preloaded();
         t.event(Event::Error { message: "queue full".into() }, 2_560.);
-        assert_eq!(t.load(B, 10_000, true, 0, 2_600.).1, vec![Cmd::Play { uri: Some(B.into()) }]);
+        assert_eq!(t.load(B, 10_000, true, 0, 2_600.).1, start(B));
+    }
+
+    #[test]
+    fn a_fresh_start_turns_spotify_repeat_off() {
+        let mut t = logged_in();
+        // Spotify's repeat was left on from earlier
+        t.event(Event::OptionsChanged { options: options("context", false) }, 0.);
+        let (_, cmds) = t.load(A, 100_000, true, 0, 0.);
+        assert_eq!(cmds, start(A), "repeat off first, then the play");
+        // Started part-way: still once, before the play
+        let mut t = logged_in();
+        let (_, cmds) = t.load(A, 100_000, true, 5_000, 0.);
+        assert_eq!(cmds, [start(A), vec![Cmd::Seek { position_ms: 5_000 }]].concat());
+        // Soloist's answers settle it; nothing more goes out
+        let mut t = logged_in();
+        t.load(A, 100_000, true, 0, 0.);
+        for c in ["set_repeat_context", "set_repeat_track", "play"] {
+            let (ev, cmds) = t.event(Event::CommandResult { command: c.into() }, 10.);
+            assert!(ev.is_empty() && cmds.is_empty(), "{ev:?} {cmds:?}");
+        }
+        let ev = soloist_plays(&mut t, A, 100_000, 20.);
+        assert!(ev.iter().all(|e| !matches!(e, BackendEvent::Error(_))), "{ev:?}");
+        // A track after it that Markify starts itself (not from Soloist's
+        // queue) turns it off again, once
+        let (_, cmds) = t.load(B, 100_000, true, 0, 1_000.);
+        assert_eq!(cmds, start(B));
+    }
+
+    #[test]
+    fn a_refused_repeat_command_doesnt_stop_the_start() {
+        // A Soloist with nothing loaded may refuse repeat changes: the play
+        // after them goes on, and nobody hears about it
+        let mut t = logged_in();
+        t.load(A, 100_000, true, 0, 0.);
+        let (ev, _) = t.event(Event::Error { message: "no active playback".into() }, 5.);
+        assert!(ev.is_empty(), "{ev:?}");
+        let (ev, _) = t.event(Event::Error { message: "no active playback".into() }, 6.);
+        assert!(ev.is_empty(), "{ev:?}");
+        let ev = soloist_plays(&mut t, A, 100_000, 20.);
+        assert!(ev.contains(&BackendEvent::Playing { uri: A.into(), position_ms: 0 }), "not a takeover: {ev:?}");
+        // The play's own error still reaches the owner
+        let mut t = logged_in();
+        t.load(A, 100_000, true, 0, 0.);
+        t.event(Event::CommandResult { command: "set_repeat_context".into() }, 5.);
+        t.event(Event::CommandResult { command: "set_repeat_track".into() }, 6.);
+        let (ev, _) = t.event(Event::Error { message: "track unavailable".into() }, 7.);
+        assert_eq!(ev, vec![BackendEvent::Error("Soloist: track unavailable".into())]);
+    }
+
+    #[test]
+    fn resume_seek_and_preload_send_no_repeat_commands() {
+        let mut t = logged_in();
+        t.load(A, 10_000, true, 0, 0.);
+        soloist_plays(&mut t, A, 10_000, 0.);
+        let mut sent = Vec::new();
+        sent.extend(t.pause().1);
+        sent.extend(t.play(1_000.).1);
+        sent.extend(t.seek(2_000).1);
+        // Replay of the track Soloist has: a seek
+        sent.extend(t.load(A, 10_000, true, 0, 2_100.).1);
+        t.tick(2_500.);
+        sent.extend(t.preload(B));
+        // Next while ours is queued: a skip
+        sent.extend(t.load(B, 10_000, true, 0, 2_600.).1);
+        soloist_plays(&mut t, B, 10_000, 2_700.);
+        // Soloist moving on to our preload by itself: free
+        t.tick(10_000.);
+        sent.extend(t.preload(X));
+        soloist_plays(&mut t, X, 10_000, 12_700.);
+        sent.extend(t.load(X, 10_000, true, 0, 12_800.).1);
+        assert!(sent.contains(&Cmd::SkipNext) && sent.contains(&Cmd::Seek { position_ms: 0 }), "{sent:?}");
+        assert!(!sent.iter().any(is_repeat), "{sent:?}");
+        // A reconnect that finds Soloist still on ours carries on without them
+        let (_, cmds) = reconnect_to(&mut t, Status::Playing, Some(X), true);
+        assert!(!cmds.iter().any(is_repeat), "{cmds:?}");
+    }
+
+    #[test]
+    fn options_changed_from_elsewhere_is_not_fought() {
+        let mut t = logged_in();
+        t.load(A, 100_000, true, 0, 0.);
+        soloist_plays(&mut t, A, 100_000, 0.);
+        assert_eq!(t.options(), None);
+        // The owner's phone turns repeat (and shuffle) on
+        let (ev, cmds) = t.event(Event::OptionsChanged { options: options("track", true) }, 1_000.);
+        assert!(ev.is_empty() && cmds.is_empty(), "{ev:?} {cmds:?}");
+        assert_eq!(t.options(), Some(&options("track", true)));
+        let (ev, cmds) = t.event(Event::OptionsChanged { options: options("context", false) }, 2_000.);
+        assert!(ev.is_empty() && cmds.is_empty(), "{ev:?} {cmds:?}");
+        // The full state carries them too
+        let (_, cmds) = t.event(
+            Event::PlaybackState {
+                status: Status::Playing,
+                item: Some(entity(A, 100_000)),
+                context: None,
+                position: Some(Position { position_ms: 3_000., timestamp_ms: 3_000., speed: 1. }),
+                volume: None,
+                is_active: true,
+                options: Some(options("off", true)),
+            },
+            3_000.,
+        );
+        assert!(!cmds.iter().any(is_repeat), "{cmds:?}");
+        assert_eq!(t.options(), Some(&options("off", true)));
+        // Ticking, pausing and resuming don't put it back either
+        let mut sent = Vec::new();
+        for i in 0..20 {
+            t.tick(3_000. + i as f64 * 300.);
+        }
+        sent.extend(t.pause().1);
+        sent.extend(t.play(10_000.).1);
+        assert!(!sent.iter().any(is_repeat), "{sent:?}");
     }
 }

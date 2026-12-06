@@ -324,6 +324,67 @@ fn repeat_one_keeps_playing_the_track() {
     assert!(r.mock.starts().iter().all(|u| u == "spotify:track:t0"), "{:?}", r.mock.starts());
     assert_eq!(r.count("play"), 1, "the repeats came from Soloist's queue: {:?}", r.mock.commands());
     assert!(r.errors().is_empty(), "{:?}", r.errors());
+    // Markify's repeat, not Spotify's: that stays off
+    assert_eq!(r.mock.repeat(), (false, false));
+    assert_eq!(r.count("set_repeat_track"), 1, "{:?}", r.mock.commands());
+}
+
+/// Repeat all on the Soloist path: after the last track the first one plays
+/// again, through Soloist's queue, with Spotify's own repeat off
+#[test]
+fn repeat_all_wraps_to_the_first_track() {
+    let r = rig(true, true);
+    r.mock.set_duration("spotify:track:t0", 1_000);
+    r.mock.set_duration("spotify:track:t1", 1_000);
+    r.player.send(Command::Repeat(Repeat::All));
+    r.play(vec![track(0, 1_000), track(1, 1_000)]);
+    r.wait("round two", |_, m| m.starts().len() >= 4);
+    assert_eq!(
+        r.mock.starts()[..4],
+        ["spotify:track:t0", "spotify:track:t1", "spotify:track:t0", "spotify:track:t1"]
+    );
+    r.wait("still playing", |s, m| s.playing && m.now_playing().1 == Status::Playing);
+    assert_eq!(r.count("play"), 1, "the wrap came from Soloist's queue: {:?}", r.mock.commands());
+    assert_eq!(r.count("set_repeat_context"), 1, "{:?}", r.mock.commands());
+    assert_eq!(r.mock.repeat(), (false, false));
+    assert!(r.errors().is_empty(), "{:?}", r.errors());
+}
+
+/// Spotify's repeat left on from earlier: Markify's one-track start would
+/// loop forever (on a phone that takes over, too). Markify turns it off
+/// before it starts the track, so the track ends
+#[test]
+fn spotify_repeat_on_doesnt_loop_a_single_track() {
+    let r = rig(true, true);
+    assert_eq!(r.mock.repeat(), (true, false), "the mock starts with repeat on");
+    r.mock.set_duration("spotify:track:t0", 800);
+    r.play(vec![track(0, 800)]);
+    r.wait("playing", |s, m| s.playing && m.now_playing().1 == Status::Playing);
+    r.wait("the end", |s, _| s.track.is_none() && !s.playing);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(r.mock.starts(), ["spotify:track:t0"], "played once: {:?}", r.mock.commands());
+    assert_eq!(r.mock.now_playing().1, Status::Idle);
+    assert_eq!(r.mock.repeat(), (false, false));
+    // Both off before the play, once each
+    let cmds = r.mock.commands();
+    let at = |n: &str| cmds.iter().position(|c| c == n).unwrap_or_else(|| panic!("no {n}: {cmds:?}"));
+    assert!(at("set_repeat_context") < at("play") && at("set_repeat_track") < at("play"), "{cmds:?}");
+    assert_eq!((r.count("set_repeat_context"), r.count("set_repeat_track")), (1, 1));
+    assert!(r.errors().is_empty(), "{:?}", r.errors());
+}
+
+/// The owner's phone turns repeat on while Markify plays: Markify leaves it
+#[test]
+fn repeat_from_the_phone_is_left_alone() {
+    let r = rig(true, true);
+    r.mock.set_duration("spotify:track:t0", 60_000);
+    r.play(vec![track(0, 60_000)]);
+    r.wait("playing", |s, m| s.playing && m.now_playing().1 == Status::Playing && m.repeat() == (false, false));
+    r.mock.repeat_from_elsewhere(true, true);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(r.mock.repeat(), (true, true));
+    assert_eq!((r.count("set_repeat_context"), r.count("set_repeat_track")), (1, 1), "{:?}", r.mock.commands());
+    assert!(r.player.state().playing);
 }
 
 /// B3: the same track twice in a row, then the next one
