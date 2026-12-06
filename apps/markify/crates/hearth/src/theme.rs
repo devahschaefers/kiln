@@ -174,6 +174,19 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             disabled: Disabled::Opacity(0.4),
             ..ButtonLook::INHERIT
         },
+        // pill_button's look (text size and weight from the pill around it).
+        // widgets.rs still draws pill_button itself: Markify's `with_key`
+        // (views/overlays.rs) takes it as a `Stateful<Div>`
+        ghost: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+            pad_x: Slot::Set(BUTTON_PAD),
+            my: Slot::Set(-4.),
+            radius: Slot::Set(7.),
+            no_shrink: Slot::Set(true),
+            rest: Paint { fg: Slot::Set(h(QUIET)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
         ..ButtonLooks::from_tokens(&t)
     };
     t.set_look(buttons);

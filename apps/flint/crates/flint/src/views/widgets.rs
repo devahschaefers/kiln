@@ -240,22 +240,13 @@ pub fn pill() -> Div {
         }])
 }
 
-pub fn pill_button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .flex()
-        .items_center()
-        .h(px(BUTTON_SMALL))
-        .rounded(px(7.))
-        .px(px(BUTTON_PAD))
-        .my(px(-4.))
-        .cursor_pointer()
-        .when(primary, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(ACCENT)))
-        .when(!primary, |d| d.text_color(c(QUIET)))
-        .hover(|s| s.bg(c(BUTTON_HOVER)).text_color(c(INK)))
+/// A text verb in a pill. `primary` lights it in the accent. (Its look is
+/// `ButtonLooks::ghost` in the theme's `kiln_theme()`.)
+pub fn pill_button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool, on_click: OnClick) -> Button {
+    Button::new(id, label)
+        .variant(ButtonVariant::Ghost)
+        .when(primary, |b| b.font_weight(FontWeight::SEMIBOLD).text_color(c(ACCENT)))
         .on_click(on_click)
-        .child(label.into())
 }
 
 /// Small in-flight marker (the CSS spinner's stand-in)
