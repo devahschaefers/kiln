@@ -206,7 +206,8 @@ ALTER TABLE playlists ADD COLUMN folders TEXT;
 ALTER TABLE playlists ADD COLUMN items_fetched_at INTEGER;
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
+const MIGRATIONS: &[(i64, kiln_sqlite::Step<std::convert::Infallible>)] =
+    &[(1, kiln_sqlite::Step::Sql(V1)), (2, kiln_sqlite::Step::Sql(V2))];
 
 /// The newest schema this build knows
 pub const SCHEMA_VERSION: i64 = 2;
@@ -245,59 +246,27 @@ pub(crate) fn warn_unless_wal(done: &kiln_sqlite::Configured) {
     }
 }
 
-/// The applied schema version, without taking a write lock (0 for a new file)
-fn applied_version(conn: &Connection) -> Result<i64> {
-    let exists = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
-            [],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
-    if !exists {
-        return Ok(0);
-    }
-    schema_version(conn)
-}
-
 /// Bring the schema up to date. Safe when several connections open the same
 /// new file at once: the version is re-read under a write lock (`BEGIN
 /// IMMEDIATE`), so exactly one of them migrates and the rest see its result.
 /// An up-to-date database is only read, so opening one never waits on a
 /// running sync's write transaction.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
-    let seen = applied_version(conn)?;
-    if seen > SCHEMA_VERSION {
-        return Err(Error::SchemaTooNew {
-            found: seen,
-            supported: SCHEMA_VERSION,
-        });
+    use kiln_sqlite::{Marker, MigrateError, Migrations};
+    let log = |version: i64| log::info!("library: migrated to schema {version}");
+    let m = Migrations {
+        behavior: TransactionBehavior::Immediate,
+        now_ms,
+        on_applied: Some(&log),
+        ..Migrations::new(Marker::Table("schema_migrations"), SCHEMA_VERSION, MIGRATIONS)
+    };
+    match kiln_sqlite::migrate(conn, &m) {
+        Ok(_) => Ok(()),
+        Err(MigrateError::TooNew { found, supported }) => Err(Error::SchemaTooNew { found, supported }),
+        Err(MigrateError::Sql(e)) => Err(Error::Db(e)),
+        Err(MigrateError::Step(never)) => match never {},
+        Err(MigrateError::Orphans { .. }) => unreachable!("no orphan check asked for"),
     }
-    if seen == SCHEMA_VERSION {
-        return Ok(());
-    }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
-    )?;
-    let current = schema_version(&tx)?;
-    if current > SCHEMA_VERSION {
-        return Err(Error::SchemaTooNew {
-            found: current,
-            supported: SCHEMA_VERSION,
-        });
-    }
-    for &(version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > current) {
-        tx.execute_batch(sql)?;
-        tx.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
-            (version, now_ms()),
-        )?;
-        log::info!("library: migrated to schema {version}");
-    }
-    tx.commit()?;
-    Ok(())
 }
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64> {
