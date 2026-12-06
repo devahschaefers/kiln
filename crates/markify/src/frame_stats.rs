@@ -112,10 +112,13 @@ pub fn summary(samples: &mut [f32]) -> String {
     )
 }
 
-/// `scrollbench[:<pt per frame>]`: scroll the page from the top to the
-/// bottom and back up, `step` points a frame (default 40, a brisk
-/// trackpad flick at 60 Hz), timing each frame's `Window::draw` (render,
-/// layout, prepaint and paint; not the GPU's part). Logs one line.
+/// `scrollbench[:<pt per frame>]`: scroll the page down, `step` points a
+/// frame (default 40, a brisk trackpad flick at 60 Hz), for at most
+/// [`BENCH_FRAMES`] frames or to the bottom, and back up the same way,
+/// timing each frame's `Window::draw` (render, layout, prepaint and paint;
+/// not the GPU's part). Logs one line.
+pub const BENCH_FRAMES: usize = 150;
+
 pub async fn scroll_bench(this: &WeakEntity<MarkifyApp>, arg: &str, cx: &mut AsyncWindowContext) {
     let step: f32 = arg.parse().unwrap_or(40.);
     let mut draws: Vec<f32> = Vec::new();
@@ -131,14 +134,16 @@ pub async fn scroll_bench(this: &WeakEntity<MarkifyApp>, arg: &str, cx: &mut Asy
     let (rows, page) = this
         .update(cx, |this, _| (this.page_tracks().map(|(_, t)| t.len()).unwrap_or(0), format!("{:?}", this.route)))
         .unwrap_or_default();
-    for _ in 0..20_000 {
+    let mut went = 0;
+    for _ in 0..4 * BENCH_FRAMES {
         let Ok(turned) = this.update(cx, |this, cx| {
             let max = f32::from(this.scroll.max_offset().y);
             let y = -f32::from(this.scroll.offset().y);
             let next = if down { (y + step).min(max) } else { (y - step).max(0.) };
             this.scroll.set_offset(point(px(0.), px(-next)));
             cx.notify();
-            (down && next >= max) || (!down && next <= 0.)
+            went += 1;
+            (down && (next >= max || went >= BENCH_FRAMES)) || (!down && next <= 0.)
         }) else {
             return;
         };
