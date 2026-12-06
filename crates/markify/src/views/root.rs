@@ -1406,12 +1406,12 @@ impl MarkifyApp {
             color = color.or(c0);
             let ground = c(c0.map(|f| hearth::art::mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG));
             tiles.push(match image {
-                hearth::art::Cover::Ready(image, fade) => div()
-                    .size_full()
-                    .bg(ground)
+                // the ground rounds its corner too, or its square corner
+                // shows behind the image's rounded one
+                hearth::art::Cover::Ready(image, fade) => quadrant_corner(i, r, div().size_full().bg(ground))
                     .child(img(image).size_full().object_fit(ObjectFit::Cover).opacity(fade).map(|im| quadrant_corner(i, r, im)))
                     .into_any_element(),
-                _ => div().size_full().bg(ground).into_any_element(),
+                _ => quadrant_corner(i, r, div().size_full().bg(ground)).into_any_element(),
             });
             if tiles.len() == 4 {
                 break;
