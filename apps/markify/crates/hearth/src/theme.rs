@@ -295,6 +295,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_outline_button_is_the_pill_button_plus_its_own() {
+        use kiln_ui::theme::{DensityTable, Paint, Slot};
+        use kiln_ui::{ButtonLook, ButtonLooks};
+        let t = kiln_theme();
+        let looks = t.look::<ButtonLooks>();
+        // extract-2's outline look, written out
+        let outline = ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+            pad_x: Slot::Set(14.),
+            my: Slot::Set(0.),
+            radius: Slot::Set(7.),
+            border_w: Slot::Set(1.),
+            no_shrink: Slot::Set(true),
+            rest: Paint { fg: Slot::Set(h(BODY)), border: Slot::Set(h(LINE_STRONG)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        };
+        assert_eq!(looks.outline, outline);
+        // and it follows the pill: everything it doesn't set is the pill's
+        assert_eq!(ButtonLook { pad_x: looks.ghost.pad_x, my: looks.ghost.my, border_w: looks.ghost.border_w, rest: looks.ghost.rest, ..looks.outline }, looks.ghost);
+    }
+
+    #[test]
     fn a_veil_over_bg_is_the_grey_it_stands_for() {
         let bg = (BG & 0xff) as f32 / 255.;
         for grey in [ROW, PANEL, HOVER, HOVER_STRONG] {
