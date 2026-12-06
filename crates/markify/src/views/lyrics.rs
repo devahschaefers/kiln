@@ -715,7 +715,19 @@ impl LyricsView {
         if self.wants_poster() {
             return Some(POSTER * poster_zoom(viewport.height.into()) / zoom);
         }
-        self.stage(viewport).cover.map(|(_, size)| size / zoom)
+        self.companion_cover(viewport).map(|(_, size, _)| size / zoom)
+    }
+
+    /// Where the cover beside the words goes and how large it is (smaller
+    /// than the stage has it where its title is large), and its title's
+    /// second line (see `layout::companion_size`)
+    fn companion_cover(&self, area: Size<Pixels>) -> Option<(f32, f32, f32)> {
+        let (x, size) = self.stage(area).cover?;
+        let zoom = self.type_zoom(area);
+        let title = self.track.as_ref().map(|t| t.name.as_str()).unwrap_or("");
+        let extra = layout::companion_extra(title, size, zoom);
+        let size = layout::companion_size(area.height.into(), size, zoom, extra, BAR_HEIGHT * chrome_zoom())?;
+        Some((x, size, extra))
     }
 
     /// Whether the lyrics have two voices, and whether they're synced (as
@@ -751,12 +763,11 @@ impl LyricsView {
         if self.wants_poster() {
             return None;
         }
-        let (x, size) = self.stage(area).cover?;
+        let (x, size, extra) = self.companion_cover(area)?;
         let zoom = self.type_zoom(area);
         let cover = self.poster.take()?;
         let track = self.track.as_ref()?;
         let artist = track.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-        let extra = layout::companion_extra(&track.name, size, zoom);
         let top = layout::companion_top(area.height.into(), size, zoom, extra);
         Some(hearth::zoom::scoped(zoom, || {
             let shadow = BoxShadow { color: hsla(0., 0., 0., 0.42), offset: point(px(0.), px(24.)), blur_radius: px(64.), spread_radius: px(0.), inset: false };
@@ -1546,7 +1557,8 @@ mod tests {
                     // No text under the cover
                     assert!(x + cover < left, "{at}: cover reaches {} past the words at {left}", x + cover);
                     // The cover, its title and artist clear of the bar
-                    // (with a title on two lines)
+                    // (with a title on two lines, the cover smaller if it must)
+                    let Some(cover) = layout::companion_size(h, cover, zoom, layout::COMPANION_LINE, BAR_HEIGHT * chrome) else { continue };
                     let top = layout::companion_top(h, cover, zoom, layout::COMPANION_LINE);
                     assert!(top + cover + (layout::COMPANION_TEXT + layout::COMPANION_LINE) * zoom <= h - BAR_HEIGHT * chrome, "{at}: the cover's block runs into the bar");
                     // Within its cap: at most 400 points, under a quarter of

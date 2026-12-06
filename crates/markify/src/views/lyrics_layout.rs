@@ -443,6 +443,17 @@ pub fn companion_top(height: f32, size: f32, zoom: f32, extra: f32) -> f32 {
     ((height - (size + (COMPANION_TEXT + extra) * zoom)) / 2.0 - 8.0).max(40.0)
 }
 
+/// The cover beside the words, `cover` across as the stage has it, as
+/// large as it can be with its title (set at `zoom`, `extra` for a second
+/// line) and artist under it clear of a bar `bar` tall: smaller where the
+/// words' type is large, and gone (None) under 120 points
+pub fn companion_size(height: f32, cover: f32, zoom: f32, extra: f32, bar: f32) -> Option<f32> {
+    let text = (COMPANION_TEXT + extra) * zoom;
+    let room = (height - bar - 40.0).min(height - 2.0 * bar + 16.0) - text;
+    let size = cover.min(room.floor());
+    (size >= 120.0).then_some(size)
+}
+
 /// A second line of the title under the cover takes this much (20 pt at
 /// GPUI's line height, 1.618)
 pub const COMPANION_LINE: f32 = 33.0;
