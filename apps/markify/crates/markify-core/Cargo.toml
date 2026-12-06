@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 # Kiln's shared plumbing (env, dirs, atomic writes, time)
 kiln-core = { path = "../../../../crates/kiln-core" }
+# Kiln's HTTP plumbing: the ureq client and the retry policy
+kiln-net = { path = "../../../../crates/kiln-net" }
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true

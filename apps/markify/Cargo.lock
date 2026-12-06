@@ -4012,6 +4012,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-net"
+version = "0.1.0"
+dependencies = [
+ "ureq",
+]
+
+[[package]]
 name = "kiln-ui"
 version = "0.1.0"
 dependencies = [
@@ -4514,6 +4521,7 @@ dependencies = [
  "http-body-util",
  "image",
  "kiln-core",
+ "kiln-net",
  "libc",
  "librespot-core",
  "librespot-metadata",
