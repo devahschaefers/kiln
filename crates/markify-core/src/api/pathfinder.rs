@@ -34,6 +34,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("searchAlbums", "202cb3305e31e5a0767ba7925f28bd728cf8f8b0217e6da43909056071cd70e9"),
     ("searchArtists", "7bf95d754fdbe32c8b161fbbe54d1ae50974900df4dce4c8f1afcbcad153224d"),
     ("searchPlaylists", "d520014e748f9ea44f7707d8df1819867ac1205e8b7f3e28f22fe5fc858921b1"),
+    ("queryArtistOverview", "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7"),
+    ("queryArtistDiscographyAlbums", "5e07d323febb57b4a56a42abbf781490e58764aa45feb6e3dc0591564fc56599"),
+    ("queryArtistDiscographySingles", "5e07d323febb57b4a56a42abbf781490e58764aa45feb6e3dc0591564fc56599"),
+    ("queryArtistDiscographyCompilations", "5e07d323febb57b4a56a42abbf781490e58764aa45feb6e3dc0591564fc56599"),
 ];
 
 /// Don't scrape the web player more often than this
@@ -74,20 +78,35 @@ pub fn scan_queries(js: &str, into: &mut HashMap<String, String>) {
     }
 }
 
-/// The main web-player bundle's URL in open.spotify.com's page
+/// The main web-player bundle's URL in open.spotify.com's page: the first
+/// `…/web-player/web-player.<hex>.js` (the page links the stylesheet,
+/// `web-player.<hex>.css`, before it)
 pub fn main_bundle(html: &str) -> Option<String> {
-    let end = html.find("/web-player/web-player.")?;
-    let start = html[..end].rfind('"')? + 1;
-    let tail = &html[end..];
-    let stop = tail.find(".js")? + 3;
-    Some(format!("{}{}", &html[start..end], &tail[..stop]))
+    const MARK: &str = "/web-player/web-player.";
+    let mut from = 0;
+    while let Some(i) = html[from..].find(MARK) {
+        let end = from + i;
+        from = end + MARK.len();
+        let hex = html[from..].bytes().take_while(u8::is_ascii_hexdigit).count();
+        if hex == 0 || !html[from + hex..].starts_with(".js\"") {
+            continue;
+        }
+        let start = html[..end].rfind('"')? + 1;
+        let url = &html[start..from + hex + 3];
+        if url.starts_with("https://") && !url.contains(|c: char| c.is_whitespace() || c == '<' || c == '>') {
+            return Some(url.to_string());
+        }
+    }
+    None
 }
 
-/// The search route's chunk file names: the bundle maps chunk ids to names
-/// (`4406:"xpui-routes-search"`) and to content hashes (`4406:"0205293c"`)
-pub fn search_chunks(js: &str) -> Vec<String> {
+/// A route's chunk file names (`route` like `xpui-routes-search`): the
+/// bundle maps chunk ids to names (`4406:"xpui-routes-search"`) and to
+/// content hashes (`4406:"0205293c"`, once for the script and once for its
+/// stylesheet)
+pub fn route_chunks(js: &str, route: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let Some(at) = js.find(":\"xpui-routes-search\"") else { return out };
+    let Some(at) = js.find(&format!(":\"{route}\"")) else { return out };
     let id_start = js[..at].rfind(|c: char| !c.is_ascii_digit()).map(|i| i + 1).unwrap_or(0);
     let id = &js[id_start..at];
     if id.is_empty() {
@@ -104,7 +123,7 @@ pub fn search_chunks(js: &str) -> Vec<String> {
         }
         let h = &js[s..js.len().min(s + 8)];
         if h.len() == 8 && h.bytes().all(|b| b.is_ascii_hexdigit()) && js.as_bytes().get(s + 8) == Some(&b'"') {
-            let name = format!("xpui-routes-search.{h}.js");
+            let name = format!("{route}.{h}.js");
             if !out.contains(&name) {
                 out.push(name);
             }
@@ -112,6 +131,10 @@ pub fn search_chunks(js: &str) -> Vec<String> {
     }
     out
 }
+
+/// Route chunks whose queries Markify runs: search's, and the artist
+/// page's (its discography queries)
+const ROUTES: &[&str] = &["xpui-routes-search", "xpui-routes-artist"];
 
 /// Read the current hashes from the public web player
 pub fn scrape(http: &dyn Http) -> Result<Hashes> {
@@ -128,10 +151,15 @@ pub fn scrape(http: &dyn Http) -> Result<Hashes> {
     let js = get(&main)?;
     let mut map = HashMap::new();
     scan_queries(&js, &mut map);
-    for chunk in search_chunks(&js) {
-        if let Ok(js) = get(&format!("{base}/{chunk}")) {
-            scan_queries(&js, &mut map);
-            break;
+    for route in ROUTES {
+        // The first name that loads is the script (the other is its stylesheet)
+        for chunk in route_chunks(&js, route) {
+            if let Ok(js) = get(&format!("{base}/{chunk}")) {
+                if !js.is_empty() {
+                    scan_queries(&js, &mut map);
+                    break;
+                }
+            }
         }
     }
     if !map.contains_key("home") && !map.contains_key("searchDesktop") {
@@ -565,8 +593,19 @@ mod tests {
             main_bundle(html).as_deref(),
             Some("https://cdn.example/cdn/build/web-player/web-player.f0cf2538.js")
         );
+        // The stylesheet comes first in today's page
+        let html = r#"<link rel="stylesheet" href="https://cdn.example/cdn/build/web-player/web-player.5013af30.css"/><link rel="preconnect" href="https://i.example"/><script src="https://cdn.example/cdn/build/web-player/web-player.f0cf2538.js"></script>"#;
+        assert_eq!(
+            main_bundle(html).as_deref(),
+            Some("https://cdn.example/cdn/build/web-player/web-player.f0cf2538.js")
+        );
+        assert_eq!(main_bundle(r#"<link href="https://x/web-player/web-player.5013af30.css"/>"#), None);
         let js = r#"u.u=e=>""+({1328:"xpui-pip",4406:"xpui-routes-search"}[e]),({395:"df4720d6",4406:"0205293c"})[e]+".js",css=({4406:"fda6e8b6"})"#;
-        assert_eq!(search_chunks(js), vec!["xpui-routes-search.0205293c.js", "xpui-routes-search.fda6e8b6.js"]);
+        assert_eq!(
+            route_chunks(js, "xpui-routes-search"),
+            vec!["xpui-routes-search.0205293c.js", "xpui-routes-search.fda6e8b6.js"]
+        );
+        assert!(route_chunks(js, "xpui-routes-artist").is_empty());
     }
 
     fn synthetic_search() -> Value {
