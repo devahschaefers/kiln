@@ -14,7 +14,9 @@
 //!   front / back), `lyrics`, `lyrics-scroll:<end|top|points>`, `nowplaying[:<album>]` / `nowplaying-ambient` / `nowplaying-menu`
 //!   (the full-window Now Playing view, playing if nothing does), `palette[:<query>]`, `menu:<n>` (a row's
 //!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
-//!   the real key dispatcher), `wait:<ms>`.
+//!   the real key dispatcher), `mouse:<x>x<y>` (the pointer moved to that
+//!   window point, through the real event path, so hover states show in a
+//!   still: `mouse:900x400`), `wait:<ms>`.
 //! - `MARKIFY_SHOT=<file.png>` saves the window's frame once the screen is up
 //!   and its art has loaded, then quits (`--features screenshots`).
 //! - `MARKIFY_SHOT_NOW=1` shoots without waiting for the library or a
@@ -350,6 +352,16 @@ impl MarkifyApp {
                     }
                 }
             }
+            "mouse" => match arg.split_once('x').and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))) {
+                Some((x, y)) => {
+                    let event = MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::default() };
+                    // After this update: hover handlers update the app again
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(PlatformInput::MouseMove(event), cx);
+                    });
+                }
+                None => log::warn!("MARKIFY_OPEN mouse: want <x>x<y>, got {arg}"),
+            },
             _ => log::warn!("MARKIFY_OPEN: unknown step {step}"),
         }
     }
