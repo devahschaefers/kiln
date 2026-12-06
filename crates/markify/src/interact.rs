@@ -694,9 +694,12 @@ impl MarkifyApp {
     /// Right-click on the bar's song: where it plays from, its album and
     /// artists, its link
     pub fn now_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(t) = self.now.track.clone() else { return };
+        // The song showing: here, or on another device
+        let now = self.shown_now();
+        let elsewhere = self.playing_elsewhere().is_some();
+        let Some(t) = now.track.clone() else { return };
         // ⌘J opens the context, or the album when there's none
-        let context = self.now.context_uri.clone();
+        let context = now.context_uri.clone();
         let show = match context.as_deref() {
             Some(u) if u != t.album.uri => Some(format!("Show in {}", self.context_name(Some(u)))),
             // No album to show it in (a local file, a bare track): no entry
@@ -704,11 +707,15 @@ impl MarkifyApp {
             _ => Some("Show in album".into()),
         };
         let mut entries: Vec<MenuEntry> = show.map(|s| MenuEntry::Item(s, Some("⌘J"), Rc::new(|this, _, cx| this.reveal_playing(cx)))).into_iter().collect();
-        // As every song's menu has them: hear it again next, or later
-        let (again_next, again_last) = (t.clone(), t.clone());
-        entries.push(MenuEntry::Item("Play next".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_next.clone()], Placement::Next, None, cx))));
-        entries.push(MenuEntry::Item("Add to queue".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_last.clone()], Placement::Last, None, cx))));
-        entries.push(MenuEntry::Separator);
+        // As every song's menu has them: hear it again next, or later (not
+        // for another device's song: queueing here with nothing loaded would
+        // start it here)
+        if !elsewhere {
+            let (again_next, again_last) = (t.clone(), t.clone());
+            entries.push(MenuEntry::Item("Play next".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_next.clone()], Placement::Next, None, cx))));
+            entries.push(MenuEntry::Item("Add to queue".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_last.clone()], Placement::Last, None, cx))));
+        }
+        push_separator(&mut entries);
         let album = t.album.uri.clone();
         if !album.is_empty() && context.is_some_and(|c| c != album) {
             entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(album.clone()), cx))));
@@ -728,7 +735,7 @@ impl MarkifyApp {
     /// l, ⌘K or the bar's button: lyrics open over the page (Now Playing
     /// steps aside), or close. With no song there's nothing to show.
     pub fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
-        if self.now.track.is_none() && !self.lyrics_open {
+        if self.shown_now().track.is_none() && !self.lyrics_open {
             return;
         }
         self.lyrics_open = !self.lyrics_open;

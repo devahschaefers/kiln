@@ -984,7 +984,7 @@ impl MarkifyApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(crate::views::root::playing_on(&device, kind, 14.))
+                            .child(crate::views::root::playing_on(&device, kind, 14., false))
                             .into_any_element(),
                         None => transport.into_any_element(),
                     }),

@@ -718,6 +718,8 @@ impl MarkifyApp {
         let now = self.shown_now();
         let elsewhere = self.playing_elsewhere().map(|e| (e.device.clone(), e.kind));
         let remote = elsewhere.is_some();
+        // The bar's song column is narrow below this: the device's name alone
+        let short = f32::from(self.viewport.width) / hearth::zoom::zoom() < 1100.;
         let track = now.track.clone();
         let (image, color) = match &track {
             Some(t) => self.cover(&t.album.art, BAR_ART, cx),
@@ -789,7 +791,7 @@ impl MarkifyApp {
                             BODY,
                             cx,
                         )))
-                        .children(elsewhere.clone().map(|(device, kind)| playing_on(&device, kind, 12.))),
+                        .children(elsewhere.clone().map(|(device, kind)| playing_on(&device, kind, 12., short))),
                 )
             });
 
@@ -1127,7 +1129,7 @@ impl MarkifyApp {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(playing_on(&device, kind, 12.5))
+                    .child(playing_on(&device, kind, 12.5, false))
                     .child(
                         div()
                             .text_size(px(13.))
@@ -1564,8 +1566,9 @@ impl MarkifyApp {
 
 /// Liked Songs in the sidebar, with its cover (the same mosaic as everywhere)
 /// "Playing on Kitchen" under the bar's song: the device's glyph and name,
-/// in the accent, as Spotify marks a song playing elsewhere
-pub fn playing_on(device: &str, kind: markify_library::player::DeviceKind, size: f32) -> Div {
+/// in the accent, as Spotify marks a song playing elsewhere. `short`: the
+/// glyph and the name alone (a narrow bar would cut the name off).
+pub fn playing_on(device: &str, kind: markify_library::player::DeviceKind, size: f32, short: bool) -> Div {
     div()
         .flex()
         .items_center()
@@ -1574,7 +1577,7 @@ pub fn playing_on(device: &str, kind: markify_library::player::DeviceKind, size:
         .text_size(px(size))
         .text_color(c(ACCENT))
         .child(svg().path(crate::elsewhere::device_icon(kind)).flex_none().size(px(size)).text_color(c(ACCENT)))
-        .child(div().truncate().child(format!("Playing on {device}")))
+        .child(div().truncate().child(if short { device.to_string() } else { format!("Playing on {device}") }))
 }
 
 /// The play disc for a song playing on another device: it says whether
