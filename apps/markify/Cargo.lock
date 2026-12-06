@@ -4006,6 +4006,10 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "kiln-core"
 version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "libc",
+]
 
 [[package]]
 name = "kiln-ui"
@@ -4509,6 +4513,7 @@ dependencies = [
  "http",
  "http-body-util",
  "image",
+ "kiln-core",
  "libc",
  "librespot-core",
  "librespot-metadata",
@@ -4529,6 +4534,7 @@ dependencies = [
 name = "markify-library"
 version = "0.1.0"
 dependencies = [
+ "kiln-core",
  "log",
  "markify-library",
  "rusqlite",
@@ -4543,6 +4549,7 @@ name = "markify-lyrics"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "kiln-core",
  "librespot-core",
  "log",
  "serde",

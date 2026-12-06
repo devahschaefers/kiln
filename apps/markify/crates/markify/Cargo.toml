@@ -13,12 +13,14 @@ markify-library = { path = "../markify-library" }
 # keys (does nothing on other platforms)
 markify-macos = { path = "../markify-macos" }
 # Kiln's shared crates (list selection; the theme it installs at startup)
-kiln-core = { path = "../../../../crates/kiln-core" }
+kiln-core = { path = "../../../../crates/kiln-core", features = ["log"] }
 kiln-ui = { path = "../../../../crates/kiln-ui" }
 gpui-kit.workspace = true
 anyhow.workspace = true
 log.workspace = true
 image.workspace = true
+# Set up through kiln_core::log; named here for its default features (filter
+# regexes, colours, timestamps), which kiln-core leaves to the app
 env_logger = "0.11"
 futures = "0.3"
 serde.workspace = true

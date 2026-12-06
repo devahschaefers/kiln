@@ -34,7 +34,7 @@ fn main() {
 
     let start = session::start();
 
-    gpui_kit::application().with_assets(hearth::assets::Assets).run(move |cx: &mut App| {
+    gpui_kit::application().with_assets(hearth::assets::ASSETS).run(move |cx: &mut App| {
         gpui_kit::init(cx);
         kiln_ui::install(hearth::theme::kiln_theme(), cx);
         // Dev runs: carets a capture can always see
@@ -82,23 +82,18 @@ fn main() {
 /// that one writes `~/Library/Logs/Markify/markify.log`, keeping the previous
 /// launch's as `markify.previous.log`. Soloist's events are logged there too
 /// until its protocol has been checked against a real session.
+/// (The steps are `kiln_core::log`'s. Only log records reach the file, and
+/// it starts empty.)
 fn init_logging() {
-    use std::io::IsTerminal;
-    let installed = std::env::current_exe().is_ok_and(|exe| markify_core::live_player::is_installed_app(&exe));
+    use kiln_core::log::{is_installed_app, Capture, Setup};
+    let installed = std::env::current_exe().is_ok_and(|exe| is_installed_app(&exe));
     let filter = if installed { "info,librespot=warn,markify_core::soloist=debug" } else { "info,librespot=warn" };
-    let mut builder = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(filter));
-    if installed && !std::io::stderr().is_terminal() {
-        if let Some(file) = log_file() {
-            builder.target(env_logger::Target::Pipe(Box::new(file)));
-        }
-    }
-    builder.init();
+    let setup = Setup::new(filter).file(log_path()).is_app(is_installed_app).capture(Capture::Records).append(false);
+    kiln_core::log::init(&setup);
 }
 
-fn log_file() -> Option<std::fs::File> {
-    let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs/Markify");
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join("markify.log");
-    let _ = std::fs::rename(&path, dir.join("markify.previous.log"));
-    std::fs::File::create(path).ok()
+/// `~/Library/Logs/Markify/markify.log`; none when HOME is unset
+fn log_path() -> Option<std::path::PathBuf> {
+    let home = kiln_core::dirs::home()?;
+    Some(markify_core::session::DIRS.log_dir_in(&home).join("markify.log"))
 }

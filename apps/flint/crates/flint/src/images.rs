@@ -126,16 +126,10 @@ fn images() -> &'static Images {
 }
 
 fn cache_dir() -> PathBuf {
-    if let Some(db) = std::env::var_os("FLINT_DB").filter(|p| !p.is_empty()) {
-        return PathBuf::from(db).with_extension("images");
+    match flint_core::DIRS.profile() {
+        Some(db) => db.with_extension("images"),
+        None => flint_core::DIRS.cache_dir().join("images"),
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    let caches = if cfg!(target_os = "macos") {
-        home.join("Library/Caches")
-    } else {
-        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".cache"))
-    };
-    caches.join("flint/images")
 }
 
 fn hash(url: &str) -> String {

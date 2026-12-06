@@ -211,12 +211,7 @@ pub const SETTING_HIDE_DONE: &str = "hide_done";
 pub const SETTING_WORD_COUNT: &str = "show_word_count";
 pub const SETTING_ZOOM: &str = "zoom";
 
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+pub use kiln_core::time::now_ms;
 
 pub fn make_message_id() -> MsgIdHeader {
     format!("<{}@flint.local>", uuid::Uuid::new_v4()).into()

@@ -20,25 +20,15 @@ use std::sync::LazyLock;
 /// The download cache: `$FLINT_DB` with an `.attachments` extension when set
 /// (as the image cache does), else the platform's per-user cache folder
 pub fn default_cache_dir() -> PathBuf {
-    if let Some(db) = std::env::var_os("FLINT_DB").filter(|p| !p.is_empty()) {
-        return PathBuf::from(db).with_extension("attachments");
+    match crate::DIRS.profile() {
+        Some(db) => db.with_extension("attachments"),
+        None => crate::DIRS.cache_dir().join("attachments"),
     }
-    let home = home_dir();
-    let caches = if cfg!(target_os = "macos") {
-        home.join("Library/Caches")
-    } else {
-        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".cache"))
-    };
-    caches.join("flint/attachments")
-}
-
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Where "Save to Downloads" puts copies
 pub fn downloads_dir() -> PathBuf {
-    home_dir().join("Downloads")
+    kiln_core::dirs::downloads_dir()
 }
 
 fn short_hash(value: &str) -> String {
@@ -248,16 +238,11 @@ pub fn quarantine(path: &Path) {
 /// Write `bytes` as `path` all at once (a temporary file renamed into place),
 /// so a file that exists is always complete; then quarantine it
 pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().ok_or_else(|| std::io::Error::other("no parent folder"))?;
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".partial-{}", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, bytes)?;
-    quarantine(&tmp);
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    path.parent().ok_or_else(|| std::io::Error::other("no parent folder"))?;
+    kiln_core::fs::AtomicWrite::new()
+        .temp(|path| path.parent().unwrap_or(Path::new("")).join(format!(".partial-{}", uuid::Uuid::new_v4())))
+        .before_rename(quarantine)
+        .write(path, bytes)
 }
 
 /// Copy a downloaded file into `dir` under a free name; returns where it went

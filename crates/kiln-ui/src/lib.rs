@@ -10,6 +10,7 @@
 //! - [`popover`]: the popover panel, its label, entries and divider.
 //! - [`toggle`]: the on/off switch and the key hint.
 //! - [`tooltip`]: the small text tooltip.
+//! - [`assets`]: an app's bundled files in front of GPUI Kit's icons.
 
 pub mod button;
 pub mod popover;
@@ -28,3 +29,5 @@ pub use zoom::px;
 
 #[cfg(test)]
 mod tests;
+
+pub mod assets;

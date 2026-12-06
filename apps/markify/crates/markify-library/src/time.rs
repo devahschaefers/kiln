@@ -2,17 +2,8 @@
 //! (UTC). Spotify sends ISO 8601 strings (`2024-03-01T12:34:56Z`, and
 //! `2024-03-01T12:34:56.789Z` for plays); this parses them without a date crate.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-/// Milliseconds since the Unix epoch, UTC
-pub type Millis = i64;
-
-pub fn now_ms() -> Millis {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+/// Milliseconds since the Unix epoch, UTC; and now in them
+pub use kiln_core::time::{now_ms, Millis};
 
 /// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm)
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {

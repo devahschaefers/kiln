@@ -17,3 +17,27 @@ markify	crates/hearth/src/widgets.rs	kiln-ui::toggle	only key_hint: now a thin w
 markify	crates/hearth/src/widgets.rs	kiln-ui::tooltip	only tip: now a thin wrapper over kiln_ui::tooltip, its look (TooltipLook) in crates/hearth/src/theme.rs kiln_theme()
 markify	crates/hearth/src/music.rs	kiln-ui::button	only glyph_button and row_icon_button: now kiln_ui::Button::bare(..).icon(..), their look HearthButtons::glyph in crates/hearth/src/theme.rs kiln_theme(); toggle_button, icon_button, transport_button, inert_button and the rest of music.rs stay in the app
 markify	crates/markify/src/views/overlays.rs	kiln-ui::button	only the signatures of with_key and glyph_with_key (impl IntoElement, for kiln_ui::Button); the rest stays in the app
+flint	crates/flint/src/applog.rs	kiln-core::log	now a Setup for kiln_core::log::init (in_app_bundle, <FLINT_DB>.log or Logs/Flint/flint.log, append, dup2); path naming stays here
+flint	crates/flint/src/single.rs	kiln-core::single	now kiln_core::single::InstanceLock; lock name <db>.gpui.lock and the messages stay here
+flint	crates/flint/src/assets.rs	kiln-ui::assets	now Layered::new(OWN); the icon list stays here (no check.svg: flint#2)
+flint	crates/flint/src/main.rs	kiln-core::log	only the logging setup: kiln_core::log::init(&applog::setup())
+flint	crates/flint/src/images.rs	kiln-core::dirs	only cache_dir(): flint_core::DIRS (profile .images or cache/images); the image cache's tmp/<hash> writes stay
+flint	crates/flint/src/app.rs	kiln-core::time	only now_ms: now pub use kiln_core::time::now_ms
+flint	crates/flint-core/src/clock.rs	kiln-core::time	now pub use kiln_core::time::{system, Clock, ManualClock, SystemClock}
+flint	crates/flint-core/src/lib.rs	kiln-core::dirs	only Store::default_path and the DIRS constant (flint / Flint / FLINT_DB)
+flint	crates/flint-core/src/attachments.rs	kiln-core::dirs, kiln-core::fs	only default_cache_dir, downloads_dir (dirs) and write_file (fs::AtomicWrite with .partial-<uuid> and quarantine); the rest stays
+flint	crates/flint-core/src/google/gmail.rs	kiln-core::time	only now_ms
+flint	crates/flint-core/src/google/oauth.rs	kiln-core::time	only now_ms
+flint	crates/flint-core/src/imap/mod.rs	kiln-core::time	only now_ms
+flint	crates/flint-core/src/imap/config.rs	kiln-core::env	only the FLINT_IMAP_OVERRIDE read (env::non_empty)
+markify	crates/markify/src/main.rs	kiln-core::log	only init_logging/log_path: a Setup for kiln_core::log::init (is_installed_app, Logs/Markify/markify.log, fresh file, records only); the filters stay here
+markify	crates/markify/src/session.rs	kiln-core::env	only env_set (env::value)
+markify	crates/markify/src/recents.rs	kiln-core::fs, kiln-core::env	only write() (fs::write_atomic) and the MARKIFY_RECENTS_FILE / MARKIFY_NO_SYNC reads
+markify	crates/markify/src/app.rs	kiln-core::env	only the MARKIFY_NO_SYNC read in start_sync
+markify	crates/markify/src/frame_stats.rs	kiln-core::env	only the MARKIFY_FRAME_STATS read
+markify	crates/markify-core/src/session.rs	kiln-core::dirs	only support_dir/cache_dir and the DIRS constant (markify / Markify)
+markify	crates/markify-core/src/live_player.rs	kiln-core::dirs	only is_installed_app (now a re-export); its test stays here
+markify	crates/markify-core/src/api/covers.rs	kiln-core::fs, kiln-core::time	only the atomic write in put() and now()
+markify	crates/markify-library/src/time.rs	kiln-core::time	only Millis and now_ms (re-exported); the ISO 8601 parsing stays
+markify	crates/markify-lyrics/src/source.rs	kiln-core::dirs, kiln-core::time	only default_cache_dir and now_secs; the cache's own json.tmp write stays (fix pending)
+markify	crates/hearth/src/assets.rs	kiln-ui::assets	now Layered::new(OWN); the icon list and its svg test stay here

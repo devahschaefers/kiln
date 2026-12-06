@@ -204,16 +204,7 @@ fn read(path: &Path) -> File {
 /// Write `bytes` to `path` whole: a temporary file, then a rename, so a
 /// crash mid-write never leaves half a file
 pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    kiln_core::fs::write_atomic(path, bytes)
 }
 
 /// Where the lists live:
@@ -225,10 +216,10 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 ///   writes the owner's file (`recents:seed` fills them)
 /// - `~/Library/Application Support/markify/recent-searches.json`
 pub fn store_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("MARKIFY_RECENTS_FILE").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p));
+    if let Some(p) = kiln_core::env::path("MARKIFY_RECENTS_FILE") {
+        return Some(p);
     }
-    let no_sync = std::env::var("MARKIFY_NO_SYNC").is_ok_and(|v| !v.is_empty() && v != "0");
+    let no_sync = kiln_core::env::flag("MARKIFY_NO_SYNC");
     if no_sync || crate::session::fixture_requested() || crate::dev::shot_requested() || crate::dev::open_request().is_some() {
         return None;
     }
