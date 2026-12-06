@@ -4,9 +4,13 @@
 //! markify-cli whoami                       account, Premium or not
 //! markify-cli library                      counts only (no titles)
 //! markify-cli search <query>               the top catalog results
-//! markify-cli page <uri>                   an album, artist or playlist page (counts and the first rows)
+//! markify-cli page <uri> [--warm <uri>] [--twice]
+//!                                          an album, artist or playlist page (counts and the first rows);
+//!                                          --warm loads another artist first, --twice loads it again
 //! markify-cli art <uri> [px]               fetch its cover through the artwork cache (sizes only)
 //! markify-cli covers [n]                   covers for the first n playlists without a picture (kinds only)
+//! markify-cli artist-sample                three followed artists: small, mid and big discography
+//! markify-cli pathfinder <op> <json> <out> one persisted query's raw `data`, written to <out>
 //! markify-cli play <uri> [--seconds N]     play silently (null sink) and log player events
 //! markify-cli playback setup|status|update set up Spotify Soloist (the owner, once)
 //! ```
@@ -51,9 +55,33 @@ fn run(args: &[String]) -> Result<()> {
         "whoami" => whoami(&live),
         "library" => library(&live),
         "search" => search(&live, &args[1..].join(" ")),
-        "page" => page(&live, args.get(1).ok_or_else(|| anyhow!("page needs a URI"))?),
+        "page" => {
+            let uri = args.get(1).ok_or_else(|| anyhow!("page needs a URI"))?;
+            // `--warm <uri>`: load another page first, so connections and
+            // tokens are ready as they are in the running app
+            if let Some(w) = args.iter().position(|a| a == "--warm").and_then(|i| args.get(i + 1)) {
+                let (_, t) = timed("warm-up", || live.artist(w))?;
+                println!("(warm-up page {:.0} ms)", t.as_secs_f64() * 1e3);
+            }
+            page(&live, uri)?;
+            if args.iter().any(|a| a == "--twice") {
+                page(&live, uri)?;
+            }
+            Ok(())
+        }
         "art" => art(&live, args.get(1).ok_or_else(|| anyhow!("art needs a URI"))?, args.get(2)),
         "covers" => covers(&live, args.get(1).map(|n| n.parse()).transpose()?.unwrap_or(3)),
+        "artist-sample" => artist_sample(&live),
+        "pathfinder" => match &args[1..] {
+            [op, vars, out] => {
+                let (data, t) = timed(op, || live.pathfinder().query(op, serde_json::from_str(vars)?))?;
+                let bytes = serde_json::to_vec_pretty(&data)?;
+                std::fs::write(out, &bytes)?;
+                println!("{op}: {} KB in {:.0} ms -> {out}", bytes.len() / 1024, t.as_secs_f64() * 1e3);
+                Ok(())
+            }
+            _ => usage(),
+        },
         "play" => play::run(&live, &args[1..]),
         _ => usage(),
     };
@@ -186,13 +214,13 @@ fn page(live: &Live, uri: &str) -> Result<()> {
         UriKind::Artist => {
             let (p, t) = timed("artist", || live.artist(uri))?;
             println!(
-                "{}: {} top tracks, {} albums, {} singles, art: {}  ({:.1}s)",
+                "{}: {} top tracks, {} albums, {} singles, art: {}  ({:.0} ms)",
                 p.artist.name,
                 p.top_tracks.len(),
                 p.albums.len(),
                 p.singles.len(),
                 !p.artist.art.is_none(),
-                t.as_secs_f32()
+                t.as_secs_f64() * 1e3
             );
             for tr in p.top_tracks.iter().take(5) {
                 println!("  {}  {}", tr.name, mmss(tr.duration_ms));
@@ -238,6 +266,31 @@ fn art(live: &Live, uri: &str, px: Option<&String>) -> Result<()> {
         Arc::ptr_eq(&img, &again)
     );
     println!("art cache: {files} files, {:.1} MB (was {:.1} MB)", after as f64 / 1e6, before as f64 / 1e6);
+    Ok(())
+}
+
+/// Followed artists with the smallest, middle and biggest discography
+/// (by release count in their metadata)
+fn artist_sample(live: &Live) -> Result<()> {
+    let followed = live.followed_artists_dated()?;
+    let uris: Vec<String> = followed.iter().map(|s| s.item.uri.clone()).collect();
+    let mut metas = live.metadata().artists(&uris)?;
+    metas.retain(|m| !m.albums.is_empty() || !m.singles.is_empty());
+    metas.sort_by_key(|m| m.albums.len() + m.singles.len() + m.compilations.len());
+    if metas.is_empty() {
+        bail!("no followed artists with releases");
+    }
+    for (label, m) in [("small", &metas[0]), ("mid", &metas[metas.len() / 2]), ("big", &metas[metas.len() - 1])] {
+        println!(
+            "{label:<6}{}  {}: {} albums, {} singles, {} compilations, {} top tracks",
+            m.artist.uri,
+            m.artist.name,
+            m.albums.len(),
+            m.singles.len(),
+            m.compilations.len(),
+            m.top_tracks.len()
+        );
+    }
     Ok(())
 }
 

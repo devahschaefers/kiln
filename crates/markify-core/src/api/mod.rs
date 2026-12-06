@@ -314,6 +314,38 @@ impl Live {
     }
 }
 
+/// Step timings for one page load, logged at debug level
+struct Lap {
+    what: String,
+    start: std::time::Instant,
+    last: std::time::Instant,
+    steps: Vec<(&'static str, Duration)>,
+}
+
+impl Lap {
+    fn new(what: &str) -> Lap {
+        let now = std::time::Instant::now();
+        Lap { what: what.to_string(), start: now, last: now, steps: Vec::new() }
+    }
+
+    fn mark(&mut self, step: &'static str) {
+        let now = std::time::Instant::now();
+        self.steps.push((step, now - self.last));
+        self.last = now;
+    }
+
+    fn done(&self) {
+        let steps: Vec<String> =
+            self.steps.iter().map(|(s, d)| format!("{s} {:.0} ms", d.as_secs_f64() * 1e3)).collect();
+        log::debug!(
+            "[timing] {}: {} = {:.0} ms",
+            self.what,
+            steps.join(", "),
+            self.start.elapsed().as_secs_f64() * 1e3
+        );
+    }
+}
+
 /// The display name from spclient's profile view
 fn profile_name(body: &[u8]) -> Option<String> {
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
@@ -397,17 +429,24 @@ impl Source for Live {
     }
 
     fn artist(&self, uri: &str) -> Result<ArtistPage> {
+        let mut lap = Lap::new(uri);
         let meta =
             self.meta.artists(&[uri.to_string()])?.into_iter().next().ok_or_else(|| NotFound(uri.to_string()))?;
+        lap.mark("artist meta");
         let top_tracks = self.meta.tracks(&meta.top_tracks.iter().take(10).cloned().collect::<Vec<_>>())?;
+        lap.mark("top tracks");
         let sorted = |uris: &[String]| -> Result<Vec<Album>> {
             let mut albums = self.meta.albums(&uris.iter().take(60).cloned().collect::<Vec<_>>())?;
             albums.sort_by_key(|a| std::cmp::Reverse(a.year));
             Ok(albums)
         };
         let mut albums = sorted(&meta.albums)?;
+        lap.mark("albums");
         albums.extend(sorted(&meta.compilations)?);
+        lap.mark("compilations");
         let singles = sorted(&meta.singles)?;
+        lap.mark("singles");
+        lap.done();
         Ok(ArtistPage { artist: meta.artist, top_tracks, albums, singles })
     }
 
