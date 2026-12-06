@@ -227,16 +227,19 @@ pub fn column_w(w: f32, side: f32) -> f32 {
     }
 }
 
-/// Roughly how wide a title comes out (26 pt semibold, a little generous)
-fn title_width(title: &str) -> f32 {
-    title.chars().count() as f32 * 26. * 0.56
+/// The title is set at this size, semibold
+const TITLE_SIZE: f32 = 26.;
+
+/// How wide `title` comes out, in points
+fn title_width(window: &Window, title: &str) -> f32 {
+    text_width(window, title, FontWeight::SEMIBOLD, TITLE_SIZE)
 }
 
 /// The height a second line of the title takes in a view `w`×`h`: none
-/// where it fits on one line beside a cover of the usual size; else a
-/// line, which the cover gives up
-pub fn title_extra(w: f32, h: f32, title: &str) -> f32 {
-    if title_width(title) > column_w(w, art_side(w, h, 0.)) {
+/// where it fits on one line (`title_w` wide) beside a cover of the usual
+/// size; else a line, which the cover gives up
+pub fn title_extra(w: f32, h: f32, title_w: f32) -> f32 {
+    if title_w > column_w(w, art_side(w, h, 0.)) {
         TITLE_H
     } else {
         0.
@@ -638,12 +641,12 @@ impl MarkifyApp {
         st.pin_ambient = Some(ambient);
         if variant == "nowplaying-menu" {
             // Once the player has answered: where a right-click on the cover would be
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
-                this.update(cx, |this, cx| {
+                this.update_in(cx, |this, window, cx| {
                     let zoom = np_zoom(this.viewport.width.into(), this.viewport.height.into());
                     let (w, h) = (f32::from(this.viewport.width) / zoom, f32::from(this.viewport.height) / zoom);
-                    let extra = this.now.track.as_ref().map(|t| title_extra(w, h, &t.name)).unwrap_or(0.);
+                    let extra = this.now.track.as_ref().map(|t| title_extra(w, h, title_width(window, &t.name))).unwrap_or(0.);
                     let side = art_side(w, h, extra);
                     let at = point(gpui_kit::px((w / 2. + side * 0.12) * zoom), gpui_kit::px((column_top(w, h, side, 0., extra) + side * 0.42) * zoom));
                     this.np_cover_menu(at, cx);
@@ -776,7 +779,8 @@ impl MarkifyApp {
         let elsewhere = self.playing_elsewhere().map(|d| (d.name.clone(), d.kind));
         let track = now_state.track.clone();
         // A title too long for the column takes two lines; the cover gives way
-        let extra = title_extra(w, h, track.as_ref().map(|t| t.name.as_str()).unwrap_or("Nothing playing"));
+        let title_w = title_width(window, track.as_ref().map(|t| t.name.as_str()).unwrap_or("Nothing playing"));
+        let extra = title_extra(w, h, title_w);
         let side = art_side(w, h, extra);
         let art = track.as_ref().map(|t| t.album.art.clone()).unwrap_or_default();
 
@@ -926,7 +930,7 @@ impl MarkifyApp {
                     .w_full()
                     .when(extra > 0., |d| d.line_clamp(2).text_ellipsis())
                     .when(extra <= 0., |d| d.truncate())
-                    .text_size(px(26.))
+                    .text_size(px(TITLE_SIZE))
                     .line_height(px(TITLE_H))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(if empty { STRONG } else { INK }))
@@ -1329,8 +1333,9 @@ mod tests {
             }
         }
         // A title too long for the column gets a second line, from the cover
-        assert_eq!(title_extra(1440., 900., "Morning in the Neon"), 0.);
-        assert_eq!(title_extra(900., 600., "Morning in the Neon"), TITLE_H);
+        // ("Morning in the Neon" is about 240 pt wide)
+        assert_eq!(title_extra(1440., 900., 240.), 0.);
+        assert_eq!(title_extra(900., 600., 240.), TITLE_H);
         assert!(art_side(900., 600., TITLE_H) < art_side(900., 600., 0.));
         // At 100% the cover is as it always was
         assert_eq!(art_side(900., 600., 0.), 216.);

@@ -746,7 +746,7 @@ impl MarkifyApp {
         if !self.library.loaded {
             return self.render_home_loading();
         }
-        let header = vec![div().flex().items_center().h(px(TOP_ROW)).child(page_title("Home")).into_any_element()];
+        let header = vec![self.page_title_row("Home")];
         // Nothing came back: say why, or that there's nothing yet
         if self.library.is_blank() && self.library.recent.is_empty() {
             let body = match self.library.problem.clone() {
@@ -833,6 +833,13 @@ impl MarkifyApp {
 
     pub fn header_shape(&self) -> HeaderShape {
         header_shape(self.content_width(), self.viewport.height.into(), hearth::zoom::zoom())
+    }
+
+    /// A page's title row ("Home", "Library"): zoomed in, it stops growing
+    /// at 8% of the window's height, like a collection's title
+    pub fn page_title_row(&self, title: &'static str) -> AnyElement {
+        let z = hearth::zoom::cap(hearth::zoom::zoom(), TOP_ROW, f32::from(self.viewport.height) * 0.08);
+        hearth::zoom::scoped(z, || div().flex().items_center().h(px(TOP_ROW)).child(page_title(title)).into_any_element())
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -353,7 +353,7 @@ fn view(cx: &mut App) -> Entity<LyricsView> {
 }
 
 impl MarkifyApp {
-    pub fn render_lyrics(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_lyrics(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = view(cx);
         // Another device's song too, at its position; read-only there
         let now = self.now.clone();
@@ -366,7 +366,7 @@ impl MarkifyApp {
         });
         // The cover itself stands on the page too: beside the words on a
         // wide window, alone when the song has no lyrics
-        let poster = match (&track, view.read(cx).cover_wanted(self.viewport)) {
+        let poster = match (&track, view.read(cx).cover_wanted(self.viewport, window)) {
             (Some(t), Some(size)) => {
                 let (cover, fallback) = self.cover(&t.album.art, COVER_DECODE, cx);
                 Some(hearth::art::artwork(cover, fallback, size).into_any_element())
@@ -710,22 +710,23 @@ impl LyricsView {
 
     /// The cover's size, as asked of `hearth::art::artwork` (which zooms
     /// it): the cover beside the words is placed in window points
-    fn cover_wanted(&self, viewport: Size<Pixels>) -> Option<f32> {
+    fn cover_wanted(&self, viewport: Size<Pixels>, window: &Window) -> Option<f32> {
         let zoom = hearth::zoom::chosen();
         if self.wants_poster() {
             return Some(POSTER * poster_zoom(viewport.height.into()) / zoom);
         }
-        self.companion_cover(viewport).map(|(_, size, _)| size / zoom)
+        self.companion_cover(viewport, window).map(|(_, size, _)| size / zoom)
     }
 
     /// Where the cover beside the words goes and how large it is (smaller
     /// than the stage has it where its title is large), and its title's
     /// second line (see `layout::companion_size`)
-    fn companion_cover(&self, area: Size<Pixels>) -> Option<(f32, f32, f32)> {
+    fn companion_cover(&self, area: Size<Pixels>, window: &Window) -> Option<(f32, f32, f32)> {
         let (x, size) = self.stage(area).cover?;
         let zoom = self.type_zoom(area);
         let title = self.track.as_ref().map(|t| t.name.as_str()).unwrap_or("");
-        let extra = layout::companion_extra(title, size, zoom);
+        let title_w = text_width(window, title, FontWeight::BOLD, layout::COMPANION_TITLE);
+        let extra = layout::companion_extra(title_w, size, zoom);
         let size = layout::companion_size(area.height.into(), size, zoom, extra, BAR_HEIGHT * chrome_zoom())?;
         Some((x, size, extra))
     }
@@ -758,12 +759,12 @@ impl LyricsView {
     /// The cover, title and artist beside the words. The cover is placed in
     /// window points, like the words; its title and artist are set at the
     /// words' zoom.
-    fn companion(&mut self, area: Size<Pixels>) -> Option<AnyElement> {
+    fn companion(&mut self, area: Size<Pixels>, window: &Window) -> Option<AnyElement> {
         use hearth::px;
         if self.wants_poster() {
             return None;
         }
-        let (x, size, extra) = self.companion_cover(area)?;
+        let (x, size, extra) = self.companion_cover(area, window)?;
         let zoom = self.type_zoom(area);
         let cover = self.poster.take()?;
         let track = self.track.as_ref()?;
@@ -782,7 +783,7 @@ impl LyricsView {
                 .child(
                     div()
                         .mt(px(22.))
-                        .text_size(px(20.))
+                        .text_size(px(layout::COMPANION_TITLE))
                         .font_weight(FontWeight::BOLD)
                         .text_color(white(0.94))
                         // Two lines where it's longer than the cover is wide
@@ -1396,7 +1397,7 @@ impl Render for LyricsView {
         let arrive = (((now - self.arrived_at) / ARRIVE_S) as f32).clamp(0.0, 1.0);
         let change = (((now - self.changed_at) / ARRIVE_S) as f32).clamp(0.0, 1.0);
         let content = if arrive < 1.0 && !loading { div().absolute().size_full().opacity(ease_out_cubic(arrive)).child(content).into_any_element() } else { content };
-        let companion = self.companion(area);
+        let companion = self.companion(area, window);
         let companion = if change < 1.0 { companion.map(|c| div().absolute().size_full().opacity(ease_out_cubic(change)).child(c).into_any_element()) } else { companion };
 
         // Keep drawing while anything moves, and only then. Every frame:

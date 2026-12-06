@@ -102,6 +102,8 @@ struct Entry {
 /// Library's toolbar on one line at 100%: the filter, search, grid / list
 /// and the sort
 const TOOLBAR_W: f32 = 200. + 30. + 62. + 150. + 3. * 8.;
+/// The tabs' row with the room above and below it
+const TOOLBAR_H: f32 = 18. + 30. + 10.;
 
 impl MarkifyApp {
     /// `/`: filter the library (from anywhere)
@@ -208,11 +210,13 @@ impl MarkifyApp {
 
     pub fn render_library(&mut self, tab: LibraryTab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // The tabs and the toolbar are drawn no larger than keeps the
-        // toolbar on one line across the page (the tabs on one too)
-        let page_w = self.content_width() * hearth::zoom::zoom();
-        let toolbar_zoom = hearth::zoom::cap(hearth::zoom::zoom(), TOOLBAR_W, page_w);
+        // toolbar on one line across the page (the tabs on one too), and
+        // than 15% of the window's height
+        let zoom = hearth::zoom::zoom();
+        let page_w = self.content_width() * zoom;
+        let toolbar_zoom = hearth::zoom::cap(zoom, TOOLBAR_W, page_w).min(hearth::zoom::cap(zoom, TOOLBAR_H, f32::from(self.viewport.height) * 0.15));
         let toolbar = hearth::zoom::scoped(toolbar_zoom, || self.library_toolbar(tab, window, cx));
-        let header = vec![div().flex().items_center().h(px(TOP_ROW)).child(page_title("Library")).into_any_element(), toolbar];
+        let header = vec![self.page_title_row("Library"), toolbar];
         let has_query = !self.lib_view.query.is_empty();
         let entries = self.library_entries(tab);
         let failed_here = match tab {

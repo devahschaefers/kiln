@@ -9,6 +9,15 @@ use gpui_kit::{rgb, rgba, Rgba};
 pub const FONT: &str = "Helvetica Neue";
 pub const MONO: &str = "Menlo";
 
+/// How wide `text` comes out in [`FONT`] at `size` points in `weight`, in
+/// points (where a layout has to know whether a line fits before it's laid out)
+pub fn text_width(window: &gpui_kit::Window, text: &str, weight: gpui_kit::FontWeight, size: f32) -> f32 {
+    use gpui_kit::{font, px, Hsla, TextRun};
+    let font = gpui_kit::Font { weight, ..font(FONT) };
+    let run = TextRun { len: text.len(), font, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
+    window.text_system().shape_line(text.to_string().into(), px(size), &[run], None).width().into()
+}
+
 // Page rhythm: every page's first line (title, or back link + actions) sits in
 // a row this tall, this far below the drag band, level with the icon strip
 /// The band under the traffic lights that drags the window

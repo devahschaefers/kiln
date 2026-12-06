@@ -325,8 +325,8 @@ impl MarkifyApp {
             .child(self.ghost_tiles(8))
             .child(label(104.))
             .child(self.ghost_grid(2, false));
-        let header = div().flex().items_center().h(px(TOP_ROW)).child(page_title("Home"));
-        self.page_frame("page-home", vec![header.into_any_element(), breathing("home-ghost", body)], vec![], vec![], None)
+        let header = self.page_title_row("Home");
+        self.page_frame("page-home", vec![header, breathing("home-ghost", body)], vec![], vec![], None)
     }
 
     /// The sidebar's playlist list before it has loaded

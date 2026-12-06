@@ -458,12 +458,14 @@ pub fn companion_size(height: f32, cover: f32, zoom: f32, extra: f32, bar: f32) 
 /// GPUI's line height, 1.618)
 pub const COMPANION_LINE: f32 = 33.0;
 
-/// The height the title's second line takes, when `title` (20 pt bold, set
-/// at `zoom`) is wider than the cover `size` window points across: none,
-/// or [`COMPANION_LINE`]
-pub fn companion_extra(title: &str, size: f32, zoom: f32) -> f32 {
-    let wide = title.chars().count() as f32 * 20.0 * 0.58 * zoom;
-    if wide > size {
+/// The title under the cover is set at this size, bold
+pub const COMPANION_TITLE: f32 = 20.0;
+
+/// The height the title's second line takes, when the title (`title_w`
+/// points wide at [`COMPANION_TITLE`], set at `zoom`) is wider than the
+/// cover `size` window points across: none, or [`COMPANION_LINE`]
+pub fn companion_extra(title_w: f32, size: f32, zoom: f32) -> f32 {
+    if title_w * zoom > size {
         COMPANION_LINE
     } else {
         0.0
