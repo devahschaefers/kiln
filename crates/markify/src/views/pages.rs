@@ -1171,6 +1171,7 @@ impl MarkifyApp {
         let facts = self.facts(Some((artist.name.clone(), Some(artist.uri.clone()))), vec![count], cx);
         let art = liked_picture(image, color, self.header_art());
         let header = self.collection_header(art, "", &format!("Liked songs by {}", artist.name), facts, None, context, cx);
+        self.plan_rows(tracks.len(), 48.);
         let rows = self.track_rows("artist-liked-track", &tracks, Rows::Artist(vec![artist.uri.clone()]), cx);
         let footer = if tracks.is_empty() {
             let hint = format!("Songs by {} you like in Spotify show up here.", artist.name);

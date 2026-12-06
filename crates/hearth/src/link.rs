@@ -144,8 +144,14 @@ impl Element for LinkText {
             let view = window.current_view();
             window.with_element_state::<LinkState, _>(id, |state, window| {
                 let state = state.unwrap_or_default();
-                if hitbox.is_hovered(window) && link_at(window.mouse_position()).is_some() {
+                let under = if hitbox.is_hovered(window) { link_at(window.mouse_position()) } else { None };
+                if under.is_some() {
                     window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+                }
+                // The text moved under a still pointer (a scroll): the
+                // underline follows on the next frame, not the next move
+                if state.hovered.replace(under) != under {
+                    window.request_animation_frame();
                 }
                 window.on_mouse_event({
                     let (hitbox, hovered, link_at) = (hitbox.clone(), state.hovered.clone(), link_at.clone());
