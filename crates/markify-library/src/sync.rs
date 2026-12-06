@@ -2068,6 +2068,6 @@ mod tests {
     }
 
     fn lib_batch() -> usize {
-        SourceCaps::default().lookup_batch as usize
+        SourceCaps::default().lookup_batch
     }
 }
