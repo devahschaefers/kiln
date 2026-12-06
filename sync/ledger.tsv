@@ -1,3 +1,8 @@
 # app	path in the app (as upstream sees it)	shared crate/module	note
 # One line per file (or directory) whose behaviour moved into crates/. script/sync lists
 # upstream commits that touch these paths so their changes get ported to the shared crate.
+markify	crates/hearth/src/zoom.rs	kiln-ui::zoom	now pub use kiln_ui::zoom::*
+markify	crates/hearth/src/art.rs	kiln-core::color	only the colour maths (mix, luminance, contrast, rgb_to_hsl, hsl_to_rgb, channels, pack) and their tests contrast_matches_wcag, hsl_round_trips; the rest of art.rs stays in the app
+markify	crates/markify/src/selection.rs	kiln-core::selection	now pub use kiln_core::selection::*
+markify	crates/markify/src/interact.rs	kiln-core::selection	only nearest() and its test a_menus_song_is_found_where_it_went; the rest of interact.rs stays in the app
+flint	crates/flint/src/zoom.rs	kiln-ui::zoom	now pub use kiln_ui::zoom::*

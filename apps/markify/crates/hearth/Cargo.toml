@@ -7,3 +7,6 @@ license.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
+# Kiln's shared crates (zoom, colour maths)
+kiln-core = { path = "../../../../crates/kiln-core" }
+kiln-ui = { path = "../../../../crates/kiln-ui" }

@@ -1,0 +1,8 @@
+[package]
+name = "kiln-core"
+description = "Kiln's shared plumbing with no GPUI: colour maths, list selection"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
