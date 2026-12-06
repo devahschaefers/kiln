@@ -20,14 +20,16 @@ use hearth::music::tabular;
 use hearth::theme::*;
 use hearth::widgets::*;
 use hearth::zoom::px;
-use std::time::{Duration, Instant};
+use kiln_ui::{Breathe, Ghost, Message};
+use std::time::Instant;
 
 /// How many ghost rows a loading track list shows
 const GHOST_ROWS: usize = 10;
 
-/// A placeholder block
-pub fn ghost(w: f32, h: f32) -> Div {
-    div().flex_none().w(px(w)).h(px(h)).rounded(px((h / 2.).min(6.))).bg(c(HOVER))
+/// A placeholder block (its look is `StatesLook::ghost` in the theme's
+/// `kiln_theme()`)
+pub fn ghost(w: f32, h: f32) -> Ghost {
+    Ghost::new(w, h)
 }
 
 /// A text-line placeholder: `h` is the line's cap height, centred in `line`
@@ -35,14 +37,10 @@ fn ghost_line(w: f32, h: f32, line: f32) -> Div {
     div().h(px(line)).flex().items_center().child(ghost(w, h))
 }
 
-/// Breathe slowly while loading (one animation for the whole block)
+/// Breathe slowly while loading (one animation for the whole block; its
+/// look is `BreatheLook` in the theme's `kiln_theme()`)
 pub fn breathing(id: impl Into<ElementId>, el: impl IntoElement + 'static) -> AnyElement {
-    div()
-        .child(el)
-        .with_animation(id, Animation::new(Duration::from_millis(1400)).repeat().with_easing(bounce(ease_in_out)), |d, t| {
-            d.opacity(0.55 + 0.45 * t)
-        })
-        .into_any_element()
+    Breathe::new(id, el).into_any_element()
 }
 
 /// The glyph for a problem
@@ -53,18 +51,6 @@ pub(crate) fn problem_icon(problem: &Problem) -> &'static str {
         Problem::RateLimited(_) => "icons/hourglass.svg",
         Problem::Other(_) => "icons/circle-alert.svg",
     }
-}
-
-/// A glyph in a soft circle
-fn badge(icon: &'static str) -> Div {
-    div()
-        .size(px(44.))
-        .rounded_full()
-        .bg(c(HOVER))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(svg().path(icon).size(px(20.)).text_color(c(DIM)))
 }
 
 /// "Trying again in 12 s"
@@ -79,28 +65,11 @@ fn countdown(at: Instant) -> String {
     }
 }
 
-/// A centred message: glyph, title, sentence, then an action row
-pub fn message(icon: &'static str, title: impl Into<SharedString>, detail: impl Into<SharedString>, actions: Option<AnyElement>) -> Div {
-    let detail: SharedString = detail.into();
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .pt(px(140.))
-        .child(badge(icon))
-        .child(div().mt(px(16.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(title.into()))
-        .when(!detail.is_empty(), |d| d.child(
-            div()
-                .mt(px(6.))
-                .max_w(px(400.))
-                .text_center()
-                .text_size(px(13.))
-                .line_height(px(20.))
-                // QUIET, not LABEL: a sentence to read needs 4.5:1
-                .text_color(c(QUIET))
-                .child(detail),
-        ))
-        .when_some(actions, |d, a| d.child(div().mt(px(18.)).child(a)))
+/// A centred message: glyph in a soft circle, title, sentence, then an
+/// action row (its look is `StatesLook::message` in the theme's
+/// `kiln_theme()`)
+pub fn message(icon: &'static str, title: impl Into<SharedString>, detail: impl Into<SharedString>, actions: Option<AnyElement>) -> Message {
+    Message::new(icon, title, detail).actions(actions)
 }
 
 impl MarkifyApp {

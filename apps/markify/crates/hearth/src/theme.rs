@@ -100,7 +100,8 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
     use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
-    use kiln_ui::{AppearLook, ButtonLook, ButtonLooks, Easing, KeyHintLook, PopoverLook, ToastLook, TooltipLook};
+    use kiln_ui::{AppearLook, BreatheLook, ButtonLook, ButtonLooks, Easing, KeyHintLook, PopoverLook, StatesLook, ToastLook, TooltipLook};
+    use kiln_ui::states::{GhostLook, MessageLook};
     let palette = Palette {
         surface: h(BG),
         raised: h(PANEL),
@@ -329,6 +330,33 @@ pub fn kiln_theme() -> kiln_ui::Theme {
     });
     // The toast's entrance: it rises 8 pt into place as it fades in
     t.set_look(AppearLook { duration_ms: Slot::Set(180), rise: Slot::Set(8.), easing: Slot::Set(Easing::EaseOutQuint) });
+    // The in-between states (markify views/states.rs), today's values exactly:
+    // ghost (a loading placeholder) and message (a problem, an empty library).
+    // Hearth has no one-line notice.
+    t.set_look(StatesLook {
+        ghost: GhostLook { bg: Slot::Set(h(HOVER)), max_radius: Slot::Set(6.) },
+        message: MessageLook {
+            pad_top: Slot::Set(140.),
+            badge: Slot::Set(44.),
+            badge_bg: Slot::Set(h(HOVER)),
+            glyph: Slot::Set(20.),
+            glyph_color: Slot::Set(h(DIM)),
+            title_gap: Slot::Set(16.),
+            title_text: Slot::Set(15.),
+            title_weight: Slot::Set(FontWeight::SEMIBOLD),
+            title_fg: Slot::Set(h(INK)),
+            detail_gap: Slot::Set(6.),
+            detail_max_w: Slot::Set(400.),
+            detail_text: Slot::Set(13.),
+            detail_line: Slot::Set(20.),
+            // QUIET, not LABEL: a sentence to read needs 4.5:1
+            detail_fg: Slot::Set(h(QUIET)),
+            actions_gap: Slot::Set(18.),
+        },
+        notice: StatesLook::from_tokens(&t).notice,
+    });
+    // breathing (the loading ghosts): 1.4 s, between 0.55 and full
+    t.set_look(BreatheLook { period_ms: Slot::Set(1400), low: Slot::Set(0.55), high: Slot::Set(1.), easing: Slot::Set(Easing::BounceInOut) });
     t
 }
 

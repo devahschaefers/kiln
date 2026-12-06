@@ -86,7 +86,8 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
     use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
-    use kiln_ui::{ButtonLook, ButtonLooks, KeyHintLook, PopoverLook, ToastLook, ToggleLook};
+    use kiln_ui::{ButtonLook, ButtonLooks, KeyHintLook, PopoverLook, StatesLook, ToastLook, ToggleLook};
+    use kiln_ui::states::NoticeLook;
     let palette = Palette {
         surface: h(BG),
         raised: h(PANEL),
@@ -275,6 +276,12 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         text: Slot::Set(13.),
         paint: Paint { bg: Slot::Set(h(HOVER_STRONG)), fg: Slot::Set(h(STRONG)), border: Slot::Set(h(EDGE)), icon: Slot::Inherit },
         shadow: Slot::Set(t.elevation.toast),
+    });
+    // empty_notice ("Nothing in Drafts"), today's values exactly. Flint has
+    // no ghosts or centred messages.
+    t.set_look(StatesLook {
+        notice: NoticeLook { pad_y: Slot::Set(60.), text: Slot::Set(14.), fg: Slot::Set(h(META)) },
+        ..StatesLook::from_tokens(&t)
     });
     t
 }
