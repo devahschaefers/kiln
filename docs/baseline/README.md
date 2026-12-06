@@ -12,6 +12,21 @@ tools/cargo-checks.sh <worktree>               # build, test, clippy; both apps,
 tools/linux-render/baseline.sh <worktree>      # re-render the screens below and pixel-compare
 ```
 
+## Re-recorded 2026-12-06 (main `dfa70a6`, after the Markify sync of 0156e2d)
+
+Markify took in 21 upstream commits (Spotify Connect devices, playing elsewhere), so the
+baseline was re-recorded from a clean main checkout (`baseline.sh <main worktree> --record`).
+**No screen changed:** all 16 new PNGs are byte-identical to the previous baseline, and
+`screens.tsv` kept every sha256. Counts on main at `dfa70a6` (same build settings as below):
+
+| | Flint | Markify | `crates/` |
+|---|---|---|---|
+| build (`--features screenshots`) | 0 warnings | 1 warning (`SearchScope::route`, as before) | n/a |
+| `cargo test --workspace` | 329 passed | 423 passed, 3 ignored | 21 passed, 1 ignored |
+| clippy | 0 warnings | 0 warnings | 0 (`-D warnings`) |
+
+The tables below are the original 2026-12-05 measurements (Flint 330 then; Markify 409).
+
 ## Build, test, clippy
 
 Every command ran in the app's own workspace with `CARGO_BUILD_JOBS=3 nice -n 5`,
