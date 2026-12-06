@@ -4009,6 +4009,7 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "libc",
+ "security-framework",
 ]
 
 [[package]]
@@ -4537,7 +4538,6 @@ dependencies = [
  "librespot-protocol",
  "log",
  "protobuf",
- "security-framework",
  "serde",
  "serde_json",
  "sha1",

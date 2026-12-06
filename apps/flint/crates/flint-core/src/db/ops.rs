@@ -1,12 +1,20 @@
 //! The persisted outbox queue. Payloads are JSON with stable keys (`gmailIds`,
 //! `action`, `value`, `messageIdHdr`, `gmailDraftId`, `gmailId`), since
 //! operations already queued in the database must still drain.
+//!
+//! The table and its statements are `kiln_outbox::Table` ([`OPS`]); the
+//! payloads, the op types and the per-message lookup are Flint's.
 
 use super::Db;
 use crate::types::{AccountId, DraftId, MailAction, MsgIdHeader, OpId, OpKind, OpState, RemoteId, WireOp};
 use anyhow::Result;
-use rusqlite::{params, Connection, OptionalExtension};
+use kiln_outbox::Table;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+
+/// The `ops` table: per account, removed with it
+pub(crate) const OPS: Table =
+    Table { name: "ops", scope: "account_id", scope_references: Some("accounts(id) ON DELETE CASCADE") };
 
 /// What an op is to do. Each kind has its own JSON payload in `ops.payload`,
 /// with keys and key order exactly as the TS app wrote them (see the serde
@@ -131,29 +139,30 @@ impl OpRow {
     }
 }
 
-const OP_COLS: &str = "id, account_id, kind, payload, state, attempts, next_attempt_at, last_error, created_at";
+type RawOp = (OpId, AccountId, String, String, OpState, u32, i64, Option<String>, i64);
+
+fn read_op(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawOp> {
+    Ok((
+        r.get::<_, OpId>(0)?,
+        r.get::<_, AccountId>(1)?,
+        r.get::<_, String>(2)?,
+        r.get::<_, String>(3)?,
+        r.get::<_, OpState>(4)?,
+        r.get::<_, u32>(5)?,
+        r.get::<_, i64>(6)?,
+        r.get::<_, Option<String>>(7)?,
+        r.get::<_, i64>(8)?,
+    ))
+}
 
 /// Read op rows, skipping ones this build cannot read (an unknown kind, or
 /// a payload not of its kind's shape)
 fn query_ops(c: &Connection, tail: &str, p: impl rusqlite::Params) -> Result<Vec<OpRow>> {
-    let mut stmt = c.prepare_cached(&format!("SELECT {OP_COLS} FROM ops {tail}"))?;
-    let rows = stmt
-        .query_map(p, |r| {
-            Ok((
-                r.get::<_, OpId>(0)?,
-                r.get::<_, AccountId>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, OpState>(4)?,
-                r.get::<_, u32>(5)?,
-                r.get::<_, i64>(6)?,
-                r.get::<_, Option<String>>(7)?,
-                r.get::<_, i64>(8)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
-        .into_iter()
+    Ok(parse_ops(OPS.select(c, tail, p, read_op)?))
+}
+
+fn parse_ops(rows: Vec<RawOp>) -> Vec<OpRow> {
+    rows.into_iter()
         .filter_map(|(id, account_id, kind, payload, state, attempts, next_attempt_at, last_error, created_at)| {
             let Some(kind) = OpKind::parse(&kind) else {
                 log::warn!("[db] op #{id} has unknown kind {kind:?}; ignored");
@@ -168,20 +177,14 @@ fn query_ops(c: &Connection, tail: &str, p: impl rusqlite::Params) -> Result<Vec
             };
             Some(OpRow { id, account_id, payload, state, attempts, next_attempt_at, last_error, created_at })
         })
-        .collect())
+        .collect()
 }
 
 impl Db {
     pub fn enqueue_op(&self, account_id: &AccountId, payload: &OpPayload, run_at: Option<i64>) -> Result<OpId> {
         let now = self.now();
         let json = payload.to_json();
-        self.write(|c| {
-            c.execute(
-                "INSERT INTO ops (account_id, kind, payload, next_attempt_at, created_at) VALUES (?, ?, ?, ?, ?)",
-                params![account_id, payload.kind(), json, run_at.unwrap_or(now), now],
-            )?;
-            Ok(OpId::new(c.last_insert_rowid()))
-        })
+        self.write(|c| Ok(OpId::new(OPS.enqueue(c, account_id, &payload.kind(), &json, run_at.unwrap_or(now), now)?)))
     }
 
     pub fn list_ops(&self) -> Result<Vec<OpRow>> {
@@ -204,88 +207,46 @@ impl Db {
     }
 
     pub fn delete_op(&self, id: OpId) -> Result<()> {
-        self.write(|c| {
-            c.execute("DELETE FROM ops WHERE id = ?", [id])?;
-            Ok(())
-        })
+        self.write(|c| Ok(OPS.delete(c, id.get())?))
     }
 
     pub fn delete_ops(&self, ids: &[OpId]) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
-        self.write_tx(|tx| {
-            let mut stmt = tx.prepare("DELETE FROM ops WHERE id = ?")?;
-            for id in ids {
-                stmt.execute([id])?;
-            }
-            Ok(())
-        })
+        self.write_tx(|tx| Ok(OPS.delete_many(tx, ids.iter().map(|id| id.get()))?))
     }
 
     pub fn mark_op_running(&self, id: OpId) -> Result<()> {
-        self.write(|c| {
-            c.execute("UPDATE ops SET state = 'running' WHERE id = ?", [id])?;
-            Ok(())
-        })
+        self.write(|c| Ok(OPS.mark_running(c, id.get())?))
     }
 
     /// A transient failure: stay pending, back off
     pub fn defer_op(&self, id: OpId, error: &str, next_attempt_at: i64) -> Result<()> {
-        self.write(|c| {
-            c.execute(
-                "UPDATE ops SET state = 'pending', attempts = attempts + 1, last_error = ?, next_attempt_at = ? WHERE id = ?",
-                params![error, next_attempt_at, id],
-            )?;
-            Ok(())
-        })
+        self.write(|c| Ok(OPS.defer(c, id.get(), error, next_attempt_at)?))
     }
 
     /// A permanent failure: park until the user retries or discards
     pub fn fail_op(&self, id: OpId, error: &str) -> Result<()> {
-        self.write(|c| {
-            c.execute(
-                "UPDATE ops SET state = 'failed', attempts = attempts + 1, last_error = ? WHERE id = ?",
-                params![error, id],
-            )?;
-            Ok(())
-        })
+        self.write(|c| Ok(OPS.fail(c, id.get(), error)?))
     }
 
     /// Put parked/deferred ops back on the front of the line (all when `ids` is None)
     pub fn retry_ops(&self, ids: Option<&[OpId]>) -> Result<()> {
         let now = self.now();
         match ids {
-            Some(ids) => self.write_tx(|tx| {
-                let mut stmt = tx.prepare(
-                    "UPDATE ops SET state = 'pending', next_attempt_at = ?, last_error = NULL WHERE id = ? AND state != 'running'",
-                )?;
-                for id in ids {
-                    stmt.execute(params![now, id])?;
-                }
-                Ok(())
-            }),
-            None => self.write(|c| {
-                c.execute(
-                    "UPDATE ops SET state = 'pending', next_attempt_at = ?, last_error = NULL WHERE state != 'running'",
-                    [now],
-                )?;
-                Ok(())
-            }),
+            Some(ids) => self.write_tx(|tx| Ok(OPS.retry(tx, ids.iter().map(|id| id.get()), now)?)),
+            None => self.write(|c| Ok(OPS.retry_all(c, now)?)),
         }
     }
 
     /// Ops that were mid-flight when the process died, now pending again
     pub fn reset_running_ops(&self) -> Result<Vec<OpRow>> {
-        self.write_tx(|tx| {
-            let rows = query_ops(tx, "WHERE state = 'running'", [])?;
-            tx.execute("UPDATE ops SET state = 'pending' WHERE state = 'running'", [])?;
-            Ok(rows)
-        })
+        self.write_tx(|tx| Ok(parse_ops(OPS.reset_running(tx, read_op)?)))
     }
 
     /// Does this op still exist? (test aid)
     pub fn has_op(&self, id: OpId) -> Result<bool> {
-        self.read(|c| Ok(c.query_row("SELECT 1 FROM ops WHERE id = ?", [id], |_| Ok(())).optional()?.is_some()))
+        self.read(|c| Ok(OPS.exists(c, id.get())?))
     }
 }

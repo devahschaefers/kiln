@@ -7,6 +7,10 @@
 //! Lanes: label actions run strictly in order per account (archive then
 //! unarchive must land in that order). Send and draft ops are independent of
 //! each other and of actions, and run whenever due.
+//!
+//! The queue itself (lanes, backoff, the drain loop, recovery before the
+//! first drain) is `kiln_outbox`; `Outbox` is its executor: what each op
+//! does against Gmail, and what the user sees when one fails.
 
 use crate::db::{Db, LocalMessage, LocalPatch, OpPayload, OpRow};
 use crate::google::gmail::{GmailApi, GmailError};
@@ -18,16 +22,14 @@ use crate::types::{
     RemoteId, WireOp,
 };
 use anyhow::{anyhow, Result};
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use kiln_outbox::{Backoff, Driver, Executor, Lane, View};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::runtime::Handle;
-use tokio::sync::Notify;
 
 const POLL: Duration = Duration::from_secs(10);
-const MAX_BACKOFF_MS: i64 = 5 * 60_000;
-const BASE_BACKOFF_MS: i64 = 5_000;
+const MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
+const BASE_BACKOFF: Duration = Duration::from_secs(5);
 const WAKE_DEBOUNCE: Duration = Duration::from_millis(50);
 
 pub type ApiFor = Arc<dyn Fn(&AccountId) -> Result<Arc<dyn GmailApi>> + Send + Sync>;
@@ -36,14 +38,9 @@ fn make_message_id() -> MsgIdHeader {
     format!("<{}@flint.local>", uuid::Uuid::new_v4()).into()
 }
 
-fn backoff(attempts: u32) -> i64 {
-    if attempts >= 16 {
-        return MAX_BACKOFF_MS;
-    }
-    (BASE_BACKOFF_MS * 2i64.pow(attempts)).min(MAX_BACKOFF_MS)
-}
-
-/// Worth retrying later (network, rate limit, server trouble)?
+/// Worth retrying later (network, rate limit, server trouble)? Errors
+/// that aren't a `GmailError` (a missing token, the keychain) are permanent
+/// (B4 in docs/audit/opus-net.md; the fix goes upstream first).
 fn is_transient(e: &anyhow::Error) -> bool {
     matches!(gmail_status(e), Some(s) if s == 0 || s == 429 || s >= 500)
 }
@@ -61,24 +58,18 @@ pub struct Outbox {
     db: Arc<Db>,
     api_for: ApiFor,
     notifier: Arc<Notifier>,
-    /// Where wake timers run; None in tests that drive `drain` by hand
-    handle: Option<Handle>,
-    wake: Arc<Notify>,
-    draining: AtomicBool,
-    queued: AtomicBool,
+    /// The drain loop's state; its handle (where wake timers run) is None
+    /// in tests that drive `drain` by hand
+    driver: Driver,
 }
 
 impl Outbox {
     pub fn new(db: Arc<Db>, api_for: ApiFor, notifier: Arc<Notifier>, handle: Option<Handle>) -> Outbox {
-        Outbox {
-            db,
-            api_for,
-            notifier,
-            handle,
-            wake: Arc::new(Notify::new()),
-            draining: AtomicBool::new(false),
-            queued: AtomicBool::new(false),
-        }
+        let mut driver = Driver::new(handle).log_target(module_path!());
+        driver.poll = POLL;
+        driver.debounce = WAKE_DEBOUNCE;
+        driver.backoff = Backoff { base: BASE_BACKOFF, cap: MAX_BACKOFF };
+        Outbox { db, api_for, notifier, driver }
     }
 
     fn changed(&self) {
@@ -358,225 +349,30 @@ impl Outbox {
 
     /// Recover interrupted ops, then drain on every kick and every 10 s
     pub fn start(self: &Arc<Self>) {
-        let Some(handle) = &self.handle else { return };
-        let me = self.clone();
-        handle.spawn(async move {
-            if let Err(e) = me.recover_interrupted().await {
-                log::error!("[outbox] recovery failed: {e:#}");
-            }
-            let mut poll = tokio::time::interval_at(tokio::time::Instant::now() + POLL, POLL);
-            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            me.kick(0);
-            loop {
-                tokio::select! {
-                    _ = poll.tick() => {}
-                    _ = me.wake.notified() => tokio::time::sleep(WAKE_DEBOUNCE).await,
-                }
-                if let Err(e) = me.drain().await {
-                    log::error!("[outbox] drain failed: {e:#}");
-                }
-            }
-        });
+        kiln_outbox::start(self);
     }
 
-    /// Ops that were running when the process died. Label actions are
-    /// idempotent and simply rerun. A send may or may not have gone out: ask
-    /// Gmail for the Message-ID before deciding, so nothing is sent twice.
+    /// Ops that were running when the process died (see `Executor::recover`;
+    /// `start` runs this before its first drain)
+    #[cfg(test)]
     pub(crate) async fn recover_interrupted(&self) -> Result<()> {
-        for op in self.db.reset_running_ops()? {
-            let OpPayload::Send { message_id_hdr: hdr } = op.payload else {
-                continue;
-            };
-            if self.db.get_local_message(&op.account_id, &hdr)?.is_none() {
-                self.db.delete_op(op.id)?;
-                continue;
-            }
-            let found: Result<Option<String>> = async {
-                let api = (self.api_for)(&op.account_id)?;
-                Ok(api.find_by_message_id(&hdr).await?)
-            }
-            .await;
-            match found {
-                Ok(Some(gmail_id)) => {
-                    let gmail_id = RemoteId::from(gmail_id);
-                    self.db.set_local_state(
-                        &op.account_id,
-                        &hdr,
-                        &LocalPatch {
-                            state: Some(MessageState::Sent),
-                            gmail_id: Some(Some(gmail_id.clone())),
-                            send_after: Some(None),
-                            send_error: Some(None),
-                            ..Default::default()
-                        },
-                    )?;
-                    self.db.delete_op(op.id)?;
-                    self.read_back(&op.account_id, &gmail_id).await;
-                }
-                Ok(None) => {
-                    // Not found is not proof it never left: Gmail's Message-ID
-                    // search lags acceptance. Count an attempt and wait, so the
-                    // worker asks again before it would ever send.
-                    let msg = "interrupted before confirmation";
-                    self.db.defer_op(op.id, msg, self.db.now() + BASE_BACKOFF_MS)?;
-                    self.db.set_local_state(
-                        &op.account_id,
-                        &hdr,
-                        &LocalPatch {
-                            state: Some(MessageState::Queued),
-                            send_error: Some(Some(msg.into())),
-                            ..Default::default()
-                        },
-                    )?;
-                }
-                Err(e) => {
-                    log::error!("[outbox] could not verify interrupted send: {e:#}");
-                    self.db.defer_op(op.id, &error_text(&e), self.db.now() + BASE_BACKOFF_MS)?;
-                }
-            }
-        }
-        Ok(())
+        kiln_outbox::recover_interrupted(self).await
     }
 
     /// Ask the worker to drain soon, or once an undo window elapses
     pub fn kick(&self, delay_ms: i64) {
-        if delay_ms > 0 {
-            // Precise wake for undo windows; polling covers retries
-            if delay_ms <= POLL.as_millis() as i64 * 6 {
-                if let Some(h) = &self.handle {
-                    let wake = self.wake.clone();
-                    h.spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(delay_ms as u64 + 50)).await;
-                        wake.notify_one();
-                    });
-                }
-            }
-            return;
-        }
-        self.wake.notify_one();
+        self.driver.kick(delay_ms);
     }
 
     /// Run every due op; keeps passing until a pass completes nothing
     pub async fn drain(&self) -> Result<()> {
-        if self.draining.swap(true, Ordering::SeqCst) {
-            self.queued.store(true, Ordering::SeqCst);
-            return Ok(());
-        }
-        let res = self.drain_passes().await;
-        self.draining.store(false, Ordering::SeqCst);
-        if self.queued.swap(false, Ordering::SeqCst) {
-            self.kick(0);
-        }
-        res
+        kiln_outbox::drain(self).await
     }
 
-    async fn drain_passes(&self) -> Result<()> {
-        // Ops enqueue other ops (a send queues the delete of the draft it grew
-        // out of). A failed or deferred op is no longer due, so it cannot spin.
-        let mut ran_any = true;
-        while ran_any {
-            ran_any = false;
-            let now = self.db.now();
-            let mut order: Vec<AccountId> = Vec::new();
-            let mut by_account: HashMap<AccountId, Vec<OpRow>> = HashMap::new();
-            for op in self.db.list_ops()? {
-                if !by_account.contains_key(&op.account_id) {
-                    order.push(op.account_id.clone());
-                }
-                by_account.entry(op.account_id.clone()).or_default().push(op);
-            }
-            let mut known: HashSet<AccountId> = HashSet::new();
-            for account_id in order {
-                let ops = by_account.remove(&account_id).unwrap_or_default();
-                if !known.contains(&account_id) {
-                    if self.db.get_account(&account_id)?.is_none() {
-                        continue;
-                    }
-                    known.insert(account_id.clone());
-                }
-                // Actions lane: strict FIFO; a deferred/failed head blocks the lane
-                for op in ops.iter().filter(|o| o.kind() == OpKind::Action) {
-                    if op.state != OpState::Pending || op.next_attempt_at > now {
-                        break;
-                    }
-                    if !self.run(op).await? {
-                        break;
-                    }
-                    ran_any = true;
-                }
-                // Independent lanes
-                for op in ops.iter().filter(|o| o.kind() != OpKind::Action) {
-                    if op.state != OpState::Pending || op.next_attempt_at > now {
-                        continue;
-                    }
-                    if self.run(op).await? {
-                        ran_any = true;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Execute one op; Ok(true) on success. Err only for store failures
-    /// while recording the outcome.
-    async fn run(&self, op: &OpRow) -> Result<bool> {
-        self.db.mark_op_running(op.id)?;
-        let res = match &op.payload {
-            OpPayload::Action { gmail_ids, action, value } => {
-                self.run_action(&op.account_id, gmail_ids, *action, value.unwrap_or(false)).await
-            }
-            OpPayload::Send { message_id_hdr } => self.run_send(op, message_id_hdr).await,
-            OpPayload::DraftPut { message_id_hdr } => self.run_draft_put(&op.account_id, message_id_hdr).await,
-            OpPayload::DraftDelete { gmail_draft_id, gmail_id, .. } => {
-                self.run_draft_delete(&op.account_id, gmail_draft_id.clone(), gmail_id.as_ref()).await
-            }
-        };
-        match res {
-            Ok(()) => {
-                self.db.delete_op(op.id)?;
-                self.changed();
-                Ok(true)
-            }
-            Err(e) => {
-                let text = error_text(&e);
-                let kind = op.kind();
-                let send_hdr = match &op.payload {
-                    OpPayload::Send { message_id_hdr } => Some(message_id_hdr),
-                    _ => None,
-                };
-                if is_transient(&e) {
-                    log::warn!("[outbox] {kind} #{} deferred: {text}", op.id);
-                    self.db.defer_op(op.id, &text, self.db.now() + backoff(op.attempts))?;
-                    if let Some(h) = send_hdr {
-                        self.db.set_local_state(
-                            &op.account_id,
-                            h,
-                            &LocalPatch {
-                                state: Some(MessageState::Queued),
-                                send_error: Some(Some(text.clone())),
-                                ..Default::default()
-                            },
-                        )?;
-                    }
-                } else {
-                    log::error!("[outbox] {kind} #{} failed: {text}", op.id);
-                    self.db.fail_op(op.id, &text)?;
-                    if let Some(h) = send_hdr {
-                        self.db.set_local_state(
-                            &op.account_id,
-                            h,
-                            &LocalPatch {
-                                state: Some(MessageState::Failed),
-                                send_error: Some(Some(text.clone())),
-                                ..Default::default()
-                            },
-                        )?;
-                    }
-                }
-                self.changed();
-                Ok(false)
-            }
+    fn send_hdr(op: &OpRow) -> Option<&MsgIdHeader> {
+        match &op.payload {
+            OpPayload::Send { message_id_hdr } => Some(message_id_hdr),
+            _ => None,
         }
     }
 
@@ -761,6 +557,155 @@ impl Outbox {
             api.delete_draft(&d).await?;
         }
         Ok(())
+    }
+}
+
+impl Executor for Outbox {
+    type Op = OpRow;
+    type Scope = AccountId;
+    type Error = anyhow::Error;
+
+    fn driver(&self) -> &Driver {
+        &self.driver
+    }
+
+    fn now(&self) -> i64 {
+        self.db.now()
+    }
+
+    /// Label actions: one strict FIFO lane per account; the rest independent
+    fn view<'a>(&self, op: &'a OpRow) -> View<'a, AccountId> {
+        View {
+            scope: &op.account_id,
+            lane: if op.kind() == OpKind::Action { Lane::Fifo } else { Lane::Independent },
+            pending: op.state == OpState::Pending,
+            next_attempt_at: op.next_attempt_at,
+            attempts: op.attempts,
+        }
+    }
+
+    fn list(&self) -> Result<Vec<OpRow>> {
+        self.db.list_ops()
+    }
+
+    fn scope_exists(&self, account_id: &AccountId) -> Result<bool> {
+        Ok(self.db.get_account(account_id)?.is_some())
+    }
+
+    fn mark_running(&self, op: &OpRow) -> Result<()> {
+        self.db.mark_op_running(op.id)
+    }
+
+    fn done(&self, op: &OpRow) -> Result<()> {
+        self.db.delete_op(op.id)
+    }
+
+    fn defer(&self, op: &OpRow, text: &str, next_attempt_at: i64) -> Result<()> {
+        log::warn!("[outbox] {} #{} deferred: {text}", op.kind(), op.id);
+        self.db.defer_op(op.id, text, next_attempt_at)?;
+        if let Some(h) = Self::send_hdr(op) {
+            self.db.set_local_state(
+                &op.account_id,
+                h,
+                &LocalPatch { state: Some(MessageState::Queued), send_error: Some(Some(text.to_string())), ..Default::default() },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn fail(&self, op: &OpRow, text: &str) -> Result<()> {
+        log::error!("[outbox] {} #{} failed: {text}", op.kind(), op.id);
+        self.db.fail_op(op.id, text)?;
+        if let Some(h) = Self::send_hdr(op) {
+            self.db.set_local_state(
+                &op.account_id,
+                h,
+                &LocalPatch { state: Some(MessageState::Failed), send_error: Some(Some(text.to_string())), ..Default::default() },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn reset_running(&self) -> Result<Vec<OpRow>> {
+        self.db.reset_running_ops()
+    }
+
+    async fn execute(&self, op: &OpRow) -> Result<()> {
+        match &op.payload {
+            OpPayload::Action { gmail_ids, action, value } => {
+                self.run_action(&op.account_id, gmail_ids, *action, value.unwrap_or(false)).await
+            }
+            OpPayload::Send { message_id_hdr } => self.run_send(op, message_id_hdr).await,
+            OpPayload::DraftPut { message_id_hdr } => self.run_draft_put(&op.account_id, message_id_hdr).await,
+            OpPayload::DraftDelete { gmail_draft_id, gmail_id, .. } => {
+                self.run_draft_delete(&op.account_id, gmail_draft_id.clone(), gmail_id.as_ref()).await
+            }
+        }
+    }
+
+    fn is_transient(&self, e: &anyhow::Error) -> bool {
+        is_transient(e)
+    }
+
+    /// An op that was running when the process died. Label actions are
+    /// idempotent and simply rerun. A send may or may not have gone out: ask
+    /// Gmail for the Message-ID before deciding, so nothing is sent twice.
+    async fn recover(&self, op: OpRow) -> Result<()> {
+        let OpPayload::Send { message_id_hdr: hdr } = op.payload else {
+            return Ok(());
+        };
+        if self.db.get_local_message(&op.account_id, &hdr)?.is_none() {
+            self.db.delete_op(op.id)?;
+            return Ok(());
+        }
+        let found: Result<Option<String>> = async {
+            let api = (self.api_for)(&op.account_id)?;
+            Ok(api.find_by_message_id(&hdr).await?)
+        }
+        .await;
+        match found {
+            Ok(Some(gmail_id)) => {
+                let gmail_id = RemoteId::from(gmail_id);
+                self.db.set_local_state(
+                    &op.account_id,
+                    &hdr,
+                    &LocalPatch {
+                        state: Some(MessageState::Sent),
+                        gmail_id: Some(Some(gmail_id.clone())),
+                        send_after: Some(None),
+                        send_error: Some(None),
+                        ..Default::default()
+                    },
+                )?;
+                self.db.delete_op(op.id)?;
+                self.read_back(&op.account_id, &gmail_id).await;
+            }
+            Ok(None) => {
+                // Not found is not proof it never left: Gmail's Message-ID
+                // search lags acceptance. Count an attempt and wait, so the
+                // worker asks again before it would ever send.
+                let msg = "interrupted before confirmation";
+                self.db.defer_op(op.id, msg, self.db.now() + self.driver.backoff.delay_ms(0))?;
+                self.db.set_local_state(
+                    &op.account_id,
+                    &hdr,
+                    &LocalPatch {
+                        state: Some(MessageState::Queued),
+                        send_error: Some(Some(msg.into())),
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Err(e) => {
+                log::error!("[outbox] could not verify interrupted send: {e:#}");
+                self.db.defer_op(op.id, &error_text(&e), self.db.now() + self.driver.backoff.delay_ms(0))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn changed(&self) {
+        self.notifier.mail_changed(true);
     }
 }
 
