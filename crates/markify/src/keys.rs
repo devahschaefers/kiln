@@ -292,7 +292,7 @@ impl MarkifyApp {
     /// Now Playing over Search, or a page change away from it, would leave
     /// keys typing into it (and the app's keys dead). Hand it back.
     pub fn drop_hidden_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let covered = self.lyrics_open || self.now_playing_open(cx);
+        let covered = self.lyrics_open || self.now_playing_open(cx) || self.queue_drawer();
         let search = self.search.input.read(cx).focus_handle(cx).is_focused(window);
         let lib_search = self.lib_search.input.read(cx).focus_handle(cx).is_focused(window);
         let filter = self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window);
@@ -496,7 +496,7 @@ impl MarkifyApp {
                 return;
             }
             // From a drawer over the page, back to the page: the drawer shuts
-            if this.queue_open && this.area == Area::Queue && this.frame().queue_over {
+            if this.area == Area::Queue && this.queue_drawer() {
                 this.queue_open = false;
                 this.area = Area::Page;
                 cx.notify();
@@ -683,7 +683,7 @@ impl MarkifyApp {
             return;
         }
         // A drawer over the page comes before the page's own filter
-        let drawer = self.queue_open && self.frame().queue_over;
+        let drawer = self.queue_drawer();
         if !drawer && matches!(self.route, Route::Library(_)) && self.clear_library_filter(window, cx) {
             return;
         }

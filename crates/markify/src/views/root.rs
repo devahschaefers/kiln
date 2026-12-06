@@ -33,6 +33,8 @@ const SIDEBAR_SHARE: f32 = 0.2;
 const QUEUE_SHARE: f32 = 0.35;
 const BAR_SHARE: f32 = 0.12;
 const PAGE_X_SHARE: f32 = 0.04;
+/// The queue lying over the page as a drawer may take this share
+const DRAWER_SHARE: f32 = 0.85;
 /// A page narrower than this many zoomed points with the queue beside it
 /// gets the queue over it instead (at 100% the narrowest window, 900 pt,
 /// still has 248 beside it)
@@ -68,6 +70,9 @@ pub fn frame_layout(w: f32, h: f32, zoom: f32, queue_open: bool) -> FrameLayout 
     let (sidebar, queue) = (SIDEBAR * sidebar_zoom, QUEUE_PANEL * queue_zoom);
     let page = |beside: f32| (w - sidebar - beside - 2. * page_x) / zoom;
     let queue_over = queue_open && page(queue) < PAGE_MIN;
+    // Over the page, as a drawer, it may take most of the window
+    let queue_zoom = if queue_over { cap(zoom, QUEUE_PANEL, w * DRAWER_SHARE) } else { queue_zoom };
+    let queue = QUEUE_PANEL * queue_zoom;
     let content = page(if queue_open && !queue_over { queue } else { 0. });
     FrameLayout { sidebar_zoom, queue_zoom, bar_zoom, sidebar, queue, bar: BAR_HEIGHT * bar_zoom, page_x, queue_over, content }
 }
@@ -606,6 +611,12 @@ impl MarkifyApp {
     /// Where the frame's fixed pieces stand in this window
     pub fn frame(&self) -> FrameLayout {
         frame_layout(self.viewport.width.into(), self.viewport.height.into(), hearth::zoom::chosen(), self.queue_open)
+    }
+
+    /// The queue is open over the page as a drawer (the page under it gets
+    /// no keys)
+    pub fn queue_drawer(&self) -> bool {
+        self.queue_open && !self.lyrics_open && self.frame().queue_over
     }
 
     /// The width a page's content gets, in zoomed points
@@ -1838,17 +1849,20 @@ mod frame_tests {
                 let f = frame_layout(w, h, zoom, true);
                 // Each piece grows with zoom until it reaches its share, never past
                 assert!(f.sidebar <= (w * 0.2).max(SIDEBAR) + 0.01 && f.sidebar >= last.sidebar, "{at}: sidebar {}", f.sidebar);
-                assert!(f.queue <= (w * 0.35).max(QUEUE_PANEL) + 0.01, "{at}: queue {}", f.queue);
+                let share = if f.queue_over { 0.85 } else { 0.35 };
+                assert!(f.queue <= (w * share).max(QUEUE_PANEL) + 0.01, "{at}: queue {}", f.queue);
                 assert!(f.bar <= (h * 0.12).max(BAR_HEIGHT) + 0.01 && f.bar >= last.bar, "{at}: bar {}", f.bar);
                 assert!(f.bar_zoom * hearth::zoom::MIN_WINDOW.0 <= w.max(hearth::zoom::MIN_WINDOW.0), "{at}: the bar's row is wider than the window");
                 // The queue lies over the page only where the page beside it
-                // would be too narrow
-                let beside = (w - f.sidebar - f.queue - 2. * f.page_x) / zoom;
+                // (the queue at its side panel's share) would be too narrow
+                let side = QUEUE_PANEL * hearth::zoom::cap(zoom, QUEUE_PANEL, w * 0.35);
+                let beside = (w - f.sidebar - side - 2. * f.page_x) / zoom;
                 assert_eq!(f.queue_over, beside < PAGE_MIN, "{at}");
                 let page = w - f.sidebar - 2. * f.page_x - if f.queue_over { 0. } else { f.queue };
                 assert!((page / zoom - f.content).abs() < 0.01 && page > 0., "{at}: page {page}");
                 if f.queue_over {
-                    assert!(f.queue < w - f.sidebar, "{at}: the queue covers the sidebar");
+                    // A drawer grows with the zoom until it has its share
+                    assert!(f.queue >= last.queue.min(w * 0.85 - 0.01) || !last.queue_over, "{at}: drawer {} after {}", f.queue, last.queue);
                 }
                 last = f;
             }

@@ -729,6 +729,12 @@ impl MarkifyApp {
     pub fn uncover(&mut self, cx: &mut Context<Self>) {
         self.dismiss_now_playing(cx);
         self.close_lyrics(cx);
+        // The queue's drawer too: what goes somewhere shows the page
+        if self.queue_drawer() {
+            self.queue_open = false;
+            self.area = Area::Page;
+            cx.notify();
+        }
     }
 
     /// Lyrics step aside: esc, their corner button, or going anywhere
