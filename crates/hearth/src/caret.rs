@@ -167,9 +167,10 @@ impl Render for Caret {
                 let line = geometry.cursor_bounds();
                 let height = window.text_style().font_size.to_pixels(window.rem_size()).min(geometry.line_height());
                 let width = crate::px(CARET_WIDTH);
-                // Centred on the input's own caret: on the glyph boundary,
-                // and on the line
-                let origin = point(line.left() + line.size.width / 2. - width / 2., line.center().y - height / 2.);
+                // Just before the glyph boundary, so it never covers the
+                // next letter (the placeholder's first one, on an empty
+                // field), and centred on the line
+                let origin = point(line.left() + line.size.width / 2. - width, line.center().y - height / 2.);
                 window.paint_quad(fill(snap(Bounds::new(origin, size(width, height)), window.scale_factor()), c(ACCENT)));
             },
         )
