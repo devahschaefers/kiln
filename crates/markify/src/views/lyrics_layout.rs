@@ -94,6 +94,8 @@ pub struct Block {
     pub kind: LineKind,
 }
 
+/// Everything in it is in window points, zoom applied: the page is laid
+/// out in zoomed points and scaled once, here, so painting needs no zoom
 pub struct Page {
     pub blocks: Vec<Block>,
     /// The text column: its left edge in the area, and its width
@@ -101,6 +103,8 @@ pub struct Page {
     pub column: f32,
     /// The resting size of a lead line
     pub size: f32,
+    /// The interface zoom it was laid out at: window points per zoomed point
+    pub zoom: f32,
 }
 
 /// How a kind of lyrics is set
@@ -310,12 +314,16 @@ fn next_side(lyrics: &Lyrics, i: usize) -> Side {
     lyrics.lines[i..].iter().find(|l| l.kind == LineKind::Lead).map(|l| l.side).unwrap_or(Side::Left)
 }
 
-/// Lay the lyrics out for an area `width` by `height`
-pub fn layout(lyrics: &Lyrics, width: f32, height: f32, window: &Window) -> Page {
+/// Lay the lyrics out for an area `width` by `height` window points at
+/// interface zoom `zoom`. The decisions are made in zoomed points, like
+/// every other view's (a zoomed window is a smaller window), then scaled.
+pub fn layout(lyrics: &Lyrics, width: f32, height: f32, zoom: f32, window: &Window) -> Page {
     let synced = lyrics.is_synced();
     let duet = lyrics.has_duet();
-    let size = if synced { font_size(width, height) } else { PLAIN_SIZE };
-    let (left, column) = column(width, height, size, duet, synced);
+    let (w, h) = (width / zoom, height / zoom);
+    let size = if synced { font_size(w, h) } else { PLAIN_SIZE };
+    let (left, column) = column(w, h, size, duet, synced);
+    let (size, left, column) = (size * zoom, left * zoom, column * zoom);
     let lead = if synced {
         Setting { font: lead_font(), size: size * ACTIVE_SCALE, row_h: (size * LEADING).round(), max: if duet { column * DUET_SHARE } else { column } }
     } else {
@@ -332,7 +340,7 @@ pub fn layout(lyrics: &Lyrics, width: f32, height: f32, window: &Window) -> Page
     for line in &lyrics.lines {
         let mut b = if line.is_interlude() {
             // Three dots in a line's place, or (in plain text) a stanza break
-            let h = if synced { lead.row_h } else { STANZA_GAP };
+            let h = if synced { lead.row_h } else { STANZA_GAP * zoom };
             Block { rows: Vec::new(), font: lead.font.clone(), size: lead.size, row_h: h, height: h, gap: 0.0, side: next_side(lyrics, blocks.len()), kind: LineKind::Interlude }
         } else {
             let set = if line.kind == LineKind::Background { &background } else { &lead };
@@ -354,7 +362,7 @@ pub fn layout(lyrics: &Lyrics, width: f32, height: f32, window: &Window) -> Page
         }
         blocks.push(b);
     }
-    Page { blocks, left, column, size }
+    Page { blocks, left, column, size, zoom }
 }
 
 /// Resting size of a lead line for an area: display type, scaled with the
@@ -389,6 +397,17 @@ const COVER_MIN_HEIGHT: f32 = 600.0;
 /// to the left. Lines are set ragged right and most are shorter than the
 /// measure, so a little less than half looks centered.
 const BIAS: f32 = 0.42;
+
+/// The title and artist under the cover beside the words take this much
+/// height (with the gap above them)
+pub const COMPANION_TEXT: f32 = 78.0;
+
+/// Where the cover beside the words starts, for a page `height` tall and a
+/// cover `size` across: cover, title and artist as one block, a little
+/// above center
+pub fn companion_top(height: f32, size: f32) -> f32 {
+    ((height - (size + COMPANION_TEXT)) / 2.0 - 8.0).max(40.0)
+}
 
 /// The width lines keep to
 fn measure(size: f32, duet: bool, synced: bool) -> f32 {

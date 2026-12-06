@@ -29,6 +29,8 @@ impl Render for MarkifyApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_stats::render_started();
         self.viewport = window.viewport_size();
+        // Before anything is laid out: how much zoom this window carries
+        hearth::zoom::set_window(self.viewport.width.into(), self.viewport.height.into());
         self.drop_hidden_focus(window, cx);
         if self.dev_open.is_some() {
             self.dev_open_pending(window, cx);
@@ -77,7 +79,7 @@ impl Render for MarkifyApp {
                                     .right_0()
                                     .top_0()
                                     // Deeper and more solid under the mini header
-                                    .h(px(DRAG_BAND + PAGE_TOP + 24. * mini_t))
+                                    .h(hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP + 24. * mini_t))
                                     .bg(linear_gradient(180., linear_color_stop(c(BG), 0.45 + 0.25 * mini_t), linear_color_stop(ca(BG, 0.), 1.))),
                             )
                         })
@@ -168,7 +170,7 @@ impl Render for MarkifyApp {
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(DRAG_BAND))
+                    .h(hearth::zoom::chrome(DRAG_BAND))
                     .on_mouse_down(MouseButton::Left, |ev, window, _| {
                         if ev.click_count >= 2 {
                             window.titlebar_double_click();
@@ -408,7 +410,7 @@ impl MarkifyApp {
         let pad = |el: AnyElement| div().px(px(PAGE_X)).child(el).into_any_element();
         let mut children: Vec<AnyElement> = Vec::new();
         // The band above the page (back and forward float over it, see render)
-        children.push(div().h(px(DRAG_BAND + PAGE_TOP)).into_any_element());
+        children.push(div().h(hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP)).into_any_element());
         for (i, el) in header.into_iter().enumerate() {
             if i == 0 {
                 children.push(div().px(px(PAGE_X)).child(el).into_any_element());
@@ -593,7 +595,7 @@ impl MarkifyApp {
             .h_full()
             .flex()
             .flex_col()
-            .pt(px(DRAG_BAND + PAGE_TOP))
+            .pt(hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP))
             .px(px(14.))
             .gap(px(2.))
             .child(
@@ -1205,7 +1207,7 @@ impl MarkifyApp {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .pt(px(DRAG_BAND + PAGE_TOP))
+            .pt(hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP))
             .px(px(20.))
             .pb(px(24.))
             .flex()

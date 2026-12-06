@@ -1368,7 +1368,7 @@ impl MarkifyApp {
                 }
                 let view = scroll.bounds();
                 // Clear of the top band (and the mini header) and the foot fade
-                let (top, bottom) = (view.top() + px(DRAG_BAND + PAGE_TOP + 40.), view.bottom() - px(32.));
+                let (top, bottom) = (view.top() + hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP + 40.), view.bottom() - px(32.));
                 let mut offset = scroll.offset();
                 if bounds.bottom() > bottom {
                     offset.y -= bounds.bottom() - bottom;

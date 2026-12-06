@@ -134,7 +134,7 @@ const _: () = assert!(CLOSE_TOP >= DRAG_BAND);
 
 /// The top-right corner of an immersive view, where its close button goes
 pub(crate) fn close_corner() -> Div {
-    div().absolute().right(px(CLOSE_RIGHT)).top(px(CLOSE_TOP))
+    div().absolute().right(px(CLOSE_RIGHT)).top(hearth::zoom::chrome(DRAG_BAND) + px(CLOSE_TOP - DRAG_BAND))
 }
 
 /// The immersive views' close button: the same icon, size, hover and
@@ -988,7 +988,7 @@ impl MarkifyApp {
             div()
                 .absolute()
                 .left(px(EDGE_X))
-                .top(px(DRAG_BAND + PAGE_TOP - 6.))
+                .top(hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP - 6.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))

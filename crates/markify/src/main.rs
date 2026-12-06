@@ -56,7 +56,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(900.), px(600.))),
+            window_min_size: Some(size(px(hearth::zoom::MIN_WINDOW.0), px(hearth::zoom::MIN_WINDOW.1))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Markify".into()),
                 appears_transparent: true,

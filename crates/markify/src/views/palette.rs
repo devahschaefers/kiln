@@ -720,7 +720,8 @@ impl MarkifyApp {
                     .id("palette-results")
                     .pb(px(8.))
                     // A short window scrolls the results instead of clipping them
-                    .max_h(self.viewport.height / hearth::zoom::zoom() - px(220.))
+                    // (the window's height is in window points; px is zoomed)
+                    .max_h(self.viewport.height - px(220.))
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
