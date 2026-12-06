@@ -13,8 +13,8 @@ use crate::style::{merge, paint, state_style, under, Refinement};
 use crate::theme::{Look, Paint, ShadowSpec, Slot, Theme, ThemeExt};
 use crate::zoom::px;
 use gpui_kit::{
-    div, AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, Interactivity, IntoElement, Overflow,
-    ParentElement, Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
+    anchored, deferred, div, AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, Interactivity,
+    IntoElement, Overflow, ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
     ViewElement, Window,
 };
 
@@ -447,6 +447,117 @@ impl RenderOnce for PopoverDivider {
 
 forward_styled_parent!(PopoverDivider);
 
+/// How a context menu sits: its panel's width and text, and how close to
+/// the window's edge it may come
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContextMenuLook {
+    /// The panel's width in unzoomed points
+    pub width: Slot<f32>,
+    /// The least room kept between the menu and the window's edge
+    pub margin: Slot<f32>,
+    /// Laid over the panel's own (`PopoverLook::panel`) text size and colour
+    pub text: Slot<f32>,
+    pub fg: Slot<Hsla>,
+}
+
+impl ContextMenuLook {
+    /// Every field `Inherit`
+    pub const INHERIT: ContextMenuLook = ContextMenuLook { width: Slot::Inherit, margin: Slot::Inherit, text: Slot::Inherit, fg: Slot::Inherit };
+
+    /// The installed look, with every `Token` resolved
+    pub fn resolve(theme: &Theme) -> ContextMenuLook {
+        let l = theme.look::<ContextMenuLook>();
+        let t = ContextMenuLook::from_tokens(theme);
+        ContextMenuLook {
+            width: l.width.or_token(t.width),
+            margin: l.margin.or_token(t.margin),
+            text: l.text.or_token(t.text),
+            fg: l.fg.or_token(t.fg),
+        }
+    }
+
+    fn style(&self) -> StyleRefinement {
+        let mut s = Refinement::default();
+        if let Some(size) = self.text.value() {
+            s = s.text_size(px(size));
+        }
+        if let Some(fg) = self.fg.value() {
+            s = s.text_color(fg);
+        }
+        s.0
+    }
+}
+
+impl Look for ContextMenuLook {
+    fn from_tokens(t: &Theme) -> Self {
+        ContextMenuLook { width: Slot::Set(t.space.xl * 9.), margin: Slot::Set(t.space.sm), text: Slot::Inherit, fg: Slot::Inherit }
+    }
+}
+
+/// The deferred draw a context menu takes unless told otherwise: over the
+/// app's other popovers (which draw at 1)
+pub const CONTEXT_MENU_PRIORITY: usize = 2;
+
+/// A right-click menu: a bounded [`PopoverPanel`] anchored at `position`
+/// (kept inside the window), drawn over everything else. Its entries are the
+/// call site's ([`PopoverItem`], [`PopoverDivider`], ...); `Styled` and
+/// `ParentElement` go to the panel, so call-site styles beat the look.
+pub struct ContextMenu {
+    panel: PopoverPanel,
+    position: Point<Pixels>,
+    priority: usize,
+}
+
+impl ContextMenu {
+    /// A menu at `position` (window coordinates) that scrolls past `max_h`
+    pub fn new(position: Point<Pixels>, max_h: Pixels) -> Self {
+        Self { panel: PopoverPanel::new(0.).bounded(max_h), position, priority: CONTEXT_MENU_PRIORITY }
+    }
+
+    /// The deferred draw's priority (default [`CONTEXT_MENU_PRIORITY`])
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
+        self
+    }
+}
+
+impl RenderOnce for ContextMenu {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = ContextMenuLook::resolve(&cx.kiln_theme());
+        let ContextMenu { mut panel, position, priority } = self;
+        if let Some(w) = look.width.value() {
+            panel.width = w;
+        }
+        under(look.style(), panel.base.style());
+        let mut anchor = anchored().position(position);
+        if let Some(m) = look.margin.value() {
+            anchor = anchor.snap_to_window_with_margin(px(m));
+        }
+        deferred(anchor.child(panel)).with_priority(priority)
+    }
+}
+
+impl Styled for ContextMenu {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.panel.base.style()
+    }
+}
+
+impl ParentElement for ContextMenu {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.panel.base.extend(elements);
+    }
+}
+
+impl IntoElement for ContextMenu {
+    type Element = ViewElement<Self>;
+
+    #[track_caller]
+    fn into_element(self) -> Self::Element {
+        ViewElement::new(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,6 +606,22 @@ mod tests {
         assert_eq!(rest.text.color, Some(hsla(0., 0., 0.5, 1.)));
         assert_eq!(cur.text.color, Some(hsla(0., 0., 1., 1.)));
         assert_eq!(cur.background, rest.background, "rest's background shows through");
+    }
+
+    #[test]
+    fn a_context_menu_lays_its_look_under_the_call_site() {
+        let mut t = Theme::dark();
+        assert_eq!(ContextMenuLook::resolve(&t).text, Slot::Inherit, "the panel's own text unless the look says");
+        t.set_look(ContextMenuLook { width: Slot::Set(190.), fg: Slot::Set(red()), ..ContextMenuLook::INHERIT });
+        let look = ContextMenuLook::resolve(&t);
+        assert_eq!(look.width, Slot::Set(190.));
+        assert_eq!(look.margin, Slot::Inherit);
+        let mut menu = ContextMenu::new(Default::default(), gpui_kit::px(100.)).text_color(hsla(0., 0., 1., 1.));
+        assert_eq!(menu.priority, CONTEXT_MENU_PRIORITY);
+        assert_eq!(menu.panel.max_h, Some(gpui_kit::px(100.)), "always bounded");
+        let mut style = menu.panel.base.style().clone();
+        under(look.style(), &mut style);
+        assert_eq!(style.text.color, Some(hsla(0., 0., 1., 1.)), "the call site's colour wins");
     }
 
     #[test]

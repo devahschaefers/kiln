@@ -131,6 +131,8 @@ pub fn kiln_theme() -> kiln_ui::Theme {
     t.elevation = Elevation {
         popover: ShadowSpec { color: shade, x: 0., y: 16., blur: 48., spread: 0. },
         toast: ShadowSpec { color: shade, x: 0., y: 6., blur: 20., spread: 0. },
+        // The search sheet
+        modal: ShadowSpec { color: kiln_ui::theme::hsla(0., 0., 0., 0.55), x: 0., y: 24., blur: 70., spread: 0. },
     };
 
     // The button family (widgets.rs wrappers), each look today's values exactly.

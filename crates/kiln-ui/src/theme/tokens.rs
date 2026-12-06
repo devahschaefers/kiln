@@ -182,6 +182,8 @@ pub struct Elevation {
     pub popover: ShadowSpec,
     /// Toasts and floating pills
     pub toast: ShadowSpec,
+    /// Modal panels (a command palette, a search sheet)
+    pub modal: ShadowSpec,
 }
 
 // The neutral placeholder. Deliberately not any app's look: a cool slate
@@ -304,6 +306,7 @@ impl Elevation {
         Self {
             popover: ShadowSpec { color, x: 0., y: 8., blur: 24., spread: 0. },
             toast: ShadowSpec { color, x: 0., y: 4., blur: 12., spread: 0. },
+            modal: ShadowSpec { color, x: 0., y: 16., blur: 48., spread: 0. },
         }
     }
 }
