@@ -773,6 +773,8 @@ impl MarkifyApp {
             };
             if let Some(a) = known {
                 self.page = Page::ArtistLiked(Rc::new(a));
+                // ⌘J's song, as a loaded page applies it
+                self.apply_reveal();
                 cx.notify();
                 return;
             }
