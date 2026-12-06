@@ -6,3 +6,5 @@ markify	crates/hearth/src/art.rs	kiln-core::color	only the colour maths (mix, lu
 markify	crates/markify/src/selection.rs	kiln-core::selection	now pub use kiln_core::selection::*
 markify	crates/markify/src/interact.rs	kiln-core::selection	only nearest() and its test a_menus_song_is_found_where_it_went; the rest of interact.rs stays in the app
 flint	crates/flint/src/zoom.rs	kiln-ui::zoom	now pub use kiln_ui::zoom::*
+flint	crates/flint/src/views/widgets.rs	kiln-ui::button	only primary_button, quiet_button, pill_button, text_action, row_action: now thin wrappers over kiln_ui::Button, their looks in crates/flint/src/theme.rs kiln_theme(); the rest of widgets.rs stays in the app
+markify	crates/hearth/src/widgets.rs	kiln-ui::button	only primary_button, quiet_button, outline_button, text_action, row_action: now thin wrappers over kiln_ui::Button, their looks in crates/hearth/src/theme.rs kiln_theme(); pill_button and pill_icon_button still draw themselves (Markify's with_key/glyph_with_key take a Stateful<Div>)
