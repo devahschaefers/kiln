@@ -486,6 +486,8 @@ impl MarkifyApp {
         let words: Vec<String> = search.map(|st| query_words(&st.query)).unwrap_or_default();
         let field_focused = search.is_some_and(|st| st.focused);
         let window = self.row_window.clone();
+        // The selection's playable songs, once for all its rows' drags
+        let mut picked: Option<std::rc::Rc<[Track]>> = None;
         for (i, t) in tracks.iter().enumerate() {
             // Far off screen: page_frame puts a spacer in its place (RowWindow)
             if window.as_ref().is_some_and(|w| !w.keeps(i, self.sel.cursor)) {
@@ -565,10 +567,12 @@ impl MarkifyApp {
                 },
             };
             let app = cx.entity().downgrade();
-            let dragged = if selected {
-                self.sel.indices().into_iter().filter_map(|j| tracks.get(j)).filter(|t| t.playable).cloned().collect()
+            let dragged: std::rc::Rc<[Track]> = if selected {
+                picked
+                    .get_or_insert_with(|| self.sel.indices().into_iter().filter_map(|j| tracks.get(j)).filter(|t| t.playable).cloned().collect())
+                    .clone()
             } else {
-                vec![t.clone()]
+                std::rc::Rc::from([t.clone()])
             };
             let anchor = cursor.then(|| crate::views::root::bounds_probe(self.key_anchor.clone()));
             rows.push(
@@ -592,7 +596,7 @@ impl MarkifyApp {
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.row_menu(i, ev.position, cx)),
                     )
                     .on_drag(DraggedTracks(dragged), move |d: &DraggedTracks, _, _, cx| {
-                        let label = match d.0.as_slice() {
+                        let label = match &d.0[..] {
                             [one] => format!("{} · {}", one.name, one.artist_names()),
                             [first, rest @ ..] => format!("{} and {} more", first.name, rest.len()),
                             [] => String::new(),
@@ -1149,7 +1153,7 @@ impl MarkifyApp {
             .child(text)
             .child(div().flex().flex_none().items_center().gap(px(10.)).child(verbs).child(play))
             .when(on, |d| d.child(cursor_ring(10.)))
-            .on_drag(DraggedTracks(liked), move |d: &DraggedTracks, _, _, cx| {
+            .on_drag(DraggedTracks(liked.into()), move |d: &DraggedTracks, _, _, cx| {
                 cx.new(|_| DragPreview { label: name.clone().into(), covers: vec![peek.clone()], count: d.0.len() })
             })
             .on_click(cx.listener(move |this, _, _, cx| this.open_card(open.clone(), cx)))

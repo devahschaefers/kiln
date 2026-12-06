@@ -171,9 +171,11 @@ impl ContextMenu {
     }
 }
 
-/// Tracks dragged out of a page (onto the queue panel)
+/// Tracks dragged out of a page (onto the queue panel). Shared: every
+/// built row of a selection carries the same payload, and a ⌘A of a big
+/// playlist would otherwise copy every song into each row, every frame
 #[derive(Clone)]
-pub struct DraggedTracks(pub Vec<Track>);
+pub struct DraggedTracks(pub std::rc::Rc<[Track]>);
 
 /// An album, playlist or artist card (or a sidebar playlist) being
 /// dragged: dropped on the queue, the whole collection is queued

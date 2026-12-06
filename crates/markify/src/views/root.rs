@@ -1007,7 +1007,7 @@ impl MarkifyApp {
                     }))
                     .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| {
                         this.queue_spring = None;
-                        this.place_tracks(d.0.clone(), Placement::Last, None, cx);
+                        this.place_tracks(d.0.to_vec(), Placement::Last, None, cx);
                     })),
                 )
                 .children(self.queued_bubble()),
@@ -1195,7 +1195,7 @@ impl MarkifyApp {
             }))
             // Songs, albums and playlists dragged from a page land at the end
             .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
-            .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.clone(), None, cx)))
+            .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.to_vec(), None, cx)))
             .drag_over::<DraggedCollection>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
             .on_drop(cx.listener(|this, d: &DraggedCollection, _, cx| this.drop_collection_on_queue(d.route.clone(), None, cx)))
             // The list fades out at its foot (above the keys, or the bar)
@@ -1485,7 +1485,7 @@ impl MarkifyApp {
             }))
             .on_drop(cx.listener(move |this, d: &DraggedTracks, _, cx| {
                 cx.stop_propagation();
-                this.drop_tracks_on_queue(d.0.clone(), Some(i), cx)
+                this.drop_tracks_on_queue(d.0.to_vec(), Some(i), cx)
             }))
             .into_any_element()
     }
