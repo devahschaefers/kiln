@@ -40,11 +40,9 @@ fn describe(l: &Lyrics) -> String {
         count(LineKind::Interlude),
         words,
         syllables,
-        if l.estimated_words {
-            ", word times estimated".to_string()
-        } else {
+        {
             let sung = l.lines.iter().filter(|x| !x.is_interlude());
-            format!(", {} of {} lines keep the source's word times", sung.clone().filter(|x| !x.estimated).count(), sung.count())
+            format!(", {} of {} lines have the source's word times", sung.clone().filter(|x| !x.words.is_empty()).count(), sung.count())
         },
         span.map(|(a, b)| format!("{:.1}s–{:.1}s", a as f64 / 1000.0, b as f64 / 1000.0)).unwrap_or_else(|| "no times".into()),
         l.language,

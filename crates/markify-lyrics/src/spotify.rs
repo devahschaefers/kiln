@@ -24,7 +24,7 @@ fn color(v: Option<&Value>) -> Option<u32> {
 /// Syllables, should Spotify ever fill them in. The shape is a guess from
 /// the field names other clients have recorded (`startTimeMs`, `endTimeMs`,
 /// `numChars` or a text field), so anything unexpected yields no words and
-/// the line falls back to estimated times.
+/// the line is lit as a whole.
 fn words_from_syllables(line_text: &str, syllables: &[Value], line_start: u32) -> Vec<Word> {
     let mut out: Vec<Word> = Vec::new();
     let chars: Vec<char> = line_text.chars().collect();
@@ -244,7 +244,7 @@ mod tests {
         let line = "{\"startTimeMs\":\"1\",\"words\":\"one two three four five six seven eight nine ten\"}";
         let body = format!("{{\"lyrics\":{{\"syncType\":\"LINE_SYNCED\",\"lines\":[{}]}}}}", vec![line; 200].join(","));
         let l = assemble(parse(body.as_bytes()).unwrap(), None);
-        assert_eq!(l.lines.iter().map(|l| l.words.len()).sum::<usize>(), 2_000);
+        assert_eq!(l.lines.iter().map(|l| crate::derive::token_count(&l.text)).sum::<usize>(), 2_000);
         assert!(body.len() < limits::DOC_BYTES / 8, "{} KB", body.len() / 1024);
         // A reply too long to be a song's is not read at all
         let long = format!("{{\"lyrics\":{{\"syncType\":\"LINE_SYNCED\",\"lines\":[{}]}}}}", vec![line; 5000].join(","));

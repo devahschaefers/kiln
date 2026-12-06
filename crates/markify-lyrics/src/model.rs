@@ -234,15 +234,13 @@ pub struct Line {
     pub start: u32,
     pub end: u32,
     pub text: String,
+    /// The source's own word times; empty when it timed only the line,
+    /// which then lights as a whole
     pub words: Vec<Word>,
     #[serde(default)]
     pub side: Side,
     #[serde(default)]
     pub kind: LineKind,
-    /// The word times were worked out from the line's span, not given by
-    /// the source
-    #[serde(default)]
-    pub estimated: bool,
 }
 
 impl Line {
@@ -293,9 +291,6 @@ pub struct Lyrics {
     /// Right-to-left script: sides swap
     #[serde(default)]
     pub rtl: bool,
-    /// True when the word times were worked out from line times, not given
-    #[serde(default)]
-    pub estimated_words: bool,
     /// The source says there is nothing to sing
     #[serde(default)]
     pub instrumental: bool,
@@ -361,7 +356,7 @@ mod tests {
     use super::*;
 
     fn line(start: u32, end: u32, kind: LineKind) -> Line {
-        Line { start, end, text: "x".into(), words: vec![], side: Side::Left, kind, estimated: false }
+        Line { start, end, text: "x".into(), words: vec![], side: Side::Left, kind }
     }
 
     #[test]
@@ -407,7 +402,6 @@ mod tests {
             provider: "test".into(),
             language: None,
             rtl: false,
-            estimated_words: false,
             instrumental: false,
             colors: None,
         };
@@ -442,7 +436,6 @@ mod tests {
             provider: "test".into(),
             language: None,
             rtl: false,
-            estimated_words: false,
             instrumental: false,
             colors: None,
         };

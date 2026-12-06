@@ -340,17 +340,26 @@ fn timed<T>(what: &str, run: impl Fn() -> T) -> T {
     panic!("{what}: took {quickest:?}, over the bound of {BOUND:?}");
 }
 
+fn word_count(line: &markify_lyrics::Line) -> usize {
+    if line.words.is_empty() {
+        markify_lyrics::derive::token_count(&line.text)
+    } else {
+        line.words.len()
+    }
+}
+
 /// Whatever the parser made of it, the song handed on is of a bounded size
 fn bounded(lyrics: &Lyrics, what: &str) {
     // A line may be split in two (its echo), with a gap before it
     assert!(lyrics.lines.len() <= limits::LINES * 3 + 1, "{what}: {} lines", lyrics.lines.len());
-    let words: usize = lyrics.lines.iter().map(|l| l.words.len()).sum();
+    // A line timed only as a whole has no words of its own: its text's count
+    let words: usize = lyrics.lines.iter().map(word_count).sum();
     assert!(words <= limits::WORDS, "{what}: {words} words");
     let text: usize = lyrics.lines.iter().map(|l| l.text.len()).sum();
     assert!(text <= limits::TEXT_BYTES + limits::WORDS * 8, "{what}: {} KB of text", text / 1024);
     for line in &lyrics.lines {
         assert!(line.text.chars().count() <= limits::LINE_CHARS, "{what}: a line of {} characters", line.text.chars().count());
-        assert!(line.words.len() <= limits::WORDS_PER_LINE, "{what}: a line of {} words", line.words.len());
+        assert!(word_count(line) <= limits::WORDS_PER_LINE, "{what}: a line of {} words", word_count(line));
         for w in &line.words {
             assert!(w.syllables.len() <= limits::SYLLABLES_PER_WORD, "{what}: a word of {} syllables", w.syllables.len());
         }
@@ -387,7 +396,7 @@ fn the_records_that_took_seconds_are_cut_to_a_song() {
     assert_eq!(raw.lines.len(), limits::WORDS / limits::WORDS_PER_LINE);
     let lyrics = timed("32 stamps × 300 words", || assemble(raw.clone(), None));
     bounded(&lyrics, "32 stamps × 300 words");
-    assert_eq!(lyrics.lines.iter().map(|l| l.words.len()).sum::<usize>(), limits::WORDS / limits::WORDS_PER_LINE * limits::WORDS_PER_LINE);
+    assert_eq!(lyrics.lines.iter().map(word_count).sum::<usize>(), limits::WORDS / limits::WORDS_PER_LINE * limits::WORDS_PER_LINE);
 
     // The same handed straight to `assemble`, as a parser without a budget
     // of its own would: 4,000 lines of 300 words

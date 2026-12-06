@@ -47,10 +47,9 @@ const PLAIN: f32 = 0.86;
 const BROWSING: f32 = 0.5;
 const HOVERED: f32 = 0.72;
 /// Width of the soft edge of the fill, in ems (or this share of the word,
-/// if that is wider); much wider when the word times are estimates
+/// if that is wider)
 const FEATHER: f32 = 0.35;
 const FEATHER_SHARE: f32 = 0.12;
-const FEATHER_ESTIMATED: f32 = 0.9;
 /// The glow: copies of the word on rings around it, as (radius in ems,
 /// alpha per copy) with eight copies a ring. This is a held word at its
 /// peak; an ordinary word gets [`GLOW_WORD`] of it.
@@ -201,9 +200,7 @@ pub fn page(view: &mut LyricsView, lyrics: &Lyrics, bounds: Bounds<Pixels>, hitb
             let fade = edge(&frame, credit_top, credit_top + 34.0);
             let font = Font { weight: FontWeight::NORMAL, ..layout::lead_font() };
             let mut notes = vec![credit(lyrics)];
-            if lyrics.is_synced() && lyrics.estimated_words {
-                notes.push("Word timing estimated".into());
-            } else if !lyrics.is_synced() {
+            if !lyrics.is_synced() {
                 notes.push("Not synced to the song".into());
             }
             for (k, note) in notes.into_iter().enumerate() {
@@ -290,8 +287,10 @@ fn paint_line(window: &mut Window, cx: &mut App, frame: &Frame, line: &Line, blo
         if emph <= 0.003 || !frame.synced {
             // Not being sung: one tone, the whole row at once
             soft(window, cx, &row.text, &ink, x0, row_top, dim, blur * (1.0 - emph));
-        } else if row.words.is_empty() {
-            // Right-to-left text lights a row at a time (see the layout)
+        } else if row.words.is_empty() || line.words.is_empty() {
+            // Right-to-left text lights a row at a time (see the layout),
+            // and a line the source timed only as a whole lights whole: the
+            // line's own spring carries it up and back down
             soft(window, cx, &row.text, &ink, x0, row_top, bright, 0.0);
         } else {
             paint_row(window, cx, frame, line, row, &ink, x0, row_top, emph, dim, bright, if background { BACKGROUND_GLOW } else { 1.0 });
@@ -351,14 +350,6 @@ fn ring(window: &mut Window, cx: &mut App, text: &SharedString, ink: &Ink, x: f3
 /// A row of the line being sung (or about to be): word by word
 #[allow(clippy::too_many_arguments)]
 fn paint_row(window: &mut Window, cx: &mut App, frame: &Frame, line: &Line, row: &Row, ink: &Ink, x0: f32, row_top: f32, emph: f32, dim: f32, bright: f32, glow_gain: f32) {
-    // Estimated times: the whole line glows a little while it is sung, and
-    // no word claims a moment of its own
-    let line_glow = if line.estimated {
-        let span = line.end.saturating_sub(line.start).max(1) as f32;
-        envelope(((frame.t - line.start as f64) as f32) / span, span / 1000.0, ((frame.t - line.end as f64) as f32 / 1000.0).max(0.0))
-    } else {
-        0.0
-    };
     for word in &row.words {
         let x = x0 + word.x * ink.s;
         let Some(timed) = word.index.and_then(|i| line.words.get(i)) else {
@@ -373,7 +364,7 @@ fn paint_row(window: &mut Window, cx: &mut App, frame: &Frame, line: &Line, row:
         // The soft edge of the fill: it comes in from the left of the word
         // and leaves past its right
         let w = word.w * ink.s;
-        let feather = ((if line.estimated { FEATHER_ESTIMATED } else { FEATHER }) * ink.size).max(w * FEATHER_SHARE).min(w * 1.5).max(2.0);
+        let feather = (FEATHER * ink.size).max(w * FEATHER_SHARE).min(w * 1.5).max(2.0);
         let edge = if fill <= 0.0 {
             f32::MIN
         } else if fill >= 1.0 {
@@ -383,10 +374,7 @@ fn paint_row(window: &mut Window, cx: &mut App, frame: &Frame, line: &Line, row:
         };
         let tone = Tone { edge, feather, dim, bright, glow_color: frame.glow, scale: frame.scale };
 
-        if line.estimated {
-            let glow = line_glow * GLOW_WORD * glow_gain * emph;
-            sung(window, cx, &word.text, ink, x, row_top, w, &tone, glow);
-        } else if word.letters.is_empty() {
+        if word.letters.is_empty() {
             let lift = lift_at(u, after) * ink.em * emph;
             let glow = envelope(u, seconds, after) * GLOW_WORD * glow_gain * emph;
             sung(window, cx, &word.text, ink, x, row_top + lift, w, &tone, glow);
@@ -409,7 +397,7 @@ fn lift_at(u: f32, after: f32) -> f32 {
     }
 }
 
-/// The glow's strength over a word (or line) `seconds` long: a quick rise,
+/// The glow's strength over a word `seconds` long: a quick rise,
 /// held while it is sung, dying after it ends
 fn envelope(u: f32, seconds: f32, after: f32) -> f32 {
     if u <= 0.0 {

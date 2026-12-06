@@ -1,6 +1,7 @@
 //! From what a parser read to the finished [`Lyrics`]: lines in order with
-//! ends, background vocals split out, words timed, and instrumental gaps
-//! marked.
+//! ends, background vocals split out, the source's word times checked, and
+//! instrumental gaps marked. A line the source timed only as a whole keeps
+//! no words: the page lights it as a whole.
 
 use crate::derive;
 use crate::model::*;
@@ -9,8 +10,10 @@ use crate::model::*;
 /// uses two seconds; dots that come and go in a second and a half fidget,
 /// so the bar here is a little higher.)
 const INTERLUDE_MIN_MS: u32 = 3000;
-/// With estimated word times a gap has to be longer before it is trusted
-const INTERLUDE_MIN_ESTIMATED_MS: u32 = 4500;
+/// A line timed only from start to next start is taken to end in a pause
+/// when its sung length leaves at least this much of its span (a guessed
+/// end has to leave a longer gap than a given one before it is trusted)
+const PAUSE_MIN_MS: u32 = 4800;
 /// Dots leave a little before the next line starts
 const INTERLUDE_ENDS_EARLY_MS: u32 = 250;
 /// A line with no known end and nothing after it lasts this long
@@ -120,7 +123,7 @@ const WORD_RUSH_MS: u32 = 120;
 
 /// Whether a line's word times from the source can be right. Machine-aligned
 /// records sometimes pin the first word to the line's start and cram the
-/// rest into its last half second; such a line is better estimated.
+/// rest into its last half second; such a line is better lit as a whole.
 fn plausible(words: &[Word], start: u32, end: u32) -> bool {
     if words.windows(2).any(|p| p[1].start < p[0].start) {
         return false;
@@ -197,8 +200,8 @@ fn sanitize(lines: &mut Vec<RawLine>, duration_ms: Option<u32>) {
     lines.retain(|l| l.start.is_none_or(|s| s <= limit));
     for l in lines.iter_mut() {
         l.end = l.end.map(|e| e.min(limit));
-        // A word that starts past the limit can't be placed: let the line's
-        // words be estimated instead
+        // A word that starts past the limit can't be placed: the line is
+        // lit as a whole instead
         if l.words.iter().any(|w| w.start > limit) {
             l.words.clear();
         }
@@ -290,7 +293,7 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
     // say it themselves: most of them start with a right-to-left letter.
     let worded = raw_lines.iter().filter(|l| l.text.chars().any(char::is_alphabetic)).count();
     let rtl = rtl || (worded > 0 && raw_lines.iter().filter(|l| crate::derive::reads_rtl(&l.text)).count() * 2 > worded);
-    let mut out = Lyrics { sync, lines: Vec::new(), provider, language, rtl, estimated_words: false, instrumental, colors };
+    let mut out = Lyrics { sync, lines: Vec::new(), provider, language, rtl, instrumental, colors };
 
     // Typographic quotes: at display sizes a straight apostrophe is a stick
     for l in &mut raw_lines {
@@ -324,7 +327,6 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
                 words: Vec::new(),
                 side: l.side,
                 kind: if l.background { LineKind::Background } else { LineKind::Lead },
-                estimated: false,
             });
         }
         return out;
@@ -344,6 +346,8 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
         side: Side,
         background: bool,
         marker: bool,
+        /// The source gave no end: the line runs to the next one's start
+        open_ended: bool,
     }
     let mut steps: Vec<Step> = Vec::with_capacity(raw_lines.len());
     let next_starts = next_starts(&raw_lines);
@@ -358,13 +362,16 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
         }
         let text = if l.words.is_empty() { l.text.trim().to_string() } else { join(&l.words) };
         let marker = l.words.is_empty() && is_music_marker(&text);
-        steps.push(Step { start, end, text, words: l.words, side: l.side, background: l.background, marker });
+        let open_ended = known.is_none() && next.is_some();
+        steps.push(Step { start, end, text, words: l.words, side: l.side, background: l.background, marker, open_ended });
     }
 
-    // 2. The song's pace, for lines that need their words estimated
+    // 2. The song's pace, to tell a line that ends in a pause from one sung
+    // across its span
     let median = derive::median_pace(steps.iter().filter(|s| !s.marker).map(|s| (derive::units(&s.text), s.end.saturating_sub(s.start) as f64)));
 
-    // 3. Lines with words; trailing "(echo)" becomes a background line
+    // 3. Lines, with the source's words where it timed them; a trailing
+    // "(echo)" becomes a background line
     let mut lines: Vec<Line> = Vec::with_capacity(steps.len() + 8);
     let mut markers: Vec<(u32, u32)> = Vec::new();
     for s in steps {
@@ -386,45 +393,40 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
                     }
                     echo[0].space_before = false;
                     let lead_end = lead.last().map(|w| w.end).unwrap_or(s.start).max(s.start.saturating_add(1));
-                    lines.push(Line { start: s.start, end: lead_end, text: join(lead), words: lead.to_vec(), side: s.side, kind: LineKind::Lead, estimated: false });
-                    lines.push(Line { start: echo[0].start, end, text: join(&echo), words: echo, side: s.side, kind: LineKind::Background, estimated: false });
+                    lines.push(Line { start: s.start, end: lead_end, text: join(lead), words: lead.to_vec(), side: s.side, kind: LineKind::Lead });
+                    lines.push(Line { start: echo[0].start, end, text: join(&echo), words: echo, side: s.side, kind: LineKind::Background });
                 }
-                None => lines.push(Line { start: s.start, end, text: s.text, words: s.words, side: s.side, kind, estimated: false }),
+                None => lines.push(Line { start: s.start, end, text: s.text, words: s.words, side: s.side, kind }),
             }
             continue;
         }
+        // Timed only as a whole (or with word times that can't be right):
+        // no words, so nothing on the page moves faster than the source
+        // says. An echo shares its line's span. A line that runs to the
+        // next one's start across a long rest lets go when it has been sung.
+        let span = s.end.saturating_sub(s.start);
+        let end = match derive::sung_length(&s.text, span, median) {
+            Some(sung) if s.open_ended && span - sung >= PAUSE_MIN_MS => s.start + sung,
+            _ => s.end,
+        };
         let (lead, echo) = if s.background { (s.text.clone(), None) } else { split_background(&s.text) };
+        let whole = |text: String, kind: LineKind| Line { start: s.start, end, text, words: Vec::new(), side: s.side, kind };
         match echo {
-            None => {
-                let words = derive::words(&lead, s.start, s.end, median);
-                lines.push(Line { start: s.start, end: s.end, text: lead, words, side: s.side, kind, estimated: true });
-            }
-            Some(echo) if lead.is_empty() => {
-                let words = derive::words(&echo, s.start, s.end, median);
-                lines.push(Line { start: s.start, end: s.end, text: echo, words, side: s.side, kind: LineKind::Background, estimated: true });
-            }
+            None => lines.push(whole(lead, kind)),
+            Some(echo) if lead.is_empty() => lines.push(whole(echo, LineKind::Background)),
             Some(echo) => {
-                // Lead first, then the echo, sharing the span by sung length
-                let (lu, eu) = (derive::units(&lead), derive::units(&echo));
-                let span = s.end.saturating_sub(s.start);
-                let split = s.start.saturating_add((span as f64 * lu / (lu + eu).max(0.001)) as u32).min(s.end);
-                let lead_words = derive::words(&lead, s.start, split, median);
-                let echo_start = lead_words.last().map(|w| w.end).unwrap_or(split).max(s.start);
-                let echo_words = derive::words(&echo, echo_start, s.end, median);
-                lines.push(Line { start: s.start, end: s.end, text: lead, words: lead_words, side: s.side, kind: LineKind::Lead, estimated: true });
-                lines.push(Line { start: echo_start, end: s.end, text: echo, words: echo_words, side: s.side, kind: LineKind::Background, estimated: true });
+                lines.push(whole(lead, LineKind::Lead));
+                lines.push(whole(echo, LineKind::Background));
             }
         }
     }
 
-    // Word timing is the source's when any line kept it
-    out.estimated_words = !lines.is_empty() && lines.iter().all(|l| l.estimated);
-    if out.estimated_words && out.sync == SyncKind::Word {
+    // The source timed words only if a line kept some
+    if out.sync == SyncKind::Word && !lines.iter().any(|l| !l.words.is_empty()) {
         out.sync = SyncKind::Line;
     }
 
     // 4. Interludes: explicit markers, the intro, and long silences
-    let min_gap = if out.estimated_words { INTERLUDE_MIN_ESTIMATED_MS } else { INTERLUDE_MIN_MS };
     let mut gaps: Vec<(u32, u32)> = Vec::new();
     let last_vocal_start = lines.iter().map(|l| l.start).max().unwrap_or(0);
     for (start, end) in markers {
@@ -447,7 +449,7 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
         let sung_end = lines[a..b].iter().map(|l| l.sung_end().min(l.end)).max().unwrap_or(lines[a].end);
         let next_start = lines[b].start;
         let covered = gaps.iter().any(|g| g.0 < next_start && g.1 > sung_end);
-        if !covered && next_start.saturating_sub(sung_end) >= min_gap {
+        if !covered && next_start.saturating_sub(sung_end) >= INTERLUDE_MIN_MS {
             // Let the last word ring before the dots arrive
             let start = sung_end.saturating_add(300);
             gaps.push((start, next_start.saturating_sub(INTERLUDE_ENDS_EARLY_MS)));
@@ -455,7 +457,7 @@ pub fn assemble(raw: Raw, duration_ms: Option<u32>) -> Lyrics {
     }
     for (start, end) in gaps {
         if end > start {
-            lines.push(Line { start, end, text: String::new(), words: Vec::new(), side: Side::Left, kind: LineKind::Interlude, estimated: false });
+            lines.push(Line { start, end, text: String::new(), words: Vec::new(), side: Side::Left, kind: LineKind::Interlude });
         }
     }
 
@@ -533,21 +535,28 @@ mod tests {
     }
 
     #[test]
-    fn line_synced_gets_ends_words_and_an_intro() {
+    fn line_synced_gets_ends_and_an_intro_but_no_words() {
         let l = line_synced(&[
             (12_000, "Kettle on, the window fogged"),
             (15_000, "Tuesday wearing Sunday's clothes"),
             (18_000, "Nobody is keeping score"),
-            (21_000, "Nobody at all"),
+            (21_000, "Nobody at all (at all)"),
         ]);
-        assert!(l.estimated_words);
+        assert_eq!(l.sync, SyncKind::Line);
+        // Nothing finer than the line is made up: the whole line is what
+        // lights, from its start to the next line's
+        assert!(l.lines.iter().all(|l| l.words.is_empty()), "{:?}", l.lines);
         // The intro is an interlude that leaves just before the first line
         assert_eq!(l.lines[0].kind, LineKind::Interlude);
         assert_eq!((l.lines[0].start, l.lines[0].end), (0, 11_750));
         let first = &l.lines[1];
         assert_eq!((first.start, first.end), (12_000, 15_000));
-        assert_eq!(first.words.len(), 5);
-        assert!(first.words.iter().all(|w| w.start >= 12_000 && w.end <= 15_000));
+        assert_eq!(first.sung_end(), 15_000);
+        assert!(first.active_at(14_999.0) && !first.active_at(15_000.0));
+        // An echo is a background line over the same span
+        let echo = l.lines.iter().find(|l| l.is_background()).unwrap();
+        assert_eq!(echo.text, "at all");
+        assert_eq!(echo.start, 21_000);
         // The last line ends somewhere sensible, not at the end of the track
         let last = l.lines.last().unwrap();
         assert!(last.end > last.start && last.end <= last.start + 12_000);
@@ -587,9 +596,9 @@ mod tests {
         assert_eq!(l.lines[0].text, "Leave the porch light on");
         assert_eq!(l.lines[1].kind, LineKind::Background);
         assert_eq!(l.lines[1].text, "leave it on");
-        let lead_end = l.lines[0].words.last().unwrap().end;
-        assert!(l.lines[1].start >= lead_end);
-        assert!(l.lines[1].words.last().unwrap().end <= 5000);
+        // Timed only as a line, the echo shares its lead's span
+        assert_eq!((l.lines[1].start, l.lines[1].end), (l.lines[0].start, l.lines[0].end));
+        assert_eq!(l.lines[0].end, 5000);
         assert_eq!(l.focus_at(4000.), Some(0));
     }
 
@@ -601,7 +610,7 @@ mod tests {
             RawLine { start: Some(5200), words: vec![Word::new("High", 5200, 5600), Word::new("noon", 5600, 6200)], ..Default::default() },
         ];
         let l = assemble(raw, None);
-        assert!(!l.estimated_words);
+        assert_eq!(l.sync, SyncKind::Word);
         let kinds: Vec<LineKind> = l.lines.iter().map(|l| l.kind).collect();
         assert_eq!(kinds, [LineKind::Lead, LineKind::Interlude, LineKind::Lead]);
         assert_eq!(l.lines[0].text, "Low tide");
@@ -624,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn word_times_that_cannot_be_right_are_estimated() {
+    fn word_times_that_cannot_be_right_are_dropped() {
         let word = |t: &str, start: u32, end: u32| Word::new(t, start, end);
         // Pinned to the line's start, the rest crammed into its last half second
         let crammed = vec![word("Paper", 14000, 15200), word("boats", 16700, 17100), word("go", 17100, 17180), word("down", 17180, 17390), word("the", 17390, 17510), word("drain", 17510, 17660)];
@@ -638,19 +647,22 @@ mod tests {
         assert!(plausible(&[word("Stay", 1000, 3000), word("with", 3000, 3300), word("me", 3300, 4000)], 1000, 4000));
 
         let mut raw = Raw::new(SyncKind::Word, "t");
-        raw.lines.push(RawLine { start: Some(14000), end: Some(17670), text: String::new(), words: crammed, ..Default::default() });
+        raw.lines.push(RawLine { start: Some(14000), end: Some(17670), text: String::new(), words: crammed.clone(), ..Default::default() });
         raw.lines.push(RawLine { start: Some(18000), end: Some(21500), text: String::new(), words: sung.clone(), ..Default::default() });
         let l = assemble(raw, None);
         assert_eq!(l.sync, SyncKind::Word);
-        assert!(!l.estimated_words);
+        // The doubtful line lights as a whole, over its own span
         let first = l.lines.iter().find(|l| l.start == 14000).unwrap();
-        assert!(first.estimated);
         assert_eq!(first.text, "Paper boats go down the drain");
-        // Spread over the line now, not crammed at its end
-        assert!(first.words[1].start < 15500, "{:?}", first.words);
+        assert!(first.words.is_empty(), "{:?}", first.words);
+        assert_eq!(first.end, 17670);
         let second = l.lines.iter().find(|l| l.start == 18000).unwrap();
-        assert!(!second.estimated);
         assert_eq!(second.words, sung);
+
+        // With no line's word times left, the song is line-synced
+        let mut raw = Raw::new(SyncKind::Word, "t");
+        raw.lines.push(RawLine { start: Some(14000), end: Some(17670), text: String::new(), words: crammed, ..Default::default() });
+        assert_eq!(assemble(raw, None).sync, SyncKind::Line);
     }
 
     #[test]
@@ -681,7 +693,6 @@ mod tests {
         raw.lines.push(RawLine { start: Some(3000), text: String::new(), ..Default::default() });
         let l = assemble(raw, None);
         assert_eq!(l.lines[0].text, "Don\u{2019}t stop");
-        assert_eq!(l.lines[0].words[0].text, "Don\u{2019}t");
     }
 
     #[test]
@@ -692,7 +703,7 @@ mod tests {
             raw.lines = (0..lines as u32).map(|i| raw_line(i * 1000, ten)).collect();
             assemble(raw, None)
         };
-        let words = |l: &Lyrics| l.lines.iter().map(|l| l.words.len()).sum::<usize>();
+        let words = |l: &Lyrics| l.lines.iter().map(|l| if l.words.is_empty() { crate::derive::token_count(&l.text) } else { l.words.len() }).sum::<usize>();
         // Up to the budget nothing is lost
         assert_eq!(words(&song(200)), 2_000);
         let full = song(limits::WORDS / 10);
@@ -732,7 +743,6 @@ mod tests {
         let mut raw = Raw::new(SyncKind::Line, "t");
         raw.lines = vec![raw_line(1000, &"あ".repeat(limits::LINE_CHARS)), raw_line(5000, "さくらの花")];
         let l = assemble(raw, None);
-        assert_eq!(l.lines[0].words.len(), limits::WORDS_PER_LINE);
         assert_eq!(l.lines[0].text.chars().count(), limits::WORDS_PER_LINE);
         assert_eq!(l.lines[1].text, "さくらの花");
     }

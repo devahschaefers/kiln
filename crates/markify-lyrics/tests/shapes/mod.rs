@@ -199,7 +199,7 @@ pub fn worst() -> Vec<Shape> {
         Shape { what: "brackets nested 8 deep", doc: Doc::Lyricsfile(nested(8)) },
         Shape { what: "brackets nested 4 deep", doc: Doc::Lyricsfile(nested(4)) },
         Shape { what: "as many timed words as fit", doc: Doc::Lyricsfile(yaml_words) },
-        Shape { what: "lines of 300 words to estimate", doc: Doc::Lyricsfile(yaml_lines) },
+        Shape { what: "lines of 300 untimed words", doc: Doc::Lyricsfile(yaml_lines) },
         Shape { what: "300 words, aliased by every line", doc: Doc::Lyricsfile(alias_words) },
         Shape { what: "a long text, aliased by every line", doc: Doc::Lyricsfile(alias_text) },
         Shape { what: "aliases of aliases, 8,192 words", doc: Doc::Lyricsfile(alias_tree) },

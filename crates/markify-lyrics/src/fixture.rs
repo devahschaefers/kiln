@@ -4,8 +4,8 @@
 //! fixture track of any length gets lines that fit it.
 //!
 //! Each kind of data the page has to handle has a song: word-timed with
-//! background vocals, a word-timed duet, line-timed only (word times
-//! estimated), plain text, and instrumental.
+//! background vocals, a word-timed duet, line-timed only (lit a line at a
+//! time), plain text, and instrumental.
 
 use crate::assemble::{assemble, Raw, RawLine};
 use crate::derive;
@@ -475,7 +475,6 @@ mod tests {
         let l = lyrics(Variant::Karaoke, 7, 215_000).unwrap();
         check_order(&l);
         assert_eq!(l.sync, SyncKind::Word);
-        assert!(!l.estimated_words);
         assert!(l.lines.iter().any(|l| l.is_background()));
         assert!(l.lines.iter().filter(|l| l.is_interlude()).count() >= 2, "intro and a break");
         assert!(l.lines.iter().any(|l| l.words.iter().any(|w| w.syllables.len() > 1)));
@@ -496,14 +495,14 @@ mod tests {
     }
 
     #[test]
-    fn line_synced_gets_estimated_words() {
+    fn line_synced_is_lit_a_line_at_a_time() {
         let l = lyrics(Variant::LineSynced, 11, 200_000).unwrap();
         check_order(&l);
         assert_eq!(l.sync, SyncKind::Line);
-        assert!(l.estimated_words);
         assert!(l.lines.iter().any(|l| l.is_interlude() && l.start > 20_000));
         assert!(l.lines.iter().any(|l| l.is_background()));
-        assert!(l.lines.iter().filter(|l| !l.is_interlude()).all(|l| !l.words.is_empty()));
+        // No word times: the active unit is the whole line
+        assert!(l.lines.iter().all(|l| l.words.is_empty()));
     }
 
     #[test]

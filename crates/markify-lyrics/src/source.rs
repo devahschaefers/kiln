@@ -504,7 +504,7 @@ impl LyricsSource for Chain {
 
 /// Bump when [`Lyrics`] or the way it is assembled changes, so old files
 /// are fetched again
-const CACHE_VERSION: u32 = 5;
+const CACHE_VERSION: u32 = 6;
 /// A track without lyrics is asked about again after a day
 const MISS_TTL: Duration = Duration::from_secs(24 * 3600);
 /// Found lyrics are refreshed after a month (sources add timing over time)
@@ -875,7 +875,6 @@ mod tests {
         };
         let l = fetch(record(true, file));
         assert_eq!(l.sync, SyncKind::Word);
-        assert!(!l.estimated_words);
         let words = &l.lines[0].words;
         assert_eq!(words.iter().map(|w| (w.text.as_str(), w.start)).collect::<Vec<_>>(), [("Tide", 1000), ("out,", 1500), ("boots", 2400), ("on", 2900)]);
 
@@ -992,7 +991,6 @@ mod tests {
                 provider: self.0.into(),
                 language: None,
                 rtl: false,
-                estimated_words: false,
                 instrumental: false,
                 colors: None,
             }))
@@ -1207,7 +1205,8 @@ mod tests {
             let started = Instant::now();
             let lyrics = source.fetch(&query()).unwrap().expect("the synced text");
             quickest = quickest.min(started.elapsed());
-            let words: usize = lyrics.lines.iter().map(|l| l.words.len()).sum();
+            // Timed only as lines: the words are the text's
+            let words: usize = lyrics.lines.iter().map(|l| crate::derive::token_count(&l.text)).sum();
             assert!(lyrics.lines.len() <= crate::limits::LINES && words <= crate::limits::WORDS, "{} lines, {words} words", lyrics.lines.len());
             assert_eq!(words, crate::limits::WORDS / crate::limits::WORDS_PER_LINE * crate::limits::WORDS_PER_LINE);
         }
@@ -1216,9 +1215,11 @@ mod tests {
     }
 
     /// Lyrics of `lines` lines of ten words
+    /// A word-timed song of `lines` lines of ten words
     fn song(lines: usize) -> Lyrics {
-        let mut raw = crate::assemble::Raw::new(SyncKind::Line, "x");
-        raw.lines = (0..lines as u32).map(|i| crate::assemble::RawLine { start: Some(i * 3000), text: "one two three four five six seven eight nine ten".into(), ..Default::default() }).collect();
+        let mut raw = crate::assemble::Raw::new(SyncKind::Word, "x");
+        let words = "one two three four five six seven eight nine ten".split(' ');
+        raw.lines = (0..lines as u32).map(|i| crate::assemble::RawLine { start: Some(i * 3000), words: words.clone().zip(0..).map(|(w, k)| crate::Word::new(w, i * 3000 + k * 250, i * 3000 + k * 250 + 200)).collect(), ..Default::default() }).collect();
         assemble(raw, None)
     }
 

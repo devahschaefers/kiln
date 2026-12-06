@@ -4,9 +4,9 @@
 //!   session, LRCLIB, the fixture songs), a chain over them and a disk cache.
 //!   Network access sits behind small traits so everything is testable.
 //! - [`spotify`], [`lrc`], [`lyricsfile`]: the parsers. [`assemble`] turns what they read
-//!   into the one [`Lyrics`] model: lines with ends, words (estimated by
-//!   [`derive`] when the source only times lines), background vocals,
-//!   sides for duets, and instrumental gaps.
+//!   into the one [`Lyrics`] model: lines with ends, words where the source
+//!   timed them (none are made up), background vocals, sides for duets,
+//!   and instrumental gaps. [`derive`] holds the text helpers.
 //! - [`timing`]: a clock that runs smoothly between player reports, and the
 //!   springs and curves the page animates with.
 //!

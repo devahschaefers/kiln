@@ -187,13 +187,13 @@ fn ends_phrase(word: &str) -> bool {
     word.trim_end_matches(['"', '”', '’', ')']).ends_with([',', ';', ':', '?', '!', '—', '–', '…'])
 }
 
-fn block(line: &Line, synced: bool, estimated: bool, set: &Setting, window: &Window) -> Block {
-    let block = block_at(line, synced, estimated, set, set.size, window);
+fn block(line: &Line, synced: bool, set: &Setting, window: &Window) -> Block {
+    let block = block_at(line, synced, set, set.size, window);
     let widest = block.rows.iter().map(|r| r.width).fold(0.0, f32::max);
     if widest > set.max * 1.01 {
         // One word longer than the measure: this line alone is set smaller
         let size = (set.size * set.max / widest * 0.99).max(set.size * SMALLEST);
-        return block_at(line, synced, estimated, set, size, window);
+        return block_at(line, synced, set, size, window);
     }
     block
 }
@@ -201,7 +201,7 @@ fn block(line: &Line, synced: bool, estimated: bool, set: &Setting, window: &Win
 /// A line with a word too long for the measure shrinks to fit, this far
 const SMALLEST: f32 = 0.4;
 
-fn block_at(line: &Line, synced: bool, estimated: bool, set: &Setting, size: f32, window: &Window) -> Block {
+fn block_at(line: &Line, synced: bool, set: &Setting, size: f32, window: &Window) -> Block {
     let (font, row_h, max) = (set.font.clone(), set.row_h, set.max);
 
     // The words: the line's own, or pieces of its text when it has none
@@ -221,7 +221,7 @@ fn block_at(line: &Line, synced: bool, estimated: bool, set: &Setting, size: f32
                 index: Some(i),
                 text: w.text.clone(),
                 space_before: w.space_before && i > 0,
-                held: synced && !estimated && w.duration() >= HELD_MS && (2..=HELD_MAX_CHARS).contains(&w.text.chars().count()),
+                held: synced && w.duration() >= HELD_MS && (2..=HELD_MAX_CHARS).contains(&w.text.chars().count()),
             })
             .collect()
     };
@@ -336,7 +336,7 @@ pub fn layout(lyrics: &Lyrics, width: f32, height: f32, window: &Window) -> Page
             Block { rows: Vec::new(), font: lead.font.clone(), size: lead.size, row_h: h, height: h, gap: 0.0, side: next_side(lyrics, blocks.len()), kind: LineKind::Interlude }
         } else {
             let set = if line.kind == LineKind::Background { &background } else { &lead };
-            block(line, synced, line.estimated || lyrics.estimated_words, set, window)
+            block(line, synced, set, window)
         };
         b.gap = match (blocks.is_empty(), b.kind, synced) {
             (true, ..) => 0.0,

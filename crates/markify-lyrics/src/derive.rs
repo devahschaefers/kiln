@@ -1,18 +1,11 @@
-//! Word times for sources that only time whole lines (Spotify, most of
-//! LRCLIB): each word gets a share of the line by how long it takes to sing,
-//! not by how long it is to read.
+//! Text helpers for lyrics: rough syllable counts (to judge whether a
+//! source's word times can be right), splitting a line into the pieces the
+//! page sets, and spotting right-to-left script.
 //!
-//! The estimate has three parts:
-//! - A word's weight is its syllable count plus a small onset, so "I" and
-//!   "everything" don't take the same time.
-//! - Commas and dashes leave a breath after the word, and the last word of a
-//!   line is held a little (singers lengthen phrase endings).
-//! - Lines are usually timed start to next start, so a line before a pause
-//!   looks slower than it was sung. The song's own median pace is the
-//!   yardstick: a line much slower than that is sung at about the median
-//!   pace and the rest of its span is the pause.
-
-use crate::model::Word;
+//! Nothing here makes up word times: a source that only times lines is
+//! shown a line at a time. The one guess is [`sung_length`], which tells a
+//! line that is sung and then rests (start to next start across a break)
+//! from one that is sung the whole way, so the break can show as one.
 
 /// Weight added to every word for its onset
 const ONSET: f64 = 0.4;
@@ -25,9 +18,6 @@ const FINAL_HOLD: f64 = 1.5;
 const SLOW_LINE: f64 = 1.5;
 /// ... and is sung at the median pace times this
 const SLOW_LINE_PACE: f64 = 1.2;
-/// Share of a normally paced line that is sung (the rest is the breath
-/// before the next line)
-const SUNG_SHARE: f64 = 0.94;
 /// No syllable unit lasts longer than this (ms), however long the line
 const MAX_UNIT_MS: f64 = 650.0;
 
@@ -120,9 +110,9 @@ pub struct Token {
     pub space_before: bool,
 }
 
-/// Split a line into the pieces that get their own time. Latin text splits
-/// at spaces; scripts without spaces split into short runs so the fill
-/// still moves through the line.
+/// Split a line into the pieces the page sets and wraps between. Latin
+/// text splits at spaces; scripts without spaces split a character at a
+/// time.
 pub fn tokens(text: &str) -> Vec<Token> {
     let mut out: Vec<Token> = Vec::new();
     for (wi, chunk) in text.split_whitespace().enumerate() {
@@ -179,8 +169,7 @@ pub fn token_count(text: &str) -> usize {
 
 fn breath_after(token: &str) -> f64 {
     match token.chars().next_back() {
-        Some(',' | ';' | ':' | '—' | '–' | '…' | '、' | '，') => BREATH,
-        Some('.' | '!' | '?' | '。') => BREATH,
+        Some(',' | ';' | ':' | '—' | '–' | '…' | '、' | '，' | '.' | '!' | '?' | '。') => BREATH,
         _ => 0.0,
     }
 }
@@ -189,39 +178,26 @@ fn has_sound(token: &str) -> bool {
     token.chars().any(|c| c.is_alphanumeric())
 }
 
-/// The sung length of `text` in syllable units, breaths included
+/// The sung length of `text` in syllable units, breaths included. Longer
+/// words weigh more, commas leave a breath, and the last word is held.
 pub fn units(text: &str) -> f64 {
     let toks = tokens(text);
-    weights(&toks).iter().map(|w| w.0 + w.1).sum()
-}
-
-/// (sung units, breath after) per token; the last token has no breath
-fn weights(toks: &[Token]) -> Vec<(f64, f64)> {
     let n = toks.len();
     toks.iter()
         .enumerate()
         .map(|(i, t)| {
             if !has_sound(&t.text) {
-                return (0.2, 0.0);
+                return 0.2;
             }
-            let mut w = syllables(&t.text) as f64 + ONSET;
-            if i + 1 == n {
-                w *= FINAL_HOLD;
-            }
-            let breath = if i + 1 == n { 0.0 } else { breath_after(&t.text) };
-            (w, breath)
+            let last = i + 1 == n;
+            let w = (syllables(&t.text) as f64 + ONSET) * if last { FINAL_HOLD } else { 1.0 };
+            w + if last { 0.0 } else { breath_after(&t.text) }
         })
-        .collect()
+        .sum()
 }
 
-/// Milliseconds per syllable unit if the line were sung across its whole span
-pub fn pace(text: &str, start: u32, end: u32) -> Option<f64> {
-    let u = units(text);
-    (u > 0.0 && end > start).then(|| (end - start) as f64 / u)
-}
-
-/// The median pace of a song's lines (ms per unit), the yardstick for
-/// spotting lines that end in a pause
+/// The median pace of a song's lines (ms per unit), from each line's
+/// (units, span in ms): the yardstick for spotting lines that end in a pause
 pub fn median_pace(lines: impl Iterator<Item = (f64, f64)>) -> Option<f64> {
     let mut paces: Vec<f64> = lines.filter(|(u, span)| *u >= 2.0 && *span > 0.0).map(|(u, span)| span / u).collect();
     if paces.is_empty() {
@@ -231,42 +207,23 @@ pub fn median_pace(lines: impl Iterator<Item = (f64, f64)>) -> Option<f64> {
     Some(paces[paces.len() / 2])
 }
 
-/// Words with estimated times for a line sung between `start` and `end`.
-/// `median` is the song's median pace (see [`median_pace`]).
-pub fn words(text: &str, start: u32, end: u32, median: Option<f64>) -> Vec<Word> {
-    let toks = tokens(text);
-    if toks.is_empty() {
-        return Vec::new();
+/// About how long (ms) a line-timed line of `text` takes to sing, when its
+/// `span` (start to next start) is much slower than the song's `median`
+/// pace or slower than anyone sings: the rest of the span is then a pause.
+/// `None` when the line is sung across its span.
+pub fn sung_length(text: &str, span: u32, median: Option<f64>) -> Option<u32> {
+    let u = units(text);
+    if u <= 0.0 || span == 0 {
+        return None;
     }
-    let weights = weights(&toks);
-    let total: f64 = weights.iter().map(|w| w.0 + w.1).sum();
-    let span = end.saturating_sub(start) as f64;
-    if total <= 0.0 || span <= 0.0 {
-        return toks.into_iter().map(|t| Word { text: t.text, start, end, syllables: Vec::new(), space_before: t.space_before }).collect();
+    let pace = span as f64 / u;
+    let unit = match median {
+        Some(m) if pace > m * SLOW_LINE => m * SLOW_LINE_PACE,
+        _ => pace,
     }
-    let mut unit = span * SUNG_SHARE / total;
-    if let Some(median) = median {
-        if span / total > median * SLOW_LINE {
-            unit = median * SLOW_LINE_PACE;
-        }
-    }
-    unit = unit.min(MAX_UNIT_MS);
-
-    let mut t = start as f64;
-    let mut out = Vec::with_capacity(toks.len());
-    for (tok, (sung, breath)) in toks.into_iter().zip(weights) {
-        let s = t;
-        let e = s + sung * unit;
-        t = e + breath * unit;
-        out.push(Word {
-            text: tok.text,
-            start: s.round() as u32,
-            end: (e.round() as u32).min(end),
-            syllables: Vec::new(),
-            space_before: tok.space_before,
-        });
-    }
-    out
+    .min(MAX_UNIT_MS);
+    let sung = (u * unit).round() as u32;
+    (sung < span).then_some(sung)
 }
 
 #[cfg(test)]
@@ -325,50 +282,19 @@ mod tests {
     }
 
     #[test]
-    fn words_fill_the_line_in_order() {
-        let w = words("Morning paper folded on the stairs", 10_000, 14_000, None);
-        assert_eq!(w.len(), 6);
-        assert_eq!(w[0].start, 10_000);
-        for pair in w.windows(2) {
-            assert!(pair[0].end <= pair[1].start, "{pair:?}");
-            assert!(pair[0].start < pair[0].end);
-        }
-        // Ends a little before the line does: a breath before the next one
-        let last = w.last().unwrap();
-        assert!(last.end <= 14_000 && last.end > 13_500, "{last:?}");
-    }
-
-    #[test]
-    fn longer_words_take_longer() {
-        let w = words("I remember everything", 0, 3000, None);
-        let d: Vec<u32> = w.iter().map(|w| w.duration()).collect();
-        assert!(d[0] < d[1], "{d:?}");
-        // "everything" is longer and is also the held last word
-        assert!(d[1] < d[2], "{d:?}");
-    }
-
-    #[test]
-    fn a_comma_leaves_a_breath() {
-        let w = words("Stay, stay", 0, 2000, None);
-        let gap = w[1].start - w[0].end;
-        assert!(gap > 150, "gap {gap}");
-        let w = words("Stay stay", 0, 2000, None);
-        assert_eq!(w[1].start, w[0].end);
-    }
-
-    #[test]
     fn a_line_before_a_pause_is_sung_at_the_songs_pace() {
         // Six lines at a steady pace, then one with the same words stretched
         // over a 12 second span (a pause follows it)
         let text = "Paper boats along the gutter";
         let u = units(text);
         let median = median_pace((0..6).map(|_| (u, 3000.0))).unwrap();
-        let w = words(text, 20_000, 32_000, Some(median));
-        let sung = w.last().unwrap().end - 20_000;
-        assert!(sung < 4500, "sung for {sung} ms");
-        assert!(sung > 2500, "sung for {sung} ms");
+        assert_eq!(sung_length(text, 3000, Some(median)), None, "a steady line is sung throughout");
+        let sung = sung_length(text, 12_000, Some(median)).unwrap();
+        assert!((2500..4500).contains(&sung), "sung for {sung} ms");
         // Without the yardstick the cap on a unit still keeps it from crawling
-        let w = words(text, 20_000, 32_000, None);
-        assert!(w.last().unwrap().end - 20_000 <= (u * MAX_UNIT_MS) as u32 + 1);
+        assert!(sung_length(text, 12_000, None).unwrap() <= (u * MAX_UNIT_MS) as u32 + 1);
+        // Longer words take longer, and a comma leaves a breath
+        assert!(units("I remember everything") > units("I see it all"));
+        assert!(units("Stay, stay") > units("Stay stay"));
     }
 }

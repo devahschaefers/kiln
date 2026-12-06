@@ -14,7 +14,8 @@ fn main() {
         println!("no lyrics");
         return;
     };
-    println!("{:?}, {} lines, estimated words: {}", lyrics.sync, lyrics.lines.len(), lyrics.estimated_words);
+    let timed = lyrics.lines.iter().filter(|l| !l.words.is_empty()).count();
+    println!("{:?}, {} lines, {timed} with word times", lyrics.sync, lyrics.lines.len());
     for l in &lyrics.lines {
         let held = l.words.iter().filter(|w| w.duration() >= 1000).map(|w| format!("{}@{}-{}", w.text, w.start, w.end)).collect::<Vec<_>>().join(" ");
         println!("{:>7} {:>7}  {:<10} {:?} {}  {}", l.start, l.end, format!("{:?}", l.kind), l.side, l.text, held);

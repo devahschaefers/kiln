@@ -241,10 +241,9 @@ lines:
 
         let lyrics = assemble(raw, Some(20000));
         assert_eq!(lyrics.sync, SyncKind::Word);
-        assert!(!lyrics.estimated_words);
         let line = lyrics.lines.iter().find(|l| l.start == 7000).unwrap();
         assert_eq!(line.text, "Every one a let-ter home");
-        assert!(!line.estimated);
+        assert!(!line.words.is_empty());
     }
 
     #[test]
@@ -264,8 +263,10 @@ lines:
         assert_eq!(raw.sync, SyncKind::Line);
         assert_eq!(raw.lines.len(), 2);
         assert_eq!((raw.lines[0].start, raw.lines[0].end), (Some(50), Some(6510)));
+        // Lit a line at a time: no word times are made up
         let lyrics = assemble(raw, None);
-        assert!(lyrics.estimated_words);
+        assert_eq!(lyrics.sync, SyncKind::Line);
+        assert!(lyrics.lines.iter().all(|l| l.words.is_empty()));
     }
 
     /// A song of `lines` lines of ten timed words, the way LRCLIB writes one

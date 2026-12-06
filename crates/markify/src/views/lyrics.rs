@@ -888,8 +888,8 @@ impl LyricsView {
                 }
                 let load = match result {
                     Ok(Some(lyrics)) => {
-                        let estimated = lyrics.lines.iter().filter(|l| l.estimated).count();
-                        log::debug!("lyrics: {} lines from {}, {:?}, {estimated} with estimated word times", lyrics.lines.len(), lyrics.provider, lyrics.sync);
+                        let timed = lyrics.lines.iter().filter(|l| !l.words.is_empty()).count();
+                        log::debug!("lyrics: {} lines from {}, {:?}, {timed} with word times", lyrics.lines.len(), lyrics.provider, lyrics.sync);
                         Load::Ready(Arc::new(lyrics))
                     }
                     Ok(None) => Load::Missing,
