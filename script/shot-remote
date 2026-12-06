@@ -8,7 +8,7 @@
 # The ref must be pushed: lemonstuff builds what origin has, not your working tree.
 # Runs with MARKIFY_FIXTURE=1 MARKIFY_OPEN=<screen>; extra VAR=value pairs are passed
 # to the app. The renderer's own knobs (RENDER_VK, RENDER_SETTLE_MS, RENDER_DISPLAY…,
-# MARKIFY_RENDER_HOME, MARKIFY_RENDER_WORKTREE) are taken from this shell's
+# MARKIFY_RENDER_HOME, MARKIFY_RENDER_WORKTREE, MARKIFY_REPO) are taken from this shell's
 # environment and set on the remote side. Uses Tailscale SSH to $MARKIFY_RENDER_HOST
 # (default lemonstuff). Renders queue up there, so a first build or a busy queue can
 # take minutes. See docs/rendering.md.
@@ -48,13 +48,15 @@ else
 fi
 
 # Render into a unique file on the remote side, copy it back, then delete it
-remote_out=".local/share/markify-render/out/shot-$(date +%s)-$$-$RANDOM.png"
+remote_home=${MARKIFY_RENDER_HOME:-.local/share/markify-render}
+remote_home=${remote_home#\~/}
+remote_out="$remote_home/out/shot-$(date +%s)-$$-$RANDOM.png"
 mkdir -p "$(dirname "$out")"
 # The renderer's knobs don't cross ssh on their own: set them on the remote command
 knobs=()
 while IFS= read -r name; do
     knobs+=("$name=${!name}")
-done < <(compgen -e | grep -E '^(RENDER_[A-Z_]+|MARKIFY_RENDER_(HOME|WORKTREE))$' || true)
+done < <(compgen -e | grep -E '^(RENDER_[A-Z_]+|MARKIFY_RENDER_(HOME|WORKTREE)|MARKIFY_REPO)$' || true)
 cmd=$(printf '%q ' env ${knobs[@]+"${knobs[@]}"} "$REMOTE_BIN" "$ref" "$screen" "$remote_out" "$@")
 echo "shot-remote: rendering $ref $screen on ${HOST}…" >&2
 status=0
