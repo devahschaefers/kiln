@@ -20,13 +20,15 @@
 # (fakeclock.c), so dates in the demo mailbox render the same on every run.
 #
 # GPUI's X11 window has no render_to_image, so the frame is grabbed from the X server
-# (xwd) once two grabs in a row match.
+# (xwd) once it has stopped changing: after RENDER_SETTLE_MS, grabs every 250 ms until one
+# frame has held for RENDER_HOLD_MS. (Two grabs 0.5 s apart weren't enough on a loaded box:
+# a search still running or covers still decoding can leave the window still that long.)
 #
 # Knobs (environment): RENDER_VK=lavapipe|nvidia|system  RENDER_SCALE=2  RENDER_DISPLAY=:97
 #   RENDER_SCREEN=5120x3200x24  RENDER_NO_BUILD=1 (use the last build)  RENDER_BIN=<prebuilt binary>
 #   RENDER_LP_THREADS=0 (llvmpipe threads; 0 = one, deterministic)  RENDER_CLOCK=fixed|real  RENDER_KEEP_WORK=1 (keep the run's temp dir and app log)
 #   KILN_FAKE_EPOCH=1793788200  RENDER_LOCK_TIMEOUT=1800  RENDER_BUILD_TIMEOUT=2400
-#   RENDER_RUN_TIMEOUT=90  RENDER_SETTLE_MS=1500  RENDER_STABLE_TIMEOUT=10
+#   RENDER_RUN_TIMEOUT=90  RENDER_SETTLE_MS=2000  RENDER_HOLD_MS=1500  RENDER_STABLE_TIMEOUT=30
 #   KILN_RENDER_HOME=~/.local/share/kiln-render  KILN_TARGET=~/Dev/.kiln-target
 #
 # Exit codes: 2 usage, 3 worktree, 4 build, 5 display/Vulkan, 6 app run/grab, 7 lock timeout,
@@ -45,8 +47,9 @@ FAKE_EPOCH=${KILN_FAKE_EPOCH:-1793788200}
 LOCK_TIMEOUT=${RENDER_LOCK_TIMEOUT:-1800}
 BUILD_TIMEOUT=${RENDER_BUILD_TIMEOUT:-2400}
 RUN_TIMEOUT=${RENDER_RUN_TIMEOUT:-90}
-SETTLE_MS=${RENDER_SETTLE_MS:-1500}
-STABLE_TIMEOUT=${RENDER_STABLE_TIMEOUT:-10}
+SETTLE_MS=${RENDER_SETTLE_MS:-2000}
+HOLD_MS=${RENDER_HOLD_MS:-1500}
+STABLE_TIMEOUT=${RENDER_STABLE_TIMEOUT:-30}
 SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 KILN_DIR=$(cd "$SELF_DIR/../.." && pwd)
 
@@ -259,8 +262,8 @@ find_window() { # largest viewable top-level window on our private display
     app_failed "no window appeared within ${RUN_TIMEOUT}s"
 }
 
-grab_stable() { # grab until two frames in a row match
-    local prev="" sum i=0 deadline
+grab_stable() { # grab every 250 ms until the frame has held still for RENDER_HOLD_MS
+    local prev="" sum i=0 deadline since=0 now
     sleep "$(awk "BEGIN{print $SETTLE_MS/1000}")"
     deadline=$((SECONDS + STABLE_TIMEOUT))
     while :; do
@@ -269,11 +272,15 @@ grab_stable() { # grab until two frames in a row match
             || { kill -0 "$APP_PID" 2>/dev/null || app_gone "while its window was being grabbed"
                  app_failed "xwd failed on window $WIN"; }
         sum=$(md5sum <"$WORK/frame.xwd")
+        now=$(date +%s%3N)
         i=$((i + 1))
-        [[ $sum == "$prev" ]] && break
+        if [[ $sum != "$prev" ]]; then
+            prev=$sum since=$now
+        elif ((now - since >= HOLD_MS)); then
+            break
+        fi
         if ((SECONDS >= deadline)); then say "warning: frame still changing after ${STABLE_TIMEOUT}s; using the last one"; UNSTABLE=1; break; fi
-        prev=$sum
-        sleep 0.5
+        sleep 0.25
     done
     # -strip and no date chunks: the same pixels always give the same file (and sha256)
     convert "xwd:$WORK/frame.xwd" -alpha off -strip -define png:exclude-chunks=date,time "png:$WORK/frame.png" \

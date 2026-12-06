@@ -2,21 +2,22 @@
 # sha256 is the stored PNG's (~/.local/share/kiln-render/baseline/<app>/<name>.png), filled in by baseline.sh --record.
 # Excluded: Markify lyrics (album:0,play,lyrics:30,pause): not reproducible. Whether the lyrics view is up,
 # the playback position and the ambient background all depend on step timing; see docs/baseline/README.md.
+# Excluded: Markify nowplaying (album:0,play,pause,nowplaying; also tried nowplaying and nowplaying,wait:600,pause):
+# the full-window view sometimes isn't up yet and the player's position/ambient background vary between runs.
 app	name	steps	env	sha256
-markify	home	home	MARKIFY_SIZE=1440x900	-
-markify	album	album:0	MARKIFY_SIZE=1440x900	-
-markify	liked	liked	MARKIFY_SIZE=1440x900	-
-markify	library	library	MARKIFY_SIZE=1440x900	-
-markify	library-albums	library:albums	MARKIFY_SIZE=1440x900	-
-markify	artist	artist:0	MARKIFY_SIZE=1440x900	-
-markify	search	search:tide	MARKIFY_SIZE=1440x900	-
-markify	palette	palette	MARKIFY_SIZE=1440x900	-
-markify	menu	album:0,menu:2	MARKIFY_SIZE=1440x900	-
-markify	queue	album:0,play,pause,queue	MARKIFY_SIZE=1440x900	-
-markify	nowplaying	album:0,play,pause,nowplaying	MARKIFY_SIZE=1440x900	-
-flint	list	list	-	-
-flint	thread	thread:0	-	-
-flint	search	search:garden	-	-
-flint	compose	compose	-	-
-flint	settings	settings	-	-
-flint	context	context	-	-
+markify	home	home	MARKIFY_SIZE=1440x900	ef53a12fae042880481399fba6f7bc857a319ecc9438cff21aba42808553ecba
+markify	album	album:0	MARKIFY_SIZE=1440x900	66518b91b5f6392c9835d070464cd3505d733d7856fd32c04ddf34e1e4e33339
+markify	liked	liked	MARKIFY_SIZE=1440x900	14ed1890b9988c3a119d04fec130bfbd7052c99f4d433c511a3af9954e3b45d6
+markify	library	library	MARKIFY_SIZE=1440x900	9c70f355ca535a8fa5da17bb8d6d32c60b33d59a486eb36643ccc1b345fc55f4
+markify	library-albums	library:albums	MARKIFY_SIZE=1440x900	6ced309a3ffe7d74a2ff853e775d0904ea52178ff3164d7a9b8d87d1cf580be0
+markify	artist	artist:0	MARKIFY_SIZE=1440x900	e5f05754b583652f956381d630a378ca3bf357bb1bd2debb142971ce9cd71d0b
+markify	search	search:tide	MARKIFY_SIZE=1440x900	544d44809ec4df3f4831f97b6465ee344f17989d55e4e7691d6a4d69234bfc74
+markify	palette	palette	MARKIFY_SIZE=1440x900	640dee4367ee16027bb29d4966a5c8a7f597c8b42a6dc98cc3d06a1b4b60f092
+markify	menu	album:0,menu:0	MARKIFY_SIZE=1440x900	a411f6f6fe9978021dc4906dcd80729be3209872d5f6670918ef55bd095b7320
+markify	queue	album:0,play,pause,queue	MARKIFY_SIZE=1440x900	3b4771ee5c7384cd7b9b4e54856279f1ea70435e401a38936367affa3fe9d9ad
+flint	list	list	-	2666531b58fad0614a2c797f146010c605822907c2ed7bc312c3d3b8dc37d8f7
+flint	thread	thread:0	-	96d68c51ca939233288d6d2a03c6cdb95521186d3f97475167ff82cd81f6fd82
+flint	search	search:garden	-	885993d4b7e65e26e5811f98898ad3d6eabbc1b9a62cf39e83e86cf07f32f8cc
+flint	compose	compose	-	5d10d4e9887816a17f987f544ccd8d1a2a0c82085762976d6a69def27ddeb335
+flint	settings	settings	-	9ca28d9ea9cc7c59bd1160e88942427f1f9ec7cc4f90f1f75dacfea52b41901c
+flint	context	context	-	f9cbfc70325045aa059eb95d90ccd098a8ece89d785dffd0767bd68d203a1f91

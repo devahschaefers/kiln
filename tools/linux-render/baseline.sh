@@ -98,7 +98,7 @@ for app in flint markify; do
         fi
         mkdir -p "$RUN/$app/diff"
         res=$(python3 -I "$COMPARE" "$base" "$out" --diff "$RUN/$app/diff/$name.png"); rc=$?
-        head -1 <<<"$res" | sed "s|^\(same\|DIFFERS\) *[^ :]*|\1  $app/$name|"
+        head -1 <<<"$res" | awk -v n="$app/$name" '{ $2 = n (substr($2, length($2)) == ":" ? ":" : ""); print }'
         ((rc == 0)) || fail=$((fail + 1))
     done
     rm -f "$RUN/$app/$app.bin"
