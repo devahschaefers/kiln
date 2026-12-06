@@ -100,7 +100,7 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
     use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
-    use kiln_ui::{AppearLook, BreatheLook, ButtonLook, ButtonLooks, ContextMenuLook, Easing, KeyHintLook, PopoverLook, StatesLook, ToastLook, TooltipLook};
+    use kiln_ui::{AppearLook, BreatheLook, ButtonLook, ButtonLooks, ContextMenuLook, Easing, KeyHintLook, ModalLook, PopoverLook, StatesLook, ToastLook, TooltipLook};
     use kiln_ui::states::{GhostLook, MessageLook};
     let palette = Palette {
         surface: h(BG),
@@ -359,6 +359,15 @@ pub fn kiln_theme() -> kiln_ui::Theme {
     t.set_look(BreatheLook { period_ms: Slot::Set(1400), low: Slot::Set(0.55), high: Slot::Set(1.), easing: Slot::Set(Easing::BounceInOut) });
     // context_menu (a row's or a card's right-click menu), today's values exactly
     t.set_look(ContextMenuLook { width: Slot::Set(220.), margin: Slot::Set(8.), text: Slot::Set(13.5), fg: Slot::Set(h(BODY)) });
+    // The command palette (markify views/palette.rs) and the scrim behind it,
+    // today's values exactly
+    t.set_look(ModalLook {
+        scrim: Slot::Set(kiln_ui::theme::hsla(0., 0., 0., 0.35)),
+        radius: Slot::Set(12.),
+        border_w: Slot::Set(1.),
+        paint: Paint { bg: Slot::Set(h(POPOVER)), border: Slot::Set(h(EDGE)), ..Paint::INHERIT },
+        shadow: Slot::Set(t.elevation.modal),
+    });
     t
 }
 

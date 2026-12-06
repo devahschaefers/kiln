@@ -12,6 +12,7 @@ use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use crate::zoom::px;
+use kiln_ui::{ModalPanel, Scrim};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -274,7 +275,8 @@ impl FlintApp {
                 );
         }
 
-        let panel = div()
+        // The sheet and the scrim behind it: `ModalLook` in the theme's `kiln_theme()`
+        let panel = ModalPanel::new()
             .key_context("Search")
             .relative()
             .w(px(560.))
@@ -283,12 +285,6 @@ impl FlintApp {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(14.))
-            .border_1()
-            .border_color(c(EDGE))
-            .bg(c(PANEL))
-            .shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.55), offset: point(px(0.), px(24.)), blur_radius: px(70.), spread_radius: px(0.), inset: false, }])
-            .occlude()
             .child(
                 div()
                     .flex()
@@ -326,11 +322,7 @@ impl FlintApp {
                 .items_start()
                 .pt(px(64.))
                 .child(
-                    div()
-                        .id("search-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(hsla(0., 0., 0., 0.35))
+                    Scrim::new("search-backdrop")
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_search(window, cx))),
                 )
                 .child(panel)

@@ -86,7 +86,7 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
     use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
-    use kiln_ui::{ButtonLook, ButtonLooks, ContextMenuLook, KeyHintLook, PopoverLook, StatesLook, ToastLook, ToggleLook};
+    use kiln_ui::{ButtonLook, ButtonLooks, ContextMenuLook, KeyHintLook, ModalLook, PopoverLook, StatesLook, ToastLook, ToggleLook};
     use kiln_ui::states::NoticeLook;
     let palette = Palette {
         surface: h(BG),
@@ -285,6 +285,15 @@ pub fn kiln_theme() -> kiln_ui::Theme {
     });
     // context_menu (a row's right-click menu), today's values exactly
     t.set_look(ContextMenuLook { width: Slot::Set(190.), margin: Slot::Set(8.), text: Slot::Inherit, fg: Slot::Set(h(MUTED)) });
+    // The search sheet (views/search.rs) and the scrim behind it, today's
+    // values exactly
+    t.set_look(ModalLook {
+        scrim: Slot::Set(kiln_ui::theme::hsla(0., 0., 0., 0.35)),
+        radius: Slot::Set(14.),
+        border_w: Slot::Set(1.),
+        paint: Paint { bg: Slot::Set(h(PANEL)), border: Slot::Set(h(EDGE)), ..Paint::INHERIT },
+        shadow: Slot::Set(t.elevation.modal),
+    });
     t
 }
 
