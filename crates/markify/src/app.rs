@@ -664,6 +664,11 @@ impl MarkifyApp {
     /// anywhere shows where you went, and the keys reach it
     pub fn uncover(&mut self, cx: &mut Context<Self>) {
         self.dismiss_now_playing(cx);
+        self.close_lyrics(cx);
+    }
+
+    /// Lyrics step aside: esc, their corner button, or going anywhere
+    pub fn close_lyrics(&mut self, cx: &mut Context<Self>) {
         if self.lyrics_open {
             self.lyrics_open = false;
             cx.notify();

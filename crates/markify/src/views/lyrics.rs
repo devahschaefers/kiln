@@ -42,6 +42,7 @@ mod paint;
 
 use crate::app::MarkifyApp;
 use crate::session::{Mode, Shared};
+use crate::views::now_playing::{close_button, close_corner};
 use backdrop::{Backdrop, Overlays};
 use gpui_kit::*;
 use hearth::theme::*;
@@ -382,6 +383,30 @@ impl MarkifyApp {
         let opacity = cx.try_global::<ViewSlot>().map(|slot| slot.0.read(cx).bar_opacity()).unwrap_or(1.0);
         div().absolute().left_0().right_0().bottom_0().opacity(opacity).child(bar).into_any_element()
     }
+
+    /// The close button, in the corner where Now Playing keeps its own. It
+    /// comes and goes with the bar, and while it's away there's nothing
+    /// there to click.
+    pub fn lyrics_close(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let opacity = cx.try_global::<ViewSlot>().map(|slot| slot.0.read(cx).bar_opacity()).unwrap_or(1.0);
+        close_shown(opacity).then(|| {
+            close_corner()
+                .opacity(opacity)
+                .child(
+                    close_button("lyrics-close")
+                        // A line under the button isn't what the click is for
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, _, cx| this.close_lyrics(cx))),
+                )
+                .into_any_element()
+        })
+    }
+}
+
+/// Whether the close button is there at all, for how visible the bar is
+fn close_shown(bar_opacity: f32) -> bool {
+    bar_opacity > 0.01
 }
 
 /// What the app knows, handed over on every render
@@ -1382,6 +1407,31 @@ impl Render for LyricsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::now_playing::{CLOSE_RIGHT, CLOSE_SIZE, CLOSE_TOP};
+
+    #[::core::prelude::v1::test]
+    fn the_close_button_comes_and_goes_with_the_bar() {
+        assert!(close_shown(1.0), "shown with the bar");
+        assert!(close_shown(0.3), "still there while the bar fades");
+        assert!(!close_shown(0.0), "gone (and unclickable) while idle");
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_close_button_stays_clear_of_the_band_and_the_words() {
+        // Below the drag band, so the window still drags from the top edge
+        assert!(CLOSE_TOP >= DRAG_BAND);
+        // Right of every line, at every window size the app allows (900×600 up)
+        for w in (900..=3200).step_by(20).map(|w| w as f32) {
+            for h in (600..=1800).step_by(50).map(|h| h as f32) {
+                let size = layout::font_size(w, h);
+                for (duet, synced) in [(false, true), (true, true), (false, false)] {
+                    let (left, column) = layout::column(w, h, size, duet, synced);
+                    let button_left = w - CLOSE_RIGHT - CLOSE_SIZE;
+                    assert!(left + column <= button_left, "{w}×{h} duet {duet} synced {synced}: words reach {} under the button at {button_left}", left + column);
+                }
+            }
+        }
+    }
 
     #[::core::prelude::v1::test]
     fn a_song_that_just_started_waits_before_it_is_asked_about() {

@@ -93,6 +93,8 @@ impl Render for MarkifyApp {
         let bar = self.render_bar(cx);
         // Over lyrics the bar floats on the page and fades while idle (views/lyrics.rs)
         let bar = if self.lyrics_open { self.immersive_bar(bar, cx) } else { bar };
+        // And their close button, fading with it
+        let lyrics_close = if self.lyrics_open { self.lyrics_close(cx) } else { None };
         // The wash follows the page, crossfading; a loading page keeps the
         // last one until the new page knows its color
         if !matches!(self.page, Page::Loading) || self.lyrics_open {
@@ -149,6 +151,7 @@ impl Render for MarkifyApp {
             })
             .child(main)
             .child(bar)
+            .children(lyrics_close)
             .children(now_playing)
             // No title bar: this band along the top drags the window
             .child(

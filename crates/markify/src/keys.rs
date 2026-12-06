@@ -641,8 +641,7 @@ impl MarkifyApp {
         }
         // Lyrics first: the filter under them isn't what esc is about
         if self.lyrics_open {
-            self.lyrics_open = false;
-            cx.notify();
+            self.close_lyrics(cx);
             return;
         }
         if matches!(self.route, Route::Library(_)) && self.clear_library_filter(window, cx) {

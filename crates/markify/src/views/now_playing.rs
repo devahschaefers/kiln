@@ -123,6 +123,33 @@ const AMBIENT_BELOW: f32 = GAP_ART + TITLE_H;
 const MARGIN_Y: f32 = 84.;
 const EDGE_X: f32 = 40.;
 
+/// Where the immersive views (Now Playing, lyrics) keep their close button:
+/// the top-right corner, below the drag band
+pub(crate) const CLOSE_RIGHT: f32 = EDGE_X - 8.;
+pub(crate) const CLOSE_TOP: f32 = DRAG_BAND + PAGE_TOP - 6.;
+pub(crate) const CLOSE_SIZE: f32 = 36.;
+
+/// The top-right corner of an immersive view, where its close button goes
+pub(crate) fn close_corner() -> Div {
+    div().absolute().right(px(CLOSE_RIGHT)).top(px(CLOSE_TOP))
+}
+
+/// The immersive views' close button: the same icon, size, hover and
+/// tooltip over Now Playing and over lyrics. The caller says what a click does.
+pub(crate) fn close_button(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(CLOSE_SIZE))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|s| s.bg(ca(INK, 0.07)))
+        .tooltip(tip("Close  esc"))
+        .child(svg().path("icons/minimize.svg").size(px(16.)).text_color(c(BRIGHT)))
+}
+
 /// The cover's side for a window of `w`×`h` points
 pub fn art_side(w: f32, h: f32) -> f32 {
     (h - BELOW - 2. * MARGIN_Y).min(w * 0.4).clamp(160., 620.)
@@ -992,11 +1019,7 @@ impl MarkifyApp {
         });
 
         // Top right: lyrics and close
-        let collapse = svg().path("icons/minimize.svg").size(px(16.)).text_color(c(BRIGHT));
-        let corner = div()
-            .absolute()
-            .right(px(EDGE_X - 8.))
-            .top(px(DRAG_BAND + PAGE_TOP - 6.))
+        let corner = close_corner()
             .flex()
             .items_center()
             .gap(px(4.))
@@ -1012,20 +1035,7 @@ impl MarkifyApp {
                         })),
                 )
             })
-            .child(
-                div()
-                    .id("np-close")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(36.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(INK, 0.07)))
-                    .tooltip(tip("Close  esc"))
-                    .on_click(cx.listener(|this, _, window, cx| this.close_now_playing(window, cx)))
-                    .child(collapse),
-            );
+            .child(close_button("np-close").on_click(cx.listener(|this, _, window, cx| this.close_now_playing(window, cx))));
 
         // Bottom right: the next three, quieter as they go
         let next: Vec<Track> = now_state.upcoming.iter().take(3).cloned().collect();
