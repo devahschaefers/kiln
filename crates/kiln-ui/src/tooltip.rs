@@ -65,7 +65,7 @@ impl TooltipLook {
 
 impl Slot<SharedString> {
     /// [`Slot::or_token`] for a value that isn't `Copy`
-    fn or_token_ref(self, token: Slot<SharedString>) -> Slot<SharedString> {
+    pub(crate) fn or_token_ref(self, token: Slot<SharedString>) -> Slot<SharedString> {
         match self {
             Slot::Token => token,
             other => other,

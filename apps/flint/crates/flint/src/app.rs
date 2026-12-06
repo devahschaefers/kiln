@@ -63,17 +63,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     // Zoom: ⌘ on macOS, Super on Linux (both are GPUI's `cmd`), Ctrl on Windows.
     // Global (no context) so it works inside text fields too.
-    #[cfg(target_os = "windows")]
-    let keys = ["ctrl-=", "ctrl-+", "ctrl-shift-=", "ctrl--", "ctrl-0"];
-    #[cfg(not(target_os = "windows"))]
-    let keys = ["cmd-=", "cmd-+", "cmd-shift-=", "cmd--", "cmd-0"];
-    cx.bind_keys([
-        KeyBinding::new(keys[0], ZoomIn, None),
-        KeyBinding::new(keys[1], ZoomIn, None),
-        KeyBinding::new(keys[2], ZoomIn, None),
-        KeyBinding::new(keys[3], ZoomOut, None),
-        KeyBinding::new(keys[4], ZoomReset, None),
-    ]);
+    cx.bind_keys(kiln_ui::shell::zoom_bindings(ZoomIn, ZoomOut, ZoomReset));
 }
 
 /// Folder-style lists reachable from the header menu ('Pins' = flagged, not a folder)

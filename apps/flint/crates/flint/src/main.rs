@@ -19,6 +19,7 @@ mod zoom;
 use app::FlintApp;
 use flint_core::{Engine, Store};
 use gpui_kit::*;
+use kiln_ui::shell::{self, WindowSpec};
 
 fn main() {
     kiln_core::log::init(&applog::setup());
@@ -53,33 +54,16 @@ fn main() {
         kiln_ui::install(theme::kiln_theme(), cx);
         app::bind_keys(cx);
         menus::install(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+        shell::quit_when_last_window_closes(cx);
 
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(800.), px(600.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Flint".into()),
-                appears_transparent: true,
-                // The lights sit in the window's top-left margin, above the strip
-                traffic_light_position: Some(point(px(20.), px(18.))),
-            }),
-            window_background: WindowBackgroundAppearance::Opaque,
-            ..Default::default()
-        };
         let mut changes = Some(rx);
-        gpui_kit::open_window(options, cx, |window, cx| {
-            let rx = changes.take().expect("one window");
-            let engine = engine.clone();
-            cx.new(|cx| FlintApp::new(engine, rx, window, cx))
-        })
-        .expect("open window");
-        cx.activate(true);
+        WindowSpec::new("Flint", size(px(1440.), px(900.)), size(px(800.), px(600.)))
+            // The lights sit in the window's top-left margin, above the strip
+            .transparent_titlebar(Some(point(px(20.), px(18.))))
+            .open(cx, |window, cx| {
+                let rx = changes.take().expect("one window");
+                let engine = engine.clone();
+                cx.new(|cx| FlintApp::new(engine, rx, window, cx))
+            });
     });
 }

@@ -28,6 +28,7 @@ mod wash;
 
 use app::MarkifyApp;
 use gpui_kit::*;
+use kiln_ui::shell::{self, WindowSpec};
 
 fn main() {
     init_logging();
@@ -45,35 +46,18 @@ fn main() {
             gpui_kit::base::Theme::global_mut(cx).cursor_blink = gpui_kit::base::input::CursorBlink::steady();
         }
         app::bind_keys(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+        shell::quit_when_last_window_closes(cx);
 
         let (w, h) = dev::window_size();
-        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(900.), px(600.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Markify".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(20.), px(18.))),
-            }),
-            window_background: WindowBackgroundAppearance::Opaque,
-            // A screenshot run floats, so a tiling window manager leaves its size alone
-            kind: if dev::shot_requested() { WindowKind::PopUp } else { WindowKind::Normal },
-            ..Default::default()
-        };
         let mut start = Some(start);
-        gpui_kit::open_window(options, cx, |window, cx| {
-            let start = start.take().expect("one window");
-            cx.new(|cx| MarkifyApp::new(start, window, cx))
-        })
-        .expect("open window");
-        cx.activate(true);
+        WindowSpec::new("Markify", size(px(w), px(h)), size(px(900.), px(600.)))
+            .transparent_titlebar(Some(point(px(20.), px(18.))))
+            // A screenshot run floats, so a tiling window manager leaves its size alone
+            .kind(if dev::shot_requested() { WindowKind::PopUp } else { WindowKind::Normal })
+            .open(cx, |window, cx| {
+                let start = start.take().expect("one window");
+                cx.new(|cx| MarkifyApp::new(start, window, cx))
+            });
     });
 }
 
