@@ -440,6 +440,15 @@ impl Button {
         };
         s.0
     }
+
+    /// The glyph's colour: a disabled paint's `icon` when it sets one, else
+    /// the call site's [`Button::icon_color`], else the resting look's
+    fn glyph_color(look: &ButtonLook, disabled: bool, icon_color: Option<Hsla>) -> Option<Hsla> {
+        match (disabled, look.disabled) {
+            (true, Disabled::Paint(p)) if p.icon.value().is_some() => p.icon.value(),
+            _ => icon_color.or(look.rest.icon.value()),
+        }
+    }
 }
 
 impl RenderOnce for Button {
@@ -502,7 +511,7 @@ impl RenderOnce for Button {
             if let Some(size) = look.icon_size.value() {
                 glyph = glyph.size(px(size));
             }
-            if let Some(color) = icon_color.or(look.rest.icon.value()) {
+            if let Some(color) = Self::glyph_color(&look, disabled, icon_color) {
                 glyph = glyph.text_color(color);
             }
             if let (false, Some(color), Some(g)) = (disabled, look.hover.icon.value(), group) {
@@ -612,6 +621,27 @@ mod tests {
         assert_eq!(s.text.color, want.text.color, "rest's colour shows through Inherit");
         assert_eq!(s.mouse_cursor, None, "no pointer when disabled");
         assert!(Button::look_style(&look, &t, false).mouse_cursor.is_some());
+    }
+
+    #[test]
+    fn a_disabled_glyph_takes_the_disabled_paints_icon() {
+        let rest = Paint { icon: Slot::Set(blue()), ..Paint::INHERIT };
+        let dimmed = ButtonLook {
+            rest,
+            disabled: Disabled::Paint(Paint { icon: Slot::Set(red()), ..Paint::INHERIT }),
+            ..pill()
+        };
+        assert_eq!(Button::glyph_color(&dimmed, true, None), Some(red()));
+        assert_eq!(Button::glyph_color(&dimmed, true, Some(blue())), Some(red()), "over the call site's resting colour");
+        assert_eq!(Button::glyph_color(&dimmed, false, None), Some(blue()));
+        assert_eq!(Button::glyph_color(&dimmed, false, Some(red())), Some(red()));
+
+        // A disabled paint that leaves the icon alone, or an opacity rule, keeps rest's
+        let plain = ButtonLook { rest, disabled: Disabled::Paint(Paint::INHERIT), ..pill() };
+        assert_eq!(Button::glyph_color(&plain, true, None), Some(blue()));
+        assert_eq!(Button::glyph_color(&plain, true, Some(red())), Some(red()));
+        let faded = ButtonLook { rest, disabled: Disabled::Opacity(0.5), ..pill() };
+        assert_eq!(Button::glyph_color(&faded, true, None), Some(blue()));
     }
 
     #[test]
