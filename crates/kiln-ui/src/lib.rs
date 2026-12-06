@@ -7,12 +7,16 @@
 //! - [`zoom`]: the process-wide interface zoom and the `px` every view sizes with.
 //! - [`theme`]: tokens, per-component looks, install and read.
 //! - [`button`]: the button family.
+//! - [`popover`]: the popover panel, its label, entries and divider.
 
 pub mod button;
+pub mod popover;
+mod style;
 pub mod theme;
 pub mod zoom;
 
 pub use button::{Button, ButtonLook, ButtonLooks, ButtonVariant};
+pub use popover::{PopoverDivider, PopoverItem, PopoverLabel, PopoverLook, PopoverPanel};
 pub use theme::{install, install_with, update_theme, Theme, ThemeExt};
 pub use zoom::px;
 

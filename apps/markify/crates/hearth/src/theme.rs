@@ -99,7 +99,8 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 /// once at startup (`kiln_ui::install(hearth::theme::kiln_theme(), cx)`).
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
-    use kiln_ui::{ButtonLook, ButtonLooks};
+    use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
+    use kiln_ui::{ButtonLook, ButtonLooks, PopoverLook};
     let palette = Palette {
         surface: h(BG),
         raised: h(PANEL),
@@ -217,6 +218,35 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             hover: Paint { bg: pill.hover.bg, icon: Slot::Set(h(INK)), ..Paint::INHERIT },
             ..pill
         },
+    });
+    // The popover parts (widgets.rs popover_*), today's values exactly
+    t.set_look(PopoverLook {
+        panel: PanelLook {
+            pad_y: Slot::Set(8.),
+            radius: Slot::Set(10.),
+            border_w: Slot::Set(1.),
+            text: Slot::Set(13.5),
+            paint: Paint { bg: Slot::Set(h(POPOVER)), border: Slot::Set(h(EDGE)), ..Paint::INHERIT },
+            shadow: Slot::Set(t.elevation.popover),
+        },
+        label: PopoverLabelLook {
+            pad_x: Slot::Set(16.),
+            pad_top: Slot::Set(4.),
+            pad_bottom: Slot::Set(6.),
+            text: Slot::Set(10.5),
+            weight: Slot::Set(FontWeight::MEDIUM),
+            fg: Slot::Set(h(LABEL)),
+            uppercase: Slot::Set(true),
+        },
+        item: PopoverItemLook {
+            gap: Slot::Set(9.),
+            pad_x: Slot::Set(16.),
+            pad_y: Slot::Set(7.),
+            rest: Paint { fg: Slot::Set(h(BODY)), ..Paint::INHERIT },
+            current: Paint { fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(HOVER_STRONG)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+        },
+        divider: DividerLook { my: Slot::Set(8.), thickness: Slot::Set(1.), color: Slot::Set(h(EDGE)) },
     });
     t
 }

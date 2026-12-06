@@ -11,6 +11,7 @@
 //! }
 //! ```
 
+use crate::style::{merge, paint, state_style, Refinement};
 use crate::theme::{
     DensityTable, Disabled, Look, Paint, ShadowSpec, Slot, Theme, ThemeExt,
 };
@@ -271,43 +272,6 @@ pub struct Button {
     active: Option<Box<StyleRefinement>>,
     focus_visible: Option<Box<StyleRefinement>>,
     disabled_style: Option<Box<StyleRefinement>>,
-}
-
-/// Collects a `StyleRefinement` through `Styled`'s methods
-#[derive(Default)]
-struct Refinement(StyleRefinement);
-
-impl Styled for Refinement {
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.0
-    }
-}
-
-fn merge(state: &mut Option<Box<StyleRefinement>>, f: impl FnOnce(StyleRefinement) -> StyleRefinement) {
-    let current = state.take().map(|s| *s).unwrap_or_default();
-    *state = Some(Box::new(f(current)));
-}
-
-fn paint(mut s: Refinement, paint: Paint) -> Refinement {
-    if let Some(bg) = paint.bg.value() {
-        s = s.bg(bg);
-    }
-    if let Some(fg) = paint.fg.value() {
-        s = s.text_color(fg);
-    }
-    if let Some(border) = paint.border.value() {
-        s = s.border_color(border);
-    }
-    s
-}
-
-/// A state's style: the look's paint, then wrapper and call-site refinements
-fn state_style(look: Paint, user: Option<Box<StyleRefinement>>) -> StyleRefinement {
-    let mut s = paint(Refinement::default(), look).0;
-    if let Some(user) = user {
-        s.refine(&user);
-    }
-    s
 }
 
 impl Button {
