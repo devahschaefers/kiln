@@ -40,7 +40,8 @@ const FRAME_PAST: f32 = 0.25;
 /// The narrowest the bar's row is laid out for, in its own zoomed points.
 /// Under the smallest window's width (900) it gives up its volume slider and
 /// then some of its centre.
-pub const BAR_NARROWEST: f32 = 640.;
+#[cfg(test)]
+const BAR_NARROWEST: f32 = 640.;
 /// The bar's centre (transport and seek line) and volume slider, as wide
 /// as they're drawn in the bar's row `row` zoomed points wide
 fn bar_widths(row: f32) -> (f32, f32) {
