@@ -502,10 +502,10 @@ impl Problem {
     pub fn detail(&self) -> String {
         match self {
             Problem::Offline => {
-                "Markify can't reach Spotify. It keeps trying, and your library comes back with the connection.".into()
+                "Markify can't reach Spotify.".into()
             }
-            Problem::SignedOut => "The sign-in saved on this Mac doesn't work any more. Sign in once more to carry on.".into(),
-            Problem::RateLimited(_) => "Nothing's wrong with your account. Markify tries again on its own.".into(),
+            Problem::SignedOut => "The sign-in saved on this Mac doesn't work any more.".into(),
+            Problem::RateLimited(_) => String::new(),
             Problem::Other(why) => why.clone(),
         }
     }

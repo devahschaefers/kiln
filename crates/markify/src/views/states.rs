@@ -380,9 +380,7 @@ impl MarkifyApp {
             .text_size(px(14.))
             .line_height(px(22.))
             .text_color(c(BODY))
-            .child(format!(
-                "{reason} Until then, everything else works: browse your library, search, and line songs up in the queue."
-            ));
+            .child(reason);
         let step_rows = steps.iter().enumerate().map(|(i, step)| {
             let mark = div()
                 .flex_none()
