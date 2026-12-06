@@ -3280,6 +3280,8 @@ name = "hearth"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "kiln-core",
+ "kiln-ui",
 ]
 
 [[package]]
@@ -4002,6 +4004,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kiln-core"
+version = "0.1.0"
+
+[[package]]
+name = "kiln-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4460,6 +4473,7 @@ dependencies = [
  "gpui-pre-platform",
  "hearth",
  "image",
+ "kiln-core",
  "libc",
  "log",
  "markify-core",

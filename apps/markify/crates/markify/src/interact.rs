@@ -18,12 +18,9 @@ pub enum Area {
     Queue,
 }
 
-/// Where `key` is now in a list that may have moved on: the copy nearest
-/// `was` (a song can be queued twice), or none if it's gone
-pub(crate) fn nearest<'a>(keys: impl IntoIterator<Item = &'a str>, key: Option<&str>, was: usize) -> Option<usize> {
-    let key = key?;
-    keys.into_iter().enumerate().filter(|(_, k)| *k == key).map(|(i, _)| i).min_by_key(|&i| i.abs_diff(was))
-}
+/// Where `key` is now in a list that may have moved on: moved to Kiln's
+/// shared `kiln-core` crate (`kiln_core::selection::nearest`)
+pub(crate) use kiln_core::selection::nearest;
 
 /// The picked queue rows an edit can reach (repeat's wrap-around rows,
 /// at `editable` and past, can only be played), so the toast counts true
@@ -1058,15 +1055,6 @@ mod queue_start_tests {
         let f = markify_core::fixture::Fixture::generate(1);
         let artists = markify_core::source::Source::followed_artists(&f).unwrap();
         assert!(!crate::views::pages::liked_by(&f.liked, &artists[0].uri).is_empty());
-    }
-
-    #[test]
-    fn a_menus_song_is_found_where_it_went() {
-        use super::nearest;
-        // The song at row 2 when the menu opened; the queue moved on by one
-        assert_eq!(nearest(["b", "c", "d"], Some("c"), 2), Some(1));
-        assert_eq!(nearest(["c", "x", "y", "c"], Some("c"), 2), Some(3), "queued twice: the nearer copy");
-        assert_eq!(nearest(["x"], Some("c"), 0), None, "gone: nothing plays");
     }
 
     #[test]
