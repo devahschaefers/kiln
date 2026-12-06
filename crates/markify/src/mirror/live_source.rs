@@ -943,7 +943,8 @@ mod tests {
         );
         assert_eq!(p1.tracks[0].added_at, Some(1_700_000_000_000));
         // An album nobody saved, seen only on a track, names its artists
-        let album = p1.tracks[0].album.as_ref().unwrap();
+        let t4 = p1.tracks.iter().find(|t| t.uri == "spotify:track:t4").unwrap();
+        let album = t4.album.as_ref().unwrap();
         assert!(lib.album(&album.uri).unwrap().unwrap().album.saved_at.is_none());
         assert_eq!(
             album.artists,

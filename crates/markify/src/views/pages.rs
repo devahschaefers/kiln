@@ -1718,6 +1718,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn album_cards_name_an_artist_whenever_one_is_known() {
+        use super::Card;
         use markify_core::model::{Album, AlbumKind, AlbumRef, ArtistRef, Art, Track};
         let drake = ArtistRef { uri: "spotify:artist:drake".into(), name: "Drake".into() };
         let guest = ArtistRef { uri: "spotify:artist:guest".into(), name: "Guest".into() };
