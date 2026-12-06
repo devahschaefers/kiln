@@ -9,8 +9,11 @@
 //!                                          --warm loads another artist first, --twice loads it again
 //! markify-cli art <uri> [px]               fetch its cover through the artwork cache (sizes only)
 //! markify-cli covers [n]                   covers for the first n playlists without a picture (kinds only)
+//! markify-cli artist-covers <uri>         time an artist page's covers through an empty cache
 //! markify-cli artist-sample                three followed artists: small, mid and big discography
-//! markify-cli pathfinder <op> <json> <out> one persisted query's raw `data`, written to <out>
+//! markify-cli pathfinder <op> <json> <out> [warm-artist-uri]
+//!                                          one persisted query's raw `data`, written to <out>
+//!                                          (after another artist's overview, when given)
 //! markify-cli play <uri> [--seconds N]     play silently (null sink) and log player events
 //! markify-cli playback setup|status|update set up Spotify Soloist (the owner, once)
 //! ```
@@ -72,7 +75,19 @@ fn run(args: &[String]) -> Result<()> {
         "art" => art(&live, args.get(1).ok_or_else(|| anyhow!("art needs a URI"))?, args.get(2)),
         "covers" => covers(&live, args.get(1).map(|n| n.parse()).transpose()?.unwrap_or(3)),
         "artist-sample" => artist_sample(&live),
+        "artist-covers" => artist_covers(&live, args.get(1).ok_or_else(|| anyhow!("artist-covers needs a URI"))?),
         "pathfinder" => match &args[1..] {
+            // An artist overview first (connections, tokens), then the timed query
+            [op, vars, out, warm] => {
+                let warm = serde_json::json!({"uri": warm, "locale": "", "preReleaseV2": false, "includeMusicVideoPreviews": false});
+                let (_, t) = timed("warm-up", || live.pathfinder().query("queryArtistOverview", warm))?;
+                println!("(warm-up {:.0} ms)", t.as_secs_f64() * 1e3);
+                let (data, t) = timed(op, || live.pathfinder().query(op, serde_json::from_str(vars)?))?;
+                let bytes = serde_json::to_vec_pretty(&data)?;
+                std::fs::write(out, &bytes)?;
+                println!("{op}: {} KB in {:.0} ms -> {out}", bytes.len() / 1024, t.as_secs_f64() * 1e3);
+                Ok(())
+            }
             [op, vars, out] => {
                 let (data, t) = timed(op, || live.pathfinder().query(op, serde_json::from_str(vars)?))?;
                 let bytes = serde_json::to_vec_pretty(&data)?;
@@ -266,6 +281,45 @@ fn art(live: &Live, uri: &str, px: Option<&String>) -> Result<()> {
         Arc::ptr_eq(&img, &again)
     );
     println!("art cache: {files} files, {:.1} MB (was {:.1} MB)", after as f64 / 1e6, before as f64 / 1e6);
+    Ok(())
+}
+
+/// An artist page's covers as the page asks for them (header, the first
+/// five songs, then every card), through an empty cache in a temporary
+/// folder: when the first screen's are in, and when all are
+fn artist_covers(live: &Live, uri: &str) -> Result<()> {
+    use markify_core::artwork::{fetch_http, Artwork};
+    let page = live.artist(uri)?;
+    // Display sizes at 2x: header 200, rows 40, cards about 180
+    let mut want: Vec<(markify_core::Art, u32)> = vec![(page.artist.art.clone(), 400)];
+    want.extend(page.top_tracks.iter().take(5).map(|t| (t.album.art.clone(), 80)));
+    want.extend(page.albums.iter().chain(&page.singles).map(|a| (a.art.clone(), 360)));
+    let first_screen = 1 + 5.min(page.top_tracks.len()) + 6;
+    let dir = std::env::temp_dir().join(format!("markify-cover-bench-{}", std::process::id()));
+    let art = Artwork::open(dir.clone(), 1 << 30, 1 << 30, fetch_http);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let at = Instant::now();
+    let mut asked = 0;
+    for (i, (a, px)) in want.iter().enumerate() {
+        let tx = tx.clone();
+        if art.get(a, *px, Box::new(move |img| {
+            let _ = tx.send((i, img.is_some(), Instant::now()));
+        })).is_none() {
+            asked += 1;
+        }
+    }
+    drop(tx);
+    let mut done: Vec<(usize, bool, Instant)> = rx.iter().take(asked).collect();
+    done.sort_by_key(|d| d.0);
+    let by = |n: usize| done.iter().take(n).map(|d| d.2).max().map(|t| (t - at).as_secs_f64() * 1e3).unwrap_or(0.);
+    println!(
+        "{} covers: first screen ({first_screen}) in {:.0} ms, all in {:.0} ms ({} failed)",
+        want.len(),
+        by(first_screen),
+        by(done.len()),
+        done.iter().filter(|d| !d.1).count()
+    );
+    let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
 
