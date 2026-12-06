@@ -4012,6 +4012,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-net"
+version = "0.1.0"
+dependencies = [
+ "ureq",
+]
+
+[[package]]
+name = "kiln-sqlite"
+version = "0.1.0"
+dependencies = [
+ "kiln-core",
+ "rusqlite",
+]
+
+[[package]]
 name = "kiln-ui"
 version = "0.1.0"
 dependencies = [
@@ -4514,6 +4529,7 @@ dependencies = [
  "http-body-util",
  "image",
  "kiln-core",
+ "kiln-net",
  "libc",
  "librespot-core",
  "librespot-metadata",
@@ -4527,7 +4543,6 @@ dependencies = [
  "sha1",
  "tokio",
  "tungstenite",
- "ureq",
 ]
 
 [[package]]
@@ -4535,6 +4550,7 @@ name = "markify-library"
 version = "0.1.0"
 dependencies = [
  "kiln-core",
+ "kiln-sqlite",
  "log",
  "markify-library",
  "rusqlite",
@@ -4550,13 +4566,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "kiln-core",
+ "kiln-net",
  "librespot-core",
  "log",
  "serde",
  "serde_json",
  "serde_yaml",
  "tokio",
- "ureq",
 ]
 
 [[package]]

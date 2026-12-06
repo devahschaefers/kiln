@@ -206,81 +206,44 @@ ALTER TABLE playlists ADD COLUMN folders TEXT;
 ALTER TABLE playlists ADD COLUMN items_fetched_at INTEGER;
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
+const MIGRATIONS: &[(i64, kiln_sqlite::Step<std::convert::Infallible>)] =
+    &[(1, kiln_sqlite::Step::Sql(V1)), (2, kiln_sqlite::Step::Sql(V2))];
 
 /// The newest schema this build knows
 pub const SCHEMA_VERSION: i64 = 2;
 
-/// Switch to WAL (persistent: a file already in WAL mode needs nothing).
-///
-/// The switch needs an exclusive lock. When other connections are opening
-/// the same new file, SQLite answers `SQLITE_BUSY` at once instead of calling
-/// the busy handler (waiting could deadlock), so retry here with a short,
-/// growing pause, for as long as the busy timeout would have waited.
-fn enable_wal(conn: &Connection) -> Result<String> {
-    let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-    if mode.eq_ignore_ascii_case("wal") {
-        return Ok(mode);
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut pause = std::time::Duration::from_millis(1);
-    loop {
-        match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
-            Err(rusqlite::Error::SqliteFailure(e, _))
-                if e.code == rusqlite::ErrorCode::DatabaseBusy
-                    && std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(pause);
-                pause = (pause * 2).min(std::time::Duration::from_millis(50));
-            }
-            other => return Ok(other?),
-        }
-    }
-}
-
-pub(crate) fn configure(conn: &Connection, file_backed: bool) -> Result<()> {
-    // First: switching to WAL and migrating both need locks that another
-    // connection (another thread opening the same new file) may hold briefly
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    if file_backed {
-        // WAL: the UI reads while sync writes
-        let mode = enable_wal(conn)?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            log::warn!("library: journal_mode is {mode}, not WAL");
-        }
+/// Markify's pragmas, every one spelled out
+pub(crate) fn options() -> kiln_sqlite::Options {
+    kiln_sqlite::Options {
+        // First: switching to WAL and migrating both need locks that another
+        // connection (another thread opening the same new file) may hold briefly
+        busy_timeout: std::time::Duration::from_secs(5),
+        // WAL: the UI reads while sync writes. Switching needs an exclusive
+        // lock, which another thread opening the same new file may hold:
+        // SQLite answers SQLITE_BUSY at once (waiting could deadlock), so
+        // retry with a short, growing pause for as long as the busy timeout
+        wal: kiln_sqlite::Wal::Retry,
         // NORMAL is durable enough in WAL mode (a power cut can lose the last
         // commits, never corrupt). Checkpoints are the expensive part on slow
         // disks: let the log grow to ~32 MB during a sync, truncate it after.
-        conn.execute_batch(
-            "PRAGMA synchronous = NORMAL;
-             PRAGMA wal_autocheckpoint = 8000;
-             PRAGMA journal_size_limit = 67108864;",
-        )?;
+        synchronous: Some(kiln_sqlite::Synchronous::Normal),
+        wal_autocheckpoint: Some(8000),
+        journal_size_limit: Some(67108864),
+        foreign_keys: true,
+        temp_store_memory: true,
+        cache_kib: Some(32000),
+        statement_cache: Some(128),
+        query_only: false,
+        // Best effort: a folder that can't be made fails the open itself
+        create_parent_dir: true,
     }
-    conn.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -32000;",
-    )?;
-    conn.set_prepared_statement_cache_capacity(128);
-
-    Ok(())
 }
 
-/// The applied schema version, without taking a write lock (0 for a new file)
-fn applied_version(conn: &Connection) -> Result<i64> {
-    let exists = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
-            [],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
-    if !exists {
-        return Ok(0);
+/// Say so when the file system refused WAL
+pub(crate) fn warn_unless_wal(done: &kiln_sqlite::Configured) {
+    if let Some(mode) = done.journal_mode.as_deref().filter(|m| !m.eq_ignore_ascii_case("wal")) {
+        log::warn!("library: journal_mode is {mode}, not WAL");
     }
-    schema_version(conn)
 }
 
 /// Bring the schema up to date. Safe when several connections open the same
@@ -289,37 +252,21 @@ fn applied_version(conn: &Connection) -> Result<i64> {
 /// An up-to-date database is only read, so opening one never waits on a
 /// running sync's write transaction.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
-    let seen = applied_version(conn)?;
-    if seen > SCHEMA_VERSION {
-        return Err(Error::SchemaTooNew {
-            found: seen,
-            supported: SCHEMA_VERSION,
-        });
+    use kiln_sqlite::{Marker, MigrateError, Migrations};
+    let log = |version: i64| log::info!("library: migrated to schema {version}");
+    let m = Migrations {
+        behavior: TransactionBehavior::Immediate,
+        now_ms,
+        on_applied: Some(&log),
+        ..Migrations::new(Marker::Table("schema_migrations"), SCHEMA_VERSION, MIGRATIONS)
+    };
+    match kiln_sqlite::migrate(conn, &m) {
+        Ok(_) => Ok(()),
+        Err(MigrateError::TooNew { found, supported }) => Err(Error::SchemaTooNew { found, supported }),
+        Err(MigrateError::Sql(e)) => Err(Error::Db(e)),
+        Err(MigrateError::Step(never)) => match never {},
+        Err(MigrateError::Orphans { .. }) => unreachable!("no orphan check asked for"),
     }
-    if seen == SCHEMA_VERSION {
-        return Ok(());
-    }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
-    )?;
-    let current = schema_version(&tx)?;
-    if current > SCHEMA_VERSION {
-        return Err(Error::SchemaTooNew {
-            found: current,
-            supported: SCHEMA_VERSION,
-        });
-    }
-    for &(version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > current) {
-        tx.execute_batch(sql)?;
-        tx.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
-            (version, now_ms()),
-        )?;
-        log::info!("library: migrated to schema {version}");
-    }
-    tx.commit()?;
-    Ok(())
 }
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64> {

@@ -133,26 +133,27 @@ pub const ATTEMPTS: u32 = 4;
 /// Longest Retry-After worth waiting for inside a call
 pub const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Spotify's retry rules ([`kiln_net::retry::Policy::default`] is exactly
+/// these): 4 tries, 0.5/1/2 s backoff, 429 waits for Retry-After up to
+/// [`MAX_WAIT`], 404 and 410 are [`Step::NotFound`]
+fn policy() -> kiln_net::retry::Policy {
+    kiln_net::retry::Policy { attempts: ATTEMPTS, max_wait: MAX_WAIT, ..Default::default() }
+}
+
 /// Spotify's retry rules: `status` is `None` for a network error
 pub fn next_step(status: Option<u16>, retry_after: Option<std::time::Duration>, attempt: u32) -> Step {
-    use std::time::Duration;
-    let last = attempt >= ATTEMPTS;
-    let backoff = Duration::from_millis(500 << (attempt.saturating_sub(1)).min(4));
-    match status {
-        Some(200..=299) => Step::Done,
-        Some(404) | Some(410) => Step::NotFound,
-        Some(429) => {
-            let wait = retry_after.unwrap_or(backoff * 2);
-            if last || wait > MAX_WAIT {
-                Step::RateLimited(wait)
-            } else {
-                Step::Retry(wait)
-            }
-        }
+    use kiln_net::retry::{Outcome, Step as S};
+    let outcome = status.map(Outcome::Status).unwrap_or(Outcome::Transport);
+    // A 401 can only ask for fresh credentials on the first try, so no try
+    // before this one did
+    match policy().step(attempt, false, outcome, retry_after) {
+        S::Done => Step::Done,
+        S::Retry(wait) => Step::Retry(wait),
         // A token may have just expired: once more
-        Some(401) if attempt == 1 => Step::Retry(Duration::from_millis(200)),
-        Some(500..=599) | None if !last => Step::Retry(retry_after.unwrap_or(backoff).min(MAX_WAIT)),
-        _ => Step::Fail,
+        S::Reauth => Step::Retry(std::time::Duration::from_millis(200)),
+        S::NotFound => Step::NotFound,
+        S::RateLimited(wait) => Step::RateLimited(wait),
+        S::Fail => Step::Fail,
     }
 }
 

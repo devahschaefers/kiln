@@ -24,6 +24,7 @@ use crate::secrets::SecretBox;
 use crate::storage::bodies::{decode_body, StoredBody};
 use crate::types::{AccountId, WireAccount};
 use anyhow::{bail, Context, Result};
+use kiln_sqlite::{column_names, has_table};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -238,19 +239,6 @@ pub fn assert_sqlite_version(version: &str) -> Result<()> {
     Ok(())
 }
 
-fn has_table(c: &Connection, name: &str) -> Result<bool> {
-    Ok(c.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [name], |_| Ok(()))
-        .optional()?
-        .is_some())
-}
-
-/// Column names including generated (hidden) ones
-fn column_names(c: &Connection, table: &str) -> Result<Vec<String>> {
-    let mut stmt = c.prepare(&format!("PRAGMA table_xinfo({table})"))?;
-    let names = stmt.query_map([], |r| r.get::<_, String>("name"))?.collect::<rusqlite::Result<_>>()?;
-    Ok(names)
-}
-
 fn migrate_v2(c: &Connection) -> Result<()> {
     if !has_table(c, "messages")? {
         return Ok(());
@@ -410,6 +398,20 @@ fn run_migration(v: i64, c: &Connection) -> Result<bool> {
     }
 }
 
+type Migration = kiln_sqlite::Step<anyhow::Error>;
+
+/// v2 to v6 (v1 had no marker; a new file runs them all, each a no-op
+/// without its tables, then `schema()`)
+fn migrations() -> [(i64, Migration); 5] {
+    [
+        (2, Migration::Rust(|c| run_migration(2, c))),
+        (3, Migration::Rust(|c| run_migration(3, c))),
+        (4, Migration::Rust(|c| run_migration(4, c))),
+        (5, Migration::Rust(|c| run_migration(5, c))),
+        (6, Migration::Rust(|c| run_migration(6, c))),
+    ]
+}
+
 fn pragma_i64(c: &Connection, name: &str) -> Result<i64> {
     Ok(c.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))?)
 }
@@ -446,21 +448,37 @@ fn maybe_vacuum(c: &Connection, after_migration: bool) -> Result<()> {
     Ok(())
 }
 
-/// Rows whose foreign key points at nothing
-fn foreign_key_violations(c: &Connection) -> Result<i64> {
-    let mut stmt = c.prepare("PRAGMA foreign_key_check")?;
-    let mut rows = stmt.query([])?;
-    let mut n = 0;
-    while rows.next()?.is_some() {
-        n += 1;
+/// The writer's pragmas, every one spelled out. `synchronous` stays
+/// SQLite's own (FULL): mail is not to be lost to a power cut.
+fn writer_options() -> kiln_sqlite::Options {
+    kiln_sqlite::Options {
+        busy_timeout: BUSY_TIMEOUT,
+        // Once; the writer opens before any reader exists
+        wal: kiln_sqlite::Wal::Set,
+        synchronous: None,
+        wal_autocheckpoint: None,
+        // Big write bursts (migrations, the compactor) grow the WAL; this
+        // truncates it back after each checkpoint
+        journal_size_limit: Some(67108864),
+        foreign_keys: true,
+        temp_store_memory: false,
+        cache_kib: None,
+        statement_cache: None,
+        query_only: false,
+        // Store::open_with makes the folder (and reports a failure)
+        create_parent_dir: false,
     }
-    Ok(n)
 }
 
-fn configure(c: &Connection) -> Result<()> {
-    c.busy_timeout(BUSY_TIMEOUT)?;
-    c.execute_batch("PRAGMA foreign_keys = ON")?;
-    Ok(())
+/// A reader: the busy timeout and foreign keys, read-only; the journal is
+/// the writer's business
+fn reader_options() -> kiln_sqlite::Options {
+    kiln_sqlite::Options {
+        wal: kiln_sqlite::Wal::Off,
+        journal_size_limit: None,
+        query_only: true,
+        ..writer_options()
+    }
 }
 
 /// The store: one writer, pooled readers, the clock, and the token sealer
@@ -476,59 +494,45 @@ impl Db {
     /// Open (or create) the store and bring it to the current schema
     pub fn open(path: &Path, clock: Arc<dyn Clock>, secrets: Arc<dyn SecretBox>) -> Result<Db> {
         let mut c = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-        configure(&c)?;
-        let _: String = c.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
-        // Big write bursts (migrations, the compactor) grow the WAL; this
-        // truncates it back after each checkpoint
-        let _: i64 = c.query_row("PRAGMA journal_size_limit = 67108864", [], |r| r.get(0))?;
+        kiln_sqlite::configure(&c, &writer_options(), true)?;
         let version: String = c.query_row("SELECT sqlite_version()", [], |r| r.get(0))?;
         assert_sqlite_version(&version)?;
-        let current = pragma_i64(&c, "user_version")?;
-        // A newer build's store may hold rows or tables this one would
-        // misread or rewrite: refuse it rather than open it
-        if current > SCHEMA_VERSION {
-            bail!(
-                "{} was written by a newer Flint (store version {current}; this build reads up to {SCHEMA_VERSION})",
-                path.display()
-            );
-        }
-        // v1 never set user_version, so "existing store" is judged by its tables
-        let upgrading = current < SCHEMA_VERSION && has_table(&c, "messages")?;
-        let started = Instant::now();
-        let mut rewrote = false;
-        // Steps that rebuild a table drop the old one; with foreign keys on,
-        // that drop would cascade into its children. Off for the upgrade
-        // (it can't change inside a transaction), checked before commit.
-        let orphans_before = if upgrading {
-            c.execute_batch("PRAGMA foreign_keys = OFF")?;
-            foreign_key_violations(&c)?
-        } else {
-            0
+        let ddl = schema();
+        let steps = migrations();
+        let m = kiln_sqlite::Migrations {
+            // The writer is the only connection while this runs
+            behavior: rusqlite::TransactionBehavior::Deferred,
+            // The current shape, made sure of on every open
+            ensure: Some(&ddl),
+            ensure_every_open: true,
+            // Steps that rebuild a table drop the old one; with foreign keys
+            // on, that drop would cascade into its children. Off for the
+            // upgrade (it can't change inside a transaction), checked before
+            // commit.
+            fk_off_with_orphan_check: true,
+            // v1 never set user_version, so "existing store" is judged by its tables
+            is_existing: Some(|c| has_table(c, "messages")),
+            ..kiln_sqlite::Migrations::new(kiln_sqlite::Marker::UserVersion, SCHEMA_VERSION, &steps)
         };
-        {
-            let tx = c.transaction()?;
-            for v in current + 1..=SCHEMA_VERSION {
-                rewrote |= run_migration(v, &tx)?;
+        let started = Instant::now();
+        let done = match kiln_sqlite::migrate(&mut c, &m) {
+            Ok(done) => done,
+            // A newer build's store may hold rows or tables this one would
+            // misread or rewrite: refuse it rather than open it
+            Err(kiln_sqlite::MigrateError::TooNew { found, .. }) => bail!(
+                "{} was written by a newer Flint (store version {found}; this build reads up to {SCHEMA_VERSION})",
+                path.display()
+            ),
+            Err(kiln_sqlite::MigrateError::Orphans { from, before, after }) => {
+                bail!("migration v{from} → v{SCHEMA_VERSION} left {after} rows without their parent ({before} before); not applied")
             }
-            tx.execute_batch(&schema())?;
-            if upgrading {
-                let after = foreign_key_violations(&tx)?;
-                if after > orphans_before {
-                    bail!("migration v{current} → v{SCHEMA_VERSION} left {after} rows without their parent ({orphans_before} before); not applied");
-                }
-            }
-            // Never lower the marker: a newer build's store must not look old
-            if current < SCHEMA_VERSION {
-                tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
-            }
-            tx.commit()?;
-        }
+            Err(kiln_sqlite::MigrateError::Sql(e)) => return Err(e.into()),
+            Err(kiln_sqlite::MigrateError::Step(e)) => return Err(e),
+        };
+        let upgrading = done.upgraded;
+        let rewrote = done.rewrote;
         if upgrading {
-            c.execute_batch("PRAGMA foreign_keys = ON")?;
-            log::info!(
-                "[db] migrated v{current} → v{SCHEMA_VERSION} in {} ms",
-                started.elapsed().as_millis()
-            );
+            log::info!("[db] migrated v{} → v{SCHEMA_VERSION} in {} ms", done.from, started.elapsed().as_millis());
         }
         // Only a migration that rewrote rows leaves free pages worth a VACUUM
         // (a whole-file rewrite: seconds on a large store)
@@ -567,8 +571,7 @@ impl Db {
 
     fn open_reader(&self) -> Result<Connection> {
         let c = Connection::open(&self.path)?;
-        configure(&c)?;
-        c.execute_batch("PRAGMA query_only = 1")?;
+        kiln_sqlite::configure(&c, &reader_options(), true)?;
         Ok(c)
     }
 

@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 # Kiln's shared plumbing (env, dirs, atomic writes, time)
 kiln-core = { path = "../../../../crates/kiln-core" }
+# Kiln's HTTP plumbing: the ureq client and the retry policy
+kiln-net = { path = "../../../../crates/kiln-net" }
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
@@ -23,7 +25,6 @@ futures-util = "0.3"
 http-body-util = "0.1"
 librespot-playback = { version = "0.8.0", default-features = false, features = ["native-tls", "rodio-backend"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
-ureq = "3"
 sha1 = "0.10"
 
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }

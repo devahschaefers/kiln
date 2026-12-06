@@ -21,7 +21,6 @@ use flint_html::Fetcher;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -113,12 +112,20 @@ fn images() -> &'static Images {
         }
         let _ = std::fs::create_dir_all(dir.join("tmp"));
         log::info!("[images] cache: {} images, {} MB in {}", state.index.len(), state.bytes / (1024 * 1024), dir.display());
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).build().into();
+        let client = kiln_net::Client::new(kiln_net::Config {
+            timeout: Some(TIMEOUT),
+            connect_timeout: None,
+            max_body: MAX_IMAGE,
+            user_agent: None,
+            web_only: false,
+            // A 4xx/5xx fails the request, as ureq does by default
+            status_as_error: true,
+        });
         for n in 0..PARALLEL {
-            let agent = agent.clone();
+            let client = client.clone();
             std::thread::Builder::new()
                 .name(format!("mail-images-{n}"))
-                .spawn(move || fetch_loop(agent))
+                .spawn(move || fetch_loop(client))
                 .expect("spawn mail image fetcher");
         }
         Images { dir, state: Mutex::new(state), wake: Condvar::new() }
@@ -284,11 +291,11 @@ fn next_job(images: &Images) -> (String, Priority) {
     }
 }
 
-fn fetch_loop(agent: ureq::Agent) {
+fn fetch_loop(client: kiln_net::Client) {
     let images = images();
     loop {
         let (url, priority) = next_job(images);
-        let bytes = get(&agent, &url);
+        let bytes = get(&client, &url);
         log::debug!("[images] {priority:?} {} {url}", bytes.as_ref().map(|b| b.len()).unwrap_or(0));
         let h = hash(&url);
         let stored = bytes.and_then(|bytes| {
@@ -349,12 +356,10 @@ fn evict(dir: &Path, state: &mut State) {
     log::info!("[images] evicted {} MB", (before - state.bytes) / (1024 * 1024));
 }
 
-fn get(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
-    let mut res = agent.get(url).call().ok()?;
-    if !res.status().is_success() {
+fn get(client: &kiln_net::Client, url: &str) -> Option<Vec<u8>> {
+    let res = client.get(url, &[]).ok()?;
+    if !res.is_success() {
         return None;
     }
-    let mut bytes = Vec::new();
-    res.body_mut().as_reader().take(MAX_IMAGE).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    Some(res.body)
 }

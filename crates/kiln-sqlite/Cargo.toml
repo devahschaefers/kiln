@@ -1,0 +1,20 @@
+[package]
+name = "kiln-sqlite"
+description = "Kiln's SQLite plumbing with no GPUI: opening with explicit pragmas, a schema migration runner, an IMMEDIATE write transaction"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+# The version and features both apps lock (0.41, bundled SQLite): one copy
+rusqlite = { version = "0.41", features = ["bundled"] }
+kiln-core = { path = "../kiln-core" }
+# Only with the `testing` feature
+tempfile = { version = "3", optional = true }
+
+[features]
+# kiln_sqlite::testing::TempDb: a database file in a folder that goes away
+testing = ["dep:tempfile"]
+
+[dev-dependencies]
+kiln-sqlite = { path = ".", features = ["testing"] }

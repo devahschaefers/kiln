@@ -2234,6 +2234,7 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "kiln-core",
+ "kiln-net",
  "kiln-ui",
  "log",
  "pulldown-cmark",
@@ -2241,7 +2242,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
- "ureq",
  "uuid",
 ]
 
@@ -2258,6 +2258,8 @@ dependencies = [
  "chrono",
  "futures",
  "kiln-core",
+ "kiln-net",
+ "kiln-sqlite",
  "lettre",
  "log",
  "mail-builder",
@@ -4290,6 +4292,21 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "libc",
+]
+
+[[package]]
+name = "kiln-net"
+version = "0.1.0"
+dependencies = [
+ "ureq",
+]
+
+[[package]]
+name = "kiln-sqlite"
+version = "0.1.0"
+dependencies = [
+ "kiln-core",
+ "rusqlite",
 ]
 
 [[package]]

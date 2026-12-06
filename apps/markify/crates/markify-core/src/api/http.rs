@@ -2,7 +2,6 @@
 //! change anything on Spotify's side even by mistake.
 
 use anyhow::{anyhow, Result};
-use std::io::Read;
 use std::time::Duration;
 
 /// One response, whatever its status
@@ -22,21 +21,23 @@ pub trait Http: Send + Sync {
 /// Largest body we read (a full album page with all markets is ~1 MB)
 const MAX_BODY: u64 = 32 * 1024 * 1024;
 
-/// The real transport (ureq, rustls)
+/// The real transport (ureq, rustls, through [`kiln_net::Client`])
 pub struct Ureq {
-    agent: ureq::Agent,
+    client: kiln_net::Client,
 }
 
 impl Ureq {
     pub fn new() -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
+        let client = kiln_net::Client::new(kiln_net::Config {
+            timeout: Some(Duration::from_secs(30)),
+            connect_timeout: None,
+            max_body: MAX_BODY,
+            user_agent: Some(concat!("Markify/", env!("CARGO_PKG_VERSION")).to_string()),
+            web_only: false,
             // Statuses come back as responses: the client decides what a 429 means
-            .http_status_as_error(false)
-            .user_agent(concat!("Markify/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
-        Ureq { agent }
+            status_as_error: false,
+        });
+        Ureq { client }
     }
 }
 
@@ -48,32 +49,21 @@ impl Default for Ureq {
 
 impl Http for Ureq {
     fn get(&self, url: &str, bearer: Option<&str>, headers: &[(&str, &str)]) -> Result<Response> {
-        let mut req = self.agent.get(url);
-        if let Some(token) = bearer {
-            req = req.header("Authorization", &format!("Bearer {token}"));
+        let auth = bearer.map(|token| format!("Bearer {token}"));
+        let mut all = Vec::with_capacity(headers.len() + 1);
+        if let Some(auth) = &auth {
+            all.push(("Authorization", auth.as_str()));
         }
-        for (k, v) in headers {
-            req = req.header(*k, *v);
-        }
-        let mut res = req.call().map_err(|e| anyhow!("GET {}: {e}", redact(url)))?;
-        let status = res.status().as_u16();
-        let retry_after = res
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(Duration::from_secs);
-        let mut body = Vec::new();
-        res.body_mut()
-            .as_reader()
-            .take(MAX_BODY)
-            .read_to_end(&mut body)
-            .map_err(|e| anyhow!("reading {}: {e}", redact(url)))?;
-        Ok(Response { status, retry_after, body })
+        all.extend_from_slice(headers);
+        let res = self.client.get(url, &all).map_err(|e| match e.kind {
+            kiln_net::ErrorKind::Body => anyhow!("reading {}: {e}", redact(url)),
+            _ => anyhow!("GET {}: {e}", redact(url)),
+        })?;
+        // Seconds only, as always (an HTTP-date is no Retry-After)
+        let retry_after = res.retry_after_secs().map(Duration::from_secs);
+        Ok(Response { status: res.status, retry_after, body: res.body })
     }
 }
 
 /// A URL for logs: no query string (search terms stay out of logs)
-pub fn redact(url: &str) -> &str {
-    url.split('?').next().unwrap_or(url)
-}
+pub use kiln_net::redact;
