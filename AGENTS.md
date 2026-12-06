@@ -17,6 +17,10 @@ where the apps are developed; `script/sync` brings their commits in (SYNC.md).
 - Don't edit the separate checkouts `~/Dev/Flint` or `~/Dev/markify`: other agents use them.
 - Worktrees go in `~/Dev/.worktrees/Kiln/<branch>` (NVMe). On lemonstuff `~/.worktrees` and
   `~/.cache` are on the spinning disk. Target dirs go on NVMe too.
+- Renders: render.sh takes one global lock, but pointer scripts (xdotool hovers) run outside it
+  and move the pointer on whatever display they target. Any agent that drives the pointer must
+  render on its own display: `RENDER_DISPLAY=:<n>` with a number no one else uses (:98, :99, …;
+  :97 is the default for plain render.sh/baseline.sh runs), and `render.sh --stop` it at the end.
 - Disk (lemonstuff NVMe is shared and tight): one cargo target per app workspace, shared by
   every worktree: `CARGO_TARGET_DIR=~/Dev/.kiln-target/{flint,markify,crates}`. Never make a
   per-branch or per-agent target. Build with
