@@ -51,7 +51,8 @@ pub struct ButtonLook {
     pub nowrap: Slot<bool>,
     /// The pointer over an enabled button. `Token`: the pointing hand.
     /// `Inherit`: set none, so whatever is under the button shows (a control
-    /// with nothing to act on). A disabled button never sets one.
+    /// with nothing to act on; see [`ButtonLook::no_cursor`]). A disabled
+    /// button never sets one.
     pub cursor: Slot<CursorStyle>,
     pub rest: Paint,
     pub hover: Paint,
@@ -61,8 +62,11 @@ pub struct ButtonLook {
 }
 
 impl ButtonLook {
-    /// Every field `Inherit`: a look that sets nothing, to build app looks
-    /// from (`ButtonLook { height: Slot::Set(..), ..ButtonLook::INHERIT }`)
+    /// Every field `Inherit` but `cursor`, which is `Token`: a look that sets
+    /// nothing, to build app looks from
+    /// (`ButtonLook { height: Slot::Set(..), ..ButtonLook::INHERIT }`), and
+    /// that still shows the pointer over an enabled button. Dropping the
+    /// pointer is an explicit choice: [`ButtonLook::no_cursor`].
     pub const INHERIT: ButtonLook = ButtonLook {
         height: Slot::Inherit,
         width: Slot::Inherit,
@@ -77,7 +81,7 @@ impl ButtonLook {
         no_shrink: Slot::Inherit,
         center: Slot::Inherit,
         nowrap: Slot::Inherit,
-        cursor: Slot::Inherit,
+        cursor: Slot::Token,
         rest: Paint::INHERIT,
         hover: Paint::INHERIT,
         active: Paint::INHERIT,
@@ -107,6 +111,12 @@ impl ButtonLook {
         disabled: Disabled::Paint(Paint::TOKEN),
         shadow: Slot::Token,
     };
+
+    /// This look with no pointer (`cursor: Inherit`): for a control with
+    /// nothing to act on, which shows whatever pointer is under it
+    pub const fn no_cursor(self) -> ButtonLook {
+        ButtonLook { cursor: Slot::Inherit, ..self }
+    }
 
     /// Each `Token` field taken from `token` (a token-derived look)
     pub fn or_token(&self, token: &ButtonLook) -> ButtonLook {
@@ -634,6 +644,37 @@ mod tests {
         // A Token cursor in an app look takes the variant's
         let resolved = ButtonVariant::Custom(Arc::new(ButtonLook { cursor: Slot::Token, ..pill() })).resolve(&t);
         assert_eq!(resolved.cursor, Slot::Set(CursorStyle::PointingHand));
+    }
+
+    #[test]
+    fn a_look_built_from_inherit_keeps_the_pointer_unless_it_says_no_cursor() {
+        let t = Theme::dark();
+        let pointer = Some(CursorStyle::PointingHand);
+        // An app look that names no cursor: the pointer, for every variant
+        let plain = ButtonLook { pad_x: Slot::Set(9.), ..ButtonLook::INHERIT };
+        for v in [ButtonVariant::Custom(Arc::new(plain)), ButtonVariant::Themed(|_| ButtonLook::INHERIT)] {
+            assert_eq!(Button::look_style(&v.resolve(&t), &t, false).mouse_cursor, pointer);
+        }
+        let mut app = Theme::dark();
+        app.set_look(ButtonLooks {
+            primary: plain,
+            secondary: plain,
+            ghost: plain,
+            outline: plain,
+            danger: plain,
+        });
+        for (i, v) in [ButtonVariant::Primary, ButtonVariant::Secondary, ButtonVariant::Ghost, ButtonVariant::Outline, ButtonVariant::Danger]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(Button::look_style(&v.resolve(&app), &app, false).mouse_cursor, pointer, "variant {i}");
+        }
+        // Dropping it is explicit, and sets none (not an arrow)
+        let inert = plain.no_cursor();
+        assert_eq!(inert.cursor, Slot::Inherit);
+        let r = ButtonVariant::Custom(Arc::new(inert)).resolve(&t);
+        assert_eq!(Button::look_style(&r, &t, false).mouse_cursor, None);
+        assert_eq!(ButtonLook { cursor: Slot::Token, ..inert }, plain);
     }
 
     #[test]

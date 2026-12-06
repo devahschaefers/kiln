@@ -84,11 +84,12 @@ pub struct ButtonLook {
     pub no_shrink: Slot<bool>,    // Set(true): flex_none
     pub center: Slot<bool>,       // Set(true): justify_center
     pub nowrap: Slot<bool>,       // Set(true): whitespace_nowrap
-    pub cursor: Slot<CursorStyle>, // Token: the pointing hand; Inherit: none (a control with nothing to act on)
+    pub cursor: Slot<CursorStyle>, // Token: the pointing hand (INHERIT keeps it); Inherit: none (no_cursor())
     pub rest: Paint, pub hover: Paint, pub active: Paint, pub disabled: Disabled,
     pub shadow: Slot<ShadowSpec>,
 }
-impl ButtonLook { pub const INHERIT: ButtonLook; pub const TOKEN: ButtonLook; pub fn or_token(&self, &ButtonLook) -> ButtonLook; }
+impl ButtonLook { pub const INHERIT: ButtonLook /* cursor: Token */; pub const TOKEN: ButtonLook;
+                  pub const fn no_cursor(self) -> ButtonLook; pub fn or_token(&self, &ButtonLook) -> ButtonLook; }
 pub trait Look: Clone + Send + Sync + 'static { fn from_tokens(t: &Theme) -> Self; }
 pub struct ButtonLooks { pub primary: ButtonLook, pub secondary: ButtonLook, pub ghost: ButtonLook, pub outline: ButtonLook, pub danger: ButtonLook }
 impl Theme { pub fn set_look<L: Look>(&mut self, l: L); pub fn look<L: Look>(&self) -> Arc<L>; } // fallback: L::from_tokens
@@ -147,9 +148,12 @@ impl Button {   // inherent methods shadow the trait ones: they merge, never ass
   `.hover` from wrapper or call site) gets no hover style at all, as a plain div has; with
   `cursor: Inherit` too, it is a control with nothing to act on that still takes its
   click (Markify's `inert_button`). Unlike `.disabled(true)`, its `on_click` runs.
-- `cursor` is a look field like any other, so an app look built from
-  `ButtonLook::INHERIT` sets `cursor: Slot::Token` to keep the pointer (both apps' theme
-  tests check every look but the inert ones does).
+- `cursor` is a look field like any other, but `ButtonLook::INHERIT` leaves it at `Token`,
+  so an app look built from `..ButtonLook::INHERIT` keeps the pointer without saying so.
+  Dropping it is explicit: `look.no_cursor()` (`cursor: Inherit`, which sets no cursor at
+  all, so whatever is under the button shows). Markify's inert transport looks are the
+  only ones that do. Both apps' theme tests check that every look has the pointer, except
+  the inert ones, which must not.
 - `Styled` sets the resting look; `.hover` / `.active` / ... set states. Wrappers can't beat
   call sites, because there is only one channel.
 - An SVG glyph inside a component gets its colour from `Paint::icon` through
@@ -243,7 +247,8 @@ Notice::new(text)                    // one quiet centred line
 
 // popover.rs
 pub struct ContextMenuLook { width, margin /* from the window's edge */, text, fg /* over the panel's */ }
-ContextMenu::new(position: Point<Pixels>, max_h: Pixels)   // a bounded PopoverPanel, anchored, deferred
+ContextMenu::new(position: Point<Pixels>, max_h: Pixels)   // a bounded PopoverPanel, anchored, deferred;
+                                     // `width: Inherit` sets no width (sized by its entries)
     .priority(n)                     // default CONTEXT_MENU_PRIORITY = 2
 
 // modal.rs
@@ -259,6 +264,36 @@ Appear::new(id, element)             // rises `rise` points into place as it fad
 Breathe::new(id, element)            // in a plain div, opacity low..high, repeating
 ```
 
+Added in extract-5:
+
+```rust
+// shell.rs: the window shell (no app's title, sizes, menus or keys)
+WindowSpec::new(title, size, min_size)          // centred, Windowed, Opaque
+    .transparent_titlebar(Option<Point<Pixels>>) // the view reaches the top edge; where the traffic lights go
+    .kind(WindowKind)                            // Markify's screenshot runs float (PopUp)
+    .options(cx) -> WindowOptions;  .open(cx, build)  // gpui_kit::open_window, then cx.activate(true)
+quit_when_last_window_closes(cx)
+drag_band() -> Stateful<Div>         // id "drag-band": press drags, double-click is the titlebar's; size and place are the app's
+pub struct RootLook { bg, fg, font: Slot<SharedString>, text }   // Token: surface, fg, fonts.ui, text.body
+root_frame(el, cx) -> el             // relative, size_full, flex column, then RootLook
+actions!(kiln_shell, [Quit, Hide, HideOthers, ShowAll])
+bind_app_menu_actions(cx)            // the handlers, plus cmd-q, cmd-h, alt-cmd-h
+app_menu(name, lead: impl IntoIterator<Item = MenuItem>) -> Menu   // lead, Services, Hide <name>, Hide Others, Show All, Quit <name>
+zoom_bindings(in, out, reset) -> [KeyBinding; 5]   // cmd-= cmd-+ cmd-shift-= cmd-- cmd-0 (ctrl- on Windows), no context
+
+// windowing.rs: long lists of equal rows in one ordinary scroll container
+row_range(n, h, over, y, view_h, top: Option<f32>, reveal: Option<Reveal>, near: Option<usize>) -> Range<usize>
+pub struct Reveal { row, lead, home_below }      // where a revealed row lands
+scroll_view(&ScrollHandle, fallback_h) -> (y, view_h)
+pub struct RowWindow { rows, row_h, n }          // plan(..), keeps(i, cursor), covers(..), redraw_probe(scroll, first)
+RowRuns::new(n, keep) -> runs() [Run::Row(i) | Run::Gap { start, len }], piece_of(row)
+```
+
+- Each app keeps its own menus (Flint's Settings… and File > New Message; Markify has no
+  menu bar, markify#3), its actions, its window sizes and its title. Markify binds its own
+  four zoom keys (no ⌘⇧=, no Windows Ctrl), so it doesn't take `zoom_bindings`.
+- Windowing has no look. How Flint would adopt it is in docs/windowing-flint.md.
+
 - `Elevation` gains `modal` (both apps set their modal's shadow there).
 - Where things float stays the apps' layout: the toast's bottom offset and centring row,
   the modal's position and what closes it (each app's scrim keeps its own element tree:
@@ -269,8 +304,10 @@ Breathe::new(id, element)            // in a plain div, opacity low..high, repea
   (wrappers have no `cx`); the animation's id sits inside their type's id scope, which is
   stable from frame to frame.
 - `from_tokens` for each is a neutral default derived from the tokens (for example the
-  switch is as tall as a line of body text). Flint and Markify set every field, so their
-  pixels don't depend on these defaults.
+  switch is as tall as a line of body text). Flint and Markify set every field they
+  render, so their pixels don't depend on these defaults. (Parts an app never renders
+  keep `from_tokens`: Flint's `StatesLook` ghost and message, Markify's `notice`, and the
+  `ButtonLooks` variants no wrapper uses.)
 
 ## 5. Migration (pixels unchanged)
 1. Done in extract-1: `kiln_ui::zoom` owns the one zoom atomic, and both apps re-export it.

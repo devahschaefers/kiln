@@ -15,18 +15,23 @@
 //! - [`states`]: loading ghosts, the centred message, the empty notice.
 //! - [`modal`]: the scrim and the modal panel.
 //! - [`motion`]: appear (rise and fade in) and breathe.
+//! - [`shell`]: the main window's options, the drag band, the root view's frame, the
+//!   standard app menu and its actions, and the zoom keys.
+//! - [`windowing`]: long lists of equal rows that build only the rows near the view.
 //! - [`assets`]: an app's bundled files in front of GPUI Kit's icons.
 
 pub mod button;
 pub mod modal;
 pub mod motion;
 pub mod popover;
+pub mod shell;
 pub mod states;
 mod style;
 pub mod theme;
 pub mod toast;
 pub mod toggle;
 pub mod tooltip;
+pub mod windowing;
 pub mod zoom;
 
 pub use button::{Button, ButtonLook, ButtonLooks, ButtonVariant};

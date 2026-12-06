@@ -153,7 +153,6 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             hover: Paint { bg: Slot::Set(h(ACCENT_HOVER)), ..Paint::INHERIT },
             // Disabled reads as a plain grey button, not a dimmed blue one
             disabled: Disabled::Paint(Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(LABEL)), ..Paint::INHERIT }),
-            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         // quiet_button ("Save draft", "Cancel")
@@ -166,7 +165,6 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             rest: Paint { fg: Slot::Set(h(DIM)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(BODY)), ..Paint::INHERIT },
             disabled: Disabled::Opacity(0.4),
-            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         // pill_button (the toast's "Undo", the outbox banner's verbs): text
@@ -179,12 +177,14 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             no_shrink: Slot::Set(true),
             rest: Paint { fg: Slot::Set(h(QUIET)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
-            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         ..ButtonLooks::from_tokens(&t)
     };
     t.set_look(buttons);
+    // The root view's frame (kiln_ui::shell::root_frame): BG, STRONG and FONT are
+    // the tokens' surface, fg and ui font; the window's text is 14, not body's 13.5
+    t.set_look(kiln_ui::shell::RootLook { text: Slot::Set(14.), ..kiln_ui::shell::RootLook::TOKEN });
     t.set_look(FlintButtons {
         // text_action ("Mark all done", "Done", "Pin")
         text_action: ButtonLook {
@@ -195,7 +195,6 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             nowrap: Slot::Set(true),
             rest: Paint { fg: Slot::Set(h(DIM)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
-            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         // row_action: a verb that appears on row hover; text size and colour
@@ -205,7 +204,6 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             pad_x: Slot::Set(BUTTON_PAD),
             radius: Slot::Set(7.),
             hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(ACCENT)), ..Paint::INHERIT },
-            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         // The strip's glyphs (filter, search, compose): the ground comes up
@@ -219,7 +217,6 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             icon_size: Slot::Set(18.),
             rest: Paint { fg: Slot::Set(h(QUIET)), icon: Slot::Set(h(QUIET)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(HOVER)), fg: Slot::Set(h(BODY)), ..Paint::INHERIT },
-            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
     });
@@ -316,6 +313,17 @@ impl kiln_ui::theme::Look for FlintButtons {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_root_frame_is_the_old_root_divs_values() {
+        use kiln_ui::shell::RootLook;
+        use kiln_ui::theme::Slot;
+        let r = RootLook::resolve(&kiln_theme());
+        assert_eq!(r.bg, Slot::Set(c(BG).into()), "bg(c(BG))");
+        assert_eq!(r.fg, Slot::Set(c(STRONG).into()), "text_color(c(STRONG))");
+        assert_eq!(r.font, Slot::Set(FONT.into()), "font_family(FONT)");
+        assert_eq!(r.text, Slot::Set(14.), "text_size(px(14.))");
+    }
 
     #[test]
     fn every_button_look_keeps_the_pointer() {

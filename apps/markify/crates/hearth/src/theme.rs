@@ -163,7 +163,6 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         no_shrink: Slot::Set(true),
         rest: Paint { fg: Slot::Set(h(QUIET)), ..Paint::INHERIT },
         hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
-        cursor: Slot::Token,
         ..ButtonLook::INHERIT
     };
     let buttons = ButtonLooks {
@@ -181,7 +180,6 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             hover: Paint { bg: Slot::Set(h(ACCENT_HOVER)), ..Paint::INHERIT },
             // Disabled reads as a plain grey button, not a dimmed blue one
             disabled: Disabled::Paint(Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(LABEL)), ..Paint::INHERIT }),
-            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         ghost: pill,
@@ -197,14 +195,17 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         ..ButtonLooks::from_tokens(&t)
     };
     t.set_look(buttons);
+    // The root view's frame (kiln_ui::shell::root_frame): BG, STRONG and FONT are
+    // the tokens' surface, fg and ui font; the window's text is 14, not body's 13.5
+    t.set_look(kiln_ui::shell::RootLook { text: Slot::Set(14.), ..kiln_ui::shell::RootLook::TOKEN });
     // The transport glyphs (music.rs): a square box sized per call, the glyph
     // inside it a fraction of that, no ground until hovered. The inert ones
-    // (nothing to act on) set no pointer and change nothing on hover.
+    // (nothing to act on) set no pointer (`no_cursor`) and change nothing on
+    // hover.
     let glyph_box = ButtonLook { no_shrink: Slot::Set(true), center: Slot::Set(true), ..ButtonLook::INHERIT };
     // transport_button (previous, next, lyrics, queue, devices, mute)
     let transport = ButtonLook {
         radius: Slot::Set(8.),
-        cursor: Slot::Token,
         rest: Paint { icon: Slot::Set(h(MUTED)), ..Paint::INHERIT },
         hover: Paint { bg: Slot::Set(veil(HOVER).into()), ..Paint::INHERIT },
         ..glyph_box
@@ -215,10 +216,9 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         // verbs): a step quieter than previous and next
         toggle: ButtonLook { rest: Paint { icon: Slot::Set(h(QUIET)), ..Paint::INHERIT }, ..transport },
         // inert_button: a faint glyph
-        inert: ButtonLook { rest: Paint { icon: Slot::Set(h(HINT)), ..Paint::INHERIT }, ..glyph_box },
+        inert: ButtonLook { rest: Paint { icon: Slot::Set(h(HINT)), ..Paint::INHERIT }, ..glyph_box }.no_cursor(),
         // play_button: the accent disc (round per call)
         play: ButtonLook {
-            cursor: Slot::Token,
             rest: Paint { bg: Slot::Set(h(ACCENT)), icon: Slot::Set(h(ON_ACCENT)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(ACCENT_HOVER)), ..Paint::INHERIT },
             ..glyph_box
@@ -227,7 +227,8 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         inert_play: ButtonLook {
             rest: Paint { bg: Slot::Set(h(LINE_STRONG)), icon: Slot::Set(h(LABEL)), ..Paint::INHERIT },
             ..glyph_box
-        },
+        }
+        .no_cursor(),
     };
     t.set_look(HearthButtons {
         // text_action ("Search your library", "Search Spotify")
@@ -239,7 +240,6 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             nowrap: Slot::Set(true),
             rest: Paint { fg: Slot::Set(h(DIM)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(veil(HOVER).into()), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
-            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         // pill_icon_button (the selection bar's queue verbs): a square glyph
@@ -265,7 +265,6 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             center: Slot::Set(true),
             rest: Paint { icon: Slot::Set(h(QUIET)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), icon: Slot::Set(h(INK)), ..Paint::INHERIT },
-            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         },
         transport: transport_looks.transport,
@@ -431,6 +430,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_root_frame_is_the_old_root_divs_values() {
+        use kiln_ui::shell::RootLook;
+        use kiln_ui::theme::Slot;
+        let r = RootLook::resolve(&kiln_theme());
+        assert_eq!(r.bg, Slot::Set(c(BG).into()), "bg(c(BG))");
+        assert_eq!(r.fg, Slot::Set(c(STRONG).into()), "text_color(c(STRONG))");
+        assert_eq!(r.font, Slot::Set(FONT.into()), "font_family(FONT)");
+        assert_eq!(r.text, Slot::Set(14.), "text_size(px(14.))");
+    }
+
+    #[test]
     fn the_outline_button_is_the_pill_button_plus_its_own() {
         use kiln_ui::theme::{DensityTable, Paint, Slot};
         use kiln_ui::{ButtonLook, ButtonLooks};
@@ -446,7 +456,6 @@ mod tests {
             no_shrink: Slot::Set(true),
             rest: Paint { fg: Slot::Set(h(BODY)), border: Slot::Set(h(LINE_STRONG)), ..Paint::INHERIT },
             hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
-            cursor: Slot::Token,
             ..ButtonLook::INHERIT
         };
         assert_eq!(looks.outline, outline);
