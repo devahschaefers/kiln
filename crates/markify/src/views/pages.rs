@@ -20,6 +20,21 @@ use std::rc::Rc;
 pub const MIN_CARD: f32 = 156.;
 /// Space between grid covers (each card pads by half of it)
 pub const CARD_GAP: f32 = 24.;
+
+/// `items` in rows of `columns`, `gap` apart both ways. Not one wrapping
+/// row: GPUI rounds every width to device pixels before layout, so items
+/// whose widths add up to exactly the row's (`width / columns`) can come
+/// out a device pixel too wide, and the last of the row wraps to a line of
+/// its own (a one-row shelf grows a second row, a grid goes ragged).
+pub fn grid_rows(items: Vec<AnyElement>, columns: usize, gap: f32) -> Div {
+    let mut items = items.into_iter().peekable();
+    let mut lines = Vec::new();
+    while items.peek().is_some() {
+        lines.push(div().flex().gap(px(gap)).children(items.by_ref().take(columns.max(1))));
+    }
+    div().flex().flex_col().gap(px(gap)).children(lines)
+}
+
 /// Header art (album, playlist, artist)
 const HEADER: f32 = HEADER_ART;
 /// Below this content width a page header's art and title step down
@@ -311,7 +326,7 @@ impl MarkifyApp {
                     .into_any_element(),
             );
         }
-        div().mx(px(-CARD_GAP / 2.)).flex().flex_wrap().children(items).into_any_element()
+        grid_rows(items, columns, 0.).mx(px(-CARD_GAP / 2.)).into_any_element()
     }
 
     /// Compact tiles (art 48, title over subtitle), four to a row: quick
@@ -437,7 +452,7 @@ impl MarkifyApp {
                     .into_any_element(),
             );
         }
-        div().flex().flex_wrap().gap(px(GAP)).children(items).into_any_element()
+        grid_rows(items, COLUMNS, GAP).into_any_element()
     }
 
     /// A section heading over a shelf or list, with an optional "Show all"

@@ -1377,11 +1377,13 @@ impl MarkifyApp {
     /// there are four covers; the heart disc rides on it from 120 pt up.
     /// Returns the mosaic's color too (for the page's wash).
     pub fn liked_cover(&mut self, size: f32, cx: &mut Context<Self>) -> (AnyElement, Option<u32>) {
+        // A few albums past the fourth, so a cover that failed to load gives
+        // its place to the next album's rather than leaving a hole
         let mut arts: Vec<Art> = Vec::new();
         for t in &self.library.liked {
             if !t.album.art.is_none() && !arts.contains(&t.album.art) {
                 arts.push(t.album.art.clone());
-                if arts.len() == 4 {
+                if arts.len() == LIKED_CANDIDATES {
                     break;
                 }
             }
@@ -1395,35 +1397,28 @@ impl MarkifyApp {
         // overflow_hidden clips to a rectangle, not the rounded corners, so
         // each quadrant rounds its own outer corner
         let r = px(art_radius(size));
-        let corner = move |i: usize, d: Div| match i {
-            0 => d.rounded_tl(r),
-            1 => d.rounded_tr(r),
-            2 => d.rounded_bl(r),
-            _ => d.rounded_br(r),
-        };
-        for (i, art) in arts.iter().enumerate() {
+        for art in &arts {
+            let i = tiles.len();
             let (image, c0) = self.cover(art, half, cx);
+            if matches!(image, hearth::art::Cover::Missing) {
+                continue;
+            }
             color = color.or(c0);
-            let tile = corner(i, div().flex_none().size(px(half)));
             let ground = c(c0.map(|f| hearth::art::mix(BG, f, 0.5)).unwrap_or(HOVER_STRONG));
             tiles.push(match image {
-                hearth::art::Cover::Ready(image, fade) => tile
+                hearth::art::Cover::Ready(image, fade) => div()
+                    .size_full()
                     .bg(ground)
-                    .child(
-                        img(image)
-                            .size(px(half))
-                            .object_fit(ObjectFit::Cover)
-                            .opacity(fade)
-                            .map(|im| match i {
-                                0 => im.rounded_tl(r),
-                                1 => im.rounded_tr(r),
-                                2 => im.rounded_bl(r),
-                                _ => im.rounded_br(r),
-                            }),
-                    )
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover).opacity(fade).map(|im| quadrant_corner(i, r, im)))
                     .into_any_element(),
-                _ => tile.bg(ground).into_any_element(),
+                _ => div().size_full().bg(ground).into_any_element(),
             });
+            if tiles.len() == 4 {
+                break;
+            }
+        }
+        if tiles.len() < 4 {
+            return (liked_art(size).into_any_element(), None);
         }
         let heart = (size >= 120.).then(|| {
             let d = (size * 0.16).clamp(26., 40.);
@@ -1439,18 +1434,40 @@ impl MarkifyApp {
                 .justify_center()
                 .child(svg().path("icons/heart-fill.svg").size(px(d * 0.5)).text_color(c(ACCENT)))
         });
-        let cover = div()
-            .flex_none()
-            .relative()
-            .size(px(size))
-            .rounded(px(art_radius(size)))
-            .overflow_hidden()
-            .flex()
-            .flex_wrap()
-            .children(tiles)
-            .children(heart);
+        let cover = quadrants(size, tiles).children(heart);
         (cover.into_any_element(), color)
     }
+}
+
+/// How many of the latest liked albums Liked Songs' cover looks at for its
+/// four tiles (the extra ones stand in for covers that failed to load)
+const LIKED_CANDIDATES: usize = 8;
+
+/// Rounds the one outer corner of quadrant `i` (0 top left, 1 top right, 2
+/// bottom left, 3 bottom right)
+fn quadrant_corner<E: Styled>(i: usize, r: Pixels, e: E) -> E {
+    match i {
+        0 => e.rounded_tl(r),
+        1 => e.rounded_tr(r),
+        2 => e.rounded_bl(r),
+        _ => e.rounded_br(r),
+    }
+}
+
+/// A `size`-pt square with up to four `tiles` as its quadrants, left to
+/// right and top to bottom. Each tile is placed at a fixed corner at half
+/// the square's size, as a fraction of it. Not a wrapping row of `size / 2`
+/// tiles: GPUI rounds every length to device pixels before layout, so at a
+/// zoom or size where half the square rounds up, two tiles come out wider
+/// than the square, every tile wraps onto its own line, and the right
+/// column is left empty (tile 1 lands under tile 0).
+pub fn quadrants(size: f32, tiles: Vec<AnyElement>) -> Div {
+    let r = px(art_radius(size));
+    let quadrant = move |(i, tile): (usize, AnyElement)| {
+        let (x, y) = ((i % 2) as f32 * 0.5, (i / 2) as f32 * 0.5);
+        quadrant_corner(i, r, div().absolute().left(relative(x)).top(relative(y)).size(relative(0.5)).overflow_hidden().child(tile))
+    };
+    div().flex_none().relative().size(px(size)).rounded(r).overflow_hidden().children(tiles.into_iter().take(4).enumerate().map(quadrant))
 }
 
 /// An invisible element that records its own bounds after layout
@@ -1458,3 +1475,71 @@ pub fn bounds_probe(cell: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl 
     canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {}).absolute().inset_0()
 }
 
+/// Real GPUI layout (its test window is 2×, like a Retina Mac). Needs the
+/// test platform, which `--features screenshots` brings:
+/// `cargo test -p markify --features screenshots layout`.
+#[cfg(all(test, feature = "screenshots"))]
+mod layout {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    type Probe = Rc<Cell<Bounds<Pixels>>>;
+
+    /// `n` elements that record where layout put them, made by `make`
+    fn probed(n: usize, make: impl Fn() -> Div) -> (Vec<Probe>, Vec<AnyElement>) {
+        let probes: Vec<Probe> = (0..n).map(|_| Rc::new(Cell::new(Bounds::default()))).collect();
+        let els = probes.iter().map(|p| make().relative().child(bounds_probe(p.clone())).into_any_element()).collect();
+        (probes, els)
+    }
+
+    fn lay_out(el: AnyElement) {
+        let mut cx = gpui::TestAppContext::single();
+        let win = cx.add_empty_window();
+        win.draw(point(gpui_kit::px(0.), gpui_kit::px(0.)), size(gpui_kit::px(3000.), gpui_kit::px(3000.)), |_, _| el);
+    }
+
+    fn at(p: &Probe) -> (f32, f32) {
+        let o = p.get().origin;
+        (f32::from(o.x), f32::from(o.y))
+    }
+
+    /// 28.6 pt is the sidebar's 26-pt icon at 110% zoom: the square is
+    /// 57.2 device pixels, which rounds to 57, and half of it, 28.6, rounds
+    /// to 29, so two tiles don't fit across. Any size whose half is n.5 to
+    /// n.75 device pixels does the same (a Home card at 110% whose art is
+    /// 176 or 177 pt: 193.6 or 194.7 pt).
+    #[::core::prelude::v1::test]
+    fn a_mosaic_keeps_its_quadrants_when_half_its_size_rounds_up() {
+        for size in [24., 28., 28.6, 30.8, 52.8, 165., 193.6, 194.7, 232.1] {
+            let (probes, tiles) = probed(4, || div().size_full());
+            lay_out(quadrants(size, tiles).into_any_element());
+            let [a, b, c, d] = [0, 1, 2, 3].map(|i| at(&probes[i]));
+            assert!(b.0 > a.0 && b.1 == a.1, "{size}: the second cover is right of the first: {a:?} {b:?}");
+            assert!(c.0 == a.0 && c.1 > a.1, "{size}: the third is under the first: {a:?} {c:?}");
+            assert!(d.0 == b.0 && d.1 == c.1, "{size}: the fourth is bottom right: {d:?}");
+        }
+        // What it was: a wrapping row of four half-size tiles, which wraps
+        // every tile onto a line of its own at this size
+        let half = 28.6 / 2.;
+        let (probes, tiles) = probed(4, || div().flex_none().size(px(half)));
+        lay_out(div().flex_none().size(px(28.6)).flex().flex_wrap().children(tiles).into_any_element());
+        let (a, b) = (at(&probes[0]), at(&probes[1]));
+        assert!(b.0 == a.0 && b.1 > a.1, "GPUI no longer wraps here ({a:?} {b:?}): the test's premise changed");
+    }
+
+    /// A one-row shelf of `width / columns` cards stays one row
+    #[::core::prelude::v1::test]
+    fn a_row_of_cards_does_not_wrap_when_their_widths_round_up() {
+        let (width, columns) = (1001.3_f32, 5);
+        let card = width / columns as f32;
+        let (probes, cards) = probed(columns, || div().w(px(card)).h(px(10.)));
+        lay_out(div().w(px(width)).child(crate::views::pages::grid_rows(cards, columns, 0.)).into_any_element());
+        let ys: Vec<f32> = probes.iter().map(|p| at(p).1).collect();
+        assert!(ys.iter().all(|y| *y == ys[0]), "one row: {ys:?}");
+        // What it was: the last card wrapped to a second row
+        let (probes, cards) = probed(columns, || div().w(px(card)).h(px(10.)));
+        lay_out(div().w(px(width)).child(div().flex().flex_wrap().children(cards)).into_any_element());
+        assert!(at(&probes[4]).1 > at(&probes[0]).1, "GPUI no longer wraps here: the test's premise changed");
+    }
+}

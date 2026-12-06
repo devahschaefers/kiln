@@ -13,7 +13,7 @@
 
 use crate::app::*;
 use crate::session::{Playback, Problem};
-use crate::views::pages::{CARD_GAP, MIN_CARD};
+use crate::views::pages::{CARD_GAP, MIN_CARD, grid_rows};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use hearth::music::tabular;
@@ -234,7 +234,7 @@ impl MarkifyApp {
                         .child(ghost_line(art * [0.4, 0.34, 0.3, 0.44][i % 4], 7., 17.)),
                 )
         });
-        div().mx(px(-CARD_GAP / 2.)).flex().flex_wrap().children(cards).into_any_element()
+        grid_rows(cards.map(IntoElement::into_any_element).collect(), columns, 0.).mx(px(-CARD_GAP / 2.)).into_any_element()
     }
 
     /// Home's tiles that haven't loaded
@@ -262,7 +262,7 @@ impl MarkifyApp {
                         .child(ghost_line(tile_w * [0.3, 0.36, 0.26, 0.33][i % 4], 7., 17.)),
                 )
         });
-        div().flex().flex_wrap().gap(px(GAP)).children(tiles).into_any_element()
+        grid_rows(tiles.map(IntoElement::into_any_element).collect(), COLUMNS, GAP).into_any_element()
     }
 
     /// Track rows that haven't loaded (TRACK_ROW tall, art, two lines)
