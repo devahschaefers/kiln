@@ -466,6 +466,7 @@ fn proportions(width: f32, height: f32, duet: bool) -> (f32, Option<(f32, f32)>)
 }
 
 /// How the page is divided at 100%
+#[cfg(test)]
 pub fn stage(width: f32, height: f32, duet: bool, synced: bool) -> Stage {
     stage_at(width, height, duet, synced, 1.0, 0.0)
 }
@@ -496,6 +497,7 @@ pub fn stage_at(width: f32, height: f32, duet: bool, synced: bool, zoom: f32, re
 /// The text column inside an area at 100%: its left edge and width. Lines
 /// keep to a short measure; two voices get a wider column to face each
 /// other across.
+#[cfg(test)]
 pub fn column(width: f32, height: f32, size: f32, duet: bool, synced: bool) -> (f32, f32) {
     column_at(width, height, size, duet, synced, 1.0, 0.0)
 }

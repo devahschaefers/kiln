@@ -294,11 +294,13 @@ impl MarkifyApp {
 
     /// A collection page that's on its way: header and rows in their shapes
     pub fn render_page_loading(&mut self, round: bool) -> AnyElement {
-        let art = self.header_art();
+        let shape = self.header_shape();
+        let art = shape.art;
         let head = div()
             .flex()
-            .items_end()
-            .gap(px(28.))
+            .when(shape.stacked, |d| d.flex_col().items_start())
+            .when(!shape.stacked, |d| d.items_end())
+            .gap(px(if shape.stacked { 16. } else { 28. }))
             .pb(px(4.))
             .child(if round { ghost(art, art).rounded_full() } else { ghost(art, art).rounded(px(8.)) })
             .child(
@@ -307,8 +309,8 @@ impl MarkifyApp {
                     .flex_col()
                     .pb(px(4.))
                     .child(ghost_line(52., 7., 14.))
-                    .child(div().mt(px(6.)).child(ghost_line(300., 26., 44.)))
-                    .child(div().mt(px(10.)).child(ghost_line(220., 9., 20.))),
+                    .child(div().mt(px(6.)).child(ghost_line(300f32.min(shape.text), 26., 44.)))
+                    .child(div().mt(px(10.)).child(ghost_line(220f32.min(shape.text), 9., 20.))),
             );
         let actions = div().mt(px(20.)).mb(px(22.)).flex().items_center().gap(px(14.)).child(ghost(48., 48.).rounded_full());
         let body = div().child(head).child(actions).child(self.ghost_rows(!round));
