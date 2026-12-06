@@ -170,7 +170,11 @@ const COLUMN_MIN: f32 = 216.;
 pub fn art_side(w: f32, h: f32, extra: f32) -> f32 {
     let below = BELOW + extra;
     if narrow(w) {
-        let side = (h - below - CORNER_CLEAR - MARGIN_MIN).min(w - 2. * NARROW_EDGE).min(620.);
+        // Under the corner's buttons, as wide as the column; or, where the
+        // height is what's short, beside them, from the top
+        let under = (h - below - CORNER_CLEAR - NARROW_EDGE).min(w - 2. * NARROW_EDGE);
+        let beside = (h - below - CLOSE_TOP - NARROW_EDGE).min(beside_corner(w));
+        let side = under.max(beside).min(620.);
         return if side >= COVER_MIN { side.floor() } else { 0. };
     }
     let side = (h - below - 2. * MARGIN_Y).min(w * 0.4).clamp(160., 620.);
@@ -195,6 +199,14 @@ const NARROW_EDGE: f32 = 24.;
 const NARROW_MIN_W: f32 = 300.;
 /// How far down the stacked column starts: under the close button
 const CORNER_CLEAR: f32 = CLOSE_TOP + CLOSE_SIZE + 12.;
+/// How far from the right edge the corner's buttons (lyrics, close) start
+const CORNER_W: f32 = CLOSE_RIGHT + CLOSE_SIZE * 2. + 4.;
+
+/// The widest a stacked view's cover can be and still stand beside the
+/// corner's buttons, in a view `w` wide
+fn beside_corner(w: f32) -> f32 {
+    w - NARROW_EDGE - CORNER_W - 12.
+}
 
 /// Whether a view `w` zoomed points wide is stacked (see [`NARROW_MIN_W`])
 pub fn narrow(w: f32) -> bool {
@@ -213,7 +225,7 @@ fn np_zoom_at(zoom: f32, window_w: f32, window_h: f32) -> f32 {
     // (with room for a title on two lines)
     let below = BELOW + TITLE_H;
     let beside = (window_h / (below + 2. * MARGIN_MIN)).min(window_w / NP_MIN_W);
-    let stacked = (window_h / (CORNER_CLEAR + below + MARGIN_MIN)).min(window_w / NARROW_MIN_W);
+    let stacked = (window_h / (CORNER_CLEAR + below + NARROW_EDGE)).min(window_w / NARROW_MIN_W);
     // (a hair under, so rounding never tips the view past what fits)
     hearth::zoom::toward(zoom, beside.max(stacked) - 1e-3)
 }
@@ -251,6 +263,29 @@ pub fn title_extra(w: f32, h: f32, title_w: f32) -> f32 {
 fn transport_gap(col_w: f32) -> f32 {
     ((col_w - TRANSPORT_W) / 4.).clamp(8., 22.)
 }
+
+/// The next songs' list, bottom right, and where its words start: this far
+/// from the right edge (the rows' padding is clear)
+const PEEK_W: f32 = 260.;
+const PEEK_WORDS: f32 = EDGE_X - 8. + PEEK_W - 8.;
+/// What the transport keeps clear of the list
+const PEEK_CLEAR: f32 = 12.;
+
+/// The transport's gap, and whether the next songs show beside it, in a
+/// view `w` wide with a column `col_w` wide. The transport may be wider
+/// than the column (22 points between buttons outside a stacked view), but
+/// never reaches the list: where it would, it closes up, and where even
+/// that or the column would, the list goes.
+pub fn transport_and_peek(w: f32, col_w: f32, has_next: bool) -> (f32, bool) {
+    if narrow(w) {
+        return (transport_gap(col_w), false);
+    }
+    // The room between the list's words and their mirror on the left
+    let room = w - 2. * (PEEK_WORDS + PEEK_CLEAR);
+    let peek = has_next && room >= col_w && room >= TRANSPORT_W + 4. * 8.;
+    let gap = if peek { ((room - TRANSPORT_W) / 4.).clamp(8., 22.) } else { 22. };
+    (gap, peek)
+}
 /// The transport's buttons, side by side
 const TRANSPORT_W: f32 = 36. + 44. + 56. + 44. + 36.;
 
@@ -262,7 +297,8 @@ pub fn column_top(w: f32, h: f32, side: f32, amb: f32, extra: f32) -> f32 {
     let calm = (h - (side + AMBIENT_BELOW + extra)) / 2.;
     let top = full + (calm - full) * amb;
     if narrow(w) {
-        top.max(CORNER_CLEAR)
+        // A cover that fits beside the corner's buttons starts level with them
+        top.max(if side > 0. && side <= beside_corner(w) { CLOSE_TOP } else { CORNER_CLEAR })
     } else {
         top
     }
@@ -892,6 +928,8 @@ impl MarkifyApp {
         let rise = (1. - ease_out(shown)) * 18.;
         let top = column_top(w, h, side, a, extra) + rise;
         let col_w = column_w(w, side);
+        // The transport's spacing, and whether the next songs show beside it
+        let (button_gap, peek_shown) = transport_and_peek(w, col_w, !now_state.upcoming.is_empty());
         let left = (w - col_w) / 2.;
 
         let cover = {
@@ -1048,7 +1086,7 @@ impl MarkifyApp {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(if narrow(w) { transport_gap(col_w) } else { 22. }))
+            .gap(px(button_gap))
             .child(
                 button("np-shuffle", "icons/shuffle.svg", 36., now_state.shuffle)
                     .on_click(cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle)))),
@@ -1149,8 +1187,7 @@ impl MarkifyApp {
 
         // Bottom right: the next three, quieter as they go
         let next: Vec<Track> = now_state.upcoming.iter().take(3).cloned().collect();
-        let peek_w = 260.;
-        let peek = (!next.is_empty() && w >= col_w + 2. * (peek_w + EDGE_X)).then(|| {
+        let peek = peek_shown.then(|| {
             let mut rows: Vec<AnyElement> = Vec::new();
             for (i, t) in next.into_iter().enumerate() {
                 let (image, color) = self.cover(&t.album.art, 36., cx);
@@ -1189,7 +1226,7 @@ impl MarkifyApp {
                 .absolute()
                 .right(px(EDGE_X - 8.))
                 .bottom(px(EDGE_X - 4.))
-                .w(px(peek_w))
+                .w(px(PEEK_W))
                 .flex()
                 .flex_col()
                 .child(div().px(px(8.)).mb(px(4.)).text_size(px(12.)).text_color(c(META)).child("Next"))
@@ -1318,16 +1355,29 @@ mod tests {
                     let side = art_side(w, h, extra);
                     assert!(side == 0. || side >= COVER_MIN, "{at}: a {side} pt cover");
                     let (top, col) = (column_top(w, h, side, 0., extra), column_w(w, side));
-                    assert!(top >= MARGIN_MIN - 0.01 && top + side + BELOW + extra <= h - MARGIN_MIN + 0.01, "{at}: {top} + {side}");
+                    let foot = h - (top + side + BELOW + extra);
                     assert!(col >= side && col <= w - 2. * NARROW_EDGE + 0.01, "{at}: column {col} in {w}");
+                    let (gap, peek) = transport_and_peek(w, col, true);
                     if narrow(w) {
-                        // Stacked: under the corner's buttons, the transport
-                        // closed up across the column
-                        assert!(top >= CORNER_CLEAR, "{at}: the column under the corner");
-                        assert!(TRANSPORT_W + 4. * transport_gap(col) <= col + 0.01, "{at}: the transport in {col}");
+                        // Stacked: under the corner's buttons, or the cover
+                        // beside them; the transport closed up across the column
+                        let beside = side > 0. && NARROW_EDGE + side <= w - CORNER_W - 12. + 0.01;
+                        assert!(top >= CORNER_CLEAR || (beside && top >= CLOSE_TOP), "{at}: the column under the corner");
+                        assert!(foot >= NARROW_EDGE - 0.01, "{at}: {top} + {side}");
+                        assert!(TRANSPORT_W + 4. * gap <= col + 0.01 && !peek, "{at}: the transport in {col}");
+                        // The cover takes what height there is: it's held
+                        // only by the width, or the view is filled
+                        assert!(side == 0. || side >= w - 2. * NARROW_EDGE - 1. || side >= beside_corner(w) - 1. || foot <= NARROW_EDGE + 1., "{at}: {foot} pt left under a {side} pt cover");
                     } else {
+                        assert!(top >= MARGIN_MIN - 0.01 && foot >= MARGIN_MIN - 0.01, "{at}: {top} + {side}");
                         // Side by side: the column clears the corner's buttons
-                        assert!((w + col) / 2. <= w - (CLOSE_RIGHT + CLOSE_SIZE * 2. + 4.), "{at}: the column under the corner");
+                        assert!((w + col) / 2. <= w - CORNER_W, "{at}: the column under the corner");
+                        // The next songs never meet the transport or the column
+                        let transport = TRANSPORT_W + 4. * gap;
+                        if peek {
+                            let words = w - PEEK_WORDS - PEEK_CLEAR + 0.01;
+                            assert!((w + transport) / 2. <= words && (w + col) / 2. <= words, "{at}: the list over the transport ({transport}) or column ({col})");
+                        }
                     }
                 }
             }
@@ -1337,8 +1387,11 @@ mod tests {
         assert_eq!(title_extra(1440., 900., 240.), 0.);
         assert_eq!(title_extra(900., 600., 240.), TITLE_H);
         assert!(art_side(900., 600., TITLE_H) < art_side(900., 600., 0.));
-        // At 100% the cover is as it always was
+        // At 100% the cover is as it always was, the transport spaced as
+        // it was, the next songs beside it
         assert_eq!(art_side(900., 600., 0.), 216.);
+        assert_eq!(transport_and_peek(900., 216., true), (22., true));
+        assert_eq!(transport_and_peek(1440., art_side(1440., 900., 0.), true), (22., true));
         assert!(!narrow(900.));
         // Zoomed into a short window, it gives way, then goes
         assert_eq!(art_side(480., 300., 0.), 0.);
