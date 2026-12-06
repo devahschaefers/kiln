@@ -17,6 +17,7 @@ librespot-metadata = { version = "0.8.0", default-features = false, features = [
 protobuf = "3.7"
 http = "1"
 bytes = "1"
+futures-util = "0.3"
 http-body-util = "0.1"
 librespot-playback = { version = "0.8.0", default-features = false, features = ["native-tls", "rodio-backend"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
