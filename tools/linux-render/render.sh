@@ -24,7 +24,7 @@
 #
 # Knobs (environment): RENDER_VK=lavapipe|nvidia|system  RENDER_SCALE=2  RENDER_DISPLAY=:97
 #   RENDER_SCREEN=5120x3200x24  RENDER_NO_BUILD=1 (use the last build)  RENDER_BIN=<prebuilt binary>
-#   RENDER_CLOCK=fixed|real  RENDER_KEEP_WORK=1 (keep the run's temp dir and app log)
+#   RENDER_LP_THREADS=0 (llvmpipe threads; 0 = one, deterministic)  RENDER_CLOCK=fixed|real  RENDER_KEEP_WORK=1 (keep the run's temp dir and app log)
 #   KILN_FAKE_EPOCH=1793788200  RENDER_LOCK_TIMEOUT=1800  RENDER_BUILD_TIMEOUT=2400
 #   RENDER_RUN_TIMEOUT=90  RENDER_SETTLE_MS=1500  RENDER_STABLE_TIMEOUT=10
 #   KILN_RENDER_HOME=~/.local/share/kiln-render  KILN_TARGET=~/Dev/.kiln-target
@@ -130,7 +130,9 @@ stop_xvfb() {
 
 vulkan_env() {
     case $VK in
-        lavapipe) echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json" ;;
+        # LP_NUM_THREADS=0: llvmpipe rasterizes on one thread. With its worker threads the
+        # same frame comes out with ±1 differences in blended regions from run to run.
+        lavapipe) echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json LP_NUM_THREADS=${RENDER_LP_THREADS:-0}" ;;
         nvidia) echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json" ;;
         system) echo "" ;;
         *) die 2 "RENDER_VK must be lavapipe, nvidia or system" ;;

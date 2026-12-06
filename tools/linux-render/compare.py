@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Pixel-compare two PNGs, or two directories of same-named PNGs.
 
-    compare.py <a.png> <b.png> [--diff out.png] [--mask x,y,w,h ...]
-    compare.py <dir-a> <dir-b> [--diff-dir DIR] [--mask x,y,w,h ...]
+    compare.py <a.png> <b.png> [--diff out.png | --no-diff] [--mask x,y,w,h ...] [--tolerance N]
+    compare.py <dir-a> <dir-b> [--diff-dir DIR | --no-diff] [--mask x,y,w,h ...] [--tolerance N]
 
 Exit 0 when every pair is pixel-identical (outside the masks), 1 when any differs,
 2 on usage errors or a missing/unreadable file. For each differing pair it prints
@@ -10,7 +10,9 @@ the number of differing pixels, the largest per-channel delta (0-255) and the
 bounding box (x, y, w, h in image pixels), and writes a diff image: the first
 image dimmed, with differing pixels in red. A size mismatch counts as a difference.
 
-Masks (image pixels) blank out regions known to vary, e.g. a clock. Uses Pillow
+Masks (image pixels) blank out regions known to vary, e.g. a clock. --tolerance N
+ignores pixels whose channels all differ by at most N (default 0: exact); the
+counts and the max delta still report what was ignored when nothing else differs. Uses Pillow
 when it's installed, otherwise a stdlib PNG decoder (8-bit, non-interlaced).
 """
 import argparse
@@ -93,7 +95,7 @@ def _masked(x, y, masks):
     return any(mx <= x < mx + mw and my <= y < my + mh for mx, my, mw, mh in masks)
 
 
-def _compare_stdlib(a, b, diff_path, masks):
+def _compare_stdlib(a, b, diff_path, masks, tol=0):
     wa, ha, ra = _read_png(a)
     wb, hb, rb = _read_png(b)
     if (wa, ha) != (wb, hb):
@@ -107,8 +109,11 @@ def _compare_stdlib(a, b, diff_path, masks):
             p, q = ra[y][x * 3:x * 3 + 3], rb[y][x * 3:x * 3 + 3]
             if p == q or _masked(x, y, masks):
                 continue
+            d = max(abs(i - j) for i, j in zip(p, q))
+            if d <= tol:
+                continue
             count += 1
-            maxd = max(maxd, *(abs(i - j) for i, j in zip(p, q)))
+            maxd = max(maxd, d)
             bad.setdefault(y, []).append(x)
             box = (x, y, x, y) if box is None else (min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y))
     if not count:
@@ -126,20 +131,23 @@ def _compare_stdlib(a, b, diff_path, masks):
 
 # --- Pillow path -----------------------------------------------------------------
 
-def _compare_pil(a, b, diff_path, masks):
+def _compare_pil(a, b, diff_path, masks, tol=0):
     ia, ib = Image.open(a).convert("RGB"), Image.open(b).convert("RGB")
     if ia.size != ib.size:
         return {"size": f"{ia.size[0]}x{ia.size[1]} vs {ib.size[0]}x{ib.size[1]}"}
     d = ImageChops.difference(ia, ib)
     for mx, my, mw, mh in masks:
         d.paste((0, 0, 0), (mx, my, mx + mw, my + mh))
-    box = d.getbbox()
-    if box is None:
+    if d.getbbox() is None:
         return None
     r, g, bl = d.split()
-    maxd = max(ch.getextrema()[1] for ch in (r, g, bl))
-    # a pixel differs when any channel does
-    anydiff = ImageChops.lighter(ImageChops.lighter(r, g), bl).point(lambda v: 255 if v else 0)
+    # a pixel differs when any channel differs by more than the tolerance
+    worst = ImageChops.lighter(ImageChops.lighter(r, g), bl)
+    maxd = worst.getextrema()[1]
+    anydiff = worst.point(lambda v: 255 if v > tol else 0)
+    box = anydiff.getbbox()
+    if box is None:
+        return None
     count = anydiff.histogram()[255]
     if diff_path:
         dim = ia.point(lambda v: v // 3)
@@ -149,9 +157,9 @@ def _compare_pil(a, b, diff_path, masks):
     return {"pixels": count, "max_delta": maxd, "bbox": (x0, y0, x1 - x0, y1 - y0)}
 
 
-def compare(a, b, diff_path=None, masks=()):
+def compare(a, b, diff_path=None, masks=(), tol=0):
     fn = _compare_pil if Image is not None else _compare_stdlib
-    return fn(a, b, diff_path, list(masks))
+    return fn(a, b, diff_path, list(masks), tol)
 
 
 def report(name, res):
@@ -179,7 +187,9 @@ def main():
     ap.add_argument("b")
     ap.add_argument("--diff", help="diff image for a single pair (default: <b>.diff.png)")
     ap.add_argument("--diff-dir", help="where diff images go for directories (default: <dir-b>/diff)")
+    ap.add_argument("--no-diff", action="store_true", help="don't write diff images")
     ap.add_argument("--mask", type=parse_mask, action="append", default=[], help="x,y,w,h to ignore")
+    ap.add_argument("--tolerance", type=int, default=0, help="ignore per-channel deltas up to N")
     args = ap.parse_args()
 
     if os.path.isdir(args.a) and os.path.isdir(args.b):
@@ -193,8 +203,9 @@ def main():
                 print(f"MISSING  {n}: only in {args.a if os.path.isfile(pa) else args.b}")
                 bad += 1
                 continue
-            os.makedirs(diff_dir, exist_ok=True)
-            res = compare(pa, pb, os.path.join(diff_dir, n), args.mask)
+            if not args.no_diff:
+                os.makedirs(diff_dir, exist_ok=True)
+            res = compare(pa, pb, None if args.no_diff else os.path.join(diff_dir, n), args.mask, args.tolerance)
             report(n, res)
             bad += res is not None
         print(f"{len(names) - bad}/{len(names)} identical")
@@ -203,10 +214,10 @@ def main():
         if not os.path.isfile(p):
             print(f"compare: no such file {p}", file=sys.stderr)
             return 2
-    diff = args.diff or (os.path.splitext(args.b)[0] + ".diff.png")
-    res = compare(args.a, args.b, diff, args.mask)
+    diff = None if args.no_diff else (args.diff or (os.path.splitext(args.b)[0] + ".diff.png"))
+    res = compare(args.a, args.b, diff, args.mask, args.tolerance)
     report(os.path.basename(args.b), res)
-    if res is not None and "size" not in res:
+    if diff and res is not None and "size" not in res:
         print(f"diff image: {diff}")
     return 0 if res is None else 1
 
