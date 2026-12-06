@@ -223,6 +223,51 @@ tooltip(text) -> impl Fn(&mut Window, &mut App) -> AnyView   // for `.tooltip(..
 ```
 
 - A tooltip is drawn as a view of its own and inherits nothing, so its look sets the font.
+
+Added in extract-4 (each app's look holds the numbers its code had inline):
+
+```rust
+// toast.rs: the floating pill a toast, a banner or a selection bar sits in
+pub struct ToastLook { gap, radius, border_w, pad_y, pad_l, pad_r, text, paint, shadow /* Token: elevation.toast */ }
+Toast::new()                         // Styled + ParentElement + InteractiveElement (.occlude())
+
+// states.rs
+pub struct StatesLook { pub ghost: GhostLook, pub message: MessageLook, pub notice: NoticeLook }
+pub struct GhostLook { bg, max_radius }          // radius = min(h / 2, max_radius)
+pub struct MessageLook { pad_top, badge, badge_bg, glyph, glyph_color, title_gap, title_text, title_weight,
+                         title_fg, detail_gap, detail_max_w, detail_text, detail_line, detail_fg, actions_gap }
+pub struct NoticeLook { pad_y, text, fg }
+Ghost::new(w_pt, h_pt)               // a loading placeholder; `.rounded_full()` at the call site wins
+Message::new(icon, title, detail).actions(Option<AnyElement>)   // disc + glyph, title, sentence (if any), actions
+Notice::new(text)                    // one quiet centred line
+
+// popover.rs
+pub struct ContextMenuLook { width, margin /* from the window's edge */, text, fg /* over the panel's */ }
+ContextMenu::new(position: Point<Pixels>, max_h: Pixels)   // a bounded PopoverPanel, anchored, deferred
+    .priority(n)                     // default CONTEXT_MENU_PRIORITY = 2
+
+// modal.rs
+pub struct ModalLook { scrim: Slot<Hsla> /* Token: palette.scrim */, radius, border_w, paint, shadow /* Token: elevation.modal */ }
+Scrim::new(id)                       // absolute, inset 0, the scrim colour; takes clicks and children
+ModalPanel::new()                    // occludes; size and layout are the call site's
+
+// motion.rs
+pub enum Easing { Linear, EaseInOut, EaseOutQuint, BounceInOut }   // GPUI's curves, named
+pub struct AppearLook { duration_ms: Slot<u32>, rise, easing: Slot<Easing> }
+pub struct BreatheLook { period_ms: Slot<u32>, low, high, easing }
+Appear::new(id, element)             // rises `rise` points into place as it fades in, once per id
+Breathe::new(id, element)            // in a plain div, opacity low..high, repeating
+```
+
+- `Elevation` gains `modal` (both apps set their modal's shadow there).
+- Where things float stays the apps' layout: the toast's bottom offset and centring row,
+  the modal's position and what closes it (each app's scrim keeps its own element tree:
+  Flint's is a non-occluding sibling under the sheet, Markify's the occluding parent).
+- A context menu's entries (and their handler types) stay the apps'; the component is the
+  panel and its placement.
+- `Appear` and `Breathe` are `RenderOnce` wrappers, because the look is read at render
+  (wrappers have no `cx`); the animation's id sits inside their type's id scope, which is
+  stable from frame to frame.
 - `from_tokens` for each is a neutral default derived from the tokens (for example the
   switch is as tall as a line of body text). Flint and Markify set every field, so their
   pixels don't depend on these defaults.
@@ -235,7 +280,9 @@ tooltip(text) -> impl Fn(&mut Window, &mut App) -> AnyView   // for `.tooltip(..
    off). No pixel change.
 3. Move one widget family per step, behind app wrappers with unchanged signatures: buttons
    (primary, quiet, pill, outline, text_action, row_action), then popover parts, then toggle and
-   key hint, then tooltip and icon button. Each step is checked by the baseline render diff
+   key hint, then tooltip and icon button (extract-1 to 3); then Markify's transport glyphs,
+   the toast, the in-between states, the context menu, the modal and the motion helpers
+   (extract-4). Each step is checked by the baseline render diff
    plus clippy and tests in all three workspaces. Hover states are checked with dev `mouse:`
    steps (Markify) where possible.
 4. gpui-kit projection is turned on in its own step, as an intended, visible change.
