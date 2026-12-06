@@ -167,10 +167,13 @@ impl Render for Caret {
                 let line = geometry.cursor_bounds();
                 let height = window.text_style().font_size.to_pixels(window.rem_size()).min(geometry.line_height());
                 let width = crate::px(CARET_WIDTH);
-                // Just before the glyph boundary, so it never covers the
-                // next letter (the placeholder's first one, on an empty
-                // field), and centred on the line
-                let origin = point(line.left() + line.size.width / 2. - width, line.center().y - height / 2.);
+                // Beside the glyph boundary rather than on it, so it never
+                // covers a letter: after the one before it, or at the very
+                // start (where the placeholder sits too) before the first.
+                // Centred on the line.
+                let boundary = line.left() + line.size.width / 2.;
+                let left = if state.cursor() == 0 { boundary - width } else { boundary };
+                let origin = point(left, line.center().y - height / 2.);
                 window.paint_quad(fill(snap(Bounds::new(origin, size(width, height)), window.scale_factor()), c(ACCENT)));
             },
         )
