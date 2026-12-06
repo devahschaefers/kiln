@@ -37,10 +37,6 @@ pub struct Card {
 
 pub const CARD_GROUP: &str = "card";
 
-/// The queue glyphs in a compact card's hover strip (the artist page's
-/// liked songs); the grid and tiles use a row's glyph
-#[allow(dead_code)]
-const CARD_GLYPH: f32 = 14.;
 /// A grid card's queue glyph buttons: as tall as the subtitle line and the
 /// card padding under it allow, around a row's glyph
 const GRID_ICON: f32 = 30.;
