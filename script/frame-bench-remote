@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Time Markify's frames on lemonstuff (Linux, headless): build <git-ref> in
+# release there, run the fixture app with MARKIFY_FRAME_STATS=1 and
+# MARKIFY_OPEN=<steps>,quit, and print the frame-stats / scrollbench lines.
+#
+#   script/frame-bench-remote <git-ref> <steps> [VAR=value…]
+#
+# e.g. script/frame-bench-remote scroll-perf liked,scrollbench MARKIFY_FIXTURE_BIG=3000
+# The ref must be pushed. Opens no window on this Mac. See docs/performance.md.
+set -euo pipefail
+HOST=${MARKIFY_RENDER_HOST:-lemonstuff}
+if [[ $# -lt 2 ]]; then
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' >&2
+    exit 2
+fi
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+args=$(printf '%q ' "$@")
+exec ssh -o BatchMode=yes -o ServerAliveInterval=30 "$HOST" "RENDER_VK=${RENDER_VK:-lavapipe} bash -s -- $args" <"$here/linux-render/bench.sh"

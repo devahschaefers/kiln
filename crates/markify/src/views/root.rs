@@ -27,6 +27,7 @@ pub const PAGE_X: f32 = 40.;
 
 impl Render for MarkifyApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::frame_stats::render_started();
         self.viewport = window.viewport_size();
         self.drop_hidden_focus(window, cx);
         if self.dev_open.is_some() {
@@ -198,6 +199,7 @@ impl Render for MarkifyApp {
             })
             .children(menu)
             .children(palette)
+            .children(crate::frame_stats::probe())
     }
 }
 

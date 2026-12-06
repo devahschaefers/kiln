@@ -16,7 +16,9 @@
 //!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
 //!   the real key dispatcher), `recents:seed` (both search pages' Recent
 //!   filled from the library), `pointer:<x>/<y>` (the mouse rests there, in
-//!   points, for hover), `wait:<ms>`.
+//!   points, for hover), `wait:<ms>`, `scrollbench[:<pt per frame>]`
+//!   (scroll the page down and back, timing each frame: see
+//!   `frame_stats.rs`), `quit`.
 //! - `MARKIFY_SHOT=<file.png>` saves the window's frame once the screen is up
 //!   and its art has loaded, then quits (`--features screenshots`).
 //! - `MARKIFY_SHOT_NOW=1` shoots without waiting for the library or a
@@ -76,6 +78,12 @@ impl MarkifyApp {
             for step in steps {
                 let wait = if let Some(ms) = step.strip_prefix("wait:") {
                     ms.parse().unwrap_or(500)
+                } else if let Some(arg) = step.strip_prefix("scrollbench") {
+                    crate::frame_stats::scroll_bench(&this, arg.trim_start_matches(':'), cx).await;
+                    0
+                } else if step == "quit" {
+                    cx.update(|_, cx| cx.quit()).ok();
+                    return;
                 } else {
                     let step = step.clone();
                     this.update_in(cx, |this, window, cx| this.dev_step(&step, window, cx)).ok();

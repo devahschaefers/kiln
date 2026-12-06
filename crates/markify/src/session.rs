@@ -25,6 +25,9 @@
 //! * `MARKIFY_FIXTURE_LONG=1`: the worst cases for layout: the second
 //!   playlist's name runs 200 characters, the first saved album runs four
 //!   hours with long titles and four artists per song
+//! * `MARKIFY_FIXTURE_BIG=<n>`: Liked Songs and the first playlist hold `n`
+//!   songs each, and there are `n / 4` saved albums and `n / 20` playlists
+//!   (copies), for measuring long lists (see docs/performance.md)
 //! * `MARKIFY_FIXTURE_PLAYBACK=setup`: no playback engine is set up
 //! * `MARKIFY_FIXTURE_MIRROR=1` (screenshot builds): the UI reads a
 //!   throwaway library mirror that syncs from the library's fake Spotify
@@ -113,6 +116,7 @@ pub fn start() -> Start {
             fail_part: env_set("MARKIFY_FIXTURE_FAIL_PART"),
             empty: env_set("MARKIFY_FIXTURE_EMPTY").is_some(),
             long: env_set("MARKIFY_FIXTURE_LONG").is_some(),
+            big: env_set("MARKIFY_FIXTURE_BIG").and_then(|v| v.parse().ok()),
         };
         let source: Arc<dyn Source> = if staged.is_plain() { staged.inner } else { Arc::new(staged) };
         let (source, mirror) = fixture_mirror(source);
@@ -614,6 +618,8 @@ struct Staged {
     fail_part: Option<String>,
     empty: bool,
     long: bool,
+    /// Liked Songs and the first playlist hold this many songs
+    big: Option<usize>,
 }
 
 /// Stretch `s` with more words until it's `n` characters
@@ -631,7 +637,41 @@ fn stretched(s: &str, n: usize) -> String {
 
 impl Staged {
     fn is_plain(&self) -> bool {
-        self.delay.is_none() && self.page_delay.is_none() && self.fail.is_none() && self.fail_part.is_none() && !self.empty && !self.long
+        self.delay.is_none() && self.page_delay.is_none() && self.fail.is_none() && self.fail_part.is_none() && !self.empty && !self.long && self.big.is_none()
+    }
+
+    /// `MARKIFY_FIXTURE_BIG`: is this the first playlist (or Liked Songs)?
+    fn is_big(&self, uri: &str) -> bool {
+        self.big.is_some()
+            && (uri == markify_core::model::LIKED_SONGS
+                || self.inner.playlists().ok().and_then(|p| p.first().map(|p| p.uri == uri)).unwrap_or(false))
+    }
+
+    /// At least `n` items: `list` and then copies of it, `rename`d apart
+    fn big_copies<T: Clone>(list: Vec<T>, n: usize, rename: impl Fn(&mut T, usize)) -> Vec<T> {
+        let mut out = list.clone();
+        let mut k = 0;
+        while out.len() < n && !list.is_empty() {
+            let mut item = list[k % list.len()].clone();
+            rename(&mut item, k);
+            out.push(item);
+            k += 1;
+        }
+        out
+    }
+
+    /// `n` songs made from `base` over and over, each with its own uri
+    fn big_tracks(base: &[Track], n: usize) -> Vec<Track> {
+        if base.is_empty() {
+            return Vec::new();
+        }
+        (0..n)
+            .map(|k| {
+                let mut t = base[k % base.len()].clone();
+                t.uri = format!("{}:big{k}", t.uri);
+                t
+            })
+            .collect()
     }
 
     /// The playlist and album `MARKIFY_FIXTURE_LONG` stretches
@@ -729,12 +769,21 @@ impl Source for Staged {
     fn playlists(&self) -> anyhow::Result<Vec<markify_core::Playlist>> {
         let mut list = self.list(|| self.inner.playlists())?;
         list.iter_mut().for_each(|p| self.stretch_playlist(p));
+        if let (Some(n), Some(first)) = (self.big, list.first_mut()) {
+            first.track_count = n as u32;
+        }
+        if let Some(n) = self.big {
+            list = Self::big_copies(list, n / 20, |p, k| p.uri = format!("{}:big{k}", p.uri));
+        }
         Ok(list)
     }
     fn saved_albums(&self) -> anyhow::Result<Vec<markify_core::Album>> {
         self.part("albums")?;
         let mut list = self.list(|| self.inner.saved_albums())?;
         list.iter_mut().for_each(|a| self.stretch_album(a));
+        if let Some(n) = self.big {
+            list = Self::big_copies(list, n / 4, |a, k| a.uri = format!("{}:big{k}", a.uri));
+        }
         Ok(list)
     }
     fn followed_artists(&self) -> anyhow::Result<Vec<markify_core::Artist>> {
@@ -746,8 +795,15 @@ impl Source for Staged {
     }
     fn playlist(&self, uri: &str) -> anyhow::Result<markify_core::Playlist> {
         self.stage_page()?;
-        let mut p = self.inner.playlist(uri)?;
+        // A copy of a playlist (`MARKIFY_FIXTURE_BIG`) opens as the playlist
+        let base = uri.split_once(":big").map_or(uri, |(base, _)| base);
+        let mut p = self.inner.playlist(base)?;
+        p.uri = uri.to_string();
         self.stretch_playlist(&mut p);
+        if let Some(n) = self.big.filter(|_| self.is_big(uri)) {
+            p.tracks = Self::big_tracks(&p.tracks, n);
+            p.track_count = n as u32;
+        }
         if self.empty {
             p.tracks.clear();
             p.track_count = 0;
@@ -756,7 +812,9 @@ impl Source for Staged {
     }
     fn album(&self, uri: &str) -> anyhow::Result<markify_core::Album> {
         self.stage_page()?;
-        let mut a = self.inner.album(uri)?;
+        let base = uri.split_once(":big").map_or(uri, |(base, _)| base);
+        let mut a = self.inner.album(base)?;
+        a.uri = uri.to_string();
         self.stretch_album(&mut a);
         Ok(a)
     }
@@ -775,6 +833,10 @@ impl Source for Staged {
         self.stage()?;
         if self.empty {
             return Ok((0, Vec::new()));
+        }
+        if let Some(n) = self.big {
+            let all = Self::big_tracks(&self.inner.playlist(markify_core::model::LIKED_SONGS)?.tracks, n);
+            return Ok((n, all.into_iter().take(limit).collect()));
         }
         self.inner.liked_preview(limit)
     }
