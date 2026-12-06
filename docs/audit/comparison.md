@@ -48,3 +48,35 @@ Full texts: Opus in docs/audit/opus-api-review.md; Neon in its T3 child thread "
 - Neon only: RootPlugin calls `set_rem_size(theme.font_size)` and paints root bg/fg/font every frame (gpui-component root.rs:711-726) → projecting font_size ≠16 rescales all rems; precedence inversion between typed knobs and Styled (wrapper `.h()` beats call-site `.height()`); `StyleRefinement` inline ≈700 B per builder → Box it; disabled buttons must still attach `.hover(|s| s)` (gpui-component button.rs:751-757 hover-cache quirk); Toggle thumb uses INK → black thumb on a light theme; missing roles (success, on_danger, focus_ring, disabled); private Global newtype so nobody bypasses re-projection; feature-gate the gpui_component projection.
 - Opus only: RenderOnce wraps each component in `window.with_id(type_name)` (view.rs:511-521) → element ids inside change (breaks id-based lookups/tools, not pixels); placeholder colour = muted_foreground so projection changes placeholders too; ThemeRegistry observer calls Theme::change again later; fonts should be inherited not set by components (Slot::Inherit), only separately-rooted trees (tooltips) set font; `Slot<T>{Token, Inherit, Set}` look fields resolved against tokens at render (makes "a third app that only sets tokens" work); counted 200/156/75 c() + 43 ca() + 21 veil(); "Ubuntu font" claim irrelevant (neither app uses gpui-component widgets).
 - Verdict: near-identical core diagnosis (strong agreement = high confidence). Neon slightly more original runtime catches (rem_size, hover cache, toggle thumb) and nicer clickable citations; Opus slightly more precise on pixel-identity mechanics (Slot::Inherit, id scoping, placeholder) and more compact. Both accurate on every claim the lead spot-checked so far. Neon ~1.5x longer.
+
+## Task 4: kiln-net and kiln-sqlite design (2026-12-06)
+
+Same brief (docs/audit/task-net.md), run independently on the Mac, read-only. Reports: neon-net.md (7,266 words), opus-net.md (6,819 words).
+
+**Agreement.** Both found the same stacks: ureq 3 for simple GETs in both apps, Flint's async reqwest for Gmail, librespot's hyper for Spotify, and rusqlite 0.41 bundled with WAL, a 5 s busy_timeout, foreign keys on and a 64 MB journal limit. Both flagged the same two pragma and migration differences: Flint uses synchronous=FULL and Markify NORMAL, and Flint marks migrations with user_version while Markify uses a schema_migrations table. Both proposed nearly the same shape for both crates, and both put secrets and the outbox on top of them.
+
+**Differences in the design.**
+- Neon put the URL byte cache (Flint images.rs plus Markify artwork.rs) and a reqwest feature into phase 1.
+- Opus deferred the URL cache to a phase 2 with its own design review, and kept kiln-net ureq-only so it adds no TLS stack.
+- Opus's migration plan is more operational. Each step lists its concrete risks:
+  - Flint's FULL durability silently becoming NORMAL;
+  - Flint's migration transaction going from DEFERRED to IMMEDIATE;
+  - Flint counting retries where the policy counts tries;
+  - error text that Markify's text matching depends on;
+  - ureq's status-as-error default letting soloist write an HTML error page to download.tar.gz.
+- Opus also specified exactly how the outbox DDL stays byte-identical.
+
+**Bugs, spot-checked by the lead.**
+- **Opus only.**
+  - B1 (confirmed by reading `live_source.rs:510-547`): spclient errors read "HTTP 403", which `status_code()` never parses, so they fall through to `SourceError::Network` and get retried.
+  - B2 (confirmed by reading Flint `secrets.rs:66-70,133-165`): a keychain error makes `seal` store the Google refresh token as `plain:<token>` in SQLite, and the unavailable key is cached for the rest of the process. Neon described the `plain:` fallback but didn't call it a bug.
+  - Also: B4, a locked keychain fails outbox ops permanently; B7, no timeout on librespot HTTP; B8, a possible double send on a 5xx.
+- **Neon only.**
+  - Artwork stores fetched bytes to disk before validating them (confirmed in `artwork.rs:221-231,318-322`). A body cut off at MAX_IMAGE, or a 200 HTML page, stays cached.
+  - Silent `.take(MAX)` truncation in four places.
+  - The OAuth 401 refresh can stampede.
+  - The scheduler never restarts a failed backfill.
+  - An outbox crash gap between two transactions.
+- **Both.** Retry-After ignored (flint#3), the lyrics NOT_FOUND bug, pathfinder's non-atomic write, the lyrics tmp race, and Markify's 401 retry reusing the same token.
+
+**Verdict.** Close on inventory and API. Opus's plan is the one to build from: risks attached to each step, a more conservative scope, and it found the security-relevant B2. Neon again found more distinct runtime bugs in caching and concurrency. The pattern from Tasks 1 to 3 holds: Neon is broader at bug-hunting, Opus is more precise and better at engineering the migration.
