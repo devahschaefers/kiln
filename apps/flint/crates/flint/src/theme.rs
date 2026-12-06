@@ -85,6 +85,7 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 /// the looks of the widgets kiln-ui draws for Flint. Installed once in main.
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
+    use kiln_ui::{ButtonLook, ButtonLooks};
     let palette = Palette {
         surface: h(BG),
         raised: h(PANEL),
@@ -130,5 +131,28 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         popover: ShadowSpec { color: shade, x: 0., y: 16., blur: 48., spread: 0. },
         toast: ShadowSpec { color: shade, x: 0., y: 6., blur: 20., spread: 0. },
     };
+
+    // The button family (widgets.rs wrappers), each look today's values exactly.
+    // A variant no widget uses keeps the token-derived look.
+    let buttons = ButtonLooks {
+        // primary_button ("Send", "Add account")
+        primary: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON)),
+            min_w: Slot::Set(76.),
+            pad_x: Slot::Set(18.),
+            radius: Slot::Set(8.),
+            text: Slot::Set(13.5),
+            weight: Slot::Set(FontWeight::SEMIBOLD),
+            no_shrink: Slot::Set(true),
+            center: Slot::Set(true),
+            rest: Paint { bg: Slot::Set(h(ACCENT)), fg: Slot::Set(h(ON_ACCENT)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(ACCENT_HOVER)), ..Paint::INHERIT },
+            // Disabled reads as a plain grey button, not a dimmed blue one
+            disabled: Disabled::Paint(Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(LABEL)), ..Paint::INHERIT }),
+            ..ButtonLook::INHERIT
+        },
+        ..ButtonLooks::from_tokens(&t)
+    };
+    t.set_look(buttons);
     t
 }

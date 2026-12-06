@@ -9,6 +9,7 @@ use crate::theme::*;
 use crate::zoom::px;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use kiln_ui::{Button, ButtonVariant};
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Initials disc: the one ornament in the language, in a person's color
@@ -206,25 +207,9 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, on_click: OnClick) -> Stateful
 }
 
 /// Primary accent button ("Send", "Add account")
-pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .h(px(BUTTON))
-        .min_w(px(76.))
-        .rounded(px(8.))
-        .px(px(18.))
-        .text_size(px(13.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        // Disabled reads as a plain grey button, not a dimmed blue one
-        .when(!enabled, |d| d.bg(c(LINE_STRONG)).text_color(c(LABEL)))
-        .when(enabled, |d| {
-            d.bg(c(ACCENT)).text_color(c(ON_ACCENT)).cursor_pointer().hover(|s| s.bg(c(ACCENT_HOVER))).on_click(on_click)
-        })
-        .child(label.into())
+/// (Its look is `ButtonLooks::primary` in the theme's `kiln_theme()`.)
+pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Button {
+    Button::new(id, label).variant(ButtonVariant::Primary).disabled(!enabled).on_click(on_click)
 }
 
 /// A secondary button that reads as one at rest, with a hairline outline.
