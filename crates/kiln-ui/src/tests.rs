@@ -120,6 +120,55 @@ fn install_then_read_and_update() {
     });
 }
 
+/// What gpui-kit's own widgets read once projection is on (theme-api §2):
+/// gpui-base's input resolves its placeholder, caret and selection from the
+/// Base tokens, which `sync_base` builds from gpui-component's theme
+#[test]
+fn projection_reaches_gpui_base_through_the_component_theme() {
+    use gpui_kit::base::input::InputEditorStyle;
+    use gpui_kit::base::{Theme as BaseTheme, ThemeAppearance};
+    use gpui_kit::component::Theme as KitTheme;
+    let cx = TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        // Projection off (the default): gpui-kit keeps its own light theme
+        install(Theme::dark(), cx);
+        assert!(!KitTheme::global(cx).is_dark());
+        assert_eq!(BaseTheme::global(cx).appearance, ThemeAppearance::Light);
+
+        let mut theme = Theme::dark();
+        theme.fonts.ui = "Probe Sans".into();
+        let p = theme.palette;
+        install_with(theme, InstallOptions { project_gpui_kit: ProjectGpuiKit::Yes }, cx);
+        let kit = KitTheme::global(cx);
+        assert!(kit.is_dark());
+        assert_eq!(kit.font_family.as_ref(), "Probe Sans");
+        assert_eq!(kit.font_size, px(16.), "the root's rem size stays gpui-kit's");
+        let base = BaseTheme::global(cx);
+        assert_eq!(base.appearance, ThemeAppearance::Dark);
+        let t = &base.tokens.colors;
+        assert_eq!((t.foreground, t.muted_foreground, t.accent, t.border), (p.fg, p.fg_muted, p.accent, p.border));
+        assert_eq!((t.background, t.surface, t.selection), (p.surface, p.overlay, p.selection));
+        // An input nothing styles: caret in the foreground, placeholder in
+        // fg_muted, selection the accent at 0.4
+        let input = InputEditorStyle::default().resolved(&base.tokens);
+        assert_eq!(input.caret, p.fg);
+        assert_eq!(input.muted_foreground, p.fg_muted);
+        assert_eq!(input.selection, hsla(p.accent.h, p.accent.s, p.accent.l, 0.4));
+        assert!(base.cursor_blink.interval().is_some(), "carets blink by default");
+
+        // update_theme re-projects
+        update_theme(cx, |t| {
+            t.palette.fg = hsla(0., 0., 0.5, 1.);
+            t.motion.caret_blink = false;
+        });
+        let base = BaseTheme::global(cx);
+        assert_eq!(base.tokens.colors.foreground, hsla(0., 0., 0.5, 1.));
+        assert_eq!(base.cursor_blink.interval(), None, "a steady caret");
+        assert_eq!(KitTheme::global(cx).font_size, px(16.));
+    });
+}
+
 #[test]
 #[cfg(debug_assertions)]
 #[should_panic(expected = "before kiln_ui::install")]
