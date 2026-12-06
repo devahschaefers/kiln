@@ -222,14 +222,15 @@ macro_rules! forward_styled_parent {
 /// what's behind it (a menu's backdrop).
 pub struct PopoverPanel {
     base: Div,
-    width: f32,
+    /// `None`: no width set, so the panel sizes to its entries
+    width: Option<f32>,
     max_h: Option<Pixels>,
 }
 
 impl PopoverPanel {
     /// A panel `width` points wide (unzoomed)
     pub fn new(width: f32) -> Self {
-        Self { base: div().occlude(), width, max_h: None }
+        Self { base: div().occlude(), width: Some(width), max_h: None }
     }
 
     /// Scroll (vertically only) rather than grow past `max_h`, so a panel
@@ -240,8 +241,11 @@ impl PopoverPanel {
         self
     }
 
-    fn look_style(look: &PanelLook, width: f32, max_h: Option<Pixels>) -> StyleRefinement {
-        let mut s = Refinement::default().w(px(width));
+    fn look_style(look: &PanelLook, width: Option<f32>, max_h: Option<Pixels>) -> StyleRefinement {
+        let mut s = Refinement::default();
+        if let Some(w) = width {
+            s = s.w(px(w));
+        }
         if let Some(y) = look.pad_y.value() {
             s = s.py(px(y));
         }
@@ -511,7 +515,10 @@ pub struct ContextMenu {
 impl ContextMenu {
     /// A menu at `position` (window coordinates) that scrolls past `max_h`
     pub fn new(position: Point<Pixels>, max_h: Pixels) -> Self {
-        Self { panel: PopoverPanel::new(0.).bounded(max_h), position, priority: CONTEXT_MENU_PRIORITY }
+        // No width until the look gives one: `width: Inherit` sets none, so
+        // the menu sizes to its entries
+        let panel = PopoverPanel { width: None, ..PopoverPanel::new(0.) }.bounded(max_h);
+        Self { panel, position, priority: CONTEXT_MENU_PRIORITY }
     }
 
     /// The deferred draw's priority (default [`CONTEXT_MENU_PRIORITY`])
@@ -525,9 +532,7 @@ impl RenderOnce for ContextMenu {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = ContextMenuLook::resolve(&cx.kiln_theme());
         let ContextMenu { mut panel, position, priority } = self;
-        if let Some(w) = look.width.value() {
-            panel.width = w;
-        }
+        panel.width = look.width.value();
         under(look.style(), panel.base.style());
         let mut anchor = anchored().position(position);
         if let Some(m) = look.margin.value() {
@@ -625,12 +630,23 @@ mod tests {
     }
 
     #[test]
+    fn a_context_menu_with_an_inherit_width_sets_none() {
+        let panel = PopoverLook::INHERIT.panel;
+        let menu = ContextMenu::new(Default::default(), gpui_kit::px(100.));
+        assert_eq!(menu.panel.width, None, "no width before the look");
+        let s = PopoverPanel::look_style(&panel, menu.panel.width, None);
+        assert_eq!(s.size.width, None, "Inherit: sized by its entries, not zero");
+        let s = PopoverPanel::look_style(&panel, Some(190.), None);
+        assert!(s.size.width.is_some(), "Set: the look's width");
+    }
+
+    #[test]
     fn a_bounded_panel_scrolls_on_one_axis_only() {
         let look = PopoverLook::from_tokens(&Theme::dark()).panel;
-        let open = PopoverPanel::look_style(&look, 200., None);
+        let open = PopoverPanel::look_style(&look, Some(200.), None);
         assert_eq!(open.overflow.y, None);
         assert_eq!(open.max_size.height, None);
-        let bounded = PopoverPanel::look_style(&look, 200., Some(gpui_kit::px(90.)));
+        let bounded = PopoverPanel::look_style(&look, Some(200.), Some(gpui_kit::px(90.)));
         assert_eq!(bounded.overflow.y, Some(Overflow::Scroll));
         assert_eq!(bounded.restrict_scroll_to_axis, Some(true));
         assert!(bounded.max_size.height.is_some());

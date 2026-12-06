@@ -84,11 +84,12 @@ pub struct ButtonLook {
     pub no_shrink: Slot<bool>,    // Set(true): flex_none
     pub center: Slot<bool>,       // Set(true): justify_center
     pub nowrap: Slot<bool>,       // Set(true): whitespace_nowrap
-    pub cursor: Slot<CursorStyle>, // Token: the pointing hand; Inherit: none (a control with nothing to act on)
+    pub cursor: Slot<CursorStyle>, // Token: the pointing hand (INHERIT keeps it); Inherit: none (no_cursor())
     pub rest: Paint, pub hover: Paint, pub active: Paint, pub disabled: Disabled,
     pub shadow: Slot<ShadowSpec>,
 }
-impl ButtonLook { pub const INHERIT: ButtonLook; pub const TOKEN: ButtonLook; pub fn or_token(&self, &ButtonLook) -> ButtonLook; }
+impl ButtonLook { pub const INHERIT: ButtonLook /* cursor: Token */; pub const TOKEN: ButtonLook;
+                  pub const fn no_cursor(self) -> ButtonLook; pub fn or_token(&self, &ButtonLook) -> ButtonLook; }
 pub trait Look: Clone + Send + Sync + 'static { fn from_tokens(t: &Theme) -> Self; }
 pub struct ButtonLooks { pub primary: ButtonLook, pub secondary: ButtonLook, pub ghost: ButtonLook, pub outline: ButtonLook, pub danger: ButtonLook }
 impl Theme { pub fn set_look<L: Look>(&mut self, l: L); pub fn look<L: Look>(&self) -> Arc<L>; } // fallback: L::from_tokens
@@ -147,9 +148,12 @@ impl Button {   // inherent methods shadow the trait ones: they merge, never ass
   `.hover` from wrapper or call site) gets no hover style at all, as a plain div has; with
   `cursor: Inherit` too, it is a control with nothing to act on that still takes its
   click (Markify's `inert_button`). Unlike `.disabled(true)`, its `on_click` runs.
-- `cursor` is a look field like any other, so an app look built from
-  `ButtonLook::INHERIT` sets `cursor: Slot::Token` to keep the pointer (both apps' theme
-  tests check every look but the inert ones does).
+- `cursor` is a look field like any other, but `ButtonLook::INHERIT` leaves it at `Token`,
+  so an app look built from `..ButtonLook::INHERIT` keeps the pointer without saying so.
+  Dropping it is explicit: `look.no_cursor()` (`cursor: Inherit`, which sets no cursor at
+  all, so whatever is under the button shows). Markify's inert transport looks are the
+  only ones that do. Both apps' theme tests check that every look has the pointer, except
+  the inert ones, which must not.
 - `Styled` sets the resting look; `.hover` / `.active` / ... set states. Wrappers can't beat
   call sites, because there is only one channel.
 - An SVG glyph inside a component gets its colour from `Paint::icon` through
@@ -243,7 +247,8 @@ Notice::new(text)                    // one quiet centred line
 
 // popover.rs
 pub struct ContextMenuLook { width, margin /* from the window's edge */, text, fg /* over the panel's */ }
-ContextMenu::new(position: Point<Pixels>, max_h: Pixels)   // a bounded PopoverPanel, anchored, deferred
+ContextMenu::new(position: Point<Pixels>, max_h: Pixels)   // a bounded PopoverPanel, anchored, deferred;
+                                     // `width: Inherit` sets no width (sized by its entries)
     .priority(n)                     // default CONTEXT_MENU_PRIORITY = 2
 
 // modal.rs
@@ -269,8 +274,10 @@ Breathe::new(id, element)            // in a plain div, opacity low..high, repea
   (wrappers have no `cx`); the animation's id sits inside their type's id scope, which is
   stable from frame to frame.
 - `from_tokens` for each is a neutral default derived from the tokens (for example the
-  switch is as tall as a line of body text). Flint and Markify set every field, so their
-  pixels don't depend on these defaults.
+  switch is as tall as a line of body text). Flint and Markify set every field they
+  render, so their pixels don't depend on these defaults. (Parts an app never renders
+  keep `from_tokens`: Flint's `StatesLook` ghost and message, Markify's `notice`, and the
+  `ButtonLooks` variants no wrapper uses.)
 
 ## 5. Migration (pixels unchanged)
 1. Done in extract-1: `kiln_ui::zoom` owns the one zoom atomic, and both apps re-export it.
