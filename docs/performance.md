@@ -55,13 +55,16 @@ lemonstuff, main thread CPU per frame:
 
 | | before (`scroll-perf-baseline`) | after (`scroll-perf`) |
 |---|---|---|
-| Scrolling Liked Songs, p50 / p95 / max | 200 / 279–319 / 355–362 ms | 8.3 / 12.8 / 15–23 ms |
-| Playing from it, idle on the page | frames back to back at 155–175 ms (the main thread never rests) | 5–7 ms a frame |
+| Scrolling Liked Songs, p50 / p95 / max, on main at `b7abad2` (rows carry links) | 290–305 ms a frame; the 300-frame bench didn't finish in 5 minutes | 11.0 / 13.7 / 14.6 ms |
+| The same on main at `e3780ac` (before the links) | 200 / 279–319 / 355–362 ms | 8.3 / 12.8 / 15–23 ms |
+| Playing from Liked Songs, idle on the page (`b7abad2`) | frames back to back at 270–310 ms: the main thread never rests | 5.5–5.9 ms a frame |
 | Scrolling the default fixture (120 songs) | 22 ms | 6–9 ms |
 | Scrolling 3,000 songs | 452 ms | 6.6 ms |
 
-Before, a frame cost about 0.14 ms per song on the page, plus about 50 µs per playlist in
-the sidebar. After, it doesn't grow with either.
+Before, a frame cost about 0.14 ms per song on the page (more since the rows' artist and
+album names became links: each link line adds a hitbox and three window mouse listeners),
+plus about 50 µs per playlist in the sidebar. After, it doesn't grow with either: only the
+rows on screen and 200 pt around them are built, links and all.
 
 ### Causes, by impact
 
@@ -73,7 +76,7 @@ the sidebar. After, it doesn't grow with either.
    `page_frame` stands in one spacer for each run of the others, as tall as they are. The
    page keeps its height, the scroll bar and offsets don't change, and the look is
    pixel-identical (checked against the baseline with `shot-remote`, at the top and at
-   row 600). A jump made during layout (the bar's title revealing a row, j/k) is planned
+   row 600). Albums and an artist's liked songs page use it too. A jump made during layout (the bar's title revealing a row, j/k) is planned
    for, and if layout still moves the view past the rows built, the frame asks for
    another one.
 2. **The playing row's level bars redraw the window on every display frame.** Their
