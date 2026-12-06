@@ -74,3 +74,26 @@ Each step: build agent (Opus) in a worktree under ~/Dev/.worktrees/Kiln/<step> �
 - ~/.worktrees and ~/.cache are symlinks to /mnt/hdd (spinning) — contrary to the brief. Use ~/Dev/Kiln, ~/Dev/.worktrees/Kiln/<branch>, ~/.local/share/kiln-render for everything. Check `readlink -f`.
 - 12 cores / 16 GB: at most ~2 concurrent cargo builds of a GPUI app. Use separate CARGO_TARGET_DIR per worktree on NVMe or a shared one per app (~/Dev/.kiln-target/<app>) to reuse builds.
 - ~/Dev/markify and ~/Dev/Flint exist there (other agents' checkouts; don't touch). Markify's render tooling installed at ~/.local/share/markify-render (shared queue — DON'T use it; make a private copy with its own display e.g. :97 and lock).
+
+## Revised after owner review (2026-12-05): two "per app" items move to shared
+
+The audits marked these app-specific because only Flint has them today. The owner disagreed,
+rightly, so they are now shared, extracted late:
+
+- **Secrets** → `kiln-core::secrets`:
+  - a `SecretStore` trait: get/set/delete; macOS Keychain; Linux Secret Service (Flint TODO
+    already wants it); a plain dev fallback.
+  - `Sealed` values: a random key held in the store, values sealed with it (AES-GCM for new
+    data).
+  - Flint keeps its OSCrypt v10 format only as a compatibility codec for its existing
+    database.
+  - Markify's Soloist key moves onto the trait. Check whether librespot's credentials cache can
+    be sealed through it.
+- **Optimistic updates** → `kiln-core::outbox` + `kiln-ui::optimistic`, generalised from Flint:
+  - a durable intent queue in SQLite: attempts, backoff, a transient/permanent split,
+    coalescing (from `flint-core/src/outbox.rs`).
+  - an optimistic overlay: pending patches applied over the server snapshot, dropped once a
+    snapshot at or past the write's sequence arrives, rolled back with a toast on permanent
+    failure (from FlintApp `hidden`/`sweeps`/`list_seq`).
+  - The first second user is Markify's planned library writes (like, save, add to playlist;
+    Markify TODO), so design it against both.
