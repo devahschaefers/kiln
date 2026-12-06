@@ -29,6 +29,8 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ButtonLook {
     pub height: Slot<DensityTable>,
+    /// A fixed width (a square glyph button); most buttons size to their label
+    pub width: Slot<f32>,
     pub min_w: Slot<f32>,
     pub pad_x: Slot<f32>,
     /// Vertical margin (negative pulls a button into a tight row)
@@ -58,6 +60,7 @@ impl ButtonLook {
     /// from (`ButtonLook { height: Slot::Set(..), ..ButtonLook::INHERIT }`)
     pub const INHERIT: ButtonLook = ButtonLook {
         height: Slot::Inherit,
+        width: Slot::Inherit,
         min_w: Slot::Inherit,
         pad_x: Slot::Inherit,
         my: Slot::Inherit,
@@ -79,6 +82,7 @@ impl ButtonLook {
     /// Every field `Token`: the variant's token-derived look
     pub const TOKEN: ButtonLook = ButtonLook {
         height: Slot::Token,
+        width: Slot::Token,
         min_w: Slot::Token,
         pad_x: Slot::Token,
         my: Slot::Token,
@@ -108,6 +112,7 @@ impl ButtonLook {
         };
         ButtonLook {
             height: self.height.or_token(token.height),
+            width: self.width.or_token(token.width),
             min_w: self.min_w.or_token(token.min_w),
             pad_x: self.pad_x.or_token(token.pad_x),
             my: self.my.or_token(token.my),
@@ -131,6 +136,7 @@ impl ButtonLook {
     fn token_base(t: &Theme) -> ButtonLook {
         ButtonLook {
             height: Slot::Set(DensityTable::new(28., 32., 36.)),
+            width: Slot::Inherit,
             min_w: Slot::Inherit,
             pad_x: Slot::Set(t.space.md),
             my: Slot::Inherit,
@@ -408,6 +414,9 @@ impl Button {
         }
         if let Some(h) = look.height.value() {
             s = s.h(px(h.get(theme.density)));
+        }
+        if let Some(w) = look.width.value() {
+            s = s.w(px(w));
         }
         if let Some(w) = look.min_w.value() {
             s = s.min_w(px(w));

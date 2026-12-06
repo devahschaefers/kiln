@@ -77,8 +77,8 @@ pub enum Slot<T> { Token, Inherit, Set(T) }   // Token: derive from theme tokens
 pub struct Paint { pub bg: Slot<Hsla>, pub fg: Slot<Hsla>, pub border: Slot<Hsla>, pub icon: Slot<Hsla> }
 pub enum Disabled { Opacity(f32), Paint(Paint) }
 pub struct ButtonLook {
-    pub height: Slot<DensityTable>, pub min_w: Slot<f32>, pub pad_x: Slot<f32>, pub my: Slot<f32>,
-    pub radius: Slot<f32>, pub text: Slot<f32>, pub weight: Slot<FontWeight>,
+    pub height: Slot<DensityTable>, pub width: Slot<f32> /* a square glyph button */, pub min_w: Slot<f32>,
+    pub pad_x: Slot<f32>, pub my: Slot<f32>, pub radius: Slot<f32>, pub text: Slot<f32>, pub weight: Slot<FontWeight>,
     pub border_w: Slot<f32>,      // a hairline: device pixels, not zoomed (like GPUI's border_1)
     pub icon_size: Slot<f32>,     // the glyph added with Button::icon
     pub no_shrink: Slot<bool>,    // Set(true): flex_none

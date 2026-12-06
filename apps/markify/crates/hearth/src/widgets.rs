@@ -79,19 +79,6 @@ pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, acc
         .on_click(on_click)
 }
 
-/// A verb under the cursor; appears on row hover in place of the date
-/// (Its look is `HearthButtons::row_action` in the theme's `kiln_theme()`.)
-pub fn row_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent: bool, on_click: OnClick) -> Button {
-    Button::new(id, label)
-        .variant(ButtonVariant::Themed(|t| t.look::<HearthButtons>().row_action))
-        .when(accent, |b| b.text_color(c(ACCENT)))
-        // The row under it has its own click
-        .on_click(move |ev, window, cx| {
-            cx.stop_propagation();
-            on_click(ev, window, cx)
-        })
-}
-
 /// A popover panel that scrolls rather than running off a short window
 pub fn bounded_popover_panel(width: f32, max_height: Pixels) -> Stateful<Div> {
     popover_panel(width)
@@ -199,16 +186,10 @@ pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
 
 /// A secondary button that reads as one at rest, with a hairline outline.
 /// For the one action of a centred message ("Try again", "Search"), where a
-/// borderless [`quiet_button`] would read as a label.
+/// borderless `pill_button` would read as a label.
 /// (Its look is `ButtonLooks::outline` in the theme's `kiln_theme()`.)
 pub fn outline_button(id: impl Into<ElementId>, label: impl Into<SharedString>, on_click: OnClick) -> Button {
     Button::new(id, label).variant(ButtonVariant::Outline).on_click(on_click)
-}
-
-/// Quiet secondary button ("Save draft", "Cancel")
-/// (Its look is `ButtonLooks::secondary` in the theme's `kiln_theme()`.)
-pub fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Button {
-    Button::new(id, label).variant(ButtonVariant::Secondary).disabled(!enabled).on_click(on_click)
 }
 
 /// The pill shape used by the toast and the outbox banner
@@ -236,55 +217,26 @@ pub fn pill() -> Div {
         }])
 }
 
-pub fn pill_button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .flex()
-        .items_center()
-        .h(px(BUTTON_SMALL))
-        .rounded(px(7.))
-        .px(px(BUTTON_PAD))
-        .my(px(-4.))
-        .cursor_pointer()
-        .when(primary, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(ACCENT)))
-        .when(!primary, |d| d.text_color(c(QUIET)))
-        .hover(|s| s.bg(c(BUTTON_HOVER)).text_color(c(INK)))
+/// A text verb in a pill. `primary` lights it in the accent. (Its look is
+/// `ButtonLooks::ghost` in the theme's `kiln_theme()`.)
+pub fn pill_button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool, on_click: OnClick) -> Button {
+    Button::new(id, label)
+        .variant(ButtonVariant::Ghost)
+        .when(primary, |b| b.font_weight(FontWeight::SEMIBOLD).text_color(c(ACCENT)))
         .on_click(on_click)
-        .child(label.into())
 }
 
 /// A glyph in the pill (the selection bar's queue verbs), sized and
-/// grounded like `pill_button`. `primary` lights the glyph in the accent
-pub fn pill_icon_button(id: impl Into<ElementId>, icon: &'static str, primary: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .group(PILL_GLYPH_GROUP)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(PILL_ICON))
-        .rounded(px(8.))
-        .my(px(-4.))
-        .cursor_pointer()
-        .hover(|s| s.bg(c(BUTTON_HOVER)))
+/// grounded like `pill_button`. `primary` lights the glyph in the accent.
+/// (Its look is `HearthButtons::pill_icon` in the theme's `kiln_theme()`.)
+pub fn pill_icon_button(id: impl Into<ElementId>, icon: &'static str, primary: bool, on_click: OnClick) -> Button {
+    Button::bare(id)
+        .variant(ButtonVariant::Themed(|t| t.look::<HearthButtons>().pill_icon))
+        .icon(icon)
+        .when(primary, |b| b.icon_color(c(ACCENT)))
         .on_click(on_click)
-        // An svg takes no colour from its parent: the hover rides on the group
-        .child(
-            svg()
-                .path(icon)
-                .size(px(PILL_GLYPH))
-                .text_color(c(if primary { ACCENT } else { QUIET }))
-                .group_hover(PILL_GLYPH_GROUP, |s| s.text_color(c(INK))),
-        )
 }
 
-/// A `pill_icon_button`'s box (the hit target; it sets the pill's height)
-/// and the glyph inside it, a row glyph's size
-pub const PILL_ICON: f32 = 36.;
-pub const PILL_GLYPH: f32 = 18.;
-const PILL_GLYPH_GROUP: &str = "hearth-pill-glyph";
 
 /// Small in-flight marker (the CSS spinner's stand-in)
 pub fn spinner() -> Div {

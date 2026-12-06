@@ -20,6 +20,10 @@ pub const BUTTON: f32 = 34.;
 pub const BUTTON_SMALL: f32 = 30.;
 /// The filter / search / compose glyphs in the strip under the traffic lights
 pub const STRIP_BUTTON: f32 = 36.;
+/// A `pill_icon_button`'s box (the hit target; it sets the pill's height)
+/// and the glyph inside it, a row glyph's size
+pub const PILL_ICON: f32 = 36.;
+pub const PILL_GLYPH: f32 = 18.;
 /// Side padding of text actions; rows pull them out by this much so the word
 /// ends on the column edge
 pub const BUTTON_PAD: f32 = 10.;
@@ -145,6 +149,18 @@ pub fn kiln_theme() -> kiln_ui::Theme {
 
     // The button family (widgets.rs wrappers), each look today's values exactly.
     // A variant no widget uses keeps the token-derived look.
+    // pill_button ("Undo", "Set up"): a text verb in a pill; text size and
+    // weight from the pill around it
+    let pill = ButtonLook {
+        height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+        pad_x: Slot::Set(BUTTON_PAD),
+        my: Slot::Set(-4.),
+        radius: Slot::Set(7.),
+        no_shrink: Slot::Set(true),
+        rest: Paint { fg: Slot::Set(h(QUIET)), ..Paint::INHERIT },
+        hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
+        ..ButtonLook::INHERIT
+    };
     let buttons = ButtonLooks {
         // primary_button ("Send", "Add account")
         primary: ButtonLook {
@@ -162,49 +178,21 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             disabled: Disabled::Paint(Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(LABEL)), ..Paint::INHERIT }),
             ..ButtonLook::INHERIT
         },
-        // quiet_button ("Save draft", "Cancel")
-        secondary: ButtonLook {
-            height: Slot::Set(DensityTable::all(BUTTON)),
-            pad_x: Slot::Set(12.),
-            radius: Slot::Set(8.),
-            text: Slot::Set(13.5),
-            no_shrink: Slot::Set(true),
-            rest: Paint { fg: Slot::Set(h(DIM)), ..Paint::INHERIT },
-            hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(BODY)), ..Paint::INHERIT },
-            disabled: Disabled::Opacity(0.4),
-            ..ButtonLook::INHERIT
-        },
-        // pill_button's look (text size and weight from the pill around it).
-        // widgets.rs still draws pill_button itself: Markify's `with_key`
-        // (views/overlays.rs) takes it as a `Stateful<Div>`
-        ghost: ButtonLook {
-            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
-            pad_x: Slot::Set(BUTTON_PAD),
-            my: Slot::Set(-4.),
-            radius: Slot::Set(7.),
-            no_shrink: Slot::Set(true),
-            rest: Paint { fg: Slot::Set(h(QUIET)), ..Paint::INHERIT },
-            hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
-            ..ButtonLook::INHERIT
-        },
-        // outline_button ("Try again", "Search"): pill_button's shape, set
-        // apart at rest by a hairline; text size and weight inherited
+        ghost: pill,
+        // outline_button ("Try again", "Search"): the pill's button, wider,
+        // level, and set apart at rest by a hairline
         outline: ButtonLook {
-            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
             pad_x: Slot::Set(14.),
             my: Slot::Set(0.),
-            radius: Slot::Set(7.),
             border_w: Slot::Set(1.),
-            no_shrink: Slot::Set(true),
-            rest: Paint { fg: Slot::Set(h(BODY)), border: Slot::Set(h(LINE_STRONG)), ..Paint::INHERIT },
-            hover: Paint { bg: Slot::Set(h(BUTTON_HOVER)), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
-            ..ButtonLook::INHERIT
+            rest: Paint { fg: Slot::Set(h(BODY)), border: Slot::Set(h(LINE_STRONG)), ..pill.rest },
+            ..pill
         },
         ..ButtonLooks::from_tokens(&t)
     };
     t.set_look(buttons);
     t.set_look(HearthButtons {
-        // text_action ("Mark all done", "Done", "Pin")
+        // text_action ("Search your library", "Search Spotify")
         text_action: ButtonLook {
             height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
             pad_x: Slot::Set(BUTTON_PAD),
@@ -215,14 +203,19 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             hover: Paint { bg: Slot::Set(veil(HOVER).into()), fg: Slot::Set(h(INK)), ..Paint::INHERIT },
             ..ButtonLook::INHERIT
         },
-        // row_action: a verb that appears on row hover; text size and colour
-        // from the row unless the wrapper lights it
-        row_action: ButtonLook {
-            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
-            pad_x: Slot::Set(BUTTON_PAD),
-            radius: Slot::Set(7.),
-            hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(ACCENT)), ..Paint::INHERIT },
-            ..ButtonLook::INHERIT
+        // pill_icon_button (the selection bar's queue verbs): a square glyph
+        // in the pill, grounded like the pill's text verbs; the glyph lifts
+        // to ink on hover
+        pill_icon: ButtonLook {
+            height: Slot::Set(DensityTable::all(PILL_ICON)),
+            width: Slot::Set(PILL_ICON),
+            pad_x: Slot::Inherit,
+            radius: Slot::Set(8.),
+            center: Slot::Set(true),
+            icon_size: Slot::Set(PILL_GLYPH),
+            rest: Paint { icon: Slot::Set(h(QUIET)), ..Paint::INHERIT },
+            hover: Paint { bg: pill.hover.bg, icon: Slot::Set(h(INK)), ..Paint::INHERIT },
+            ..pill
         },
     });
     t
@@ -233,13 +226,13 @@ pub fn kiln_theme() -> kiln_ui::Theme {
 #[derive(Clone, Copy, Debug)]
 pub struct HearthButtons {
     pub text_action: kiln_ui::ButtonLook,
-    pub row_action: kiln_ui::ButtonLook,
+    pub pill_icon: kiln_ui::ButtonLook,
 }
 
 impl kiln_ui::theme::Look for HearthButtons {
     fn from_tokens(t: &kiln_ui::Theme) -> Self {
         let ghost = kiln_ui::ButtonLooks::from_tokens(t).ghost;
-        HearthButtons { text_action: ghost, row_action: ghost }
+        HearthButtons { text_action: ghost, pill_icon: ghost }
     }
 }
 
