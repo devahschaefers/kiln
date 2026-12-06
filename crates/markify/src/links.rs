@@ -80,13 +80,39 @@ impl MarkifyApp {
         })
     }
 
+    /// The pointer moving over links to `routes`: an artist's page is
+    /// fetched if it rests on their name (see `prefetch`)
+    pub fn on_link_hover(routes: Vec<Route>, cx: &mut Context<Self>) -> hearth::link::OnHoverLink {
+        let app = cx.entity().downgrade();
+        Rc::new(move |from, to, _window, cx| {
+            let artist = |i: Option<usize>| match i.and_then(|i| routes.get(i)) {
+                Some(Route::Artist(uri)) => Some(uri.clone()),
+                _ => None,
+            };
+            let (left, entered) = (artist(from), artist(to));
+            if left.is_none() && entered.is_none() {
+                return;
+            }
+            app.update(cx, |this, cx| {
+                if let Some(uri) = left {
+                    this.artist_hover(&uri, false, cx);
+                }
+                if let Some(uri) = entered {
+                    this.artist_hover(&uri, true, cx);
+                }
+            })
+            .ok();
+        })
+    }
+
     /// `line` as text whose links open their pages, brightening to `hover`
     pub fn link_line(id: impl Into<ElementId>, line: Linked, hover: u32, cx: &mut Context<Self>) -> LinkText {
         let text = link_text(id, line.text).hover(hover);
         if line.ranges.is_empty() {
             return text;
         }
-        text.links(line.ranges, Self::on_link(line.routes, cx))
+        let on_hover = Self::on_link_hover(line.routes.clone(), cx);
+        text.links(line.ranges, Self::on_link(line.routes, cx)).on_hover_link(on_hover)
     }
 }
 

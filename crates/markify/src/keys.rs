@@ -745,6 +745,7 @@ impl MarkifyApp {
                             self.sel.clear();
                             self.card_cursor = Some(k);
                             self.card_scroll.set(true);
+                            self.card_focused(cx);
                             cx.notify();
                             return;
                         }

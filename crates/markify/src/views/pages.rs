@@ -36,7 +36,7 @@ pub fn grid_rows(items: Vec<AnyElement>, columns: usize, gap: f32) -> Div {
 }
 
 /// Header art (album, playlist, artist)
-const HEADER: f32 = HEADER_ART;
+pub const HEADER: f32 = HEADER_ART;
 /// Below this content width a page header's art and title step down
 const NARROW: f32 = 600.;
 
@@ -222,12 +222,18 @@ impl MarkifyApp {
         }
     }
 
+    /// How many cards a grid row holds, and their art's size
+    pub fn card_art(&self) -> (usize, f32) {
+        let width = self.content_width() + CARD_GAP;
+        let columns = ((width / (MIN_CARD + CARD_GAP)).floor() as usize).max(2);
+        (columns, (width / columns as f32 - CARD_GAP).floor())
+    }
+
     /// A grid of cards that fills the page width; `rows` limits it (a shelf is one row)
     pub fn grid(&mut self, id: &'static str, cards: Vec<Card>, rows: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         let width = self.content_width() + CARD_GAP;
-        let columns = ((width / (MIN_CARD + CARD_GAP)).floor() as usize).max(2);
+        let (columns, art) = self.card_art();
         let card_w = width / columns as f32;
-        let art = (card_w - CARD_GAP).floor();
         let limit = rows.map(|r| r * columns).unwrap_or(usize::MAX);
         let mut items: Vec<AnyElement> = Vec::new();
         for (i, card) in cards.into_iter().take(limit).enumerate() {
@@ -242,6 +248,11 @@ impl MarkifyApp {
                 cover_card((id, i), image, color, art, card.round, card.title, card.subtitle)
             };
             let menu_route = route.clone();
+            // An artist's page is fetched while the pointer rests on their card
+            let hover_artist = match &route {
+                Route::Artist(u) => Some(u.clone()),
+                _ => None,
+            };
             // A play button over the art's corner while hovered; it stays,
             // as pause, on the card that is playing
             let uri = match &route {
@@ -320,6 +331,9 @@ impl MarkifyApp {
                     .child(verbs)
                     .when(on, |d| d.child(cursor_ring(10.)))
                     .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
+                    .when_some(hover_artist, |d, uri| {
+                        d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.artist_hover(&uri, *hovered, cx)))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.open_card(route.clone().into(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -561,6 +575,7 @@ impl MarkifyApp {
                 joined: (selected && i > 0 && self.sel.contains(i - 1), selected && self.sel.contains(i + 1)),
                 marks: Marks { title: word_marks(&words, &t.name), artists: artist_marks, album: word_marks(&words, &t.album.name) },
                 links: RowLinks {
+                    on_artist_hover: (!linked.ranges.is_empty()).then(|| Self::on_link_hover(linked.routes.clone(), cx)),
                     on_artist: (!linked.ranges.is_empty()).then(|| Self::on_link(linked.routes, cx)),
                     artists: linked.ranges,
                     on_album: album_route(&t.album).filter(|_| matches!(style, Rows::List | Rows::Artist(_))).map(|r| Self::on_link(vec![r], cx)),
@@ -1380,6 +1395,7 @@ impl MarkifyApp {
             return;
         }
         self.card_cursor = Some(next_card(self.card_cursor, delta, n));
+        self.card_focused(cx);
         self.card_scroll.set(true);
         cx.notify();
     }

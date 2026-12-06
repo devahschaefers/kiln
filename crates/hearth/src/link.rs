@@ -13,6 +13,10 @@ use std::rc::Rc;
 /// Follows the link at this index (into the ranges given)
 pub type OnLink = Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 
+/// The pointer moved from one link to another (or onto or off the links):
+/// the indices before and after, each `None` off the links
+pub type OnHoverLink = Rc<dyn Fn(Option<usize>, Option<usize>, &mut Window, &mut App) + 'static>;
+
 /// `text` with `links` in it: under the pointer a link underlines, brightens
 /// to `hover` and shows the hand; clicking it calls `on_link` with its index
 /// and the click goes no further (the row under it neither selects nor
@@ -25,11 +29,12 @@ pub struct LinkText {
     marks: Vec<Range<usize>>,
     hover: u32,
     on_link: Option<OnLink>,
+    on_hover_link: Option<OnHoverLink>,
     styled: Option<StyledText>,
 }
 
 pub fn link_text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> LinkText {
-    LinkText { id: id.into(), text: text.into(), links: Vec::new(), marks: Vec::new(), hover: BODY, on_link: None, styled: None }
+    LinkText { id: id.into(), text: text.into(), links: Vec::new(), marks: Vec::new(), hover: BODY, on_link: None, on_hover_link: None, styled: None }
 }
 
 impl LinkText {
@@ -37,6 +42,13 @@ impl LinkText {
     pub fn links(mut self, links: Vec<Range<usize>>, on_link: OnLink) -> Self {
         self.links = links;
         self.on_link = Some(on_link);
+        self
+    }
+
+    /// Told when the pointer moves onto, off or between the links (a page
+    /// can get ready before the click)
+    pub fn on_hover_link(mut self, on_hover: OnHoverLink) -> Self {
+        self.on_hover_link = Some(on_hover);
         self
     }
 
@@ -142,6 +154,7 @@ impl Element for LinkText {
             let links = std::mem::take(&mut self.links);
             let link_at = Rc::new(move |pos: Point<Pixels>| layout.index_for_position(pos).ok().and_then(|ix| link_index(&links, ix)));
             let view = window.current_view();
+            let on_hover = self.on_hover_link.take();
             window.with_element_state::<LinkState, _>(id, |state, window| {
                 let state = state.unwrap_or_default();
                 let under = if hitbox.is_hovered(window) { link_at(window.mouse_position()) } else { None };
@@ -160,8 +173,12 @@ impl Element for LinkText {
                             return;
                         }
                         let now = if hitbox.is_hovered(window) { link_at(ev.position) } else { None };
-                        if hovered.replace(now) != now {
+                        let before = hovered.replace(now);
+                        if before != now {
                             cx.notify(view);
+                            if let Some(on_hover) = &on_hover {
+                                on_hover(before, now, window, cx);
+                            }
                         }
                     }
                 });
