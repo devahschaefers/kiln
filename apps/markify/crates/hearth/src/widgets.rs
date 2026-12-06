@@ -1,6 +1,6 @@
 //! Small building blocks shared by every screen, ported from Flint
 //! (`~/Dev/Flint/crates/flint/src/views/widgets.rs`): the popover panel and its
-//! rows, text actions, buttons, pills, the toggle switch, key hints. The
+//! rows, text actions, buttons, pills, key hints. The
 //! initials avatar stays for artists without a picture.
 
 #![allow(dead_code)]
@@ -9,7 +9,7 @@ use crate::theme::*;
 use crate::zoom::px;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use kiln_ui::{Button, ButtonVariant, PopoverDivider, PopoverItem, PopoverLabel, PopoverPanel};
+use kiln_ui::{Button, ButtonVariant, KeyHint, PopoverDivider, PopoverItem, PopoverLabel, PopoverPanel};
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Initials disc: the one ornament in the language, in a person's color
@@ -119,29 +119,6 @@ pub fn check() -> Div {
     div().text_color(c(ACCENT)).child("✓")
 }
 
-/// 36×20 switch: accent when on, dark when off
-pub fn toggle(id: impl Into<ElementId>, on: bool, on_click: OnClick) -> Stateful<Div> {
-    div()
-        .id(id)
-        .relative()
-        .flex_shrink_0()
-        .w(px(36.))
-        .h(px(20.))
-        .rounded_full()
-        .cursor_pointer()
-        .bg(c(if on { ACCENT } else { OFF }))
-        .on_click(on_click)
-        .child(
-            div()
-                .absolute()
-                .top(px(2.))
-                .left(px(if on { 18. } else { 2. }))
-                .size(px(16.))
-                .rounded_full()
-                .bg(c(INK)),
-        )
-}
-
 /// Primary accent button ("Send", "Add account")
 /// (Its look is `ButtonLooks::primary` in the theme's `kiln_theme()`.)
 pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Button {
@@ -213,8 +190,9 @@ pub fn spinner() -> Div {
 }
 
 /// A keyboard shortcut or usage hint beside a control ("⌘,", "esc", "⏎ open")
-pub fn key_hint(text: impl Into<SharedString>) -> Div {
-    div().flex_none().whitespace_nowrap().text_size(px(11.5)).text_color(c(LABEL)).child(text.into())
+/// (Its look is `KeyHintLook` in the theme's `kiln_theme()`.)
+pub fn key_hint(text: impl Into<SharedString>) -> KeyHint {
+    KeyHint::new(text)
 }
 
 /// A small tooltip in the popover's ground: `.tooltip(tip("Play next  ⌥↩"))`

@@ -86,7 +86,7 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
     use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
-    use kiln_ui::{ButtonLook, ButtonLooks, PopoverLook};
+    use kiln_ui::{ButtonLook, ButtonLooks, KeyHintLook, ToggleLook, PopoverLook};
     let palette = Palette {
         surface: h(BG),
         raised: h(PANEL),
@@ -230,6 +230,18 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         },
         divider: DividerLook { my: Slot::Set(8.), thickness: Slot::Set(1.), color: Slot::Set(h(EDGE)) },
     });
+    // toggle (Settings' switches): 36×20, accent when on
+    t.set_look(ToggleLook {
+        track_w: Slot::Set(36.),
+        track_h: Slot::Set(20.),
+        knob: Slot::Set(16.),
+        inset: Slot::Set(2.),
+        on: Slot::Set(h(ACCENT)),
+        off: Slot::Set(h(OFF)),
+        knob_color: Slot::Set(h(INK)),
+    });
+    // key_hint ("esc", "⌘,")
+    t.set_look(KeyHintLook { text: Slot::Set(11.5), fg: Slot::Set(h(LABEL)) });
     t
 }
 
