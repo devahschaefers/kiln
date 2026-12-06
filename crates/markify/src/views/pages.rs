@@ -485,7 +485,13 @@ impl MarkifyApp {
         let search = self.search_scope().map(|scope| self.search_state(scope)).filter(|_| id == "search-track");
         let words: Vec<String> = search.map(|st| query_words(&st.query)).unwrap_or_default();
         let field_focused = search.is_some_and(|st| st.focused);
+        let window = self.row_window.clone();
         for (i, t) in tracks.iter().enumerate() {
+            // Far off screen: an empty row of the same height (RowWindow)
+            if let Some(w) = window.as_ref().filter(|w| !w.builds(i) && self.sel.cursor != Some(i)) {
+                rows.push(div().h(px(w.row_h)).into_any_element());
+                continue;
+            }
             let lead = if matches!(style, Rows::Album(_)) {
                 Lead::Number(t.track_number as usize)
             } else {
@@ -885,6 +891,7 @@ impl MarkifyApp {
         let various = album.tracks.iter().any(|t| t.artists != album.artists);
         let _ = various;
         let main: Vec<String> = album.artists.iter().map(|a| a.uri.clone()).collect();
+        self.plan_rows(album.tracks.len(), 48.);
         let rows = self.track_rows("album-track", &album.tracks, Rows::Album(main), cx);
         let footer = album
             .label
@@ -954,6 +961,7 @@ impl MarkifyApp {
                     .into_any_element(),
             );
         }
+        self.plan_rows(playlist.tracks.len(), TRACK_ROW);
         let rows = self.track_rows("playlist-track", &playlist.tracks, Rows::List, cx);
         let footer = if playlist.tracks.is_empty() {
             // The facts already say it's empty: say how that changes (or,

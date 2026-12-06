@@ -251,6 +251,12 @@ pub struct MarkifyApp {
     pub reveal: Option<String>,
     /// Its row, to scroll into view on the next frame
     pub reveal_row: Option<usize>,
+    /// Which of the page's track rows to build this frame (the rest are
+    /// spacers), see `views::root::RowWindow`
+    pub row_window: Option<crate::views::root::RowWindow>,
+    /// The rows the last frame's page laid out: its route and row count, so
+    /// the scroll container's child bounds can be trusted for this one
+    pub rows_laid_out: Option<(Route, usize)>,
     /// The back / forward band for the page being drawn (see `page_frame`)
     /// Where the progress and volume lines were drawn (for click-to-seek)
     pub progress_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -389,6 +395,8 @@ impl MarkifyApp {
             rows_start: 0,
             reveal: None,
             reveal_row: None,
+            row_window: None,
+            rows_laid_out: None,
             progress_bounds: Default::default(),
             volume_bounds: Default::default(),
             dev_open: crate::dev::open_request(),

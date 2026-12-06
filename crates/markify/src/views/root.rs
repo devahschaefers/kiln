@@ -203,6 +203,61 @@ impl Render for MarkifyApp {
     }
 }
 
+/// A long page builds only the track rows on screen and about a screen
+/// around them; the others are empty spacers of the same height, so the
+/// page is as tall as before and scrolls the same, but a frame doesn't
+/// build, lay out and paint thousands of rows (docs/performance.md)
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowWindow {
+    pub rows: std::ops::Range<usize>,
+    /// Each row's height, in points
+    pub row_h: f32,
+    pub n: usize,
+}
+
+/// How far past the view rows are still built, in points
+const ROW_OVERSCAN: f32 = 600.;
+
+impl RowWindow {
+    /// Whether the rows built cover what's on screen now (after layout,
+    /// which may have moved the view)
+    fn covers(&self, scroll: &ScrollHandle, rows_start: usize) -> bool {
+        let view = scroll.bounds();
+        let Some(first) = scroll.bounds_for_item(rows_start) else { return true };
+        let top = f32::from(first.top() - view.top());
+        let need = row_range(self.n, f32::from(hearth::px(self.row_h)), 0., -f32::from(scroll.offset().y), f32::from(view.size.height), Some(top), None);
+        need.is_empty() || (self.rows.start <= need.start && need.end <= self.rows.end)
+    }
+
+    /// Whether row `i` is built
+    pub fn builds(&self, i: usize) -> bool {
+        self.rows.contains(&i)
+    }
+}
+
+/// The rows (`n`, each `h` tall) within `over` of a view `view_h` tall
+/// scrolled `y` down the page, given where the first row starts on the
+/// page (`None`: not known yet, so they might start at the very top). A
+/// row about to be revealed brings the view to it.
+pub fn row_range(n: usize, h: f32, over: f32, y: f32, view_h: f32, top: Option<f32>, reveal: Option<usize>) -> std::ops::Range<usize> {
+    if n == 0 || h <= 0. {
+        return 0..0;
+    }
+    let row_at = |at: f32| (at / h).floor().max(0.) as usize;
+    let (lo, hi) = match (reveal, top) {
+        // page_frame puts it two rows down from the top (or the page at its top)
+        (Some(i), _) => {
+            let at = if i < 5 { 0 } else { i - 2 };
+            let screen = row_at(view_h + 2. * over) + 2;
+            (at.saturating_sub(row_at(over) + 1), at + screen)
+        }
+        (None, Some(top)) => (row_at(y - top - over), row_at(y - top + view_h + over) + 1),
+        (None, None) => (0, row_at(y + view_h + over) + 1),
+    };
+    let hi = hi.min(n);
+    lo.min(hi)..hi
+}
+
 /// How long songs dragged onto the bar's queue button wait before the
 /// panel opens for them
 const SPRING: std::time::Duration = std::time::Duration::from_millis(350);
@@ -340,6 +395,12 @@ impl MarkifyApp {
                 self.scroll.scroll_to_top_of_item(self.rows_start + i - 2);
             }
         }
+        // A long list built only near the view: say what was built, and
+        // draw again if the view ended up elsewhere (a jump made during
+        // layout, like the reveal above)
+        let window = self.row_window.take();
+        self.rows_laid_out = window.as_ref().map(|_| (self.route.clone(), rows.len()));
+        let rows_start = self.rows_start;
         // The wash is drawn behind the whole window (sidebar too), see render
         self.page_tint = tint;
         let pad = |el: AnyElement| div().px(px(PAGE_X)).child(el).into_any_element();
@@ -356,14 +417,46 @@ impl MarkifyApp {
         children.extend(rows.into_iter().map(pad));
         children.extend(footer.into_iter().map(pad));
         children.push(div().h(px(48.)).into_any_element());
-        div()
+        let page = div()
             .id(id)
             .size_full()
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
-            .children(children)
+            .children(children);
+        let Some(window) = window else { return page.into_any_element() };
+        let scroll = self.scroll.clone();
+        div()
+            .size_full()
+            .child(page)
+            .child(
+                canvas(|_, _, _| {}, move |_, _, window_, _| {
+                    if !window.covers(&scroll, rows_start) {
+                        window_.request_animation_frame();
+                    }
+                })
+                .absolute()
+                .size_0(),
+            )
             .into_any_element()
+    }
+
+    /// Before building a long page's track rows (`n` of them, each `row_h`
+    /// points tall): build only those near the view (see [`RowWindow`])
+    pub fn plan_rows(&mut self, n: usize, row_h: f32) {
+        let view = self.scroll.bounds();
+        let mut view_h = f32::from(view.size.height);
+        if view_h <= 0. {
+            view_h = f32::from(self.viewport.height);
+        }
+        let y = -f32::from(self.scroll.offset().y);
+        // Where the first row sat in the last frame, if that frame laid out
+        // this page's rows
+        let same = self.rows_laid_out.as_ref().is_some_and(|(route, k)| *route == self.route && *k == n);
+        let top = if same { self.scroll.bounds_for_item(self.rows_start).map(|b| f32::from(b.top() - view.top())) } else { None };
+        let (h, over) = (f32::from(hearth::px(row_h)), f32::from(hearth::px(ROW_OVERSCAN)));
+        let rows = row_range(n, h, over, y, view_h, top, self.reveal_row);
+        self.row_window = Some(RowWindow { rows, row_h, n });
     }
 
     /// The width a page's content gets
@@ -1475,6 +1568,41 @@ pub fn quadrants(size: f32, tiles: Vec<AnyElement>) -> Div {
 /// An invisible element that records its own bounds after layout
 pub fn bounds_probe(cell: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl IntoElement {
     canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {}).absolute().inset_0()
+}
+
+#[cfg(test)]
+mod row_window_tests {
+    use super::row_range;
+
+    #[test]
+    fn a_long_list_builds_the_rows_near_the_view_only() {
+        // 3000 rows of 56 under a 400 pt header, 800 pt view, 600 pt around it
+        let r = row_range(3000, 56., 600., 0., 800., Some(400.), None);
+        assert_eq!(r, 0..18);
+        // 10 000 pt down: rows from (10000 - 400 - 600) / 56 to (10000 - 400 + 1400) / 56
+        let r = row_range(3000, 56., 600., 10_000., 800., Some(400.), None);
+        assert_eq!(r, 160..197);
+        // The end of the list
+        let r = row_range(3000, 56., 600., 167_000., 800., Some(400.), None);
+        assert_eq!(r.end, 3000);
+    }
+
+    #[test]
+    fn before_the_first_layout_rows_might_start_at_the_top() {
+        let r = row_range(3000, 56., 600., 0., 800., None, None);
+        assert_eq!(r, 0..26);
+        assert_eq!(row_range(10, 56., 600., 0., 800., None, None), 0..10);
+        assert_eq!(row_range(0, 56., 600., 0., 800., None, None), 0..0);
+    }
+
+    #[test]
+    fn a_revealed_row_brings_its_screen() {
+        let r = row_range(3000, 56., 600., 0., 800., Some(400.), Some(2000));
+        assert!(r.contains(&1998) && r.contains(&(2000 + 800 / 56)));
+        assert!(r.len() < 80, "{r:?}");
+        // Near the start, the page goes to its top
+        assert_eq!(row_range(3000, 56., 600., 5000., 800., Some(400.), Some(3)).start, 0);
+    }
 }
 
 /// Real GPUI layout (its test window is 2×, like a Retina Mac). Needs the
