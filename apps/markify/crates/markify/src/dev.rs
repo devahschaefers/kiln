@@ -48,8 +48,12 @@ use kiln_dev::{DevApp, DevConfig, DevState, ScrollTarget, Step};
 use markify_core::player::Command;
 use markify_core::*;
 
-/// The `MARKIFY_*` variables; a 1440×900 window and 400 ms before a shot
-pub static DEV: DevConfig = DevConfig::new("MARKIFY").size(1440., 900.).shot_delay_ms(400);
+/// The `MARKIFY_*` variables; a 1440×900 window and 400 ms before a shot.
+/// The lines log where they did before kiln-dev, so `RUST_LOG=markify=…`
+/// keeps them: steps and shots under `markify::dev`, frame stats and
+/// `scrollbench:` under `markify::frame_stats`.
+pub static DEV: DevConfig =
+    DevConfig::new("MARKIFY").size(1440., 900.).shot_delay_ms(400).log_targets("markify::dev", "markify::frame_stats");
 
 pub fn open_request() -> Option<String> {
     DEV.open_request()

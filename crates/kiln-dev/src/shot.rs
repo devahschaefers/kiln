@@ -62,7 +62,7 @@ pub fn schedule_shot<T: DevApp>(app: &mut T, window: &mut Window, cx: &mut Conte
         }
         cx.background_executor().timer(Duration::from_millis(delay)).await;
         cx.update(|window, cx| {
-            save_frame(&path, window, cx);
+            save_frame(config.log_target, &path, window, cx);
             cx.quit();
         })
         .ok();
@@ -71,15 +71,15 @@ pub fn schedule_shot<T: DevApp>(app: &mut T, window: &mut Window, cx: &mut Conte
 }
 
 /// Draw the window now and save what it drew to `path` (PNG), logging
-/// `screenshot saved to <path>` or why not. Drawing here rather than waiting
+/// `screenshot saved to <path>` or why not (to `target`). Drawing here rather than waiting
 /// for the display: a sleeping display sends no frames, and this needs none.
-pub fn save_frame(path: &str, window: &mut Window, cx: &mut App) {
+pub fn save_frame(target: &str, path: &str, window: &mut Window, cx: &mut App) {
     window.draw(cx).clear(cx);
     match window.render_to_image() {
         Ok(img) => match img.save(path) {
-            Ok(()) => log::info!("screenshot saved to {path}"),
-            Err(err) => log::error!("screenshot save failed: {err}"),
+            Ok(()) => log::info!(target: target, "screenshot saved to {path}"),
+            Err(err) => log::error!(target: target, "screenshot save failed: {err}"),
         },
-        Err(err) => log::error!("screenshot failed: {err:#}"),
+        Err(err) => log::error!(target: target, "screenshot failed: {err:#}"),
     }
 }

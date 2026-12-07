@@ -13,7 +13,7 @@
 //!
 //! When the last step ran, [`DevState::pending`] clears and the app is notified.
 
-use crate::config::DevState;
+use crate::config::{DevConfig, DevState};
 use crate::steps::{self, Action, Step};
 use gpui_kit::*;
 use std::time::Duration;
@@ -76,14 +76,14 @@ pub fn run_pending<T: DevApp>(app: &mut T, window: &mut Window, cx: &mut Context
     }
     let Some(steps) = app.dev().pending.clone() else { return };
     app.dev_mut().running = true;
-    let var = app.dev().config.var("OPEN");
+    let config = app.dev().config;
     let steps = steps::split(&steps);
     cx.spawn_in(window, async move |this, cx| {
         for step in steps {
             let wait = match steps::action(&step) {
                 Action::Wait(ms) => Duration::from_millis(ms),
                 Action::ScrollBench(pt) => {
-                    crate::frame_stats::scroll_bench(&this, pt, cx).await;
+                    crate::frame_stats::scroll_bench(config, &this, pt, cx).await;
                     Duration::ZERO
                 }
                 Action::Quit => {
@@ -91,7 +91,7 @@ pub fn run_pending<T: DevApp>(app: &mut T, window: &mut Window, cx: &mut Context
                     return;
                 }
                 action => {
-                    this.update_in(cx, |this, window, cx| apply(this, &var, action, window, cx)).ok();
+                    this.update_in(cx, |this, window, cx| apply(this, config, action, window, cx)).ok();
                     STEP_PAUSE
                 }
             };
@@ -116,14 +116,16 @@ pub fn run_pending<T: DevApp>(app: &mut T, window: &mut Window, cx: &mut Context
     .detach();
 }
 
-/// One step inside an update of the app. `var` names it in warnings (`MARKIFY_OPEN`).
-fn apply<T: DevApp>(app: &mut T, var: &str, action: Action<'_>, window: &mut Window, cx: &mut Context<T>) {
+/// One step inside an update of the app. Warnings name `<P>_OPEN` and go to
+/// [`DevConfig::log_target`].
+fn apply<T: DevApp>(app: &mut T, config: &DevConfig, action: Action<'_>, window: &mut Window, cx: &mut Context<T>) {
+    let (var, target) = (config.var("OPEN"), config.log_target);
     match action {
         // The pointer through the real mouse dispatch (hover and links):
         // `mouse:<x>x<y>` moves it there, `click:<x>x<y>` clicks there
         Action::Mouse { at, click, arg } => {
             let name = if click { "click" } else { "mouse" };
-            let Some((x, y)) = at else { return log::warn!("{var} {name}: want <x>x<y>, got {arg}") };
+            let Some((x, y)) = at else { return log::warn!(target: target, "{var} {name}: want <x>x<y>, got {arg}") };
             let (position, modifiers) = (point(px(x), px(y)), Modifiers::default());
             let mut events = vec![PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers })];
             if click {
@@ -156,13 +158,13 @@ fn apply<T: DevApp>(app: &mut T, var: &str, action: Action<'_>, window: &mut Win
                     Ok(ks) => window.defer(cx, move |window, cx| {
                         window.dispatch_keystroke(ks, cx);
                     }),
-                    Err(e) => log::warn!("{var} keys: {k}: {e}"),
+                    Err(e) => log::warn!(target: target, "{var} keys: {k}: {e}"),
                 }
             }
         }
         Action::App(step) => {
             if !app.dev_step(step, window, cx) {
-                log::warn!("{var}: unknown step {}", step.text);
+                log::warn!(target: target, "{var}: unknown step {}", step.text);
             }
         }
         // The runner handles these itself

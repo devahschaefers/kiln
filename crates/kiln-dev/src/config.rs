@@ -10,6 +10,9 @@
 //! - `<P>_SHOT_DELAY_MS=<ms>`: the pause before the shot ([`DevConfig::shot_delay_ms`]).
 //! - `<P>_SIZE=<w>x<h>`: the window's size in points ([`DevConfig::size`]).
 //! - `<P>_BLINK=1`: keep the caret blinking in a dev run ([`DevConfig::still_caret`]).
+//!
+//! Log lines go to targets the app names ([`DevConfig::log_targets`]), so an
+//! app's `RUST_LOG=<app>=debug` keeps them.
 
 use gpui_kit::WindowKind;
 
@@ -22,12 +25,16 @@ pub struct DevConfig {
     pub size: (f32, f32),
     /// The pause before a shot when `<P>_SHOT_DELAY_MS` isn't set
     pub shot_delay_ms: u64,
+    /// The log target of the runner's warnings and the shot's lines
+    pub log_target: &'static str,
+    /// The log target of the `frame stats:` and `scrollbench:` lines
+    pub stats_log_target: &'static str,
 }
 
 impl DevConfig {
-    /// Defaults: a 1440×900 window, 400 ms before a shot
+    /// Defaults: a 1440×900 window, 400 ms before a shot, both log targets `kiln_dev`
     pub const fn new(prefix: &'static str) -> Self {
-        DevConfig { prefix, size: (1440., 900.), shot_delay_ms: 400 }
+        DevConfig { prefix, size: (1440., 900.), shot_delay_ms: 400, log_target: "kiln_dev", stats_log_target: "kiln_dev" }
     }
 
     pub const fn size(mut self, w: f32, h: f32) -> Self {
@@ -37,6 +44,15 @@ impl DevConfig {
 
     pub const fn shot_delay_ms(mut self, ms: u64) -> Self {
         self.shot_delay_ms = ms;
+        self
+    }
+
+    /// Where the lines go: `steps` for the runner's warnings and the shot,
+    /// `stats` for frame stats and the scroll benchmark (Markify:
+    /// `markify::dev`, `markify::frame_stats`)
+    pub const fn log_targets(mut self, steps: &'static str, stats: &'static str) -> Self {
+        self.log_target = steps;
+        self.stats_log_target = stats;
         self
     }
 
@@ -125,13 +141,15 @@ mod tests {
 
     #[test]
     fn names_and_defaults() {
-        const C: DevConfig = DevConfig::new("KILNTEST").size(800., 600.).shot_delay_ms(1500);
+        const C: DevConfig = DevConfig::new("KILNTEST").size(800., 600.).shot_delay_ms(1500).log_targets("app::dev", "app::stats");
         assert_eq!(C.var("OPEN"), "KILNTEST_OPEN");
         assert_eq!((C.size, C.shot_delay_ms), ((800., 600.), 1500));
+        assert_eq!((C.log_target, C.stats_log_target), ("app::dev", "app::stats"));
         // No such variables in the test's environment
         assert_eq!(C.window_size(), (800., 600.));
         assert_eq!(C.open_request(), None);
         assert!(!C.shot_requested() && !C.still_caret());
-        assert_eq!(DevConfig::new("X").size, (1440., 900.));
+        let d = DevConfig::new("X");
+        assert_eq!((d.size, d.log_target, d.stats_log_target), ((1440., 900.), "kiln_dev", "kiln_dev"));
     }
 }

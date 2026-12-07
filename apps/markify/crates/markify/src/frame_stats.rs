@@ -33,5 +33,5 @@ pub fn render_started() {
 /// frame's end (and asking for it, render()'s). `None` unless
 /// `MARKIFY_FRAME_STATS` is set.
 pub fn probe() -> Option<AnyElement> {
-    enabled().then(kiln_dev::frame_stats::probe)
+    enabled().then(|| kiln_dev::frame_stats::probe(&crate::dev::DEV))
 }

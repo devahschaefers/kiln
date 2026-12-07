@@ -17,7 +17,8 @@
 //! Wiring, in the app (Markify's `dev.rs` is the worked example):
 //!
 //! ```ignore
-//! pub static DEV: DevConfig = DevConfig::new("MYAPP").size(1280., 800.);
+//! pub static DEV: DevConfig = DevConfig::new("MYAPP").size(1280., 800.)
+//!     .log_targets("myapp::dev", "myapp::frame_stats");
 //! // the root view holds `dev: DevState::new(&DEV)` and implements DevApp;
 //! // window options: DEV.window_size(), DEV.window_kind();
 //! // at view creation: #[cfg(feature = "screenshots")] kiln_dev::shot::pump_frames(&DEV, window, cx);

@@ -9,10 +9,12 @@
 //!   (p50 / p95 / max), how much of that was `render()` itself (building the
 //!   elements; the rest is layout, prepaint and paint), and the gaps between
 //!   frames while frames came back to back.
+//! - Both log to [`DevConfig::stats_log_target`].
 //! - The `scrollbench[:<pt per frame>]` step scrolls the app's page from top
 //!   to bottom and back, drawing each frame itself and timing the whole of
 //!   `Window::draw` (see [`scroll_bench`]).
 
+use crate::config::DevConfig;
 use crate::runner::DevApp;
 use gpui_kit::*;
 use std::cell::RefCell;
@@ -46,20 +48,20 @@ pub fn render_started() {
 
 /// An element to put last in the window's tree: its paint marks the
 /// frame's end (and asking for it, render()'s).
-pub fn probe() -> AnyElement {
+pub fn probe(config: &'static DevConfig) -> AnyElement {
     STATS.with(|s| {
         let mut s = s.borrow_mut();
         if let Some(start) = s.render_started {
             s.renders.push(ms(start.elapsed()));
         }
     });
-    canvas(|_, _, _| {}, |_, _, _, _| painted())
+    canvas(|_, _, _| {}, move |_, _, _, _| painted(config.stats_log_target))
         .absolute()
         .size_0()
         .into_any_element()
 }
 
-fn painted() {
+fn painted(target: &str) {
     let now = Instant::now();
     STATS.with(|s| {
         let mut s = s.borrow_mut();
@@ -75,6 +77,7 @@ fn painted() {
         let began = *s.window_started.get_or_insert(now);
         if now - began >= REPORT_EVERY {
             log::info!(
+                target: target,
                 "frame stats: {} frames in {:.1} s, cpu {}, of which render() {}, gaps {}",
                 s.frames.len(),
                 (now - began).as_secs_f32(),
@@ -117,10 +120,11 @@ pub fn summary(samples: &mut [f32]) -> String {
 /// ([`DevApp::dev_scroll_target`]) down, `step` points a frame, for at most
 /// [`BENCH_FRAMES`] frames or to the bottom, and back up the same way,
 /// timing each frame's `Window::draw` (render, layout, prepaint and paint;
-/// not the GPU's part). Logs two lines.
+/// not the GPU's part). Logs two lines to [`DevConfig::stats_log_target`].
 pub const BENCH_FRAMES: usize = 150;
 
-pub async fn scroll_bench<T: DevApp>(this: &WeakEntity<T>, step: f32, cx: &mut AsyncWindowContext) {
+pub async fn scroll_bench<T: DevApp>(config: &DevConfig, this: &WeakEntity<T>, step: f32, cx: &mut AsyncWindowContext) {
+    let log_to = config.stats_log_target;
     let mut draws: Vec<f32> = Vec::new();
     let mut cpu: Vec<f32> = Vec::new();
     let mut renders = 0;
@@ -133,7 +137,7 @@ pub async fn scroll_bench<T: DevApp>(this: &WeakEntity<T>, step: f32, cx: &mut A
     }
     let mut down = true;
     let Ok(target) = this.update(cx, |this, _| this.dev_scroll_target()) else { return };
-    let Some(target) = target else { return log::warn!("scrollbench: nothing to scroll") };
+    let Some(target) = target else { return log::warn!(target: log_to, "scrollbench: nothing to scroll") };
     let scroll = target.handle;
     let mut went = 0;
     for _ in 0..4 * BENCH_FRAMES {
@@ -164,10 +168,10 @@ pub async fn scroll_bench<T: DevApp>(this: &WeakEntity<T>, step: f32, cx: &mut A
             down = false;
         }
     }
-    log::info!("scrollbench: {}, {step} pt/frame, {renders} frames, draw {}", target.label, summary(&mut draws));
+    log::info!(target: log_to, "scrollbench: {}, {step} pt/frame, {renders} frames, draw {}", target.label, summary(&mut draws));
     // The main thread's own CPU time: what other programs on the machine
     // don't change much
-    log::info!("scrollbench: draw cpu {}", summary(&mut cpu));
+    log::info!(target: log_to, "scrollbench: draw cpu {}", summary(&mut cpu));
 }
 
 /// CPU time this thread has used
