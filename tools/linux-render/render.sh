@@ -5,7 +5,7 @@
 #   render.sh <flint|markify> <worktree> <steps> <out.png> [VAR=value…]
 #   render.sh --build <flint|markify> <worktree>   build only (debug, --features screenshots)
 #   render.sh --selftest <out.png>                 render Markify's probe window (Xvfb + Vulkan + fonts)
-#   render.sh --stop                               stop the private Xvfb
+#   render.sh --stop                               stop our Xvfb on RENDER_DISPLAY (default :97)
 #
 # <worktree> is a Kiln checkout (it holds apps/flint and apps/markify). Nothing is
 # fetched: what's on disk there is built and run. <steps> is the app's dev hook:
@@ -116,19 +116,42 @@ ensure_xvfb() {
     fi
     say "starting Xvfb $DISPLAY_NUM ($SCREEN)"
     setsid nohup Xvfb "$DISPLAY_NUM" -screen 0 "$SCREEN" -nolisten tcp -noreset \
-        >"$HOME_DIR/logs/xvfb.log" 2>&1 </dev/null 9>&- &
-    echo $! >"$HOME_DIR/state/xvfb.pid"
+        >"$(xvfb_log)" 2>&1 </dev/null 9>&- &
+    echo $! >"$(xvfb_pidfile)"
     for _ in $(seq 50); do
         DISPLAY=$DISPLAY_NUM xdpyinfo >/dev/null 2>&1 && return
         sleep 0.1
     done
-    die 5 "Xvfb didn't come up; see $HOME_DIR/logs/xvfb.log"
+    die 5 "Xvfb didn't come up; see $(xvfb_log)"
 }
 
-stop_xvfb() {
-    local pid; pid=$(cat "$HOME_DIR/state/xvfb.pid" 2>/dev/null || true)
-    if [[ -n $pid ]] && kill "$pid" 2>/dev/null; then say "stopped Xvfb ($pid)"; else say "no Xvfb of ours running"; fi
-    rm -f "$HOME_DIR/state/xvfb.pid"
+# One pid file and log per display, so agents on different displays don't stop each
+# other's Xvfb. (Before, every display shared state/xvfb.pid; see stop_xvfb.)
+xvfb_pidfile() { echo "$HOME_DIR/state/xvfb-${DISPLAY_NUM#:}.pid"; }
+xvfb_log() { echo "$HOME_DIR/logs/xvfb-${DISPLAY_NUM#:}.log"; }
+
+is_our_xvfb() { # $1 pid: alive, and an Xvfb serving $DISPLAY_NUM
+    [[ $1 =~ ^[0-9]+$ ]] || return 1
+    local cmd; cmd=$(tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null) || return 1
+    [[ $cmd == *Xvfb\ "$DISPLAY_NUM"\ * ]]
+}
+
+stop_xvfb() { # only RENDER_DISPLAY's Xvfb, and only one render.sh started
+    local own legacy="$HOME_DIR/state/xvfb.pid" pid=""
+    own=$(xvfb_pidfile)
+    if is_our_xvfb "$(cat "$own" 2>/dev/null)"; then
+        pid=$(cat "$own")
+    elif is_our_xvfb "$(cat "$legacy" 2>/dev/null)"; then
+        # A pid file from before per-display files, holding this display's Xvfb
+        pid=$(cat "$legacy")
+        rm -f "$legacy"
+    fi
+    rm -f "$own" # ours is stopping, or the file is stale (its Xvfb gone, or the pid reused)
+    if [[ -n $pid ]] && kill "$pid" 2>/dev/null; then
+        say "stopped Xvfb $DISPLAY_NUM ($pid)"
+    else
+        say "no Xvfb of ours running on $DISPLAY_NUM"
+    fi
 }
 
 vulkan_env() {
