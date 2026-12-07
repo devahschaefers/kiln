@@ -32,9 +32,11 @@ pub struct DevConfig {
 }
 
 impl DevConfig {
-    /// Defaults: a 1440×900 window, 400 ms before a shot, both log targets `kiln_dev`
+    /// Defaults, no app's own: a 1280×800 window, 500 ms before a shot, both
+    /// log targets `kiln_dev`. Apps set what they need ([`Self::size`],
+    /// [`Self::shot_delay_ms`], [`Self::log_targets`]).
     pub const fn new(prefix: &'static str) -> Self {
-        DevConfig { prefix, size: (1440., 900.), shot_delay_ms: 400, log_target: "kiln_dev", stats_log_target: "kiln_dev" }
+        DevConfig { prefix, size: (1280., 800.), shot_delay_ms: 500, log_target: "kiln_dev", stats_log_target: "kiln_dev" }
     }
 
     pub const fn size(mut self, w: f32, h: f32) -> Self {
@@ -150,6 +152,7 @@ mod tests {
         assert_eq!(C.open_request(), None);
         assert!(!C.shot_requested() && !C.still_caret());
         let d = DevConfig::new("X");
-        assert_eq!((d.size, d.log_target, d.stats_log_target), ((1440., 900.), "kiln_dev", "kiln_dev"));
+        assert_eq!((d.size, d.shot_delay_ms), ((1280., 800.), 500));
+        assert_eq!((d.log_target, d.stats_log_target), ("kiln_dev", "kiln_dev"));
     }
 }

@@ -116,13 +116,14 @@ pub fn summary(samples: &mut [f32]) -> String {
     )
 }
 
+/// The most frames [`scroll_bench`] scrolls down
+pub const BENCH_FRAMES: usize = 150;
+
 /// `scrollbench[:<pt per frame>]`: scroll the app's page
 /// ([`DevApp::dev_scroll_target`]) down, `step` points a frame, for at most
 /// [`BENCH_FRAMES`] frames or to the bottom, and back up the same way,
 /// timing each frame's `Window::draw` (render, layout, prepaint and paint;
 /// not the GPU's part). Logs two lines to [`DevConfig::stats_log_target`].
-pub const BENCH_FRAMES: usize = 150;
-
 pub async fn scroll_bench<T: DevApp>(config: &DevConfig, this: &WeakEntity<T>, step: f32, cx: &mut AsyncWindowContext) {
     let log_to = config.stats_log_target;
     let mut draws: Vec<f32> = Vec::new();
