@@ -10,11 +10,14 @@
 //!   exponential [`retry::Backoff`]; the caller does the waiting.
 //! - [`retry_after::parse`]: `Retry-After` in both of its forms.
 //! - [`redact`]: a URL fit for logs.
+//! - [`url_cache`]: a disk cache of URL bytes with worker threads, shared
+//!   downloads, a background budget and LRU eviction.
 
 mod client;
 mod error;
 pub mod retry;
 pub mod retry_after;
+pub mod url_cache;
 
 pub use client::{Client, Config, Response, Stream};
 pub use error::{Error, ErrorKind};
