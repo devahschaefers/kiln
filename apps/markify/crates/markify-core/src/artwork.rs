@@ -1,11 +1,12 @@
 //! Cover art: picked at the right size, downloaded once, kept on disk, and
 //! handed to the UI decoded at display size.
 //!
-//! The same shape as Flint's `images.rs`: one file per image in
-//! `~/Library/Caches/markify/art`, named by a hash of its URL; a few fetcher
-//! threads; requests for the same URL share one download; least recently
-//! used files go first when the folder passes its cap. Decoded images are
-//! kept in memory too (by URL and size), under their own cap.
+//! The bytes live in a [`kiln_net::url_cache`] (the same cache as Flint's
+//! mail images): one file per image in `~/Library/Caches/markify/art`, named
+//! by a hash of its URL; a few fetcher threads; requests for the same URL
+//! share one download; least recently used files go first when the folder
+//! passes its cap. Decoded images are kept in memory too (by URL and size),
+//! under their own cap; that part is Markify's.
 //!
 //! The UI asks with [`Artwork::get`], which answers from memory at once or
 //! starts the work and calls back when the image is ready. It never waits on
@@ -13,11 +14,14 @@
 
 use crate::model::Art;
 use image::{imageops, RgbaImage};
-use sha1::{Digest, Sha1};
-use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use kiln_net::url_cache::{self, Fetched, Layout, Priority, Status, UrlCache};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
+
+#[cfg(test)]
+use kiln_net::url_cache::hash;
 
 /// Downloads in flight at once
 const PARALLEL: usize = 8;
@@ -41,10 +45,6 @@ pub fn pick(art: &Art, px: u32) -> Option<&str> {
     art.url_for(px)
 }
 
-fn hash(url: &str) -> String {
-    Sha1::digest(url.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// Decode and fit into a `px`×`px` square: scaled to cover it and centered
 /// (covers are square already; artist pictures sometimes aren't)
 pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
@@ -65,31 +65,22 @@ pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
     Some(imageops::resize(&square, px, px, filter))
 }
 
-struct Meta {
-    size: u64,
-    used: SystemTime,
-}
-
+/// Decoded images, by (URL, size), with a use counter for LRU
 #[derive(Default)]
-struct State {
-    /// Files on disk, by URL hash
-    index: HashMap<String, Meta>,
-    bytes: u64,
-    /// URL → callers waiting for it (each with the size they want)
-    pending: HashMap<String, Vec<(u32, Done)>>,
-    queue: VecDeque<String>,
-    failed: HashMap<String, Instant>,
-    /// Decoded, by (URL, size), with a use counter for LRU
+struct Memory {
     decoded: HashMap<(String, u32), (Arc<RgbaImage>, u64)>,
     decoded_bytes: usize,
     clock: u64,
 }
 
+/// URL → callers waiting for it (each with the size they want)
+type Waiting = HashMap<String, Vec<(u32, Done)>>;
+
 struct Inner {
-    dir: PathBuf,
-    state: Mutex<State>,
-    wake: Condvar,
-    disk_cap: u64,
+    /// The bytes, on disk
+    cache: UrlCache,
+    memory: Mutex<Memory>,
+    waiting: Mutex<Waiting>,
     memory_cap: usize,
 }
 
@@ -108,33 +99,25 @@ impl Artwork {
 
     /// A cache in `dir`, filling it with `fetch` (tests pass their own)
     pub fn open(dir: PathBuf, disk_cap: u64, memory_cap: usize, fetch: fn(&str) -> Option<Vec<u8>>) -> Artwork {
-        let _ = std::fs::create_dir_all(dir.join("tmp"));
-        let mut state = State::default();
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            state.bytes += meta.len();
-            state
-                .index
-                .insert(name, Meta { size: meta.len(), used: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) });
-        }
-        log::info!("[art] {} covers, {} MB in {}", state.index.len(), state.bytes / (1024 * 1024), dir.display());
-        let inner = Arc::new(Inner { dir, state: Mutex::new(state), wake: Condvar::new(), disk_cap, memory_cap });
-        for n in 0..PARALLEL {
-            let weak = Arc::downgrade(&inner);
-            std::thread::Builder::new()
-                .name(format!("markify-art-{n}"))
-                .spawn(move || fetch_loop(weak, fetch))
-                .expect("spawn an artwork fetcher");
-        }
-        Artwork { inner }
+        let config = url_cache::Config {
+            // Files straight in `art/`, as before (and as other builds sharing the folder expect)
+            layout: Layout::Flat,
+            disk_cap,
+            threads: PARALLEL,
+            thread_name: "markify-art",
+            retry_after: RETRY_AFTER,
+            ..url_cache::Config::default()
+        };
+        let fetch = Arc::new(move |url: &str| fetch(url).map(|bytes| Fetched { bytes, truncated: false }));
+        let cache = UrlCache::open(dir.clone(), config, fetch);
+        let (bytes, covers) = cache.disk_usage();
+        log::info!("[art] {} covers, {} MB in {}", covers, bytes / (1024 * 1024), dir.display());
+        let inner = Inner { cache, memory: Mutex::default(), waiting: Mutex::default(), memory_cap };
+        Artwork { inner: Arc::new(inner) }
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> MutexGuard<'_, Memory> {
+        self.inner.lock()
     }
 
     /// The image for `art` at `px`×`px`, if it's decoded already; otherwise
@@ -153,31 +136,38 @@ impl Artwork {
         if let Some(img) = self.cached(url, px) {
             return Some(img);
         }
-        let mut state = self.lock();
-        if state.failed.get(url).is_some_and(|at| at.elapsed() < RETRY_AFTER) {
-            drop(state);
+        if self.inner.cache.status(url) == Status::Failed {
             done(None);
             return None;
         }
         // Ask for it once; everyone after joins the same download
-        match state.pending.get_mut(url) {
-            Some(waiters) => waiters.push((px, done)),
-            None => {
-                state.pending.insert(url.to_string(), vec![(px, done)]);
-                state.queue.push_back(url.to_string());
+        let first = {
+            let mut waiting = self.inner.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            match waiting.get_mut(url) {
+                Some(waiters) => {
+                    waiters.push((px, done));
+                    false
+                }
+                None => {
+                    waiting.insert(url.to_string(), vec![(px, done)]);
+                    true
+                }
             }
+        };
+        if first {
+            let inner = self.inner.clone();
+            let owned = url.to_string();
+            self.inner.cache.request(url, Priority::Now, Box::new(move |bytes| inner.deliver(&owned, bytes)));
         }
-        drop(state);
-        self.inner.wake.notify_one();
         None
     }
 
     /// Decoded already, at this size
     pub fn cached(&self, url: &str, px: u32) -> Option<Arc<RgbaImage>> {
-        let mut state = self.lock();
-        state.clock += 1;
-        let clock = state.clock;
-        let entry = state.decoded.get_mut(&(url.to_string(), px))?;
+        let mut memory = self.lock();
+        memory.clock += 1;
+        let clock = memory.clock;
+        let entry = memory.decoded.get_mut(&(url.to_string(), px))?;
         entry.1 = clock;
         Some(entry.0.clone())
     }
@@ -193,27 +183,19 @@ impl Artwork {
 
     /// Fetch ahead (no decode): covers the UI will probably show next
     pub fn prefetch<'a>(&self, urls: impl IntoIterator<Item = &'a str>) {
-        let mut state = self.lock();
-        let mut queued = false;
+        let cache = &self.inner.cache;
         for url in urls {
-            let h = hash(url);
-            if state.index.contains_key(&h) || state.pending.contains_key(url) || state.failed.contains_key(url) {
+            // Skipped as before: on disk, on the way, or failed (however long ago)
+            if cache.status(url) != Status::Unknown || cache.failed_at(url).is_some() {
                 continue;
             }
-            state.pending.insert(url.to_string(), Vec::new());
-            state.queue.push_back(url.to_string());
-            queued = true;
-        }
-        drop(state);
-        if queued {
-            self.inner.wake.notify_all();
+            cache.request(url, Priority::Now, Box::new(|_| {}));
         }
     }
 
     /// Bytes on disk, and images in the cache folder
     pub fn disk_usage(&self) -> (u64, usize) {
-        let s = self.lock();
-        (s.bytes, s.index.len())
+        self.inner.cache.disk_usage()
     }
 }
 
@@ -238,122 +220,54 @@ pub fn fetch_http(url: &str) -> Option<Vec<u8>> {
 }
 
 impl Inner {
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> MutexGuard<'_, Memory> {
+        self.memory.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn read(&self, h: &str) -> Option<Vec<u8>> {
-        let path = self.dir.join(h);
-        let bytes = std::fs::read(&path).ok()?;
-        let _ = std::fs::File::options().write(true).open(&path).and_then(|f| f.set_modified(SystemTime::now()));
-        if let Some(m) = self.lock().index.get_mut(h) {
-            m.used = SystemTime::now();
-        }
-        Some(bytes)
-    }
-
-    fn store(&self, h: &str, bytes: &[u8]) -> bool {
-        let tmp = self.dir.join("tmp").join(h);
-        if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, self.dir.join(h)).is_err() {
-            return false;
-        }
-        let mut state = self.lock();
-        if let Some(old) = state.index.insert(h.to_string(), Meta { size: bytes.len() as u64, used: SystemTime::now() })
-        {
-            state.bytes -= old.size;
-        }
-        state.bytes += bytes.len() as u64;
-        if state.bytes > self.disk_cap {
-            evict_disk(&self.dir, &mut state, self.disk_cap / 10 * 9);
-        }
-        true
-    }
-
-    fn remember(&self, url: &str, px: u32, img: Arc<RgbaImage>) {
-        let mut state = self.lock();
-        state.clock += 1;
-        let clock = state.clock;
-        let size = img.as_raw().len();
-        if let Some(old) = state.decoded.insert((url.to_string(), px), (img, clock)) {
-            state.decoded_bytes -= old.0.as_raw().len();
-        }
-        state.decoded_bytes += size;
-        while state.decoded_bytes > self.memory_cap && state.decoded.len() > 1 {
-            let oldest = state.decoded.iter().min_by_key(|(_, v)| v.1).map(|(k, _)| k.clone());
-            let Some(k) = oldest else { break };
-            if let Some(v) = state.decoded.remove(&k) {
-                state.decoded_bytes -= v.0.as_raw().len();
-            }
-        }
-    }
-}
-
-/// Least recently used first, down to `low`
-fn evict_disk(dir: &Path, state: &mut State, low: u64) {
-    let mut order: Vec<(SystemTime, String)> = state.index.iter().map(|(h, m)| (m.used, h.clone())).collect();
-    order.sort();
-    for (_, h) in order {
-        if state.bytes <= low {
-            break;
-        }
-        if let Some(meta) = state.index.remove(&h) {
-            let _ = std::fs::remove_file(dir.join(&h));
-            state.bytes -= meta.size;
-        }
-    }
-}
-
-fn fetch_loop(inner: std::sync::Weak<Inner>, fetch: fn(&str) -> Option<Vec<u8>>) {
-    loop {
-        let Some(inner) = inner.upgrade() else { return };
-        let url = {
-            let mut state = inner.lock();
-            loop {
-                if let Some(url) = state.queue.pop_front() {
-                    break Some(url);
-                }
-                let (s, timeout) =
-                    inner.wake.wait_timeout(state, Duration::from_secs(5)).unwrap_or_else(|e| e.into_inner());
-                state = s;
-                if timeout.timed_out() && state.queue.is_empty() {
-                    break None;
-                }
-            }
-        };
-        // Let go of the cache between waits so it can be dropped
-        let Some(url) = url else { continue };
-        let h = hash(&url);
-        let known = inner.lock().index.contains_key(&h);
-        let bytes = if known { inner.read(&h) } else { None }.or_else(|| {
-            let bytes = fetch(&url)?;
-            inner.store(&h, &bytes);
-            Some(bytes)
-        });
-        let waiters = inner.lock().pending.remove(&url).unwrap_or_default();
+    /// The bytes for `url` are here (or couldn't be had): decode them for
+    /// everyone waiting, once per size asked for
+    fn deliver(&self, url: &str, bytes: Option<&[u8]>) {
+        let waiters = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(url).unwrap_or_default();
         match bytes {
             None => {
                 log::debug!("[art] couldn't get {url}");
-                inner.lock().failed.insert(url.clone(), Instant::now());
                 for (_, done) in waiters {
                     done(None);
                 }
             }
             Some(bytes) => {
-                // Decode once per size asked for
                 let mut by_size: HashMap<u32, Option<Arc<RgbaImage>>> = HashMap::new();
                 for (px, done) in waiters {
                     let img = by_size
                         .entry(px)
                         .or_insert_with(|| {
-                            let img = decode(&bytes, px).map(Arc::new);
+                            let img = decode(bytes, px).map(Arc::new);
                             if let Some(img) = &img {
-                                inner.remember(&url, px, img.clone());
+                                self.remember(url, px, img.clone());
                             }
                             img
                         })
                         .clone();
                     done(img);
                 }
+            }
+        }
+    }
+
+    fn remember(&self, url: &str, px: u32, img: Arc<RgbaImage>) {
+        let mut memory = self.lock();
+        memory.clock += 1;
+        let clock = memory.clock;
+        let size = img.as_raw().len();
+        if let Some(old) = memory.decoded.insert((url.to_string(), px), (img, clock)) {
+            memory.decoded_bytes -= old.0.as_raw().len();
+        }
+        memory.decoded_bytes += size;
+        while memory.decoded_bytes > self.memory_cap && memory.decoded.len() > 1 {
+            let oldest = memory.decoded.iter().min_by_key(|(_, v)| v.1).map(|(k, _)| k.clone());
+            let Some(k) = oldest else { break };
+            if let Some(v) = memory.decoded.remove(&k) {
+                memory.decoded_bytes -= v.0.as_raw().len();
             }
         }
     }
