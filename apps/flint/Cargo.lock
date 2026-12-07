@@ -2241,7 +2241,6 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "sha1",
  "uuid",
 ]
 
@@ -4299,6 +4298,8 @@ dependencies = [
 name = "kiln-net"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "sha1",
  "ureq",
 ]
 
