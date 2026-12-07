@@ -80,3 +80,25 @@ Same brief (docs/audit/task-net.md), run independently on the Mac, read-only. Re
 - **Both.** Retry-After ignored (flint#3), the lyrics NOT_FOUND bug, pathfinder's non-atomic write, the lyrics tmp race, and Markify's 401 retry reusing the same token.
 
 **Verdict.** Close on inventory and API. Opus's plan is the one to build from: risks attached to each step, a more conservative scope, and it found the security-relevant B2. Neon again found more distinct runtime bugs in caching and concurrency. The pattern from Tasks 1 to 3 holds: Neon is broader at bug-hunting, Opus is more precise and better at engineering the migration.
+
+## Task 5: kiln-net URL byte cache design (2026-12-06)
+
+The same brief (docs/audit/task-urlcache.md) was given to both models, run independently on the Mac, read-only. Reports: neon-urlcache.md and opus-urlcache.md.
+
+**Where they agree.**
+- Both corrected the brief: Markify runs 8 fetch threads, not 4.
+- Both put the cache in kiln-net, reusing kiln_net::Client and kiln_core::fs.
+- Both keep decoding, Markify's 192 MB decoded tier and the GPU ArtStore in the apps.
+- Both say markify#5 belongs in Markify, and that it needs `drop_image` as well as a capacity cap.
+- Both found that HTML and truncated bytes get cached in both apps.
+- Both made validation an app hook: Neon's `ValidateFn`, Opus's `accept`. Neon gave the reason: Flint's cache also serves CSS and fonts to Blitz.
+
+**Where they differ.**
+- **Eviction and layout.** Opus showed that Flint's two-tier rule (stale prefetches first, then LRU) produces exactly Markify's LRU order, because Markify stores every file as used. So one policy is enough, and Markify's flat files would move into `kept/` on first open. Neon kept both layouts as they are, behind `Eviction::{Lru, TwoTier}`.
+- **Prefetch failure bug.** Opus found that `Artwork::prefetch` has no callers (the lead confirmed this by grep), so the permanent-fail bug that earlier audits from both models reported can't fire today. Neon still listed it.
+- **Thread-leak bug.** Neon reported 8 fetch threads holding `Arc<Inner>` across their 5 s waits, which keeps an `Artwork` alive after it is dropped. That is plausible from the code, but in practice it only affects non-global instances, which means tests, since the app uses `Artwork::global()`. Neon called it high-impact, which overstates it.
+- **Bugs only Opus found:** a Flint read/evict race that leaves an untracked file; cover hits on disk queued behind slow network fetches; Flint never calling `drop_image` on replaced mail-body images.
+
+**Lead decision.** Build on Opus's API and migration plan, but keep Markify's flat disk layout as it is (Neon's position) for now. The GitHub repos are still the live dev environment, and upstream Markify shares the same cache folder on the owner's Mac. Moving its files would make the two builds fight over the cache. The single-policy layout can become a labelled step at cutover.
+
+**Verdict.** Both reports are high quality and agree on structure. Opus was more accurate on the facts: it corrected two claims from earlier audits and caught the uncalled prefetch. Neon judged the deployment constraint better: preserve layouts, and validate CSS and fonts through a hook. The pattern from Tasks 1–4 mostly holds: Opus is more precise and Neon is broader. In this task Neon also made the better engineering call on one point.
