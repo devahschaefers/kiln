@@ -48,14 +48,25 @@ Flings step the scroll once per frame and stop dead (no deceleration, the hardes
 
 | scenario | pages | dropped | gap p95 / max ms | blank frames | settle → sharp |
 |---|---|---|---|---|---|
-| warm: huge.pdf 20,000 px/s ↓ | 2146→2214 | 0 | 16.2 / 18.4 | 0 | 39 ms |
-| warm: 20,000 px/s ↑ | 2214→2146 | 0 | 16.2 / 19.9 | 0 | 0 ms |
-| warm: 60,000 px/s ↓ | 2146→2248 | 0 | 16.2 / 17.2 | 0 | 52 ms |
-| long: huge.pdf 150,000 px/s ↓, 8 s | 108→1130 | 0 | 16.3 / 18.3 | 0 | 47 ms |
-| long: 150,000 px/s ↑, 8 s | 1130→108 | 0 | 16.2 / 17.6 | 0 | 43 ms |
-| zoomed: spec.pdf at 400 % (tiles), 3,000 px/s | 3→4 | 1 | 16.3 / 28.3 | 0 | 42 ms |
-| zoomed: spec.pdf at 400 %, −4,000 px/s | 4→3 | 0 | 16.3 / 16.4 | 0 | 31 ms |
-| zoomed: map.pdf at 800 %, 3,000 px/s | 1 | 0 | 16.1 / 16.5 | 0 | 70 ms |
+| warm: huge.pdf 20,000 px/s ↓ | 2146→2214 | 0 | 16.2 / 18.2 | 0 | 32 ms |
+| warm: 20,000 px/s ↑ | 2214→2146 | 0 | 16.2 / 19.1 | 0 | 0 ms |
+| warm: 60,000 px/s ↓ | 2146→2248 | 0 | 16.2 / 16.5 | 0 | 51 ms |
+| long: huge.pdf 150,000 px/s ↓, 8 s | 108→1130 | 0 | 16.2 / 18.7 | 0 | 44 ms |
+| long: 150,000 px/s ↑, 8 s | 1130→107 | 0 | 16.1 / 19.9 | 0 | 48 ms |
+| zoomed: spec.pdf at 400 % (tiles), 3,000 px/s | 3→4 | 0 | 16.1 / 20.6 | 0 | 40 ms |
+| zoomed: spec.pdf at 400 %, −4,000 px/s | 4→3 | 0 | 16.2 / 16.2 | 0 | 30 ms |
+| zoomed: map.pdf at 800 %, 3,000 px/s | 1 | 0 | 16.1 / 16.4 | 0 | 56 ms |
+| sidebar open: huge.pdf 20,000 px/s ↓ | 2146→2238 | 0 | 16.7 / 18.2 | 0 | 32 ms |
+| sidebar open: 20,000 px/s ↑ | 2238→2146 | 0 | 16.4 / 17.4 | 0 | 0 ms |
+| sidebar open: 60,000 px/s ↓ | 2146→2283 | 0 | 16.4 / 16.5 | 0 | 36 ms |
+| sidebar open: 150,000 px/s ↓, 8 s | 108→1481 | 0 | 16.2 / 18.8 | 2 | 32 ms |
+| sidebar open: 150,000 px/s ↑, 8 s | 1481→108 | 0 | 16.2 / 16.6 | 0 | 32 ms |
+| sidebar slides out / in | — | 0 / 0 | 16.0 / 16.3, 16.4 / 16.4 | 0 | 19 / 4 ms |
+
+M2 run. The sidebar scenario opens the thumbnail sidebar first, so its flings also scroll the
+panel and keep its thumbnails' previews. At 150,000 px/s (170 pages a second) 0–2 frames per
+run show a page still blank (three runs: 0, 1, 2); none drop. Sliding the panel takes 13–15
+frames and drops none; the pages are sharp 4–27 ms after it stops.
 
 The long flings cross ~1,000 pages each way, well past the ±500-page preview window, so most
 pages are met for the first time mid-fling. Before this round they dropped 12–16 frames on the
@@ -66,8 +77,8 @@ last movement.
 
 | pinch (huge.pdf) | dropped | blank | sharp after the gesture |
 |---|---|---|---|
-| 2.5× over 500 ms | 0 | 0 | 231 ms |
-| 0.4× over 500 ms | 2 | 0 | 165 ms |
+| 2.5× over 500 ms | 0 | 0 | 173 ms |
+| 0.4× over 500 ms | 1 | 0 | 162 ms |
 
 "Sharp after" includes the 160 ms a scripted pinch waits for the gesture to settle; a real
 trackpad pinch reports its end, which ends that wait at once.

@@ -185,5 +185,5 @@ the next (the sidebar bench once inherited the pinch scenario's 109 %).
 
 **Gaps.** A worker respawn still costs ~50 ms on the main thread. The outline shows titles
 only, and page labels (roman numerals) aren't read. There is no Open Recent menu yet. At
-150,000 px/s with the sidebar open, 0–1 frame shows a blank page. Restoring a Fit Page view
+150,000 px/s with the sidebar open, 0–2 frames per run show a blank page. Restoring a Fit Page view
 uses the saved page and offset rather than refitting first.
