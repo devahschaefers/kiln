@@ -382,3 +382,39 @@ Flint: the 6 baselines only. It has no zoom env, so `margin_zooms: true` and the
 8. **Baseline re-record:** OK to re-record the Markify baseline after step 6, since 2–3 screens
    change at 100% by upstream's design (palette, queue)? Acceptance is against the upstream
    reference, not the old shas.
+
+## 9. As built (2026-12-08, branch `markify-ee8c109`): what the plan got wrong or left out
+
+Built on main `a708a40` (kiln-dev-fix and url-cache merged), with the owner's defaults for §8:
+Flint unchanged (1–3, `margin_zooms: Set(true)`), kiln-dev depends on kiln-ui (4), the
+drawer, `text_width` and `row_columns` stay in Markify (5–6), Markify baseline re-recorded (8).
+
+- **Upstream moved during the work** (`d965292`, 19 commits past ee8c109 by 13:30), so
+  step 6 is a manual pinned merge, `git merge --no-ff -X subtree=apps/markify ee8c109`,
+  not `script/sync markify` (which merges whatever `markify/main` is).
+- **§4 step 8 / §8 question 8: only the palette changes at 100%.** Upstream's queue,
+  liked and home at 100% are byte-identical to the old baseline; palette alone changed
+  (the active row's key hints are gone).
+- **The reference isn't fully deterministic.** Rendered twice from upstream's own tree,
+  `album-175`, `album-300` and `menu-300` came out in two variants: one 129×1 device-pixel
+  row at the sidebar's foot (y = 1616 of 1800, max delta 18/255) plus two lone pixels at
+  300%. Everything else was identical run to run. Kiln's renders match one of upstream's
+  two variants on each.
+- **§3 root.rs hunk (4) has two clean-merged leftovers to remove:** upstream's own
+  `rows_height` (it comes in outside the conflict, above `impl Render`; import
+  `kiln_ui::windowing::rows_height` instead) and upstream's `spacer` closure in
+  `page_frame` (unused once the gap is `w.gap(len)`).
+- **Lockfiles:** kiln-dev's new kiln-ui dependency adds one line to the root `Cargo.lock`
+  (step 5) and to `apps/markify/Cargo.lock` (comes in with the merge).
+- **dev.rs doc:** Markify's step list keeps upstream's `zoom:<factor>` (as it keeps `keys`,
+  `pointer` and `wait`, which are also the runner's); the header's list of runner steps
+  gains `zoom`.
+- **Test counts at ee8c109:** upstream 463 tests (460 passed, 3 ignored). Kiln's Markify
+  450 (447 passed, 3 ignored) = 463 − 19 that live in `crates/` (6 zoom, 4 row_window,
+  1 spacer rounding, 5 selection, 2 colour, 1 `nearest`) + 6 Kiln-only (3 hearth theme,
+  3 soloist keychain), all present before this sync.
+- **`BuiltAt` landed in step 1's commit** with the rest of `zoom.rs`; step 2 wires it into
+  the components. Its unit test lives in kiln-ui's `tests.rs`
+  (`components_size_at_the_zoom_they_were_built_in`): line heights round to device pixels,
+  so the KeyHint check is within 1 pt, and the ContextMenu check compares widths inside the
+  panel's hairline border.
