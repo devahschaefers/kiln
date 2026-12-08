@@ -8,6 +8,8 @@ use std::time::Instant;
 
 /// Pages per request (~1 ms a page in a worker, which reads one page between other jobs)
 pub const CHUNK: u32 = 32;
+/// The first chunk from the reader's page (they double up to CHUNK)
+pub const FIRST_CHUNK: u32 = 4;
 /// Workers reading at once (the rest keep rendering)
 pub const READERS: usize = 2;
 
@@ -47,10 +49,13 @@ impl TextIndex {
             self.done = 0;
         }
         let (pages, from) = (pages as u32, (from as u32).min(pages as u32 - 1));
-        let mut s = from;
+        // Small chunks first, growing: both readers work near the reader, where find's first
+        // match is looked for
+        let (mut s, mut size) = (from, FIRST_CHUNK);
         while s < pages {
-            self.queue.push_back((s, (s + CHUNK).min(pages)));
-            s += CHUNK;
+            self.queue.push_back((s, (s + size).min(pages)));
+            s += size;
+            size = (size * 2).min(CHUNK);
         }
         let mut s = 0;
         while s < from {
@@ -140,13 +145,17 @@ mod tests {
         let mut ix = TextIndex::default();
         ix.start(100, 50);
         let sent = ix.next(&[3, 1, 2]);
-        assert_eq!(sent, vec![(3, 50, 82), (1, 82, 100)], "two readers at a time, from page 50");
+        assert_eq!(sent, vec![(3, 50, 54), (1, 54, 62)], "two readers at a time, from page 50, small chunks first");
         assert!(ix.next(&[2]).is_empty(), "no third reader");
-        for p in 50..82 {
+        for p in 50..54 {
             ix.put(p, s(p));
         }
-        assert_eq!(ix.next(&[3, 2]), vec![(3, 0, 32)], "then from the start");
-        assert_eq!(ix.done, 32);
+        assert_eq!(ix.next(&[3]), vec![(3, 62, 78)]);
+        for p in 54..78 {
+            ix.put(p, s(p));
+        }
+        assert_eq!(ix.next(&[3, 1]), vec![(3, 78, 100), (1, 0, 32)], "then from the start");
+        assert_eq!(ix.done, 28);
     }
 
     #[test]
@@ -155,14 +164,14 @@ mod tests {
         ix.start(64, 0);
         ix.next(&[0, 1]);
         ix.died(0);
-        assert_eq!(ix.next(&[2]), vec![(2, 0, 32)]);
+        assert_eq!(ix.next(&[2]), vec![(2, 0, 4)]);
         // Pages 32..64 come in through pages in view; a chunk of them isn't asked for again
         let mut ix = TextIndex::default();
         ix.start(64, 0);
         for p in 32..64 {
             ix.put(p, s(p));
         }
-        assert_eq!(ix.next(&[0, 1]), vec![(0, 0, 32)]);
+        assert_eq!(ix.next(&[0, 1]), vec![(0, 0, 4), (1, 4, 12)]);
         assert!(!ix.put(40, s(40)), "a page twice counts once");
         for p in 0..32 {
             ix.put(p, s(p));

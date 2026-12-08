@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Find (SPEC §4, M3), one scripted run per scenario; each prints one JSON line per measurement.
+#
+#   huge    huge.pdf (5,364 pages) from 30 %: find "interrupt" the moment the page is sharp, so
+#           the text index starts with the find; a fling while it reads (its frame gaps are the
+#           budget: reading the text must not drop frames), then the state once every page has
+#           been searched. "first_match_ms" is from the query to the first match on screen.
+#   typing  huge.pdf: the query typed a letter every 80 ms while the index reads (each letter
+#           starts the search again), then a fling
+#   paper   paper.pdf (73 pages, two columns): a phrase, whole words, and a case-sensitive query
+#   scan    scan.pdf: a scanned book (9 of its pages have no text layer): find says what's there
+#           and doesn't hang on the pages that have none
+#
+#   script/bench-find [scenario…]      default: all four
+source "$(dirname "$0")/common.sh"
+SCENARIOS=("$@")
+[[ ${#SCENARIOS[@]} -gt 0 ]] || SCENARIOS=(huge typing paper scan)
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+
+scenario() { # scenario <name> <file> <steps>
+    local name=$1 file=$2 steps=$3 part=$WORK/$1.jsonl
+    say "scenario $name"
+    : >"$part"
+    run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$part" FOLIO_OPEN="$steps" -- "$file"
+    focus_window "$APP_PID"
+    wait "$APP_PID" 2>/dev/null || true
+    grep -q '"kind":"find"' "$part" || { tail -30 "$WORK/$name.log" >&2; exit 6; }
+    sed "s/^{/{\"scenario\":\"$name\",/" "$part" | grep -E '"kind":"(find|fling)"' | tee -a "$OUT"
+}
+
+typed() { # typed <word>: find:w,wait:80,find:wo,… (the bar's text, a letter at a time)
+    local w=$1 i out=""
+    for ((i = 1; i <= ${#w}; i++)); do out+="find:${w:0:i},wait:80,"; done
+    printf '%s' "${out%,}"
+}
+
+for s in "${SCENARIOS[@]}"; do
+    case $s in
+        huge) scenario huge "$CORPUS/huge.pdf" \
+            "sharp,at:0.3,sharp,find:interrupt,wait:300,findstat,fling:20000:3,findstat,findwait:60,findnext,wait:300,quit" ;;
+        typing) scenario typing "$CORPUS/huge.pdf" \
+            "sharp,at:0.3,sharp,$(typed interrupt),findstat,fling:20000:3,findwait:60,quit" ;;
+        paper)
+            scenario paper "$CORPUS/paper.pdf" "sharp,page:5,sharp,find:cosmic microwave background,findwait,findstat,quit"
+            scenario paper-word "$CORPUS/paper.pdf" "sharp,find:the,findwait,findword,findwait,quit"
+            scenario paper-case "$CORPUS/paper.pdf" "sharp,find:Planck,findwait,findcase,findwait,quit" ;;
+        scan) scenario scan "$CORPUS/scan.pdf" "sharp,find:the,findwait,find:qqqzzx,findwait,quit" ;;
+        *) say "unknown scenario $s"; exit 2 ;;
+    esac
+done
+[[ -n ${BENCH_JSON:-} ]] && cat "$OUT" >>"$BENCH_JSON"
+printf '\nbudgets: no dropped frames while the index reads; first match on screen well under 100 ms; every page searched within seconds (scale %s, vk %s)\n' "$SCALE" "$VK"

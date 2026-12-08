@@ -151,6 +151,7 @@ impl Worker {
                 continue;
             }
             if let Some(m) = self.next_job() {
+                let rendered = matches!(m, ToWorker::Render { .. } | ToWorker::RenderFit { .. });
                 match m {
                     ToWorker::Open { doc, path } => self.open(doc, &path)?,
                     ToWorker::Close { doc } => {
@@ -195,17 +196,15 @@ impl Worker {
                     }
                     _ => {}
                 }
+                // Find's index shares the worker with renders, a page after each (a page's text
+                // is ~1 ms; previews ahead of the reader would otherwise hold it up for seconds)
+                if rendered {
+                    self.index_page()?;
+                }
             } else if let Some((doc, start, end)) = self.sizes.pop_front() {
                 self.report_sizes(doc, start, end)?;
-            } else if let Some((doc, start, end)) = self.index.pop_front() {
-                // One page, then back to see what has come in
-                if start + 1 < end {
-                    self.index.push_front((doc, start + 1, end));
-                }
-                if let Some(d) = self.docs.get_mut(&doc) {
-                    let text = d.text(start).text;
-                    self.send(&FromWorker::PageString { doc, page: start, text })?
-                }
+            } else {
+                self.index_page()?;
             }
             // A slice of the outline between jobs
             if let Some(doc) = self.outlining {
@@ -307,6 +306,21 @@ impl Worker {
                 self.send(&FromWorker::Opened { doc, pages, first, open_ms: ms(t.elapsed()) })
             }
             Err((error, message)) => self.send(&FromWorker::OpenFailed { doc, error, message }),
+        }
+    }
+
+    /// One page of find's index, then back to see what has come in
+    fn index_page(&mut self) -> io::Result<()> {
+        let Some((doc, start, end)) = self.index.pop_front() else { return Ok(()) };
+        if start + 1 < end {
+            self.index.push_front((doc, start + 1, end));
+        }
+        match self.docs.get_mut(&doc) {
+            Some(d) => {
+                let text = d.text(start).text;
+                self.send(&FromWorker::PageString { doc, page: start, text })
+            }
+            None => Ok(()),
         }
     }
 
