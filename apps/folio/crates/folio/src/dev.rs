@@ -693,8 +693,19 @@ impl FolioApp {
                         this.ai_set_provider(if arg == "key" { crate::signin::Provider::Key } else { crate::signin::Provider::Plan }, cx)
                     }),
                     "planmodel" => this.update(cx, |this, cx| this.set_plan_model(arg, cx)),
+                    // the model switcher opened where a click on it would open it
+                    "modelmenu" => this.update_in(cx, |this, window, cx| {
+                        let v = window.viewport_size();
+                        let x = f32::from(v.width) - f32::from(kiln_ui::px(this.ai.panel.w)) + 40.;
+                        this.ai.model_menu = Some(gpui::point(gpui::px(x), v.height - gpui::px(30.)));
+                        cx.notify();
+                    }),
                     "keysettings" => this.update_in(cx, |this, window, cx| this.open_settings_key(window, cx)),
                     "ask" => this.update_in(cx, |this, window, cx| this.ask_about_selection(window, cx)),
+                    "asktext" => {
+                        let q = arg.to_string();
+                        this.update_in(cx, |this, window, cx| this.ask_type(&q, window, cx))
+                    }
                     "askq" => {
                         let q = arg.to_string();
                         this.update_in(cx, |this, window, cx| {

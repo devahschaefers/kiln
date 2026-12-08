@@ -1821,7 +1821,7 @@ impl FolioApp {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.press_link = this.hover_link.as_ref().map(|l| l.1.clone());
-                    if this.view_menu.take().is_some() {
+                    if this.view_menu.take().is_some() || this.ai.model_menu.take().is_some() {
                         cx.notify();
                         return;
                     }
@@ -2493,7 +2493,7 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 // The nearest thing first: the menu, Settings, Go to Page, the find bar, an
                 // answer coming in, the Ask panel when it has the keyboard, the selection
-                if this.text.menu.take().is_some() || this.view_menu.take().is_some() {
+                if this.text.menu.take().is_some() || this.view_menu.take().is_some() || this.ai.model_menu.take().is_some() {
                 } else if this.presenting() {
                     this.toggle_present(window, cx);
                 } else if this.ai.settings.is_some() {
@@ -2607,6 +2607,7 @@ impl Render for FolioApp {
             // A file dragged over an open document: where it goes
             .when(self.drop_hover && self.viewer.is_some(), |d| d.child(drop_overlay()))
             .children(self.view_menu_el(px(f32::from(window.viewport_size().height) - 16.), cx))
+            .children(self.model_menu_el(cx))
             .children(self.settings_sheet(cx))
             .children(self.plan_welcome(cx));
         root

@@ -57,7 +57,6 @@ const FALLBACK_WAIT_MS: u64 = 3000;
 /// The settings keys
 pub const SET_CONNECTED: &str = "ai_connected";
 pub const SET_MODEL: &str = "ai_model";
-pub const SET_DISCLOSED: &str = "ai_disclosed";
 pub const SET_HINT: &str = "ai_key_hint";
 const SET_FILE: &str = "ai_file:";
 
@@ -65,8 +64,8 @@ const SET_FILE: &str = "ai_file:";
 pub struct Ai {
     pub connected: bool,
     pub model: String,
-    /// The panel has said once what is sent
-    pub disclosed: bool,
+    /// The model switcher is open, from a click here (window px)
+    pub model_menu: Option<Point<Pixels>>,
     /// The key's last characters, to recognise it in Settings
     pub hint: String,
     key: Option<String>,
@@ -104,8 +103,6 @@ pub struct Panel {
     scroll: ScrollHandle,
     /// Keep the newest words in view (until the reader scrolls up)
     follow: bool,
-    /// "What is sent" asked for again (it shows by itself only the first time)
-    pub show_sent: bool,
     /// Its width (points, unzoomed; dragged at its left edge, remembered)
     pub w: f32,
     /// The left edge held: where the pointer was (window px) and the width then
@@ -148,7 +145,7 @@ impl Ai {
         Ai {
             connected: false,
             model: openai::default_model().to_string(),
-            disclosed: false,
+            model_menu: None,
             hint: String::new(),
             key: None,
             locked: false,
@@ -156,7 +153,7 @@ impl Ai {
             apply_timer: false,
             store: None,
             files: HashMap::new(),
-            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, show_sent: false, w: PANEL_W, drag: None },
+            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, w: PANEL_W, drag: None },
             settled: None,
             flash: None,
             settings: None,
@@ -170,7 +167,6 @@ impl Ai {
     pub fn load(&mut self, s: &HashMap<String, String>) {
         self.chatgpt.load(s);
         self.connected = s.get(SET_CONNECTED).map(String::as_str) == Some("1");
-        self.disclosed = s.get(SET_DISCLOSED).map(String::as_str) == Some("1");
         self.hint = s.get(SET_HINT).cloned().unwrap_or_default();
         if let Some(m) = s.get(SET_MODEL).filter(|m| openai::MODELS.iter().any(|x| x.0 == m.as_str())) {
             self.model = m.clone();
@@ -381,10 +377,6 @@ impl FolioApp {
             done_ms: None,
         });
         self.ai.panel.follow = true;
-        if !self.ai.disclosed {
-            self.ai.disclosed = true;
-            self.remember_setting(SET_DISCLOSED, "1".into());
-        }
         let gen = self.ai.panel.gen;
         let n = self.ai.panel.turns.len();
         self.with_auth(cx, move |this, auth, cx| {
@@ -995,7 +987,6 @@ impl FolioApp {
         let input = self.ask_input(window, cx);
         let full = zpx(self.ai.panel.w);
         let running = self.ai.running();
-        let newline = if cfg!(target_os = "macos") { "⇧↩ new line" } else { "Shift+Enter: new line" };
         let icon_button = |id: &'static str, icon: &'static str, tip: &'static str| {
             div()
                 .id(id)
@@ -1069,80 +1060,83 @@ impl FolioApp {
                             .child(svg().flex_none().path("icons/folio/x.svg").size(zpx(11.)).text_color(theme::ink_subtle())),
                     )
             });
-            let send = if running {
-                icon_button("ask-stop", "icons/square.svg", "Stop").on_click(cx.listener(|this, _, _, cx| this.ask_stop(cx)))
-            } else {
-                icon_button("ask-send", "icons/arrow-up.svg", "Ask (Enter)").on_click(cx.listener(|this, _, window, cx| this.ask_send(window, cx)))
-            };
+            // Send, or Stop while an answer comes: a filled round button
+            let has_text = self.ai.panel.input.as_ref().is_some_and(|(i, _)| !i.read(cx).value().trim().is_empty());
+            let send = div()
+                .id(if running { "ask-stop" } else { "ask-send" })
+                .flex_none()
+                .size(zpx(28.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(if running { theme::ink() } else if has_text { theme::accent() } else { theme::alpha(theme::ink(), 0.16) })
+                .tooltip(kiln_ui::tooltip(if running { "Stop  Esc" } else { "Ask  \u{21a9}" }))
+                .child(
+                    svg()
+                        .flex_none()
+                        .path(if running { "icons/folio/stop.svg" } else { "icons/folio/send.svg" })
+                        .size(zpx(if running { 14. } else { 16. }))
+                        .text_color(theme::field_bg()),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if running {
+                        this.ask_stop(cx)
+                    } else {
+                        this.ask_send(window, cx)
+                    }
+                }));
+            // The model, a switcher
+            let model = div()
+                .id("ask-model")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(zpx(3.))
+                .h(zpx(24.))
+                .px(zpx(7.))
+                .ml(zpx(-7.))
+                .rounded(zpx(6.))
+                .cursor_pointer()
+                .text_size(zpx(12.))
+                .text_color(theme::ink_muted())
+                .hover(|d| d.bg(theme::hover_bg()))
+                .when(self.ai.model_menu.is_some(), |d| d.bg(theme::hover_bg()))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    if this.ai.model_menu.take().is_none() {
+                        this.ai.model_menu = Some(ev.position());
+                    }
+                    cx.notify();
+                }))
+                .child(model_name)
+                .child(svg().flex_none().path("icons/folio/chevron-down.svg").size(zpx(12.)).text_color(theme::ink_subtle()));
             div()
                 .flex_none()
-                .p(zpx(10.))
-                .border_t_1()
-                .border_color(theme::hairline())
+                .px(zpx(10.))
+                .pb(zpx(10.))
+                .pt(zpx(4.))
                 .flex()
                 .flex_col()
                 .gap(zpx(6.))
-                .when(!self.ai.disclosed || self.ai.panel.show_sent, |d| d.child(disclosure(self.viewer.as_ref().map(|v| v.path.clone()), plan)))
                 .children(pending)
                 .child(
                     div()
                         .flex()
-                        .items_end()
-                        .gap(zpx(6.))
-                        .px(zpx(8.))
-                        .py(zpx(6.))
-                        .rounded(zpx(9.))
+                        .flex_col()
+                        .gap(zpx(4.))
+                        .pl(zpx(10.))
+                        .pr(zpx(6.))
+                        .pt(zpx(8.))
+                        .pb(zpx(6.))
+                        .rounded(zpx(12.))
                         .border_1()
                         .border_color(theme::hairline())
                         .bg(theme::field_bg())
-                        .child(div().flex_1().min_w_0().text_size(zpx(13.)).child(Textarea::new(&input)))
-                        .child(send),
+                        .child(div().min_w_0().text_size(zpx(13.)).child(Textarea::new(&input)))
+                        .child(div().flex().items_center().child(model).child(div().flex_1()).child(send)),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .text_size(zpx(11.))
-                        .text_color(theme::ink_subtle())
-                        .child(model_name)
-                        .child(
-                            div()
-                                .id("ask-what-sent")
-                                .ml(zpx(8.))
-                                .text_color(theme::accent())
-                                .cursor_pointer()
-                                .hover(|d| d.underline())
-                                .child(if self.ai.panel.show_sent { "Hide" } else { "What is sent" })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ai.panel.show_sent = !this.ai.panel.show_sent;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(div().flex_1().min_w(zpx(8.)))
-                        .child(div().flex_none().child(if running { "Esc stops" } else { newline })),
-                )
-                // Who pays, by the field (/siwc/ui-ux-guidelines: "Using ChatGPT plan")
-                .when(plan, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(5.))
-                            .text_size(zpx(11.))
-                            .text_color(theme::ink_subtle())
-                            .child(svg().flex_none().path("icons/folio/chatgpt.svg").size(zpx(11.)).text_color(theme::ink_muted()))
-                            .child("Using ChatGPT plan")
-                            .child(div().child("\u{b7}"))
-                            .child(
-                                div()
-                                    .id("ask-usage")
-                                    .text_color(theme::accent())
-                                    .cursor_pointer()
-                                    .hover(|d| d.underline())
-                                    .on_click(cx.listener(|this, _, _, cx| this.open_usage(cx)))
-                                    .child("Manage usage"),
-                            ),
-                    )
-                })
                 .into_any_element()
         } else {
             self.connect_card(cx)
@@ -1170,6 +1164,14 @@ impl FolioApp {
         div()
             .id("ask-panel")
             .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.ai.model_menu.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .relative()
             .flex_none()
             .w(px(width))
@@ -1181,6 +1183,47 @@ impl FolioApp {
             .child(div().w(full).h_full().flex().flex_col().child(header).child(thread).child(composer))
             .child(edge)
             .into_any_element()
+    }
+
+    /// The model switcher: the models this way of asking offers (the ChatGPT account's own
+    /// list, or the API's), the current one checked; on the plan, the line the ChatGPT guidelines
+    /// ask for near the model selector ("Using ChatGPT plan", Manage usage)
+    pub fn model_menu_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.ai.model_menu?;
+        let plan = self.ai_provider()? == crate::signin::Provider::Plan;
+        let models: Vec<(String, String)> = if plan {
+            let c = &self.ai.chatgpt;
+            if c.models.is_empty() {
+                vec![(c.model.clone(), if c.model.is_empty() { "ChatGPT".into() } else { c.model.clone() })]
+            } else {
+                c.models.clone()
+            }
+        } else {
+            openai::MODELS.iter().map(|(id, name, _)| (id.to_string(), name.to_string())).collect()
+        };
+        let current = if plan { self.ai.chatgpt.model.clone() } else { self.ai.model.clone() };
+        let row_h = 30.;
+        let h = models.len() as f32 * row_h + 12.;
+        let pos = point(px((f32::from(at.x) - 12.).max(8.)), px((f32::from(at.y) - h - 62.).max(8.)));
+        let mut list = div().flex().flex_col().occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for (i, (id, name)) in models.into_iter().enumerate() {
+            let on = id == current || (current.is_empty() && i == 0);
+            list = list.child(
+                kiln_ui::PopoverItem::new(SharedString::from(format!("model-pick-{i}")), false)
+                    .gap(px(8.))
+                    .child(div().w(px(14.)).flex_none().when(on, |d| d.child(svg().path("icons/folio/check.svg").size(px(14.)).text_color(theme::accent()))))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ai.model_menu = None;
+                        if plan {
+                            this.set_plan_model(&id, cx);
+                        } else {
+                            this.set_model(&id, cx);
+                        }
+                    })),
+            );
+        }
+        Some(kiln_ui::ContextMenu::new(pos, px(480.)).w(px(210.)).child(list).into_any_element())
     }
 
     /// The left edge dragged to window x `x`
@@ -1540,38 +1583,6 @@ fn quote(c: &Passage) -> Div {
 
 fn waiting(what: &str) -> Div {
     div().flex().items_center().gap(zpx(8.)).text_size(zpx(12.)).text_color(theme::ink_subtle()).child(kiln_ui::Breathe::new("ask-wait", div().size(zpx(7.)).rounded_full().bg(theme::accent()))).child(what.to_string())
-}
-
-fn disclosure(path: Option<std::path::PathBuf>, plan: bool) -> Div {
-    let size = path.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
-    let what = match size {
-        Some(b) if b >= openai::MAX_FILE => format!("the text of the pages around your selection (this PDF is {:.0} MB, over OpenAI's limit)", b as f64 / 1e6),
-        // ChatGPT plan use keeps no files: the PDF goes with each question
-        Some(b) if plan => format!("this PDF ({}, with each question)", fmt_size(b)),
-        Some(b) => format!("this PDF ({}, kept by OpenAI for 30 days so follow-ups don't send it again)", fmt_size(b)),
-        None => "this PDF".to_string(),
-    };
-    div()
-        .p(zpx(9.))
-        .rounded(zpx(8.))
-        .bg(theme::selected_bg())
-        .flex()
-        .gap(zpx(8.))
-        .text_size(zpx(11.5))
-        .line_height(rems(1.4))
-        .text_color(theme::ink_muted())
-        .child(svg().path("icons/folio/shield-check.svg").flex_none().size(zpx(14.)).mt(zpx(1.)).text_color(theme::accent()))
-        .child(div().flex_1().min_w_0().child(format!(
-            "When you ask, Folio sends OpenAI {what}, your selection with the text around it and its page numbers, and your question. Nothing is sent before you ask."
-        )))
-}
-
-fn fmt_size(b: u64) -> String {
-    if b >= 1_000_000 {
-        format!("{:.1} MB", b as f64 / 1e6)
-    } else {
-        format!("{} KB", (b / 1000).max(1))
-    }
 }
 
 /// The thread as a view of its own, drawn cached: while the pages scroll, a long answer beside

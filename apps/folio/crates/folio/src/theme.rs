@@ -279,6 +279,9 @@ const OWN: &[(&str, &[u8])] = &[
     ("icons/folio/image.svg", include_bytes!("../assets/icons/image.svg")),
     ("icons/folio/download.svg", include_bytes!("../assets/icons/download.svg")),
     ("icons/folio/printer.svg", include_bytes!("../assets/icons/printer.svg")),
+    ("icons/folio/send.svg", include_bytes!("../assets/icons/send.svg")),
+    ("icons/folio/stop.svg", include_bytes!("../assets/icons/stop.svg")),
+    ("icons/folio/chevron-down.svg", include_bytes!("../assets/icons/chevron-down.svg")),
     // OpenAI's ChatGPT mark, for the approved "Continue with ChatGPT" button (/siwc/ui-ux-guidelines)
     ("icons/folio/chatgpt.svg", include_bytes!("../assets/icons/chatgpt.svg")),
     ("fonts/Inter-Regular.ttf", include_bytes!("../assets/fonts/Inter-Regular.ttf")),
