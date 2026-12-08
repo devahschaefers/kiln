@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -31,25 +32,22 @@ pub struct WorkerArgs {
 
 impl WorkerArgs {
     /// `--folio-worker <sock fd> <control fd> <arena fd> <libpdfium path>`, or None
-    pub fn parse(args: &[String]) -> Option<WorkerArgs> {
-        if args.get(1).map(String::as_str) != Some(WORKER_FLAG) || args.len() != 6 {
+    pub fn parse(args: &[OsString]) -> Option<WorkerArgs> {
+        if args.get(1).map(|a| a.as_os_str()) != Some(OsStr::new(WORKER_FLAG)) || args.len() != 6 {
             return None;
         }
-        Some(WorkerArgs {
-            sock: args[2].parse().ok()?,
-            control: args[3].parse().ok()?,
-            arena: args[4].parse().ok()?,
-            lib: PathBuf::from(&args[5]),
-        })
+        let num = |a: &OsString| a.to_str()?.parse().ok();
+        Some(WorkerArgs { sock: num(&args[2])?, control: num(&args[3])?, arena: num(&args[4])?, lib: PathBuf::from(&args[5]) })
     }
 
-    pub fn to_args(&self) -> Vec<String> {
+    /// The arguments after the program (the library's path as it is, not always UTF-8)
+    pub fn to_args(&self) -> Vec<OsString> {
         vec![
             WORKER_FLAG.into(),
-            self.sock.to_string(),
-            self.control.to_string(),
-            self.arena.to_string(),
-            self.lib.to_string_lossy().into_owned(),
+            self.sock.to_string().into(),
+            self.control.to_string().into(),
+            self.arena.to_string().into(),
+            self.lib.clone().into_os_string(),
         ]
     }
 }
@@ -392,11 +390,18 @@ mod tests {
     #[test]
     fn worker_args_round_trip_and_anything_else_is_not_a_worker() {
         let a = WorkerArgs { sock: 7, control: 8, arena: 9, lib: "/opt/lib/libpdfium.so".into() };
-        let mut argv = vec!["folio".to_string()];
+        let mut argv = vec![OsString::from("folio")];
         argv.extend(a.to_args());
         let b = WorkerArgs::parse(&argv).unwrap();
         assert_eq!((b.sock, b.control, b.arena, b.lib), (7, 8, 9, PathBuf::from("/opt/lib/libpdfium.so")));
         assert!(WorkerArgs::parse(&["folio".into(), "a.pdf".into()]).is_none());
         assert!(WorkerArgs::parse(&["folio".into(), WORKER_FLAG.into(), "x".into()]).is_none());
+        use std::os::unix::ffi::OsStrExt;
+        let lib = PathBuf::from(OsStr::from_bytes(b"/opt/caf\xe9/libpdfium.so"));
+        let w = WorkerArgs { sock: 3, control: 4, arena: 5, lib: lib.clone() };
+        let mut args = vec![OsString::from("folio")];
+        args.extend(w.to_args());
+        let back = WorkerArgs::parse(&args).unwrap();
+        assert_eq!((back.sock, back.control, back.arena, back.lib), (3, 4, 5, lib));
     }
 }

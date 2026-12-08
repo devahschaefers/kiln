@@ -15,10 +15,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    if let Some(w) = WorkerArgs::parse(&args) {
+    let os: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(w) = WorkerArgs::parse(&os) {
         std::process::exit(worker::run(w));
     }
+    let args: Vec<String> = os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let cmd = args.get(1).cloned().unwrap_or_default();
     let Some(pdf) = args.get(2).cloned() else {
         eprintln!("usage: folio-engine-probe <open|previews|sharp> <pdf> [--workers N] [--width PX] [--n N]");

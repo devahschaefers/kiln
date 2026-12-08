@@ -46,7 +46,8 @@ pub fn trace(what: std::fmt::Arguments) {
 pub const DIRS: kiln_core::dirs::AppDirs = kiln_core::dirs::AppDirs::new("folio").logs_name("Folio");
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    // As the OS gave them: a file's name needn't be UTF-8
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // A render worker: nothing of the app loads
     if let Some(w) = WorkerArgs::parse(&args) {
         std::process::exit(worker::run(w));
@@ -56,7 +57,7 @@ fn main() {
     init_logging();
     trace(format_args!("main"));
 
-    let file = args.iter().skip(1).find(|a| !a.starts_with("--")).map(PathBuf::from);
+    let file = file_arg(&args);
     let t0_ns = kiln_core::env::parse::<u128>("FOLIO_T0");
 
     // One Folio: a second launch hands its file over and leaves before loading anything heavy
@@ -151,6 +152,12 @@ fn main() {
     });
 }
 
+/// The file to open: the first argument that isn't a `--flag`
+fn file_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    args.iter().skip(1).find(|a| !a.as_bytes().starts_with(b"--")).map(PathBuf::from)
+}
+
 /// The window's scale factor, before there is a window: what GPUI will use on X11 when it's
 /// told (as under Xvfb), else 1 (2 on macOS, where nearly every screen is Retina). A wrong guess
 /// costs one wasted render.
@@ -189,4 +196,20 @@ fn init_logging() {
     let log = kiln_core::dirs::home().map(|h| DIRS.log_dir_in(&h).join("folio.log"));
     let setup = Setup::new("info").file(log).is_app(kiln_core::dirs::is_installed_app).capture(Capture::Records).append(false);
     kiln_core::log::init(&setup);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_arg;
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_file_name_that_is_not_utf8_is_taken_as_it_is() {
+        let name = OsStr::from_bytes(b"/tmp/caf\xe9 \xfc.pdf");
+        let args = vec![OsString::from("folio"), OsString::from("--x"), name.to_owned()];
+        assert_eq!(file_arg(&args), Some(PathBuf::from(name)));
+        assert_eq!(file_arg(&[OsString::from("folio")]), None);
+    }
 }
