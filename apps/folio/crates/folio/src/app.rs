@@ -693,7 +693,7 @@ impl FolioApp {
 
     /// Save where the reader is, if it changed
     pub fn save_place(&mut self) {
-        let (Some(key), Some(v)) = (self.doc_key, self.viewer.as_ref()) else { return };
+        let Some(v) = self.viewer.as_ref() else { return };
         if !v.opened {
             return;
         }
@@ -701,7 +701,11 @@ impl FolioApp {
         if self.saved.as_ref() == Some(&st) {
             return;
         }
-        self.store.send(Cmd::Save { key, state: st.clone() });
+        // Before the store has found the document: by the id it was asked for with
+        self.store.send(match self.doc_key {
+            Some(key) => Cmd::Save { key, state: st.clone() },
+            None => Cmd::SaveOpened { id: self.open_id, state: st.clone() },
+        });
         self.saved = Some(st);
     }
 
@@ -712,7 +716,7 @@ impl FolioApp {
         if self.thumb_saved || self.night {
             return;
         }
-        let (Some(key), Some(v)) = (self.doc_key, self.viewer.as_ref()) else { return };
+        let Some(v) = self.viewer.as_ref() else { return };
         if !v.opened {
             return;
         }
@@ -736,7 +740,10 @@ impl FolioApp {
             None => return,
         };
         self.thumb_saved = true;
-        self.store.send(Cmd::Thumb { key, pages, make });
+        self.store.send(match self.doc_key {
+            Some(key) => Cmd::Thumb { key, pages, make },
+            None => Cmd::ThumbOpened { id: self.open_id, pages, make },
+        });
     }
 
     fn load_recents(&mut self) {

@@ -18,6 +18,11 @@ pub enum Cmd {
     Pages { key: DocKey, pages: u32 },
     /// The first page's picture; `make` runs here (it may scale a big page down)
     Thumb { key: DocKey, pages: u32, make: Box<dyn FnOnce() -> Option<Thumb> + Send> },
+    /// [`Cmd::Save`] and [`Cmd::Thumb`] for the document asked for by `Open { id }`, for when
+    /// the reader leaves it before the store has answered (the key isn't known yet); dropped if
+    /// it couldn't be opened
+    SaveOpened { id: u64, state: DocState },
+    ThumbOpened { id: u64, pages: u32, make: Box<dyn FnOnce() -> Option<Thumb> + Send> },
     /// Answered by [`Reply::Recents`]
     Recents { limit: usize },
     Forget { key: DocKey },
@@ -96,6 +101,8 @@ fn run(path: &Path, rx: mpsc::Receiver<Cmd>, reply: &dyn Fn(Reply)) {
     store.set_busy_timeout(BUSY);
     // Writes put off by a lock, by kind and key: tried again before anything newer
     let mut later: Vec<Cmd> = Vec::new();
+    // The documents asked for by id, once found
+    let mut ids: HashMap<u64, DocKey> = HashMap::new();
     loop {
         let first = if later.is_empty() {
             match rx.recv() {
@@ -113,11 +120,22 @@ fn run(path: &Path, rx: mpsc::Receiver<Cmd>, reply: &dyn Fn(Reply)) {
         batch.extend(first);
         batch.extend(rx.try_iter());
         for cmd in coalesce(batch) {
+            let cmd = match cmd {
+                Cmd::SaveOpened { id, state } => match ids.get(&id) {
+                    Some(&key) => Cmd::Save { key, state },
+                    None => continue,
+                },
+                Cmd::ThumbOpened { id, pages, make } => match ids.get(&id) {
+                    Some(&key) => Cmd::Thumb { key, pages, make },
+                    None => continue,
+                },
+                c => c,
+            };
             // Once a write is put off, so is everything after it: order is kept, and a flush
             // isn't answered while something before it is unwritten
             if !later.is_empty() {
                 later.push(cmd);
-            } else if let Some(again) = apply(&mut store, cmd, reply) {
+            } else if let Some(again) = apply(&mut store, cmd, &mut ids, reply) {
                 later.push(again);
             }
         }
@@ -157,7 +175,7 @@ fn is_busy(e: &kiln_sqlite::rusqlite::Error) -> bool {
 }
 
 /// Do `cmd`; a write the store was too busy for comes back to be tried again
-fn apply(store: &mut Store, cmd: Cmd, reply: &dyn Fn(Reply)) -> Option<Cmd> {
+fn apply(store: &mut Store, cmd: Cmd, ids: &mut HashMap<u64, DocKey>, reply: &dyn Fn(Reply)) -> Option<Cmd> {
     let r = match &cmd {
         Cmd::Open { id, path, title } => {
             let found = content_key(path)
@@ -165,6 +183,7 @@ fn apply(store: &mut Store, cmd: Cmd, reply: &dyn Fn(Reply)) -> Option<Cmd> {
                 .and_then(|hash| store.open_doc(&hash, path, title, now_ms(), |p| p.exists()).map_err(|e| e.to_string()));
             match found {
                 Ok((key, state)) => {
+                    ids.insert(*id, key);
                     let bookmarks = store.bookmarks(key).unwrap_or_default();
                     let has_thumb = store.has_thumb(key).unwrap_or(false);
                     reply(Reply::Opened { id: *id, key, state, bookmarks, has_thumb });
@@ -201,6 +220,8 @@ fn apply(store: &mut Store, cmd: Cmd, reply: &dyn Fn(Reply)) -> Option<Cmd> {
             };
         }
         Cmd::Forget { key } => store.forget(*key),
+        // (Resolved to Save and Thumb before they get here)
+        Cmd::SaveOpened { .. } | Cmd::ThumbOpened { .. } => return None,
         Cmd::Bookmark { key, page, label, on } => store.set_bookmark(*key, *page, label, *on, now_ms()),
         Cmd::Setting { name, value } => store.set_setting(name, value),
     };
@@ -284,6 +305,36 @@ mod tests {
         assert!(t.flush(Duration::from_secs(5)));
         assert_eq!(opened(&got, 2), Some((key, Some(state(49)))));
         assert!(matches!(got.lock().unwrap()[0], Reply::Ready { failed: None, .. }));
+    }
+
+    /// A document left before the store answered (switching fast) still has its place, page
+    /// count and picture remembered: they go by the id it was asked for with
+    #[test]
+    fn a_document_left_before_the_store_answered_is_still_remembered() {
+        let db = kiln_sqlite::testing::TempDb::new("folio.sqlite");
+        let dir = db.path.parent().unwrap().to_path_buf();
+        let a = pdf(&dir, "a.pdf", b"%PDF-1.4 a");
+        let (t, got) = started(&db.path);
+        // All sent at once, before any answer
+        t.send(Cmd::Open { id: 7, path: a.clone(), title: "a.pdf".into() });
+        t.send(Cmd::SaveOpened { id: 7, state: state(12) });
+        let thumb = Thumb { w: 1, h: 1, bgra: vec![1, 2, 3, 255] };
+        t.send(Cmd::ThumbOpened { id: 7, pages: 40, make: Box::new(move || Some(thumb)) });
+        // One never found is dropped
+        t.send(Cmd::SaveOpened { id: 99, state: state(3) });
+        t.send(Cmd::Open { id: 8, path: a, title: "a.pdf".into() });
+        assert!(t.flush(Duration::from_secs(5)));
+        let (key, st) = opened(&got, 8).unwrap();
+        assert_eq!(st, Some(state(12)));
+        let has = got.lock().unwrap().iter().any(|r| matches!(r, Reply::Opened { id: 8, has_thumb: true, .. }));
+        assert!(has, "the picture was kept");
+        t.send(Cmd::Recents { limit: 4 });
+        assert!(t.flush(Duration::from_secs(5)));
+        let pages = got.lock().unwrap().iter().find_map(|r| match r {
+            Reply::Recents(list) => list.iter().find(|(r, _)| r.key == key).map(|(r, _)| r.pages),
+            _ => None,
+        });
+        assert_eq!(pages, Some(40));
     }
 
     #[test]
