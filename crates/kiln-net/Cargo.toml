@@ -3,7 +3,7 @@ name = "kiln-net"
 description = "Kiln's blocking HTTP plumbing with no GPUI: a configured ureq client, typed errors, Retry-After, and a pure retry policy"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 # Plain ureq 3 with its default features (rustls), as both apps already have:

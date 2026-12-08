@@ -3,7 +3,7 @@ name = "kiln-sqlite"
 description = "Kiln's SQLite plumbing with no GPUI: opening with explicit pragmas, a schema migration runner, an IMMEDIATE write transaction"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 # The version and features both apps lock (0.41, bundled SQLite): one copy

@@ -3,7 +3,7 @@ name = "kiln-dev"
 description = "Kiln's GPUI dev harness: <APP>_OPEN step runner, <APP>_SHOT screenshots, frame timing"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 gpui-kit = "0.9.0"
