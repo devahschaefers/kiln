@@ -109,13 +109,26 @@ impl Pool {
         let keep = [args.sock, args.control, args.arena];
         let mut cmd = Command::new(&self.cfg.exe);
         cmd.args(args.to_args()).stdin(Stdio::null()).stdout(Stdio::null());
+        #[cfg(target_os = "linux")]
+        let parent = std::process::id() as libc::pid_t;
         // SAFETY: only async-signal-safe calls between fork and exec: let the three descriptors
-        // through exec (they're close-on-exec in the app)
+        // through exec (they're close-on-exec in the app), and on Linux die with the app
         unsafe {
             cmd.pre_exec(move || {
                 for fd in keep {
                     if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                         return Err(io::Error::last_os_error());
+                    }
+                }
+                // Set before exec (it survives it), so there is no moment in which the app can
+                // die unnoticed; if it already died since the fork, don't start at all
+                #[cfg(target_os = "linux")]
+                {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::getppid() != parent {
+                        return Err(io::Error::from_raw_os_error(libc::ESRCH));
                     }
                 }
                 Ok(())
@@ -247,7 +260,13 @@ fn read_loop(worker: usize, life: u32, mut rx: UnixStream, control: Arc<Control>
                     log::warn!("worker {worker}: bad slot {slot} for {id}");
                     break;
                 }
-                let len = w as usize * h as usize * 4;
+                let Some(len) = bitmap_len(w, h) else {
+                    // Only a broken worker says this: it goes (and is respawned), the request
+                    // with it
+                    log::warn!("worker {worker}: a {w}x{h} bitmap for {id} doesn't fit a slot");
+                    control.free_slot(slot);
+                    break;
+                };
                 let mut data = big_vec(len);
                 // SAFETY: the worker owns nothing in this slot until we free it below
                 data.extend_from_slice(unsafe { arena.slot(slot, len) });
@@ -259,7 +278,27 @@ fn read_loop(worker: usize, life: u32, mut rx: UnixStream, control: Arc<Control>
         };
         sink(ev);
     }
+    // Make sure the worker goes too (it exits when its socket closes)
+    let _ = rx.shutdown(std::net::Shutdown::Both);
     sink(Event::Died { worker, life });
+}
+
+/// The byte length of a `w`×`h` BGRA bitmap, if it's a real one that fits a slot
+fn bitmap_len(w: u32, h: u32) -> Option<usize> {
+    let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    (w > 0 && h > 0 && len <= crate::shm::SLOT_BYTES).then_some(len)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_bitmap_must_be_real_and_fit_a_slot() {
+        assert_eq!(super::bitmap_len(2, 3), Some(24));
+        assert_eq!(super::bitmap_len(0, 3), None);
+        assert_eq!(super::bitmap_len(4096, 4096), Some(64 << 20));
+        assert_eq!(super::bitmap_len(4096, 4097), None);
+        assert_eq!(super::bitmap_len(u32::MAX, u32::MAX), None);
+    }
 }
 
 /// An empty Vec with room for `len` bytes. A big one asks the kernel for huge pages, so filling

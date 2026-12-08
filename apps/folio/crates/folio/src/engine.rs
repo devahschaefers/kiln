@@ -3,8 +3,8 @@
 //! dies is replaced and reopens the document; one that hangs is killed by the watchdog).
 
 use folio_engine::{DocId, Event, Pool, PoolConfig, ReqId, RenderSpec, Sink, ToWorker};
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Requests a worker holds at once: one rendering, one waiting, so it never idles between them
@@ -16,7 +16,9 @@ struct Worker {
     life: u32,
     /// The document this worker has open (the current one, once it says so)
     opened: Option<DocId>,
-    inflight: usize,
+    /// Requests sent and not yet answered (a closed document's too, until the worker says so,
+    /// so a worker never holds more than DEPTH)
+    inflight: HashSet<ReqId>,
 }
 
 pub struct Engine {
@@ -27,7 +29,7 @@ pub struct Engine {
     next_id: ReqId,
     next_doc: DocId,
     /// The document every worker should have open
-    pub doc: Option<(DocId, String)>,
+    pub doc: Option<(DocId, PathBuf)>,
     deaths: VecDeque<Instant>,
     pub respawns: u32,
 }
@@ -70,28 +72,34 @@ impl Engine {
         self.workers.iter().filter(|w| w.ready).count()
     }
 
-    pub fn open(&mut self, path: &str) -> DocId {
+    pub fn open(&mut self, path: &Path) -> DocId {
         let doc = self.next_doc;
         self.next_doc += 1;
-        if let Some((old, _)) = self.doc.take() {
-            self.broadcast(&ToWorker::Close { doc: old });
-        }
-        for w in &mut self.workers {
-            w.opened = None;
-        }
-        self.doc = Some((doc, path.to_string()));
-        self.broadcast(&ToWorker::Open { doc, path: path.to_string() });
+        self.close();
+        self.doc = Some((doc, path.to_path_buf()));
+        self.broadcast(&ToWorker::Open { doc, path: path.to_path_buf() });
         doc
     }
 
+    /// Close the document: its requests are cancelled (and still count until answered)
     pub fn close(&mut self) {
+        for i in 0..self.workers.len() {
+            let ids: Vec<ReqId> = self.workers[i].inflight.iter().copied().collect();
+            for id in ids {
+                self.cancel(i, id);
+            }
+        }
         if let Some((old, _)) = self.doc.take() {
             self.broadcast(&ToWorker::Close { doc: old });
         }
         for w in &mut self.workers {
             w.opened = None;
-            w.inflight = 0;
         }
+    }
+
+    /// Requests `worker` holds now
+    pub fn held(&self, worker: usize) -> usize {
+        self.workers[worker].inflight.len()
     }
 
     fn broadcast(&mut self, m: &ToWorker) {
@@ -108,14 +116,14 @@ impl Engine {
     pub fn free_workers(&self) -> Vec<usize> {
         let Some((doc, _)) = self.doc else { return Vec::new() };
         let mut v: Vec<usize> =
-            (0..self.workers.len()).filter(|&i| self.workers[i].opened == Some(doc) && self.workers[i].inflight < DEPTH).collect();
-        v.sort_by_key(|&i| self.workers[i].inflight);
+            (0..self.workers.len()).filter(|&i| self.workers[i].opened == Some(doc) && self.held(i) < DEPTH).collect();
+        v.sort_by_key(|&i| self.held(i));
         v
     }
 
     /// Room for this many more requests right now
     pub fn capacity(&self) -> usize {
-        self.free_workers().iter().map(|&i| DEPTH - self.workers[i].inflight).sum()
+        self.free_workers().iter().map(|&i| DEPTH - self.held(i)).sum()
     }
 
     /// Send a render to `worker`; its id
@@ -126,7 +134,7 @@ impl Engine {
         if !self.send(worker, &ToWorker::Render { id, doc, spec }) {
             return None;
         }
-        self.workers[worker].inflight += 1;
+        self.workers[worker].inflight.insert(id);
         Some(id)
     }
 
@@ -140,7 +148,7 @@ impl Engine {
         if !self.send(worker, &m) {
             return None;
         }
-        self.workers[worker].inflight += 1;
+        self.workers[worker].inflight.insert(id);
         Some(id)
     }
 
@@ -150,13 +158,7 @@ impl Engine {
         }
     }
 
-    /// A request on `worker` finished (rendered, failed or cancelled)
-    pub fn done(&mut self, worker: usize) {
-        let w = &mut self.workers[worker];
-        w.inflight = w.inflight.saturating_sub(1);
-    }
-
-    /// Keep track of worker lives; respawn the dead. Returns whether `worker`'s event is current.
+    /// Keep track of worker lives and what each holds; respawn the dead
     pub fn on_event(&mut self, ev: &Event) {
         match ev {
             Event::Ready { worker, life, init_ms } => {
@@ -170,6 +172,9 @@ impl Engine {
                     self.workers[*worker].opened = Some(*doc);
                 }
             }
+            Event::Rendered { worker, id, .. } | Event::Failed { worker, id, .. } | Event::Cancelled { worker, id } => {
+                self.workers[*worker].inflight.remove(id);
+            }
             Event::Died { worker, life } => {
                 let current = self.pool.as_ref().is_some_and(|p| p.life(*worker) == *life);
                 if !current {
@@ -179,7 +184,7 @@ impl Engine {
                 let w = &mut self.workers[*worker];
                 w.ready = false;
                 w.opened = None;
-                w.inflight = 0;
+                w.inflight.clear();
                 self.restart(*worker);
             }
             _ => {}

@@ -37,7 +37,7 @@ fn main() {
     });
     let mut pool = Pool::spawn(PoolConfig { workers, exe, lib }, sink).unwrap();
     let path = std::fs::canonicalize(&pdf).unwrap().to_string_lossy().into_owned();
-    pool.broadcast(&ToWorker::Open { doc: 1, path });
+    pool.broadcast(&ToWorker::Open { doc: 1, path: path.into() });
     let recv = || rx.recv_timeout(Duration::from_secs(60)).expect("worker timed out");
     let mut ready = 0;
     let mut opened = Vec::new();

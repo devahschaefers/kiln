@@ -98,7 +98,7 @@ fn main() {
     // The workers start parsing the file now, while GPUI and the window come up
     let first = file.or_else(dev::first_file).map(|path| {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
-        let doc = engine.open(&path.to_string_lossy());
+        let doc = engine.open(&path);
         // And worker 0 renders the first page at the size the window will want, so it can be
         // sharp in the window's first frame
         let (w, _) = window_size();

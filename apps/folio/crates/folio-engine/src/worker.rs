@@ -57,11 +57,7 @@ impl WorkerArgs {
 /// The worker's whole life; returns the process exit code
 pub fn run(args: WorkerArgs) -> i32 {
     let t0 = Instant::now();
-    #[cfg(target_os = "linux")]
-    // SAFETY: plain prctl; the worker should never outlive the app
-    unsafe {
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-    }
+    // (On Linux the pool set PR_SET_PDEATHSIG before exec, so this process dies with the app)
     // SAFETY: the app handed us these descriptors for our own use
     let sock = unsafe { UnixStream::from_raw_fd(args.sock) };
     let control = match unsafe { Shm::from_raw_fd(args.control, CONTROL_BYTES) }.and_then(Control::open) {
@@ -229,7 +225,7 @@ impl Worker {
         self.queue.remove(pos)
     }
 
-    fn open(&mut self, doc: DocId, path: &str) -> io::Result<()> {
+    fn open(&mut self, doc: DocId, path: &std::path::Path) -> io::Result<()> {
         let t = Instant::now();
         // The first page's render comes right after the open: while pdfium parses, commit the
         // memory it will draw into
@@ -245,7 +241,7 @@ impl Worker {
             })
         });
         self.trimmed = false;
-        let result = self.backend.open(path);
+        let result = open_any(&*self.backend, path);
         if let Some(t) = prefault {
             let _ = t.join();
         }
@@ -347,4 +343,21 @@ mod tests {
         assert!(WorkerArgs::parse(&["folio".into(), "a.pdf".into()]).is_none());
         assert!(WorkerArgs::parse(&["folio".into(), WORKER_FLAG.into(), "x".into()]).is_none());
     }
+}
+
+/// Open `path` even if it isn't UTF-8 (pdfium takes a C string through pdfium-render's `&str`):
+/// such a file is opened here and pdfium reads it through its descriptor's path
+fn open_any(backend: &dyn PdfBackend, path: &std::path::Path) -> Result<Box<dyn crate::backend::PdfDocument>, (crate::protocol::OpenError, String)> {
+    if let Some(p) = path.to_str() {
+        return backend.open(p);
+    }
+    let file = std::fs::File::open(path).map_err(|e| {
+        let kind = if e.kind() == io::ErrorKind::NotFound { crate::protocol::OpenError::NotFound } else { crate::protocol::OpenError::Other };
+        (kind, e.to_string())
+    })?;
+    let dir = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
+    let r = backend.open(&format!("{dir}/{}", file.as_raw_fd()));
+    // pdfium has its own descriptor by now
+    drop(file);
+    r
 }

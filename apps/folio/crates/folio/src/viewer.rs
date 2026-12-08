@@ -31,7 +31,22 @@ const CANCEL_GRACE: Duration = Duration::from_millis(1500);
 /// No render takes this long (the slowest corpus page takes ~1 s)
 const RENDER_LIMIT: Duration = Duration::from_secs(25);
 /// A request that failed (or crashed its worker) this often isn't asked for again
-const GIVE_UP: u8 = 2;
+const GIVE_UP: u8 = 3;
+/// The wait before asking again after the first failure; it triples after each one
+const RETRY: Duration = Duration::from_millis(300);
+
+/// A request that failed: how often, and when it may be asked for again
+#[derive(Clone, Copy, Debug)]
+struct Failure {
+    count: u8,
+    retry_at: Instant,
+}
+
+impl Failure {
+    fn given_up(&self) -> bool {
+        self.count >= GIVE_UP
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomMode {
@@ -134,7 +149,7 @@ pub struct Viewer {
     tiles: Cache<Key, Pic>,
     flights: HashMap<ReqId, Flight>,
     flying: HashMap<Key, ReqId>,
-    failures: HashMap<Key, u8>,
+    failures: HashMap<Key, Failure>,
     /// Pages whose ranges each worker was asked to size (re-asked after a respawn)
     size_ranges: Vec<(u32, u32)>,
     /// The size requests wait until the first renders have been sent
@@ -262,7 +277,7 @@ impl Viewer {
             self.layout.zoom = z;
             self.sy = self.layout.resolve(a);
             if self.mode == ZoomMode::FitPage {
-                self.sy = self.layout.page_top(a.page) - self.layout.pad_y;
+                self.sy = self.page_y(a.page);
             }
             self.clamp();
         }
@@ -455,12 +470,24 @@ impl Viewer {
         self.glide.is_some() || self.coast.is_some()
     }
 
+    /// Where the view's top goes to show `page`: a gap of desk above it and nothing of the page
+    /// before; in Fit Page, the page centred
+    pub fn page_y(&self, page: usize) -> f64 {
+        let top = self.layout.page_top(page);
+        if self.mode == ZoomMode::FitPage {
+            let (_, h) = self.layout.size_pt(page);
+            top - ((self.view_h - h * self.layout.zoom) / 2.).max(0.)
+        } else {
+            top - self.layout.pad_y.min(self.layout.gap)
+        }
+    }
+
     pub fn go_to_page(&mut self, page: usize, glide: bool) {
         if self.layout.is_empty() {
             return;
         }
         let page = page.min(self.layout.len() - 1);
-        let y = self.layout.page_top(page) - self.layout.pad_y.min(self.layout.gap * 1.5);
+        let y = self.page_y(page);
         if glide && (y - self.sy).abs() < self.view_h * 3. {
             self.glide_to(y);
         } else {
@@ -491,8 +518,10 @@ impl Viewer {
 
     // --- what we have ------------------------------------------------------------------------------
 
-    fn have(&self, k: &Key) -> bool {
-        if self.flying.contains_key(k) || self.failures.get(k).is_some_and(|n| *n >= GIVE_UP) {
+    /// Whether `k` needs no request now: it's here, on its way, given up on, or waiting out a
+    /// failure's backoff
+    fn have(&self, k: &Key, now: Instant) -> bool {
+        if self.flying.contains_key(k) || self.failures.get(k).is_some_and(|f| f.given_up() || now < f.retry_at) {
             return true;
         }
         match *k {
@@ -519,8 +548,19 @@ impl Viewer {
         let planner = Planner::new(&self.layout, self.view_desc(Instant::now()), &self.cfg);
         planner.visible().all(|p| match planner.sharp(p) {
             Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h),
-            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.contains(k) || self.failures.contains_key(k)),
+            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.contains(k) || self.gave_up(k)),
         })
+    }
+
+    /// A request that failed too often to ask again (nothing more will come for it)
+    fn gave_up(&self, k: &Key) -> bool {
+        self.failures.get(k).is_some_and(|f| f.given_up())
+    }
+
+    fn failed(&mut self, k: Key) {
+        let f = self.failures.entry(k).or_insert(Failure { count: 0, retry_at: Instant::now() });
+        f.count = f.count.saturating_add(1);
+        f.retry_at = Instant::now() + RETRY * 3u32.pow(u32::from(f.count.min(GIVE_UP)) - 1);
     }
 
     /// The topmost visible page is drawn at the current resolution (what "first page sharp"
@@ -533,7 +573,7 @@ impl Viewer {
         let Some(p) = planner.visible().next() else { return false };
         match planner.sharp(p) {
             Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h),
-            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.contains(k) || self.failures.contains_key(k)),
+            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.contains(k) || self.gave_up(k)),
         }
     }
 
@@ -583,26 +623,27 @@ impl Viewer {
                     self.clamp();
                 }
             }
-            Event::Rendered { worker, id, bitmap, render_ms, copy_ms } => {
-                engine.done(worker);
+            Event::Rendered { id, bitmap, copy_ms, .. } => {
                 let Some(f) = self.flights.remove(&id) else { return };
                 self.flying.remove(&f.key);
                 let total = f.sent.elapsed().as_secs_f32() * 1000.;
-                let _ = render_ms;
                 keep(&mut self.latency.copy, copy_ms);
-                let Some(pic) = Pic::new(bitmap) else { return };
-                self.insert(f.key, pic, total);
+                match Pic::new(bitmap) {
+                    Some(pic) => {
+                        self.failures.remove(&f.key);
+                        self.insert(f.key, pic, total);
+                    }
+                    None => self.failed(f.key),
+                }
             }
-            Event::Failed { worker, id, message } => {
-                engine.done(worker);
+            Event::Failed { id, message, .. } => {
                 if let Some(f) = self.flights.remove(&id) {
                     self.flying.remove(&f.key);
                     log::warn!("page {}: {message}", f.key.page() + 1);
-                    *self.failures.entry(f.key).or_default() += 1;
+                    self.failed(f.key);
                 }
             }
-            Event::Cancelled { worker, id } => {
-                engine.done(worker);
+            Event::Cancelled { id, .. } => {
                 if let Some(f) = self.flights.remove(&id) {
                     self.flying.remove(&f.key);
                 }
@@ -613,8 +654,8 @@ impl Viewer {
                     self.flights.iter().filter(|(_, f)| f.worker == worker).map(|(id, f)| (*id, f.sent, f.cancelled.is_some())).collect();
                 mine.sort_by_key(|m| m.1);
                 if let Some((id, _, false)) = mine.first() {
-                    if let Some(f) = self.flights.get(id) {
-                        *self.failures.entry(f.key).or_default() += 1;
+                    if let Some(k) = self.flights.get(id).map(|f| f.key) {
+                        self.failed(k);
                     }
                 }
                 for (id, _, _) in mine {
@@ -717,26 +758,22 @@ impl Viewer {
         }
     }
 
-    /// Cancel what's no longer wanted, kill stuck workers, and send new requests
-    pub fn pump(&mut self, engine: &mut Engine) {
-        if !self.opened || !self.sized {
-            return;
-        }
-        let now = Instant::now();
-        let planner = Planner::new(&self.layout, self.view_desc(now), &self.cfg);
-        let mut stuck = Vec::new();
-        for (id, f) in self.flights.iter_mut() {
-            if f.cancelled.is_none() && !planner.wants(&f.key) {
-                engine.cancel(f.worker, *id);
-                f.cancelled = Some(now);
-                self.cancels += 1;
-            }
-            let hung = f.cancelled.is_some_and(|c| now - c > CANCEL_GRACE) || now - f.sent > RENDER_LIMIT;
-            if hung && !stuck.contains(&f.worker) && engine.life(f.worker) > 0 {
+    /// When a request in flight is overdue: a cancelled one not back within the grace, or any
+    /// one past the render limit
+    fn deadline(f: &Flight) -> Instant {
+        f.cancelled.map_or(f.sent + RENDER_LIMIT, |c| c + CANCEL_GRACE)
+    }
+
+    /// Kill the workers holding overdue requests (their deaths restart them, and the requests
+    /// are asked for again). Runs on every pump, and from the app's wake timer while idle.
+    pub fn watchdog(&mut self, now: Instant, engine: &mut Engine) -> usize {
+        let mut stuck: Vec<usize> = Vec::new();
+        for f in self.flights.values() {
+            if now >= Self::deadline(f) && !stuck.contains(&f.worker) && engine.life(f.worker) > 0 {
                 stuck.push(f.worker);
             }
         }
-        for w in stuck {
+        for &w in &stuck {
             engine.kill(w);
             // So it isn't killed again before its death is reported
             for f in self.flights.values_mut().filter(|f| f.worker == w) {
@@ -744,6 +781,54 @@ impl Viewer {
                 f.cancelled = None;
             }
         }
+        stuck.len()
+    }
+
+    /// The next moment the plan can change with no input and no worker event: a fling stops
+    /// counting as one (sharp pages and tiles are due), a zoom gesture settles, a failed
+    /// request's backoff ends, or a request in flight becomes overdue. The app pumps then.
+    pub fn next_wake(&self, now: Instant) -> Option<Instant> {
+        if !self.opened {
+            return None;
+        }
+        let tick = Duration::from_millis(1);
+        let mut at: Option<Instant> = None;
+        let mut soon = |t: Instant| at = Some(at.map_or(t, |a: Instant| a.min(t)));
+        if self.velocity.get(self.secs(now)).abs() > FLING {
+            if let Some(q) = self.velocity.quiet_at() {
+                soon(self.epoch + Duration::from_secs_f64(q) + tick);
+            }
+        }
+        if let Some(z) = self.zoom_at.map(|z| z + ZOOM_SETTLE).filter(|t| *t > now) {
+            soon(z + tick);
+        }
+        for f in self.failures.values().filter(|f| !f.given_up() && f.retry_at > now) {
+            soon(f.retry_at + tick);
+        }
+        for f in self.flights.values() {
+            soon(Self::deadline(f) + tick);
+        }
+        // Never sooner than a few ms (a deadline already past is handled by this pump)
+        at.map(|t| t.max(now + Duration::from_millis(4)))
+    }
+
+    /// Cancel what's no longer wanted, kill stuck workers, and send new requests
+    pub fn pump(&mut self, engine: &mut Engine) {
+        if !self.opened || !self.sized {
+            return;
+        }
+        let now = Instant::now();
+        let planner = Planner::new(&self.layout, self.view_desc(now), &self.cfg);
+        for (id, f) in self.flights.iter_mut() {
+            if f.cancelled.is_none() && !planner.wants(&f.key) {
+                engine.cancel(f.worker, *id);
+                f.cancelled = Some(now);
+                self.cancels += 1;
+            }
+        }
+        drop(planner);
+        self.watchdog(now, engine);
+        let planner = Planner::new(&self.layout, self.view_desc(now), &self.cfg);
         // Previews outside the window go when the reader has moved on
         let center = planner.center();
         if center.abs_diff(self.last_center) > 8 {
@@ -753,7 +838,7 @@ impl Viewer {
             self.drops.extend(gone.into_iter().map(|p| p.img));
         }
         let cap = engine.capacity();
-        let plan = planner.plan(cap, |k| self.have(k), |p| self.any_picture(p));
+        let plan = planner.plan(cap, |k| self.have(k, now), |p| self.any_picture(p));
         for key in plan {
             let Some(&w) = engine.free_workers().first() else { break };
             if let Some(id) = engine.render(w, key.spec(self.cfg.tile)) {
@@ -830,9 +915,112 @@ impl Viewer {
                 }
             }
             let broken = base.is_none()
-                && self.failures.iter().any(|(k, n)| *n >= GIVE_UP && k.page() == p as u32 && k.tier() == Tier::Preview);
+                && self.failures.iter().any(|(k, f)| f.given_up() && k.page() == p as u32 && k.tier() == Tier::Preview);
             out.push(PageDraw { rect, base, tiles, broken });
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_viewer() -> Viewer {
+        let mut v = Viewer::new(1, PathBuf::from("/x.pdf"), Instant::now());
+        v.opened = true;
+        v.pages = 50;
+        v.layout = Layout::new(50, (612., 792.));
+        v.set_viewport(960., 1000., 1.);
+        v
+    }
+
+    #[test]
+    fn a_fling_wakes_the_planner_when_it_stops_counting_as_one() {
+        let mut v = open_viewer();
+        let now = Instant::now();
+        assert_eq!(v.next_wake(now), None, "nothing to wait for");
+        // A fast scroll: 200 px per 5 ms
+        for i in 0..10 {
+            v.velocity.push(v.secs(now) - 0.05 + i as f64 * 0.005, i as f64 * 200.);
+        }
+        assert!(v.fast(now));
+        let wake = v.next_wake(now).expect("a wake-up once the fling is over");
+        assert!(wake > now && wake < now + Duration::from_millis(120), "{:?}", wake - now);
+        assert!(!v.fast(wake), "at the wake-up the planner asks for sharp pages and tiles");
+    }
+
+    #[test]
+    fn a_zoom_gesture_wakes_the_planner_when_it_settles() {
+        let mut v = open_viewer();
+        let now = Instant::now();
+        v.zoom_by(1.5, 100., 100.);
+        let wake = v.next_wake(now).expect("a wake-up when the gesture settles");
+        assert!(wake >= now + ZOOM_SETTLE && wake < now + ZOOM_SETTLE + Duration::from_millis(20));
+        assert!(!v.view_desc(wake).zooming);
+        v.zoom_ended();
+        assert_eq!(v.next_wake(now), None);
+    }
+
+    #[test]
+    fn the_watchdog_is_due_when_a_request_is_overdue_with_nothing_else_happening() {
+        let mut v = open_viewer();
+        let now = Instant::now();
+        let key = Key::Preview { page: 3, w: 192, h: 248 };
+        v.flights.insert(7, Flight { key, worker: 0, sent: now, cancelled: None });
+        let wake = v.next_wake(now).unwrap();
+        assert!(wake >= now + RENDER_LIMIT, "a running render gets the render limit");
+        // Cancelled and not back: due after the grace
+        v.flights.get_mut(&7).unwrap().cancelled = Some(now);
+        let wake = v.next_wake(now).unwrap();
+        assert!(wake >= now + CANCEL_GRACE && wake < now + CANCEL_GRACE + Duration::from_millis(10));
+        // Long overdue: as soon as can be
+        v.flights.get_mut(&7).unwrap().cancelled = Some(now - Duration::from_secs(5));
+        assert!(v.next_wake(now).unwrap() <= now + Duration::from_millis(5));
+    }
+
+    #[test]
+    fn a_failed_request_is_retried_with_backoff_then_given_up() {
+        let mut v = open_viewer();
+        let key = Key::Tile { page: 0, page_w: 4096, page_h: 5300, col: 1, row: 2 };
+        let t0 = Instant::now();
+        assert!(!v.have(&key, t0));
+        v.failed(key);
+        assert!(v.have(&key, Instant::now()), "waits out the backoff");
+        assert!(!v.have(&key, Instant::now() + RETRY + Duration::from_millis(5)), "then asks again");
+        let wake = v.next_wake(Instant::now()).unwrap();
+        assert!(wake <= Instant::now() + RETRY + Duration::from_millis(5), "and wakes up to do it");
+        v.failed(key);
+        assert!(v.have(&key, Instant::now() + RETRY * 2), "the second wait is longer");
+        assert!(!v.have(&key, Instant::now() + RETRY * 3 + Duration::from_millis(5)));
+        assert!(!v.gave_up(&key));
+        v.failed(key);
+        assert!(v.gave_up(&key));
+        assert!(v.have(&key, Instant::now() + Duration::from_secs(3600)), "given up for good");
+    }
+
+    #[test]
+    fn going_to_a_page_shows_none_of_the_page_before() {
+        let mut v = open_viewer();
+        v.layout.zoom = 1.;
+        for p in [1, 7, 30] {
+            v.go_to_page(p, false);
+            let prev_bottom = v.layout.page_top(p - 1) + v.layout.size_pt(p - 1).1 * v.layout.zoom;
+            assert!(v.sy >= prev_bottom, "page {p}: view top {} above the previous page's bottom {prev_bottom}", v.sy);
+            assert!(v.sy < v.layout.page_top(p), "and the page's top edge shows");
+        }
+    }
+
+    #[test]
+    fn fit_page_centres_the_page_and_hides_its_neighbours() {
+        let mut v = open_viewer();
+        v.set_mode(ZoomMode::FitPage);
+        v.go_to_page(10, false);
+        let top = v.layout.page_top(10) - v.sy;
+        let h = v.layout.size_pt(10).1 * v.layout.zoom;
+        let below = v.view_h - (top + h);
+        assert!((top - below).abs() < 1., "centred: {top} above, {below} below");
+        assert!(top <= v.layout.gap + 0.5, "no part of the page above shows");
+        assert!(below <= v.layout.gap + 0.5, "nor of the page below");
     }
 }

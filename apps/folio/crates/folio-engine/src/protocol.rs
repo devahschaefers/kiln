@@ -51,7 +51,7 @@ impl RenderSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToWorker {
     /// Open `path` as `doc` (a worker keeps every document it has open until `Close`)
-    Open { doc: DocId, path: String },
+    Open { doc: DocId, path: std::path::PathBuf },
     Close { doc: DocId },
     /// Report the sizes of pages `start..end`, in chunks
     Sizes { doc: DocId, start: u32, end: u32 },
@@ -155,8 +155,11 @@ impl Enc {
         self.u32(v.to_bits())
     }
     fn str(&mut self, s: &str) -> &mut Self {
-        self.u32(s.len() as u32);
-        self.0.extend_from_slice(s.as_bytes());
+        self.bytes(s.as_bytes())
+    }
+    fn bytes(&mut self, b: &[u8]) -> &mut Self {
+        self.u32(b.len() as u32);
+        self.0.extend_from_slice(b);
         self
     }
     fn spec(&mut self, s: &RenderSpec) -> &mut Self {
@@ -166,6 +169,12 @@ impl Enc {
             Region::Tile { x, y, w, h } => self.u8(1).i32(x).i32(y).u32(w).u32(h),
         }
     }
+}
+
+/// A path from its bytes (Unix paths are bytes, not necessarily UTF-8)
+fn path_of(b: &[u8]) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b))
 }
 
 struct Dec<'a> {
@@ -201,9 +210,12 @@ impl<'a> Dec<'a> {
         Ok(f32::from_bits(self.u32()?))
     }
     fn str(&mut self) -> io::Result<String> {
-        let n = self.u32()? as usize;
-        let b = self.take(n)?;
+        let b = self.bytes()?;
         String::from_utf8(b.to_vec()).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad utf-8"))
+    }
+    fn bytes(&mut self) -> io::Result<&'a [u8]> {
+        let n = self.u32()? as usize;
+        self.take(n)
     }
     fn spec(&mut self) -> io::Result<RenderSpec> {
         let (page, page_w, page_h) = (self.u32()?, self.u32()?, self.u32()?);
@@ -267,7 +279,7 @@ impl Message for ToWorker {
     fn encode_body(&self) -> Vec<u8> {
         let mut e = Enc::default();
         match self {
-            ToWorker::Open { doc, path } => e.u8(1).u32(*doc).str(path),
+            ToWorker::Open { doc, path } => e.u8(1).u32(*doc).bytes(path.as_os_str().as_encoded_bytes()),
             ToWorker::Close { doc } => e.u8(2).u32(*doc),
             ToWorker::Sizes { doc, start, end } => e.u8(3).u32(*doc).u32(*start).u32(*end),
             ToWorker::Render { id, doc, spec } => e.u8(4).u64(*id).u32(*doc).spec(spec),
@@ -284,7 +296,7 @@ impl Message for ToWorker {
     fn decode_body(body: &[u8]) -> io::Result<Self> {
         let mut d = Dec { buf: body };
         let m = match d.u8()? {
-            1 => ToWorker::Open { doc: d.u32()?, path: d.str()? },
+            1 => ToWorker::Open { doc: d.u32()?, path: path_of(d.bytes()?) },
             2 => ToWorker::Close { doc: d.u32()? },
             3 => ToWorker::Sizes { doc: d.u32()?, start: d.u32()?, end: d.u32()? },
             4 => ToWorker::Render { id: d.u64()?, doc: d.u32()?, spec: d.spec()? },
@@ -398,6 +410,8 @@ mod tests {
     fn all_to() -> Vec<ToWorker> {
         vec![
             ToWorker::Open { doc: 7, path: "/tmp/ünïcode path/a.pdf".into() },
+            // Not UTF-8: Unix file names are bytes
+            ToWorker::Open { doc: 8, path: path_of(b"/tmp/caf\xe9.pdf") },
             ToWorker::Close { doc: 7 },
             ToWorker::Sizes { doc: 1, start: 1, end: 5364 },
             ToWorker::Render { id: u64::MAX - 1, doc: 2, spec: spec(Region::Full) },

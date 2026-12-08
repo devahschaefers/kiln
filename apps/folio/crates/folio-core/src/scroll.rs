@@ -40,6 +40,13 @@ impl Velocity {
     pub fn clear(&mut self) {
         self.samples.clear();
     }
+
+    /// From when on the velocity reads 0 unless something moves again (it needs two samples
+    /// inside the window), in the same seconds as the samples
+    pub fn quiet_at(&self) -> Option<f64> {
+        let n = self.samples.len();
+        (n >= 2).then(|| self.samples[n - 2].0 + WINDOW)
+    }
 }
 
 /// An eased glide to a target: each frame closes a share of the distance that depends only on
@@ -104,6 +111,18 @@ mod tests {
         assert_eq!(v.get(now + 0.2), 0.);
         v.clear();
         assert_eq!(v.get(now), 0.);
+    }
+
+    #[test]
+    fn the_velocity_is_known_to_be_quiet_a_window_after_the_last_movement() {
+        let mut v = Velocity::default();
+        assert_eq!(v.quiet_at(), None);
+        for i in 0..10 {
+            v.push(i as f64 / 60., i as f64 * 100.);
+        }
+        let q = v.quiet_at().unwrap();
+        assert!(v.get(q - 0.001).abs() > 2500., "still fast just before");
+        assert_eq!(v.get(q + 1e-6), 0.);
     }
 
     #[test]

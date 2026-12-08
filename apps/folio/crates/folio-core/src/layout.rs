@@ -85,9 +85,9 @@ impl Layout {
             prefix: Vec::new(),
             max_w: 0.,
             zoom: 1.,
-            gap: 14.,
-            pad_y: 20.,
-            pad_x: 20.,
+            gap: 24.,
+            pad_y: 28.,
+            pad_x: 36.,
         };
         if pages > 0 {
             l.known = 1;
@@ -241,14 +241,15 @@ impl Layout {
         ((view_w - 2. * self.pad_x) / self.max_w.max(1.)).clamp(MIN_ZOOM, MAX_ZOOM)
     }
 
-    /// The zoom at which page `i` fits the viewport whole
+    /// The zoom at which page `i` fits the viewport whole, with a gap's width of desk above and
+    /// below it (so, centred, it shows no part of its neighbours)
     pub fn fit_page(&self, i: usize, view_w: f64, view_h: f64) -> f64 {
         if self.is_empty() {
             return 1.;
         }
         let (w, h) = self.sizes[i.min(self.len() - 1)];
         let zw = (view_w - 2. * self.pad_x) / w.max(1.);
-        let zh = (view_h - 2. * self.pad_y) / h.max(1.);
+        let zh = (view_h - 2. * self.gap) / h.max(1.);
         zw.min(zh).clamp(MIN_ZOOM, MAX_ZOOM)
     }
 }
@@ -281,6 +282,7 @@ mod tests {
         l.zoom = 1.;
         l.gap = 10.;
         l.pad_y = 20.;
+        l.pad_x = 20.;
         l
     }
 
@@ -397,8 +399,8 @@ mod tests {
     fn fits() {
         let l = mixed();
         assert!((l.fit_width(1264.) - 1.).abs() < 1e-9, "the widest page fills the width");
-        let z = l.fit_page(0, 2000., 832.);
-        assert!((z - 1.).abs() < 1e-9, "letter fits by height");
+        let z = l.fit_page(0, 2000., 812.);
+        assert!((z - 1.).abs() < 1e-9, "letter fits by height, a gap above and below");
         let z = l.fit_page(2, 240., 10000.);
         assert!((z - 1.).abs() < 1e-9, "the card fits by width");
     }

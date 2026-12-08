@@ -48,7 +48,10 @@ impl Harness {
         });
         let exe = std::path::PathBuf::from(env!("CARGO_BIN_EXE_folio-engine-probe"));
         let pool = Pool::spawn(PoolConfig { workers, exe, lib }, sink).unwrap();
-        let dir = std::env::temp_dir().join(format!("folio-pool-test-{}-{workers}", std::process::id()));
+        // One folder per harness: tests run in parallel and each removes its own
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("folio-pool-test-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         Some(Harness { pool, rx, dir })
     }
@@ -93,7 +96,7 @@ fn workers_open_size_and_render_into_shared_memory() {
             ready += 1;
         }
     }
-    h.pool.send(0, &ToWorker::Open { doc: 1, path });
+    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into() });
     let Event::Opened { pages, first, .. } = h.next() else { panic!("not opened") };
     assert_eq!((pages, first), (3, (612., 792.)));
 
@@ -113,7 +116,7 @@ fn workers_open_size_and_render_into_shared_memory() {
 
     // A tile of the same page at 4x: the box's top-left corner region
     let spec = RenderSpec { page: 0, page_w: 2448, page_h: 3168, region: Region::Tile { x: 300, y: 1500, w: 256, h: 256 } };
-    h.pool.send(1, &ToWorker::Open { doc: 1, path: h.dir.join("tiny.pdf").to_string_lossy().into_owned() });
+    h.pool.send(1, &ToWorker::Open { doc: 1, path: h.dir.join("tiny.pdf") });
     let Event::Opened { worker: 1, .. } = h.next() else { panic!("worker 1 didn't open") };
     h.pool.send(1, &ToWorker::Render { id: 8, doc: 1, spec });
     let Event::Rendered { id: 8, bitmap, .. } = h.next() else { panic!("tile not rendered") };
@@ -127,7 +130,7 @@ fn workers_open_size_and_render_into_shared_memory() {
 fn cancelled_requests_come_back_cancelled_or_done_never_lost() {
     let mut h = harness!(1);
     let path = h.file("tiny.pdf", &tiny_pdf());
-    h.pool.send(0, &ToWorker::Open { doc: 1, path });
+    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into() });
     for id in 1..=20u64 {
         let spec = RenderSpec { page: (id % 3) as u32, page_w: 400, page_h: 400, region: Region::Full };
         h.pool.send(0, &ToWorker::Render { id, doc: 1, spec });
@@ -163,17 +166,17 @@ fn a_killed_worker_is_reported_and_respawns() {
     h.pool.respawn(0).unwrap();
     let Event::Ready { life: 2, .. } = h.next() else { panic!("no second life") };
     let path = h.file("tiny.pdf", &tiny_pdf());
-    h.pool.send(0, &ToWorker::Open { doc: 4, path });
+    h.pool.send(0, &ToWorker::Open { doc: 4, path: path.into() });
     assert!(matches!(h.next(), Event::Opened { doc: 4, pages: 3, .. }));
 }
 
 #[test]
 fn bad_files_fail_calmly() {
     let mut h = harness!(1);
-    let missing = h.dir.join("nope.pdf").to_string_lossy().into_owned();
+    let missing = h.dir.join("nope.pdf");
     let junk = h.file("junk.pdf", b"this is not a pdf at all");
     h.pool.send(0, &ToWorker::Open { doc: 1, path: missing });
-    h.pool.send(0, &ToWorker::Open { doc: 2, path: junk });
+    h.pool.send(0, &ToWorker::Open { doc: 2, path: junk.into() });
     let mut got = Vec::new();
     while got.len() < 2 {
         if let Event::OpenFailed { doc, error, .. } = h.next() {
@@ -187,6 +190,26 @@ fn bad_files_fail_calmly() {
     loop {
         if let Event::Failed { id: 1, .. } = h.next() {
             break;
+        }
+    }
+}
+
+#[test]
+fn a_file_whose_name_isnt_utf8_opens() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut h = harness!(1);
+    let path = h.dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9 \xff.pdf"));
+    std::fs::write(&path, tiny_pdf()).unwrap();
+    assert!(path.to_str().is_none());
+    h.pool.send(0, &ToWorker::Open { doc: 3, path });
+    loop {
+        match h.next() {
+            Event::Opened { doc: 3, pages, .. } => {
+                assert_eq!(pages, 3);
+                break;
+            }
+            Event::OpenFailed { message, .. } => panic!("didn't open: {message}"),
+            _ => {}
         }
     }
 }
