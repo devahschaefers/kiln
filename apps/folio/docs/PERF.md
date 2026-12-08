@@ -167,7 +167,13 @@ Open (bench-open, same machine, load average ~4), cold / of it window / warm in 
 Folio's own share of a cold open (cold minus the window) is 19–26 ms, as in M2. That includes
 reading the document's title from its metadata. Warm opens are within M2's run-to-run spread,
 except scan.pdf (294 vs 247): its first page is a JPEG 2000 decode whose time swings with the
-machine's load. bench-find and bench-engine are unchanged.
+machine's load.
+
+bench-find was checked against the build just before M5 (9d5959e), interleaved on the same
+machine: huge.pdf indexed whole in 6.0–6.8 s (M5) against 5.8–7.0 s (before), first match
+124–248 against 131–203 ms. paper.pdf indexed whole in 0.93–1.06 s both. So M5 changed nothing
+here. Both are slower than the M3 table below (4.9–5.5 s), which was measured on a quieter
+machine: today other agents' builds kept the load average at 3–6.
 
 ## Find (bench-find; 3 runs, release, scale 1, nvidia)
 
