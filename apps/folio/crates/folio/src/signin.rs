@@ -757,7 +757,7 @@ impl FolioApp {
                     .text_size(zpx(13.))
                     .line_height(rems(1.5))
                     .text_color(theme::ink_muted())
-                    .child("Questions you ask in Folio use your ChatGPT plan. Manage usage, and Folio\u{2019}s own limit, in your ChatGPT settings."),
+                    .child("Eligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings."),
             )
             .child(
                 div()
@@ -777,7 +777,7 @@ impl FolioApp {
                             .child("Manage usage"),
                     )
                     .child(div().flex_1())
-                    .child(kiln_ui::Button::new("welcome-ok", "Got It").variant(kiln_ui::ButtonVariant::Primary).on_click(cx.listener(|this, _, _, cx| this.ai_welcome_done(cx)))),
+                    .child(kiln_ui::Button::new("welcome-ok", "Got it").variant(kiln_ui::ButtonVariant::Primary).on_click(cx.listener(|this, _, _, cx| this.ai_welcome_done(cx)))),
             );
         Some(
             kiln_ui::Scrim::new("welcome-scrim")
