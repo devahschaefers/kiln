@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Ask AI end to end (M4), against script/mock-openai on this machine: Folio never calls OpenAI
+# here, and the key is a made-up "sk-mock…" kept in a sealed file in the run's folder (never the
+# reader's keyring). Several launches share one store, as a reader's would.
+#
+#   1. Nothing is sent before asking: open, select, open the panel, type a question, quit.
+#   2. Connect (a refused key, then a good one), the pill, ask, a streamed answer with
+#      citations, a citation followed (page and glow), a follow-up that resends the thread
+#      but not the PDF, copy, the calm errors (rate limit, quota, a stream failing), stop.
+#   3. A later launch reuses the uploaded copy; when OpenAI has lost it, uploads again.
+#   4. An upload refused as too large: the text of the pages around the selection goes instead.
+#   5. Offline: said plainly. 6. Disconnect: the key leaves the store.
+#   And the key appears in no log.
+#
+#   script/check-ask
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+export FOLIO_STORE=$WORK/store.sqlite
+KEY=sk-mock-0123456789abcdefghijklmn
+SEL="sharp,page:5,sharp,seltext:5:Before summarizing:compared to 2015."
+
+mock() { # mock <name> [args]: start the mock (port in MOCK_PORT, log in MOCK_LOG)
+    local name=$1; shift
+    rm -f "$WORK/$name.port"
+    MOCK_LOG=$WORK/$name.mock.jsonl
+    : >"$MOCK_LOG"
+    python3 -I "$HERE/mock-openai" --port-file "$WORK/$name.port" --log "$MOCK_LOG" "$@" 2>>"$WORK/mock.log" &
+    MOCK_PID=$!
+    PIDS+=("$MOCK_PID")
+    for _ in $(seq 100); do [[ -s $WORK/$name.port ]] && break; sleep 0.05; done
+    MOCK_PORT=$(cat "$WORK/$name.port")
+}
+
+stop_mock() { kill "$MOCK_PID" 2>/dev/null || true; wait "$MOCK_PID" 2>/dev/null || true; }
+
+run() { # run <name> <file> <steps>: one launch; its lines tagged with the run, and the mock log lines it caused
+    local name=$1 file=$2 steps=$3
+    local part=$WORK/$name.jsonl before
+    : >"$part"
+    before=$(wc -l <"$MOCK_LOG")
+    say "run $name"
+    run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$part" FOLIO_COPY_OUT="$WORK/$name.copy.txt" \
+        FOLIO_OPENAI_BASE="http://127.0.0.1:$MOCK_PORT/v1" FOLIO_OPEN="$steps,quit" -- "$file"
+    focus_window "$APP_PID"
+    wait "$APP_PID" 2>/dev/null || true
+    sleep 0.2
+    sed "s/^{/{\"run\":\"$name\",/" "$part" >>"$OUT"
+    printf '{"run":"%s","log":"%s","from":%d,"to":%d}\n' "$name" "$MOCK_LOG" "$before" "$(wc -l <"$MOCK_LOG")" >>"$WORK/slices.jsonl"
+}
+
+mock main
+run silent "$CORPUS/paper.pdf" "$SEL,wait:400,ask,wait:300,askstate,askq:What does this mean?,wait:800,askstate"
+run connect "$CORPUS/paper.pdf" "$SEL,wait:500,pill,aikey:sk-bad-000000000000000000000000,aikey:$KEY,closesettings,$SEL,wait:500,pill"
+run quiet "$CORPUS/paper.pdf" "$SEL,wait:500,pill,ask,wait:300,askstate,wait:1000"
+run ask "$CORPUS/paper.pdf" "$SEL,wait:200,ask,askq:What does this passage mean?,askwait,\
+cite:1,wait:400,where,cite:0,wait:600,askstate,where,askq:And how does it compare with the 2015 results?,askwait,askcopy,\
+askq:#rate please,askwait,askq:#quota please,askwait,askq:#fail please,askwait,askq:#slow please,askstream,wait:600,askstop,wait:300,askstate"
+run again "$CORPUS/paper.pdf" "$SEL,wait:200,ask,askq:What is this about?,askwait,askq:#missing once more,askwait"
+stop_mock
+
+mock big --upload-status 413
+run toobig "$CORPUS/spec.pdf" "sharp,page:3,sharp,seltext:3:Foreword:Conformance,wait:200,ask,askq:What is this document about?,askwait"
+stop_mock
+
+MOCK_PORT=1 # nothing listens there
+run offline "$CORPUS/paper.pdf" "$SEL,ask,askq:Anyone there?,askwait"
+mock last
+run disconnect "$CORPUS/paper.pdf" "sharp,settings:ai,wait:200,disconnect,wait:300,askstate,$SEL,wait:500,pill"
+stop_mock
+if [[ -n ${FOLIO_ASK_KEEP:-} ]]; then mkdir -p "$FOLIO_ASK_KEEP"; cp "$WORK"/*.jsonl "$WORK"/*.log "$FOLIO_ASK_KEEP"/; fi
+
+python3 -I - "$WORK" "$KEY" <<'PY'
+import json, pathlib, sys
+w, key = pathlib.Path(sys.argv[1]), sys.argv[2]
+out = [json.loads(l) for l in open(w / "out.jsonl")]
+slices = {s["run"]: s for s in map(json.loads, open(w / "slices.jsonl"))}
+def sent(run):  # the requests the mock saw during a run
+    s = slices[run]
+    return [json.loads(l) for l in open(s["log"]).read().splitlines()[s["from"]:s["to"]] if l.strip()]
+lines = lambda run, kind: [l for l in out if l["run"] == run and l["kind"] == kind]
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+
+s = lines("silent", "ask")
+check(len(s) == 2 and s[0]["open"] and not s[0]["connected"] and s[1]["turns"] == 0 and not sent("silent"),
+      f"not connected: Ask opens the panel to connect, and a question goes nowhere ({len(sent('silent'))} requests)")
+
+pills = lines("connect", "pill")
+check([p["visible"] for p in pills] == [False, True], f"the Ask pill shows only once connected ({[p['visible'] for p in pills]})")
+keys = lines("connect", "aikey")
+check(len(keys) == 2 and not keys[0]["connected"] and keys[0]["message"]["problem"] and keys[1]["connected"],
+      f"a refused key isn't kept; a good one connects ({[k['message']['text'] for k in keys]})")
+c = sent("connect")
+check([(r["method"], r["path"]) for r in c] == [("GET", "/v1/models")] * 2 and all(r["key_sent"] for r in c), "each key is checked once, with GET /models")
+
+q = lines("quiet", "ask")
+check(lines("quiet", "pill")[0]["visible"] and q[0]["open"] and q[0]["pending"] and q[0]["turns"] == 0 and not sent("quiet"),
+      f"connected, a selection and the panel open with it ({q[0]['pending']}): nothing is sent until asked ({len(sent('quiet'))} requests)")
+
+a = sent("ask")
+st = lines("ask", "ask")
+uploads = [r for r in a if r.get("path") == "/v1/files"]
+resp = [r for r in a if r.get("path") == "/v1/responses"]
+done = st[0]
+check(done["state"] == "done" and done["answer_chars"] > 300 and len(done["citations"]) >= 3,
+      f"a streamed answer: {done['answer_chars']} characters, first words after {done['first_ms']} ms, done after {done['done_ms']} ms, {len(done['citations'])} citations")
+check(done["citations"][0].startswith("folio://page/5?q=") and "folio://page/1" in done["citations"], f"citations link to pages, with the words to find ({done['citations'][:2]})")
+wh = lines("ask", "where")
+check([x["page"] for x in wh] == [1, 5], f"following citations goes to their pages ({[x['page'] for x in wh]})")
+check(st[1]["flash"] and st[1]["flash"]["page"] == 5 and st[1]["flash"]["rects"] > 0, f"and the cited words glow ({st[1]['flash']})")
+check(len(uploads) == 1 and uploads[0]["fields"].get("purpose") == "user_data" and uploads[0]["fields"].get("expires_after[seconds]") == "2592000"
+      and uploads[0]["fields"].get("pdf") and uploads[0]["bytes"] == (pathlib.Path.home() / "Dev/.worktrees/pdf-spike/corpus/paper.pdf").stat().st_size,
+      f"the PDF is uploaded once, whole ({uploads[0]['bytes'] if uploads else 0:,} bytes, expiring in 30 days)")
+check(resp[0]["doc"] == "file_id" and resp[0]["has_selection"] and resp[0]["has_nearby"] and resp[0]["selected_on"] == "page 5"
+      and resp[0]["store"] is False and resp[0]["stream"] is True and resp[0]["model"] == "gpt-6.2-astra",
+      "the question carries the file id, the selection, its page and the text around it")
+check(resp[1]["doc"] == "file_id" and resp[1]["roles"] == ["developer", "user", "user", "assistant", "user"] and not resp[1]["has_selection"],
+      f"a follow-up resends the thread, not the PDF ({resp[1]['roles']})")
+copy = (w / "ask.copy.txt").read_text() if (w / "ask.copy.txt").exists() else ""
+check("[p. 5" in copy and len(copy) > 300, f"Copy copies the answer as written ({len(copy)} characters)")
+errs = [x["state"] for x in st[3:6]]
+check(errs[:2] == ["failed: Too many questions at once", "failed: Your OpenAI account is out of credit"] and errs[2].startswith("failed: "),
+      f"errors are said calmly: {errs}")
+check(st[6]["state"] == "streaming" and st[7]["state"] == "stopped" and 0 < st[7]["answer_chars"] < 20000,
+      f"Stop keeps what came ({st[7]['answer_chars']} characters) and stops")
+check(any(r.get("event") == "client closed the stream" for r in a), "and the connection is let go")
+
+g = sent("again")
+ag = lines("again", "ask")
+gr = [r for r in g if r.get("path") == "/v1/responses"]
+gu = [r for r in g if r.get("path") == "/v1/files"]
+check(ag[0]["state"] == "done" and gr[0]["file_id"] == resp[0]["file_id"] and not [r for r in g[: g.index(gr[0])] if r.get("path") == "/v1/files"],
+      f"the next launch reuses the uploaded copy ({gr[0]['file_id']})")
+check(ag[1]["state"] == "done" and len(gu) == 1 and gr[-1]["file_id"] != resp[0]["file_id"],
+      f"when OpenAI has lost it, Folio uploads once more and still answers ({len(gu)} upload, {[r['file_id'] for r in gr]})")
+
+tb = lines("toobig", "ask")[-1]
+b = sent("toobig")
+check(tb["state"] == "done" and tb["note"] and "text of the pages" in tb["note"], f"an upload refused: the pages' text goes instead ({tb['note']})")
+check([r.get("doc") for r in b if r.get("path") == "/v1/responses"] == ["text_pages"], "and the request holds that text")
+
+off = lines("offline", "ask")[-1]
+check(off["state"] == "failed: Can't reach OpenAI", f"offline: {off['state']}")
+
+d = lines("disconnect", "ask")[-1]
+check(not d["connected"] and not lines("disconnect", "pill")[0]["visible"],
+      "Disconnect forgets the key, and the pill goes")
+sealed = list((w / "secrets").glob("*")) if (w / "secrets").exists() else []
+check(sealed and all(key not in p.read_text(errors="replace") for p in sealed),
+      f"the key was never in the store's files in the clear ({[p.name for p in sealed]})")
+leaks = [p.name for p in w.iterdir() if p.is_file() and key in p.read_text(errors="replace")]
+check(not leaks, f"the key appears in no log or output ({leaks})")
+sys.exit(0 if ok else 1)
+PY

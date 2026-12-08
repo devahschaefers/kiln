@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""A local stand-in for the parts of the OpenAI API Folio uses, for development and tests
+(Folio talks to it with FOLIO_OPENAI_BASE=http://127.0.0.1:<port>/v1; it never calls OpenAI).
+
+  GET  /v1/models      200 for a key starting "sk-mock", 401 otherwise
+  POST /v1/files       multipart upload (purpose, expiry, the PDF): a file id
+  POST /v1/responses   checks the request's shape as Folio sends it, then streams an answer as
+                       server-sent events in the Responses API's format (response.created,
+                       output_text.delta, ..., response.completed)
+
+What the question contains picks the scenario:
+  #401 refused key · #quota out of credit · #rate 429 with Retry-After · #500 server error ·
+  #missing the uploaded file is gone (once per question) · #fail the stream fails part way ·
+  #slow a long answer (about 25 s) · anything else: an answer citing the selection's page
+
+Every request is logged as one JSON line (--log): method, path, whether a key came, and what
+the body held (never the key itself).
+
+  script/mock-openai --port-file FILE --log FILE [--delay MS] [--upload-status N]
+"""
+import argparse
+import json
+import re
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ARGS = None
+LOCK = threading.Lock()
+FILES = {}
+GONE = set()
+COUNT = [0]
+
+
+def log(entry):
+    if not ARGS.log:
+        return
+    entry["t"] = round(time.time(), 3)
+    with LOCK, open(ARGS.log, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def error(code, message, etype="invalid_request_error"):
+    return json.dumps({"error": {"message": message, "type": etype, "param": None, "code": code}})
+
+
+ANSWER = """This passage is about **{topic}**.
+
+In short:
+
+- It states the result the section builds on [p. {page}: "{quote}"].
+- The method is set out earlier, in the introduction [p. 1].
+- The uncertainty is quoted at 68 % confidence, so $\\chi^2$ and $\\sigma$ follow the usual conventions.
+
+A worked line, as code:
+
+```python
+ratio = measured / expected  # close to 1 means agreement
+```
+
+So the selection says the measurement agrees with the model within its errors [p. {page}]."""
+
+SLOW = " ".join(f"Sentence {i} of a long answer, streamed slowly so the panel can be measured while it grows [p. {{page}}]." for i in range(1, 400))
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, fmt, *args):  # quiet
+        pass
+
+    def auth(self):
+        a = self.headers.get("Authorization", "")
+        return a.startswith("Bearer sk-mock"), a.startswith("Bearer ")
+
+    def send(self, status, body, ctype="application/json", headers=()):
+        b = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(b)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        return self.rfile.read(n) if n else b""
+
+    def do_GET(self):
+        ok, sent = self.auth()
+        log({"method": "GET", "path": self.path, "key_sent": sent})
+        if self.path == "/v1/models":
+            if not ok:
+                return self.send(401, error("invalid_api_key", "Incorrect API key provided: sk-bad****. You can find your API key at https://platform.openai.com/account/api-keys."))
+            return self.send(200, json.dumps({"object": "list", "data": [{"id": "gpt-6.2-astra", "object": "model"}]}))
+        self.send(404, error("not_found", "Unknown path"))
+
+    def do_POST(self):
+        ok, sent = self.auth()
+        raw = self.body()
+        if self.path == "/v1/files":
+            return self.upload(ok, sent, raw)
+        if self.path == "/v1/responses":
+            return self.respond(ok, sent, raw)
+        log({"method": "POST", "path": self.path, "key_sent": sent})
+        self.send(404, error("not_found", "Unknown path"))
+
+    def upload(self, ok, sent, raw):
+        ctype = self.headers.get("Content-Type", "")
+        m = re.search(r"boundary=(\S+)", ctype)
+        fields, file_len, filename = {}, 0, None
+        if m:
+            for part in raw.split(b"--" + m.group(1).encode()):
+                head, _, data = part.partition(b"\r\n\r\n")
+                name = re.search(rb'name="([^"]+)"', head)
+                if not name:
+                    continue
+                data = data[:-2] if data.endswith(b"\r\n") else data
+                if name.group(1) == b"file":
+                    fn = re.search(rb'filename="([^"]*)"', head)
+                    filename = fn.group(1).decode(errors="replace") if fn else None
+                    file_len = len(data)
+                    fields["pdf"] = data.startswith(b"%PDF")
+                else:
+                    fields[name.group(1).decode()] = data.decode(errors="replace")
+        log({"method": "POST", "path": "/v1/files", "key_sent": sent, "bytes": file_len, "filename": filename, "fields": fields})
+        if not ok:
+            return self.send(401, error("invalid_api_key", "Incorrect API key provided."))
+        if ARGS.upload_status != 200:
+            return self.send(ARGS.upload_status, error("file_too_large", "File is too large."))
+        if fields.get("purpose") != "user_data" or not fields.get("pdf"):
+            return self.send(400, error("invalid_value", "purpose must be user_data and the file a PDF"))
+        with LOCK:
+            COUNT[0] += 1
+            fid = f"file-mock{COUNT[0]}"
+            FILES[fid] = file_len
+        exp = int(time.time()) + int(fields.get("expires_after[seconds]", "0") or 0)
+        self.send(200, json.dumps({"id": fid, "object": "file", "bytes": file_len, "created_at": int(time.time()), "expires_at": exp, "filename": filename, "purpose": "user_data"}))
+
+    def respond(self, ok, sent, raw):
+        try:
+            req = json.loads(raw)
+        except ValueError:
+            log({"method": "POST", "path": "/v1/responses", "key_sent": sent, "bad": "not json"})
+            return self.send(400, error("invalid_json", "We could not parse the JSON body of your request."))
+        inp = req.get("input") or []
+        doc = (inp[1].get("content") if len(inp) > 1 else None) or []
+        doc_kind, file_id = "none", None
+        for part in doc if isinstance(doc, list) else []:
+            if part.get("type") == "input_file" and part.get("file_id"):
+                doc_kind, file_id = "file_id", part["file_id"]
+            elif part.get("type") == "input_file" and part.get("file_data"):
+                doc_kind = "file_data"
+            elif part.get("type") == "input_text" and "--- Page" in part.get("text", ""):
+                doc_kind = "text_pages"
+        question = inp[-1].get("content", "") if inp else ""
+        roles = [i.get("role") for i in inp]
+        entry = {
+            "method": "POST", "path": "/v1/responses", "key_sent": sent, "model": req.get("model"),
+            "stream": req.get("stream"), "store": req.get("store"), "roles": roles, "doc": doc_kind,
+            "file_id": file_id, "question": question[-200:], "has_selection": "I selected this on" in question,
+            "has_nearby": "The text around it" in question, "bytes": len(raw),
+            "selected_on": (re.findall(r"I selected this on (pages? [0-9]+(?:[–-][0-9]+)?)", question) or [None])[0],
+        }
+        log(entry)
+        problems = []
+        if not req.get("model"):
+            problems.append("no model")
+        if req.get("stream") is not True or req.get("store") is not False:
+            problems.append("stream must be true and store false")
+        if not roles or roles[0] != "developer" or (len(roles) > 1 and roles[1] != "user"):
+            problems.append("developer then user first")
+        if doc_kind == "none":
+            problems.append("no document")
+        if problems:
+            return self.send(400, error("invalid_request", "; ".join(problems)))
+        if not ok or "#401" in question:
+            return self.send(401, error("invalid_api_key", "Incorrect API key provided."))
+        if "#quota" in question:
+            return self.send(429, error("insufficient_quota", "You exceeded your current quota, please check your plan and billing details.", "insufficient_quota"))
+        if "#rate" in question:
+            return self.send(429, error("rate_limit_exceeded", "Rate limit reached for requests.", "requests"), headers=[("Retry-After", "12")])
+        if "#500" in question:
+            return self.send(500, error("server_error", "The server had an error while processing your request."))
+        if file_id and file_id not in FILES:
+            return self.send(404, error(None, f"No such File object: {file_id}"))
+        if "#missing" in question and file_id and question not in GONE:  # once per question
+            GONE.add(question)
+            FILES.pop(file_id, None)
+            return self.send(404, error(None, f"No such File object: {file_id}"))
+        m = re.search(r"I selected this on pages? (\d+)", " ".join(str(i.get("content", "")) for i in inp if i.get("role") == "user"))
+        page = int(m.group(1)) if m else 1
+        sel = re.search(r'"""\n(.*?)\n"""', question, re.S)
+        words = (sel.group(1).split() if sel else ["the", "selected", "text"])[:5]
+        quote = " ".join(words).replace('"', "")
+        topic = " ".join(words[:3]) or "the selection"
+        text = (SLOW if "#slow" in question else ANSWER).format(page=page, quote=quote, topic=topic)
+        self.stream(text, fail="#fail" in question, delay=(ARGS.delay if "#slow" not in question else 60) / 1000)
+
+    def stream(self, text, fail, delay):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        rid = f"resp_mock{int(time.time() * 1000)}"
+
+        def ev(kind, **data):
+            data["type"] = kind
+            self.wfile.write(f"event: {kind}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+
+        try:
+            ev("response.created", response={"id": rid, "status": "in_progress"})
+            ev("response.in_progress", response={"id": rid, "status": "in_progress"})
+            ev("response.output_item.added", output_index=0, item={"id": "msg_1", "type": "message", "role": "assistant", "content": []})
+            ev("response.content_part.added", item_id="msg_1", output_index=0, content_index=0, part={"type": "output_text", "text": ""})
+            self.wfile.write(b": keep-alive\n\n")
+            pieces = re.findall(r"\S+\s*|\s+", text)
+            for i in range(0, len(pieces), 4):
+                if fail and i > len(pieces) // 3:
+                    ev("response.failed", response={"id": rid, "status": "failed", "error": {"code": "server_error", "message": "The model stopped unexpectedly."}})
+                    return
+                ev("response.output_text.delta", item_id="msg_1", output_index=0, content_index=0, delta="".join(pieces[i:i + 4]))
+                time.sleep(delay)
+            ev("response.output_text.done", item_id="msg_1", output_index=0, content_index=0, text=text)
+            ev("response.content_part.done", item_id="msg_1", output_index=0, content_index=0, part={"type": "output_text", "text": text})
+            ev("response.output_item.done", output_index=0, item={"id": "msg_1", "type": "message", "status": "completed"})
+            ev("response.completed", response={"id": rid, "status": "completed"})
+        except (BrokenPipeError, ConnectionResetError):
+            log({"event": "client closed the stream"})
+
+
+def main():
+    global ARGS
+    p = argparse.ArgumentParser()
+    p.add_argument("--port", type=int, default=0)
+    p.add_argument("--port-file")
+    p.add_argument("--log")
+    p.add_argument("--delay", type=int, default=30, help="ms between streamed chunks")
+    p.add_argument("--upload-status", type=int, default=200, help="answer uploads with this status")
+    ARGS = p.parse_args()
+    srv = ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler)
+    srv.daemon_threads = True
+    port = srv.server_address[1]
+    if ARGS.port_file:
+        with open(ARGS.port_file, "w") as f:
+            f.write(str(port))
+    print(f"mock-openai on http://127.0.0.1:{port}/v1", file=sys.stderr)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

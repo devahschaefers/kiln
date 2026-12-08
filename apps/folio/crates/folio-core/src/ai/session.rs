@@ -31,7 +31,7 @@ pub enum Sent {
     File,
     /// Its text, because the file is too large (bytes)
     TextTooLarge(u64),
-    /// Its text, because the upload failed (OpenAI's reason)
+    /// Its text, because the upload failed (why, in a few words)
     TextUploadFailed(String),
 }
 
@@ -70,7 +70,14 @@ pub fn run(job: Job, cancel: &AtomicBool, mut send: impl FnMut(Update)) {
             Err(e @ (AskError::BadKey | AskError::Quota | AskError::Region | AskError::Offline | AskError::RateLimit { .. })) => Err(Failure::Ask(e)),
             Err(e) => {
                 log::info!("ask: the upload failed ({e:?}); sending the pages' text");
-                send(Update::Sending(Sent::TextUploadFailed(e.detail())));
+                send(Update::Sending(Sent::TextUploadFailed(
+                    match e {
+                        AskError::TooLarge => "OpenAI turned it down as too large",
+                        AskError::Busy { .. } => "OpenAI was busy",
+                        _ => "the upload failed",
+                    }
+                    .to_string(),
+                )));
                 Ok(text())
             }
         }

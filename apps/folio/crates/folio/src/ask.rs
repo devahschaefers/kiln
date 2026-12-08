@@ -192,8 +192,9 @@ impl Ai {
         self.panel.anim.is_some()
     }
 
+    /// A question is on its way: its key being read, its PDF uploading, or its answer coming
     pub fn running(&self) -> bool {
-        self.panel.running.is_some()
+        self.panel.running.is_some() || self.panel.turns.last().is_some_and(|t| matches!(t.state, State::Waiting(_) | State::Streaming))
     }
 }
 
@@ -343,7 +344,15 @@ impl FolioApp {
             self.ai.disclosed = true;
             self.remember_setting(SET_DISCLOSED, "1".into());
         }
-        self.with_key(cx, |this, cx| this.ask_start(cx));
+        let gen = self.ai.panel.gen;
+        let n = self.ai.panel.turns.len();
+        self.with_key(cx, move |this, cx| {
+            // Unless stopped, or the thread was replaced, while the key was being read
+            let p = &this.ai.panel;
+            if p.gen == gen && p.turns.len() == n && p.turns.last().is_some_and(|t| matches!(t.state, State::Waiting(_))) {
+                this.ask_start(cx);
+            }
+        });
         cx.notify();
     }
 
@@ -503,10 +512,10 @@ impl FolioApp {
     pub fn ask_stop(&mut self, cx: &mut Context<Self>) {
         if let Some(c) = self.ai.panel.running.take() {
             c.store(true, Ordering::Relaxed);
-            if let Some(t) = self.ai.panel.turns.last_mut() {
-                t.state = State::Stopped;
-                t.dirty = true;
-            }
+        }
+        if let Some(t) = self.ai.panel.turns.last_mut().filter(|t| matches!(t.state, State::Waiting(_) | State::Streaming)) {
+            t.state = State::Stopped;
+            t.dirty = true;
         }
         cx.notify();
     }
@@ -659,7 +668,7 @@ impl FolioApp {
                 .tooltip(kiln_ui::tooltip(key))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, window, cx| this.ask_about_selection(window, cx)))
-                .child(svg().path("icons/sparkles.svg").size(zpx(13.)).text_color(theme::accent()))
+                .child(svg().flex_none().path("icons/folio/sparkles.svg").size(zpx(13.)).text_color(theme::accent()))
                 .child("Ask")
                 .into_any_element(),
         )
@@ -699,7 +708,7 @@ impl FolioApp {
                 .cursor_pointer()
                 .hover(|d| d.bg(theme::hover_bg()))
                 .tooltip(kiln_ui::tooltip(tip))
-                .child(svg().path(icon).size(zpx(15.)).text_color(theme::ink_muted()))
+                .child(svg().flex_none().path(icon).size(zpx(15.)).text_color(theme::ink_muted()))
         };
         let model_name = openai::MODELS.iter().find(|m| m.0 == self.ai.model).map_or(self.ai.model.clone(), |m| m.1.to_string());
 
@@ -712,11 +721,11 @@ impl FolioApp {
             .gap(zpx(6.))
             .border_b_1()
             .border_color(theme::hairline())
-            .child(svg().path("icons/sparkles.svg").size(zpx(15.)).text_color(theme::accent()))
+            .child(svg().flex_none().path("icons/folio/sparkles.svg").size(zpx(15.)).text_color(theme::accent()))
             .child(div().text_size(zpx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Ask"))
             .child(div().flex_1())
             .when(!self.ai.panel.turns.is_empty(), |d| {
-                d.child(icon_button("ask-new", "icons/square-pen.svg", "New thread").on_click(cx.listener(|this, _, window, cx| this.ask_new_thread(window, cx))))
+                d.child(icon_button("ask-new", "icons/folio/square-pen.svg", "New thread").on_click(cx.listener(|this, _, window, cx| this.ask_new_thread(window, cx))))
             })
             .child(icon_button("ask-close", "icons/folio/x.svg", "Close").on_click(cx.listener(|this, _, window, cx| this.close_ask(window, cx))));
 
@@ -772,7 +781,7 @@ impl FolioApp {
                                         .cursor_pointer()
                                         .hover(|d| d.bg(theme::hover_bg()).text_color(theme::ink_muted()))
                                         .on_click(cx.listener(move |this, _, _, cx| this.ask_copy(i, cx)))
-                                        .child(svg().path("icons/copy.svg").size(zpx(12.)).text_color(theme::ink_subtle()))
+                                        .child(svg().flex_none().path("icons/copy.svg").size(zpx(12.)).text_color(theme::ink_subtle()))
                                         .child("Copy"),
                                 )
                             }),
@@ -826,7 +835,7 @@ impl FolioApp {
                                 this.ai.panel.pending = None;
                                 cx.notify();
                             }))
-                            .child(svg().path("icons/folio/x.svg").size(zpx(11.)).text_color(theme::ink_subtle())),
+                            .child(svg().flex_none().path("icons/folio/x.svg").size(zpx(11.)).text_color(theme::ink_subtle())),
                     )
             });
             let send = if running {
@@ -941,7 +950,7 @@ impl FolioApp {
                     .text_size(zpx(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::ink())
-                    .child(svg().path("icons/circle-alert.svg").size(zpx(13.)).text_color(theme::hsl(28., 85., 50.)))
+                    .child(svg().flex_none().path("icons/circle-alert.svg").size(zpx(13.)).text_color(theme::hsl(28., 85., 50.)))
                     .child(e.title()),
             )
             .child(div().text_size(zpx(12.)).text_color(theme::ink_muted()).child(e.detail()))
@@ -1060,7 +1069,7 @@ fn disclosure(path: Option<std::path::PathBuf>) -> Div {
         .text_size(zpx(11.5))
         .line_height(rems(1.4))
         .text_color(theme::ink_muted())
-        .child(svg().path("icons/shield-check.svg").flex_none().size(zpx(14.)).mt(zpx(1.)).text_color(theme::accent()))
+        .child(svg().path("icons/folio/shield-check.svg").flex_none().size(zpx(14.)).mt(zpx(1.)).text_color(theme::accent()))
         .child(div().flex_1().child(format!(
             "When you ask, Folio sends OpenAI {what}, your selection with the text around it and its page numbers, and your question. Nothing is sent before you ask."
         )))

@@ -186,7 +186,8 @@ impl FolioApp {
             let mut first_open = true;
             for step in steps {
                 let (name, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
-                log::info!("dev step {step}");
+                // Never the key an `aikey` step carries
+                log::info!("dev step {}", if name == "aikey" { "aikey:…" } else { step.as_str() });
                 let ok = match name {
                     "open" => {
                         if first_open {

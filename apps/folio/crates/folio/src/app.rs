@@ -1128,7 +1128,7 @@ impl FolioApp {
                 // Ask AI shows here only once it's connected (hidden unless wanted)
                 .when(self.ai.connected, |d| {
                     d.child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mx(zpx(6.))).child(
-                        toggle("ask", "icons/sparkles.svg", self.ai.panel.open)
+                        toggle("ask", "icons/folio/sparkles.svg", self.ai.panel.open)
                             .tooltip(kiln_ui::tooltip(if cfg!(target_os = "macos") { "Ask  ⌘↩" } else { "Ask  Ctrl Enter" }))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_ask(window, cx))),
                     )

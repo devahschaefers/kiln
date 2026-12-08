@@ -206,10 +206,10 @@ impl FolioApp {
                 }
                 cx.notify();
             }))
-            .child(svg().path("icons/sparkles.svg").size(zpx(15.)).text_color(theme::accent()))
+            .child(svg().flex_none().path("icons/folio/sparkles.svg").size(zpx(15.)).text_color(theme::accent()))
             .child(div().flex_1().text_size(zpx(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child("Ask AI"))
             .child(div().text_size(zpx(12.)).text_color(theme::ink_subtle()).child(status))
-            .child(svg().path(if s.ai_open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }).size(zpx(14.)).text_color(theme::ink_subtle()));
+            .child(svg().flex_none().path(if s.ai_open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }).size(zpx(14.)).text_color(theme::ink_subtle()));
 
         let mut ai = div().flex().flex_col().gap(zpx(10.)).pb(zpx(6.));
         if s.ai_open {
@@ -219,7 +219,7 @@ impl FolioApp {
                 let hint = if self.ai.hint.is_empty() { String::new() } else { format!(" ending in \u{2026}{}", self.ai.hint) };
                 ai = ai.child(
                     row()
-                        .child(svg().path("icons/key-round.svg").size(zpx(14.)).text_color(theme::ink_muted()))
+                        .child(svg().flex_none().path("icons/key-round.svg").size(zpx(14.)).text_color(theme::ink_muted()))
                         .child(div().flex_1().text_size(zpx(12.5)).text_color(theme::ink()).child(format!(
                             "Connected with an API key{hint}, kept in {}.",
                             store_name.unwrap_or_else(|| "the system keyring".into())
@@ -350,7 +350,7 @@ impl FolioApp {
                             .cursor_pointer()
                             .hover(|d| d.bg(theme::hover_bg()))
                             .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)))
-                            .child(svg().path("icons/folio/x.svg").size(zpx(15.)).text_color(theme::ink_muted())),
+                            .child(svg().flex_none().path("icons/folio/x.svg").size(zpx(15.)).text_color(theme::ink_muted())),
                     ),
             )
             .child(
