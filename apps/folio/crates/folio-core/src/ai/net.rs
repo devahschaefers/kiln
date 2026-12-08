@@ -30,9 +30,26 @@ pub const OPENAI: &str = "https://api.openai.com/v1";
 /// Where Folio's calls go, from the environment: OpenAI, a development server on this machine
 /// (`FOLIO_OPENAI_BASE`), or nowhere (why, in words). See [`decide`].
 pub fn base() -> Result<String, String> {
-    let vars: Vec<(String, String)> = std::env::vars().filter(|(k, _)| k.starts_with("FOLIO_")).collect();
+    let vars = folio_vars();
     let get = |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     decide(get("FOLIO_OPENAI_BASE").as_deref(), get("FOLIO_LIVE").as_deref() == Some("1"), testing(&vars))
+}
+
+/// The FOLIO_ variables, read without assuming the environment is UTF-8 (`std::env::vars`
+/// panics on a variable that isn't, VERIFY-M4b N-1): a name or value that isn't is kept lossily
+/// (it still counts as set)
+fn folio_vars() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter(|(k, _)| k.as_encoded_bytes().starts_with(b"FOLIO_"))
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+        .collect()
+}
+
+/// A test, script or development run that hasn't asked for the real thing (FOLIO_LIVE=1): it
+/// reaches neither OpenAI nor the reader's keyring
+pub fn dev_run() -> bool {
+    let vars = folio_vars();
+    testing(&vars) && !vars.iter().any(|(k, v)| k == "FOLIO_LIVE" && v == "1")
 }
 
 /// A test, script or development run: a unit test, or any FOLIO_ setting (FOLIO_OPEN's dev
@@ -91,7 +108,8 @@ impl Limits {
     /// The defaults, or `FOLIO_ASK_LIMITS=first,idle,total` (seconds; tests)
     pub fn from_env() -> Limits {
         let d = Limits::default();
-        let Ok(v) = std::env::var("FOLIO_ASK_LIMITS") else { return d };
+        let Some(v) = std::env::var_os("FOLIO_ASK_LIMITS") else { return d };
+        let v = v.to_string_lossy();
         let n: Vec<u64> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
         match n[..] {
             [f, i, t] => Limits { first: Duration::from_secs(f), idle: Duration::from_secs(i), total: Duration::from_secs(t) },
@@ -206,7 +224,14 @@ fn guarded<T>(agent: &ureq::Agent, cancel: &AtomicBool, limits: Limits, f: impl 
 impl Api {
     /// For `base` from [`base`] (an Err sends nothing and says why)
     pub fn new(base: Result<String, String>, key: String) -> Api {
+        // A development server on this machine is reached directly, never through a proxy from
+        // HTTP(S)_PROXY/ALL_PROXY: plain HTTP would carry the key through it (VERIFY-M4b N-2)
+        let proxy = match &base {
+            Ok(b) if loopback(b).is_ok() => None,
+            _ => ureq::Proxy::try_from_env(),
+        };
         let config = ureq::Agent::config_builder()
+            .proxy(proxy)
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(15)))
             // The watchdog ends silences; this only bounds a connection nothing watches
@@ -214,6 +239,11 @@ impl Api {
             .user_agent(concat!("Folio/", env!("CARGO_PKG_VERSION")))
             .build();
         Api { config, base: base.map(|b| b.trim_end_matches('/').to_string()), key, limits: Limits::from_env() }
+    }
+
+    /// Whether calls go through a proxy
+    pub fn proxied(&self) -> bool {
+        self.config.proxy().is_some()
     }
 
     /// With other limits (tests)
@@ -604,5 +634,11 @@ mod tests {
         });
         assert_eq!(end, Err(Failure::Ask(AskError::TooSlow { secs: 1, started: true, overall: true })));
         assert!(n > 5, "{n} words came first");
+    }
+
+    #[test]
+    fn a_development_server_is_never_reached_through_a_proxy() {
+        assert!(!Api::new(Ok("http://127.0.0.1:9/v1".into()), "sk-mock".into()).proxied());
+        assert!(!Api::new(Ok("http://[::1]:9/v1".into()), "sk-mock".into()).proxied());
     }
 }

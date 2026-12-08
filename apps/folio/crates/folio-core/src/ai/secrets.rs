@@ -7,7 +7,8 @@
 //!   the desktop asks for the password).
 //! - When no Secret Service is running, a sealed file under the app's data folder: the value
 //!   encrypted (ChaCha20-Poly1305) with a key derived (HKDF-SHA256) from this machine's id and
-//!   the user's id, salted by a random salt kept in the file (0600 in a 0700 folder). See
+//!   the user's id, salted by a random salt kept in the file (0600 in a 0700 folder): it only
+//!   defeats a copy of the home folder. See
 //!   [`SealedFile`] for what that does and doesn't protect against.
 //! - `FOLIO_SECRETS=memory` or `FOLIO_SECRETS=file:<folder>`: development and tests, so they never
 //!   touch the reader's own keyring.
@@ -59,10 +60,14 @@ impl Store {
 /// The store to use. `data_dir` holds the sealed file when there is no Secret Service.
 /// It may block for a moment (connecting to the session bus): call it off the UI thread.
 pub fn open(data_dir: &Path) -> Store {
-    match std::env::var("FOLIO_SECRETS").ok().as_deref() {
-        Some("memory") => return Store::plain(Box::new(MemoryStore::new()), "memory (development)"),
-        Some(s) if s.starts_with("file:") => return Store::plain(Box::new(SealedFile::new(PathBuf::from(&s[5..]))), "a sealed file (development)"),
-        _ => {}
+    let chosen = std::env::var_os("FOLIO_SECRETS");
+    if let Some(store) = chosen.as_ref().and_then(|v| development(&v.to_string_lossy())) {
+        return store;
+    }
+    // A development run (FOLIO_ settings, no FOLIO_LIVE=1) never reads or writes the reader's
+    // own keyring or sealed file: it keeps a key in memory for the run (VERIFY-M4b N-2)
+    if super::net::dev_run() {
+        return Store::plain(Box::new(MemoryStore::new()), "memory (a development run; FOLIO_LIVE=1 uses the keyring)");
     }
     #[cfg(target_os = "macos")]
     {
@@ -85,15 +90,52 @@ pub fn open(data_dir: &Path) -> Store {
     Store::plain(Box::new(SealedFile::new(data_dir.join("secrets"))), "a sealed file in Folio's data folder")
 }
 
+/// The store `FOLIO_SECRETS` names: `memory`, `file:<folder>`, or `slow:<ms>:<store>` (that
+/// store, each call held for `ms`, as a keyring waiting on its own prompt is: script/check-ask)
+fn development(chosen: &str) -> Option<Store> {
+    if chosen == "memory" {
+        return Some(Store::plain(Box::new(MemoryStore::new()), "memory (development)"));
+    }
+    if let Some(dir) = chosen.strip_prefix("file:") {
+        return Some(Store::plain(Box::new(SealedFile::new(PathBuf::from(dir))), "a sealed file (development)"));
+    }
+    let (ms, rest) = chosen.strip_prefix("slow:")?.split_once(':')?;
+    let inner = development(rest)?;
+    let wait = std::time::Duration::from_millis(ms.parse().ok()?);
+    Some(Store::plain(Box::new(Slow { inner: inner.store, wait }), inner.name))
+}
+
+/// A store whose every call waits a while first (development: see [`development`])
+struct Slow {
+    inner: Box<dyn SecretStore>,
+    wait: std::time::Duration,
+}
+
+impl SecretStore for Slow {
+    fn get(&self, service: &str, account: &str) -> Result<Option<Vec<u8>>> {
+        std::thread::sleep(self.wait);
+        self.inner.get(service, account)
+    }
+    fn set(&self, service: &str, account: &str, value: &[u8]) -> Result<()> {
+        std::thread::sleep(self.wait);
+        self.inner.set(service, account, value)
+    }
+    fn delete(&self, service: &str, account: &str) -> Result<()> {
+        std::thread::sleep(self.wait);
+        self.inner.delete(service, account)
+    }
+}
+
 /// Secrets sealed in one file, `secrets.sealed`, with a key derived from this machine's id
 /// (`/etc/machine-id`) and the user's id, salted by a random salt kept in the file.
 ///
-/// What it protects against: the file read anywhere but here, by anyone but this user (a
-/// backup, a synced or copied folder, a stolen disk image read on another machine, a grep or a
-/// screen share) opens nothing; no second file holds a key beside it. What it doesn't: anyone
-/// who can act as this user on this machine (or who has both the file and the machine's id)
-/// can open it, as they could read any file of the user's. That is the case the Secret Service
-/// exists for; this store is only the fallback when there is none, and Settings names it.
+/// What it protects against: a copy of the home folder alone (a synced or copied folder, a
+/// home-only backup, a grep or a screen share) opens nothing; no second file holds a key beside
+/// it. What it doesn't: the derivation adds no secret (`/etc/machine-id` is world-readable), so
+/// a backup or image of `/`, anyone with the file and the machine's id, or code running as this
+/// user opens it. Other users are kept out by the file mode (0600 in a 0700 folder), not by the
+/// crypto. That is the case the Secret Service exists for; this store is only the fallback when
+/// there is none, and Settings names it.
 ///
 /// Builds before VERIFY-M4 kept a random key in `secrets.key` beside the file; it is read once,
 /// the values sealed again with the derived key, and deleted.
@@ -122,8 +164,10 @@ fn machine_secret() -> Vec<u8> {
     };
     #[cfg(not(unix))]
     let uid: Option<u32> = None;
-    let home = std::env::var("HOME").unwrap_or_default();
-    format!("folio-sealed\0{}\0{}\0{home}", id.trim(), uid.map(|u| u.to_string()).unwrap_or_default()).into_bytes()
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    let mut out = format!("folio-sealed\0{}\0{}\0", id.trim(), uid.map(|u| u.to_string()).unwrap_or_default()).into_bytes();
+    out.extend_from_slice(home.as_encoded_bytes());
+    out
 }
 
 fn open_with(key: &ring::aead::LessSafeKey, name: &str, sealed: &[u8]) -> Result<Vec<u8>> {
