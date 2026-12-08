@@ -9,18 +9,37 @@ Reproduce with `script/bench-open`, `script/bench-scroll`, `script/bench-engine`
 
 | file | cold | of it, GPUI window | warm (handoff) | budget cold < 300 / warm < 100 |
 |---|---|---|---|---|
-| spec.pdf | 326 | 307 | 74 | cold ✗ (window), warm ✓ |
-| paper.pdf | 333 | 310 | 74 | cold ✗ (window), warm ✓ |
-| images.pdf | 321 | 300 | 56 | cold ✗ (window), warm ✓ |
-| huge.pdf | 352 | 333 | 154 | cold ✗ (window), warm ✗ (pdfium parse) |
-| scan.pdf | 355 | 329 | 303 | ✗ / ✗ (JPEG 2000 decode) |
-| map.pdf | 880 | 324 | 774 | ✗ / ✗ (600 ms page parse) |
+| spec.pdf | 315 | 294 | 88 | cold ✗ (window), warm ✓ |
+| paper.pdf | 321 | 299 | 77 | cold ✗ (window), warm ✓ |
+| images.pdf | 305 | 284 | 62 | cold ✗ (window), warm ✓ |
+| huge.pdf | 353 | 330 | 160 | cold ✗ (window), warm ✗ (pdfium parse) |
+| scan.pdf | 315 | 294 | 247 | ✗ / ✗ (JPEG 2000 decode) |
+| map.pdf | 830 | 290 | 757 | ✗ / ✗ (600 ms page parse) |
 
-Folio's own share of a cold open (everything but creating GPUI's window) is 19–26 ms for every
-file but map.pdf. The window's share varies by ±50 ms between identical runs on this machine
+M2 run. Folio's own share of a cold open (everything but creating GPUI's window) is 19–23 ms
+for every file but map.pdf, with the store opened on a thread meanwhile (on the main thread it
+cost up to 125 ms on a spinning disk). On a hand-off, Folio's work between the request and
+asking for the first page is ~1 ms (saving the old place 0.1 ms, looking the new file up in
+the store 0.5–1.5 ms); the rest is pdfium's parse (huge.pdf: 60–140 ms) and the first render.
+Warm opens vary ±15 ms between runs (spec.pdf: 70–95 ms; pre-M2 run: 74). Two M2 costs were
+found and removed: the outline was asked for at once and raced the first page (huge.pdf's
+first sharp page took 30 ms to come back instead of 16), and every ninth hand-off paid a
+130 ms WAL checkpoint on the main thread (see DECISIONS.md, M2).
+
+The window's share varies by ±50 ms between identical runs on this machine
 (284–399 ms in three traced runs of the same file); in the M1 run it was 278–319 ms. Scale 2
 (M1 run, 3 runs), cold / window / warm: spec 338/317/118, paper 325/304/113, images 319/301/102,
 huge 361/339/207, scan 712/360/728, map 1223/337/1111.
+
+## Outline (folio-engine-probe outline)
+
+| file | entries | read |
+|---|---|---|
+| huge.pdf | 4,106 | 1,579–1,636 ms |
+| spec.pdf | 823 | 64 ms |
+| paper.pdf | 52 | 4–6 ms |
+
+Read in 6 ms slices between render jobs, so a render waits at most one slice behind it.
 
 ## Scrolling (bench-scroll)
 

@@ -124,3 +124,66 @@ The pages stay paper.
 
 **Menus.** File, View and Go menus name the actions with their keys (macOS shows a menu bar;
 elsewhere the keys are the same).
+
+## M2: navigation
+
+**The store** (`folio-core::store`, kiln-sqlite, `folio.sqlite` in the data folder or
+`FOLIO_STORE`) holds documents, places, first-page pictures, bookmarks and settings. A document
+is its content key (FNV-1a of the length and the first and last 64 KB) plus its path, matched
+in this order: the same key and path; the same key at a path that no longer exists (moved or
+renamed: the row follows it); the same key at a path that still exists (a copy: it starts
+from the original's place, as its own row); the same path with another key (edited in place:
+the place is kept and clamped to the new page count); else new. Two different files that
+share their length and both ends would share a place; that is accepted. At most 500
+documents are kept (bookmarked ones always), and pictures only for the newest 48.
+
+**The store stays off the open path.** At startup it opens (and looks the first file up) on a
+thread while GPUI makes the window. Pictures live in their own table: in the documents row,
+each place save rewrote the 200 KB picture into the WAL and every ninth open paid a 130 ms
+checkpoint on the main thread. The main connection never checkpoints; leaving a document
+starts a thread with its own connection that checkpoints (and makes a sharp first page small
+for the start screen when no preview exists). A place is saved every 2 s when it changed, but
+not while the view is moving, and on leaving and quitting.
+
+**Places.** A place is the top page, the fraction of it above the view's top, the horizontal
+offset, the zoom mode and zoom, and the open panel. It is applied once the page sizes are
+known. A link's destination y on a page whose size isn't loaded yet is taken as the page top.
+
+**History** is a browser's: jumps (links, outline, thumbnails, Go to Page, bookmarks) record
+where the reader was; scrolling records nothing. Places within a quarter page are the same
+place. ⌘[ / ⌘], Alt+←/→ and the mouse's back/forward buttons. 100 places back at most.
+
+**The outline is read in slices.** huge.pdf's outline has 4,106 entries and takes 1.6 s in
+pdfium. Read in one go it held a worker past the cancel grace, the watchdog killed it, and the
+respawn cost the first fling 3 dropped frames. Each worker now reads 6 ms of outline between
+jobs, so a render asked for meanwhile waits at most one slice (`tests/pool.rs`). The outline
+and the links are asked for only once the first page is sharp (or after 500 ms). Outlines over
+80 entries start with only the top level showing.
+
+**Thumbnails** are the pages' previews at a fixed small zoom, so the sidebar costs no extra
+renders: the planner keeps previews for the thumbnails in sight (after the previews ahead of
+the reader) and pages in view get a preview too (spec.pdf's first page used to go straight to
+sharp and leave the start screen without a picture). The panel scrolls on its own and follows
+the current page.
+
+**Panels** slide in and out over the theme's normal duration (EaseOutQuint), clipped by an
+animated container so their content never re-lays out. The page column's width changes as
+they slide, which the viewer treats as a zoom gesture: previews scale meanwhile and sharp pages
+come when it stops. With the sidebar open, flings drop no frames (PERF.md).
+
+**Icons.** gpui-kit's icon set has no outline, bookmark or sidebar icons; Folio draws its own
+five (`assets/icons/`) rather than adding Folio-specific ones to the shared kit.
+
+**Night mode** (⌘⇧N) lays a 30 % warm-dark veil over the pages only (white paper reads as soft grey); the chrome follows the
+system. Real colour inversion would need a second render of every page.
+
+**Links** open http, https and mailto in the browser (other schemes are ignored); hovering
+one shows its address, or "Go to page N" for an internal one.
+
+**Benches use a fresh store per launch,** so one scenario's zoom or panel can't leak into
+the next (the sidebar bench once inherited the pinch scenario's 109 %).
+
+**Gaps.** A worker respawn still costs ~50 ms on the main thread. The outline shows titles
+only, and page labels (roman numerals) aren't read. There is no Open Recent menu yet. At
+150,000 px/s with the sidebar open, 0–1 frame shows a blank page. Restoring a Fit Page view
+uses the saved page and offset rather than refitting first.
