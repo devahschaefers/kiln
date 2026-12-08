@@ -97,3 +97,14 @@ document", "Match case", "Whole words", "No matches", "Reading… n%"), page lab
 m", "of m"), the HUD (a developer view), the notices ("Bookmarked", "Copied", "Night mode", …),
 and every error's title and reason (folio-core's `AskError`, the sign-in errors, the keyring's).
 Each error is a short title and one line on what to do; the long ones are listed above.
+
+## Added since (VERIFY-M5)
+
+| Where | Text |
+|---|---|
+| Toolbar Open menu | "Open…" (⌘O / Ctrl+O), then the recent documents' names |
+| Open, no file chooser | "No file chooser could open. Drop a PDF on the window instead." |
+| Save a Copy, no file chooser | "No file chooser could open, so nothing was saved." |
+| Ask error, refused with a fresh token | "ChatGPT refused this sign-in" / "Folio signed out and revoked its access. Sign in again to keep asking." (or, unconfirmed: "Folio signed out, but ChatGPT didn't confirm the revocation. Sign in again to keep asking, or disconnect Folio in ChatGPT's settings.") |
+| Ask error, renewal refused without a known code | "ChatGPT's sign-in wouldn't renew the session (400). Try again later, or sign out and in again." |
+| Ask error, refresh lock | "Folio couldn't take its sign-in lock (…), so it didn't renew the session." |

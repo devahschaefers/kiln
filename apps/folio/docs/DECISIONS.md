@@ -978,3 +978,39 @@ with its bottom edge, and its resize corner, below the Dock and off screen. Now:
 Linux's client-side decorations resize from gpui-component's window border, as before. The
 Ask panel's width is dragged at its left edge (300–760 pt) and remembered, like the sidebar's
 (`check-panels`).
+
+## VERIFY-M5 lows and opening from the system
+
+- **A second 401 ends the session (L-2).** Refused with a token fresh from a refresh, the
+  tokens are no good: `Account::end` revokes the refresh token and forgets the tokens (under the
+  refresh lock, so no refresh races it), and the reader is told in the Ask card and in Settings
+  ("ChatGPT refused this sign-in"). Leaving the tokens would only have them refused again.
+- **The refresh lock is never skipped (L-3).** Two processes refreshing at once would spend
+  the same rotating refresh token and one would be signed out. A lock that can't be taken is
+  retried five times (80, 160, 320, 640 ms) and then is an error; the tokens stay.
+- **Only a definite refusal ends a session (L-5).** `invalid_grant` and the other known codes
+  end it (`invalid_client` forgets the registration too); a 400/401 without a code Folio knows
+  keeps the tokens, says the renewal was refused, and the next request tries again. The reader
+  can always sign out.
+- **N-1:** a refresh's ID token has no nonce to check it against, so it isn't stored; the
+  token checked at sign-in stays (it is only ever an `id_token_hint`).
+- **N-2 left as is:** when a new registration's code exchange fails, Folio doesn't know the
+  account yet (no checked ID token), so the client id can't be filed under one. Reusing it
+  blind could tie another account's sign-in to it; a new sign-in registers anew instead.
+- **N-3:** an `aud` with several audiences needs `azp` to be Folio's client id, and an `azp`
+  present must be (OpenID Connect Core 3.1.3.7).
+- **Open Recent on Linux (L-4).** There is no menu bar on Linux, so the toolbar's Open button
+  opens a menu of "Open…" and the recent documents (on every platform; with none it goes
+  straight to the chooser). When no file chooser can open (Linux's comes from the desktop
+  portal, which a bare window manager may not run), Open and Save a Copy say so in one line,
+  and the reason goes to the log (`check-files`).
+- **Opening from Finder.** The Info.plist declares PDF (`com.adobe.pdf`) as a document type Folio
+  views, ranked `Alternate`: Folio is in Open With and can be made the default, without taking
+  PDFs from Preview on install. GPUI's open-URLs event (Open With, a double-click, a drop on the
+  Dock icon) goes the same way as a second launch's handoff. `script/app` registers the new
+  copy with Launch Services so Open With lists it at once.
+- **Opening from a Linux file manager.** `dist/dev.kiln.Folio.desktop` offers Folio for
+  `application/pdf`; `script/install-linux` installs the program with its pdfium under
+  `~/.local/lib/folio`, the entry, and an icon, and `--default` makes it the default for PDFs.
+  The window's app id is `dev.kiln.Folio` (WM_CLASS on X11, the xdg app id on Wayland), so docks
+  match it to the entry (`check-install`, in a sandboxed prefix and XDG dirs).
