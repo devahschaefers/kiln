@@ -38,6 +38,8 @@ const MAX_SELECTION: usize = 12_000;
 const NEARBY: usize = 1_500;
 const FALLBACK_PAGES: usize = 3;
 const FALLBACK_CHARS: usize = 120_000;
+/// How often streamed words reach the answer's view
+const APPLY_EVERY: Duration = Duration::from_millis(120);
 /// How long a question waits for those pages' text to be read
 const FALLBACK_WAIT_MS: u64 = 3000;
 
@@ -59,6 +61,9 @@ pub struct Ai {
     key: Option<String>,
     /// The keyring holding the key was locked when Folio last looked
     pub locked: bool,
+    /// When streamed words last reached an answer's view, and whether a frame is due for more
+    applied: Option<Instant>,
+    apply_timer: bool,
     pub store: Option<Arc<secrets::Store>>,
     /// Uploaded copies by document: file id, expiry (Unix s), the key's tag
     files: HashMap<i64, (String, u64, String)>,
@@ -130,6 +135,8 @@ impl Ai {
             hint: String::new(),
             key: None,
             locked: false,
+            applied: None,
+            apply_timer: false,
             store: None,
             files: HashMap::new(),
             panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, show_sent: false },
@@ -721,7 +728,30 @@ impl FolioApp {
     pub fn ask_frame(&mut self, cx: &mut Context<Self>) {
         let mut grew = false;
         let pages = self.viewer.as_ref().map_or(usize::MAX, |v| v.pages);
-        for t in self.ai.panel.turns.iter_mut().filter(|t| t.dirty) {
+        // New words reach the answer's view a few times a second, not per token, and wait while
+        // the pages are flung: each time, the whole answer is parsed and laid out again, and
+        // its words fade in, which would cost the flinging pages frames (VERIFY-M4 bench)
+        let now = Instant::now();
+        let moving = self.viewer.as_ref().is_some_and(|v| v.fast(now));
+        let due = self.ai.applied.is_none_or(|t| now - t >= APPLY_EVERY);
+        let dirty = self.ai.panel.turns.iter().any(|t| t.dirty);
+        if dirty && (moving || !due) {
+            if !self.ai.apply_timer {
+                self.ai.apply_timer = true;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(APPLY_EVERY).await;
+                    this.update(cx, |this, cx| {
+                        this.ai.apply_timer = false;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        } else if dirty {
+            self.ai.applied = Some(now);
+        }
+        for t in self.ai.panel.turns.iter_mut().filter(|t| t.dirty && !moving && due) {
             t.dirty = false;
             let md = display(&t.turn.answer, pages);
             t.view.update(cx, |v, cx| v.set_text(&md, cx));
