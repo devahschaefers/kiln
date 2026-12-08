@@ -7,4 +7,5 @@ pub mod cite;
 pub mod net;
 pub mod openai;
 pub mod secrets;
+pub mod session;
 pub mod sse;
