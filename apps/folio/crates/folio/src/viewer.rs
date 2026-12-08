@@ -1824,6 +1824,53 @@ mod tests {
         }
     }
 
+    /// An animated zoom ends exactly where the jump would have: same zoom, same place
+    #[test]
+    fn an_animated_zoom_ends_where_the_jump_would() {
+        let mut a = open_viewer();
+        let mut b = open_viewer();
+        for v in [&mut a, &mut b] {
+            v.jump_to(v.layout.page_top(12) + 300.);
+        }
+        a.animate_zoom(2.4, 300., 420., ZoomMode::Free, |_| {});
+        assert!(a.animating(), "it moves");
+        settle(&mut a);
+        b.zoom_to(2.4, 300., 420., ZoomMode::Free);
+        assert!((a.layout.zoom - b.layout.zoom).abs() < 1e-9);
+        assert!((a.sx - b.sx).abs() < 0.5 && (a.sy - b.sy).abs() < 0.5, "{:?} vs {:?}", (a.sx, a.sy), (b.sx, b.sy));
+    }
+
+    /// Single page: the view keeps to one page; reading on past its end turns to the next,
+    /// landing on its top, and back lands on the previous page's end
+    #[test]
+    fn single_page_reading_turns_pages_at_their_ends() {
+        let mut v = open_viewer();
+        v.zoom_to(2.0, 0., 0., ZoomMode::Free);
+        v.go_to_page(4, false);
+        v.set_paged(true);
+        assert_eq!(v.current_page(), 4);
+        let (lo, hi) = v.row_span();
+        assert!(hi > lo, "a page taller than the view scrolls within itself");
+        // Scrolling within the page doesn't leave it
+        v.glide_by(200.);
+        settle(&mut v);
+        assert_eq!(v.current_page(), 4);
+        assert!(v.visible_pages().all(|p| p == 4), "no neighbour shows: {:?}", v.visible_pages());
+        // At its end, one more step turns the page
+        v.jump_to(hi);
+        v.glide_by(80.);
+        assert_eq!(v.current_page(), 5);
+        assert!((v.sy - v.row_span().0).abs() < 0.5, "forward lands on the top");
+        assert!(v.turn_page(-1));
+        assert_eq!(v.current_page(), 4);
+        assert!((v.sy - v.row_span().1).abs() < 0.5, "back lands on the end");
+        // Not past either end of the document
+        v.go_to_page(49, false);
+        assert!(!v.turn_page(1));
+        v.set_paged(false);
+        assert_eq!(v.current_page(), 49, "the place survives going back to continuous");
+    }
+
     #[test]
     fn fit_page_centres_the_page_and_hides_its_neighbours() {
         let mut v = open_viewer();

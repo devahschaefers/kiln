@@ -611,3 +611,122 @@ short.]". `script/check-ask` drives twelve launches end to end on :96 (31 checks
 classification, the upload body, citations, math, the sealed file and the session's
 upload/reuse/re-upload/fallback logic against an in-process fake server. The real API was not
 called; the owner's live check is still to come.
+
+## M5: delight
+
+The plan, with its critique of M4 from fresh renders, is `M5-PLAN.md`; screenshots are in
+`shots/m5/` (a `before/` set beside the after).
+
+**Reading modes.**
+- `Layout` now lays out *rows*: one page, two facing pages, or two after a cover page. Facing
+  pages meet at a spine: the left page's right edge is against the right page's left edge, as in
+  a book. Pages of different widths line up on the spine, not on the row's middle. A cover sits
+  alone on the right; a last odd page sits alone on the left.
+- An `Anchor` is still a page and a fraction. In a two-up row, "the page" is the row's first
+  page, and the fraction is of the row's height, so the place survives a mode change.
+- *Single page* is paged mode over the same rows: the view holds one row, keys and wheel scroll
+  within it, and a step past either end turns the page. That step is a key press, a click in
+  presentation, or 140 px of overscroll (`TURN_PUSH`), so a trackpad fling doesn't turn three
+  pages at once. A turn slides the new row in 48 px over 170 ms.
+- *Rotation* is the view's, never the file's: pdfium renders turned (its `rotate` argument;
+  `RenderSpec.rotation` on the wire) and the layout swaps width and height. Selection, links,
+  find, the Ask pill and marks go through one pair of transforms, `layout::turn`/`unturn`,
+  between the PDF's page fractions and the turned page. A rotation change throws the cached
+  pictures away: they're the wrong shape, and a preview arrives within a frame or two.
+- *Presentation* goes full screen, paged and Fit Page, on a near-black surround with no chrome.
+  Arrows, Space and Page keys turn; a click turns forward, Shift-click back; Esc leaves and puts
+  back the mode and fullscreen state it found. A pill at the foot (back, "N of M", forward,
+  leave) shows on pointer movement and goes 1.8 s after.
+- Each document remembers its mode, spread and rotation (`DocState::view`, store schema v4; an
+  added column, so older stores migrate in place).
+- The View button in the toolbar holds these with their keys: ⌘1 continuous, ⌘2 single, ⌘3 two
+  pages, ⌘4 with cover, ⌘L/⌘R rotate, ⇧⌘F presentation (Ctrl on Linux).
+
+**Motion.** Everything is timed from `Instant`s and drawn by the frame that wants it: no
+timers that could pile up behind a busy frame.
+- A sharp page fades over its preview (140 ms ease-out) instead of popping. It fades only when
+  no older sharp picture is under it, so re-renders after a zoom don't flash. Tiles always fade.
+  GPUI's `paint_image` takes no alpha, so a fading page is an absolutely placed div with
+  `.opacity()` holding its image; the marks canvas sits above those layers.
+- Zoom steps, Fit Width/Page and Actual Size animate over 190 ms. The zoom moves evenly in its
+  logarithm (a 50→200% step feels as even as 100→400%) about the point that stays put. The
+  view's offset is corrected each frame toward where the jump would end, so the end state is
+  exactly the unanimated one (tests compare them).
+- Links, the outline, find, Back/Forward and Go to Page glide (`travel_to`). From farther than
+  three screens, the view cuts to three-quarters of a screen short and glides the rest, so a
+  long jump is a short, followable move, not a crawl.
+- The scrollbar, the page indicator (top right, "N of M" while scrolling) and the zoom pill fade
+  out over 260 ms instead of vanishing. A two-stage timer wakes once at the start of the fade
+  and once at its end.
+- *Reduce motion* (Settings ▸ Reading, remembered; `FOLIO_REDUCE_MOTION=1` for scripts) makes
+  all of these instant, including page turns and the panels' slide. GPUI doesn't expose the
+  system's reduce-motion setting on Linux, so it's Folio's own switch.
+
+**Scrubber.** Hovering the scrollbar shows the page a click would go to: its preview and
+"Page N of M". Dragging the thumb shows the page it's on. The hovered page's preview is asked for
+even when it's far from the view: the planner treats it like the thumbnail sidebar's pages
+(`View::thumbs`, the scrubber's page first).
+
+**Toolbar.**
+- The groups sit in a row: sidebar and open; the title; page, zoom and view controls. The title
+  is padded toward the window's middle as far as the room allows. A long title gives up the
+  centring before it is truncated, its width estimated from its length (about 7 px a
+  character). On a window narrower than the full set needs, the zoom group goes; the keys still
+  zoom.
+- The title is the document's own (PDF metadata `Title`), with the file name as its tooltip and
+  in the window's title. Titles that are no titles are dropped by `text::tidy_title`:
+  - tools' placeholders ("Untitled", "Microsoft Word - x.docx");
+  - file names, one word with an extension ("PDF32000.book");
+  - paths and runs of symbols.
+
+  Those fall back to the file name. Long titles are cut at 160 characters.
+- Every control has a tooltip with its keys in one format per platform ("⌥⌘S" / "Ctrl+Alt+S").
+  Every control has a pressed state and is a Tab stop with a focus ring (an inset 2 px accent
+  ring; an outer shadow filled borderless controls). Enter or Space presses it; Esc returns to
+  the pages. GPUI's own `tab_index` and `focus_visible` do the work: the ring shows only when
+  the keyboard moved the focus.
+- Fit Width stops at 250%: on a 2400 px window a letter page otherwise reached ~290%, lines too
+  long to read. Past the cap the page sits on the desk; ⌘+ still zooms further.
+
+**Start screen.** A drop card holds the app's mark (a page with a bookmark ribbon), "Open a PDF"
+and the button with its key. While a file is dragged over the window the card lights up ("Drop
+to open"). Over an open document a dashed accent frame with a "Drop to open" pill shows instead.
+
+**Recents without pictures (a bug).** Switching documents faster than the store answered (open
+A, then B within ~100 ms, while the store was still writing A's thumbnail) left B's key unknown
+when B was left, so its place, page count and picture were dropped. paper.pdf and images.pdf
+showed blank cards. `Cmd::SaveOpened`/`ThumbOpened` now name the document by the id it was opened
+with. The store resolves the id in order: its `Open` is always ahead in the queue. Tested in
+`store_thread`.
+
+**Small things.**
+- File ▸ Open Recent lists the recents that are still on disk, refreshed when a document opens.
+  Its items are a data action (`OpenRecent { index }`, `no_json`).
+- File ▸ Save a Copy… (⇧⌘S) copies the file as it is; Folio never writes to a PDF. It refuses to
+  copy a file onto itself.
+- Copy Page as Image (⇧⌘C) puts the current page on the clipboard as a PNG, at the resolution
+  it's drawn (the sharp picture; the preview if that's all there is). That's crisp at scale 2.
+  At scale 1 it's screen resolution: a high-resolution render for the clipboard is left for
+  later.
+- The window's size, place and maximised state are kept in a small file beside the store
+  (`<data>/window`). It is read before the window opens, because the store answers too late. A
+  place no longer on any screen is ignored. Scripted runs (`FOLIO_SIZE` or `FOLIO_OPEN`) neither
+  read nor write it.
+- Keyboard scrolling already glided (M2); the page indicator now shows for arrow keys too.
+- **Print: not in M5.** GPUI has no printing, and Linux has no system print dialog an app
+  can call without a toolkit. GTK's `GtkPrintUnixDialog` would bring GTK into the process;
+  xdg-desktop-portal's Print needs a rendered PDF/PostScript stream and a portal not every
+  desktop runs. Sending the file to `lp` would print to the default printer with no choice of
+  printer, pages or copies, which is worse than nothing. On macOS, `NSPrintOperation` over a
+  PDFView would work, but GPUI doesn't expose it either. So: Save a Copy and print from another
+  app for now; a portal-based Print is the most promising later route.
+
+**Accessibility.**
+- The `theme::contrast` test measures WCAG 2 contrast for the chrome's text on the desk, the
+  toolbar and a field, in light and dark (night's chrome is dark):
+  - ink, ink_muted and ink_subtle at 4.5:1 or more;
+  - the accent, the focus ring and pill text against their grounds;
+  - ink on a selected row.
+- ink_subtle was 2.6–3.2:1 in light and 3.2–4.3:1 in dark. It and ink_muted are now as light as
+  AA allows.
+- Every toolbar control, the page field and the start screen's button are Tab stops.
