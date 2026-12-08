@@ -1740,6 +1740,7 @@ dependencies = [
  "anyhow",
  "folio-engine",
  "kiln-sqlite",
+ "log",
 ]
 
 [[package]]

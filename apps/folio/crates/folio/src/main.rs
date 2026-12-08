@@ -118,11 +118,20 @@ fn main() {
         (OpenRequest { path, t0 }, doc, guess)
     });
 
-    // The store opens (and finds the first file in it) while GPUI makes the window
-    let store = app::start_store(first.as_ref().map(|(r, _, _)| {
-        let title = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        (r.path.clone(), title)
-    }));
+    // The store opens (and finds the first file in it, or the recents) on its own thread while
+    // GPUI makes the window
+    let (reply_tx, reply_rx) = futures::channel::mpsc::unbounded();
+    let store = folio_core::store_thread::StoreThread::start(app::store_path(), move |r| {
+        let _ = reply_tx.unbounded_send(r);
+    });
+    match first.as_ref() {
+        Some((r, _, _)) => {
+            let title = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            store.send(folio_core::store_thread::Cmd::Open { id: 0, path: r.path.clone(), title });
+        }
+        None => store.send(folio_core::store_thread::Cmd::Recents { limit: 8 }),
+    }
+    let store = (store, reply_rx);
 
     gpui_kit::application().with_assets(theme::ASSETS).run(move |cx: &mut App| {
         trace(format_args!("gpui running"));

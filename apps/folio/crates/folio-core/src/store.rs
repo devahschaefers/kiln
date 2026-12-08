@@ -11,7 +11,7 @@ use kiln_sqlite::rusqlite::{self, params, Connection, OptionalExtension};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-const LATEST: i64 = 2;
+const LATEST: i64 = 3;
 const SCHEMA_V1: &str = "
 CREATE TABLE docs (
     id INTEGER PRIMARY KEY,
@@ -59,6 +59,16 @@ INSERT INTO thumbs (doc, w, h, bgra) SELECT id, thumb_w, thumb_h, thumb FROM doc
 ALTER TABLE docs DROP COLUMN thumb;
 ALTER TABLE docs DROP COLUMN thumb_w;
 ALTER TABLE docs DROP COLUMN thumb_h;
+";
+/// One entry per path: a file overwritten with another known file's bytes, or moved onto a
+/// known path, used to leave two (VERIFY-M2 L-1). The newest of any duplicates stays.
+const SCHEMA_V3: &str = "
+DELETE FROM docs WHERE id NOT IN (
+    SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY path ORDER BY opened_at DESC, id DESC) AS n FROM docs)
+    WHERE n = 1
+);
+DROP INDEX docs_path;
+CREATE UNIQUE INDEX docs_path ON docs (path);
 ";
 /// Documents remembered at most (the oldest without bookmarks are forgotten)
 const KEEP_DOCS: i64 = 500;
@@ -164,24 +174,76 @@ pub fn content_key(path: &Path) -> std::io::Result<String> {
     Ok(format!("{h:016x}-{len}"))
 }
 
-fn migrations() -> [(i64, kiln_sqlite::Step<rusqlite::Error>); 2] {
-    [(1, kiln_sqlite::Step::Sql(SCHEMA_V1)), (2, kiln_sqlite::Step::Sql(SCHEMA_V2))]
+fn migrations() -> [(i64, kiln_sqlite::Step<rusqlite::Error>); 3] {
+    [(1, kiln_sqlite::Step::Sql(SCHEMA_V1)), (2, kiln_sqlite::Step::Sql(SCHEMA_V2)), (3, kiln_sqlite::Step::Sql(SCHEMA_V3))]
+}
+
+/// Why the store couldn't be opened
+#[derive(Debug)]
+pub enum OpenError {
+    /// Another process holds it locked: try again later, and leave the file alone
+    Busy(String),
+    /// A newer Folio wrote it: leave it alone
+    TooNew(String),
+    /// Not a store Folio can read (damaged, not SQLite, …): set it aside and start afresh
+    Bad(String),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::Busy(e) => write!(f, "locked by another process ({e})"),
+            OpenError::TooNew(e) => write!(f, "made by a newer Folio ({e})"),
+            OpenError::Bad(e) => write!(f, "unreadable ({e})"),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+fn sql_open_error(e: rusqlite::Error) -> OpenError {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+    match e.sqlite_error_code() {
+        Some(DatabaseBusy | DatabaseLocked) => OpenError::Busy(e.to_string()),
+        _ => OpenError::Bad(e.to_string()),
+    }
+}
+
+/// How an opening went
+pub struct Opened {
+    pub store: Store,
+    /// The unreadable store found there, moved aside to this path (a new one took its place)
+    pub set_aside: Option<PathBuf>,
 }
 
 impl Store {
-    /// Open (or create) the store at `path`. This connection never checkpoints the WAL (that
-    /// fsyncs, and this one is used on the main thread): [`Store::checkpoint`] does, on another
-    /// thread, and the last connection to close does.
-    pub fn open(path: &Path) -> anyhow::Result<Store> {
-        let o = kiln_sqlite::Options { wal_autocheckpoint: Some(0), ..Default::default() };
-        let (c, _) = kiln_sqlite::open(path, &o)?;
+    /// Open (or create) the store at `path`. Its connection is meant for one thread that only
+    /// does this (`writer`): it waits for locks, and checkpoints as SQLite usually does.
+    pub fn open(path: &Path) -> Result<Store, OpenError> {
+        let (c, _) = kiln_sqlite::open(path, &kiln_sqlite::Options::default()).map_err(sql_open_error)?;
         Store::with(c)
     }
 
-    /// A connection of its own for another thread, which checkpoints as SQLite usually does
-    pub fn open_background(path: &Path) -> anyhow::Result<Store> {
-        let (c, _) = kiln_sqlite::open(path, &kiln_sqlite::Options::default())?;
-        Store::with(c)
+    /// Open the store at `path`; if what is there can't be read, move it aside (with its WAL)
+    /// and start a new one. A locked store or a newer Folio's is left alone (an error).
+    pub fn open_or_recover(path: &Path, now_ms: i64) -> Result<Opened, OpenError> {
+        match Store::open(path) {
+            Ok(store) => Ok(Opened { store, set_aside: None }),
+            Err(OpenError::Bad(e)) => {
+                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "folio".into());
+                let aside = path.with_file_name(format!("{stem}-unreadable-{now_ms}.sqlite"));
+                std::fs::rename(path, &aside).map_err(|r| OpenError::Bad(format!("{e}; and couldn't move it aside: {r}")))?;
+                for ext in ["-wal", "-shm"] {
+                    let mut from = path.as_os_str().to_owned();
+                    from.push(ext);
+                    let mut to = aside.as_os_str().to_owned();
+                    to.push(ext);
+                    let _ = std::fs::rename(&from, &to);
+                }
+                Ok(Opened { store: Store::open(path)?, set_aside: Some(aside) })
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Move the WAL's pages into the database, as far as no reader is in the way
@@ -195,14 +257,18 @@ impl Store {
         self.c.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| r.get(1)).unwrap_or(-1)
     }
 
-    pub fn in_memory() -> anyhow::Result<Store> {
-        Store::with(kiln_sqlite::open_in_memory(&kiln_sqlite::Options::default())?)
+    pub fn in_memory() -> Result<Store, OpenError> {
+        Store::with(kiln_sqlite::open_in_memory(&kiln_sqlite::Options::default()).map_err(sql_open_error)?)
     }
 
-    fn with(mut c: Connection) -> anyhow::Result<Store> {
+    fn with(mut c: Connection) -> Result<Store, OpenError> {
         let steps = migrations();
         let m = kiln_sqlite::Migrations::new(kiln_sqlite::Marker::UserVersion, LATEST, &steps);
-        kiln_sqlite::migrate(&mut c, &m).map_err(|e| anyhow::anyhow!("store schema: {e}"))?;
+        kiln_sqlite::migrate(&mut c, &m).map_err(|e| match e {
+            kiln_sqlite::MigrateError::TooNew { .. } => OpenError::TooNew(e.to_string()),
+            kiln_sqlite::MigrateError::Sql(e) => sql_open_error(e),
+            e => OpenError::Bad(e.to_string()),
+        })?;
         Ok(Store { c })
     }
 
@@ -230,11 +296,20 @@ impl Store {
                     rows.collect::<Result<_, _>>()?
                 };
                 let moved = same.iter().find(|(_, p)| !exists(&path_of(p.clone()))).map(|(k, _)| *k);
-                let by_path: Option<DocKey> =
-                    tx.query_row("SELECT id FROM docs WHERE path = ?1 ORDER BY opened_at DESC", [&pb], |r| r.get(0)).optional()?;
+                let by_path: Option<DocKey> = tx.query_row("SELECT id FROM docs WHERE path = ?1", [&pb], |r| r.get(0)).optional()?;
                 if let Some(k) = moved {
-                    // Moved or renamed: the same document
+                    // Moved or renamed: the same document. Onto a known path, it replaces the
+                    // entry there (that file is gone: these bytes are what is there now).
+                    if let Some(old) = by_path {
+                        tx.execute("DELETE FROM docs WHERE id = ?1", [old])?;
+                    }
                     tx.execute("UPDATE docs SET path = ?2 WHERE id = ?1", params![k, pb])?;
+                    k
+                } else if let Some(k) = by_path {
+                    // Edited where it is, or overwritten (even with another known file's bytes):
+                    // one entry per path, keeping its place; its picture is stale
+                    tx.execute("UPDATE docs SET hash = ?2 WHERE id = ?1", params![k, hash])?;
+                    tx.execute("DELETE FROM thumbs WHERE doc = ?1", [k])?;
                     k
                 } else if let Some(&(from, _)) = same.first() {
                     // A copy: starts where the original is
@@ -246,10 +321,6 @@ impl Store {
                     )?;
                     let k = tx.last_insert_rowid();
                     tx.execute("INSERT INTO thumbs (doc, w, h, bgra) SELECT ?2, w, h, bgra FROM thumbs WHERE doc = ?1", params![from, k])?;
-                    k
-                } else if let Some(k) = by_path {
-                    // Edited where it is
-                    tx.execute("UPDATE docs SET hash = ?2 WHERE id = ?1", params![k, hash])?;
                     k
                 } else {
                     tx.execute(
@@ -348,6 +419,31 @@ impl Store {
         Ok(true)
     }
 
+    /// Bookmark the page (`on`) or remove its bookmark; either is a no-op if already so
+    pub fn set_bookmark(&self, key: DocKey, page: u32, label: &str, on: bool, now_ms: i64) -> rusqlite::Result<()> {
+        if on {
+            self.c.execute(
+                "INSERT INTO bookmarks (doc, page, label, created_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (doc, page) DO NOTHING",
+                params![key, page, label, now_ms],
+            )?;
+        } else {
+            self.c.execute("DELETE FROM bookmarks WHERE doc = ?1 AND page = ?2", params![key, page])?;
+        }
+        Ok(())
+    }
+
+    /// Every setting
+    pub fn settings(&self) -> rusqlite::Result<std::collections::HashMap<String, String>> {
+        let mut q = self.c.prepare("SELECT key, value FROM settings")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// How long a statement waits for another connection's lock
+    pub fn set_busy_timeout(&self, d: std::time::Duration) {
+        let _ = self.c.busy_timeout(d);
+    }
+
     pub fn setting(&self, name: &str) -> Option<String> {
         self.c.query_row("SELECT value FROM settings WHERE key = ?1", [name], |r| r.get(0)).optional().ok().flatten()
     }
@@ -425,6 +521,96 @@ mod tests {
         assert_eq!(k2, k);
         assert_eq!(st, Some(state(3)));
         assert_eq!(s.recents(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_file_overwritten_with_another_known_files_bytes_stays_one_entry() {
+        // VERIFY-M2 L-1 (a): d.pdf (spec, page 150) is overwritten with paper's bytes
+        let mut s = Store::in_memory().unwrap();
+        let (paper, _) = s.open_doc("paper", Path::new("/p/paper.pdf"), "paper.pdf", 10, yes).unwrap();
+        s.save_state(paper, &state(30)).unwrap();
+        let (d, _) = s.open_doc("spec", Path::new("/p/d.pdf"), "d.pdf", 20, yes).unwrap();
+        s.save_state(d, &state(150)).unwrap();
+        s.set_thumb(d, &Thumb { w: 1, h: 1, bgra: vec![0; 4] }).unwrap();
+        let (k, st) = s.open_doc("paper", Path::new("/p/d.pdf"), "d.pdf", 30, yes).unwrap();
+        assert_eq!(k, d, "the path's own entry");
+        assert_eq!(st.map(|s| s.page), Some(150), "its place (clamped to the new length later)");
+        assert!(!s.has_thumb(d).unwrap(), "the old content's picture is gone");
+        let r = s.recents(10).unwrap();
+        assert_eq!(r.iter().filter(|r| r.path == Path::new("/p/d.pdf")).count(), 1);
+        assert_eq!(r.len(), 2);
+    }
+
+    #[test]
+    fn a_file_moved_onto_a_known_path_replaces_that_entry() {
+        // VERIFY-M2 L-1 (b): mv new.pdf old.pdf
+        let mut s = Store::in_memory().unwrap();
+        let (old, _) = s.open_doc("h-old", Path::new("/p/old.pdf"), "old.pdf", 10, yes).unwrap();
+        s.save_state(old, &state(4)).unwrap();
+        let (new, _) = s.open_doc("h-new", Path::new("/p/new.pdf"), "new.pdf", 20, yes).unwrap();
+        s.save_state(new, &state(9)).unwrap();
+        let gone = |p: &Path| p != Path::new("/p/new.pdf");
+        let (k, st) = s.open_doc("h-new", Path::new("/p/old.pdf"), "old.pdf", 30, gone).unwrap();
+        assert_eq!(k, new);
+        assert_eq!(st.map(|s| s.page), Some(9));
+        let r = s.recents(10).unwrap();
+        assert_eq!(r.len(), 1, "no stale card: {r:?}");
+        assert_eq!(r[0].path, Path::new("/p/old.pdf"));
+    }
+
+    #[test]
+    fn a_second_version_store_loses_its_duplicate_paths() {
+        let db = kiln_sqlite::testing::TempDb::new("store.sqlite");
+        {
+            let c = rusqlite::Connection::open(&db.path).unwrap();
+            c.execute_batch(SCHEMA_V1).unwrap();
+            c.execute_batch(SCHEMA_V2).unwrap();
+            c.execute_batch(
+                "PRAGMA user_version = 2;
+                 INSERT INTO docs (hash, path, title, opened_at, page) VALUES ('a', CAST('/d.pdf' AS BLOB), 'd.pdf', 5, 1);
+                 INSERT INTO docs (hash, path, title, opened_at, page) VALUES ('b', CAST('/d.pdf' AS BLOB), 'd.pdf', 9, 2);",
+            )
+            .unwrap();
+        }
+        let mut s = Store::open(&db.path).unwrap();
+        assert_eq!(s.recents(10).unwrap().len(), 1);
+        let (_, st) = s.open_doc("b", Path::new("/d.pdf"), "d.pdf", 10, yes).unwrap();
+        assert_eq!(st.map(|s| s.page), Some(2), "the newest stays");
+    }
+
+    #[test]
+    fn an_unreadable_store_is_set_aside_and_a_new_one_made() {
+        let db = kiln_sqlite::testing::TempDb::new("folio.sqlite");
+        let junk: Vec<u8> = (0..8192u32).map(|i| (i * 7 % 256) as u8).collect();
+        std::fs::write(&db.path, &junk).unwrap();
+        let o = Store::open_or_recover(&db.path, 1234).unwrap();
+        let aside = o.set_aside.expect("set aside");
+        assert_eq!(aside.file_name().unwrap(), "folio-unreadable-1234.sqlite");
+        assert_eq!(std::fs::read(&aside).unwrap(), junk, "kept as it was");
+        let mut s = o.store;
+        s.open_doc("h", Path::new("/a.pdf"), "a.pdf", 1, yes).unwrap();
+        assert_eq!(s.recents(10).unwrap().len(), 1);
+        // A healthy store is just opened
+        drop(s);
+        assert!(Store::open_or_recover(&db.path, 5).unwrap().set_aside.is_none());
+    }
+
+    #[test]
+    fn a_newer_folios_store_or_a_locked_one_is_left_alone() {
+        let db = kiln_sqlite::testing::TempDb::new("folio.sqlite");
+        {
+            let c = rusqlite::Connection::open(&db.path).unwrap();
+            c.execute_batch("PRAGMA user_version = 99; CREATE TABLE x (y);").unwrap();
+        }
+        assert!(matches!(Store::open_or_recover(&db.path, 1), Err(OpenError::TooNew(_))));
+        let locked = kiln_sqlite::testing::TempDb::new("locked.sqlite");
+        drop(Store::open(&locked.path).unwrap());
+        let holder = rusqlite::Connection::open(&locked.path).unwrap();
+        holder.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE z (a);").unwrap();
+        // A store that can't even be read for its lock is busy, not bad: never set aside
+        let r = Store::open_or_recover(&locked.path, 2);
+        assert!(matches!(r, Err(OpenError::Busy(_))), "{:?}", r.err());
+        assert!(locked.path.exists());
     }
 
     #[test]

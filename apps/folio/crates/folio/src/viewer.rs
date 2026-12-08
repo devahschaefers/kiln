@@ -952,6 +952,22 @@ impl Viewer {
     }
 
     /// Back to a remembered place (the document has just opened)
+    /// Put the reader back at a remembered place, now or once the page sizes are known. The
+    /// store answers on its own time, so a view the reader has already moved stays where it is.
+    /// True if the place was (or will be) put back.
+    pub fn restore_place(&mut self, r: DocState) -> bool {
+        if !self.opened {
+            self.restore = Some(r);
+            return true;
+        }
+        let untouched = self.sy == 0. && self.sx == 0. && self.mode == ZoomMode::FitWidth && !self.history.can_go_back();
+        if untouched {
+            self.put_back(&r);
+            self.moved_at = Instant::now();
+        }
+        untouched
+    }
+
     pub(crate) fn put_back(&mut self, r: &DocState) {
         let page = (r.page as usize).min(self.pages.saturating_sub(1));
         self.mode = match r.mode.as_str() {

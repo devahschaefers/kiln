@@ -9,6 +9,7 @@ license.workspace = true
 folio-engine = { path = "../folio-engine" }
 kiln-sqlite = { path = "../../../../crates/kiln-sqlite" }
 anyhow.workspace = true
+log.workspace = true
 
 [dev-dependencies]
 kiln-sqlite = { path = "../../../../crates/kiln-sqlite", features = ["testing"] }
