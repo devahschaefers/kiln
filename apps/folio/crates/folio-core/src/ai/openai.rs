@@ -306,7 +306,7 @@ pub fn tidy(message: &str) -> String {
                 Some(u) => format!("{}{}", &word[..at + 3], &rest[u + 1..]),
                 None => word.to_string(),
             };
-            out.push_str(&kiln_net::redact(&url));
+            out.push_str(kiln_net::redact(&url));
         } else {
             out.push_str(word);
         }
