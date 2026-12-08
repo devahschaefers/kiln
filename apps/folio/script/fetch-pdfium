@@ -8,12 +8,15 @@
 #   script/fetch-pdfium <platform> linux-x64 | linux-arm64 | mac-arm64 | mac-x64
 set -euo pipefail
 RELEASE="chromium/8179"
-declare -A SHA=(
-    [linux-x64]=b4766a6bf2856efbcc6c3cc7d6ae9022bdc6bb36ddc1acdd92d1f1873f773f4b
-    [linux-arm64]=18bb6d568257b28d14f6c3b8bfb48caf73d4615b319ca4d43b424c2a03431d9f
-    [mac-arm64]=44b7c6f55dd33454d0909728bd0adf6c86a8e141b36f07a6b6f50e228e1dfb46
-    [mac-x64]=b29bbfe37efcad5b443fa3556c0485ec96fc1992d5b19d84df49d48fbed1d0d2
-)
+# A function, not an associative array: macOS ships bash 3.2, which has none
+sha_of() {
+    case $1 in
+        linux-x64) echo b4766a6bf2856efbcc6c3cc7d6ae9022bdc6bb36ddc1acdd92d1f1873f773f4b ;;
+        linux-arm64) echo 18bb6d568257b28d14f6c3b8bfb48caf73d4615b319ca4d43b424c2a03431d9f ;;
+        mac-arm64) echo 44b7c6f55dd33454d0909728bd0adf6c86a8e141b36f07a6b6f50e228e1dfb46 ;;
+        mac-x64) echo b29bbfe37efcad5b443fa3556c0485ec96fc1992d5b19d84df49d48fbed1d0d2 ;;
+    esac
+}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 dest="$here/vendor/pdfium"
 
@@ -27,7 +30,7 @@ if [[ -z $platform ]]; then
         *) echo "fetch-pdfium: unsupported machine $(uname -s)-$(uname -m)" >&2; exit 2 ;;
     esac
 fi
-want=${SHA[$platform]:-}
+want=$(sha_of "$platform")
 [[ -n $want ]] || { echo "fetch-pdfium: unknown platform $platform" >&2; exit 2; }
 
 if [[ -f $dest/.installed ]] && [[ $(cat "$dest/.installed") == "$RELEASE $platform $want" ]]; then

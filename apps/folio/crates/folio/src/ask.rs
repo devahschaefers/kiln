@@ -1166,6 +1166,8 @@ impl FolioApp {
 
     fn connect_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = &self.ai.chatgpt;
+        // Signed out of the plan without choosing to, with a key that could pay instead
+        let lapsed = self.ai_plan_lapsed() && self.ai.connected;
         let status = if c.signing_in.is_some() {
             Some(("Finish signing in in your browser\u{2026}".to_string(), false))
         } else {
@@ -1182,14 +1184,16 @@ impl FolioApp {
             .flex()
             .flex_col()
             .gap(zpx(10.))
-            .child(div().text_size(zpx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Use your ChatGPT plan to ask"))
-            .child(
-                div()
-                    .text_size(zpx(12.))
-                    .line_height(rems(1.45))
-                    .text_color(theme::ink_muted())
-                    .child("Sign in with ChatGPT and questions use the usage in your plan. Nothing about this document is sent until you ask."),
-            )
+            .child(div().text_size(zpx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child(if lapsed {
+                "You\u{2019}re signed out of ChatGPT"
+            } else {
+                "Use your ChatGPT plan to ask"
+            }))
+            .child(div().text_size(zpx(12.)).line_height(rems(1.45)).text_color(theme::ink_muted()).child(if lapsed {
+                "Sign in again to keep asking with your plan. Your API key is still set up; Folio won\u{2019}t use it unless you say so."
+            } else {
+                "Sign in with ChatGPT and questions use the usage in your plan. Nothing about this document is sent until you ask."
+            }))
             .child(self.chatgpt_button("ask-chatgpt", crate::signin::How::Continue, cx))
             .children(status.map(|(m, bad)| {
                 div()
@@ -1209,8 +1213,14 @@ impl FolioApp {
                     .text_color(theme::accent())
                     .cursor_pointer()
                     .hover(|d| d.underline())
-                    .on_click(cx.listener(|this, _, window, cx| this.open_settings_key(window, cx)))
-                    .child("Use an API key instead"),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if lapsed {
+                            this.ai_set_provider(crate::signin::Provider::Key, cx);
+                        } else {
+                            this.open_settings_key(window, cx);
+                        }
+                    }))
+                    .child(if lapsed { "Ask with your API key instead" } else { "Use an API key instead" }),
             )
             .into_any_element()
     }
@@ -1271,6 +1281,12 @@ impl FolioApp {
                                     .disabled(self.ai.chatgpt.signing_in.is_some())
                                     .on_click(cx.listener(|this, _, _, cx| this.ai_sign_in(crate::signin::How::Continue, cx))),
                             )
+                            .when(key_too, |d| {
+                                d.child(kiln_ui::Button::new("ask-signed-out-key", "Ask with the API Key").on_click(cx.listener(|this, _, _, cx| {
+                                    this.ai_set_provider(crate::signin::Provider::Key, cx);
+                                    this.ask_retry(cx);
+                                })))
+                            })
                         })
                         .when(settings, |d| {
                             d.child(kiln_ui::Button::new("ask-err-settings", "Open Settings…").on_click(cx.listener(|this, _, window, cx| this.open_settings(true, window, cx))))

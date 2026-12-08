@@ -177,8 +177,9 @@ def rsa_key(name):
         return KEYS[name]
 
 
-def jwt_rs256(claims, key):
-    head = b64u(json.dumps({"alg": "RS256", "kid": key["kid"], "typ": "JWT"}).encode())
+def jwt_rs256(claims, key, kid=None):
+    """Signed with `key`; `kid` names another (a forgery naming the published key)"""
+    head = b64u(json.dumps({"alg": "RS256", "kid": kid or key["kid"], "typ": "JWT"}).encode())
     body = b64u(json.dumps(claims).encode())
     signing = f"{head}.{body}".encode()
     digest_info = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(signing).digest()
@@ -366,7 +367,7 @@ class Handler(BaseHTTPRequestHandler):
             claims = {"iss": f"http://127.0.0.1:{self.server.server_address[1]}", "aud": client_id, "sub": account["sub"],
                       "email": account["email"], "name": account["name"], "nonce": nonce, "iat": now, "exp": now + 3600,
                       "sid": "sess-" + secrets.token_hex(4)}
-            out["id_token"] = jwt_rs256(claims, rsa_key("other" if badsig else "main"))
+            out["id_token"] = jwt_rs256(claims, rsa_key("other"), rsa_key("main")["kid"]) if badsig else jwt_rs256(claims, rsa_key("main"))
             AUTH["id_tokens"].add(out["id_token"])
             handed_out(out["id_token"])
         handed_out(at, rt)

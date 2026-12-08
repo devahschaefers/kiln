@@ -166,17 +166,28 @@ fn timeout() -> Duration {
 }
 
 impl FolioApp {
-    /// Who pays for the next question: the reader's choice when it's set up, else whichever is
+    /// Who pays for the next question: the reader's choice when it's set up, else whichever is.
+    /// Not the key when the reader chose their plan and its sign-in ended without them (ChatGPT
+    /// forgot it): questions would quietly start costing money. Then nobody, until the reader
+    /// signs in again or picks the key.
     pub fn ai_provider(&self) -> Option<Provider> {
-        let plan = self.ai.chatgpt.who.is_some();
+        let c = &self.ai.chatgpt;
+        let plan = c.who.is_some();
         let key = self.ai.connected;
-        match self.ai.chatgpt.provider {
+        match c.provider {
             Provider::Plan if plan => Some(Provider::Plan),
             Provider::Key if key => Some(Provider::Key),
             _ if plan => Some(Provider::Plan),
+            Provider::Plan if self.ai_plan_lapsed() => None,
             _ if key => Some(Provider::Key),
             _ => None,
         }
+    }
+
+    /// The reader chose their plan and was signed in, but no longer is (and didn't sign out)
+    pub fn ai_plan_lapsed(&self) -> bool {
+        let c = &self.ai.chatgpt;
+        c.provider == Provider::Plan && c.who.is_none() && c.last.is_some()
     }
 
     /// Questions can be asked (a key, or a sign-in that allows plan use)
@@ -410,7 +421,8 @@ impl FolioApp {
                 match r {
                     Ok(out) => {
                         c.msg = Some(match out {
-                            SignedOut::Revoked | SignedOut::Already => ("Signed out. Folio's access to your ChatGPT plan was revoked.".into(), false),
+                            SignedOut::Revoked => ("Signed out. Folio's access to your ChatGPT plan was revoked.".into(), false),
+                            SignedOut::Already => ("Signed out.".into(), false),
                             SignedOut::Unconfirmed(why) => (
                                 format!(
                                     "Signed out of Folio, but ChatGPT didn't confirm it ({why}). To be sure, disconnect Folio in ChatGPT \u{2192} Settings."
@@ -419,6 +431,13 @@ impl FolioApp {
                             ),
                         });
                         this.ai_plan_ended(cx);
+                        // The reader signed out themselves: their key, if any, is what pays now
+                        if this.ai.connected {
+                            this.ai_set_provider(Provider::Key, cx);
+                            if let Some(m) = this.ai.chatgpt.msg.as_mut() {
+                                m.0.push_str(" Questions now use your API key.");
+                            }
+                        }
                     }
                     Err(AuthError::Locked) => {
                         let name = this.ai.store.as_ref().map_or("The keyring".to_string(), |s| crate::settings::capital(&s.name));

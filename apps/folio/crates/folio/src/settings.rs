@@ -272,6 +272,7 @@ impl FolioApp {
         let status = match self.ai_provider() {
             Some(Provider::Plan) => "ChatGPT plan",
             Some(Provider::Key) => "API key",
+            None if self.ai_plan_lapsed() => "Signed out",
             None => "Off",
         };
         let ai_header = div()
@@ -393,7 +394,7 @@ impl FolioApp {
                 ai = ai.child(div().pl(zpx(19.)).child(keys));
             }
             // Both set up: the reader picks who pays
-            if self.ai.connected && self.ai.chatgpt.who.is_some() {
+            if self.ai.connected && (self.ai.chatgpt.who.is_some() || self.ai_plan_lapsed()) {
                 let current = self.ai_provider();
                 let choice = |id: &'static str, p: Provider, label: &'static str, what: &'static str| {
                     let on = current == Some(p);
@@ -423,7 +424,12 @@ impl FolioApp {
                 };
                 ai = ai
                     .child(div().pt(zpx(6.)).text_size(zpx(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child("Questions are paid for by"))
-                    .child(choice("pay-plan", Provider::Plan, "Your ChatGPT plan", "Usage included in your plan or credits"))
+                    .child(choice(
+                        "pay-plan",
+                        Provider::Plan,
+                        "Your ChatGPT plan",
+                        if self.ai.chatgpt.who.is_some() { "Usage included in your plan or credits" } else { "Signed out: Continue with ChatGPT above" },
+                    ))
                     .child(choice("pay-key", Provider::Key, "Your API key", "Billed to your OpenAI API account"));
             }
             ai = ai.child(div().pt(zpx(6.)).text_size(zpx(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child("Model"));

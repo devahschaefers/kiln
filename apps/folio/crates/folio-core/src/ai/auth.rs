@@ -108,7 +108,7 @@ impl AuthError {
             AuthError::Offline => "Check the connection and try again.".into(),
             AuthError::Busy => "Try again in a moment.".into(),
             AuthError::Cancelled => "Nothing was changed.".into(),
-            AuthError::TimedOut => "The browser didn't come back within 5 minutes. Try again when you're ready.".into(),
+            AuthError::TimedOut => "Folio stopped waiting for the browser. Try again when you're ready.".into(),
             AuthError::Denied => "You chose not to let Folio use ChatGPT. You can sign in again at any time, or use an API key instead.".into(),
             AuthError::SignedOut => "The sign-in has ended (it was signed out, disconnected in ChatGPT, or unused for 30 days).".into(),
             AuthError::PlanOff => "You signed in without allowing Folio to use your ChatGPT plan. Allow it in Settings, or use an API key.".into(),
