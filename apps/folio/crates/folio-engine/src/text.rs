@@ -394,7 +394,10 @@ impl PageText {
                 let first = &gs[next.glyphs[0]];
                 let full = !line.vertical && !next.vertical && many && line.r[2] >= right - 1.5 * line.band;
                 // The same size of type (a footnote or caption, a little smaller, is apart)
-                let similar = (next.band / line.band - 1.).abs() < 0.12;
+                // Down past a gap into another region (a footnote, or the text going on below a
+                // figure) only the same size runs on: a footnote can be within a point of the body
+                let below = last_region_line && next.r[1] > line.r[3];
+                let similar = (next.band / line.band - 1.).abs() < if below { 0.06 } else { 0.12 };
                 let ends_sentence = matches!(last.c, '.' | ':' | '!' | '?' | ';');
                 // A table of contents' line: dot leaders, or a number set far off at the end
                 let leaders = line.glyphs.windows(3).any(|w| w.iter().all(|&i| gs[i].c == '.'));
@@ -715,6 +718,30 @@ mod tests {
         }
         let p = PageText::build(600., 800., &g);
         assert!(p.text.starts_with("body text that fills the line all the way across\n1A"), "{}", p.text);
+    }
+
+    #[test]
+    fn a_footnote_a_point_smaller_below_a_gap_is_apart_but_text_past_a_figure_runs_on() {
+        let mut g = set("body text that fills the", 50., 100.);
+        g.extend(set("line all the way across", 50., 114.));
+        // 11 pt type under 12 pt, below a gap, as an A&A footnote at a column's foot
+        let foot = |g: &mut Vec<Glyph>, s: &str, y: f32| {
+            for (i, c) in s.chars().enumerate() {
+                if c != ' ' {
+                    let x = 50. + i as f32 * 5.5;
+                    g.push(Glyph { c, r: [x, y, x + 5., y + 11.], flags: if s[..s.char_indices().nth(i).unwrap().0].ends_with(' ') { SPACE_BEFORE } else { 0 } });
+                }
+            }
+        };
+        foot(&mut g, "7We use roman letters", 160.);
+        let p = PageText::build(600., 800., &g);
+        assert!(p.text.starts_with("body text that fills the line all the way across\n7We"), "{}", p.text);
+        // The same size of type going on below a gap (a figure between): one paragraph
+        let mut g = set("body text that fills the", 50., 100.);
+        g.extend(set("line all the way across", 50., 114.));
+        g.extend(set("and goes on after it", 50., 300.));
+        let p = PageText::build(600., 800., &g);
+        assert!(p.text.contains("across and goes"), "{}", p.text);
     }
 
     #[test]
