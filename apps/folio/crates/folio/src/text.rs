@@ -41,6 +41,8 @@ pub enum Hl {
     Selection,
     Match,
     Current,
+    /// A cited passage glowing, at this strength (of 255)
+    Flash(u8),
 }
 
 impl FolioApp {
@@ -102,6 +104,7 @@ impl FolioApp {
     /// from it)
     pub fn text_release(&mut self, cx: &mut Context<Self>) {
         if self.text.drag.take().is_some() {
+            self.selection_settled(cx);
             cx.notify();
         }
     }
@@ -165,7 +168,7 @@ impl FolioApp {
 
     /// The selected text: pages wholly selected come from the index, the ends from the pages'
     /// own text; None while some haven't come (they're asked for)
-    fn selection_text(&mut self, sel: &Selection) -> Option<String> {
+    pub(crate) fn selection_text(&mut self, sel: &Selection) -> Option<String> {
         let v = self.viewer.as_mut()?;
         let (a, b) = sel.range();
         let mut out = String::new();
@@ -294,8 +297,11 @@ impl FolioApp {
                     })),
             )
             .child(PopoverDivider::new())
-            // Where asking about the selection will go (M4)
-            .child(item("ask", "Ask about This…", false).child(shortcut("Soon")));
+            .child(
+                item("ask", if can_copy { "Ask about This…" } else { "Ask…" }, true)
+                    .child(shortcut(if mod_key == "⌘" { "⌘↩" } else { "Ctrl+Enter" }))
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_about_selection(window, cx))),
+            );
         Some(menu.into_any_element())
     }
 
@@ -304,6 +310,7 @@ impl FolioApp {
         let mut out = Vec::new();
         let Some(v) = self.viewer.as_ref() else { return out };
         for page in v.visible_pages() {
+            out.extend(self.flash_on(page).into_iter().map(|(r, k)| (page, r, Hl::Flash((k * 255.) as u8))));
             let Some(t) = v.text(page) else { continue };
             let frac = |r: [f32; 4]| [r[0] / t.w, r[1] / t.h, r[2] / t.w, r[3] / t.h];
             if let Some(f) = self.find.as_ref() {
@@ -327,5 +334,9 @@ pub fn hl_colors(kind: Hl, night: bool) -> (Hsla, Option<Hsla>) {
         Hl::Selection => (theme::alpha(theme::accent(), if night { 0.42 } else { 0.28 }), None),
         Hl::Match => (theme::alpha(theme::hsl(46., 95., 55.), if night { 0.34 } else { 0.42 }), None),
         Hl::Current => (theme::alpha(theme::hsl(28., 95., 55.), 0.55), Some(theme::hsl(24., 90., 45.))),
+        Hl::Flash(k) => {
+            let k = f32::from(k) / 255.;
+            (theme::alpha(theme::accent(), k * if night { 0.5 } else { 0.38 }), Some(theme::alpha(theme::accent(), k * 0.9)))
+        }
     }
 }

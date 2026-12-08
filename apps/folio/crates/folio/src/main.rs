@@ -14,6 +14,7 @@
 //! - `FOLIO_APPEARANCE=light|dark`: the chrome's appearance instead of the system's
 
 mod app;
+mod ask;
 mod dev;
 mod engine;
 mod find;
@@ -21,6 +22,7 @@ mod message;
 mod handoff;
 mod hud;
 mod panels;
+mod settings;
 mod text;
 mod theme;
 mod viewer;

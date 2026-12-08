@@ -69,6 +69,8 @@ actions!(
         ExtendRight,
         ExtendUp,
         ExtendDown,
+        OpenSettings,
+        AskAI,
     ]
 );
 
@@ -132,13 +134,15 @@ pub fn bind_keys(cx: &mut App) {
         binding("f12", ToggleHud, None),
         binding("secondary-alt-shift-p", ToggleHud, None),
         binding("escape", Dismiss, None),
+        binding("secondary-,", OpenSettings, None),
+        binding("secondary-enter", AskAI, k),
     ]);
 }
 
 /// The menu bar (macOS shows it; elsewhere the keys are the same)
 pub fn menus() -> Vec<Menu> {
     vec![
-        kiln_ui::shell::app_menu("Folio", vec![]),
+        kiln_ui::shell::app_menu("Folio", vec![MenuItem::action("Settings…", OpenSettings), MenuItem::separator()]),
         Menu::new("File").items(vec![MenuItem::action("Open…", Open), MenuItem::separator(), MenuItem::action("Close", CloseDocument)]),
         Menu::new("Edit").items(vec![
             MenuItem::action("Copy", Copy),
@@ -147,6 +151,8 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Find…", Find),
             MenuItem::action("Find Next", FindNext),
             MenuItem::action("Find Previous", FindPrevious),
+            MenuItem::separator(),
+            MenuItem::action("Ask About Selection", AskAI),
         ]),
         Menu::new("View").items(vec![
             MenuItem::action("Actual Size", ActualSize),
@@ -221,7 +227,9 @@ pub struct FolioApp {
     /// Which lookup the open document's answer will carry
     open_id: u64,
     /// The open document's entry in the store
-    doc_key: Option<DocKey>,
+    pub(crate) doc_key: Option<DocKey>,
+    /// Ask AI: its settings, the key once read, the panel
+    pub ai: crate::ask::Ai,
     /// Its place as last saved (saved again only when it changes)
     saved: Option<DocState>,
     /// Its first page's picture is in the store (for the start screen)
@@ -418,6 +426,7 @@ impl FolioApp {
             store,
             open_id: 0,
             doc_key: None,
+            ai: crate::ask::Ai::new(),
             saved: None,
             thumb_saved: false,
             bookmarks: Vec::new(),
@@ -483,6 +492,7 @@ impl FolioApp {
         match r {
             Reply::Ready { settings, set_aside, failed } => {
                 self.set_night(settings.get("night").map(String::as_str) == Some("1"), cx);
+                self.ai.load(&settings);
                 if let Some(w) = settings.get("sidebar_w").and_then(|w| w.parse::<f32>().ok()) {
                     self.sidebar.panel_w = w.clamp(crate::panels::PANEL_MIN, crate::panels::PANEL_MAX);
                 }
@@ -1114,7 +1124,15 @@ impl FolioApp {
                     toggle("fit-page", "icons/folio/fit-page.svg", mode == ZoomMode::FitPage)
                         .tooltip(kiln_ui::tooltip("Fit page  Ctrl 9"))
                         .on_click(cx.listener(|this, _, _, cx| this.with_viewer(cx, |v| v.set_mode(ZoomMode::FitPage)))),
-                ),
+                )
+                // Ask AI shows here only once it's connected (hidden unless wanted)
+                .when(self.ai.connected, |d| {
+                    d.child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mx(zpx(6.))).child(
+                        toggle("ask", "icons/sparkles.svg", self.ai.panel.open)
+                            .tooltip(kiln_ui::tooltip(if cfg!(target_os = "macos") { "Ask  ⌘↩" } else { "Ask  Ctrl Enter" }))
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_ask(window, cx))),
+                    )
+                }),
         )
     }
 
@@ -1388,7 +1406,7 @@ impl FolioApp {
         let Some(v) = self.viewer.as_mut() else { return div().into_any_element() };
         v.pump(&mut self.engine);
         v.note_settled();
-        let animating = moving || v.animating() || self.dev.animating() || self.sidebar.animating();
+        let animating = moving || v.animating() || self.dev.animating() || self.sidebar.animating() || self.ai.animating();
         if animating {
             window.request_animation_frame();
         }
@@ -1435,6 +1453,7 @@ impl FolioApp {
             link: self.hover_link.as_ref().filter(|(_, l)| link_opens(l)).map(|(p, l)| (*p, l.rect)),
             hl: self.highlights(),
         };
+        let pill = self.ask_pill(cx);
         let canvas = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
@@ -1506,7 +1525,8 @@ impl FolioApp {
             )
             .when(self.text.over_text || self.text.drag.is_some(), |d| d.cursor(CursorStyle::IBeam))
             .when(self.hover_link.as_ref().is_some_and(|(_, l)| link_opens(l)) && self.text.drag.is_none(), |d| d.cursor_pointer())
-            .child(canvas);
+            .child(canvas)
+            .children(pill);
         // Where the link under the pointer goes
         if let Some((_, link)) = &self.hover_link {
             let text = match &link.target {
@@ -1799,22 +1819,25 @@ impl Render for FolioApp {
         self.perf.borrow_mut().render_started();
         let now = Instant::now();
         let failed = self.viewer.as_ref().is_some_and(|v| v.error.is_some() && !v.opened);
-        let sliding = self.sidebar.animating();
+        let sliding = self.sidebar.animating() || self.ai.sliding();
         let side_w = if self.viewer.is_some() && !failed { self.sidebar.width(now, cx) } else { 0. };
-        if sliding && !self.sidebar.animating() {
+        let ask_w = if self.viewer.is_some() && !failed { self.ai.width(now, cx) } else { 0. };
+        if sliding && !self.sidebar.animating() && !self.ai.sliding() {
             // The panel has stopped: like the end of a pinch, sharp pages can come now
             if let Some(v) = self.viewer.as_mut() {
                 v.zoom_ended();
             }
         }
-        if self.sidebar.animating() {
+        if self.sidebar.animating() || self.ai.animating() {
             window.request_animation_frame();
         }
+        self.ask_frame(cx);
         let content = match &self.viewer {
             None => self.start_screen(cx),
-            Some(_) => self.document(side_w, window, cx),
+            Some(_) => self.document(side_w + ask_w, window, cx),
         };
         let side = (side_w > 0.5).then(|| self.sidebar(side_w, cx));
+        let ask = (ask_w > 0.5).then(|| self.ask_panel(ask_w, window, cx));
         let toolbar = self.toolbar(cx);
         let root = kiln_ui::shell::root_frame(div(), cx)
             .relative()
@@ -1887,6 +1910,8 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &ShowBookmarks, _, cx| this.show_panel(Some(Panel::Bookmarks), true, cx)))
             .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(None, cx)))
             .on_action(cx.listener(|this, _: &ToggleNight, _, cx| this.toggle_night(cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(false, window, cx)))
+            .on_action(cx.listener(|this, _: &AskAI, window, cx| this.ask_about_selection(window, cx)))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, _: &MouseDownEvent, _, cx| this.go_back(true, cx)),
@@ -1900,14 +1925,22 @@ impl Render for FolioApp {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                // The nearest thing first: the menu, Go to Page, the find bar, the selection
+                // The nearest thing first: the menu, Settings, Go to Page, the find bar, an
+                // answer coming in, the Ask panel when it has the keyboard, the selection
                 if this.text.menu.take().is_some() {
+                } else if this.ai.settings.is_some() {
+                    this.close_settings(window, cx);
                 } else if this.goto.take().is_some() {
                     this.focus.focus(window, cx);
                 } else if this.find.as_ref().is_some_and(|f| f.closing.is_none()) {
                     this.close_find(window, cx);
+                } else if this.ai.running() {
+                    this.ask_stop(cx);
+                } else if this.ai.panel.open && !this.focus.contains_focused(window, cx) {
+                    this.close_ask(window, cx);
                 } else {
                     this.text.sel = None;
+                    this.ai.settled = None;
                 }
                 cx.notify();
             }))
@@ -1986,9 +2019,11 @@ impl Render for FolioApp {
                     .flex()
                     .min_h_0()
                     .children(side)
-                    .child(div().flex_1().min_w_0().flex().flex_col().min_h_0().child(content)),
+                    .child(div().flex_1().min_w_0().flex().flex_col().min_h_0().child(content))
+                    .children(ask),
             )
-            .children(self.message_card(cx));
+            .children(self.message_card(cx))
+            .children(self.settings_sheet(cx));
         root
     }
 }

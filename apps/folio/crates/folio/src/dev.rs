@@ -49,6 +49,16 @@
 //! - `selectall` / `copy`   as ⌘A / ⌘C; `copy` waits for the text and writes `kind: "copy"`
 //!   (and the text to `FOLIO_COPY_OUT` if set)
 //! - `menu:<page>:<text>`   right-click on that text (the context menu)
+//! - `settings[:ai]`        open Settings (with Ask AI unfolded); `closesettings`
+//! - `aikey:<key>`          connect with this key through Settings (as typed and Connect
+//!   pressed), waiting for the outcome; `disconnect`; `model:<id>`
+//! - `ask`                  ask about the selection (as ⌘↩); `askq:<question>` type a question
+//!   in the panel and send it (no commas: they split steps); `askstop`, `asknew`, `askclose`
+//! - `askwait[:<s>]`        wait for the answer to finish, then write the thread's state
+//!   (`kind: "ask"`); `askstream[:<s>]` wait for its first words; `askstate` write it now
+//! - `askcopy`              copy the last answer (as its Copy button; to `FOLIO_COPY_OUT`)
+//! - `cite[:<n>]`           follow the nth citation in the last answer
+//! - `pill`                 write whether the Ask pill shows (`kind: "pill"`)
 //! - `quit`                 quit
 //!
 //! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp
@@ -524,6 +534,95 @@ impl FolioApp {
                             Ok(())
                         }
                     }
+                    "settings" => this.update_in(cx, |this, window, cx| this.open_settings(arg == "ai", window, cx)),
+                    "closesettings" => this.update_in(cx, |this, window, cx| this.close_settings(window, cx)),
+                    "aikey" => {
+                        let key = arg.to_string();
+                        this.update_in(cx, |this, window, cx| {
+                            this.open_settings(true, window, cx);
+                            this.settings_type_key(&key, window, cx);
+                            this.ai_connect(window, cx);
+                        })
+                        .ok();
+                        let start = Instant::now();
+                        while start.elapsed() < Duration::from_secs(15) {
+                            let busy = this.update(cx, |this, _| this.ai.settings.as_ref().is_some_and(|s| s.busy.is_some())).unwrap_or(false);
+                            if !busy {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        this.update(cx, |this, _| {
+                            let msg = this.ai.settings.as_ref().and_then(|s| s.msg.clone());
+                            bench_line(format!(
+                                "{{\"kind\":\"aikey\",\"connected\":{},\"message\":{}}}",
+                                this.ai.connected,
+                                msg.map_or("null".into(), |(m, bad)| format!("{{\"text\":{m:?},\"problem\":{bad}}}"))
+                            ));
+                        })
+                    }
+                    "disconnect" => {
+                        this.update(cx, |this, cx| this.ai_disconnect(cx)).ok();
+                        cx.background_executor().timer(Duration::from_millis(300)).await;
+                        Ok(())
+                    }
+                    "model" => this.update(cx, |this, cx| this.set_model(arg, cx)),
+                    "ask" => this.update_in(cx, |this, window, cx| this.ask_about_selection(window, cx)),
+                    "askq" => {
+                        let q = arg.to_string();
+                        this.update_in(cx, |this, window, cx| {
+                            this.ask_type(&q, window, cx);
+                            this.ask_send(window, cx);
+                        })
+                    }
+                    "askstop" => this.update(cx, |this, cx| this.ask_stop(cx)),
+                    "asknew" => this.update_in(cx, |this, window, cx| this.ask_new_thread(window, cx)),
+                    "askclose" => this.update_in(cx, |this, window, cx| this.close_ask(window, cx)),
+                    "askstate" => this.update(cx, |this, _| bench_line(this.ask_state_line())),
+                    "askwait" | "askstream" => {
+                        let limit = Duration::from_secs(arg.parse().unwrap_or(30));
+                        let start = Instant::now();
+                        let first = name == "askstream";
+                        while start.elapsed() < limit {
+                            let done = this
+                                .update(cx, |this, _| {
+                                    let t = this.ai.panel.turns.last();
+                                    if first {
+                                        t.is_some_and(|t| !t.turn.answer.is_empty()) || !this.ai.running()
+                                    } else {
+                                        !this.ai.running()
+                                    }
+                                })
+                                .unwrap_or(true);
+                            if done {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(10)).await;
+                        }
+                        this.update(cx, |this, _| bench_line(this.ask_state_line()))
+                    }
+                    "askcopy" => this.update(cx, |this, cx| {
+                        let n = this.ai.panel.turns.len();
+                        if n > 0 {
+                            this.ask_copy(n - 1, cx);
+                        }
+                        let text = this.text.copied.clone().unwrap_or_default();
+                        bench_line(format!("{{\"kind\":\"copy\",\"chars\":{}}}", text.chars().count()));
+                        if let Some(out) = kiln_core::env::path("FOLIO_COPY_OUT") {
+                            let _ = std::fs::write(out, text);
+                        }
+                    }),
+                    "cite" => this.update(cx, |this, cx| {
+                        let n = arg.parse().unwrap_or(0);
+                        match this.first_citation(n) {
+                            Some(url) => this.ask_follow(&url, cx),
+                            None => log::warn!("dev: no citation {n}"),
+                        }
+                    }),
+                    "pill" => this.update(cx, |this, cx| {
+                        let shows = this.ask_pill(cx).is_some();
+                        bench_line(format!("{{\"kind\":\"pill\",\"visible\":{shows}}}"));
+                    }),
                     "quit" => {
                         this.update(cx, |this, _| this.save_place()).ok();
                         cx.update(|_, cx| cx.quit()).ok();

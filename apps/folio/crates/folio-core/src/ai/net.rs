@@ -66,6 +66,21 @@ impl Api {
         format!("Bearer {}", self.key)
     }
 
+    /// Whether OpenAI accepts the key (`GET /models`): Ok, or why not
+    pub fn check(&self) -> Result<(), AskError> {
+        let url = self.url("models");
+        let res = self.agent.get(&url).header("Authorization", &self.auth()).call().map_err(offline)?;
+        let status = res.status().as_u16();
+        log::info!("ask: check the key at {} -> {status}", kiln_net::redact(&url));
+        if (200..300).contains(&status) {
+            return Ok(());
+        }
+        let retry = retry_after(&res);
+        let mut b = Vec::new();
+        let _ = res.into_body().into_reader().take(MAX_ERROR_BODY).read_to_end(&mut b);
+        Err(openai::classify(status, &b, retry))
+    }
+
     /// Upload `pdf` for use as model input: its file id and expiry (Unix seconds)
     pub fn upload(&self, filename: &str, pdf: &[u8]) -> Result<(String, Option<u64>), AskError> {
         let boundary = format!("folio-{}", random_hex(12));

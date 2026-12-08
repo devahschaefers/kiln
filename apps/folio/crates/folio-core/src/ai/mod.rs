@@ -4,6 +4,7 @@
 //! the reader asked.
 
 pub mod cite;
+pub mod math;
 pub mod net;
 pub mod openai;
 pub mod secrets;

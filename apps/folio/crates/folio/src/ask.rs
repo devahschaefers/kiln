@@ -1,0 +1,1075 @@
+//! Ask AI (SPEC §4, M4): select text, ask, and read a streamed answer in a panel at the right.
+//!
+//! - Asking starts from a selection: the small "Ask" pill that settles beside it, ⌘↩, or the
+//!   right-click menu. The panel slides in with the passage quoted and the cursor in its field.
+//! - A question goes to OpenAI only when the reader sends it. The first time, the panel says
+//!   what will go. The work runs on a thread of its own (`folio_core::ai::session`); the answer
+//!   streams into a Markdown view, page citations are links that go to the page and flash the
+//!   words cited, and follow-up questions keep the thread.
+//! - The key is read from the system's secret store once per session, when it is first needed.
+
+use crate::app::FolioApp;
+use crate::theme;
+use folio_core::ai::openai::{self, AskError, Context as Passage, Turn};
+use folio_core::ai::session::{self, Sent, Update};
+use folio_core::ai::{cite, math, net, secrets};
+use gpui_kit::base::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use kiln_ui::motion::Easing;
+use kiln_ui::px as zpx;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The panel's width, unzoomed points
+pub const PANEL_W: f32 = 384.;
+/// The pill shows once a selection has been still this long
+const PILL_DELAY: Duration = Duration::from_millis(320);
+const PILL_FADE: Duration = Duration::from_millis(140);
+/// A cited passage glows this long
+const FLASH: Duration = Duration::from_millis(1800);
+/// What goes with a question: the selection (at most), the text either side of it, and in the
+/// text fallback, pages either side and their text (at most)
+const MAX_SELECTION: usize = 12_000;
+const NEARBY: usize = 1_500;
+const FALLBACK_PAGES: usize = 3;
+const FALLBACK_CHARS: usize = 120_000;
+
+/// The settings keys
+pub const SET_CONNECTED: &str = "ai_connected";
+pub const SET_MODEL: &str = "ai_model";
+pub const SET_DISCLOSED: &str = "ai_disclosed";
+pub const SET_HINT: &str = "ai_key_hint";
+const SET_FILE: &str = "ai_file:";
+
+/// Ask AI's state: settings, the key once read, the panel
+pub struct Ai {
+    pub connected: bool,
+    pub model: String,
+    /// The panel has said once what is sent
+    pub disclosed: bool,
+    /// The key's last characters, to recognise it in Settings
+    pub hint: String,
+    key: Option<String>,
+    pub store: Option<Arc<secrets::Store>>,
+    /// Uploaded copies by document: file id, expiry (Unix s), the key's tag
+    files: HashMap<i64, (String, u64, String)>,
+    pub panel: Panel,
+    /// The selection settled at (the pill waits a moment after)
+    pub settled: Option<Instant>,
+    flash: Option<Flash>,
+    pub settings: Option<crate::settings::Sheet>,
+}
+
+pub struct Panel {
+    pub open: bool,
+    anim: Option<(f32, f32, Instant)>,
+    pub turns: Vec<UiTurn>,
+    /// The passage the next question is about
+    pub pending: Option<Passage>,
+    input: Option<(Entity<TextareaState>, Subscription)>,
+    running: Option<Arc<AtomicBool>>,
+    /// Bumped by a new thread, so a stale thread's updates are dropped
+    gen: u64,
+    scroll: ScrollHandle,
+    /// Keep the newest words in view (until the reader scrolls up)
+    follow: bool,
+}
+
+pub struct UiTurn {
+    pub turn: Turn,
+    view: Entity<TextViewState>,
+    /// The view is behind the answer (it is updated once a frame)
+    dirty: bool,
+    pub state: State,
+    /// How the document went, when not as a file
+    pub note: Option<String>,
+    started: Instant,
+    pub first_ms: Option<f64>,
+    pub done_ms: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    Waiting(&'static str),
+    Streaming,
+    Done,
+    Stopped,
+    Failed(AskError),
+}
+
+struct Flash {
+    page: usize,
+    quote: Option<String>,
+    /// Fractions of the page; empty: the whole page
+    rects: Vec<[f32; 4]>,
+    resolved: bool,
+    start: Instant,
+}
+
+impl Ai {
+    pub fn new() -> Ai {
+        Ai {
+            connected: false,
+            model: openai::default_model().to_string(),
+            disclosed: false,
+            hint: String::new(),
+            key: None,
+            store: None,
+            files: HashMap::new(),
+            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true },
+            settled: None,
+            flash: None,
+            settings: None,
+        }
+    }
+
+    /// From the store's settings at startup
+    pub fn load(&mut self, s: &HashMap<String, String>) {
+        self.connected = s.get(SET_CONNECTED).map(String::as_str) == Some("1");
+        self.disclosed = s.get(SET_DISCLOSED).map(String::as_str) == Some("1");
+        self.hint = s.get(SET_HINT).cloned().unwrap_or_default();
+        if let Some(m) = s.get(SET_MODEL).filter(|m| openai::MODELS.iter().any(|x| x.0 == m.as_str())) {
+            self.model = m.clone();
+        }
+        for (k, v) in s {
+            let Some(doc) = k.strip_prefix(SET_FILE).and_then(|d| d.parse::<i64>().ok()) else { continue };
+            let mut p = v.split('|');
+            if let (Some(id), Some(exp), Some(tag)) = (p.next(), p.next().and_then(|e| e.parse().ok()), p.next()) {
+                if !id.is_empty() {
+                    self.files.insert(doc, (id.to_string(), exp, tag.to_string()));
+                }
+            }
+        }
+    }
+
+    pub fn set_key(&mut self, key: Option<String>) {
+        self.key = key;
+    }
+
+    /// The width now (it eases open and shut like the side panel)
+    pub fn width(&mut self, now: Instant, cx: &App) -> f32 {
+        let full = f32::from(zpx(PANEL_W));
+        let p = &mut self.panel;
+        let Some((from, to, t0)) = p.anim else { return if p.open { full } else { 0. } };
+        let t = (now - t0).as_secs_f32() / Duration::from_millis(motion_ms(cx)).as_secs_f32();
+        if t >= 1. {
+            p.anim = None;
+            return to * full;
+        }
+        (from + (to - from) * Easing::EaseOutQuint.apply(t)) * full
+    }
+
+    pub fn animating(&self) -> bool {
+        self.panel.anim.is_some() || self.flash.as_ref().is_some_and(|f| f.start.elapsed() < FLASH)
+    }
+
+    fn set_open(&mut self, open: bool) {
+        let p = &mut self.panel;
+        if p.open == open {
+            return;
+        }
+        let now = Instant::now();
+        let from = match p.anim {
+            Some((f, t, t0)) => f + (t - f) * ((now - t0).as_secs_f32() / 0.3).min(1.),
+            None => {
+                if p.open {
+                    1.
+                } else {
+                    0.
+                }
+            }
+        };
+        p.open = open;
+        p.anim = Some((from, if open { 1. } else { 0. }, now));
+    }
+
+    /// The panel is sliding
+    pub fn sliding(&self) -> bool {
+        self.panel.anim.is_some()
+    }
+
+    pub fn running(&self) -> bool {
+        self.panel.running.is_some()
+    }
+}
+
+fn motion_ms(cx: &App) -> u64 {
+    use kiln_ui::theme::ThemeExt;
+    u64::from(cx.kiln_theme().motion.normal_ms.max(1))
+}
+
+/// The API root: OpenAI's, or in development a local server (`FOLIO_OPENAI_BASE`, loopback
+/// only, so no setting can send a key anywhere else)
+pub fn api_base() -> String {
+    if let Some(b) = kiln_core::env::value("FOLIO_OPENAI_BASE") {
+        let host = b.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("");
+        if b.starts_with("http://") && matches!(host, "127.0.0.1" | "localhost") {
+            return b;
+        }
+        log::warn!("FOLIO_OPENAI_BASE ignored: only a local server may stand in for OpenAI");
+    }
+    openai::DEFAULT_BASE.to_string()
+}
+
+/// What the answer view shows: citations as links, math as Unicode
+fn display(md: &str) -> String {
+    math::render(&cite::link(md))
+}
+
+fn take_chars(s: &str, n: usize, from_end: bool) -> String {
+    let count = s.chars().count();
+    if count <= n {
+        return s.to_string();
+    }
+    if from_end {
+        format!("…{}", s.chars().skip(count - n).collect::<String>())
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
+}
+
+fn pages_label((a, b): (usize, usize)) -> String {
+    if a == b {
+        format!("p. {a}")
+    } else {
+        format!("pp. {a}\u{2013}{b}")
+    }
+}
+
+impl FolioApp {
+    /// The passage under the selection: its text, pages and surroundings. None without a
+    /// selection, or while its pages' text hasn't come.
+    fn passage(&mut self) -> Option<Passage> {
+        let sel = self.text.sel.filter(|s| !s.is_empty())?;
+        let text = self.selection_text(&sel)?;
+        let v = self.viewer.as_ref()?;
+        let (a, b) = sel.range();
+        let (pa, pb) = (a.page as usize, (b.page as usize).min(v.pages.saturating_sub(1)));
+        let before = v.text(pa).and_then(|t| sel.on_page(pa, t.chars.len()).map(|(s, _)| t.copy(0, s).to_string())).unwrap_or_default();
+        let after = v.text(pb).and_then(|t| sel.on_page(pb, t.chars.len()).map(|(_, e)| t.copy(e, t.chars.len()).to_string())).unwrap_or_default();
+        let nearby = format!("{}{}{}", take_chars(&before, NEARBY, true), text.trim(), take_chars(&after, NEARBY, false));
+        Some(Passage { selection: take_chars(text.trim(), MAX_SELECTION, false), pages: (pa + 1, pb + 1), nearby })
+    }
+
+    /// ⌘↩, the pill, or the menu: open the panel about the selection
+    pub fn ask_about_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.text.menu = None;
+        if self.viewer.as_ref().is_none_or(|v| !v.opened) {
+            return;
+        }
+        let passage = self.passage();
+        if passage.is_none() && self.text.sel.is_some_and(|s| !s.is_empty()) {
+            self.tell("The selection's text isn't here yet. Try again in a moment, or select less.", cx);
+        }
+        if passage.is_some() {
+            self.ai.panel.pending = passage;
+        }
+        self.ai.settled = None;
+        self.open_ask(window, cx);
+    }
+
+    pub fn open_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai.set_open(true);
+        let input = self.ask_input(window, cx);
+        input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn close_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai.set_open(false);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ai.panel.open {
+            self.close_ask(window, cx);
+        } else if self.text.sel.is_some_and(|s| !s.is_empty()) {
+            self.ask_about_selection(window, cx);
+        } else {
+            self.open_ask(window, cx);
+        }
+    }
+
+    fn ask_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+        if let Some((i, _)) = &self.ai.panel.input {
+            return i.clone();
+        }
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).placeholder("Ask about the selection…"));
+        let sub = cx.subscribe_in(&input, window, |this: &mut FolioApp, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = ev {
+                this.ask_send(window, cx);
+            }
+        });
+        self.ai.panel.input = Some((input.clone(), sub));
+        input
+    }
+
+    /// The field's question, asked
+    pub fn ask_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.ai.panel.input.as_ref().map(|(i, _)| i.clone()) else { return };
+        let q = input.read(cx).value().trim().to_string();
+        if q.is_empty() || self.ai.running() {
+            return;
+        }
+        if !self.ai.connected {
+            cx.notify();
+            return;
+        }
+        input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.ask(q, cx);
+    }
+
+    /// Ask `question` (about the pending passage, if any) as the thread's next turn
+    pub fn ask(&mut self, question: String, cx: &mut Context<Self>) {
+        let context = self.ai.panel.pending.take();
+        let view = cx.new(|cx| TextViewState::markdown("", cx));
+        self.ai.panel.turns.push(UiTurn {
+            turn: Turn { question, context, answer: String::new() },
+            view,
+            dirty: false,
+            state: State::Waiting("Reading the PDF…"),
+            note: None,
+            started: Instant::now(),
+            first_ms: None,
+            done_ms: None,
+        });
+        self.ai.panel.follow = true;
+        if !self.ai.disclosed {
+            self.ai.disclosed = true;
+            self.remember_setting(SET_DISCLOSED, "1".into());
+        }
+        self.with_key(cx, |this, cx| this.ask_start(cx));
+        cx.notify();
+    }
+
+    /// Run `then` once the key is at hand (read from the store the first time); without one,
+    /// the turn fails with "Connect OpenAI"
+    fn with_key(&mut self, cx: &mut Context<Self>, then: impl FnOnce(&mut FolioApp, &mut Context<Self>) + 'static) {
+        if self.ai.key.is_some() {
+            return then(self, cx);
+        }
+        let store = self.ai.store.clone();
+        let dir = crate::DIRS.data_dir();
+        cx.spawn(async move |this, cx| {
+            let (store, key) = cx
+                .background_executor()
+                .spawn(async move {
+                    let store = store.unwrap_or_else(|| Arc::new(secrets::open(&dir)));
+                    let key = store.store.get(secrets::SERVICE, secrets::OPENAI_KEY);
+                    (store, key)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.ai.store = Some(store);
+                match key {
+                    Ok(Some(k)) => this.ai.key = Some(String::from_utf8_lossy(&k).trim().to_string()),
+                    Ok(None) => {}
+                    Err(e) => log::warn!("ask: couldn't read the key: {e}"),
+                }
+                then(this, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ask_start(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.ai.key.clone() else {
+            return self.ask_failed(AskError::NoKey, cx);
+        };
+        let (Some(v), Some(i)) = (self.viewer.as_ref(), self.ai.panel.turns.len().checked_sub(1)) else { return };
+        let tag = net::key_tag(&key);
+        let now_s = kiln_core::time::now_ms() / 1000;
+        let doc = self.doc_key;
+        let file_id = doc
+            .and_then(|d| self.ai.files.get(&d))
+            .filter(|(_, exp, t)| *t == tag && (*exp == 0 || *exp > now_s as u64 + 3600))
+            .map(|(id, _, _)| id.clone());
+        // Pages around the passage, for when the file can't go whole
+        let (pa, pb) = self.ai.panel.turns.iter().rev().find_map(|t| t.turn.context.as_ref().map(|c| c.pages)).unwrap_or_else(|| {
+            let p = v.current_page() + 1;
+            (p, p)
+        });
+        let mut pages = Vec::new();
+        let mut total = 0;
+        for p in pa.saturating_sub(FALLBACK_PAGES).max(1)..=(pb + FALLBACK_PAGES).min(v.pages) {
+            let text = v.text(p - 1).map(|t| t.text.to_string()).or_else(|| v.index.pages.get(p - 1).cloned().flatten().map(|s| s.to_string()));
+            if let Some(t) = text {
+                total += t.len();
+                if total > FALLBACK_CHARS {
+                    break;
+                }
+                pages.push((p, t));
+            }
+        }
+        let job = session::Job {
+            base: api_base(),
+            key,
+            model: self.ai.model.clone(),
+            pdf: v.path.clone(),
+            title: v.title.to_string(),
+            page_count: v.pages,
+            turns: self.ai.panel.turns.iter().map(|t| t.turn.clone()).collect(),
+            file_id,
+            pages,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.ai.panel.running = Some(cancel.clone());
+        let gen = self.ai.panel.gen;
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Update>();
+        std::thread::Builder::new()
+            .name("folio-ask".into())
+            .spawn(move || session::run(job, &cancel, |u| drop(tx.unbounded_send(u))))
+            .ok();
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(u) = rx.next().await {
+                let alive = this.update(cx, |this, cx| this.ask_update(gen, i, doc, &tag, u, cx)).is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn ask_update(&mut self, gen: u64, i: usize, doc: Option<i64>, tag: &str, u: Update, cx: &mut Context<Self>) {
+        if gen != self.ai.panel.gen {
+            return;
+        }
+        let Some(t) = self.ai.panel.turns.get_mut(i) else { return };
+        let ms = t.started.elapsed().as_secs_f64() * 1000.;
+        match u {
+            Update::Uploading => t.state = State::Waiting("Sending the PDF…"),
+            Update::Uploaded(id, exp) => {
+                if let Some(d) = doc {
+                    let exp = exp.unwrap_or(0);
+                    self.ai.files.insert(d, (id.clone(), exp, tag.to_string()));
+                    self.remember_setting(&format!("{SET_FILE}{d}"), format!("{id}|{exp}|{tag}"));
+                }
+            }
+            Update::Sending(sent) => {
+                t.state = State::Waiting("Thinking…");
+                t.note = match sent {
+                    Sent::File => None,
+                    Sent::TextTooLarge(bytes) => Some(format!(
+                        "The PDF is {:.0} MB, over OpenAI's 50 MB limit, so Folio sent the text of the pages around the selection instead.",
+                        bytes as f64 / 1e6
+                    )),
+                    Sent::TextUploadFailed(why) => Some(format!("The PDF couldn't be sent ({why}), so Folio sent the text of the pages around the selection instead.")),
+                };
+            }
+            Update::Delta(d) => {
+                if t.first_ms.is_none() {
+                    t.first_ms = Some(ms);
+                }
+                t.state = State::Streaming;
+                t.turn.answer.push_str(&d);
+                t.dirty = true;
+            }
+            Update::Done => {
+                t.state = State::Done;
+                t.done_ms = Some(ms);
+                t.dirty = true;
+                self.ai.panel.running = None;
+            }
+            Update::Cancelled => {
+                t.state = State::Stopped;
+                self.ai.panel.running = None;
+            }
+            Update::Failed(e) => {
+                t.state = State::Failed(e);
+                t.dirty = true;
+                self.ai.panel.running = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn ask_failed(&mut self, e: AskError, cx: &mut Context<Self>) {
+        if let Some(t) = self.ai.panel.turns.last_mut() {
+            t.state = State::Failed(e);
+        }
+        self.ai.panel.running = None;
+        cx.notify();
+    }
+
+    /// Stop the answer coming in (what came stays)
+    pub fn ask_stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = self.ai.panel.running.take() {
+            c.store(true, Ordering::Relaxed);
+            if let Some(t) = self.ai.panel.turns.last_mut() {
+                t.state = State::Stopped;
+                t.dirty = true;
+            }
+        }
+        cx.notify();
+    }
+
+    /// A new thread: the old one stops and goes
+    pub fn ask_new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_stop(cx);
+        self.ai.panel.gen += 1;
+        self.ai.panel.turns.clear();
+        if let Some(p) = self.passage() {
+            self.ai.panel.pending = Some(p);
+        }
+        if let Some((i, _)) = &self.ai.panel.input {
+            i.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Ask the last question again (after an error)
+    pub fn ask_retry(&mut self, cx: &mut Context<Self>) {
+        if self.ai.running() {
+            return;
+        }
+        let Some(t) = self.ai.panel.turns.pop() else { return };
+        self.ai.panel.pending = t.turn.context;
+        self.ask(t.turn.question, cx);
+    }
+
+    pub fn ask_copy(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(t) = self.ai.panel.turns.get(i) else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(t.turn.answer.clone()));
+        if crate::dev::requested() {
+            self.text.copied = Some(t.turn.answer.clone());
+        }
+        self.notice("Copied", cx);
+    }
+
+    /// A citation link: go to its page and make the cited words (or the page) glow
+    pub fn ask_follow(&mut self, url: &str, cx: &mut Context<Self>) {
+        let Some(c) = cite::parse(url) else {
+            // Any other link in an answer opens as a link on a page would
+            if let Ok(u) = folio_core::links::check(url) {
+                cx.open_url(&u);
+            }
+            return;
+        };
+        let Some(v) = self.viewer.as_mut() else { return };
+        let page = (c.page - 1).min(v.pages.saturating_sub(1));
+        v.go_to_page_remembering(page);
+        v.want_text(page);
+        self.ai.flash = Some(Flash { page, quote: c.quote, rects: Vec::new(), resolved: false, start: Instant::now() });
+        cx.notify();
+    }
+
+    /// Once a frame: answer views catch up, a citation's words are found once its page's text
+    /// is here
+    pub fn ask_frame(&mut self, cx: &mut Context<Self>) {
+        let mut grew = false;
+        for t in self.ai.panel.turns.iter_mut().filter(|t| t.dirty) {
+            t.dirty = false;
+            let md = display(&t.turn.answer);
+            t.view.update(cx, |v, cx| v.set_text(&md, cx));
+            grew = true;
+        }
+        if grew && self.ai.panel.follow {
+            self.ai.panel.scroll.scroll_to_bottom();
+        }
+        let Some(f) = self.ai.flash.as_mut().filter(|f| !f.resolved) else { return };
+        let Some(t) = self.viewer.as_ref().and_then(|v| v.text(f.page)) else { return };
+        f.resolved = true;
+        let Some(q) = f.quote.as_deref() else { return };
+        // The words, or failing that their first few
+        let words: Vec<&str> = q.split_whitespace().collect();
+        for take in [words.len(), 6, 4] {
+            let probe = words[..take.min(words.len())].join(" ");
+            let Some(query) = folio_core::search::Query::new(&probe, false, false) else { continue };
+            if let Some(&(s, e)) = folio_core::search::find(&t.text, &query).first() {
+                let (a, b) = t.chars_of(s as usize, e as usize);
+                f.rects = t.rects(a, b).into_iter().map(|r| [r[0] / t.w, r[1] / t.h, r[2] / t.w, r[3] / t.h]).collect();
+                break;
+            }
+        }
+        // The glow starts when there is something to show
+        f.start = Instant::now();
+    }
+
+    /// The flash's highlights on `page`: (rect as page fractions, strength 0–1)
+    pub fn flash_on(&self, page: usize) -> Vec<([f32; 4], f32)> {
+        let Some(f) = self.ai.flash.as_ref().filter(|f| f.page == page && f.resolved) else { return Vec::new() };
+        let t = f.start.elapsed().as_secs_f32() / FLASH.as_secs_f32();
+        if t >= 1. {
+            return Vec::new();
+        }
+        // Up quickly, then a slow fade
+        let k = if t < 0.12 { t / 0.12 } else { (1. - (t - 0.12) / 0.88).powi(2) };
+        if f.rects.is_empty() {
+            vec![([0., 0., 1., 1.], k * 0.5)]
+        } else {
+            f.rects.iter().map(|r| (*r, k)).collect()
+        }
+    }
+
+    /// The small "Ask" pill at the selection's end, once it has settled
+    pub fn ask_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let since = self.ai.settled?;
+        let age = since.elapsed();
+        if age < PILL_DELAY || self.text.drag.is_some() || self.text.menu.is_some() || self.ai.panel.pending.is_some() && self.ai.panel.open {
+            return None;
+        }
+        let sel = self.text.sel.filter(|s| !s.is_empty())?;
+        let v = self.viewer.as_ref()?;
+        let (_, b) = sel.range();
+        let page = b.page as usize;
+        if !v.visible_pages().contains(&page) {
+            return None;
+        }
+        let t = v.text(page)?;
+        let (s, e) = sel.on_page(page, t.chars.len())?;
+        let r = *t.rects(s, e).last()?;
+        let pr = v.page_on_canvas(page);
+        let x = pr.x + f64::from(r[2] / t.w) * pr.w;
+        let y = pr.y + f64::from(r[3] / t.h) * pr.h;
+        let w = f64::from(f32::from(zpx(64.)));
+        let left = (x - w).clamp(4., (v.view_w - w - 18.).max(4.));
+        let top = (y + 6.).min(v.view_h - 36.);
+        let fade = ((age - PILL_DELAY).as_secs_f32() / PILL_FADE.as_secs_f32()).min(1.);
+        let key = if cfg!(target_os = "macos") { "Ask (⌘↩)" } else { "Ask (Ctrl+Enter)" };
+        Some(
+            div()
+                .id("ask-pill")
+                .occlude()
+                .absolute()
+                .left(px(left as f32))
+                .top(px(top as f32 + (1. - fade) * 4.))
+                .opacity(fade)
+                .h(zpx(26.))
+                .px(zpx(10.))
+                .flex()
+                .items_center()
+                .gap(zpx(5.))
+                .rounded_full()
+                .bg(theme::toolbar_bg())
+                .border_1()
+                .border_color(theme::hairline())
+                .shadow(theme::popover_shadows().to_vec())
+                .text_size(zpx(12.))
+                .text_color(theme::ink())
+                .cursor_pointer()
+                .hover(|d| d.bg(theme::hover_bg()))
+                .tooltip(kiln_ui::tooltip(key))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, window, cx| this.ask_about_selection(window, cx)))
+                .child(svg().path("icons/sparkles.svg").size(zpx(13.)).text_color(theme::accent()))
+                .child("Ask")
+                .into_any_element(),
+        )
+    }
+
+    /// After a selection is made: the pill comes once it has been still a moment
+    pub fn selection_settled(&mut self, cx: &mut Context<Self>) {
+        if !self.ai.connected || self.text.sel.is_none_or(|s| s.is_empty()) {
+            self.ai.settled = None;
+            return;
+        }
+        self.ai.settled = Some(Instant::now());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PILL_DELAY).await;
+            for _ in 0..12 {
+                this.update(cx, |_, cx| cx.notify()).ok();
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// The panel itself, `width` wide (it slides: the content keeps its width and is clipped)
+    pub fn ask_panel(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let input = self.ask_input(window, cx);
+        let full = zpx(PANEL_W);
+        let running = self.ai.running();
+        let mod_key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+        let icon_button = |id: &'static str, icon: &'static str, tip: &'static str| {
+            div()
+                .id(id)
+                .size(zpx(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(zpx(7.))
+                .cursor_pointer()
+                .hover(|d| d.bg(theme::hover_bg()))
+                .tooltip(kiln_ui::tooltip(tip))
+                .child(svg().path(icon).size(zpx(15.)).text_color(theme::ink_muted()))
+        };
+        let model_name = openai::MODELS.iter().find(|m| m.0 == self.ai.model).map_or(self.ai.model.clone(), |m| m.1.to_string());
+
+        let header = div()
+            .h(zpx(44.))
+            .flex_none()
+            .px(zpx(12.))
+            .flex()
+            .items_center()
+            .gap(zpx(6.))
+            .border_b_1()
+            .border_color(theme::hairline())
+            .child(svg().path("icons/sparkles.svg").size(zpx(15.)).text_color(theme::accent()))
+            .child(div().text_size(zpx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Ask"))
+            .child(div().flex_1())
+            .when(!self.ai.panel.turns.is_empty(), |d| {
+                d.child(icon_button("ask-new", "icons/square-pen.svg", "New thread").on_click(cx.listener(|this, _, window, cx| this.ask_new_thread(window, cx))))
+            })
+            .child(icon_button("ask-close", "icons/folio/x.svg", "Close").on_click(cx.listener(|this, _, window, cx| this.close_ask(window, cx))));
+
+        // The thread
+        let entity = cx.entity().downgrade();
+        let mut body = div().flex().flex_col().gap(zpx(18.)).px(zpx(16.)).pt(zpx(14.)).pb(zpx(18.));
+        if self.ai.panel.turns.is_empty() {
+            body = body.child(self.ask_intro(cx));
+        }
+        for (i, t) in self.ai.panel.turns.iter().enumerate() {
+            let mut turn = div().flex().flex_col().gap(zpx(8.));
+            if let Some(c) = &t.turn.context {
+                turn = turn.child(quote(c));
+            }
+            turn = turn.child(div().text_size(zpx(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child(t.turn.question.clone()));
+            if let Some(n) = &t.note {
+                turn = turn.child(div().text_size(zpx(11.5)).text_color(theme::ink_subtle()).child(n.clone()));
+            }
+            let e = entity.clone();
+            if !t.turn.answer.is_empty() {
+                turn = turn.child(
+                    div().text_size(zpx(13.5)).line_height(rems(1.5)).text_color(theme::ink()).child(
+                        TextView::new(&t.view).selectable(true).stream_fade(true).on_link_click(move |url, _, _, cx| {
+                            let url = url.to_string();
+                            e.update(cx, |this, cx| this.ask_follow(&url, cx)).ok();
+                        }),
+                    ),
+                );
+            }
+            match &t.state {
+                State::Waiting(what) => turn = turn.child(waiting(what)),
+                State::Streaming => {}
+                State::Done | State::Stopped => {
+                    let stopped = t.state == State::Stopped;
+                    turn = turn.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(4.))
+                            .text_size(zpx(11.5))
+                            .text_color(theme::ink_subtle())
+                            .when(stopped, |d| d.child("Stopped."))
+                            .when(!t.turn.answer.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id(("ask-copy", i))
+                                        .flex()
+                                        .items_center()
+                                        .gap(zpx(4.))
+                                        .px(zpx(6.))
+                                        .h(zpx(22.))
+                                        .rounded(zpx(6.))
+                                        .cursor_pointer()
+                                        .hover(|d| d.bg(theme::hover_bg()).text_color(theme::ink_muted()))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.ask_copy(i, cx)))
+                                        .child(svg().path("icons/copy.svg").size(zpx(12.)).text_color(theme::ink_subtle()))
+                                        .child("Copy"),
+                                )
+                            }),
+                    );
+                }
+                State::Failed(e) => turn = turn.child(self.error_card(e, i + 1 == self.ai.panel.turns.len(), cx)),
+            }
+            body = body.child(turn);
+        }
+        let thread = div()
+            .id("ask-thread")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.ai.panel.scroll)
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, _| {
+                // Scrolling up stops following the newest words; back at the bottom resumes
+                let dy = f32::from(ev.delta.pixel_delta(px(16.)).y);
+                if dy > 0. {
+                    this.ai.panel.follow = false;
+                } else {
+                    let s = &this.ai.panel.scroll;
+                    let max = f32::from(s.max_offset().y);
+                    this.ai.panel.follow = max - (-f32::from(s.offset().y)) < 24.;
+                }
+            }))
+            .child(body);
+
+        // The field, with the passage it's about
+        let composer = if self.ai.connected {
+            let pending = self.ai.panel.pending.as_ref().map(|c| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.))
+                    .px(zpx(8.))
+                    .py(zpx(5.))
+                    .rounded(zpx(7.))
+                    .bg(theme::selected_bg())
+                    .text_size(zpx(11.5))
+                    .text_color(theme::ink_muted())
+                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(pages_label(c.pages)))
+                    .child(div().flex_1().min_w_0().truncate().child(format!("\u{201c}{}\u{201d}", c.selection.replace('\n', " "))))
+                    .child(
+                        div()
+                            .id("ask-unpin")
+                            .flex_none()
+                            .cursor_pointer()
+                            .tooltip(kiln_ui::tooltip("Ask without this passage"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ai.panel.pending = None;
+                                cx.notify();
+                            }))
+                            .child(svg().path("icons/folio/x.svg").size(zpx(11.)).text_color(theme::ink_subtle())),
+                    )
+            });
+            let send = if running {
+                icon_button("ask-stop", "icons/square.svg", "Stop").on_click(cx.listener(|this, _, _, cx| this.ask_stop(cx)))
+            } else {
+                icon_button("ask-send", "icons/arrow-up.svg", "Ask (Enter)").on_click(cx.listener(|this, _, window, cx| this.ask_send(window, cx)))
+            };
+            div()
+                .flex_none()
+                .p(zpx(10.))
+                .border_t_1()
+                .border_color(theme::hairline())
+                .flex()
+                .flex_col()
+                .gap(zpx(6.))
+                .when(!self.ai.disclosed, |d| d.child(disclosure(self.viewer.as_ref().map(|v| v.path.clone()))))
+                .children(pending)
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(zpx(6.))
+                        .px(zpx(8.))
+                        .py(zpx(6.))
+                        .rounded(zpx(9.))
+                        .border_1()
+                        .border_color(theme::hairline())
+                        .bg(theme::field_bg())
+                        .child(div().flex_1().min_w_0().text_size(zpx(13.)).child(Textarea::new(&input)))
+                        .child(send),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .text_size(zpx(11.))
+                        .text_color(theme::ink_subtle())
+                        .child(model_name)
+                        .child(div().flex_1())
+                        .child(if running { "Stop with Esc".to_string() } else { format!("Shift+Enter for a new line · {mod_key}↩ asks from the page") }),
+                )
+                .into_any_element()
+        } else {
+            self.connect_card(cx)
+        };
+
+        div()
+            .id("ask-panel")
+            .occlude()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .overflow_hidden()
+            .border_l_1()
+            .border_color(theme::hairline())
+            .bg(theme::sidebar_bg())
+            .child(div().w(full).h_full().flex().flex_col().child(header).child(thread).child(composer))
+            .into_any_element()
+    }
+
+    fn ask_intro(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let text = if self.ai.panel.pending.is_some() {
+            "Ask anything about the passage below: what it means, how it connects to the rest, what a term or formula is."
+        } else {
+            "Select text on a page and ask about it, or ask about the whole document."
+        };
+        div().text_size(zpx(12.5)).text_color(theme::ink_muted()).child(text).into_any_element()
+    }
+
+    fn connect_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex_none()
+            .m(zpx(12.))
+            .p(zpx(14.))
+            .rounded(zpx(10.))
+            .border_1()
+            .border_color(theme::hairline())
+            .bg(theme::field_bg())
+            .flex()
+            .flex_col()
+            .gap(zpx(8.))
+            .child(div().text_size(zpx(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Connect OpenAI to ask"))
+            .child(
+                div()
+                    .text_size(zpx(12.))
+                    .text_color(theme::ink_muted())
+                    .child("Add an OpenAI API key in Settings. Nothing about this document is sent until you ask."),
+            )
+            .child(
+                kiln_ui::Button::new("ask-open-settings", "Open Settings…")
+                    .variant(kiln_ui::ButtonVariant::Primary)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(true, window, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn error_card(&self, e: &AskError, last: bool, cx: &mut Context<Self>) -> AnyElement {
+        let settings = e.wants_settings();
+        div()
+            .p(zpx(10.))
+            .rounded(zpx(8.))
+            .bg(theme::alpha(theme::hsl(28., 90., 55.), 0.10))
+            .border_1()
+            .border_color(theme::alpha(theme::hsl(28., 90., 50.), 0.35))
+            .flex()
+            .flex_col()
+            .gap(zpx(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.))
+                    .text_size(zpx(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::ink())
+                    .child(svg().path("icons/circle-alert.svg").size(zpx(13.)).text_color(theme::hsl(28., 85., 50.)))
+                    .child(e.title()),
+            )
+            .child(div().text_size(zpx(12.)).text_color(theme::ink_muted()).child(e.detail()))
+            .when(last, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap(zpx(6.))
+                        .pt(zpx(4.))
+                        .when(settings, |d| {
+                            d.child(kiln_ui::Button::new("ask-err-settings", "Open Settings…").on_click(cx.listener(|this, _, window, cx| this.open_settings(true, window, cx))))
+                        })
+                        .when(!settings, |d| d.child(kiln_ui::Button::new("ask-retry", "Try Again").on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))))),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Forget everything tied to the key (it was removed)
+    pub fn ai_disconnected(&mut self) {
+        self.ai.key = None;
+        self.ai.connected = false;
+        let docs: Vec<i64> = self.ai.files.keys().copied().collect();
+        self.ai.files.clear();
+        for d in docs {
+            self.remember_setting(&format!("{SET_FILE}{d}"), String::new());
+        }
+        self.remember_setting(SET_CONNECTED, "0".into());
+        self.remember_setting(SET_HINT, String::new());
+    }
+
+    /// A line for the dev steps: the thread's state
+    pub fn ask_state_line(&self) -> String {
+        let p = &self.ai.panel;
+        let last = p.turns.last();
+        let cites: Vec<String> = last
+            .map(|t| {
+                let l = cite::link(&t.turn.answer);
+                l.match_indices("folio://page/").map(|(i, _)| l[i..].split(')').next().unwrap_or("").to_string()).collect()
+            })
+            .unwrap_or_default();
+        let state = last.map_or("none".to_string(), |t| match &t.state {
+            State::Waiting(w) => format!("waiting: {w}"),
+            State::Streaming => "streaming".into(),
+            State::Done => "done".into(),
+            State::Stopped => "stopped".into(),
+            State::Failed(e) => format!("failed: {}", e.title()),
+        });
+        format!(
+            "{{\"kind\":\"ask\",\"open\":{},\"connected\":{},\"turns\":{},\"state\":{:?},\"answer_chars\":{},\"first_ms\":{},\"done_ms\":{},\"note\":{},\"citations\":{:?},\"pending\":{},\"flash\":{}}}",
+            p.open,
+            self.ai.connected,
+            p.turns.len(),
+            state,
+            last.map_or(0, |t| t.turn.answer.chars().count()),
+            last.and_then(|t| t.first_ms).map_or("null".into(), |m| format!("{m:.1}")),
+            last.and_then(|t| t.done_ms).map_or("null".into(), |m| format!("{m:.1}")),
+            last.and_then(|t| t.note.clone()).map_or("null".into(), |n| format!("{n:?}")),
+            cites,
+            p.pending.as_ref().map_or("null".into(), |c| format!("{{\"pages\":[{},{}],\"chars\":{}}}", c.pages.0, c.pages.1, c.selection.chars().count())),
+            self.ai.flash.as_ref().map_or("null".into(), |f| format!("{{\"page\":{},\"rects\":{}}}", f.page + 1, f.rects.len())),
+        )
+    }
+
+    /// The first citation link in the last answer (dev steps follow it)
+    pub fn first_citation(&self, n: usize) -> Option<String> {
+        let t = self.ai.panel.turns.last()?;
+        let l = cite::link(&t.turn.answer);
+        l.match_indices("folio://page/").nth(n).map(|(i, _)| l[i..].split(')').next().unwrap_or("").to_string())
+    }
+
+    /// Put `text` in the panel's field (dev steps)
+    pub fn ask_type(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.ask_input(window, cx);
+        input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+    }
+}
+
+fn quote(c: &Passage) -> Div {
+    div()
+        .pl(zpx(10.))
+        .border_l_2()
+        .border_color(theme::alpha(theme::accent(), 0.6))
+        .flex()
+        .flex_col()
+        .gap(zpx(2.))
+        .child(div().text_size(zpx(11.)).font_weight(FontWeight::MEDIUM).text_color(theme::ink_subtle()).child(pages_label(c.pages)))
+        .child(
+            div()
+                .text_size(zpx(12.5))
+                .line_height(rems(1.45))
+                .text_color(theme::ink_muted())
+                .max_h(zpx(5. * 12.5 * 1.45))
+                .overflow_hidden()
+                .child(c.selection.clone()),
+        )
+}
+
+fn waiting(what: &str) -> Div {
+    div().flex().items_center().gap(zpx(8.)).text_size(zpx(12.)).text_color(theme::ink_subtle()).child(kiln_ui::Breathe::new("ask-wait", div().size(zpx(7.)).rounded_full().bg(theme::accent()))).child(what.to_string())
+}
+
+fn disclosure(path: Option<std::path::PathBuf>) -> Div {
+    let size = path.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+    let what = match size {
+        Some(b) if b >= openai::MAX_FILE => format!("the text of the pages around your selection (this PDF is {:.0} MB, over OpenAI's limit)", b as f64 / 1e6),
+        Some(b) => format!("this PDF ({}, kept by OpenAI for 30 days so follow-ups don't send it again)", fmt_size(b)),
+        None => "this PDF".to_string(),
+    };
+    div()
+        .p(zpx(9.))
+        .rounded(zpx(8.))
+        .bg(theme::selected_bg())
+        .flex()
+        .gap(zpx(8.))
+        .text_size(zpx(11.5))
+        .line_height(rems(1.4))
+        .text_color(theme::ink_muted())
+        .child(svg().path("icons/shield-check.svg").flex_none().size(zpx(14.)).mt(zpx(1.)).text_color(theme::accent()))
+        .child(div().flex_1().child(format!(
+            "When you ask, Folio sends OpenAI {what}, your selection with the text around it and its page numbers, and your question. Nothing is sent before you ask."
+        )))
+}
+
+fn fmt_size(b: u64) -> String {
+    if b >= 1_000_000 {
+        format!("{:.1} MB", b as f64 / 1e6)
+    } else {
+        format!("{} KB", (b / 1000).max(1))
+    }
+}
