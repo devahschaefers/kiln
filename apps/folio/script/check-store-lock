@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# The store locked by another process (VERIFY-M2 M-2): once huge.pdf is open, another process
+# takes the store with BEGIN EXCLUSIVE and holds it. Bookmarking, scrolling, the 2 s place
+# saves and quitting must not wait on it: the bookmark shows at once, a fling drops no frames,
+# and quitting gives the writes up after its short deadline.
+#
+#   script/check-store-lock
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+export FOLIO_STORE=$WORK/store.sqlite
+run_folio "$WORK/app.log" FOLIO_BENCH_OUT="$OUT" FOLIO_TRACE=1 RUST_LOG=info \
+    FOLIO_OPEN="sharp,at:0.4,sharp,wait:1500,bookmark,where,fling:20000:2,wait:2500,where,quit" -- "$CORPUS/huge.pdf"
+focus_window "$APP_PID"
+python3 -I - "$OUT" "$FOLIO_STORE" "$APP_PID" >"$WORK/lock.json" <<'PY'
+import json, os, sqlite3, sys, time
+out, store, pid = sys.argv[1], sys.argv[2], int(sys.argv[3])
+def lines():
+    try:
+        return [json.loads(l) for l in open(out) if l.strip()]
+    except (OSError, ValueError):
+        return []
+def alive():
+    try:
+        return open(f"/proc/{pid}/stat").read().split(") ")[1][0] != "Z"
+    except OSError:
+        return False
+while not any(l["kind"] == "open" for l in lines()) and alive():
+    time.sleep(0.01)
+time.sleep(0.5)  # the document's entry is in the store by now
+holder = sqlite3.connect(store, timeout=10, isolation_level=None)
+holder.execute("BEGIN EXCLUSIVE")
+holder.execute("CREATE TABLE IF NOT EXISTS another_process (a)")
+locked_at = time.monotonic()
+while sum(l["kind"] == "where" for l in lines()) < 2 and alive():
+    time.sleep(0.002)
+last_where = time.monotonic()
+while alive():
+    time.sleep(0.002)
+gone = time.monotonic()
+holder.execute("ROLLBACK")
+print(json.dumps({"held_ms": (gone - locked_at) * 1000, "quit_ms": (gone - last_where) * 1000}))
+PY
+wait "$APP_PID" 2>/dev/null || true
+cat "$OUT" "$WORK/lock.json"
+grep -a "store" "$WORK/app.log" | sed 's/^\[[^]]*\] *//' | tail -5
+python3 -I - "$OUT" "$WORK/lock.json" "$WORK/app.log" <<'PY'
+import json, re, sys
+lines = [json.loads(l) for l in open(sys.argv[1])]
+lock = json.load(open(sys.argv[2]))
+log = open(sys.argv[3], errors="replace").read()
+where = [l for l in lines if l["kind"] == "where"]
+fling = [l for l in lines if l["kind"] == "fling"]
+flushed = [float(m) for m in re.findall(r"store flushed in ([0-9.]+) ms", log)]
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= cond
+check(lock["held_ms"] > 4000, f"the store was held locked for {lock['held_ms']:.0f} ms")
+check(len(where) == 2 and all(w["bookmarks"] == 1 for w in where), "the bookmark showed at once, while locked")
+check(len(fling) == 1 and fling[0]["dropped"] == 0, f"a fling while locked dropped {fling[0]['dropped'] if fling else '?'} frames")
+check(bool(flushed) and flushed[0] < 60, f"quitting waited {flushed[0] if flushed else '?'} ms for the store")
+check("given up" in log, "the unwritten writes were given up (and logged)")
+check(lock["quit_ms"] < 500, f"the app was gone {lock['quit_ms']:.0f} ms after its last step")
+sys.exit(0 if ok else 1)
+PY

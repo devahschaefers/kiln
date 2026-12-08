@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Copying text end to end (M3): selections made through the same code as a real drag, copied
+# with ⌘C, and the clipboard's text checked: a paragraph comes out as one line with its
+# hyphenated words whole, two columns in reading order with a footnote on its own line, a
+# right-click selects the word under it, and ⌘A copies the whole paper (through the index).
+# Then the VERIFY-M3 fixes: tables row by row, shift-click from a caret, autoscroll, find "χ2".
+#
+#   script/check-text
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+P5="sharp,page:5,sharp"
+
+copy() { # copy <name> <file> <steps>: the run's copied text goes to $WORK/<name>.txt
+    run_folio "$WORK/$1.log" FOLIO_BENCH_OUT="$OUT" FOLIO_COPY_OUT="$WORK/$1.txt" FOLIO_OPEN="$3,copy,quit" -- "$2"
+    focus_window "$APP_PID"
+    wait "$APP_PID" 2>/dev/null || true
+    [[ -f $WORK/$1.txt ]] || { tail -30 "$WORK/$1.log" >&2; exit 6; }
+}
+
+copy paragraph "$CORPUS/paper.pdf" "$P5,seltext:5:Before summarizing:compared to 2015."
+copy columns "$CORPUS/paper.pdf" "$P5,seltext:5:The polarization efficiencies and polarization angles:effective calibration offsets"
+copy word "$CORPUS/paper.pdf" "$P5,menu:5:mapmaking,wait:100"
+copy all "$CORPUS/paper.pdf" "sharp,selectall"
+# VERIFY-M3: a table copies row by row; a caret then a shift-click selects; holding a drag past
+# the bottom edge scrolls on; find matches an exponent written against its base ("χ2")
+copy table "$CORPUS/spec.pdf" "sharp,page:104,sharp,seltext:104:Key:Default value: [1.0]."
+copy shift "$CORPUS/paper.pdf" "sharp,page:1,sharp,wait:600,click:300:300,shiftclick:300:460"
+copy scroll "$CORPUS/paper.pdf" "sharp,page:1,sharp,wait:600,where,draghold:300:300:1500,where"
+copy chi "$CORPUS/paper.pdf" "sharp,find:χ2,findwait:60"
+# VERIFY-M4: a ragged-right paragraph runs on (images p. 10)
+copy ragged "$CORPUS/images.pdf" "sharp,page:10,sharp,seltext:10:In 1960:attraction."
+grep '"kind":"copy"' "$OUT"
+python3 -I - "$WORK" <<'PY'
+import sys, pathlib
+w = pathlib.Path(sys.argv[1])
+t = {n: (w / f"{n}.txt").read_text() for n in ["paragraph", "columns", "word", "all", "table", "shift", "scroll", "ragged"]}
+import json
+out = [json.loads(l) for l in open(w / "out.jsonl")]
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= cond
+p = t["paragraph"]
+check(p.startswith("Before summarizing") and p.endswith("compared to 2015."), "the paragraph from its first word to its last")
+check("\n" not in p, f"one paragraph, one line ({p.count(chr(10)) + 1})")
+check("rest of the mission." in p, "a word hyphenated at a line's end is whole (\"mis-\" + \"sion\")")
+check("  " not in p and " ," not in p, "no doubled spaces, no space before a comma")
+c = t["columns"]
+a, b = c.find("for the HFI bolometers"), c.find("sub-assemblies and did not")
+check(0 <= a < b, "the left column before the right")
+check("\n7We use roman letters" in c, "the footnote at the left column's foot on its own line")
+check(c.endswith("effective calibration offsets"), "to the end of the selection in the right column")
+check("polarization-sensitive" in c, "a real hyphen is kept")
+check(t["word"] == "mapmaking", f"a right-click selects the word under it ({t['word']!r})")
+al = t["all"]
+check(len(al) > 300_000 and "Planck 2018 results. VI. Cosmological parameters" in al[:300], f"select all copies the whole paper ({len(al):,} characters)")
+tb = t["table"]
+check(tb.startswith("Key\tType\tValue\nC0\tarray\t(Optional) An array of n numbers"), f"a table copies row by row, cells split by tabs ({tb[:60]!r}…)")
+check("Default value: [0.0].\nC1\tarray\t" in tb, "a cell's wrapped lines stay in its row")
+check(len(t["shift"]) > 500, f"a click then a shift-click selects between them ({len(t['shift'])} characters)")
+pages = [l["page"] for l in out if l["kind"] == "where"]
+check(len(pages) == 2 and pages[1] > pages[0] and len(t["scroll"]) > 5000, f"holding a drag past the bottom scrolls on: page {pages} and {len(t['scroll'])} characters")
+chi = [l for l in out if l["kind"] == "find"]
+check(bool(chi) and chi[-1]["matches"] >= 59, f"find \"χ2\" on paper.pdf: {chi[-1]['matches'] if chi else None} matches (pdftotext: 59)")
+# VERIFY-M4 L-7, L-2, L-4
+ab, kw, stamp = al.find("Compared to the 2015 results, improved measurements"), al.find("Key words. Cosmology"), al.find("arXiv:1807.06209v4")
+check(0 <= ab < kw < stamp, f"the sideways arXiv stamp comes after page 1's text, not in its abstract ({ab}, {kw}, {stamp})")
+check("polarization-sensitive-bolometer-only" in al and "polarizationsensitive" not in al, "a compound broken at one of its hyphens keeps it")
+r = t["ragged"]
+check("\n" not in r and "the surreal to the sublime" in r, f"a ragged-right paragraph is one line ({r.count(chr(10)) + 1})")
+sys.exit(0 if ok else 1)
+PY

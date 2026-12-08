@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# File names that aren't UTF-8 (VERIFY-M2 M-1): a first launch opens one, and a second launch
+# hands another to the running Folio, which opens it. Neither may panic.
+#
+#   script/check-names
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+ONE=$WORK/$'caf\xe9 \xfc.pdf'
+TWO=$WORK/$'s\xe9cond \xa7.pdf'
+cp "$CORPUS/paper.pdf" "$ONE"
+cp "$CORPUS/images.pdf" "$TWO"
+export FOLIO_STORE=$WORK/store.sqlite
+run_folio "$WORK/one.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPEN="sharp,wait:2500,where,quit" -- "$ONE"
+HOST=$APP_PID
+for _ in $(seq 200); do grep -q '"kind":"open"' "$OUT" && break; sleep 0.05; done
+run_folio "$WORK/two.log" -- "$TWO"
+SECOND=$APP_PID
+set +e
+wait "$SECOND"; SECOND_RC=$?
+wait "$HOST"; HOST_RC=$?
+set -e
+cat "$OUT"
+PANICS=$(cat "$WORK/one.log" "$WORK/two.log" | grep -c "panicked" || true)
+python3 -I - "$OUT" "$HOST_RC" "$SECOND_RC" "$PANICS" <<'PY'
+import json, sys
+out, host_rc, second_rc, panics = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+lines = [json.loads(l) for l in open(out)]
+opens = [l for l in lines if l["kind"] == "open"]
+where = [l for l in lines if l["kind"] == "where"]
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= cond
+check(panics == 0, f"no panics ({panics})")
+check(len(opens) == 2, f"both files opened ({len(opens)} opens)")
+check(len(opens) > 0 and opens[0]["file"].startswith("caf") and opens[0]["pages"] == 73, f"first launch: {opens[0]['file'] if opens else '-'!r}")
+check(len(opens) > 1 and opens[1]["file"].startswith("s") and opens[1]["pages"] > 0, f"handed off: {opens[1]['file'] if len(opens) > 1 else '-'!r}")
+check(second_rc == 0 and host_rc == 0, f"the second launch handed off and left ({second_rc}), the first quit cleanly ({host_rc})")
+check(len(where) == 1 and where[0]["file"] == (opens[1]["file"] if len(opens) > 1 else None), "the running Folio shows the handed-off file")
+sys.exit(0 if ok else 1)
+PY

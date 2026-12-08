@@ -1,0 +1,1119 @@
+//! Dev steps and benchmarks. `FOLIO_OPEN` is a comma-separated list of steps run in order once
+//! the window is up:
+//!
+//! - `open:<file>`          open a file (the first `open:` also opens at launch, like an argument)
+//! - `wait:<ms>`            pause
+//! - `sharp`                wait until the document is open and every visible page is sharp
+//! - `page:<n>`             go to page n (1-based)
+//! - `at:<fraction>`        jump to that far through the document (0.5 = the middle)
+//! - `zoom:<percent>`       zoom around the middle of the view
+//! - `fit:width|page`       fit mode
+//! - `hud`                  toggle the perf HUD
+//! - `fling:<px/s>[:<s>]`   scroll at that speed (default 4 s), one step per frame, then stop
+//!   and time how long until every visible page is sharp
+//! - `pinch:<factor>[:<ms>]` zoom by `factor` around the middle over that long (default 400 ms),
+//!   in per-frame steps like a trackpad pinch, then time the sharp tiles
+//! - `freeze` / `thaw`      stop / continue every render worker (SIGSTOP / SIGCONT), to see
+//!   the watchdog at work
+//! - `stats`                write the engine's state (`kind: "stats"`): respawns, requests in
+//!   flight, whether everything visible is sharp
+//! - `close`                close the document (back to the start screen and its recents)
+//! - `panel:thumbs|outline|bookmarks|none`  show a side panel, or none (`panel:thumbs!`: at
+//!   once, without sliding)
+//! - `slide:<panel>|none`   slide a panel in (or the open one out) and measure it
+//!   (`kind: "slide"`: frames, dropped, blank, and how long after it stopped the pages were sharp)
+//! - `night`                toggle night mode
+//! - `bars`                 show the side panel's scrollbar, as on hover
+//! - `bookmark`             bookmark the current page (or remove its bookmark)
+//! - `jump:<n>`             go to page n remembering where the reader was (as a link does)
+//! - `follow`               follow the first link to a page among the pages in view (waits up
+//!   to 3 s for their links)
+//! - `hoverlink[:<n>]`      as if the pointer rested on the nth link in view (its hint shows)
+//! - `back` / `forward`     through the places jumped from
+//! - `where`                write where the reader is (`kind: "where"`: page, zoom, panel)
+//! - `find[:<text>]`        open the find bar (and type that)
+//! - `findnext` / `findprev` / `findcase` / `findword` / `closefind`   as the bar's keys and toggles
+//! - `findstat`             write find's state now (`kind: "find"`: matches so far, how much of
+//!   the document the index has read)
+//! - `findwait[:<s>]`       wait until every page has been searched, then write it
+//! - `message`              write what the reader is being told now (`kind: "message"`)
+//! - `indexpause`           ask for no more pages for find's index (pictures of find part way)
+//! - `seltext:<page>:<from>[:<to>]`  drag from the start of the text `from` on that page to the
+//!   end of `to` (or of `from`), through the same code as a real drag
+//! - `drag:<x0>:<y0>:<x1>:<y1>`  a drag on the pages (canvas px)
+//! - `click:<x>:<y>[:<n>]`  n clicks in a row there (2: a word, 3: a line)
+//! - `draghold:<x>:<y>:<ms>[:<x1>:<y1>]`  press there, drag to (x1, y1) (default: just past the
+//!   canvas's bottom) and hold for ms before letting go
+//! - `shiftclick:<x>:<y>`   a shift-click there
+//! - `extend:<left|right|up|down>[:<n>]`   shift-arrows
+//! - `selectall` / `copy`   as ⌘A / ⌘C; `copy` waits for the text and writes `kind: "copy"`
+//!   (and the text to `FOLIO_COPY_OUT` if set)
+//! - `menu:<page>:<text>`   right-click on that text (the context menu)
+//! - `settings[:ai]`        open Settings (with Ask AI unfolded); `closesettings`
+//! - `aikey:<key>`          connect with this key through Settings (as typed and Connect
+//!   pressed), waiting for the outcome; `disconnect`; `model:<id>`
+//! - `signin[:continue|another|allow]`  Sign in with ChatGPT, as its button (Continue with
+//!   ChatGPT; "Use a different account"; "Allow Plan Use…"); `signinwait[:<s>]` wait for it to
+//!   end, then write the sign-in's state (`kind: "signin"`); `signincancel`; `signout` (waits,
+//!   then writes it); `signinstate` write it now; `gotit` dismiss "You're using your ChatGPT
+//!   plan"; `provider:plan|key` who pays; `planmodel:<slug>`; `keysettings` open Settings at
+//!   "Use an API key instead"
+//! - `ask`                  ask about the selection (as ⌘↩); `askq:<question>` type a question
+//!   in the panel and send it (no commas: they split steps); `askfocus` put the keyboard in the
+//!   Ask field (as a click; then `xtype` a question and `xkey:Return`, as a reader does);
+//!   `askstop` (writes when, `kind: "askstop"`), `asknew`, `askclose`
+//! - `askwait[:<s>]`        wait for the answer to finish, then write the thread's state
+//!   (`kind: "ask"`); `askstream[:<s>]` wait for its first words; `askstate` write it now
+//! - `askcopy`              copy the last answer (as its Copy button; to `FOLIO_COPY_OUT`)
+//! - `cite[:<n>]`           follow the nth citation in the last answer
+//! - `pill`                 write whether the Ask pill shows (`kind: "pill"`)
+//! - `xtype:<text>`         type the text with real key events (xdotool, XTEST) into whatever
+//!   has the keyboard; `xkey:<keys>` press keys the same way (xdotool names, spaces between:
+//!   `ctrl+f`, `Return`, `space`)
+//! - `fields`               write each text field's contents and where the reader is
+//!   (`kind: "fields"`: ask, find, goto, key length, page)
+//! - `paged[:off]`          one page at a time (or the continuous column); `spread:single|two|cover`;
+//!   `rotate[:left]` a quarter turn; `turn[:<n>]` n pages (or spreads) on; `present` presentation
+//!   on or off; `viewmenu` open the View menu
+//! - `quit`                 quit
+//!
+//! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp
+//! page of each open (`kind: "open"`), each fling (`kind: "fling"`) and pinch (`kind: "pinch"`).
+
+use crate::app::FolioApp;
+use crate::viewer::{Viewer, ZoomMode, BASE_ZOOM};
+use gpui_kit::*;
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+pub fn steps() -> Vec<String> {
+    kiln_core::env::value("FOLIO_OPEN")
+        .map(|s| s.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+pub fn requested() -> bool {
+    !steps().is_empty()
+}
+
+/// The file of the first `open:` step, opened at launch
+pub fn first_file() -> Option<PathBuf> {
+    steps().into_iter().find_map(|s| s.strip_prefix("open:").map(PathBuf::from))
+}
+
+pub fn bench_line(json: String) {
+    log::info!("bench {json}");
+    let Some(out) = kiln_core::env::path("FOLIO_BENCH_OUT") else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&out) {
+        let _ = writeln!(f, "{json}");
+    }
+}
+
+/// A scripted fling in progress
+pub struct Fling {
+    pub speed: f64,
+    pub until: Instant,
+    pub last: Instant,
+    pub dropped0: u64,
+    pub frames0: u64,
+    pub blank0: u64,
+    pub gaps: Vec<f32>,
+    pub pages0: usize,
+}
+
+/// A scripted pinch in progress
+pub struct Pinch {
+    pub factor: f64,
+    pub start_zoom: f64,
+    pub started: Instant,
+    pub dur: Duration,
+    pub blank0: u64,
+    pub dropped0: u64,
+}
+
+#[derive(Default)]
+pub struct Dev {
+    pub fling: Option<Fling>,
+    pub pinch: Option<Pinch>,
+    /// The first sharp page of the current open was shown
+    pub first_sharp: bool,
+    /// Opens measured so far; the first is the launch's own (if it opened a file)
+    pub launches: u32,
+    launch_open: bool,
+}
+
+impl Dev {
+    pub fn from_env() -> Dev {
+        Dev::default()
+    }
+
+    pub fn animating(&self) -> bool {
+        self.fling.is_some() || self.pinch.is_some()
+    }
+
+    pub fn on_first_sharp(&mut self, v: &Viewer) {
+        self.first_sharp = true;
+        let launch_open = self.launches == 0;
+        self.launches += 1;
+        self.launch_open = launch_open;
+        let t = &v.times;
+        bench_line(format!(
+            "{{\"kind\":\"open\",\"window_ms\":{:.1},\"file\":{:?},\"pages\":{},\"opened_ms\":{:.1},\"first_preview_ms\":{:.1},\"first_sharp_ms\":{:.1}}}",
+            // For a launch: when its window existed; for a hand-off the window was already there
+            if self.launch_open { crate::WINDOW_MS.get().copied().unwrap_or(-1.) } else { 0. },
+            v.title.to_string(),
+            v.pages,
+            t.opened_ms.unwrap_or(-1.),
+            t.first_preview_ms.unwrap_or(-1.),
+            t.first_sharp_ms.unwrap_or(-1.)
+        ));
+    }
+}
+
+impl FolioApp {
+    /// Advance a scripted fling or pinch by one frame
+    pub fn dev_frame(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.as_mut() else { return };
+        if let Some(f) = self.dev.fling.as_mut() {
+            let dt = (now - f.last).as_secs_f64().min(0.1);
+            f.last = now;
+            v.scroll_by(0., f.speed * dt);
+            if now >= f.until || v.sy >= v.max_y() - 0.5 {
+                v.stop_motion();
+            }
+        }
+        if let Some(p) = self.dev.pinch.as_ref() {
+            let t = ((now - p.started).as_secs_f64() / p.dur.as_secs_f64()).min(1.);
+            let target = p.start_zoom * p.factor.powf(t);
+            let factor = target / v.layout.zoom;
+            v.zoom_by(factor, v.view_w / 2., v.view_h / 2.);
+            // As the pinch handler does
+            self.show_zoom(cx);
+        }
+    }
+
+    pub fn dev_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let steps = steps();
+        if steps.is_empty() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let mut first_open = true;
+            for step in steps {
+                let (name, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
+                // Never a key, set (`aikey`) or typed (`xtype:sk-…`)
+                let secret = name == "aikey" || arg.starts_with("sk-");
+                log::info!("dev step {}", if secret { format!("{name}:…") } else { step.clone() });
+                let ok = match name {
+                    "open" => {
+                        if first_open {
+                            first_open = false;
+                            Ok(())
+                        } else {
+                            let p = PathBuf::from(arg);
+                            this.update_in(cx, |this, window, cx| {
+                                this.dev.first_sharp = false;
+                                this.open_path(p, Instant::now(), window, cx)
+                            })
+                        }
+                    }
+                    "wait" => {
+                        let ms = arg.parse().unwrap_or(500);
+                        cx.background_executor().timer(Duration::from_millis(ms)).await;
+                        Ok(())
+                    }
+                    "sharp" => {
+                        wait_sharp(&this, cx, Duration::from_secs(20)).await;
+                        Ok(())
+                    }
+                    "page" => {
+                        let n: usize = arg.parse().unwrap_or(1);
+                        this.update(cx, |this, cx| {
+                            if let Some(v) = this.viewer.as_mut() {
+                                v.go_to_page(n.saturating_sub(1), false);
+                                v.pump(&mut this.engine);
+                            }
+                            cx.notify();
+                        })
+                    }
+                    "at" => {
+                        let f: f64 = arg.parse().unwrap_or(0.5);
+                        this.update(cx, |this, cx| {
+                            if let Some(v) = this.viewer.as_mut() {
+                                let y = v.max_y() * f;
+                                v.jump_to(y);
+                                v.pump(&mut this.engine);
+                            }
+                            cx.notify();
+                        })
+                    }
+                    "zoom" => {
+                        let pct: f64 = arg.parse().unwrap_or(100.);
+                        this.update(cx, |this, cx| {
+                            if let Some(v) = this.viewer.as_mut() {
+                                let (w, h) = (v.view_w / 2., v.view_h / 2.);
+                                v.zoom_to(pct / 100. * BASE_ZOOM, w, h, ZoomMode::Free);
+                                // A jump, like a key press: no gesture to wait out
+                                v.zoom_ended();
+                                v.pump(&mut this.engine);
+                            }
+                            cx.notify();
+                        })
+                    }
+                    "fit" => {
+                        this.update(cx, |this, cx| {
+                            if let Some(v) = this.viewer.as_mut() {
+                                v.set_mode(if arg == "page" { ZoomMode::FitPage } else { ZoomMode::FitWidth });
+                                v.pump(&mut this.engine);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                        // The zoom eases there: on once it has
+                        for _ in 0..60 {
+                            cx.background_executor().timer(Duration::from_millis(16)).await;
+                            if !this.update(cx, |this, _| this.viewer.as_ref().is_some_and(|v| v.animating())).unwrap_or(false) {
+                                break;
+                            }
+                        }
+                        Ok(())
+                    }
+                    "hud" => this.update(cx, |this, cx| {
+                        this.hud = !this.hud;
+                        cx.notify();
+                    }),
+                    "fling" => {
+                        fling(&this, cx, arg).await;
+                        Ok(())
+                    }
+                    "pinch" => {
+                        pinch(&this, cx, arg).await;
+                        Ok(())
+                    }
+                    "freeze" | "thaw" => this.update(cx, |this, _| {
+                        let sig = if name == "freeze" { libc::SIGSTOP } else { libc::SIGCONT };
+                        for pid in this.engine.pids() {
+                            // SAFETY: a signal to our own worker process
+                            unsafe { libc::kill(pid as libc::pid_t, sig) };
+                        }
+                    }),
+                    "stats" => this.update(cx, |this, _| {
+                        let v = this.viewer.as_ref();
+                        bench_line(format!(
+                            "{{\"kind\":\"stats\",\"respawns\":{},\"in_flight\":{},\"sharp\":{},\"zoom_pct\":{:.0}}}",
+                            this.engine.respawns,
+                            v.map_or(0, |v| v.inflight()),
+                            v.is_some_and(|v| v.all_sharp()),
+                            v.map_or(0., |v| v.zoom_percent())
+                        ));
+                    }),
+                    "close" => this.update(cx, |this, cx| this.close_document(cx)),
+                    "panel" => this.update(cx, |this, cx| {
+                        let (name, now) = arg.strip_suffix('!').map_or((arg, false), |n| (n, true));
+                        match crate::panels::Panel::parse(name) {
+                            Some(p) => {
+                                if !(this.sidebar.open && this.sidebar.panel == p) {
+                                    this.sidebar.show(Some(p), !now);
+                                }
+                            }
+                            None => this.sidebar.set_open(false, !now),
+                        }
+                        cx.notify();
+                    }),
+                    "slide" => {
+                        slide(&this, cx, arg).await;
+                        Ok(())
+                    }
+                    "motion" => {
+                        motion(&this, cx, arg).await;
+                        Ok(())
+                    }
+                    "night" => this.update(cx, |this, cx| this.toggle_night(cx)),
+                    // The side panel's scrollbar showing, as on hover (renders have no pointer)
+                    "bars" => this.update(cx, |this, cx| {
+                        this.sidebar.hover = true;
+                        cx.notify();
+                    }),
+                    "bookmark" => this.update(cx, |this, cx| this.toggle_bookmark(None, cx)),
+                    "jump" => {
+                        let n: usize = arg.parse().unwrap_or(1);
+                        this.update(cx, |this, cx| this.with_viewer(cx, |v| v.go_to_page_remembering(n.saturating_sub(1))))
+                    }
+                    "follow" => {
+                        let start = Instant::now();
+                        loop {
+                            let done = this
+                                .update(cx, |this, cx| {
+                                    let link = this.viewer.as_ref().and_then(|v| v.visible_links().0);
+                                    match link {
+                                        Some(l) => {
+                                            this.follow_link(l, cx);
+                                            true
+                                        }
+                                        None => false,
+                                    }
+                                })
+                                .unwrap_or(true);
+                            if done || start.elapsed() > Duration::from_secs(3) {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        Ok(())
+                    }
+                    "hoverlink" => {
+                        let n: usize = arg.parse().unwrap_or(0);
+                        let start = Instant::now();
+                        loop {
+                            let done = this
+                                .update(cx, |this, cx| {
+                                    let hit = this.viewer.as_ref().and_then(|v| v.nth_visible_link(n));
+                                    let found = hit.is_some();
+                                    this.hover_link = hit.map(|(p, l, _)| (p, l));
+                                    cx.notify();
+                                    found
+                                })
+                                .unwrap_or(true);
+                            if done || start.elapsed() > Duration::from_secs(3) {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        Ok(())
+                    }
+                    "back" | "forward" => this.update(cx, |this, cx| {
+                        this.with_viewer(cx, |v| {
+                            v.go_back(name == "back");
+                        })
+                    }),
+                    "where" => this.update(cx, |this, _| {
+                        let v = this.viewer.as_ref();
+                        bench_line(format!(
+                            "{{\"kind\":\"where\",\"file\":{:?},\"page\":{},\"zoom_pct\":{:.0},\"panel\":{:?},\"bookmarks\":{},\"night\":{},\"links_in_view\":{},\"outline\":{},\"panel_w\":{},\"view\":{:?},\"visible\":[{},{}]}}",
+                            v.map_or(String::new(), |v| v.title.to_string()),
+                            v.map_or(0, |v| v.current_page() + 1),
+                            v.map_or(0., |v| v.zoom_percent()),
+                            this.sidebar.remembered().unwrap_or_default(),
+                            this.bookmarks.len(),
+                            this.night,
+                            v.map_or(0, |v| v.visible_links().1),
+                            v.and_then(|v| v.outline.as_ref()).map_or(0, |o| o.len()),
+                            this.sidebar.panel_w,
+                            v.map_or(String::new(), |v| v.view_name()),
+                            v.map_or(0, |v| v.visible_pages().start + 1),
+                            v.map_or(0, |v| v.visible_pages().end),
+                        ));
+                    }),
+                    "find" => this.update_in(cx, |this, window, cx| {
+                        this.open_find(window, cx);
+                        if !arg.is_empty() {
+                            this.set_find_text(arg, window, cx);
+                        }
+                    }),
+                    "findnext" | "findprev" => this.update(cx, |this, cx| this.find_step(name == "findnext", cx)),
+                    "findcase" => this.update(cx, |this, cx| {
+                        let on = this.find.as_ref().is_some_and(|f| !f.case);
+                        this.set_find_option(Some(on), None, cx)
+                    }),
+                    "findword" => this.update(cx, |this, cx| {
+                        let on = this.find.as_ref().is_some_and(|f| !f.word);
+                        this.set_find_option(None, Some(on), cx)
+                    }),
+                    "closefind" => this.update_in(cx, |this, window, cx| this.close_find(window, cx)),
+                    "findstat" => this.update(cx, |this, _| find_line(this)),
+                    // What the reader is being told now (`kind: "message"`, text null if nothing)
+                    "message" => this.update(cx, |this, _| {
+                        let text = this.message.as_ref().map(|m| m.text.to_string());
+                        bench_line(format!("{{\"kind\":\"message\",\"document\":{},\"text\":{}}}", this.viewer.is_some(), text.map_or("null".into(), |t| format!("{t:?}"))));
+                    }),
+                    // Stop the index asking for more pages (the chunks out still finish)
+                    "indexpause" => this.update(cx, |this, _| {
+                        if let Some(v) = this.viewer.as_mut() {
+                            v.index.paused = true;
+                        }
+                    }),
+                    "findwait" => {
+                        let limit = Duration::from_secs(arg.parse().unwrap_or(30));
+                        let start = Instant::now();
+                        while start.elapsed() < limit {
+                            let done = this.update(cx, |this, _| this.find.as_ref().is_none_or(|f| f.done_ms.is_some())).unwrap_or(true);
+                            if done {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(10)).await;
+                        }
+                        this.update(cx, |this, _| find_line(this))
+                    }
+                    "seltext" => {
+                        let mut parts = arg.splitn(3, ':');
+                        let page = parts.next().and_then(|p| p.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1);
+                        let from = parts.next().unwrap_or("").to_string();
+                        let to = parts.next().map(str::to_string);
+                        if wait_text(&this, cx, page).await {
+                            this.update(cx, |this, cx| {
+                                let a = text_point(this, page, &from, false);
+                                let b = text_point(this, page, to.as_deref().unwrap_or(&from), true);
+                                match (a, b) {
+                                    (Some(a), Some(b)) => {
+                                        this.text_press(a.0, a.1, 1, false, cx);
+                                        this.text_drag((a.0 + b.0) / 2., (a.1 + b.1) / 2., cx);
+                                        this.text_drag(b.0, b.1, cx);
+                                        this.text_release(cx);
+                                    }
+                                    _ => log::warn!("dev: {from:?} / {to:?} not on page {}", page + 1),
+                                }
+                            })
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    "drag" => {
+                        let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        if n.len() == 4 {
+                            this.update(cx, |this, cx| {
+                                this.text_press(n[0], n[1], 1, false, cx);
+                                this.text_drag((n[0] + n[2]) / 2., (n[1] + n[3]) / 2., cx);
+                                this.text_drag(n[2], n[3], cx);
+                                this.text_release(cx);
+                            })
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    // Press, drag to a point (default: just past the canvas's bottom edge) and
+                    // hold there before letting go, as a reader selecting past the view does
+                    "draghold" => {
+                        let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        let (x0, y0, ms) = (n.first().copied().unwrap_or(200.), n.get(1).copied().unwrap_or(200.), n.get(2).copied().unwrap_or(1000.));
+                        this.update(cx, |this, cx| {
+                            let h = this.viewer.as_ref().map_or(600., |v| v.view_h);
+                            let (x1, y1) = (n.get(3).copied().unwrap_or(x0), n.get(4).copied().unwrap_or(h + 30.));
+                            this.text_press(x0, y0, 1, false, cx);
+                            this.text_drag((x0 + x1) / 2., (y0 + y1) / 2., cx);
+                            this.text_drag(x1, y1, cx);
+                        })
+                        .ok();
+                        cx.background_executor().timer(Duration::from_millis(ms as u64)).await;
+                        this.update(cx, |this, cx| this.text_release(cx))
+                    }
+                    "shiftclick" => {
+                        let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        this.update(cx, |this, cx| {
+                            this.text_press(n[0], n[1], 1, true, cx);
+                            this.text_release(cx);
+                        })
+                    }
+                    "click" => {
+                        let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        let clicks = n.get(2).map_or(1, |c| *c as usize);
+                        this.update(cx, |this, cx| {
+                            this.text_press(n[0], n[1], clicks, false, cx);
+                            this.text_release(cx);
+                        })
+                    }
+                    "extend" => {
+                        let (dir, n) = arg.split_once(':').map_or((arg, 1), |(d, n)| (d, n.parse().unwrap_or(1)));
+                        let dir = match dir {
+                            "left" => folio_core::select::Step::Left,
+                            "up" => folio_core::select::Step::Up,
+                            "down" => folio_core::select::Step::Down,
+                            _ => folio_core::select::Step::Right,
+                        };
+                        this.update(cx, |this, cx| {
+                            for _ in 0..n {
+                                this.extend_selection(dir, cx);
+                            }
+                        })
+                    }
+                    "selectall" => this.update(cx, |this, cx| this.select_all(cx)),
+                    "copy" => {
+                        let start = Instant::now();
+                        this.update(cx, |this, cx| {
+                            this.text.copied = None;
+                            this.copy_selection(cx)
+                        })
+                        .ok();
+                        while start.elapsed() < Duration::from_secs(30) {
+                            let done = this.update(cx, |this, _| !this.copy_pending()).unwrap_or(true);
+                            if done {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(10)).await;
+                        }
+                        this.update(cx, |this, _| {
+                            let text = this.text.copied.clone().unwrap_or_default();
+                            bench_line(format!(
+                                "{{\"kind\":\"copy\",\"chars\":{},\"lines\":{},\"ms\":{:.1}}}",
+                                text.chars().count(),
+                                text.lines().count(),
+                                start.elapsed().as_secs_f64() * 1000.
+                            ));
+                            if let Some(out) = kiln_core::env::path("FOLIO_COPY_OUT") {
+                                let _ = std::fs::write(out, text);
+                            }
+                        })
+                    }
+                    "menu" => {
+                        let (page, word) = arg.split_once(':').unwrap_or(("1", arg));
+                        let page = page.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                        if wait_text(&this, cx, page).await {
+                            let word = word.to_string();
+                            this.update(cx, |this, cx| {
+                                if let (Some(a), Some(b)) = (text_point(this, page, &word, false), text_point(this, page, &word, true)) {
+                                    let (x, y) = ((a.0 + b.0) / 2., (a.1 + b.1) / 2.);
+                                    let (ox, oy) = this.pages_origin();
+                                    this.open_menu(point(px(x as f32 + ox), px(y as f32 + oy)), x, y, cx);
+                                }
+                            })
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    "paged" => this.update(cx, |this, cx| this.set_paged(arg != "off", cx)),
+                    "spread" => this.update(cx, |this, cx| this.set_spread(folio_core::layout::Spread::parse(arg).unwrap_or_default(), cx)),
+                    "rotate" => this.update(cx, |this, cx| this.rotate(if arg == "left" { -1 } else { 1 }, cx)),
+                    "turn" => this.update(cx, |this, cx| this.step_page(arg.parse().unwrap_or(1), cx)),
+                    "present" => this.update_in(cx, |this, window, cx| {
+                        if arg == "chrome" {
+                            // Its controls stay (a picture of them)
+                            if let Some(p) = this.present.as_mut() {
+                                p.chrome_until = Instant::now() + Duration::from_secs(120);
+                            }
+                            cx.notify();
+                        } else {
+                            this.toggle_present(window, cx)
+                        }
+                    }),
+                    // The pointer on the scrollbar at a fraction of its height (the scrubber)
+                    "scrub" => this.update(cx, |this, cx| {
+                        let h = this.viewer.as_ref().map_or(0., |v| v.view_h);
+                        this.hover_bar = true;
+                        this.scrub_y = Some(arg.parse::<f64>().unwrap_or(0.5) * h);
+                        this.show_bar(cx);
+                        cx.notify();
+                    }),
+                    // The scrollbar and the page indicator stay (a picture of them)
+                    "holdbar" => this.update(cx, |this, cx| {
+                        this.bar_until = Some(Instant::now() + Duration::from_secs(120));
+                        cx.notify();
+                    }),
+                    // As if a file were dragged over the window (a picture of the highlight)
+                    "drophover" => this.update(cx, |this, cx| {
+                        this.drop_hover = arg != "off";
+                        cx.notify();
+                    }),
+                    "viewmenu" => this.update(cx, |this, cx| {
+                        this.view_menu = Some(point(px(640.), kiln_ui::px(crate::app::TOOLBAR_H + 4.)));
+                        cx.notify();
+                    }),
+                    "settings" => this.update_in(cx, |this, window, cx| this.open_settings(arg == "ai", window, cx)),
+                    "closesettings" => this.update_in(cx, |this, window, cx| this.close_settings(window, cx)),
+                    "aikey" => {
+                        let key = arg.to_string();
+                        this.update_in(cx, |this, window, cx| {
+                            this.open_settings(true, window, cx);
+                            this.settings_type_key(&key, window, cx);
+                            this.ai_connect(window, cx);
+                        })
+                        .ok();
+                        // What Settings says while it works, each message once, in order
+                        let mut said: Vec<&'static str> = Vec::new();
+                        let start = Instant::now();
+                        while start.elapsed() < Duration::from_secs(15) {
+                            let busy = this.update(cx, |this, _| this.ai.settings.as_ref().and_then(|s| s.busy)).ok().flatten();
+                            let Some(busy) = busy else { break };
+                            if said.last() != Some(&busy) {
+                                said.push(busy);
+                            }
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        this.update(cx, |this, _| {
+                            let msg = this.ai.settings.as_ref().and_then(|s| s.msg.clone());
+                            let store = this.ai.store.as_ref().map_or(String::new(), |s| s.name.clone());
+                            bench_line(format!(
+                                "{{\"kind\":\"aikey\",\"connected\":{},\"message\":{},\"busy\":{said:?},\"store\":{store:?}}}",
+                                this.ai.connected,
+                                msg.map_or("null".into(), |(m, bad)| format!("{{\"text\":{m:?},\"problem\":{bad}}}"))
+                            ));
+                        })
+                    }
+                    "disconnect" => {
+                        this.update(cx, |this, cx| this.ai_disconnect(cx)).ok();
+                        cx.background_executor().timer(Duration::from_millis(300)).await;
+                        Ok(())
+                    }
+                    "model" => this.update(cx, |this, cx| this.set_model(arg, cx)),
+                    "signin" => this.update(cx, |this, cx| {
+                        let how = match arg {
+                            "another" => crate::signin::How::Another,
+                            "allow" => crate::signin::How::AllowPlan,
+                            _ => crate::signin::How::Continue,
+                        };
+                        this.ai_sign_in(how, cx)
+                    }),
+                    "signincancel" => this.update(cx, |this, cx| this.ai_sign_in_cancel(cx)),
+                    "signinwait" | "signout" => {
+                        if name == "signout" {
+                            this.update(cx, |this, cx| this.ai_sign_out(cx)).ok();
+                        }
+                        let limit = Duration::from_secs(arg.parse().unwrap_or(30));
+                        let start = Instant::now();
+                        while start.elapsed() < limit {
+                            let busy = this.update(cx, |this, _| this.ai.chatgpt.signing_in.is_some() || this.ai.chatgpt.busy.is_some()).unwrap_or(false);
+                            if !busy {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        this.update(cx, |this, _| bench_line(this.ai_state_line()))
+                    }
+                    "signinstate" => this.update(cx, |this, _| bench_line(this.ai_state_line())),
+                    "gotit" => this.update(cx, |this, cx| this.ai_welcome_done(cx)),
+                    "provider" => this.update(cx, |this, cx| {
+                        this.ai_set_provider(if arg == "key" { crate::signin::Provider::Key } else { crate::signin::Provider::Plan }, cx)
+                    }),
+                    "planmodel" => this.update(cx, |this, cx| this.set_plan_model(arg, cx)),
+                    "keysettings" => this.update_in(cx, |this, window, cx| this.open_settings_key(window, cx)),
+                    "ask" => this.update_in(cx, |this, window, cx| this.ask_about_selection(window, cx)),
+                    "askq" => {
+                        let q = arg.to_string();
+                        this.update_in(cx, |this, window, cx| {
+                            this.ask_type(&q, window, cx);
+                            this.ask_send(window, cx);
+                        })
+                    }
+                    "askstop" => this.update(cx, |this, cx| {
+                        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64());
+                        this.ask_stop(cx);
+                        bench_line(format!("{{\"kind\":\"askstop\",\"t\":{t:.3}}}"));
+                    }),
+                    // As a click in the Ask field would
+                    "askfocus" => this.update_in(cx, |this, window, cx| {
+                        if let Some((i, _)) = &this.ai.panel.input {
+                            i.update(cx, |s, cx| s.focus(window, cx));
+                        }
+                    }),
+                    "asknew" => this.update_in(cx, |this, window, cx| this.ask_new_thread(window, cx)),
+                    "askclose" => this.update_in(cx, |this, window, cx| this.close_ask(window, cx)),
+                    "askstate" => this.update(cx, |this, _| bench_line(this.ask_state_line())),
+                    "askwait" | "askstream" => {
+                        let limit = Duration::from_secs(arg.parse().unwrap_or(30));
+                        let start = Instant::now();
+                        let first = name == "askstream";
+                        while start.elapsed() < limit {
+                            let done = this
+                                .update(cx, |this, _| {
+                                    let t = this.ai.panel.turns.last();
+                                    if first {
+                                        t.is_some_and(|t| !t.turn.answer.is_empty()) || !this.ai.running()
+                                    } else {
+                                        !this.ai.running()
+                                    }
+                                })
+                                .unwrap_or(true);
+                            if done {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(10)).await;
+                        }
+                        this.update(cx, |this, _| bench_line(this.ask_state_line()))
+                    }
+                    "askcopy" => this.update(cx, |this, cx| {
+                        let n = this.ai.panel.turns.len();
+                        if n > 0 {
+                            this.ask_copy(n - 1, cx);
+                        }
+                        let text = this.text.copied.clone().unwrap_or_default();
+                        bench_line(format!("{{\"kind\":\"copy\",\"chars\":{}}}", text.chars().count()));
+                        if let Some(out) = kiln_core::env::path("FOLIO_COPY_OUT") {
+                            let _ = std::fs::write(out, text);
+                        }
+                    }),
+                    "cite" => this.update(cx, |this, cx| {
+                        let n = arg.parse().unwrap_or(0);
+                        match this.first_citation(n) {
+                            Some(url) => this.ask_follow(&url, cx),
+                            None => log::warn!("dev: no citation {n}"),
+                        }
+                    }),
+                    "pill" => this.update(cx, |this, cx| {
+                        let shows = this.ask_pill(cx).is_some();
+                        let form = this.pill_place().filter(|_| shows).map_or("null".into(), |(_, _, k)| format!("\"{k:?}\""));
+                        bench_line(format!("{{\"kind\":\"pill\",\"visible\":{shows},\"form\":{form}}}"));
+                    }),
+                    // Real key events: xdotool sends them through the X server (XTEST) to the
+                    // focused window, as a keyboard would, so key bindings and text input are
+                    // tested the way a reader types
+                    "xtype" | "xkey" => {
+                        let mut args: Vec<String> = vec![if name == "xtype" { "type" } else { "key" }.into(), "--delay".into(), "25".into()];
+                        if name == "xtype" {
+                            args.push("--".into());
+                            args.push(arg.to_string());
+                        } else {
+                            args.extend(arg.split_whitespace().map(str::to_string));
+                        }
+                        let status = cx.background_executor().spawn(async move { std::process::Command::new("xdotool").args(&args).status() }).await;
+                        if !status.as_ref().is_ok_and(|s| s.success()) {
+                            log::warn!("dev: xdotool failed ({status:?})");
+                        }
+                        // Let the events arrive and be handled
+                        cx.background_executor().timer(Duration::from_millis(250)).await;
+                        Ok(())
+                    }
+                    // Keys dispatched to the window as if typed (no X server in between)
+                    "key" => cx.update(|window, cx| {
+                        for k in arg.split_whitespace() {
+                            // (parse wants a 'static string, as the keymap's are)
+                            let k: &'static str = Box::leak(k.to_string().into_boxed_str());
+                            match gpui_kit::Keystroke::parse(k) {
+                                Ok(ks) => {
+                                    window.dispatch_keystroke(ks, cx);
+                                }
+                                Err(e) => log::warn!("dev: bad key {k}: {e:?}"),
+                            }
+                        }
+                    }),
+                    "fields" => this.update(cx, |this, cx| bench_line(this.fields_line(cx))),
+                    "quit" => {
+                        this.update(cx, |this, _| this.save_place()).ok();
+                        cx.update(|_, cx| cx.quit()).ok();
+                        Ok(())
+                    }
+                    _ => {
+                        log::warn!("unknown dev step {step}");
+                        Ok(())
+                    }
+                };
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+async fn wait_sharp(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, limit: Duration) -> Option<f64> {
+    let start = Instant::now();
+    loop {
+        let done = this
+            // Only looks: frames come from the app itself, as they would without this step
+            .update(cx, |this, _| {
+                this.viewer.as_ref().is_some_and(|v| (v.opened && v.all_sharp() && !v.animating()) || v.error.is_some())
+            })
+            .unwrap_or(true);
+        if done {
+            return Some(start.elapsed().as_secs_f64() * 1000.);
+        }
+        if start.elapsed() > limit {
+            log::warn!("dev: not sharp after {limit:?}");
+            return None;
+        }
+        cx.background_executor().timer(Duration::from_millis(4)).await;
+    }
+}
+
+async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &str) {
+    let mut parts = arg.split(':');
+    let speed: f64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(20000.);
+    let secs: f64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(4.);
+    let ok = this.update(cx, |this, cx| {
+        let now = Instant::now();
+        let p = this.perf.borrow();
+        let pages0 = this.viewer.as_ref().map_or(0, |v| v.current_page());
+        this.dev.fling = Some(Fling {
+            speed,
+            until: now + Duration::from_secs_f64(secs),
+            last: now,
+            dropped0: p.frames.dropped_total,
+            frames0: p.frames.frames_total,
+            blank0: p.blank_frames,
+            gaps: Vec::new(),
+            pages0,
+        });
+        drop(p);
+        cx.notify();
+    });
+    if ok.is_err() {
+        return;
+    }
+    // Collect the gaps between the fling's own frames (not the idle gap before it)
+    let Ok(mut seen) = this.update(cx, |this, _| this.perf.borrow().frames.frames_total) else { return };
+    loop {
+        cx.background_executor().timer(Duration::from_millis(8)).await;
+        let Ok(done) = this.update(cx, |this, _| {
+            let p = this.perf.clone();
+            let p = p.borrow();
+            let f = this.dev.fling.as_mut().unwrap();
+            let total = p.frames.frames_total;
+            if total > seen {
+                let g = p.frames.recent();
+                let new = ((total - seen) as usize).min(g.len());
+                f.gaps.extend(g[g.len() - new..].iter().filter(|(_, animating)| *animating).map(|(gap, _)| *gap));
+                seen = total;
+            }
+            let v = this.viewer.as_ref();
+            Instant::now() >= f.until || v.is_some_and(|v| !v.opened || v.sy >= v.max_y() - 0.5)
+        }) else {
+            return;
+        };
+        if done {
+            break;
+        }
+    }
+    // Where it landed: pages already drawn sharp (the time is only swapping them in), or at
+    // least one never drawn sharp in this look (the time includes rendering it)
+    let Ok(Some((f, cached))) = this.update(cx, |this, cx| {
+        cx.notify();
+        let cached = this.viewer.as_ref().is_some_and(|v| v.all_sharp());
+        this.dev.fling.take().map(|f| (f, cached))
+    }) else {
+        return;
+    };
+    let settle = wait_sharp(this, cx, Duration::from_secs(15)).await;
+    let _ = this.update(cx, |this, _| {
+        let p = this.perf.borrow();
+        let v = this.viewer.as_ref();
+        let gaps = folio_core::perf::summarize(&f.gaps);
+        let period = p.frames.period_ms;
+        let over = f.gaps.iter().filter(|g| **g > period * 1.5).count();
+        let cpu: Vec<f32> = p.cpu.iter().rev().take((p.frames.frames_total - f.frames0) as usize).copied().collect();
+        let cpu = folio_core::perf::summarize(&cpu);
+        bench_line(format!(
+            "{{\"kind\":\"fling\",\"cpu_p50\":{:.2},\"cpu_p95\":{:.2},\"file\":{:?},\"speed\":{speed},\"secs\":{secs},\"frames\":{},\"dropped\":{},\"gaps_over_1_5x\":{over},\"gap_p50\":{:.2},\"gap_p95\":{:.2},\"gap_max\":{:.2},\"blank_frames\":{},\"pages_from\":{},\"pages_to\":{},\"settle_to_sharp_ms\":{:.1},\"landing\":\"{}\"}}",
+            cpu.p50,
+            cpu.p95,
+            v.map_or(String::new(), |v| v.title.to_string()),
+            p.frames.frames_total - f.frames0,
+            p.frames.dropped_total - f.dropped0,
+            gaps.p50,
+            gaps.p95,
+            gaps.max,
+            p.blank_frames - f.blank0,
+            f.pages0 + 1,
+            v.map_or(0, |v| v.current_page() + 1),
+            settle.unwrap_or(-1.),
+            if cached { "cached" } else { "fresh" },
+        ));
+    });
+}
+
+async fn pinch(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &str) {
+    let mut parts = arg.split(':');
+    let factor: f64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(2.);
+    let ms: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(400);
+    let ok = this.update(cx, |this, cx| {
+        let p = this.perf.borrow();
+        let (blank0, dropped0) = (p.blank_frames, p.frames.dropped_total);
+        drop(p);
+        let Some(v) = this.viewer.as_ref() else { return };
+        this.dev.pinch = Some(Pinch {
+            factor,
+            start_zoom: v.layout.zoom,
+            started: Instant::now(),
+            dur: Duration::from_millis(ms),
+            blank0,
+            dropped0,
+        });
+        cx.notify();
+    });
+    if ok.is_err() {
+        return;
+    }
+    cx.background_executor().timer(Duration::from_millis(ms + 20)).await;
+    let Ok(Some(p)) = this.update(cx, |this, cx| {
+        cx.notify();
+        this.dev.pinch.take()
+    }) else {
+        return;
+    };
+    let settle = wait_sharp(this, cx, Duration::from_secs(15)).await;
+    let _ = this.update(cx, |this, _| {
+        let perf = this.perf.borrow();
+        let zoom = this.viewer.as_ref().map_or(0., |v| v.zoom_percent());
+        bench_line(format!(
+            "{{\"kind\":\"pinch\",\"factor\":{factor},\"ms\":{ms},\"zoom_pct\":{zoom:.0},\"dropped\":{},\"blank_frames\":{},\"sharp_after_ms\":{:.1}}}",
+            perf.frames.dropped_total - p.dropped0,
+            perf.blank_frames - p.blank0,
+            settle.unwrap_or(-1.)
+        ));
+    });
+}
+
+async fn slide(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &str) {
+    let Ok((frames0, dropped0, blank0)) = this.update(cx, |this, cx| {
+        let p = this.perf.borrow();
+        let base = (p.frames.frames_total, p.frames.dropped_total, p.blank_frames);
+        drop(p);
+        match crate::panels::Panel::parse(arg) {
+            Some(panel) => this.sidebar.show(Some(panel), true),
+            None => this.sidebar.set_open(false, true),
+        }
+        cx.notify();
+        base
+    }) else {
+        return;
+    };
+    let mut gaps: Vec<f32> = Vec::new();
+    let mut seen = frames0;
+    loop {
+        cx.background_executor().timer(Duration::from_millis(8)).await;
+        let Ok(done) = this.update(cx, |this, _| {
+            let p = this.perf.borrow();
+            let total = p.frames.frames_total;
+            if total > seen {
+                let g = p.frames.recent();
+                let new = ((total - seen) as usize).min(g.len());
+                gaps.extend(g[g.len() - new..].iter().filter(|(_, animating)| *animating).map(|(gap, _)| *gap));
+                seen = total;
+            }
+            !this.sidebar.animating()
+        }) else {
+            return;
+        };
+        if done {
+            break;
+        }
+    }
+    let settle = wait_sharp(this, cx, Duration::from_secs(15)).await;
+    let _ = this.update(cx, |this, _| {
+        let p = this.perf.borrow();
+        let g = folio_core::perf::summarize(&gaps);
+        bench_line(format!(
+            "{{\"kind\":\"slide\",\"panel\":{arg:?},\"file\":{:?},\"frames\":{},\"dropped\":{},\"gap_p95\":{:.2},\"gap_max\":{:.2},\"blank_frames\":{},\"sharp_after_ms\":{:.1}}}",
+            this.viewer.as_ref().map_or(String::new(), |v| v.title.to_string()),
+            p.frames.frames_total - frames0,
+            p.frames.dropped_total - dropped0,
+            g.p95,
+            g.max,
+            p.blank_frames - blank0,
+            settle.unwrap_or(-1.)
+        ));
+    });
+}
+
+/// One of M5's animations, timed: `motion:zoomin|zoomout|fitpage|fitwidth|travel:<page>|turn|
+/// back`. Frames are counted from the action until it has stopped moving and its fades are
+/// done (FADE after the last movement), then a `kind: "motion"` line.
+async fn motion(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &str) {
+    let what = arg.to_string();
+    let Ok((frames0, dropped0, blank0)) = this.update(cx, |this, cx| {
+        let p = this.perf.borrow();
+        let base = (p.frames.frames_total, p.frames.dropped_total, p.blank_frames);
+        drop(p);
+        let (name, n) = what.split_once(':').unwrap_or((what.as_str(), ""));
+        match name {
+            "zoomin" | "zoomout" => this.with_viewer(cx, |v| v.zoom_step(name == "zoomin")),
+            "fitpage" => this.with_viewer(cx, |v| v.set_mode(crate::viewer::ZoomMode::FitPage)),
+            "fitwidth" => this.with_viewer(cx, |v| v.set_mode(crate::viewer::ZoomMode::FitWidth)),
+            "travel" => {
+                let page = n.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                this.with_viewer(cx, |v| v.go_to_page_remembering(page));
+            }
+            "turn" => this.step_page(1, cx),
+            "back" => this.go_back(true, cx),
+            _ => log::warn!("dev: no motion {what}"),
+        }
+        cx.notify();
+        base
+    }) else {
+        return;
+    };
+    let t0 = Instant::now();
+    let mut still_since: Option<Instant> = None;
+    let mut gaps: Vec<f32> = Vec::new();
+    let mut seen = frames0;
+    while t0.elapsed() < Duration::from_secs(5) {
+        cx.background_executor().timer(Duration::from_millis(8)).await;
+        let Ok(moving) = this.update(cx, |this, _| {
+            let p = this.perf.borrow();
+            let total = p.frames.frames_total;
+            if total > seen {
+                let g = p.frames.recent();
+                let new = ((total - seen) as usize).min(g.len());
+                // Only frames drawn while something moved (not the idle wait after)
+                gaps.extend(g[g.len() - new..].iter().filter(|(_, animating)| *animating).map(|(gap, _)| *gap));
+                seen = total;
+            }
+            this.viewer.as_ref().is_some_and(|v| v.animating())
+        }) else {
+            return;
+        };
+        if moving {
+            still_since = None;
+        } else if still_since.get_or_insert_with(Instant::now).elapsed() > crate::viewer::FADE + Duration::from_millis(60) {
+            break;
+        }
+    }
+    let ms = t0.elapsed().as_secs_f64() * 1000.;
+    let _ = this.update(cx, |this, _| {
+        let p = this.perf.borrow();
+        let g = folio_core::perf::summarize(&gaps);
+        bench_line(format!(
+            "{{\"kind\":\"motion\",\"what\":{arg:?},\"ms\":{ms:.0},\"frames\":{},\"dropped\":{},\"gap_p95\":{:.2},\"gap_max\":{:.2},\"blank_frames\":{}}}",
+            p.frames.frames_total - frames0,
+            p.frames.dropped_total - dropped0,
+            g.p95,
+            g.max,
+            p.blank_frames - blank0,
+        ));
+    });
+}
+
+/// Wait (up to 5 s) for a page's text, asking for it
+async fn wait_text(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, page: usize) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        let here = this
+            .update(cx, |this, _| {
+                let Some(v) = this.viewer.as_mut() else { return true };
+                if v.text(page).is_some() {
+                    return true;
+                }
+                v.want_text(page);
+                v.pump(&mut this.engine);
+                false
+            })
+            .unwrap_or(true);
+        if here {
+            return true;
+        }
+        cx.background_executor().timer(Duration::from_millis(10)).await;
+    }
+    log::warn!("dev: no text for page {} after 5 s", page + 1);
+    false
+}
+
+/// Where on the canvas the text `needle` on `page` starts (or ends): the middle of its first
+/// (or last) character's left (or right) edge
+fn text_point(this: &FolioApp, page: usize, needle: &str, end: bool) -> Option<(f64, f64)> {
+    let v = this.viewer.as_ref()?;
+    let t = v.text(page)?;
+    let s = t.text.find(needle)?;
+    let (a, b) = t.chars_of(s, s + needle.len());
+    let c = t.chars.get(if end { b.checked_sub(1)? } else { a })?;
+    let x = if end { c.r[2] - 0.5 } else { c.r[0] + 0.5 };
+    let y = (c.r[1] + c.r[3]) / 2.;
+    let r = v.frac_on_canvas(page, [x / t.w, y / t.h, x / t.w, y / t.h]);
+    Some((r.x, r.y))
+}
+
+/// Find's state as a bench line
+fn find_line(this: &FolioApp) {
+    let (Some(f), Some(v)) = (this.find.as_ref(), this.viewer.as_ref()) else { return };
+    bench_line(format!(
+        "{{\"kind\":\"find\",\"file\":{:?},\"query\":{:?},\"matches\":{},\"current\":{},\"pages\":{},\"pages_searched\":{},\"indexed\":{},\"index_ms\":{},\"first_match_ms\":{},\"first_shown_ms\":{},\"all_searched_ms\":{}}}",
+        v.title.to_string(),
+        f.input_text.clone(),
+        f.total,
+        f.ordinal().unwrap_or(0),
+        v.pages,
+        f.searched,
+        v.index.done,
+        v.index.finished_ms.map_or("null".into(), |m| format!("{m:.0}")),
+        f.first_ms.map_or("null".into(), |m| format!("{m:.1}")),
+        f.shown_ms.map_or("null".into(), |m| format!("{m:.1}")),
+        f.done_ms.map_or("null".into(), |m| format!("{m:.0}")),
+    ));
+}

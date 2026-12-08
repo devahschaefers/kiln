@@ -1,0 +1,49 @@
+//! What a render worker needs from a PDF engine. pdfium implements it today ([`crate::pdfium`]);
+//! another engine (hayro, once it has a text API) can replace it without touching the pool,
+//! the protocol or the app.
+
+use crate::protocol::{Link, OpenError, OutlineItem, RenderSpec};
+use crate::text::PageText;
+
+/// Where a render goes: BGRA, `stride` bytes per row
+pub struct Target {
+    pub ptr: *mut u8,
+    pub w: u32,
+    pub h: u32,
+    pub stride: u32,
+}
+
+/// How a render ended
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    Cancelled,
+}
+
+pub trait PdfBackend {
+    fn open(&self, path: &str) -> Result<Box<dyn PdfDocument>, (OpenError, String)>;
+}
+
+pub trait PdfDocument {
+    fn page_count(&self) -> u32;
+    /// The title the document gives itself (its metadata), tidied; empty if none or useless
+    fn title(&self) -> String {
+        String::new()
+    }
+    /// Width and height in points, rotation applied
+    fn page_size(&self, page: u32) -> Option<(f32, f32)>;
+    /// Draw `spec` into `target` (already the region's size), on white. `cancelled` is polled
+    /// while drawing; once it says yes the render stops and returns [`Outcome::Cancelled`].
+    fn render(&mut self, spec: &RenderSpec, target: &Target, cancelled: &dyn Fn() -> bool) -> Result<Outcome, String>;
+    /// Read the outline (bookmarks), depth first, at most `budget` bytes of titles, for up to
+    /// `slice`: the whole outline once it's read, else `None` and the next call carries on (a
+    /// big outline takes a second or more; the worker renders and answers cancels in between)
+    fn outline_step(&mut self, budget: usize, slice: std::time::Duration) -> Option<Vec<OutlineItem>>;
+    /// The links on `page`
+    fn links(&mut self, page: u32) -> Vec<Link>;
+    /// The text on `page`, laid out for reading (empty for a scanned page)
+    fn text(&mut self, page: u32) -> PageText;
+    /// The characters on `page` as drawn (at most `MAX_CHARS` of them, and how many more there
+    /// were), with the page's size: what `text` is laid out from
+    fn glyphs(&mut self, page: u32) -> Option<(f32, f32, Vec<crate::text::Glyph>, u32)>;
+}

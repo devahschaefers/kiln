@@ -1,0 +1,141 @@
+#!/bin/bash
+# Build Folio.app (macOS), install it and launch it. Run it again after a change: it quits the
+# installed copy only once the new build is ready.
+#
+#   script/app            release build, installed in /Applications (~/Applications when that
+#                         isn't writable)
+#   script/app --no-open  install without launching
+#   script/app --to DIR   install somewhere else
+#
+# pdfium goes in Contents/Frameworks (script/fetch-pdfium first). Signing: an "Apple
+# Development" certificate in your keychain when there is one (or FOLIO_SIGN_IDENTITY), so macOS
+# remembers "Always Allow" for Folio's Keychain items (the API key, the ChatGPT sign-in) across
+# rebuilds; an ad-hoc signed build is a new app to the Keychain each time and asks again.
+# (Written for bash 3.2, which macOS ships.)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[[ "$(uname)" == Darwin ]] || { echo "script/app builds the macOS app; on Linux run cargo run --release -p folio" >&2; exit 1; }
+
+open_after=1
+dest=/Applications
+while (($#)); do
+    case "$1" in
+        --no-open) open_after=0 ;;
+        --to) dest="$2"; shift ;;
+        -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "unknown option $1 (see script/app --help)" >&2; exit 1 ;;
+    esac
+    shift
+done
+if [[ "$dest" == /Applications && ! -w /Applications ]]; then
+    dest="$HOME/Applications"
+fi
+mkdir -p "$dest"
+dest=$(cd "$dest" && pwd -P)
+
+lib=vendor/pdfium/lib/libpdfium.dylib
+if [[ ! -f $lib ]]; then
+    echo "==> fetch pdfium"
+    script/fetch-pdfium
+fi
+
+echo "==> cargo build (release)"
+cargo build -p folio --release
+
+target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+app="$target_dir/release/Folio.app"
+version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+build=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+bundle_id=dev.kiln.Folio
+
+echo "==> bundle"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
+cp "$target_dir/release/folio" "$app/Contents/MacOS/folio"
+cp "$lib" "$app/Contents/Frameworks/libpdfium.dylib"
+cat >"$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Folio</string>
+	<key>CFBundleExecutable</key>
+	<string>folio</string>
+	<key>CFBundleIdentifier</key>
+	<string>$bundle_id</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Folio</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$version</string>
+	<key>CFBundleVersion</key>
+	<string>$build</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>PDF Document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+</dict>
+</plist>
+PLIST
+printf 'APPL????' >"$app/Contents/PkgInfo"
+
+identity="${FOLIO_SIGN_IDENTITY:-}"
+if [[ -z "$identity" ]]; then
+    identity=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)
+fi
+sign=${identity:--}
+if [[ -n "$identity" ]]; then echo "==> sign ($identity)"; else echo "==> sign (ad hoc: the Keychain asks for Folio's items again after each rebuild)"; fi
+# The library first, then the app around it
+codesign --force --sign "$sign" "$app/Contents/Frameworks/libpdfium.dylib"
+codesign --force --sign "$sign" --identifier "$bundle_id" "$app"
+
+installed="$dest/Folio.app"
+running() { pgrep -f "^$installed/Contents/MacOS/folio" >/dev/null; }
+if running; then
+    echo "==> quit the running Folio"
+    osascript -e "tell application id \"$bundle_id\" to quit" >/dev/null 2>&1 || true
+    for _ in $(seq 1 50); do
+        running || break
+        sleep 0.2
+    done
+    if running; then
+        echo "Folio didn't quit in 10 s; quit it, then run script/app again. The new build is at $app" >&2
+        exit 1
+    fi
+fi
+
+echo "==> install to $installed"
+rm -rf "$installed.new"
+ditto "$app" "$installed.new"
+rm -rf "$installed"
+mv "$installed.new" "$installed"
+
+if ((open_after)); then
+    open "$installed"
+fi

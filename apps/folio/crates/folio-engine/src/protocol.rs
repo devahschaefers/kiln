@@ -1,0 +1,771 @@
+//! The messages between the app and a render worker, and their wire format.
+//!
+//! Every message is one frame: a little-endian `u32` body length, then the body: a tag byte and
+//! the fields in order (integers little-endian, floats as their bits, strings as a `u32` length
+//! and UTF-8 bytes). Bitmaps never travel here: a worker renders into a slot of the shared arena
+//! (see [`crate::shm`]) and says which one in [`FromWorker::Rendered`].
+
+use crate::text::{from_grid, to_grid, PageText, TChar, TLine};
+use std::io::{self, Read, Write};
+
+/// A document as the app numbers it (each open gets a new one)
+pub type DocId = u32;
+/// A render request; unique for the life of the app, so a late reply can't be taken for another
+pub type ReqId = u64;
+
+/// The largest frame either side accepts (a sizes reply for 4096 pages is 32 KB)
+pub const MAX_FRAME: usize = 4 << 20;
+
+/// Which part of a page to render. The page is drawn at `page_w` x `page_h` device pixels
+/// (its whole box, rotation applied); `Full` returns all of it, `Tile` the rectangle at
+/// (`x`, `y`) of that raster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Region {
+    Full,
+    Tile { x: i32, y: i32, w: u32, h: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RenderSpec {
+    pub page: u32,
+    pub page_w: u32,
+    pub page_h: u32,
+    pub region: Region,
+    /// Night mode's look (see [`crate::look`]) instead of the page as it is
+    pub night: bool,
+    /// Quarter turns clockwise (0–3); `page_w` and `page_h` are the turned page's
+    pub rotation: u8,
+}
+
+impl RenderSpec {
+    /// The bitmap's size in pixels
+    pub fn out_size(&self) -> (u32, u32) {
+        match self.region {
+            Region::Full => (self.page_w, self.page_h),
+            Region::Tile { w, h, .. } => (w, h),
+        }
+    }
+
+    pub fn out_bytes(&self) -> usize {
+        let (w, h) = self.out_size();
+        w as usize * h as usize * 4
+    }
+}
+
+/// App to worker
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToWorker {
+    /// Open `path` as `doc` (a worker keeps every document it has open until `Close`)
+    Open { doc: DocId, path: std::path::PathBuf },
+    Close { doc: DocId },
+    /// Report the sizes of pages `start..end`, in chunks
+    Sizes { doc: DocId, start: u32, end: u32 },
+    Render { id: ReqId, doc: DocId, spec: RenderSpec },
+    /// Render the first page whole at the width that fits a view `view_w` logical px wide with
+    /// `pad` on each side, at `scale` device px per logical px (see [`fit_first`]); sent with
+    /// the Open, before the app knows the page's size. Skipped (Cancelled) above `max_px`.
+    RenderFit { id: ReqId, doc: DocId, view_w: f32, pad: f32, scale: f32, max_px: u32 },
+    /// Drop the request if it hasn't started (a running one is stopped through the control block)
+    Cancel { id: ReqId },
+    /// Give back the arena's unused memory
+    Trim,
+    Shutdown,
+    /// Report the document's outline (bookmarks)
+    Outline { doc: DocId },
+    /// Report the links on a page
+    Links { doc: DocId, page: u32 },
+    /// Report a page's text with its characters' boxes (after any renders waiting)
+    Text { doc: DocId, page: u32 },
+    /// Report the text alone of pages `start..end`, one at a time when there's nothing else to
+    /// do (the background index find searches)
+    Index { doc: DocId, start: u32, end: u32 },
+}
+
+/// A place in the document: a page, and how far down it (a fraction of its height from the
+/// top) if the destination says
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dest {
+    pub page: u32,
+    pub y: Option<f32>,
+}
+
+/// One outline entry, depth first: `level` 0 is the top
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineItem {
+    pub level: u16,
+    pub title: String,
+    pub dest: Option<Dest>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkTarget {
+    Page(Dest),
+    Uri(String),
+}
+
+/// A link on a page: its rectangle as fractions of the page (top-left origin, rotation
+/// applied: x0, y0, x1, y1) and where it goes
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub rect: [f32; 4],
+    pub target: LinkTarget,
+}
+
+/// The most an outline message carries (an outline bigger than a frame is cut short)
+pub const OUTLINE_BYTES: usize = 3 << 20;
+
+/// Zoom limits (logical px per point); the layout uses the same
+pub const MIN_ZOOM: f64 = 0.05;
+pub const MAX_ZOOM: f64 = 64.;
+
+/// A page `page` points big drawn at fit width in a view `view_w` logical px wide with `pad`
+/// each side, in device px at `scale`: the layout's own arithmetic for the first page (only
+/// page sizes known so far are the first page's), so a [`ToWorker::RenderFit`] render is exactly
+/// what the planner asks for once the window is up.
+pub fn fit_first(page: (f32, f32), view_w: f64, pad: f64, scale: f64) -> (u32, u32) {
+    let (w, h) = (f64::from(page.0), f64::from(page.1));
+    let zoom = ((view_w - 2. * pad) / w.max(1.)).clamp(MIN_ZOOM, MAX_ZOOM);
+    (((w * zoom * scale).round() as u32).max(1), ((h * zoom * scale).round() as u32).max(1))
+}
+
+/// Why a document didn't open (pdfium's error codes, named)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    NotFound,
+    NotPdf,
+    Password,
+    Security,
+    Other,
+}
+
+impl OpenError {
+    fn code(self) -> u8 {
+        match self {
+            OpenError::NotFound => 1,
+            OpenError::NotPdf => 2,
+            OpenError::Password => 3,
+            OpenError::Security => 4,
+            OpenError::Other => 5,
+        }
+    }
+
+    fn from_code(c: u8) -> Self {
+        match c {
+            1 => OpenError::NotFound,
+            2 => OpenError::NotPdf,
+            3 => OpenError::Password,
+            4 => OpenError::Security,
+            _ => OpenError::Other,
+        }
+    }
+}
+
+/// Worker to app
+#[derive(Clone, Debug, PartialEq)]
+pub enum FromWorker {
+    /// The library is loaded; ready for work
+    Ready { pid: u32, init_ms: f32 },
+    /// `pages` pages; `first` is page 0's size in points
+    Opened { doc: DocId, pages: u32, first: (f32, f32), open_ms: f32, title: String },
+    OpenFailed { doc: DocId, error: OpenError, message: String },
+    /// Sizes in points of pages `start..start + sizes.len()` (0 x 0: unknown)
+    Sizes { doc: DocId, start: u32, sizes: Vec<(f32, f32)> },
+    /// The bitmap is in arena slot `slot`, `w` x `h` BGRA, rows `w * 4` bytes apart
+    Rendered { id: ReqId, slot: u8, w: u32, h: u32, ms: f32 },
+    Failed { id: ReqId, message: String },
+    Cancelled { id: ReqId },
+    Outline { doc: DocId, items: Vec<OutlineItem> },
+    Links { doc: DocId, page: u32, links: Vec<Link> },
+    Text { doc: DocId, page: u32, text: Box<PageText> },
+    /// A page's text for the index (what [`PageText::text`] would be)
+    PageString { doc: DocId, page: u32, text: String },
+}
+
+// --- encoding -------------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Enc(Vec<u8>);
+
+impl Enc {
+    fn u8(&mut self, v: u8) -> &mut Self {
+        self.0.push(v);
+        self
+    }
+    fn u16(&mut self, v: u16) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn u32(&mut self, v: u32) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn i32(&mut self, v: i32) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn u64(&mut self, v: u64) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn f32(&mut self, v: f32) -> &mut Self {
+        self.u32(v.to_bits())
+    }
+    fn str(&mut self, s: &str) -> &mut Self {
+        self.bytes(s.as_bytes())
+    }
+    fn bytes(&mut self, b: &[u8]) -> &mut Self {
+        self.u32(b.len() as u32);
+        self.0.extend_from_slice(b);
+        self
+    }
+    fn dest(&mut self, d: &Option<Dest>) -> &mut Self {
+        match d {
+            None => self.u8(0),
+            Some(Dest { page, y: None }) => self.u8(1).u32(*page),
+            Some(Dest { page, y: Some(y) }) => self.u8(2).u32(*page).f32(*y),
+        }
+    }
+    fn page_text(&mut self, t: &PageText) -> &mut Self {
+        // Boxes as 16-bit fractions of the page (PageText keeps them on that grid), offsets as
+        // varint steps: ~14 bytes a character, so MAX_CHARS fit a frame
+        let (w, h) = (t.w, t.h);
+        let q = |e: &mut Self, r: &[f32; 4]| {
+            e.u16(to_grid(r[0], w)).u16(to_grid(r[1], h)).u16(to_grid(r[2], w)).u16(to_grid(r[3], h));
+        };
+        self.f32(w).f32(h).u32(t.clipped).u32(t.chars.len() as u32);
+        for c in &t.chars {
+            self.u32(c.c as u32);
+            q(self, &c.r);
+            self.u8(c.len);
+        }
+        self.u32(t.lines.len() as u32);
+        for l in &t.lines {
+            self.u32(l.start).u32(l.end);
+            q(self, &l.r);
+            self.u8(u8::from(l.vertical));
+        }
+        let mut prev = 0;
+        for &o in &t.offs {
+            self.varint(o.wrapping_sub(prev));
+            prev = o;
+        }
+        self.str(&t.text)
+    }
+    fn varint(&mut self, mut v: u32) -> &mut Self {
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                self.0.push(b);
+                return self;
+            }
+            self.0.push(b | 0x80);
+        }
+    }
+    fn spec(&mut self, s: &RenderSpec) -> &mut Self {
+        self.u32(s.page).u32(s.page_w).u32(s.page_h);
+        match s.region {
+            Region::Full => self.u8(0),
+            Region::Tile { x, y, w, h } => self.u8(1).i32(x).i32(y).u32(w).u32(h),
+        };
+        self.u8(u8::from(s.night)).u8(s.rotation)
+    }
+}
+
+/// A path from its bytes (Unix paths are bytes, not necessarily UTF-8)
+fn path_of(b: &[u8]) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b))
+}
+
+struct Dec<'a> {
+    buf: &'a [u8],
+}
+
+fn short() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "truncated message")
+}
+
+impl<'a> Dec<'a> {
+    fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
+        if self.buf.len() < n {
+            return Err(short());
+        }
+        let (a, b) = self.buf.split_at(n);
+        self.buf = b;
+        Ok(a)
+    }
+    fn u8(&mut self) -> io::Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> io::Result<u16> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    fn u32(&mut self) -> io::Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn i32(&mut self) -> io::Result<i32> {
+        Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> io::Result<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn f32(&mut self) -> io::Result<f32> {
+        Ok(f32::from_bits(self.u32()?))
+    }
+    fn str(&mut self) -> io::Result<String> {
+        let b = self.bytes()?;
+        String::from_utf8(b.to_vec()).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad utf-8"))
+    }
+    fn bytes(&mut self) -> io::Result<&'a [u8]> {
+        let n = self.u32()? as usize;
+        self.take(n)
+    }
+    fn dest(&mut self) -> io::Result<Option<Dest>> {
+        Ok(match self.u8()? {
+            0 => None,
+            1 => Some(Dest { page: self.u32()?, y: None }),
+            2 => Some(Dest { page: self.u32()?, y: Some(self.f32()?) }),
+            t => return Err(bad_tag(t)),
+        })
+    }
+    /// A count of items each at least `min` bytes long, checked against what's left
+    fn varint(&mut self) -> io::Result<u32> {
+        let mut v = 0u32;
+        for shift in (0..35).step_by(7) {
+            let b = self.u8()?;
+            v |= u32::from(b & 0x7f).checked_shl(shift).unwrap_or(0);
+            if b & 0x80 == 0 {
+                return Ok(v);
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::InvalidData, "bad varint"))
+    }
+    fn count(&mut self, min: usize) -> io::Result<usize> {
+        let n = self.u32()? as usize;
+        if n.saturating_mul(min) > self.buf.len() {
+            return Err(short());
+        }
+        Ok(n)
+    }
+    fn page_text(&mut self) -> io::Result<PageText> {
+        let (w, h) = (self.f32()?, self.f32()?);
+        let clipped = self.u32()?;
+        let q = |d: &mut Self| -> io::Result<[f32; 4]> {
+            Ok([from_grid(d.u16()?, w), from_grid(d.u16()?, h), from_grid(d.u16()?, w), from_grid(d.u16()?, h)])
+        };
+        let n = self.count(4 + 8 + 1 + 1)?;
+        let mut chars = Vec::with_capacity(n);
+        for _ in 0..n {
+            let c = char::from_u32(self.u32()?).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad char"))?;
+            chars.push(TChar { c, r: q(self)?, len: self.u8()? });
+        }
+        let nl = self.count(17)?;
+        let mut lines = Vec::with_capacity(nl);
+        for _ in 0..nl {
+            let (start, end) = (self.u32()?, self.u32()?);
+            if start > end || end as usize > n {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "bad line"));
+            }
+            lines.push(TLine { start, end, r: q(self)?, vertical: self.u8()? != 0 });
+        }
+        let mut offs = Vec::with_capacity(n + 1);
+        let mut at = 0u32;
+        for _ in 0..=n {
+            at = at.checked_add(self.varint()?).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad offset"))?;
+            offs.push(at);
+        }
+        let text = self.str()?;
+        // Every offset must be a character boundary inside the text, in order
+        let ok = offs.windows(2).all(|w| w[0] <= w[1])
+            && offs.last().is_some_and(|&o| o as usize == text.len())
+            && offs.iter().zip(chars.iter().map(|c| c.len as usize).chain([0])).all(|(&o, l)| {
+                text.is_char_boundary(o as usize) && text.is_char_boundary((o as usize + l).min(text.len()))
+            });
+        if !ok {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad text offsets"));
+        }
+        Ok(PageText { w, h, chars, lines, text, offs, clipped })
+    }
+    fn spec(&mut self) -> io::Result<RenderSpec> {
+        let (page, page_w, page_h) = (self.u32()?, self.u32()?, self.u32()?);
+        let region = match self.u8()? {
+            0 => Region::Full,
+            1 => Region::Tile { x: self.i32()?, y: self.i32()?, w: self.u32()?, h: self.u32()? },
+            t => return Err(bad_tag(t)),
+        };
+        let night = self.u8()? != 0;
+        let rotation = self.u8()? % 4;
+        Ok(RenderSpec { page, page_w, page_h, region, night, rotation })
+    }
+    fn end(&self) -> io::Result<()> {
+        if self.buf.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "trailing bytes"))
+        }
+    }
+}
+
+fn bad_tag(t: u8) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("unknown tag {t}"))
+}
+
+/// A message that can go over the socket
+pub trait Message: Sized {
+    fn encode_body(&self) -> Vec<u8>;
+    fn decode_body(body: &[u8]) -> io::Result<Self>;
+
+    /// The whole frame: length, then body
+    fn encode(&self) -> Vec<u8> {
+        let body = self.encode_body();
+        let mut out = Vec::with_capacity(body.len() + 4);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
+    fn write_to(&self, w: &mut impl Write) -> io::Result<()> {
+        w.write_all(&self.encode())
+    }
+
+    /// Read one frame, blocking. `Ok(None)` at a clean end of stream.
+    fn read_from(r: &mut impl Read) -> io::Result<Option<Self>> {
+        let mut len = [0u8; 4];
+        match r.read_exact(&mut len) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        let n = u32::from_le_bytes(len) as usize;
+        if n > MAX_FRAME {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("frame of {n} bytes")));
+        }
+        let mut body = vec![0u8; n];
+        r.read_exact(&mut body)?;
+        Self::decode_body(&body).map(Some)
+    }
+}
+
+impl Message for ToWorker {
+    fn encode_body(&self) -> Vec<u8> {
+        let mut e = Enc::default();
+        match self {
+            ToWorker::Open { doc, path } => e.u8(1).u32(*doc).bytes(path.as_os_str().as_encoded_bytes()),
+            ToWorker::Close { doc } => e.u8(2).u32(*doc),
+            ToWorker::Sizes { doc, start, end } => e.u8(3).u32(*doc).u32(*start).u32(*end),
+            ToWorker::Render { id, doc, spec } => e.u8(4).u64(*id).u32(*doc).spec(spec),
+            ToWorker::Cancel { id } => e.u8(5).u64(*id),
+            ToWorker::Trim => e.u8(6),
+            ToWorker::Shutdown => e.u8(7),
+            ToWorker::RenderFit { id, doc, view_w, pad, scale, max_px } => {
+                e.u8(8).u64(*id).u32(*doc).f32(*view_w).f32(*pad).f32(*scale).u32(*max_px)
+            }
+            ToWorker::Outline { doc } => e.u8(9).u32(*doc),
+            ToWorker::Links { doc, page } => e.u8(10).u32(*doc).u32(*page),
+            ToWorker::Text { doc, page } => e.u8(11).u32(*doc).u32(*page),
+            ToWorker::Index { doc, start, end } => e.u8(12).u32(*doc).u32(*start).u32(*end),
+        };
+        e.0
+    }
+
+    fn decode_body(body: &[u8]) -> io::Result<Self> {
+        let mut d = Dec { buf: body };
+        let m = match d.u8()? {
+            1 => ToWorker::Open { doc: d.u32()?, path: path_of(d.bytes()?) },
+            2 => ToWorker::Close { doc: d.u32()? },
+            3 => ToWorker::Sizes { doc: d.u32()?, start: d.u32()?, end: d.u32()? },
+            4 => ToWorker::Render { id: d.u64()?, doc: d.u32()?, spec: d.spec()? },
+            5 => ToWorker::Cancel { id: d.u64()? },
+            6 => ToWorker::Trim,
+            7 => ToWorker::Shutdown,
+            8 => ToWorker::RenderFit {
+                id: d.u64()?,
+                doc: d.u32()?,
+                view_w: d.f32()?,
+                pad: d.f32()?,
+                scale: d.f32()?,
+                max_px: d.u32()?,
+            },
+            9 => ToWorker::Outline { doc: d.u32()? },
+            10 => ToWorker::Links { doc: d.u32()?, page: d.u32()? },
+            11 => ToWorker::Text { doc: d.u32()?, page: d.u32()? },
+            12 => ToWorker::Index { doc: d.u32()?, start: d.u32()?, end: d.u32()? },
+            t => return Err(bad_tag(t)),
+        };
+        d.end()?;
+        Ok(m)
+    }
+}
+
+impl Message for FromWorker {
+    fn encode_body(&self) -> Vec<u8> {
+        let mut e = Enc::default();
+        match self {
+            FromWorker::Ready { pid, init_ms } => e.u8(1).u32(*pid).f32(*init_ms),
+            FromWorker::Opened { doc, pages, first, open_ms, title } => {
+                e.u8(2).u32(*doc).u32(*pages).f32(first.0).f32(first.1).f32(*open_ms).str(title)
+            }
+            FromWorker::OpenFailed { doc, error, message } => e.u8(3).u32(*doc).u8(error.code()).str(message),
+            FromWorker::Sizes { doc, start, sizes } => {
+                e.u8(4).u32(*doc).u32(*start).u32(sizes.len() as u32);
+                for (w, h) in sizes {
+                    e.f32(*w).f32(*h);
+                }
+                &mut e
+            }
+            FromWorker::Rendered { id, slot, w, h, ms } => e.u8(5).u64(*id).u8(*slot).u32(*w).u32(*h).f32(*ms),
+            FromWorker::Failed { id, message } => e.u8(6).u64(*id).str(message),
+            FromWorker::Cancelled { id } => e.u8(7).u64(*id),
+            FromWorker::Outline { doc, items } => {
+                e.u8(8).u32(*doc).u32(items.len() as u32);
+                for it in items {
+                    e.u16(it.level).str(&it.title).dest(&it.dest);
+                }
+                &mut e
+            }
+            FromWorker::Links { doc, page, links } => {
+                e.u8(9).u32(*doc).u32(*page).u32(links.len() as u32);
+                for l in links {
+                    for v in l.rect {
+                        e.f32(v);
+                    }
+                    match &l.target {
+                        LinkTarget::Page(d) => e.u8(0).dest(&Some(*d)),
+                        LinkTarget::Uri(u) => e.u8(1).str(u),
+                    };
+                }
+                &mut e
+            }
+            FromWorker::Text { doc, page, text } => e.u8(10).u32(*doc).u32(*page).page_text(text),
+            FromWorker::PageString { doc, page, text } => e.u8(11).u32(*doc).u32(*page).str(text),
+        };
+        e.0
+    }
+
+    fn decode_body(body: &[u8]) -> io::Result<Self> {
+        let mut d = Dec { buf: body };
+        let m = match d.u8()? {
+            1 => FromWorker::Ready { pid: d.u32()?, init_ms: d.f32()? },
+            2 => FromWorker::Opened { doc: d.u32()?, pages: d.u32()?, first: (d.f32()?, d.f32()?), open_ms: d.f32()?, title: d.str()? },
+            3 => FromWorker::OpenFailed { doc: d.u32()?, error: OpenError::from_code(d.u8()?), message: d.str()? },
+            4 => {
+                let doc = d.u32()?;
+                let start = d.u32()?;
+                let n = d.u32()? as usize;
+                if n > MAX_FRAME / 8 {
+                    return Err(short());
+                }
+                let mut sizes = Vec::with_capacity(n);
+                for _ in 0..n {
+                    sizes.push((d.f32()?, d.f32()?));
+                }
+                FromWorker::Sizes { doc, start, sizes }
+            }
+            5 => FromWorker::Rendered { id: d.u64()?, slot: d.u8()?, w: d.u32()?, h: d.u32()?, ms: d.f32()? },
+            6 => FromWorker::Failed { id: d.u64()?, message: d.str()? },
+            7 => FromWorker::Cancelled { id: d.u64()? },
+            8 => {
+                let doc = d.u32()?;
+                let n = d.count(7)?;
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    items.push(OutlineItem { level: d.u16()?, title: d.str()?, dest: d.dest()? });
+                }
+                FromWorker::Outline { doc, items }
+            }
+            9 => {
+                let doc = d.u32()?;
+                let page = d.u32()?;
+                let n = d.count(17)?;
+                let mut links = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let rect = [d.f32()?, d.f32()?, d.f32()?, d.f32()?];
+                    let target = match d.u8()? {
+                        0 => LinkTarget::Page(d.dest()?.ok_or_else(short)?),
+                        1 => LinkTarget::Uri(d.str()?),
+                        t => return Err(bad_tag(t)),
+                    };
+                    links.push(Link { rect, target });
+                }
+                FromWorker::Links { doc, page, links }
+            }
+            10 => FromWorker::Text { doc: d.u32()?, page: d.u32()?, text: Box::new(d.page_text()?) },
+            11 => FromWorker::PageString { doc: d.u32()?, page: d.u32()?, text: d.str()? },
+            t => return Err(bad_tag(t)),
+        };
+        d.end()?;
+        Ok(m)
+    }
+}
+
+/// Frames from a byte stream that may arrive in pieces: feed bytes in, take whole messages out
+#[derive(Default)]
+pub struct FrameBuf {
+    buf: Vec<u8>,
+}
+
+impl FrameBuf {
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// The next whole message, if one has arrived
+    pub fn next_message<M: Message>(&mut self) -> io::Result<Option<M>> {
+        if self.buf.len() < 4 {
+            return Ok(None);
+        }
+        let n = u32::from_le_bytes(self.buf[..4].try_into().unwrap()) as usize;
+        if n > MAX_FRAME {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("frame of {n} bytes")));
+        }
+        if self.buf.len() < 4 + n {
+            return Ok(None);
+        }
+        let m = M::decode_body(&self.buf[4..4 + n])?;
+        self.buf.drain(..4 + n);
+        Ok(Some(m))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(region: Region) -> RenderSpec {
+        RenderSpec { page: 5363, page_w: 2048, page_h: 2650, region, night: matches!(region, Region::Tile { .. }), rotation: 3 }
+    }
+
+    fn all_to() -> Vec<ToWorker> {
+        vec![
+            ToWorker::Open { doc: 7, path: "/tmp/ünïcode path/a.pdf".into() },
+            // Not UTF-8: Unix file names are bytes
+            ToWorker::Open { doc: 8, path: path_of(b"/tmp/caf\xe9.pdf") },
+            ToWorker::Close { doc: 7 },
+            ToWorker::Sizes { doc: 1, start: 1, end: 5364 },
+            ToWorker::Render { id: u64::MAX - 1, doc: 2, spec: spec(Region::Full) },
+            ToWorker::Render { id: 3, doc: 2, spec: spec(Region::Tile { x: -12, y: 1024, w: 512, h: 300 }) },
+            ToWorker::Cancel { id: 99 },
+            ToWorker::Trim,
+            ToWorker::Shutdown,
+            ToWorker::RenderFit { id: 1, doc: 1, view_w: 960., pad: 20., scale: 2., max_px: 8 << 20 },
+            ToWorker::Outline { doc: 3 },
+            ToWorker::Links { doc: 3, page: 5363 },
+            ToWorker::Text { doc: 3, page: 12 },
+            ToWorker::Index { doc: 3, start: 0, end: 5364 },
+        ]
+    }
+
+    fn all_from() -> Vec<FromWorker> {
+        vec![
+            FromWorker::Ready { pid: 4242, init_ms: 1.5 },
+            FromWorker::Opened { doc: 1, pages: 5364, first: (612.0, 792.0), open_ms: 64.75, title: "Planck 2018 results — “VI”".into() },
+            FromWorker::OpenFailed { doc: 1, error: OpenError::Password, message: "needs a password".into() },
+            FromWorker::Sizes { doc: 1, start: 10, sizes: vec![(612.0, 792.0), (0.0, 0.0), (1728.0, 2088.0)] },
+            FromWorker::Sizes { doc: 1, start: 0, sizes: vec![] },
+            FromWorker::Rendered { id: 12, slot: 1, w: 512, h: 512, ms: 7.25 },
+            FromWorker::Failed { id: 13, message: "page 3 didn't load".into() },
+            FromWorker::Cancelled { id: 14 },
+            FromWorker::Outline {
+                doc: 2,
+                items: vec![
+                    OutlineItem { level: 0, title: "1 Introduction".into(), dest: Some(Dest { page: 3, y: Some(0.125) }) },
+                    OutlineItem { level: 1, title: "Ünïcode — “quotes”".into(), dest: Some(Dest { page: 4, y: None }) },
+                    OutlineItem { level: 2, title: String::new(), dest: None },
+                ],
+            },
+            FromWorker::Outline { doc: 2, items: vec![] },
+            FromWorker::Links {
+                doc: 2,
+                page: 9,
+                links: vec![
+                    Link { rect: [0.1, 0.2, 0.3, 0.25], target: LinkTarget::Page(Dest { page: 40, y: Some(0.5) }) },
+                    Link { rect: [0., 0., 1., 1.], target: LinkTarget::Uri("https://example.com/a?b=c".into()) },
+                ],
+            },
+            FromWorker::Text { doc: 2, page: 4, text: Box::new(sample_text()) },
+            FromWorker::Text { doc: 2, page: 5, text: Box::new(PageText::build(612., 792., &[])) },
+            FromWorker::PageString { doc: 2, page: 6, text: "e\u{fb01}ld — “quotes”\nnext".into() },
+        ]
+    }
+
+    fn sample_text() -> PageText {
+        use crate::text::Glyph;
+        let g: Vec<Glyph> = "Ein ﬁeld, ünïcode-\nwords"
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                let (row, col) = if i < 18 { (0., i as f32) } else { (1., (i - 18) as f32) };
+                let c = if c == '\n' { ' ' } else { c };
+                Glyph { c, r: [50. + col * 6., 100. + row * 14., 55.5 + col * 6., 112. + row * 14.], flags: 0 }
+            })
+            .collect();
+        let t = PageText::build(612., 792., &g);
+        assert!(t.chars.len() > 10);
+        t
+    }
+
+    #[test]
+    fn every_message_round_trips() {
+        for m in all_to() {
+            let bytes = m.encode();
+            assert_eq!(ToWorker::read_from(&mut bytes.as_slice()).unwrap(), Some(m));
+        }
+        for m in all_from() {
+            let bytes = m.encode();
+            assert_eq!(FromWorker::read_from(&mut bytes.as_slice()).unwrap(), Some(m));
+        }
+    }
+
+    #[test]
+    fn a_stream_of_frames_split_anywhere_comes_back_whole_and_in_order() {
+        let msgs = all_from();
+        let stream: Vec<u8> = msgs.iter().flat_map(|m| m.encode()).collect();
+        for chunk in [1, 3, 7, 64, stream.len()] {
+            let mut fb = FrameBuf::default();
+            let mut got = Vec::new();
+            for piece in stream.chunks(chunk) {
+                fb.push(piece);
+                while let Some(m) = fb.next_message::<FromWorker>().unwrap() {
+                    got.push(m);
+                }
+            }
+            assert_eq!(got, msgs, "chunk {chunk}");
+        }
+    }
+
+    #[test]
+    fn a_clean_end_of_stream_is_none_and_a_cut_frame_is_an_error() {
+        assert_eq!(ToWorker::read_from(&mut [].as_slice()).unwrap(), None);
+        let bytes = ToWorker::Open { doc: 1, path: "/a.pdf".into() }.encode();
+        assert!(ToWorker::read_from(&mut &bytes[..bytes.len() - 2]).is_err());
+    }
+
+    #[test]
+    fn garbage_is_refused_not_trusted() {
+        // Unknown tag
+        let mut bad = vec![1, 0, 0, 0, 200];
+        assert!(ToWorker::read_from(&mut bad.as_slice()).is_err());
+        // Trailing bytes after a whole message
+        bad = vec![2, 0, 0, 0, 6, 0];
+        assert!(ToWorker::read_from(&mut bad.as_slice()).is_err());
+        // A length past the limit
+        let huge = ((MAX_FRAME + 1) as u32).to_le_bytes();
+        assert!(FromWorker::read_from(&mut huge.as_slice()).is_err());
+        let mut fb = FrameBuf::default();
+        fb.push(&huge);
+        assert!(fb.next_message::<FromWorker>().is_err());
+        // A string length that runs past the body
+        let mut body = vec![3u8, 1, 0, 0, 0, 2];
+        body.extend_from_slice(&1000u32.to_le_bytes());
+        let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+        frame.extend(body);
+        assert!(FromWorker::read_from(&mut frame.as_slice()).is_err());
+    }
+
+    #[test]
+    fn out_size_is_the_tile_or_the_page() {
+        assert_eq!(spec(Region::Full).out_size(), (2048, 2650));
+        assert_eq!(spec(Region::Tile { x: 0, y: 0, w: 512, h: 100 }).out_bytes(), 512 * 100 * 4);
+    }
+}

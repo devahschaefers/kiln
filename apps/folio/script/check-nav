@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Navigation end to end (M2): a link is followed, back and forward return through it, a
+# bookmark and the open panel are kept, and a second launch on the same file puts the reader
+# back where they were (page, zoom, panel) from the store.
+#
+#   script/check-nav [file]      default paper.pdf (it has internal links on its first pages)
+source "$(dirname "$0")/common.sh"
+FILE=${1:-$CORPUS/paper.pdf}
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+export FOLIO_STORE=$WORK/store.sqlite
+run_folio "$WORK/one.log" FOLIO_BENCH_OUT="$OUT" \
+    FOLIO_OPEN="sharp,page:3,sharp,wait:300,where,follow,wait:600,where,back,wait:600,where,forward,wait:600,where,zoom:150,bookmark,panel:outline!,wait:200,where,quit" -- "$FILE"
+wait "$APP_PID" 2>/dev/null || true
+run_folio "$WORK/two.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPEN="sharp,wait:300,where,quit" -- "$FILE"
+wait "$APP_PID" 2>/dev/null || true
+cat "$OUT"
+python3 -I - "$OUT" <<'PY'
+import json, sys
+w = [json.loads(l) for l in open(sys.argv[1]) if '"kind":"where"' in l]
+assert len(w) == 6, f"expected 6 'where' lines, got {len(w)}"
+start, followed, back, fwd, saved, reopened = w
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= cond
+check(start["links_in_view"] > 0, f"page {start['page']} has {start['links_in_view']} links in view")
+check(start["outline"] > 0, f"the outline has {start['outline']} entries")
+check(followed["page"] != start["page"], f"following a link went from page {start['page']} to {followed['page']}")
+check(back["page"] == start["page"], f"back returned to page {back['page']}")
+check(fwd["page"] == followed["page"], f"forward went to page {fwd['page']} again")
+check(saved["bookmarks"] == 1 and saved["panel"] == "outline", "a bookmark and the outline panel")
+check(reopened["page"] == saved["page"], f"reopened on page {reopened['page']} (left on {saved['page']})")
+check(abs(reopened["zoom_pct"] - saved["zoom_pct"]) < 1, f"at {reopened['zoom_pct']} % (left at {saved['zoom_pct']} %)")
+check(reopened["panel"] == "outline" and reopened["bookmarks"] == 1, "with the outline open and its bookmark")
+sys.exit(0 if ok else 1)
+PY

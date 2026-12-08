@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Scrolling (SPEC §2), one scripted run per scenario; each prints one JSON line per measurement.
+#
+#   warm    huge.pdf from 40 %: flings down, up and at 3x speed over ground whose previews are
+#           (mostly) already made
+#   long    huge.pdf: flings of ~1,000 pages each way at 150,000 px/s, far past the ±500-page
+#           preview window, so most pages are met for the first time mid-fling
+#   zoomed  spec.pdf at 400 % (tiled pages), then map.pdf at 800 %: a fling-speed scroll that
+#           stops dead, then the time until the visible tiles are sharp
+#   pinch   huge.pdf: pinch in 2.5x and out 0.4x (stretch at once, sharp after)
+#   early   huge.pdf flung the moment its first page is sharp (the outline, links and previews
+#           are still arriving), plain and with the outline panel open (4,106 entries)
+#   sidebar huge.pdf with the thumbnail sidebar open: the warm and long flings again (its
+#           thumbnails follow the reader and ask for previews of their own), then the panel
+#           sliding out and in (the pages stretch while it moves, sharp after)
+#   ask     huge.pdf with the Ask panel open and a long answer streaming into it (from
+#           script/mock-openai, ~20 words a second): the warm and long flings again
+#
+# Each fling says where it landed: "fresh" when a page in view had never been drawn sharp in the
+# current look (its sharp time includes rendering it), "cached" when all were (the time is only
+# swapping pictures in).
+#
+# Flings step the scroll once per frame (as a trackpad does) and stop dead; gaps are measured
+# between the fling's own frames only.
+#
+#   motion  paper.pdf: M5's animations (zoom steps and fits, glides near and far and back,
+#           single-page turns), each timed from the action until it and its crossfades end
+#
+#   script/bench-scroll [scenario…]      default: all eight
+source "$(dirname "$0")/common.sh"
+SCENARIOS=("$@")
+[[ ${#SCENARIOS[@]} -gt 0 ]] || SCENARIOS=(warm long zoomed pinch early sidebar ask motion)
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+
+scenario() { # scenario <name> <file> <steps>
+    local name=$1 file=$2 steps=$3 part=$WORK/$1.jsonl
+    say "scenario $name"
+    : >"$part"
+    run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$part" FOLIO_OPEN="$steps" -- "$file"
+    focus_window "$APP_PID"
+    wait "$APP_PID" 2>/dev/null || true
+    grep -q '"kind":"\(fling\|pinch\|slide\|motion\)"' "$part" || { tail -30 "$WORK/$name.log" >&2; exit 6; }
+    sed "s/^{/{\"scenario\":\"$name\",/" "$part" | grep -E '"kind":"(fling|pinch|slide|ask|motion)"' | tee -a "$OUT"
+}
+
+ask_scenario() { # flings while an answer streams: a mock server, a launch to connect, then the bench
+    python3 -I "$HERE/mock-openai" --port-file "$WORK/mock.port" --log "$WORK/mock.jsonl" 2>>"$WORK/mock.log" &
+    local mock=$!
+    PIDS+=("$mock")
+    for _ in $(seq 100); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
+    export FOLIO_STORE=$WORK/ask-store.sqlite FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/mock.port")/v1"
+    run_folio "$WORK/ask-connect.log" FOLIO_OPEN="sharp,aikey:sk-mock-bench-0000000000000000,quit" -- "$CORPUS/huge.pdf"
+    focus_window "$APP_PID"
+    wait "$APP_PID" 2>/dev/null || true
+    scenario ask "$CORPUS/huge.pdf" \
+        "sharp,seltext:1:NOTE:design needs.,ask,askq:#slow a long answer while the pages move,askstream:60,askstate,at:0.4,sharp,wait:300,fling:20000:4,wait:200,fling:-20000:4,wait:200,fling:60000:2,wait:200,at:0.02,sharp,fling:150000:8,wait:200,fling:-150000:8,wait:300,askstate,quit"
+    unset FOLIO_STORE FOLIO_OPENAI_BASE
+    kill "$mock" 2>/dev/null || true
+}
+
+for s in "${SCENARIOS[@]}"; do
+    case $s in
+        warm) scenario warm "$CORPUS/huge.pdf" \
+            "sharp,at:0.4,sharp,wait:300,fling:20000:4,wait:200,fling:-20000:4,wait:200,fling:60000:2,wait:200,quit" ;;
+        long) scenario long "$CORPUS/huge.pdf" \
+            "sharp,at:0.02,sharp,fling:150000:8,wait:200,fling:-150000:8,wait:200,quit" ;;
+        zoomed)
+            scenario zoomed "$CORPUS/spec.pdf" "sharp,page:3,zoom:400,sharp,fling:3000:1.5,wait:200,fling:-4000:1,wait:200,quit"
+            scenario zoomed-map "$CORPUS/map.pdf" "sharp,zoom:800,sharp,fling:3000:2,wait:200,quit" ;;
+        sidebar) scenario sidebar "$CORPUS/huge.pdf" \
+            "sharp,panel:thumbs!,at:0.4,sharp,wait:300,fling:20000:4,wait:200,fling:-20000:4,wait:200,fling:60000:2,wait:200,at:0.02,sharp,fling:150000:8,wait:200,fling:-150000:8,wait:300,slide:none,wait:300,slide:thumbs,wait:200,quit" ;;
+        early)
+            scenario early "$CORPUS/huge.pdf" "sharp,fling:20000:2,wait:300,quit"
+            scenario early-outline "$CORPUS/huge.pdf" "panel:outline!,sharp,fling:20000:3,wait:300,quit" ;;
+        ask) ask_scenario ;;
+        # M5's animations: zoom steps and fits (animated), glides to a page near and far (and
+        # back), single-page turns; every one ends with its crossfades
+        motion) scenario motion "$CORPUS/paper.pdf" \
+            "sharp,wait:300,motion:zoomin,motion:zoomin,motion:zoomout,motion:fitpage,motion:fitwidth,motion:travel:9,motion:travel:60,motion:back,motion:back,paged,sharp,motion:turn,motion:turn,motion:turn,quit" ;;
+        pinch) scenario pinch "$CORPUS/huge.pdf" "sharp,at:0.4,sharp,wait:300,pinch:2.5:500,wait:200,pinch:0.4:500,quit" ;;
+        *) say "unknown scenario $s"; exit 2 ;;
+    esac
+done
+[[ -n ${BENCH_JSON:-} ]] && cat "$OUT" >>"$BENCH_JSON"
+printf '\nbudgets: no dropped frames, no blank frames, sharp within ~50 ms of settling; tiled pages: sharp soon after, never stuck (scale %s, vk %s)\n' "$SCALE" "$VK"

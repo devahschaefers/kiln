@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# A milestone's screenshots, through tools/linux-render on Folio's display (:96), shrunk to keep
+# the repo small. Each render starts with a fresh home (and so an empty store). Stops the
+# display at the end.
+#
+#   script/shots [m1|m2|m3|m4|signin] [out dir]       default m1, docs/shots/<set>
+#   ONLY=scan,zoomed-tiles script/shots m1  just those
+#   PNG8=1 script/shots looks docs/shots/m5   256-colour PNGs (M5's sets: looks, then modes)
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+APP_DIR=$(cd "$HERE/.." && pwd)
+WT=$(cd "$APP_DIR/../.." && pwd)
+SET=${1:-m1}
+OUT=${2:-$APP_DIR/docs/shots/$SET}
+CORPUS=${FOLIO_CORPUS:-$HOME/Dev/.worktrees/pdf-spike/corpus}
+RENDER=$WT/tools/linux-render/render.sh
+export RENDER_DISPLAY=:96 RENDER_CLOCK=real RENDER_VK=${RENDER_VK:-nvidia}
+mkdir -p "$OUT"
+trap '"$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+
+shot() { # shot <name> <steps> [VAR=value…]
+    local name=$1 steps=$2; shift 2
+    [[ -z ${ONLY:-} || ,$ONLY, == *,$name,* ]] || return 0
+    "$RENDER" folio "$WT" "$steps" "$OUT/$name.full.png" FOLIO_SIZE=1000x1100 "$@"
+    # PNG8=1: 256 colours, a quarter of the bytes (for big sets; text stays clean)
+    local small=() to="$OUT/$name.png"
+    [[ ${PNG8:-} ]] && small=(-colors 256) && to="PNG8:$OUT/$name.png"
+    if [[ ${FULL:-} ]]; then
+        # As rendered (at RENDER_SCALE: 2 for HiDPI crispness, 1 for a plain screen)
+        convert "$OUT/$name.full.png" -strip "${small[@]}" -define png:compression-level=9 "$to"
+    else
+        # Half size (the render is at 2x)
+        convert "$OUT/$name.full.png" -resize 50% -strip "${small[@]}" -define png:compression-level=9 "$to"
+    fi
+    rm -f "$OUT/$name.full.png"
+}
+
+case $SET in
+    m1)
+        shot start -
+        shot spec-fit-width "open:$CORPUS/spec.pdf,sharp,page:12,sharp"
+        shot huge-middle "open:$CORPUS/huge.pdf,sharp,at:0.5,sharp"
+        # map.pdf takes ~0.6 s per tile, longer than the default hold, so wait for the frame longer
+        RENDER_SETTLE_MS=5000 RENDER_HOLD_MS=4000 shot zoomed-tiles "open:$CORPUS/map.pdf,sharp,zoom:400,sharp,wait:500,hud"
+        shot scan "open:$CORPUS/scan.pdf,sharp,page:${SCAN_PAGE:-12},sharp" ;;
+    m2)
+        # Six documents opened one after another, then closed: the start screen lists them
+        many=""
+        for f in spec paper images scan huge map; do many+="open:$CORPUS/$f.pdf,sharp,"; done
+        RENDER_SETTLE_MS=3000 shot start-recents "${many}close,wait:500"
+        shot thumbnails "open:$CORPUS/paper.pdf,sharp,panel:thumbs!,page:3,sharp,wait:500"
+        shot outline "open:$CORPUS/spec.pdf,sharp,panel:outline!,page:40,sharp,wait:500"
+        shot link-hint "open:$CORPUS/paper.pdf,sharp,page:3,sharp,wait:400,hoverlink:4,wait:200"
+        shot dark "open:$CORPUS/spec.pdf,sharp,panel:thumbs!,page:6,sharp,wait:500" FOLIO_APPEARANCE=dark
+        shot dark-start "${many}close,wait:500" FOLIO_APPEARANCE=dark
+        shot night "open:$CORPUS/paper.pdf,sharp,page:2,bookmark,page:5,bookmark,panel:bookmarks!,night,sharp,wait:1500" ;;
+    m3)
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        shot selection-paragraph "$p5,seltext:5:Before summarizing:compared to 2015.,wait:300"
+        shot selection-columns "$p5,seltext:5:The polarization efficiencies and polarization angles:effective calibration offsets,wait:300"
+        shot find-matches "open:$CORPUS/spec.pdf,sharp,page:40,sharp,find:JBIG2,findwait,wait:400"
+        # Find part way through reading the book: the grab waits for a still frame, which a running
+        # index never gives, so the index is paused (a dev step) 1.5 s after the find starts
+        shot find-huge-mid-index "open:$CORPUS/huge.pdf,sharp,at:0.3,sharp,find:interrupt,wait:1500,indexpause"
+        shot context-menu "$p5,seltext:5:The SRoll mapmaking algorithm:with each other.,menu:5:mapmaking,wait:300"
+        shot find-night "open:$CORPUS/paper.pdf,sharp,page:5,sharp,night,find:polarization,findwait,findnext,wait:1200" ;;
+    m4)
+        # Ask AI against script/mock-openai (never OpenAI): each render has a fresh home, so each
+        # connects first with a made-up key, kept in a sealed file in that home. A mock per
+        # scenario (a stalled stream, a rate limit), so no scenario word shows in a question.
+        MOCKS=()
+        trap 'kill "${MOCKS[@]}" 2>/dev/null || true; rm -f "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        mock() { # mock <name> [--scenario WORD]: sets BASE_<name>
+            python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-$1" "${@:2}" 2>/dev/null &
+            MOCKS+=($!)
+            for _ in $(seq 100); do [[ -s $OUT/.mock-$1 ]] && break; sleep 0.05; done
+            printf -v "BASE_$1" 'FOLIO_OPENAI_BASE=http://127.0.0.1:%s/v1' "$(cat "$OUT/.mock-$1")"
+        }
+        mock plain; mock stall --scenario stall; mock rate --scenario rate
+        key="aikey:sk-mock-shots-000000000000000000"
+        p5="open:$CORPUS/paper.pdf,sharp,$key,closesettings,page:5,sharp"
+        sel="seltext:5:Before summarizing:compared to 2015."
+        q="askq:What does this passage say about the 2018 maps?"
+        shot settings-ai "open:$CORPUS/paper.pdf,sharp,$key,wait:400" "$BASE_plain"
+        shot ask-pill "$p5,$sel,wait:800" "$BASE_plain"
+        shot ask-first-time "$p5,$sel,ask,wait:800" "$BASE_plain"
+        shot ask-streaming "$p5,$sel,ask,$q,askstream,wait:2500" "$BASE_stall"
+        shot ask-answer "$p5,$sel,ask,$q,askwait,wait:1500" "$BASE_plain"
+        shot ask-error "$p5,$sel,ask,$q,askwait,wait:500" "$BASE_rate"
+        shot ask-night "$p5,night,$sel,ask,$q,askwait,wait:1500" "$BASE_plain" FOLIO_APPEARANCE=dark ;;
+    looks)
+        # Every screen in the three looks (light, dark, night), and a few at scale 1 and in a
+        # tiny and a huge window: the M5 critique, and its after
+        python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-plain" 2>/dev/null &
+        MOCK=$!
+        trap 'kill "$MOCK" 2>/dev/null || true; rm -f "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        for _ in $(seq 100); do [[ -s $OUT/.mock-plain ]] && break; sleep 0.05; done
+        base="FOLIO_OPENAI_BASE=http://127.0.0.1:$(cat "$OUT/.mock-plain")/v1"
+        key="aikey:sk-mock-shots-000000000000000000"
+        many=""
+        for f in spec paper images scan huge map; do many+="open:$CORPUS/$f.pdf,sharp,"; done
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        for look in light dark night; do
+            app=light; n=""
+            [[ $look == dark ]] && app=dark
+            [[ $look == night ]] && n="night,"
+            shot "$look-start-empty" "-" FOLIO_APPEARANCE=$app
+            RENDER_SETTLE_MS=3000 shot "$look-start" "${many}close,wait:500" FOLIO_APPEARANCE=$app
+            shot "$look-paper" "$p5,${n}wait:600" FOLIO_APPEARANCE=$app
+            shot "$look-thumbs" "open:$CORPUS/paper.pdf,sharp,${n}panel:thumbs!,page:3,sharp,wait:600" FOLIO_APPEARANCE=$app
+            shot "$look-outline" "open:$CORPUS/spec.pdf,sharp,${n}panel:outline!,page:40,sharp,wait:600" FOLIO_APPEARANCE=$app
+            shot "$look-find" "open:$CORPUS/spec.pdf,sharp,${n}page:40,sharp,find:JBIG2,findwait,wait:600" FOLIO_APPEARANCE=$app
+            shot "$look-settings" "open:$CORPUS/paper.pdf,sharp,${n}$key,wait:600" "$base" FOLIO_APPEARANCE=$app
+            shot "$look-ask" "$p5,${n}$key,closesettings,seltext:5:Before summarizing:compared to 2015.,ask,askq:What does this passage say about the 2018 maps?,askwait,wait:1500" "$base" FOLIO_APPEARANCE=$app
+            shot "$look-menu" "$p5,${n}seltext:5:The SRoll mapmaking algorithm:with each other.,menu:5:mapmaking,wait:400" FOLIO_APPEARANCE=$app
+        done
+        FULL=1 RENDER_SCALE=1 shot scale1-paper "$p5,wait:600"
+        FULL=1 RENDER_SCALE=1 shot scale1-thumbs "open:$CORPUS/paper.pdf,sharp,panel:thumbs!,page:3,sharp,wait:600"
+        FULL=1 RENDER_SCALE=1 shot scale1-start "${many}close,wait:500"
+        FULL=1 shot scale2-toolbar "$p5,wait:600"
+        shot tiny "$p5,wait:600" FOLIO_SIZE=420x520
+        shot tiny-start "-" FOLIO_SIZE=420x520
+        shot huge-window "$p5,wait:600" FOLIO_SIZE=2400x1500
+        shot start-drop "drophover,wait:300"
+        RENDER_SETTLE_MS=3000 shot start-recents "${many}close,wait:500"
+        shot doc-drop "$p5,drophover,wait:300"
+        FULL=1 shot focus-ring "$p5,key:tab tab tab tab,wait:400" ;;
+    modes)
+        # The reading modes (M5)
+        shot two-pages "open:$CORPUS/paper.pdf,sharp,spread:two,page:4,sharp,wait:600"
+        shot two-pages-cover "open:$CORPUS/images.pdf,sharp,spread:cover,fit:page,page:1,sharp,wait:600"
+        shot single-page "open:$CORPUS/paper.pdf,sharp,paged,fit:page,turn:2,sharp,wait:800"
+        shot rotated "open:$CORPUS/scan.pdf,sharp,rotate,page:3,sharp,wait:800"
+        shot view-menu "open:$CORPUS/paper.pdf,sharp,spread:two,sharp,viewmenu,wait:400"
+        shot presentation "open:$CORPUS/paper.pdf,sharp,present,wait:300,turn:1,sharp,wait:1200"
+        shot scrubber "open:$CORPUS/huge.pdf,sharp,scrub:0.62,wait:1500"
+        shot indicator "open:$CORPUS/paper.pdf,sharp,page:9,sharp,key:space,wait:400,holdbar,sharp,wait:300"
+        shot presentation-chrome "open:$CORPUS/paper.pdf,sharp,present,wait:300,present:chrome,sharp,wait:200" ;;
+    pill)
+        # Where the Ask pill goes for selections ending in different places (VERIFY-M4b)
+        python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-plain" 2>/dev/null &
+        MOCK=$!
+        trap 'kill "$MOCK" 2>/dev/null || true; rm -f "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        for _ in $(seq 100); do [[ -s $OUT/.mock-plain ]] && break; sleep 0.05; done
+        base="FOLIO_OPENAI_BASE=http://127.0.0.1:$(cat "$OUT/.mock-plain")/v1"
+        key="aikey:sk-mock-shots-000000000000000000"
+        p5="open:$CORPUS/paper.pdf,sharp,$key,closesettings,page:5,sharp"
+        shot pill-mid "$p5,seltext:5:Before summarizing:compared to 2015.,wait:800,pill" "$base"
+        shot pill-sentence "$p5,seltext:5:The main aim:low multipoles.,wait:800,pill" "$base"
+        shot pill-left "$p5,seltext:5:The Plik likelihood:Appendix A.,wait:800,pill" "$base"
+        shot pill-words "$p5,seltext:5:SRoll uses:destriping,wait:800,pill" "$base"
+        shot pill-spec "open:$CORPUS/spec.pdf,sharp,$key,closesettings,page:12,sharp,seltext:12:Technical Note #5094:(June 2004),wait:800,pill" "$base"
+        shot pill-zoomed "$p5,zoom:200,sharp,seltext:5:Before summarizing:compared to 2015.,wait:800,pill" "$base" ;;
+    signin)
+        # Sign in with ChatGPT against script/mock-openai's stand-in for ChatGPT's sign-in (never
+        # auth.openai.com); script/fake-browser plays the browser. Each render has a fresh home,
+        # so each signs in anew. A second stand-in answers every question with the plan's limit.
+        MOCKS=()
+        trap 'kill "${MOCKS[@]}" 2>/dev/null || true; rm -f "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        mock() { # mock <name> [args]: sets BASE_<name> and AUTH_<name>
+            python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-$1" "${@:2}" 2>/dev/null &
+            MOCKS+=($!)
+            for _ in $(seq 100); do [[ -s $OUT/.mock-$1 ]] && break; sleep 0.05; done
+            printf -v "BASE_$1" 'FOLIO_OPENAI_BASE=http://127.0.0.1:%s/v1' "$(cat "$OUT/.mock-$1")"
+            printf -v "AUTH_$1" 'FOLIO_AUTH_BASE=http://127.0.0.1:%s' "$(cat "$OUT/.mock-$1")"
+        }
+        mock plain; mock limit --scenario planlimit
+        browser="FOLIO_BROWSER=python3 -I $HERE/fake-browser"
+        stay="FOLIO_BROWSER=python3 -I $HERE/fake-browser --stay"
+        key="aikey:sk-mock-shots-000000000000000000"
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        sel="seltext:5:Before summarizing:compared to 2015."
+        q="askq:What does this passage say about the 2018 maps?"
+        in="settings:ai,signin,signinwait"
+        for look in light dark; do
+            shot "$look-settings-invite" "open:$CORPUS/paper.pdf,sharp,settings:ai,wait:600" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-settings-signing-in" "open:$CORPUS/paper.pdf,sharp,settings:ai,signin,wait:1500" "$BASE_plain" "$AUTH_plain" "$stay" FOLIO_APPEARANCE=$look
+            shot "$look-welcome" "open:$CORPUS/paper.pdf,sharp,$in,wait:800" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-settings-signed-in" "open:$CORPUS/paper.pdf,sharp,$in,gotit,wait:800" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-settings-both" "open:$CORPUS/paper.pdf,sharp,$key,$in,gotit,wait:800" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-ask-connect" "$p5,$sel,ask,wait:800" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-ask-plan" "$p5,$in,gotit,closesettings,$sel,ask,$q,askwait,wait:1500" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-ask-limit" "$p5,$in,gotit,closesettings,$sel,ask,$q,askwait,wait:800" "$BASE_limit" "$AUTH_limit" "$browser" FOLIO_APPEARANCE=$look
+        done ;;
+    *) echo "unknown set $SET" >&2; exit 2 ;;
+esac
+ls -la "$OUT"

@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""The browser's side of Sign in with ChatGPT, for script/check-signin: Folio runs this instead of
+the system browser (FOLIO_BROWSER, honoured only in development runs) with the authorization URL.
+It asks the mock sign-in server (script/mock-openai) for that URL, as a browser would after the
+reader signed in and allowed Folio, then follows the redirect to Folio's callback on 127.0.0.1
+and keeps the page Folio shows.
+
+  fake-browser [--log FILE] [--mock WORD]… [--stay] [--wait S] URL
+
+--mock adds mock=<words> to the URL (see script/mock-openai: deny, noplan, account2, badsig…);
+--stay stops after the authorization (the reader never comes back: Folio times out or is
+cancelled); --wait waits S seconds before going (the reader taking their time).
+
+What it logs (one JSON line) never has the URL's values, only its parameter names and the hosts.
+"""
+import argparse
+import http.client
+import json
+import re
+import sys
+import time
+import urllib.parse
+
+
+def get(url):
+    u = urllib.parse.urlsplit(url)
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=30)
+    c.request("GET", u.path + ("?" + u.query if u.query else ""), headers={"User-Agent": "fake-browser"})
+    r = c.getresponse()
+    body = r.read().decode(errors="replace")
+    return r.status, r.getheader("Location"), body
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--log")
+    p.add_argument("--mock", action="append", default=[])
+    p.add_argument("--stay", action="store_true")
+    p.add_argument("--wait", type=float, default=0)
+    p.add_argument("url")
+    a = p.parse_args()
+    entry = {"browser": "opened", "t": round(time.time(), 3)}
+    try:
+        u = urllib.parse.urlsplit(a.url)
+        entry["authorize_host"] = f"{u.scheme}://{u.netloc}{u.path}"
+        entry["params"] = sorted(k for k, _ in urllib.parse.parse_qsl(u.query, keep_blank_values=True))
+        time.sleep(a.wait)
+        url = a.url + ("&mock=" + ",".join(a.mock) if a.mock else "")
+        status, location, body = get(url)
+        entry["authorize_status"] = status
+        if status != 302 or not location:
+            entry["authorize_body"] = re.sub(r"<[^>]+>", "", body)[:300]
+        elif not a.stay:
+            cb = urllib.parse.urlsplit(location)
+            entry["callback"] = f"{cb.scheme}://{cb.netloc}{cb.path}"
+            entry["callback_params"] = sorted(k for k, _ in urllib.parse.parse_qsl(cb.query))
+            status, _, page = get(location)
+            entry["page_status"] = status
+            m = re.search(r"<h1>(.*?)</h1>.*?<p>(.*?)</p>", page, re.S)
+            entry["page"] = [m.group(1), m.group(2)] if m else page[:200]
+    except Exception as e:  # noqa: BLE001 (a check reads the log)
+        entry["error"] = f"{type(e).__name__}: {e}"
+    entry["done"] = round(time.time(), 3)
+    if a.log:
+        with open(a.log, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+    else:
+        print(json.dumps(entry), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
