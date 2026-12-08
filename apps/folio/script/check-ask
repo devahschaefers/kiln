@@ -12,6 +12,9 @@
 #      a PDF over 50 MB: the text of the pages around the selection (±3), read for the purpose.
 #   5. Stop while the model is silent closes the connection at once; silence (keep-alives
 #      only) past the limit ends calmly as "took too long".
+#   5b. A variable that isn't UTF-8, proxy variables (a development server is never proxied), a
+#      slow keyring (Settings says it is waiting for it), and a development run's key kept in
+#      memory, never in the reader's keyring (VERIFY-M4b).
 #   6. Offline: said plainly. 7. Folio won't call OpenAI from a script without FOLIO_LIVE=1, nor a
 #      development address that isn't this machine. 8. Disconnect: the key leaves the store.
 #   And the key appears in no log.
@@ -60,10 +63,11 @@ run() { # run <name> <file> <steps>: one launch; its lines tagged with the run, 
     run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$part" FOLIO_COPY_OUT="$WORK/$name.copy.txt" \
         "${base[@]}" "${EXTRA[@]}" FOLIO_OPEN="$steps,quit" -- "$file"
     focus_window "$APP_PID"
-    wait "$APP_PID" 2>/dev/null || true
+    local status=0
+    wait "$APP_PID" 2>/dev/null || status=$?
     sleep 0.2
     sed "s/^{/{\"run\":\"$name\",/" "$part" >>"$OUT"
-    printf '{"run":"%s","log":"%s","from":%d,"to":%d}\n' "$name" "$MOCK_LOG" "$before" "$(wc -l <"$MOCK_LOG")" >>"$WORK/slices.jsonl"
+    printf '{"run":"%s","log":"%s","from":%d,"to":%d,"status":%d}\n' "$name" "$MOCK_LOG" "$before" "$(wc -l <"$MOCK_LOG")" "$status" >>"$WORK/slices.jsonl"
 }
 
 # A PDF over OpenAI's 50 MB limit: paper.pdf with 45 MB of comment lines after its end (the
@@ -94,6 +98,36 @@ EXTRA=(FOLIO_ASK_LIMITS=3,2,30)
 run slow "$CORPUS/paper.pdf" "$SEL,wait:200,ask,$(q '#keepalive please'),askwait:20,$(q '#think please'),askwait:20"
 EXTRA=()
 run big "$BIG" "$SEL,wait:200,ask,$(q 'What does the passage say?'),askwait"
+# VERIFY-M4b: a variable that isn't UTF-8 in the environment (N-1), proxy settings that must not
+# carry a development request (N-2), and a keyring slow to answer, as one waiting on its own
+# prompt is (N-7). The "proxy" logs every connection made to it.
+rm -f "$WORK/proxy.port"
+python3 -I -c '
+import socket, sys, json
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(8)
+open(sys.argv[1], "w").write(str(s.getsockname()[1]))
+while True:
+    c, _ = s.accept()
+    c.settimeout(1)
+    try: first = c.recv(200).split(b"\r\n")[0].decode("latin-1")
+    except OSError: first = ""
+    with open(sys.argv[2], "a") as f: f.write(json.dumps({"proxied": first}) + "\n")
+    c.close()
+' "$WORK/proxy.port" "$WORK/proxy.jsonl" 2>>"$WORK/mock.log" &
+PIDS+=("$!")
+: >"$WORK/proxy.jsonl"
+for _ in $(seq 100); do [[ -s $WORK/proxy.port ]] && break; sleep 0.05; done
+PX=http://127.0.0.1:$(cat "$WORK/proxy.port")
+EXTRA=(HTTP_PROXY="$PX" HTTPS_PROXY="$PX" ALL_PROXY="$PX" http_proxy="$PX" https_proxy="$PX" all_proxy="$PX"
+    FOLIO_ODD_VAR=$'caf\xe9' ODD_VAR=$'na\xefve\xff' FOLIO_SECRETS="slow:1500:file:$WORK/secrets")
+run envs "$CORPUS/paper.pdf" "sharp,aikey:$KEY,closesettings,$SEL,wait:200,ask,$(q 'Through a proxy?'),askwait"
+# A development run with no FOLIO_SECRETS keeps the key in memory: never the reader's keyring or
+# sealed file (here, a home and bus of its own in case it tried)
+mkdir -p "$WORK/home"
+EXTRA=(FOLIO_SECRETS= HOME="$WORK/home" XDG_DATA_HOME="$WORK/home/data" XDG_CONFIG_HOME="$WORK/home/config"
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$WORK/no-bus")
+run devstore "$CORPUS/paper.pdf" "sharp,aikey:$KEY"
+EXTRA=()
 stop_mock
 
 mock toobig --upload-status 413
@@ -207,6 +241,18 @@ check(bg["state"] == "done" and "50 MB" in (bg["note"] or "") and not [r for r i
 check(br and br[0]["doc"] == "text_pages" and br[0]["text_pages"] == [2, 3, 4, 5, 6, 7, 8],
       f"the text of pages 5 ± 3 goes, read for the question ({br[0]['text_pages'] if br else None})")
 
+ek, ea = lines("envs", "aikey")[-1], lines("envs", "ask")[-1]
+er = [r for r in sent("envs") if r.get("path") in ("/v1/models", "/v1/responses")]
+proxied = [json.loads(l) for l in open(w / "proxy.jsonl")]
+check(slices["envs"]["status"] == 0 and ek["connected"] and ea["state"] == "done",
+      f"a variable that isn't UTF-8 in the environment: Connect and Ask work, and Folio quits cleanly (exit {slices['envs']['status']}, {ea['state']})")
+check(not proxied and len(er) >= 2, f"with HTTP(S)_PROXY and ALL_PROXY set, a development server is reached directly ({len(er)} requests to it, {len(proxied)} to the proxy)")
+check(ek["busy"][:2] == ["Checking the key with OpenAI…", "Saving the key…"] and ek["busy"][-1].startswith("Waiting for the keyring…"),
+      f"while the keyring takes its time, Settings says so ({ek['busy']})")
+dk = lines("devstore", "aikey")[-1]
+home_files = [str(p.relative_to(w)) for p in (w / "home").rglob("*") if p.is_file() and "secret" in p.name]
+check(dk["connected"] and dk["store"].startswith("memory (a development run") and not home_files,
+      f"a development run without FOLIO_SECRETS keeps the key in memory ({dk['store']!r}; {home_files})")
 off = lines("offline", "ask")[-1]
 check(off["state"] == "failed: Can't reach OpenAI", f"offline: {off['state']}")
 

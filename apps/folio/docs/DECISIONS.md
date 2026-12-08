@@ -468,14 +468,23 @@ spec says.
 
   Older files are sealed again with the derived key on first read, and `secrets.key` is deleted.
 
-  **Threat model:**
-  - It defeats the file read anywhere else: a backup, a dotfiles sync, a copied folder, a disk
-    image read on another machine, another user, a `grep` or a screen share.
-  - It does not defeat code running as the same user on the same machine, or someone with both
-    the file and the machine id. That is the Secret Service's job; this store is only the
-    fallback, and Settings says when it is in use.
-- `FOLIO_SECRETS=memory|file:<dir>` picks a store for tests and scripted runs, so they never touch
-  the owner's keyring. `script/check-secrets` tests the Secret Service store against a private
+  **Threat model (VERIFY-M4b N-3):**
+  - The derivation adds no secret: `/etc/machine-id` is world-readable, and the uid and home
+    are public. The crypto only defeats a copy of the home folder (or of Folio's data folder)
+    alone: a dotfiles sync, a copied or synced folder, a home-only backup, a `grep` or a screen
+    share.
+  - It does not defeat a backup or disk image of `/` (it holds `/etc/machine-id` too), anyone
+    with both the file and the machine's id, or code running as the same user. Other local
+    users are kept out by the file mode (0600 in a 0700 folder), not by the crypto; root is not
+    kept out at all.
+  - That is the Secret Service's job; this store is only the fallback, and Settings names it
+    ("a sealed file in Folio's data folder").
+- A development run (any `FOLIO_` setting, no `FOLIO_LIVE=1`) with no `FOLIO_SECRETS` keeps the
+  key in memory for that run: it never reads or writes the reader's keyring or sealed file
+  (VERIFY-M4b N-2). Settings names that store too.
+- `FOLIO_SECRETS=memory|file:<dir>|slow:<ms>:<store>` picks a store for tests and scripted runs, so
+  they never touch the owner's keyring (`slow:` holds each call, as a keyring waiting on its own
+  prompt does: check-ask uses it to see "Waiting for the keyring…"). `script/check-secrets` tests the Secret Service store against a private
   gnome-keyring-daemon in its own `dbus-run-session`.
 - The key is never logged. The dev steps that set or type a key log `aikey:…` / `xtype:…`, and
   check-ask and check-typing grep every log and output for the key.
