@@ -3,7 +3,7 @@
 # Knobs: FOLIO_CORPUS (default the pdf-spike corpus), BENCH_DISPLAY (:96), BENCH_SCALE (1),
 #   BENCH_VK=nvidia|lavapipe|system (nvidia: frame times on software Vulkan mean nothing),
 #   FOLIO_BIN (a prebuilt binary; else a release build), BENCH_SIZE (960x1040),
-#   FOLIO_STORE (default: a fresh store per run, never the owner's)
+#   FOLIO_STORE (default: a fresh store for each launch, never the owner's)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -63,7 +63,7 @@ run_folio() {
     [[ ${1:-} == -- ]] && shift
     read -r -a vk <<<"$(vk_env)"
     env DISPLAY="$DISPLAY_NUM" GPUI_X11_SCALE_FACTOR="$SCALE" FOLIO_SIZE="$SIZE" \
-        FOLIO_INSTANCE_DIR="$WORK/instance" FOLIO_STORE="${FOLIO_STORE:-$WORK/store.sqlite}" \
+        FOLIO_INSTANCE_DIR="$WORK/instance" FOLIO_STORE="${FOLIO_STORE:-$WORK/store-$(now_ns).sqlite}" \
         XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY= \
         "${vk[@]}" "${envs[@]}" "$BIN" "$@" >>"$log" 2>&1 </dev/null &
     APP_PID=$!

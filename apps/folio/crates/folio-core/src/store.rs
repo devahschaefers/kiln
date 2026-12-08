@@ -11,7 +11,7 @@ use kiln_sqlite::rusqlite::{self, params, Connection, OptionalExtension};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-const LATEST: i64 = 1;
+const LATEST: i64 = 2;
 const SCHEMA_V1: &str = "
 CREATE TABLE docs (
     id INTEGER PRIMARY KEY,
@@ -44,6 +44,21 @@ CREATE TABLE settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+";
+/// The first-page pictures get their own table: in `docs` every place save and every open
+/// rewrote the row's 200 KB picture into the WAL, which filled it to a checkpoint (an fsync, on
+/// the main thread) every few opens
+const SCHEMA_V2: &str = "
+CREATE TABLE thumbs (
+    doc INTEGER PRIMARY KEY REFERENCES docs (id) ON DELETE CASCADE,
+    w INTEGER NOT NULL,
+    h INTEGER NOT NULL,
+    bgra BLOB NOT NULL
+);
+INSERT INTO thumbs (doc, w, h, bgra) SELECT id, thumb_w, thumb_h, thumb FROM docs WHERE thumb IS NOT NULL;
+ALTER TABLE docs DROP COLUMN thumb;
+ALTER TABLE docs DROP COLUMN thumb_w;
+ALTER TABLE docs DROP COLUMN thumb_h;
 ";
 /// Documents remembered at most (the oldest without bookmarks are forgotten)
 const KEEP_DOCS: i64 = 500;
@@ -149,15 +164,35 @@ pub fn content_key(path: &Path) -> std::io::Result<String> {
     Ok(format!("{h:016x}-{len}"))
 }
 
-fn migrations() -> [(i64, kiln_sqlite::Step<rusqlite::Error>); 1] {
-    [(1, kiln_sqlite::Step::Sql(SCHEMA_V1))]
+fn migrations() -> [(i64, kiln_sqlite::Step<rusqlite::Error>); 2] {
+    [(1, kiln_sqlite::Step::Sql(SCHEMA_V1)), (2, kiln_sqlite::Step::Sql(SCHEMA_V2))]
 }
 
 impl Store {
-    /// Open (or create) the store at `path`
+    /// Open (or create) the store at `path`. This connection never checkpoints the WAL (that
+    /// fsyncs, and this one is used on the main thread): [`Store::checkpoint`] does, on another
+    /// thread, and the last connection to close does.
     pub fn open(path: &Path) -> anyhow::Result<Store> {
+        let o = kiln_sqlite::Options { wal_autocheckpoint: Some(0), ..Default::default() };
+        let (c, _) = kiln_sqlite::open(path, &o)?;
+        Store::with(c)
+    }
+
+    /// A connection of its own for another thread, which checkpoints as SQLite usually does
+    pub fn open_background(path: &Path) -> anyhow::Result<Store> {
         let (c, _) = kiln_sqlite::open(path, &kiln_sqlite::Options::default())?;
         Store::with(c)
+    }
+
+    /// Move the WAL's pages into the database, as far as no reader is in the way
+    pub fn checkpoint(&self) -> rusqlite::Result<()> {
+        self.c.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))
+    }
+
+    /// The WAL's size in pages (a test's look at what writes cost)
+    #[cfg(test)]
+    fn wal_pages(&self) -> i64 {
+        self.c.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| r.get(1)).unwrap_or(-1)
     }
 
     pub fn in_memory() -> anyhow::Result<Store> {
@@ -204,12 +239,14 @@ impl Store {
                 } else if let Some(&(from, _)) = same.first() {
                     // A copy: starts where the original is
                     tx.execute(
-                        "INSERT INTO docs (hash, path, title, pages, opened_at, page, frac, sx, mode, zoom, panel, thumb, thumb_w, thumb_h)
-                         SELECT hash, ?2, title, pages, opened_at, page, frac, sx, mode, zoom, panel, thumb, thumb_w, thumb_h
+                        "INSERT INTO docs (hash, path, title, pages, opened_at, page, frac, sx, mode, zoom, panel)
+                         SELECT hash, ?2, title, pages, opened_at, page, frac, sx, mode, zoom, panel
                          FROM docs WHERE id = ?1",
                         params![from, pb],
                     )?;
-                    tx.last_insert_rowid()
+                    let k = tx.last_insert_rowid();
+                    tx.execute("INSERT INTO thumbs (doc, w, h, bgra) SELECT ?2, w, h, bgra FROM thumbs WHERE doc = ?1", params![from, k])?;
+                    k
                 } else if let Some(k) = by_path {
                     // Edited where it is
                     tx.execute("UPDATE docs SET hash = ?2 WHERE id = ?1", params![k, hash])?;
@@ -238,8 +275,7 @@ impl Store {
             [KEEP_DOCS],
         )?;
         tx.execute(
-            "UPDATE docs SET thumb = NULL, thumb_w = 0, thumb_h = 0 WHERE thumb IS NOT NULL
-             AND id NOT IN (SELECT id FROM docs ORDER BY opened_at DESC LIMIT ?1)",
+            "DELETE FROM thumbs WHERE doc NOT IN (SELECT id FROM docs ORDER BY opened_at DESC LIMIT ?1)",
             [KEEP_THUMBS],
         )?;
         tx.commit()?;
@@ -260,22 +296,27 @@ impl Store {
     }
 
     pub fn has_thumb(&self, key: DocKey) -> rusqlite::Result<bool> {
-        self.c.query_row("SELECT thumb IS NOT NULL FROM docs WHERE id = ?1", [key], |r| r.get(0)).optional().map(|b| b.unwrap_or(false))
+        self.c.query_row("SELECT 1 FROM thumbs WHERE doc = ?1", [key], |_| Ok(())).optional().map(|b| b.is_some())
     }
 
     pub fn set_thumb(&self, key: DocKey, t: &Thumb) -> rusqlite::Result<()> {
-        self.c.execute("UPDATE docs SET thumb = ?2, thumb_w = ?3, thumb_h = ?4 WHERE id = ?1", params![key, t.bgra, t.w, t.h])?;
+        self.c.execute(
+            "INSERT INTO thumbs (doc, w, h, bgra) SELECT id, ?2, ?3, ?4 FROM docs WHERE id = ?1
+             ON CONFLICT (doc) DO UPDATE SET w = excluded.w, h = excluded.h, bgra = excluded.bgra",
+            params![key, t.w, t.h, t.bgra],
+        )?;
         Ok(())
     }
 
     /// The documents opened most recently, newest first
     pub fn recents(&self, limit: usize) -> rusqlite::Result<Vec<Recent>> {
         let mut q = self.c.prepare(
-            "SELECT id, path, title, pages, opened_at, thumb, thumb_w, thumb_h FROM docs ORDER BY opened_at DESC, id DESC LIMIT ?1",
+            "SELECT d.id, d.path, d.title, d.pages, d.opened_at, t.bgra, t.w, t.h FROM docs d LEFT JOIN thumbs t ON t.doc = d.id
+             ORDER BY d.opened_at DESC, d.id DESC LIMIT ?1",
         )?;
         let rows = q.query_map([limit as i64], |r| {
             let bgra: Option<Vec<u8>> = r.get(5)?;
-            let (w, h): (u32, u32) = (r.get(6)?, r.get(7)?);
+            let (w, h): (u32, u32) = (r.get::<_, Option<u32>>(6)?.unwrap_or(0), r.get::<_, Option<u32>>(7)?.unwrap_or(0));
             let thumb = bgra.filter(|b| w > 0 && h > 0 && b.len() == (w * h * 4) as usize).map(|bgra| Thumb { w, h, bgra });
             Ok(Recent { key: r.get(0)?, path: path_of(r.get(1)?), title: r.get(2)?, pages: r.get(3)?, opened_at: r.get(4)?, thumb })
         })?;
@@ -458,6 +499,43 @@ mod tests {
         let mut s = Store::open(&db.path).unwrap();
         let (_, st) = s.open_doc("h", Path::new("/a.pdf"), "a.pdf", 2, yes).unwrap();
         assert_eq!(st, Some(state(5)));
+    }
+
+    #[test]
+    fn saving_a_place_does_not_rewrite_the_picture() {
+        let db = kiln_sqlite::testing::TempDb::new("store.sqlite");
+        let mut s = Store::open(&db.path).unwrap();
+        let (k, _) = s.open_doc("h", Path::new("/a.pdf"), "a.pdf", 1, yes).unwrap();
+        s.set_thumb(k, &Thumb { w: 192, h: 272, bgra: vec![9; 192 * 272 * 4] }).unwrap();
+        // Everything so far into the database: the WAL starts over with the next write
+        s.checkpoint().unwrap();
+        for i in 0..20 {
+            s.save_state(k, &state(i)).unwrap();
+            s.open_doc("h", Path::new("/a.pdf"), "a.pdf", 2 + i as i64, yes).unwrap();
+        }
+        // With the picture in the row this was over 2,000 pages (51 per write)
+        let pages = s.wal_pages();
+        assert!((0..200).contains(&pages), "{pages} WAL pages for 40 small writes");
+    }
+
+    #[test]
+    fn a_first_version_store_keeps_its_pictures() {
+        let db = kiln_sqlite::testing::TempDb::new("store.sqlite");
+        {
+            let c = rusqlite::Connection::open(&db.path).unwrap();
+            c.execute_batch(SCHEMA_V1).unwrap();
+            c.execute_batch(
+                "PRAGMA user_version = 1;
+                 INSERT INTO docs (hash, path, title, opened_at, page, thumb, thumb_w, thumb_h)
+                 VALUES ('h', CAST('/a.pdf' AS BLOB), 'a.pdf', 5, 4, x'0102030405060708', 1, 2);",
+            )
+            .unwrap();
+        }
+        let mut s = Store::open(&db.path).unwrap();
+        let r = s.recents(10).unwrap();
+        assert_eq!(r[0].thumb, Some(Thumb { w: 1, h: 2, bgra: vec![1, 2, 3, 4, 5, 6, 7, 8] }));
+        let (_, st) = s.open_doc("h", Path::new("/a.pdf"), "a.pdf", 6, yes).unwrap();
+        assert_eq!(st.map(|s| s.page), Some(4));
     }
 
     #[test]

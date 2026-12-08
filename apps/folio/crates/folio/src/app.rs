@@ -213,9 +213,68 @@ struct RecentCard {
     missing: bool,
 }
 
+/// A document found in (or added to) the store as it opens
+pub struct Lookup {
+    key: DocKey,
+    state: Option<DocState>,
+    bookmarks: Vec<Bookmark>,
+}
+
+/// Find the document at `path` in the store (adding it if it's new)
+pub fn look_up(store: &mut Store, path: &Path, title: &str) -> Option<Lookup> {
+    let hash = folio_core::store::content_key(path).ok()?;
+    match store.open_doc(&hash, path, title, now_ms(), |p| p.exists()) {
+        Ok((key, state)) => Some(Lookup { key, state, bookmarks: store.bookmarks(key).unwrap_or_default() }),
+        Err(e) => {
+            log::warn!("store: {e}");
+            None
+        }
+    }
+}
+
+/// What a thread got ready while the window was being made: the store, and the first file's
+/// entry in it
+pub type StoreStart = std::thread::JoinHandle<(Option<Store>, Option<Lookup>)>;
+
+/// Open the store, and look up the first file, off the main thread (a new SQLite file takes a
+/// while to set up; GPUI's window takes longer)
+pub fn start_store(first: Option<(PathBuf, String)>) -> StoreStart {
+    std::thread::spawn(move || {
+        let mut store = open_store();
+        let found = match (store.as_mut(), first) {
+            (Some(s), Some((path, title))) => look_up(s, &path, &title),
+            _ => None,
+        };
+        (store, found)
+    })
+}
+
+type StoreJob = Box<dyn FnOnce(&Store) -> Result<(), Box<dyn std::error::Error>> + Send>;
+
+/// On another thread, with its own connection (SQLite in WAL lets it write beside the main
+/// one): do `job`, then checkpoint the WAL, which the main connection never does (an fsync)
+fn tidy_store(job: Option<StoreJob>) {
+    let path = store_path();
+    std::thread::spawn(move || {
+        let r = Store::open_background(&path).map_err(|e| e.to_string()).and_then(|s| {
+            if let Some(job) = job {
+                job(&s).map_err(|e| e.to_string())?;
+            }
+            s.checkpoint().map_err(|e| e.to_string())
+        });
+        if let Err(e) = r {
+            log::warn!("store: {e}");
+        }
+    });
+}
+
 /// Where the store lives: `FOLIO_STORE`, else Folio's data folder
+fn store_path() -> PathBuf {
+    kiln_core::env::path("FOLIO_STORE").unwrap_or_else(|| crate::DIRS.data_dir().join("folio.sqlite"))
+}
+
 fn open_store() -> Option<Store> {
-    let path = kiln_core::env::path("FOLIO_STORE").unwrap_or_else(|| crate::DIRS.data_dir().join("folio.sqlite"));
+    let path = store_path();
     match Store::open(&path) {
         Ok(s) => Some(s),
         Err(e) => {
@@ -265,6 +324,7 @@ impl FolioApp {
         events: UnboundedReceiver<Event>,
         handoffs: UnboundedReceiver<OpenRequest>,
         first: Option<(OpenRequest, folio_engine::DocId, Option<crate::viewer::FirstGuess>)>,
+        store: StoreStart,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -318,7 +378,7 @@ impl FolioApp {
             v.guess = guess;
             v
         });
-        let store = open_store();
+        let (store, first_lookup) = store.join().unwrap_or((None, None));
         let night = store.as_ref().and_then(|s| s.setting("night")).as_deref() == Some("1");
         crate::trace(format_args!("store"));
         // Where the reader is gets saved now and then, and when Folio quits
@@ -378,7 +438,7 @@ impl FolioApp {
             app.dev.launches = 1;
             app.load_recents();
         } else {
-            app.remember_open();
+            app.apply_lookup(first_lookup);
         }
         if !early.is_empty() {
             app.on_events(early, cx);
@@ -407,36 +467,35 @@ impl FolioApp {
     /// A document is opening: find it in the store, put the reader back where they were, and
     /// show its bookmarks
     fn remember_open(&mut self) {
+        let t = Instant::now();
+        let found = match (self.store.as_mut(), self.viewer.as_ref()) {
+            (Some(store), Some(v)) => look_up(store, &v.path, &v.title),
+            _ => None,
+        };
+        self.apply_lookup(found);
+        crate::trace(format_args!("store looked up in {:.1} ms", t.elapsed().as_secs_f64() * 1000.));
+    }
+
+    /// The opening document's entry: put the reader back where they were, show its bookmarks
+    fn apply_lookup(&mut self, found: Option<Lookup>) {
         self.doc_key = None;
         self.saved = None;
         self.thumb_saved = false;
         self.bookmarks.clear();
-        let (Some(store), Some(v)) = (self.store.as_mut(), self.viewer.as_mut()) else { return };
-        let hash = match folio_core::store::content_key(&v.path) {
-            Ok(h) => h,
-            Err(_) => return,
-        };
-        match store.open_doc(&hash, &v.path, &v.title, now_ms(), |p| p.exists()) {
-            Ok((key, state)) => {
-                self.doc_key = Some(key);
-                self.thumb_saved = false;
-                self.bookmarks = store.bookmarks(key).unwrap_or_default();
-                if let Some(st) = state {
-                    let panel = st.panel.as_deref().and_then(Panel::parse);
-                    match panel {
-                        Some(p) => {
-                            self.sidebar.panel = p;
-                            self.sidebar.set_open(true, false);
-                        }
-                        None => self.sidebar.set_open(false, false),
-                    }
-                    self.saved = Some(st.clone());
-                    v.restore = Some(st);
+        let (Some(l), Some(v)) = (found, self.viewer.as_mut()) else { return };
+        self.doc_key = Some(l.key);
+        self.bookmarks = l.bookmarks;
+        if let Some(st) = l.state {
+            match st.panel.as_deref().and_then(Panel::parse) {
+                Some(p) => {
+                    self.sidebar.panel = p;
+                    self.sidebar.set_open(true, false);
                 }
+                None => self.sidebar.set_open(false, false),
             }
-            Err(e) => log::warn!("store: {e}"),
+            self.saved = Some(st.clone());
+            v.restore = Some(st);
         }
-        crate::trace(format_args!("store looked up"));
     }
 
     /// Save where the reader is, if it changed
@@ -458,35 +517,61 @@ impl FolioApp {
     }
 
     /// The first page's preview, for the start screen. `leaving`: the document is closing, so
-    /// a sharp first page will do (made small) if it never had a preview.
+    /// a sharp first page will do if it never had a preview, made small (~10 ms) here.
     fn save_thumb(&mut self, leaving: bool) {
+        // Done here, so nothing is handed back
+        let _ = self.save_thumb_how(leaving, true);
+    }
+
+    /// As [`Self::save_thumb`]; with `now` false, the slow part (making a sharp page small) is
+    /// handed back as a job for [`tidy_store`], as when another document is opening
+    fn save_thumb_how(&mut self, leaving: bool, now: bool) -> Option<StoreJob> {
         if self.thumb_saved {
-            return;
+            return None;
         }
-        let (Some(store), Some(key), Some(v)) = (self.store.as_ref(), self.doc_key, self.viewer.as_ref()) else { return };
+        let (Some(store), Some(key), Some(v)) = (self.store.as_ref(), self.doc_key, self.viewer.as_ref()) else { return None };
         if !v.opened {
-            return;
+            return None;
         }
         let t = match v.preview(0) {
             Some(pic) => {
-                let Some(bytes) = pic.img.as_bytes(0) else { return };
+                let bytes = pic.img.as_bytes(0)?;
                 Thumb { w: pic.w, h: pic.h, bgra: bytes.to_vec() }
             }
             None if leaving => {
-                let Some(pic) = v.sharp_pic(0) else { return };
-                let Some(bytes) = pic.img.as_bytes(0) else { return };
-                let Some(buf) = image::RgbaImage::from_raw(pic.w, pic.h, bytes.to_vec()) else { return };
+                let pic = v.sharp_pic(0)?;
+                let (img, pw, ph) = (pic.img.clone(), pic.w, pic.h);
                 let (w, h) = folio_core::scheduler::preview_size(&v.layout, 0, &v.cfg);
-                // Channel order doesn't matter to a resize: BGRA stays BGRA
-                let small = image::imageops::thumbnail(&buf, w, h);
-                Thumb { w, h, bgra: small.into_raw() }
+                let pages = v.pages as u32;
+                self.thumb_saved = true;
+                // Even the copy out of the picture is left to the thread (8 MB for a sharp page)
+                let make = move || {
+                    let bytes = img.as_bytes(0)?;
+                    let buf = image::RgbaImage::from_raw(pw, ph, bytes.to_vec())?;
+                    // Channel order doesn't matter to a resize: BGRA stays BGRA
+                    let small = image::imageops::thumbnail(&buf, w, h);
+                    Some(Thumb { w, h, bgra: small.into_raw() })
+                };
+                let job: StoreJob = Box::new(move |s: &Store| {
+                    let Some(t) = make() else { return Ok(()) };
+                    s.set_thumb(key, &t)?;
+                    Ok(s.set_pages(key, pages)?)
+                });
+                if !now {
+                    return Some(job);
+                }
+                if let Err(e) = job(store) {
+                    log::warn!("store: {e}");
+                }
+                return None;
             }
-            None => return,
+            None => return None,
         };
         self.thumb_saved = true;
         if let Err(e) = store.set_thumb(key, &t).and_then(|_| store.set_pages(key, v.pages as u32)) {
             log::warn!("store: {e}");
         }
+        None
     }
 
     fn load_recents(&mut self) {
@@ -605,8 +690,13 @@ impl FolioApp {
 
     pub fn open_path(&mut self, path: PathBuf, t0: Instant, _window: &mut Window, cx: &mut Context<Self>) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let t = Instant::now();
         self.save_place();
-        self.save_thumb(true);
+        let job = self.save_thumb_how(true, false);
+        if self.store.is_some() {
+            tidy_store(job);
+        }
+        crate::trace(format_args!("left the old document in {:.1} ms", t.elapsed().as_secs_f64() * 1000.));
         let old = std::mem::take(&mut self.recents);
         self.perf.borrow_mut().drops.extend(old.into_iter().filter_map(|r| r.img.map(|i| i.0)));
         self.hover_link = None;
@@ -624,6 +714,9 @@ impl FolioApp {
     pub fn close_document(&mut self, cx: &mut Context<Self>) {
         self.save_place();
         self.save_thumb(true);
+        if self.store.is_some() {
+            tidy_store(None);
+        }
         self.doc_key = None;
         self.hover_link = None;
         if let Some(mut old) = self.viewer.take() {

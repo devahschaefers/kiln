@@ -132,6 +132,9 @@ pub struct FirstGuess {
     pub scale: f64,
 }
 
+/// The outline and links are asked for once the first page is sharp, or after this
+const ASK_AFTER: Duration = Duration::from_millis(500);
+
 pub struct Viewer {
     pub doc: DocId,
     pub path: PathBuf,
@@ -910,6 +913,11 @@ impl Viewer {
     /// The outline once, and the links of the pages in view (not during a fling: it would ask
     /// for hundreds of pages no one stops on)
     fn ask(&mut self, now: Instant, engine: &mut Engine) {
+        // The first page comes first: neither waits long for it, and a long outline read
+        // (seconds on a book with thousands of entries) mustn't hold a worker it could use
+        if self.times.first_sharp_ms.is_none() && now.saturating_duration_since(self.t0) < ASK_AFTER {
+            return;
+        }
         let Some(w) = engine.any_open_worker() else { return };
         if !self.outline_asked && engine.send(w, &ToWorker::Outline { doc: self.doc }) {
             self.outline_asked = true;
