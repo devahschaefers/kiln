@@ -95,6 +95,8 @@ actions!(
         RotateLeft,
         RotateRight,
         Presentation,
+        MinimizeWindow,
+        ZoomWindow,
     ]
 );
 
@@ -181,6 +183,9 @@ fn bindings() -> Vec<KeyBinding> {
         binding("secondary-l", RotateLeft, k),
         binding("secondary-r", RotateRight, k),
         binding("secondary-shift-f", Presentation, k),
+        // The Window menu's key, as every Mac app has it (Ctrl+M is nothing special elsewhere)
+        #[cfg(target_os = "macos")]
+        binding("cmd-m", MinimizeWindow, None),
     ]
 }
 
@@ -310,6 +315,7 @@ pub fn menus(recent: &[String]) -> Vec<Menu> {
             MenuItem::action("Go to Page…", GoToPage),
             MenuItem::action("Bookmark This Page", ToggleBookmark),
         ]),
+        Menu::new("Window").items(vec![MenuItem::action("Minimize", MinimizeWindow), MenuItem::action("Zoom", ZoomWindow)]),
     ]
 }
 
@@ -2358,6 +2364,8 @@ impl Render for FolioApp {
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.prompt_open(window, cx)))
             .on_action(cx.listener(|this, _: &CloseDocument, _, cx| this.close_document(cx)))
+            .on_action(|_: &MinimizeWindow, window: &mut Window, _: &mut App| window.minimize_window())
+            .on_action(|_: &ZoomWindow, window: &mut Window, _: &mut App| window.zoom_window())
             .on_action(cx.listener(|this, _: &QuitFolio, _, cx| {
                 this.engine.shutdown();
                 cx.quit()
