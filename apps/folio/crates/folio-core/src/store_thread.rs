@@ -224,7 +224,7 @@ mod tests {
     use std::time::Instant;
 
     fn state(page: u32) -> DocState {
-        DocState { page, frac: 0., sx: 0., mode: "width".into(), zoom: 1., panel: None }
+        DocState { page, frac: 0., sx: 0., mode: "width".into(), zoom: 1., panel: None, view: String::new() }
     }
 
     fn pdf(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {

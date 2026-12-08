@@ -421,6 +421,29 @@ impl Layout {
     }
 }
 
+/// A rect given as fractions of the page (x0, y0, x1, y1), as it shows on the page turned
+/// `k` quarter turns clockwise
+pub fn turn(f: [f32; 4], k: u8) -> [f32; 4] {
+    let [x0, y0, x1, y1] = f;
+    match k % 4 {
+        1 => [1. - y1, x0, 1. - y0, x1],
+        2 => [1. - x1, 1. - y1, 1. - x0, 1. - y0],
+        3 => [y0, 1. - x1, y1, 1. - x0],
+        _ => f,
+    }
+}
+
+/// A point on the page as shown turned `k` quarter turns (fractions), back on the page as the
+/// PDF has it
+pub fn unturn(x: f64, y: f64, k: u8) -> (f64, f64) {
+    match k % 4 {
+        1 => (y, 1. - x),
+        2 => (1. - x, 1. - y),
+        3 => (1. - y, x),
+        _ => (x, y),
+    }
+}
+
 fn sane((w, h): (f32, f32)) -> Option<(f64, f64)> {
     (w.is_finite() && h.is_finite() && w > 0.5 && h > 0.5 && w < 200_000. && h < 200_000.).then_some((w as f64, h as f64))
 }
@@ -631,5 +654,21 @@ mod tests {
         l.arrange(Spread::Two, 0);
         assert_eq!(l.page_top(1), l.page_top(0) + 200.);
     }
-}
 
+    #[test]
+    fn turning_a_rect_and_back_lands_where_it_was() {
+        let f = [0.1f32, 0.2, 0.3, 0.6];
+        for k in 0..4u8 {
+            let t = turn(f, k);
+            assert!(t[0] <= t[2] && t[1] <= t[3], "{k}: {t:?}");
+            // The rect's corners come back through unturn
+            let (a, b) = unturn(f64::from(t[0]), f64::from(t[1]), k);
+            let (c, d) = unturn(f64::from(t[2]), f64::from(t[3]), k);
+            let (x0, x1) = (a.min(c) as f32, a.max(c) as f32);
+            let (y0, y1) = (b.min(d) as f32, b.max(d) as f32);
+            assert!((x0 - f[0]).abs() < 1e-6 && (x1 - f[2]).abs() < 1e-6 && (y0 - f[1]).abs() < 1e-6 && (y1 - f[3]).abs() < 1e-6, "{k}");
+        }
+        // A quarter turn clockwise: the page's top-left corner goes to the top right
+        assert_eq!(unturn(0.99, 0.01, 1), (0.01, 0.010000000000000009));
+    }
+}

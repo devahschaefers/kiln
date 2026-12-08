@@ -201,6 +201,18 @@ unsafe extern "C" fn need_to_pause(this: *mut IFSDK_PAUSE) -> FPDF_BOOL {
 }
 
 impl PdfDocument for Doc {
+    fn title(&self) -> String {
+        let b = self.b;
+        let n = unsafe { b.FPDF_GetMetaText(self.doc, "Title", std::ptr::null_mut(), 0) } as usize;
+        if !(4..=8 << 10).contains(&n) {
+            return String::new();
+        }
+        let mut buf = vec![0u8; n];
+        unsafe { b.FPDF_GetMetaText(self.doc, "Title", buf.as_mut_ptr().cast(), n as _) };
+        let units: Vec<u16> = buf.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|u| *u != 0).collect();
+        crate::text::tidy_title(&String::from_utf16_lossy(&units))
+    }
+
     fn page_count(&self) -> u32 {
         self.pages
     }
@@ -237,7 +249,7 @@ impl PdfDocument for Doc {
                 -oy,
                 spec.page_w as i32,
                 spec.page_h as i32,
-                0,
+                i32::from(spec.rotation % 4),
                 flags,
                 pp,
             );

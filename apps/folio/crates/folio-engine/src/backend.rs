@@ -26,6 +26,10 @@ pub trait PdfBackend {
 
 pub trait PdfDocument {
     fn page_count(&self) -> u32;
+    /// The title the document gives itself (its metadata), tidied; empty if none or useless
+    fn title(&self) -> String {
+        String::new()
+    }
     /// Width and height in points, rotation applied
     fn page_size(&self, page: u32) -> Option<(f32, f32)>;
     /// Draw `spec` into `target` (already the region's size), on white. `cancelled` is polled

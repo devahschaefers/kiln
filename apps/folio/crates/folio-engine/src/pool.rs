@@ -35,7 +35,7 @@ impl std::fmt::Debug for Bitmap {
 #[derive(Debug)]
 pub enum Event {
     Ready { worker: usize, life: u32, init_ms: f32 },
-    Opened { worker: usize, doc: DocId, pages: u32, first: (f32, f32), open_ms: f32 },
+    Opened { worker: usize, doc: DocId, pages: u32, first: (f32, f32), open_ms: f32, title: String },
     OpenFailed { worker: usize, doc: DocId, error: OpenError, message: String },
     Sizes { worker: usize, doc: DocId, start: u32, sizes: Vec<(f32, f32)> },
     Rendered { worker: usize, id: ReqId, bitmap: Bitmap, render_ms: f32, copy_ms: f32 },
@@ -254,7 +254,7 @@ fn read_loop(worker: usize, life: u32, mut rx: UnixStream, control: Arc<Control>
         };
         let ev = match msg {
             FromWorker::Ready { init_ms, .. } => Event::Ready { worker, life, init_ms },
-            FromWorker::Opened { doc, pages, first, open_ms } => Event::Opened { worker, doc, pages, first, open_ms },
+            FromWorker::Opened { doc, pages, first, open_ms, title } => Event::Opened { worker, doc, pages, first, open_ms, title },
             FromWorker::OpenFailed { doc, error, message } => Event::OpenFailed { worker, doc, error, message },
             FromWorker::Sizes { doc, start, sizes } => Event::Sizes { worker, doc, start, sizes },
             FromWorker::Rendered { id, slot, w, h, ms } => {

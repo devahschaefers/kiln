@@ -108,6 +108,33 @@ fn is_hyphen(c: char) -> bool {
     matches!(c, '-' | '\u{2010}' | '\u{00ad}')
 }
 
+/// A document's own title, fit to show: one line, trimmed; empty when it's no title at all (a
+/// tool's placeholder, a file name, a path, a run of symbols)
+pub fn tidy_title(raw: &str) -> String {
+    let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = t.trim_matches(|c: char| c.is_control() || c == '\u{feff}');
+    let lower = t.to_lowercase();
+    let placeholder = ["untitled", "title", "no title", "document", "microsoft word", "slide 1", "(anonymous)", "none"];
+    let filey = [".pdf", ".doc", ".docx", ".tex", ".dvi", ".ps", ".indd", ".rtf", ".odt", ".pptx", ".ppt", ".xls"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    if t.chars().filter(|c| c.is_alphanumeric()).count() < 3
+        || placeholder.contains(&lower.as_str())
+        || lower.starts_with("microsoft word - ")
+        || lower.starts_with("microsoft powerpoint - ")
+        || filey
+        || t.contains('/') && !t.contains(' ')
+        || t.contains('\\')
+    {
+        return String::new();
+    }
+    if t.chars().count() > 160 {
+        let cut: String = t.chars().take(159).collect();
+        return format!("{}…", cut.trim_end());
+    }
+    t.to_string()
+}
+
 /// What a character gives when copied: ligatures spelled out, the rest as it is
 pub fn spell(c: char) -> &'static str {
     match c {
@@ -1031,6 +1058,19 @@ fn bisect(n: usize, before: impl Fn(usize) -> bool) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_title_is_shown_only_when_it_is_one() {
+        assert_eq!(tidy_title("  Planck 2018 results.\n VI. Cosmological   parameters "), "Planck 2018 results. VI. Cosmological parameters");
+        for junk in ["", "  ", "untitled", "Untitled", "Microsoft Word - thesis.docx", "paper.pdf", "main.tex", "/tmp/x/out", "C:\\docs\\a b", "--", "Document"] {
+            assert_eq!(tidy_title(junk), "", "{junk:?}");
+        }
+        assert_eq!(tidy_title("PDF Reference, sixth edition"), "PDF Reference, sixth edition");
+        let long = "word ".repeat(80);
+        let t = tidy_title(&long);
+        assert!(t.ends_with('…') && t.chars().count() <= 160, "{t}");
+    }
+
     use super::*;
 
     /// Characters set in a monospaced 10 pt face, 6 pt apart, a line 12 pt high from `top`

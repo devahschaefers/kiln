@@ -33,6 +33,8 @@ pub struct RenderSpec {
     pub region: Region,
     /// Night mode's look (see [`crate::look`]) instead of the page as it is
     pub night: bool,
+    /// Quarter turns clockwise (0–3); `page_w` and `page_h` are the turned page's
+    pub rotation: u8,
 }
 
 impl RenderSpec {
@@ -164,7 +166,7 @@ pub enum FromWorker {
     /// The library is loaded; ready for work
     Ready { pid: u32, init_ms: f32 },
     /// `pages` pages; `first` is page 0's size in points
-    Opened { doc: DocId, pages: u32, first: (f32, f32), open_ms: f32 },
+    Opened { doc: DocId, pages: u32, first: (f32, f32), open_ms: f32, title: String },
     OpenFailed { doc: DocId, error: OpenError, message: String },
     /// Sizes in points of pages `start..start + sizes.len()` (0 x 0: unknown)
     Sizes { doc: DocId, start: u32, sizes: Vec<(f32, f32)> },
@@ -266,7 +268,7 @@ impl Enc {
             Region::Full => self.u8(0),
             Region::Tile { x, y, w, h } => self.u8(1).i32(x).i32(y).u32(w).u32(h),
         };
-        self.u8(u8::from(s.night))
+        self.u8(u8::from(s.night)).u8(s.rotation)
     }
 }
 
@@ -393,7 +395,8 @@ impl<'a> Dec<'a> {
             t => return Err(bad_tag(t)),
         };
         let night = self.u8()? != 0;
-        Ok(RenderSpec { page, page_w, page_h, region, night })
+        let rotation = self.u8()? % 4;
+        Ok(RenderSpec { page, page_w, page_h, region, night, rotation })
     }
     fn end(&self) -> io::Result<()> {
         if self.buf.is_empty() {
@@ -500,8 +503,8 @@ impl Message for FromWorker {
         let mut e = Enc::default();
         match self {
             FromWorker::Ready { pid, init_ms } => e.u8(1).u32(*pid).f32(*init_ms),
-            FromWorker::Opened { doc, pages, first, open_ms } => {
-                e.u8(2).u32(*doc).u32(*pages).f32(first.0).f32(first.1).f32(*open_ms)
+            FromWorker::Opened { doc, pages, first, open_ms, title } => {
+                e.u8(2).u32(*doc).u32(*pages).f32(first.0).f32(first.1).f32(*open_ms).str(title)
             }
             FromWorker::OpenFailed { doc, error, message } => e.u8(3).u32(*doc).u8(error.code()).str(message),
             FromWorker::Sizes { doc, start, sizes } => {
@@ -544,7 +547,7 @@ impl Message for FromWorker {
         let mut d = Dec { buf: body };
         let m = match d.u8()? {
             1 => FromWorker::Ready { pid: d.u32()?, init_ms: d.f32()? },
-            2 => FromWorker::Opened { doc: d.u32()?, pages: d.u32()?, first: (d.f32()?, d.f32()?), open_ms: d.f32()? },
+            2 => FromWorker::Opened { doc: d.u32()?, pages: d.u32()?, first: (d.f32()?, d.f32()?), open_ms: d.f32()?, title: d.str()? },
             3 => FromWorker::OpenFailed { doc: d.u32()?, error: OpenError::from_code(d.u8()?), message: d.str()? },
             4 => {
                 let doc = d.u32()?;
@@ -630,7 +633,7 @@ mod tests {
     use super::*;
 
     fn spec(region: Region) -> RenderSpec {
-        RenderSpec { page: 5363, page_w: 2048, page_h: 2650, region, night: matches!(region, Region::Tile { .. }) }
+        RenderSpec { page: 5363, page_w: 2048, page_h: 2650, region, night: matches!(region, Region::Tile { .. }), rotation: 3 }
     }
 
     fn all_to() -> Vec<ToWorker> {
@@ -656,7 +659,7 @@ mod tests {
     fn all_from() -> Vec<FromWorker> {
         vec![
             FromWorker::Ready { pid: 4242, init_ms: 1.5 },
-            FromWorker::Opened { doc: 1, pages: 5364, first: (612.0, 792.0), open_ms: 64.75 },
+            FromWorker::Opened { doc: 1, pages: 5364, first: (612.0, 792.0), open_ms: 64.75, title: "Planck 2018 results — “VI”".into() },
             FromWorker::OpenFailed { doc: 1, error: OpenError::Password, message: "needs a password".into() },
             FromWorker::Sizes { doc: 1, start: 10, sizes: vec![(612.0, 792.0), (0.0, 0.0), (1728.0, 2088.0)] },
             FromWorker::Sizes { doc: 1, start: 0, sizes: vec![] },

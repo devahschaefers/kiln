@@ -91,6 +91,9 @@ pub struct DocState {
     pub zoom: f64,
     /// The open side panel (`thumbs`, `outline`, `bookmarks`), if any
     pub panel: Option<String>,
+    /// How the pages are laid out: `<continuous|paged> <single|two|cover> <quarter turns>`
+    /// (empty: the defaults, continuous single pages upright)
+    pub view: String,
 }
 
 /// A small BGRA picture
@@ -174,8 +177,16 @@ pub fn content_key(path: &Path) -> std::io::Result<String> {
     Ok(format!("{h:016x}-{len}"))
 }
 
-fn migrations() -> [(i64, kiln_sqlite::Step<rusqlite::Error>); 3] {
-    [(1, kiln_sqlite::Step::Sql(SCHEMA_V1)), (2, kiln_sqlite::Step::Sql(SCHEMA_V2)), (3, kiln_sqlite::Step::Sql(SCHEMA_V3))]
+/// Each document's reading mode (VIEW in DocState)
+const SCHEMA_V4: &str = "ALTER TABLE docs ADD COLUMN view TEXT NOT NULL DEFAULT '';";
+
+fn migrations() -> [(i64, kiln_sqlite::Step<rusqlite::Error>); 4] {
+    [
+        (1, kiln_sqlite::Step::Sql(SCHEMA_V1)),
+        (2, kiln_sqlite::Step::Sql(SCHEMA_V2)),
+        (3, kiln_sqlite::Step::Sql(SCHEMA_V3)),
+        (4, kiln_sqlite::Step::Sql(SCHEMA_V4)),
+    ]
 }
 
 /// Why the store couldn't be opened
@@ -314,8 +325,8 @@ impl Store {
                 } else if let Some(&(from, _)) = same.first() {
                     // A copy: starts where the original is
                     tx.execute(
-                        "INSERT INTO docs (hash, path, title, pages, opened_at, page, frac, sx, mode, zoom, panel)
-                         SELECT hash, ?2, title, pages, opened_at, page, frac, sx, mode, zoom, panel
+                        "INSERT INTO docs (hash, path, title, pages, opened_at, page, frac, sx, mode, zoom, panel, view)
+                         SELECT hash, ?2, title, pages, opened_at, page, frac, sx, mode, zoom, panel, view
                          FROM docs WHERE id = ?1",
                         params![from, pb],
                     )?;
@@ -333,10 +344,10 @@ impl Store {
         };
         tx.execute("UPDATE docs SET opened_at = ?2, title = ?3 WHERE id = ?1", params![key, now_ms, title])?;
         let state = tx
-            .query_row("SELECT page, frac, sx, mode, zoom, panel FROM docs WHERE id = ?1", [key], |r| {
+            .query_row("SELECT page, frac, sx, mode, zoom, panel, view FROM docs WHERE id = ?1", [key], |r| {
                 let page: Option<u32> = r.get(0)?;
                 Ok(page.map(|page| -> rusqlite::Result<DocState> {
-                    Ok(DocState { page, frac: r.get(1)?, sx: r.get(2)?, mode: r.get(3)?, zoom: r.get(4)?, panel: r.get(5)? })
+                    Ok(DocState { page, frac: r.get(1)?, sx: r.get(2)?, mode: r.get(3)?, zoom: r.get(4)?, panel: r.get(5)?, view: r.get(6)? })
                 }))
             })?
             .transpose()?;
@@ -355,8 +366,8 @@ impl Store {
 
     pub fn save_state(&self, key: DocKey, s: &DocState) -> rusqlite::Result<()> {
         self.c.execute(
-            "UPDATE docs SET page = ?2, frac = ?3, sx = ?4, mode = ?5, zoom = ?6, panel = ?7 WHERE id = ?1",
-            params![key, s.page, s.frac, s.sx, s.mode, s.zoom, s.panel],
+            "UPDATE docs SET page = ?2, frac = ?3, sx = ?4, mode = ?5, zoom = ?6, panel = ?7, view = ?8 WHERE id = ?1",
+            params![key, s.page, s.frac, s.sx, s.mode, s.zoom, s.panel, s.view],
         )?;
         Ok(())
     }
@@ -462,7 +473,7 @@ mod tests {
     use super::*;
 
     fn state(page: u32) -> DocState {
-        DocState { page, frac: 0.25, sx: 12., mode: "free".into(), zoom: 1.5, panel: Some("outline".into()) }
+        DocState { page, frac: 0.25, sx: 12., mode: "free".into(), zoom: 1.5, panel: Some("outline".into()), view: "paged two 1".into() }
     }
 
     fn yes(_: &Path) -> bool {

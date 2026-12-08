@@ -171,7 +171,7 @@ impl Worker {
                                 if w as u64 * h as u64 > max_px as u64 {
                                     self.send(&FromWorker::Cancelled { id })?
                                 } else {
-                                    let spec = RenderSpec { page: 0, page_w: w, page_h: h, region: Region::Full, night: false };
+                                    let spec = RenderSpec { page: 0, page_w: w, page_h: h, region: Region::Full, night: false, rotation: 0 };
                                     self.render(id, doc, spec)?
                                 }
                             }
@@ -302,8 +302,9 @@ impl Worker {
             Ok(d) => {
                 let first = d.page_size(0).unwrap_or((0., 0.));
                 let pages = d.page_count();
+                let title = d.title();
                 self.docs.insert(doc, d);
-                self.send(&FromWorker::Opened { doc, pages, first, open_ms: ms(t.elapsed()) })
+                self.send(&FromWorker::Opened { doc, pages, first, open_ms: ms(t.elapsed()), title })
             }
             Err((error, message)) => self.send(&FromWorker::OpenFailed { doc, error, message }),
         }

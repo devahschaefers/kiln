@@ -46,12 +46,12 @@ impl Key {
     pub fn spec(&self, tile: u32) -> RenderSpec {
         match *self {
             Key::Preview { page, w, h } | Key::Sharp { page, w, h } => {
-                RenderSpec { page, page_w: w, page_h: h, region: Region::Full, night: false }
+                RenderSpec { page, page_w: w, page_h: h, region: Region::Full, night: false, rotation: 0 }
             }
             Key::Tile { page, page_w, page_h, col, row } => {
                 let (x, y) = (col as u32 * tile, row as u32 * tile);
                 let region = Region::Tile { x: x as i32, y: y as i32, w: tile.min(page_w - x), h: tile.min(page_h - y) };
-                RenderSpec { page, page_w, page_h, region, night: false }
+                RenderSpec { page, page_w, page_h, region, night: false, rotation: 0 }
             }
         }
     }
