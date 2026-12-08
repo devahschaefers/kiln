@@ -67,6 +67,26 @@ pub struct PageText {
     /// Where each character's text starts in `text`; one more entry, `text.len()`. Between a
     /// character's own text and the next one's is what separates them (a space, a line break).
     pub offs: Vec<u32>,
+    /// Characters past the most a page holds ([`MAX_CHARS`]) that were left out
+    pub clipped: u32,
+}
+
+/// The most characters a page's text holds (a page drawn as millions of tiny glyphs, a map's
+/// labels say, is cut there, and says so)
+pub const MAX_CHARS: usize = 200_000;
+
+/// A coordinate as a 16-bit fraction of the page's side (0.01 pt on a big page): boxes are kept
+/// on this grid, so they cross to the app in 8 bytes and come back exactly
+pub fn to_grid(v: f32, side: f32) -> u16 {
+    if side <= 0. { 0 } else { ((v / side).clamp(0., 1.) * 65535.).round() as u16 }
+}
+
+pub fn from_grid(q: u16, side: f32) -> f32 {
+    f32::from(q) / 65535. * side
+}
+
+fn snap(r: [f32; 4], w: f32, h: f32) -> [f32; 4] {
+    [from_grid(to_grid(r[0], w), w), from_grid(to_grid(r[1], h), h), from_grid(to_grid(r[2], w), w), from_grid(to_grid(r[3], h), h)]
 }
 
 /// A position between characters: before character `i` (0..=count)
@@ -579,6 +599,30 @@ impl PageText {
     /// Lay out a page's characters (in the order the page draws them) for reading and copying.
     /// A page whose text mostly runs another way is laid out in the text's own frame.
     pub fn build(w: f32, h_pt: f32, glyphs: &[Glyph]) -> PageText {
+        // At most MAX_CHARS drawn characters (spaces don't count)
+        let shown_n = glyphs.iter().filter(|g| !g.c.is_whitespace()).count();
+        let (glyphs, clipped) = if shown_n > MAX_CHARS {
+            let mut k = 0;
+            let cut = glyphs.iter().position(|g| {
+                k += usize::from(!g.c.is_whitespace());
+                k > MAX_CHARS
+            });
+            (&glyphs[..cut.unwrap_or(glyphs.len())], (shown_n - MAX_CHARS) as u32)
+        } else {
+            (glyphs, 0)
+        };
+        let mut page = PageText::build_turned(w, h_pt, glyphs);
+        page.clipped = clipped;
+        for c in &mut page.chars {
+            c.r = snap(c.r, w, h_pt);
+        }
+        for l in &mut page.lines {
+            l.r = snap(l.r, w, h_pt);
+        }
+        page
+    }
+
+    fn build_turned(w: f32, h_pt: f32, glyphs: &[Glyph]) -> PageText {
         let shown: Vec<Glyph> = glyphs.iter().copied().filter(|g| !g.c.is_whitespace()).collect();
         let Some(turn) = page_turn(&shown) else { return PageText::build_upright(w, h_pt, glyphs) };
         let (tw, th) = turn.size(w, h_pt);
@@ -919,6 +963,16 @@ impl PageText {
             // The line's full height, so a selection reads as one band
             out.push(if line.vertical { [line.r[0], r[1], line.r[2], r[3]] } else { [r[0], line.r[1], r[2], line.r[3]] });
         }
+        // Lines of one block meet: the white between them (less than about half a line) is
+        // filled, so a selection is one shape at any zoom, not stripes
+        for k in 1..out.len() {
+            let (a, b) = (out[k - 1], out[k]);
+            let gap = b[1] - a[3];
+            let level = a[2] > a[0] && b[2] > b[0] && a[0] < b[2] && b[0] < a[2];
+            if level && gap > 0. && gap < 0.6 * (a[3] - a[1]).min(b[3] - b[1]) {
+                out[k - 1][3] = b[1];
+            }
+        }
         out
     }
 }
@@ -1231,6 +1285,23 @@ mod tests {
     }
 
     #[test]
+    fn a_page_with_more_characters_than_a_page_holds_says_how_many_were_left_out() {
+        let g: Vec<Glyph> = (0..MAX_CHARS + 25)
+            .map(|i| {
+                let (x, y) = ((i % 500) as f32 * 1.2, (i / 500) as f32 * 2.);
+                Glyph { c: 'x', r: [x, y, x + 1., y + 1.8], flags: 0 }
+            })
+            .collect();
+        let p = PageText::build(600., 800., &g);
+        assert_eq!(p.chars.len(), MAX_CHARS);
+        assert_eq!(p.clipped, 25);
+        // And it crosses to the app within a frame
+        use crate::protocol::Message;
+        let m = crate::protocol::FromWorker::Text { doc: 1, page: 0, text: Box::new(p) };
+        assert!(m.encode().len() < crate::protocol::MAX_FRAME, "{} bytes", m.encode().len());
+    }
+
+    #[test]
     fn ligatures_copy_as_letters() {
         let mut g = set("e", 50., 100.);
         g.push(Glyph { c: '\u{fb01}', r: [56., 100., 61.5, 112.], flags: 0 });
@@ -1284,8 +1355,10 @@ mod tests {
         let p = page(&[("one two", 50., 100.), ("three four", 50., 114.)]);
         let r = p.rects(4, 11);
         assert_eq!(r.len(), 2);
-        assert_eq!(r[0], [80., 100., 91.5, 112.]);
-        assert_eq!(r[1], [50., 114., 79.5, 126.]);
+        // Boxes are kept on the page's 16-bit grid (within 0.01 pt here)
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01);
+        assert!(near(r[0], [80., 100., 91.5, 112.]), "{:?}", r[0]);
+        assert!(near(r[1], [50., 114., 79.5, 126.]), "{:?}", r[1]);
         assert!(p.rects(3, 3).is_empty());
     }
 

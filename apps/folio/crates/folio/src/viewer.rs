@@ -204,6 +204,10 @@ pub struct Viewer {
     /// Pages whose text is needed though they may not be in view (a selection's ends, find's
     /// current match)
     pub text_wanted: Vec<u32>,
+    /// A page whose text was cut at the most a page holds, and how much was left out (taken
+    /// once by the app, which tells the reader); then None for the rest of the document
+    pub clipped: Option<(usize, u32)>,
+    told_clipped: bool,
     /// Every page's text as a string, read in the background once find needs it
     pub index: TextIndex,
     /// The pages the thumbnail sidebar shows, while it's open
@@ -274,6 +278,8 @@ impl Viewer {
             text_order: VecDeque::new(),
             text_asked: HashSet::new(),
             text_wanted: Vec::new(),
+            clipped: None,
+            told_clipped: false,
             index: TextIndex::default(),
             thumbs: None,
             thumb_layout: Layout::new(0, (612., 792.)),
@@ -722,6 +728,10 @@ impl Viewer {
                 self.links.insert(page, Arc::new(links));
             }
             Event::Text { doc, page, text, .. } if doc == self.doc => {
+                if text.clipped > 0 && !self.told_clipped {
+                    self.told_clipped = true;
+                    self.clipped = Some((page as usize, text.clipped));
+                }
                 self.index.put(page, Arc::from(text.text.as_str()));
                 self.keep_text(page, text);
             }

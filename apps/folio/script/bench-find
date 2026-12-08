@@ -4,7 +4,9 @@
 #   huge    huge.pdf (5,364 pages) from 30 %: find "interrupt" the moment the page is sharp, so
 #           the text index starts with the find; a fling while it reads (its frame gaps are the
 #           budget: reading the text must not drop frames), then the state once every page has
-#           been searched. "first_match_ms" is from the query to the first match on screen.
+#           been searched. "first_match_ms" is from the query to the first match found
+#           anywhere; "first_shown_ms" to the current match picked (the first at or after the
+#           reader's page, once every page between has been searched) and brought into view.
 #   typing  huge.pdf: the query typed a letter every 80 ms while the index reads (each letter
 #           starts the search again), then a fling
 #   paper   paper.pdf (73 pages, two columns): a phrase, whole words, and a case-sensitive query
@@ -52,4 +54,4 @@ for s in "${SCENARIOS[@]}"; do
     esac
 done
 [[ -n ${BENCH_JSON:-} ]] && cat "$OUT" >>"$BENCH_JSON"
-printf '\nbudgets: no dropped frames while the index reads; first match on screen well under 100 ms; every page searched within seconds (scale %s, vk %s)\n' "$SCALE" "$VK"
+printf '\nbudgets: no dropped frames while the index reads; first match found well under 100 ms near the reader; every page searched within seconds (scale %s, vk %s)\n' "$SCALE" "$VK"

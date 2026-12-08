@@ -192,6 +192,9 @@ pub struct FolioApp {
     pub text: crate::text::TextUi,
     /// The find bar, while it's open
     pub find: Option<crate::find::Find>,
+    /// What the find bar held when it last closed (text, match case, whole words): it opens with
+    /// it again, selected
+    pub last_find: (String, bool, bool),
     pub engine: Engine,
     pub viewer: Option<Viewer>,
     pub perf: Rc<RefCell<FramePerf>>,
@@ -206,6 +209,7 @@ pub struct FolioApp {
     zoom_pill_until: Option<Instant>,
     /// Shown in the zoom pill instead of the zoom (bookmarked, night mode)
     notice: Option<&'static str>,
+    pub(crate) message: Option<crate::message::Message>,
     hide_timer: Option<Task<()>>,
     /// Pumps the viewer when its plan can change with no input or worker event (a fling or zoom
     /// gesture settling, a stuck worker, a retry): see `Viewer::next_wake`
@@ -404,7 +408,9 @@ impl FolioApp {
             drop_hover: false,
             bar_until: None,
             zoom_pill_until: None,
+            last_find: (String::new(), false, false),
             notice: None,
+            message: None,
             hide_timer: None,
             wake: None,
             dev: crate::dev::Dev::from_env(),
@@ -454,6 +460,17 @@ impl FolioApp {
         if self.copy_pending() {
             self.retry_copy(cx);
         }
+        if let Some((page, n)) = self.viewer.as_mut().and_then(|v| v.clipped.take()) {
+            self.tell(
+                format!(
+                    "Page {} has more text than Folio reads (its first {} characters): the last {} can't be selected or found.",
+                    page + 1,
+                    fmt_n(folio_engine::text::MAX_CHARS),
+                    fmt_n(n as usize)
+                ),
+                cx,
+            );
+        }
         self.save_thumb(false);
         self.arm(cx);
         cx.notify();
@@ -471,9 +488,13 @@ impl FolioApp {
                 }
                 if let Some(p) = set_aside {
                     log::warn!("store: couldn't read it; set aside as {} and started afresh", p.display());
-                    self.notice("Folio's memory was unreadable; starting afresh", cx);
+                    self.tell(
+                        "Folio couldn't read what it remembered about your documents, so it set that aside and \
+                         started afresh. Your PDFs are untouched.",
+                        cx,
+                    );
                 } else if failed.is_some() {
-                    self.notice("Folio can't remember documents this time", cx);
+                    self.tell("Folio can't remember documents this time: where you were and bookmarks won't be kept.", cx);
                 }
             }
             Reply::Opened { id, key, state, bookmarks, has_thumb } => {
@@ -1796,6 +1817,7 @@ impl Render for FolioApp {
         let side = (side_w > 0.5).then(|| self.sidebar(side_w, cx));
         let toolbar = self.toolbar(cx);
         let root = kiln_ui::shell::root_frame(div(), cx)
+            .relative()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.prompt_open(window, cx)))
@@ -1965,7 +1987,8 @@ impl Render for FolioApp {
                     .min_h_0()
                     .children(side)
                     .child(div().flex_1().min_w_0().flex().flex_col().min_h_0().child(content)),
-            );
+            )
+            .children(self.message_card(cx));
         root
     }
 }

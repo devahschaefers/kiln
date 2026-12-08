@@ -40,7 +40,7 @@ fn main() {
         let mut doc = pdfium.open(&pdf).map_err(|e| e.1).unwrap();
         let page = opt("--page", 1).saturating_sub(1) as u32;
         let (from, to) = (opt("--from", 0), opt("--to", usize::MAX));
-        let (w, h, glyphs) = doc.glyphs(page).unwrap();
+        let (w, h, glyphs, _) = doc.glyphs(page).unwrap();
         println!("page {w} {h}");
         for g in glyphs.iter().skip(from).take(to.saturating_sub(from)) {
             let c = if g.c == ' ' { "_".to_string() } else { g.c.to_string() };

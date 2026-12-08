@@ -10,15 +10,22 @@ use gpui_kit::*;
 use kiln_ui::{PopoverDivider, PopoverItem};
 use std::time::Instant;
 
-/// How fast a drag past the canvas's edge scrolls: px per frame for each px past the edge
+/// A drag that comes within this of the canvas's top or bottom (or goes past it) scrolls: a
+/// maximised window leaves no room past its edge
+const DRAG_EDGE: f64 = 28.;
+/// How fast: px per frame for each px into the edge zone (and past it)
 const DRAG_SCROLL: f64 = 0.35;
 const DRAG_SCROLL_MAX: f64 = 60.;
+/// A copy waiting longer than this for pages' text gives up and says so
+const COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 
 #[derive(Default)]
 pub struct TextUi {
     pub sel: Option<Selection>,
     /// A drag selecting text is under way: the pointer on the canvas
     pub drag: Option<(f64, f64)>,
+    /// Where it was pressed (scrolling at the edges waits until the drag has moved)
+    press: (f64, f64),
     pub over_text: bool,
     /// The right-click menu: where it opened (window coordinates)
     pub menu: Option<Point<Pixels>>,
@@ -68,6 +75,7 @@ impl FolioApp {
             }
         }
         self.text.drag = Some((x, y));
+        self.text.press = (x, y);
         cx.notify();
     }
 
@@ -90,27 +98,35 @@ impl FolioApp {
         }
     }
 
+    /// The button came up: a selection stays, and so does a bare caret (a shift-click extends
+    /// from it)
     pub fn text_release(&mut self, cx: &mut Context<Self>) {
         if self.text.drag.take().is_some() {
-            if self.text.sel.is_some_and(|s| s.is_empty()) {
-                self.text.sel = None;
-            }
             cx.notify();
         }
     }
 
-    /// While a drag is past the top or bottom of the canvas, scroll towards it (each frame)
+    /// While a drag is near or past the top or bottom of the canvas, scroll towards it (each
+    /// frame, whether or not the pointer moves)
     pub fn drag_scroll(&mut self) -> bool {
         let Some((x, y)) = self.text.drag else { return false };
         let Some(v) = self.viewer.as_mut() else { return false };
-        let past = if y < 0. { y } else if y > v.view_h { y - v.view_h } else { 0. };
+        let (px, py) = self.text.press;
+        if (x - px).abs().max((y - py).abs()) < 4. {
+            return false;
+        }
+        let edge = DRAG_EDGE.min(v.view_h / 4.);
+        let past = if y < edge { y - edge } else if y > v.view_h - edge { y - (v.view_h - edge) } else { 0. };
         if past == 0. {
             return false;
         }
         let dy = (past * DRAG_SCROLL).clamp(-DRAG_SCROLL_MAX, DRAG_SCROLL_MAX);
+        let before = v.sy;
         v.jump_to(v.sy + dy);
+        let moved = v.sy != before;
         self.drag_to(x, y.clamp(0., self.viewer.as_ref().map_or(0., |v| v.view_h)));
-        true
+        // At the document's end there's nothing left to scroll: stop asking for frames
+        moved
     }
 
     /// Whether the pointer is over text (the I-beam)
@@ -190,6 +206,18 @@ impl FolioApp {
             None => {
                 self.text.pending_copy = Some((sel, Instant::now()));
                 self.notice("Copying…", cx);
+                // If the text never comes (a worker that keeps dying on a page), say so
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(COPY_WAIT).await;
+                    this.update(cx, |this, cx| {
+                        if this.text.pending_copy.is_some_and(|(_, t)| t.elapsed() >= COPY_WAIT) {
+                            this.text.pending_copy = None;
+                            this.tell("Couldn't copy: some pages' text didn't come in time. Try again, or select less.", cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
             }
         }
         if let Some(v) = self.viewer.as_mut() {
@@ -201,7 +229,10 @@ impl FolioApp {
     fn put_on_clipboard(&mut self, s: String, waited: bool, cx: &mut Context<Self>) {
         crate::trace(format_args!("copied {} characters", s.chars().count()));
         cx.write_to_clipboard(ClipboardItem::new_string(s.clone()));
-        self.text.copied = Some(s);
+        // Kept only for the dev steps that check what was copied (⌘A on a big book is MBs)
+        if crate::dev::requested() {
+            self.text.copied = Some(s);
+        }
         if waited {
             self.notice("Copied", cx);
         }

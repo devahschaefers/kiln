@@ -39,6 +39,7 @@ pub trait PdfDocument {
     fn links(&mut self, page: u32) -> Vec<Link>;
     /// The text on `page`, laid out for reading (empty for a scanned page)
     fn text(&mut self, page: u32) -> PageText;
-    /// The characters on `page` as drawn, with the page's size (what `text` is laid out from)
-    fn glyphs(&mut self, page: u32) -> Option<(f32, f32, Vec<crate::text::Glyph>)>;
+    /// The characters on `page` as drawn (at most `MAX_CHARS` of them, and how many more there
+    /// were), with the page's size: what `text` is laid out from
+    fn glyphs(&mut self, page: u32) -> Option<(f32, f32, Vec<crate::text::Glyph>, u32)>;
 }

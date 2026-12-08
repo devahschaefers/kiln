@@ -42,6 +42,8 @@ pub struct Find {
     /// For the bench: when the query was set, its first match, and when every page was searched
     pub started: Instant,
     pub first_ms: Option<f64>,
+    /// When the current match was first picked and brought into view
+    pub shown_ms: Option<f64>,
     pub done_ms: Option<f64>,
     task: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -95,12 +97,17 @@ impl FolioApp {
             InputEvent::PressEnter { shift, .. } => this.find_step(!*shift, cx),
             _ => {}
         });
-        input.update(cx, |s, cx| s.focus(window, cx));
+        let (last, case, word) = self.last_find.clone();
+        input.update(cx, |s, cx| {
+            s.set_value(last.clone(), window, cx);
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
         let pages = self.viewer.as_ref().map_or(0, |v| v.pages);
         self.find = Some(Find {
             input,
-            case: false,
-            word: false,
+            case,
+            word,
             query: None,
             input_text: String::new(),
             gen: 0,
@@ -113,6 +120,7 @@ impl FolioApp {
             closing: None,
             started: Instant::now(),
             first_ms: None,
+            shown_ms: None,
             done_ms: None,
             task: None,
             _subs: vec![sub],
@@ -121,12 +129,16 @@ impl FolioApp {
             v.start_index();
             v.pump(&mut self.engine);
         }
+        if !last.is_empty() {
+            self.find_changed(cx);
+        }
         cx.notify();
     }
 
     /// Esc in the bar, or its ×: slide it away and give the pages the keyboard again
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(f) = self.find.as_mut().filter(|f| f.closing.is_none()) {
+            self.last_find = (f.input_text.clone(), f.case, f.word);
             f.closing = Some(Instant::now());
             f.task = None;
             self.focus.focus(window, cx);
@@ -184,6 +196,7 @@ impl FolioApp {
         f.reveal_pending = false;
         f.started = Instant::now();
         f.first_ms = None;
+        f.shown_ms = None;
         f.done_ms = None;
         f.task = None;
         // Pages the index reads from now on are searched as they come; these are what it has
@@ -234,6 +247,9 @@ impl FolioApp {
         if f.current.is_none() && f.total > 0 {
             self.pick_current();
             self.reveal(cx);
+            if let Some(f) = self.find.as_mut().filter(|f| f.current.is_some() && f.shown_ms.is_none()) {
+                f.shown_ms = Some(f.started.elapsed().as_secs_f64() * 1000.);
+            }
         }
         self.check_done();
         cx.notify();

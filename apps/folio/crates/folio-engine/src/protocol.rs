@@ -5,7 +5,7 @@
 //! and UTF-8 bytes). Bitmaps never travel here: a worker renders into a slot of the shared arena
 //! (see [`crate::shm`]) and says which one in [`FromWorker::Rendered`].
 
-use crate::text::{PageText, TChar, TLine};
+use crate::text::{from_grid, to_grid, PageText, TChar, TLine};
 use std::io::{self, Read, Write};
 
 /// A document as the app numbers it (each open gets a new one)
@@ -223,25 +223,42 @@ impl Enc {
             Some(Dest { page, y: Some(y) }) => self.u8(2).u32(*page).f32(*y),
         }
     }
-    fn r4(&mut self, r: &[f32; 4]) -> &mut Self {
-        for v in r {
-            self.f32(*v);
-        }
-        self
-    }
     fn page_text(&mut self, t: &PageText) -> &mut Self {
-        self.f32(t.w).f32(t.h).u32(t.chars.len() as u32);
+        // Boxes as 16-bit fractions of the page (PageText keeps them on that grid), offsets as
+        // varint steps: ~14 bytes a character, so MAX_CHARS fit a frame
+        let (w, h) = (t.w, t.h);
+        let q = |e: &mut Self, r: &[f32; 4]| {
+            e.u16(to_grid(r[0], w)).u16(to_grid(r[1], h)).u16(to_grid(r[2], w)).u16(to_grid(r[3], h));
+        };
+        self.f32(w).f32(h).u32(t.clipped).u32(t.chars.len() as u32);
         for c in &t.chars {
-            self.u32(c.c as u32).r4(&c.r).u8(c.len);
+            self.u32(c.c as u32);
+            q(self, &c.r);
+            self.u8(c.len);
         }
         self.u32(t.lines.len() as u32);
         for l in &t.lines {
-            self.u32(l.start).u32(l.end).r4(&l.r).u8(u8::from(l.vertical));
+            self.u32(l.start).u32(l.end);
+            q(self, &l.r);
+            self.u8(u8::from(l.vertical));
         }
-        for o in &t.offs {
-            self.u32(*o);
+        let mut prev = 0;
+        for &o in &t.offs {
+            self.varint(o.wrapping_sub(prev));
+            prev = o;
         }
         self.str(&t.text)
+    }
+    fn varint(&mut self, mut v: u32) -> &mut Self {
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                self.0.push(b);
+                return self;
+            }
+            self.0.push(b | 0x80);
+        }
     }
     fn spec(&mut self, s: &RenderSpec) -> &mut Self {
         self.u32(s.page).u32(s.page_w).u32(s.page_h);
@@ -311,6 +328,17 @@ impl<'a> Dec<'a> {
         })
     }
     /// A count of items each at least `min` bytes long, checked against what's left
+    fn varint(&mut self) -> io::Result<u32> {
+        let mut v = 0u32;
+        for shift in (0..35).step_by(7) {
+            let b = self.u8()?;
+            v |= u32::from(b & 0x7f).checked_shl(shift).unwrap_or(0);
+            if b & 0x80 == 0 {
+                return Ok(v);
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::InvalidData, "bad varint"))
+    }
     fn count(&mut self, min: usize) -> io::Result<usize> {
         let n = self.u32()? as usize;
         if n.saturating_mul(min) > self.buf.len() {
@@ -318,27 +346,33 @@ impl<'a> Dec<'a> {
         }
         Ok(n)
     }
-    fn r4(&mut self) -> io::Result<[f32; 4]> {
-        Ok([self.f32()?, self.f32()?, self.f32()?, self.f32()?])
-    }
     fn page_text(&mut self) -> io::Result<PageText> {
         let (w, h) = (self.f32()?, self.f32()?);
-        let n = self.count(21 + 4)?;
+        let clipped = self.u32()?;
+        let q = |d: &mut Self| -> io::Result<[f32; 4]> {
+            Ok([from_grid(d.u16()?, w), from_grid(d.u16()?, h), from_grid(d.u16()?, w), from_grid(d.u16()?, h)])
+        };
+        let n = self.count(4 + 8 + 1 + 1)?;
         let mut chars = Vec::with_capacity(n);
         for _ in 0..n {
             let c = char::from_u32(self.u32()?).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad char"))?;
-            chars.push(TChar { c, r: self.r4()?, len: self.u8()? });
+            chars.push(TChar { c, r: q(self)?, len: self.u8()? });
         }
-        let nl = self.count(25)?;
+        let nl = self.count(17)?;
         let mut lines = Vec::with_capacity(nl);
         for _ in 0..nl {
             let (start, end) = (self.u32()?, self.u32()?);
             if start > end || end as usize > n {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "bad line"));
             }
-            lines.push(TLine { start, end, r: self.r4()?, vertical: self.u8()? != 0 });
+            lines.push(TLine { start, end, r: q(self)?, vertical: self.u8()? != 0 });
         }
-        let offs = (0..=n).map(|_| self.u32()).collect::<io::Result<Vec<u32>>>()?;
+        let mut offs = Vec::with_capacity(n + 1);
+        let mut at = 0u32;
+        for _ in 0..=n {
+            at = at.checked_add(self.varint()?).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad offset"))?;
+            offs.push(at);
+        }
         let text = self.str()?;
         // Every offset must be a character boundary inside the text, in order
         let ok = offs.windows(2).all(|w| w[0] <= w[1])
@@ -349,7 +383,7 @@ impl<'a> Dec<'a> {
         if !ok {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "bad text offsets"));
         }
-        Ok(PageText { w, h, chars, lines, text, offs })
+        Ok(PageText { w, h, chars, lines, text, offs, clipped })
     }
     fn spec(&mut self) -> io::Result<RenderSpec> {
         let (page, page_w, page_h) = (self.u32()?, self.u32()?, self.u32()?);

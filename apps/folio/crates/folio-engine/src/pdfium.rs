@@ -4,7 +4,7 @@
 
 use crate::backend::{Outcome, PdfBackend, PdfDocument, Target};
 use crate::protocol::{Dest, Link, LinkTarget, OpenError, OutlineItem, Region, RenderSpec};
-use crate::text::{Glyph, PageText, GENERATED, ROTATED, SOFT_HYPHEN};
+use crate::text::{Glyph, PageText, GENERATED, MAX_CHARS, ROTATED, SOFT_HYPHEN};
 use pdfium_render::prelude::*;
 use std::path::Path;
 
@@ -109,8 +109,6 @@ const OUTLINE_DEPTH: u16 = 32;
 const OUTLINE_ITEMS: usize = 50_000;
 const PDFACTION_GOTO: u64 = 1;
 const PDFACTION_URI: u64 = 3;
-/// More characters than any real page has (a page drawn as millions of tiny glyphs is cut off)
-const TEXT_CHARS: i32 = 100_000;
 
 impl Doc {
     /// A point in page space as fractions of the page (top-left origin, rotation applied)
@@ -335,24 +333,34 @@ impl PdfDocument for Doc {
 
     fn text(&mut self, page_index: u32) -> PageText {
         match self.glyphs(page_index) {
-            Some((w, h, glyphs)) => PageText::build(w, h, &glyphs),
+            Some((w, h, glyphs, more)) => {
+                let mut t = PageText::build(w, h, &glyphs);
+                t.clipped += more;
+                t
+            }
             None => PageText::default(),
         }
     }
 
-    fn glyphs(&mut self, page_index: u32) -> Option<(f32, f32, Vec<Glyph>)> {
+    fn glyphs(&mut self, page_index: u32) -> Option<(f32, f32, Vec<Glyph>, u32)> {
         let b = self.b;
         let (w, h) = self.page_size(page_index)?;
         let page = self.page(page_index)?;
         let tp = unsafe { b.FPDFText_LoadPage(page) };
         if tp.is_null() {
-            return Some((w, h, Vec::new()));
+            return Some((w, h, Vec::new(), 0));
         }
         let rotation = unsafe { b.FPDFPage_GetRotation(page) }.rem_euclid(4) as f32 * std::f32::consts::FRAC_PI_2;
-        let n = unsafe { b.FPDFText_CountChars(tp) }.clamp(0, TEXT_CHARS);
-        let mut glyphs = Vec::with_capacity(n as usize);
+        let n = unsafe { b.FPDFText_CountChars(tp) }.max(0);
+        let mut glyphs = Vec::with_capacity((n as usize).min(MAX_CHARS + MAX_CHARS / 4));
+        let (mut drawn, mut more) = (0usize, 0u32);
         for i in 0..n {
             let u = unsafe { b.FPDFText_GetUnicode(tp, i) };
+            if drawn >= MAX_CHARS {
+                // Past the most a page holds: only counted, so the reader can be told
+                more += u32::from(char::from_u32(u).is_some_and(|c| !c.is_whitespace()));
+                continue;
+            }
             // pdfium marks a hyphen it found breaking a word as 2
             let c = if u == 2 { Some('-') } else { char::from_u32(u) };
             let Some(c) = c else { continue };
@@ -377,9 +385,10 @@ impl PdfDocument for Doc {
             let turn_other = (angle - rotation).rem_euclid(std::f32::consts::TAU);
             let upright = upright || turn_other < 0.2 || turn_other > std::f32::consts::TAU - 0.2;
             let breaks = if u == 2 { SOFT_HYPHEN } else { 0 };
+            drawn += 1;
             glyphs.push(Glyph { c, r: rect, flags: breaks | if upright || angle < 0. { 0 } else { ROTATED } });
         }
         unsafe { b.FPDFText_ClosePage(tp) };
-        Some((w, h, glyphs))
+        Some((w, h, glyphs, more))
     }
 }

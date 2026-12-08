@@ -17,6 +17,7 @@ mod app;
 mod dev;
 mod engine;
 mod find;
+mod message;
 mod handoff;
 mod hud;
 mod panels;

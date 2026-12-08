@@ -36,11 +36,15 @@
 //! - `findstat`             write find's state now (`kind: "find"`: matches so far, how much of
 //!   the document the index has read)
 //! - `findwait[:<s>]`       wait until every page has been searched, then write it
+//! - `message`              write what the reader is being told now (`kind: "message"`)
 //! - `indexpause`           ask for no more pages for find's index (pictures of find part way)
 //! - `seltext:<page>:<from>[:<to>]`  drag from the start of the text `from` on that page to the
 //!   end of `to` (or of `from`), through the same code as a real drag
 //! - `drag:<x0>:<y0>:<x1>:<y1>`  a drag on the pages (canvas px)
 //! - `click:<x>:<y>[:<n>]`  n clicks in a row there (2: a word, 3: a line)
+//! - `draghold:<x>:<y>:<ms>[:<x1>:<y1>]`  press there, drag to (x1, y1) (default: just past the
+//!   canvas's bottom) and hold for ms before letting go
+//! - `shiftclick:<x>:<y>`   a shift-click there
 //! - `extend:<left|right|up|down>[:<n>]`   shift-arrows
 //! - `selectall` / `copy`   as ⌘A / ⌘C; `copy` waits for the text and writes `kind: "copy"`
 //!   (and the text to `FOLIO_COPY_OUT` if set)
@@ -372,6 +376,11 @@ impl FolioApp {
                     }),
                     "closefind" => this.update_in(cx, |this, window, cx| this.close_find(window, cx)),
                     "findstat" => this.update(cx, |this, _| find_line(this)),
+                    // What the reader is being told now (`kind: "message"`, text null if nothing)
+                    "message" => this.update(cx, |this, _| {
+                        let text = this.message.as_ref().map(|m| m.text.to_string());
+                        bench_line(format!("{{\"kind\":\"message\",\"document\":{},\"text\":{}}}", this.viewer.is_some(), text.map_or("null".into(), |t| format!("{t:?}"))));
+                    }),
                     // Stop the index asking for more pages (the chunks out still finish)
                     "indexpause" => this.update(cx, |this, _| {
                         if let Some(v) = this.viewer.as_mut() {
@@ -425,6 +434,29 @@ impl FolioApp {
                         } else {
                             Ok(())
                         }
+                    }
+                    // Press, drag to a point (default: just past the canvas's bottom edge) and
+                    // hold there before letting go, as a reader selecting past the view does
+                    "draghold" => {
+                        let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        let (x0, y0, ms) = (n.first().copied().unwrap_or(200.), n.get(1).copied().unwrap_or(200.), n.get(2).copied().unwrap_or(1000.));
+                        this.update(cx, |this, cx| {
+                            let h = this.viewer.as_ref().map_or(600., |v| v.view_h);
+                            let (x1, y1) = (n.get(3).copied().unwrap_or(x0), n.get(4).copied().unwrap_or(h + 30.));
+                            this.text_press(x0, y0, 1, false, cx);
+                            this.text_drag((x0 + x1) / 2., (y0 + y1) / 2., cx);
+                            this.text_drag(x1, y1, cx);
+                        })
+                        .ok();
+                        cx.background_executor().timer(Duration::from_millis(ms as u64)).await;
+                        this.update(cx, |this, cx| this.text_release(cx))
+                    }
+                    "shiftclick" => {
+                        let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        this.update(cx, |this, cx| {
+                            this.text_press(n[0], n[1], 1, true, cx);
+                            this.text_release(cx);
+                        })
                     }
                     "click" => {
                         let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
@@ -752,7 +784,7 @@ fn text_point(this: &FolioApp, page: usize, needle: &str, end: bool) -> Option<(
 fn find_line(this: &FolioApp) {
     let (Some(f), Some(v)) = (this.find.as_ref(), this.viewer.as_ref()) else { return };
     bench_line(format!(
-        "{{\"kind\":\"find\",\"file\":{:?},\"query\":{:?},\"matches\":{},\"current\":{},\"pages\":{},\"pages_searched\":{},\"indexed\":{},\"index_ms\":{},\"first_match_ms\":{},\"all_searched_ms\":{}}}",
+        "{{\"kind\":\"find\",\"file\":{:?},\"query\":{:?},\"matches\":{},\"current\":{},\"pages\":{},\"pages_searched\":{},\"indexed\":{},\"index_ms\":{},\"first_match_ms\":{},\"first_shown_ms\":{},\"all_searched_ms\":{}}}",
         v.title.to_string(),
         f.input_text.clone(),
         f.total,
@@ -762,6 +794,7 @@ fn find_line(this: &FolioApp) {
         v.index.done,
         v.index.finished_ms.map_or("null".into(), |m| format!("{m:.0}")),
         f.first_ms.map_or("null".into(), |m| format!("{m:.1}")),
+        f.shown_ms.map_or("null".into(), |m| format!("{m:.1}")),
         f.done_ms.map_or("null".into(), |m| format!("{m:.0}")),
     ));
 }
