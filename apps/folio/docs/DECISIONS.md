@@ -442,22 +442,50 @@ spec says.
 - **macOS:** `kiln_core::secrets::KeychainStore`. Not built or tested here: this machine is
   Linux.
 - **Linux:** the Secret Service over D-Bus (zbus, blocking): items in the default collection,
-  created if missing, with attributes `service=Folio` and `account=openai-api-key`; locked items
-  are unlocked through the service's prompt. Settings names the store it found ("GNOME Keyring",
-  from the service's process name).
+  created if missing, with attributes `service=Folio` and `account=openai-api-key`. Settings
+  names the store it found ("GNOME Keyring", from the service's process name).
+  - **A locked keyring** (VERIFY-M4 M-1) is reported as locked, never as "no key":
+    - items are searched by `service` and `account` alone, because GNOME Keyring doesn't match
+      `xdg:schema` on a locked item;
+    - a locked match is an error of its own (`secrets::is_locked`);
+    - asking then shows "The keyring is locked" with **Unlock…** (the service's `Unlock` and
+      its prompt, run only when the reader presses it, then the question is asked again) and
+      Try Again;
+    - Disconnect on a locked keyring says the key is still there, and "not found" counts as
+      removed only when there is truly no item.
+  - `script/check-secrets` locks its private keyring and checks all of this; the prompt itself
+    can't be seen there (no prompter on a private bus), so the test unlocks the keyring with
+    GNOME Keyring's own interface instead.
   - The session uses the `plain` algorithm: the secret crosses the user's own session bus
     unencrypted, as with most Secret Service clients. Adding `dh-ietf1024-sha256-aes128-cbc-pkcs7`
     is a possible hardening.
 - **Without a Secret Service** (a bare window manager), a sealed file in Folio's data folder:
-  ChaCha20-Poly1305 (ring), the 32-byte key in a separate 0600 file, the folder 0700, the
-  item's name bound as associated data. This keeps the key out of a stray `grep`, a copied file
-  or a backup of one file. It is not protection against code running as the same user.
+  ChaCha20-Poly1305 (ring), 0600 in a 0700 folder, the item's name bound as associated data.
+  The key isn't stored anywhere (VERIFY-M4 L-3: it used to sit in `secrets.key` beside the
+  sealed file, so a folder backup carried both). It is derived with HKDF-SHA256 from:
+  - this machine's id (`/etc/machine-id`), the user's uid and home;
+  - a random 16-byte salt kept in the sealed file.
+
+  Older files are sealed again with the derived key on first read, and `secrets.key` is deleted.
+
+  **Threat model:**
+  - It defeats the file read anywhere else: a backup, a dotfiles sync, a copied folder, a disk
+    image read on another machine, another user, a `grep` or a screen share.
+  - It does not defeat code running as the same user on the same machine, or someone with both
+    the file and the machine id. That is the Secret Service's job; this store is only the
+    fallback, and Settings says when it is in use.
 - `FOLIO_SECRETS=memory|file:<dir>` picks a store for tests and scripted runs, so they never touch
   the owner's keyring. `script/check-secrets` tests the Secret Service store against a private
   gnome-keyring-daemon in its own `dbus-run-session`.
-- The key is never logged. Errors carry OpenAI's message with kiln-net's redaction (which
-  catches `sk-…`), and the dev step that types a key logs it as `aikey:…`. check-ask greps every
-  log and output for the key.
+- The key is never logged. The dev steps that set or type a key log `aikey:…` / `xtype:…`, and
+  check-ask and check-typing grep every log and output for the key.
+- **OpenAI's own error text** is never shown raw (VERIFY-M4 L-2). `openai::tidy`:
+  - replaces anything key-like (`sk-…`, `sess-…`, `Bearer …`, any long run of key characters
+    with a digit) with `[key]`;
+  - removes a URL's user part and query (kiln-net's `redact` keeps the user part; it is a shared
+    crate, so Folio strips it itself);
+  - flattens whitespace and cuts the text to 160 characters at a sentence or word, so an echo
+    of the request's contents doesn't come through.
 
 **Connecting** checks the key with `GET /v1/models` before keeping it, so a refused key is never
 stored. Settings shows "Connected with an API key ending in …abcd, kept in GNOME Keyring" (the
@@ -509,9 +537,21 @@ dropped 96 and 250 frames). It is now redrawn only:
 - when an answer's markdown view notifies (it's observed);
 - on interaction inside it.
 
-The network and parsing run on their own thread; the UI gets updates over a channel and
-coalesces them to one `set_text` a frame. bench-scroll's `ask` scenario: 0 dropped frames while
-a long answer streams (PERF.md).
+The network and parsing run on their own thread; the UI gets updates over a channel.
+
+New words reach the answer's view at most every 120 ms, and not at all while the pages are being
+flung (the viewer's own "fast" test); they catch up when the fling slows. Each `set_text`
+re-parses the whole answer, and its new words fade in, redrawing the thread every frame for a
+moment. Per token, at 150,000 px/s that cost 0–7 dropped frames (VERIFY-M4). bench-scroll's `ask`
+scenario now drops 0 at every speed (PERF.md).
+
+**Typing goes to the field** (VERIFY-M4 H-1): the reading keys (Space, Page Up/Down, Home/End,
+arrows, ⌘A, ⌘C, digits with ⌘…) are bound in `FolioDoc && !Input`, the document column's key
+context, and never while a text field has focus anywhere in the stack. Window-wide keys (⌘O, ⌘W,
+⌘Q, ⌘F, ⌘,, Esc…) stay on the root. Unit tests run every key a field uses against both
+context stacks. check-typing types into every field with real key events (xdotool, XTEST):
+Settings' key, the Ask field, the find bar and Go to Page. check-ask types every question the
+same way and checks it arrives at the mock byte for byte.
 
 **Testing without OpenAI.** `script/mock-openai` is a local server for the three endpoints:
 - it streams the Responses API's real event sequence;
@@ -519,9 +559,46 @@ a long answer streams (PERF.md).
 - scenarios are chosen by words in the question: refused key, quota, rate limit with
   Retry-After, server error, lost file, failing stream, slow, long or stalled answer.
 
-`FOLIO_OPENAI_BASE` points Folio at it and is honoured only for `http://127.0.0.1` or
-`localhost`, so no setting can send a key elsewhere. `script/check-ask` drives eight launches end
-to end on :96 (24 checks). Unit tests cover SSE parsing, request building, error
+**Where calls may go** (`ai::net::base`, VERIFY-M4 L-1 and the verifier's accidental real
+calls):
+- `FOLIO_OPENAI_BASE` is parsed as a URI. It must be `http://` with host exactly `127.0.0.1`,
+  `::1` or `localhost`, and no user part (`http://localhost:1@127.0.0.2` is refused).
+- A refused address sends nothing ("Folio won't call OpenAI from here"); it never falls back to
+  the real API.
+- OpenAI itself (`https://api.openai.com/v1`) is reached only from a reader's ordinary launch
+  (no `FOLIO_*` setting at all), or with `FOLIO_LIVE=1`. A unit test, a script or a dev run
+  (any `FOLIO_` variable: the dev steps, `FOLIO_STORE`, `FOLIO_SECRETS`, `FOLIO_INSTANCE_DIR`…)
+  can't reach it.
+- check-ask proves both: one launch without a base, one with `http://127.0.0.1@example.com`,
+  and no request leaves either.
+
+**Stop, silence and limits** (VERIFY-M4 M-2, M-3). Each call has its own connection, with a
+watchdog thread beside it. The watchdog shuts the connection down (ureq `Agent::shutdown`, which
+wakes a blocked read) when:
+- the reader presses Stop;
+- no words have come for 3 minutes before the first, or 1 minute between words (keep-alive
+  comments don't count);
+- the answer has run 15 minutes in all.
+
+A reasoning model "thinking" in silence is therefore never left generating, and billed, after
+the reader has given up. The limits end in a calm "The answer took too long", keeping what came,
+with Try Again. `FOLIO_ASK_LIMITS=first,idle,total` (seconds) shortens them for tests. Unit tests
+use a silent server and check that it sees the connection close well within a second of Stop.
+check-ask does the same against the mock, which watches its socket.
+
+**Fallbacks.**
+- Over 50 MB, or when an upload fails, the text of the pages around the passage (±3) goes
+  instead. Before the job starts, those pages are asked of the workers and waited for (up to
+  3 s), not only taken from those already in memory (VERIFY-M4 M-4).
+- A document too long for the model (`context_length_exceeded`) falls back the same way, with
+  its own note, not the 50 MB one.
+- Uploads are streamed from the file, so the PDF isn't held in memory, let alone twice.
+- An answer is capped at 60,000 characters: what came first is kept, with a note. A 4 MB
+  one-line answer used to freeze the panel.
+
+**The thread as sent** (L-5): a failed question isn't resent in follow-ups (its passage goes
+with the next question), and an answer stopped part way is resent marked "[This answer was cut
+short.]". `script/check-ask` drives fourteen launches end to end on :96 (33 checks). Unit tests cover SSE parsing, request building, error
 classification, the upload body, citations, math, the sealed file and the session's
 upload/reuse/re-upload/fallback logic against an in-process fake server. The real API was not
 called; the owner's live check is still to come.

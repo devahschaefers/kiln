@@ -64,11 +64,11 @@ Flings step the scroll once per frame and stop dead (no deceleration, the hardes
 | sidebar open: 150,000 px/s ↓, 8 s | 108→1480 | 0 | 16.2 / 18.2 | 0 | fresh | 32 ms |
 | sidebar open: 150,000 px/s ↑, 8 s | 1480→107 | 0 | 16.2 / 16.8 | 0 | fresh | 32 ms |
 | sidebar slides out / in | — | 0 / 0 | 16.0 / 16.3, 16.1 / 16.1 | 0 | — | 8 / 4 ms |
-| Ask panel open, an answer streaming: huge.pdf 20,000 px/s ↓ | 2146→2265 | 0 | 17.0 / 18.9 | 0 | fresh | 32 ms |
-| Ask, streaming: 20,000 px/s ↑ | 2265→2147 | 0 | 17.0 / 17.2 | 0 | cached | 0 ms |
-| Ask, streaming: 60,000 px/s ↓ | 2147→2324 | 0 | 17.1 / 17.6 | 0 | fresh | 40 ms |
-| Ask, streaming: 150,000 px/s ↓, 8 s | 108→1880 | 0 | 17.1 / 18.0 | 2 | fresh | 55 ms |
-| Ask, streaming: 150,000 px/s ↑, 8 s | 1880→108 | 0 | 17.1 / 17.9 | 0 | fresh | 44 ms |
+| Ask panel open, an answer streaming: huge.pdf 20,000 px/s ↓ (3 runs) | 2146→2264 | 0, 0, 0 | 17 / 18.3–19.2 | 0 | fresh | 33–52 ms |
+| Ask, streaming: 20,000 px/s ↑ | 2264→2146 | 0, 0, 0 | 17 / 17.0–17.5 | 0 | cached | 0 ms |
+| Ask, streaming: 60,000 px/s ↓ | 2146→2323 | 0, 0, 0 | 17 / 17.0–17.9 | 0 | fresh | 35–53 ms |
+| Ask, streaming: 150,000 px/s ↓, 8 s | 108→1880 | 0, 0, 0 | 17 / 18.6–18.8 | 1, 1, 1 | fresh | 32–52 ms |
+| Ask, streaming: 150,000 px/s ↑, 8 s | 1880→108 | 0, 0, 0 | 17 / 16.6–17.9 | 0 | fresh | 36–47 ms |
 
 M3 round. "Lands on" splits the sharp times honestly: **fresh** means at least one page in view
 had never been drawn sharp in the current look when the fling stopped, so the time includes
@@ -100,6 +100,14 @@ a finished 39,000-character answer: 96 and 250): GPUI laid out and painted the w
 every frame, though Folio's own frame work stayed under 1.5 ms. The thread is now a cached
 view, redrawn only when it changes (DECISIONS, M4). Streaming adds ~0.7 ms of frame CPU (p50
 1.2–1.6 ms against 0.6–0.8 ms without the panel).
+
+VERIFY-M4 still saw 0–6 dropped frames in the 150,000 px/s flings while the answer streamed.
+Here, before this round: 1–7 per fast fling. The same flings with no answer streaming: 0. Each
+streamed token re-parsed the whole answer (`set_text`), and its new words faded in, redrawing
+the thread every frame. New words now reach the view at most every 120 ms, and wait while the
+pages are flung (they catch up as it slows). Three runs: 0 dropped in every fling, max gap
+≤ 19.2 ms. The one blank frame in the fast fling down is the preview window being outrun, as
+without the panel.
 
 The long flings cross ~1,000 pages each way, well past the ±500-page preview window, so most
 pages are met for the first time mid-fling. Before this round they dropped 12–16 frames on the
