@@ -5,6 +5,7 @@
 //! and UTF-8 bytes). Bitmaps never travel here: a worker renders into a slot of the shared arena
 //! (see [`crate::shm`]) and says which one in [`FromWorker::Rendered`].
 
+use crate::text::{PageText, TChar, TLine};
 use std::io::{self, Read, Write};
 
 /// A document as the app numbers it (each open gets a new one)
@@ -71,6 +72,11 @@ pub enum ToWorker {
     Outline { doc: DocId },
     /// Report the links on a page
     Links { doc: DocId, page: u32 },
+    /// Report a page's text with its characters' boxes (after any renders waiting)
+    Text { doc: DocId, page: u32 },
+    /// Report the text alone of pages `start..end`, one at a time when there's nothing else to
+    /// do (the background index find searches)
+    Index { doc: DocId, start: u32, end: u32 },
 }
 
 /// A place in the document: a page, and how far down it (a fraction of its height from the
@@ -168,6 +174,9 @@ pub enum FromWorker {
     Cancelled { id: ReqId },
     Outline { doc: DocId, items: Vec<OutlineItem> },
     Links { doc: DocId, page: u32, links: Vec<Link> },
+    Text { doc: DocId, page: u32, text: Box<PageText> },
+    /// A page's text for the index (what [`PageText::text`] would be)
+    PageString { doc: DocId, page: u32, text: String },
 }
 
 // --- encoding -------------------------------------------------------------------------------
@@ -213,6 +222,26 @@ impl Enc {
             Some(Dest { page, y: None }) => self.u8(1).u32(*page),
             Some(Dest { page, y: Some(y) }) => self.u8(2).u32(*page).f32(*y),
         }
+    }
+    fn r4(&mut self, r: &[f32; 4]) -> &mut Self {
+        for v in r {
+            self.f32(*v);
+        }
+        self
+    }
+    fn page_text(&mut self, t: &PageText) -> &mut Self {
+        self.f32(t.w).f32(t.h).u32(t.chars.len() as u32);
+        for c in &t.chars {
+            self.u32(c.c as u32).r4(&c.r).u8(c.len);
+        }
+        self.u32(t.lines.len() as u32);
+        for l in &t.lines {
+            self.u32(l.start).u32(l.end).r4(&l.r).u8(u8::from(l.vertical));
+        }
+        for o in &t.offs {
+            self.u32(*o);
+        }
+        self.str(&t.text)
     }
     fn spec(&mut self, s: &RenderSpec) -> &mut Self {
         self.u32(s.page).u32(s.page_w).u32(s.page_h);
@@ -289,6 +318,39 @@ impl<'a> Dec<'a> {
         }
         Ok(n)
     }
+    fn r4(&mut self) -> io::Result<[f32; 4]> {
+        Ok([self.f32()?, self.f32()?, self.f32()?, self.f32()?])
+    }
+    fn page_text(&mut self) -> io::Result<PageText> {
+        let (w, h) = (self.f32()?, self.f32()?);
+        let n = self.count(21 + 4)?;
+        let mut chars = Vec::with_capacity(n);
+        for _ in 0..n {
+            let c = char::from_u32(self.u32()?).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad char"))?;
+            chars.push(TChar { c, r: self.r4()?, len: self.u8()? });
+        }
+        let nl = self.count(25)?;
+        let mut lines = Vec::with_capacity(nl);
+        for _ in 0..nl {
+            let (start, end) = (self.u32()?, self.u32()?);
+            if start > end || end as usize > n {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "bad line"));
+            }
+            lines.push(TLine { start, end, r: self.r4()?, vertical: self.u8()? != 0 });
+        }
+        let offs = (0..=n).map(|_| self.u32()).collect::<io::Result<Vec<u32>>>()?;
+        let text = self.str()?;
+        // Every offset must be a character boundary inside the text, in order
+        let ok = offs.windows(2).all(|w| w[0] <= w[1])
+            && offs.last().is_some_and(|&o| o as usize == text.len())
+            && offs.iter().zip(chars.iter().map(|c| c.len as usize).chain([0])).all(|(&o, l)| {
+                text.is_char_boundary(o as usize) && text.is_char_boundary((o as usize + l).min(text.len()))
+            });
+        if !ok {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad text offsets"));
+        }
+        Ok(PageText { w, h, chars, lines, text, offs })
+    }
     fn spec(&mut self) -> io::Result<RenderSpec> {
         let (page, page_w, page_h) = (self.u32()?, self.u32()?, self.u32()?);
         let region = match self.u8()? {
@@ -364,6 +426,8 @@ impl Message for ToWorker {
             }
             ToWorker::Outline { doc } => e.u8(9).u32(*doc),
             ToWorker::Links { doc, page } => e.u8(10).u32(*doc).u32(*page),
+            ToWorker::Text { doc, page } => e.u8(11).u32(*doc).u32(*page),
+            ToWorker::Index { doc, start, end } => e.u8(12).u32(*doc).u32(*start).u32(*end),
         };
         e.0
     }
@@ -388,6 +452,8 @@ impl Message for ToWorker {
             },
             9 => ToWorker::Outline { doc: d.u32()? },
             10 => ToWorker::Links { doc: d.u32()?, page: d.u32()? },
+            11 => ToWorker::Text { doc: d.u32()?, page: d.u32()? },
+            12 => ToWorker::Index { doc: d.u32()?, start: d.u32()?, end: d.u32()? },
             t => return Err(bad_tag(t)),
         };
         d.end()?;
@@ -434,6 +500,8 @@ impl Message for FromWorker {
                 }
                 &mut e
             }
+            FromWorker::Text { doc, page, text } => e.u8(10).u32(*doc).u32(*page).page_text(text),
+            FromWorker::PageString { doc, page, text } => e.u8(11).u32(*doc).u32(*page).str(text),
         };
         e.0
     }
@@ -485,6 +553,8 @@ impl Message for FromWorker {
                 }
                 FromWorker::Links { doc, page, links }
             }
+            10 => FromWorker::Text { doc: d.u32()?, page: d.u32()?, text: Box::new(d.page_text()?) },
+            11 => FromWorker::PageString { doc: d.u32()?, page: d.u32()?, text: d.str()? },
             t => return Err(bad_tag(t)),
         };
         d.end()?;
@@ -544,6 +614,8 @@ mod tests {
             ToWorker::RenderFit { id: 1, doc: 1, view_w: 960., pad: 20., scale: 2., max_px: 8 << 20 },
             ToWorker::Outline { doc: 3 },
             ToWorker::Links { doc: 3, page: 5363 },
+            ToWorker::Text { doc: 3, page: 12 },
+            ToWorker::Index { doc: 3, start: 0, end: 5364 },
         ]
     }
 
@@ -574,7 +646,26 @@ mod tests {
                     Link { rect: [0., 0., 1., 1.], target: LinkTarget::Uri("https://example.com/a?b=c".into()) },
                 ],
             },
+            FromWorker::Text { doc: 2, page: 4, text: Box::new(sample_text()) },
+            FromWorker::Text { doc: 2, page: 5, text: Box::new(PageText::build(612., 792., &[])) },
+            FromWorker::PageString { doc: 2, page: 6, text: "e\u{fb01}ld — “quotes”\nnext".into() },
         ]
+    }
+
+    fn sample_text() -> PageText {
+        use crate::text::Glyph;
+        let g: Vec<Glyph> = "Ein ﬁeld, ünïcode-\nwords"
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                let (row, col) = if i < 18 { (0., i as f32) } else { (1., (i - 18) as f32) };
+                let c = if c == '\n' { ' ' } else { c };
+                Glyph { c, r: [50. + col * 6., 100. + row * 14., 55.5 + col * 6., 112. + row * 14.], flags: 0 }
+            })
+            .collect();
+        let t = PageText::build(612., 792., &g);
+        assert!(t.chars.len() > 10);
+        t
     }
 
     #[test]

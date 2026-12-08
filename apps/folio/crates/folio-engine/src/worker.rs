@@ -79,6 +79,7 @@ pub fn run(args: WorkerArgs) -> i32 {
         docs: HashMap::new(),
         queue: VecDeque::new(),
         sizes: VecDeque::new(),
+        index: VecDeque::new(),
         outlining: None,
         trimmed: true,
     };
@@ -113,6 +114,8 @@ struct Worker {
     queue: VecDeque<ToWorker>,
     /// Page ranges still to report
     sizes: VecDeque<(DocId, u32, u32)>,
+    /// Pages whose text the index wants, read one at a time when nothing else waits
+    index: VecDeque<(DocId, u32, u32)>,
     /// A document whose outline is being read, a slice between jobs
     outlining: Option<DocId>,
     trimmed: bool,
@@ -134,7 +137,7 @@ impl Worker {
 
     fn serve(&mut self) -> io::Result<()> {
         loop {
-            let busy = !self.queue.is_empty() || !self.sizes.is_empty() || self.outlining.is_some();
+            let busy = !self.queue.is_empty() || !self.sizes.is_empty() || !self.index.is_empty() || self.outlining.is_some();
             let wait = if busy {
                 Wait::No
             } else if self.trimmed {
@@ -153,6 +156,7 @@ impl Worker {
                     ToWorker::Close { doc } => {
                         self.docs.remove(&doc);
                         self.sizes.retain(|s| s.0 != doc);
+                        self.index.retain(|s| s.0 != doc);
                         if self.outlining == Some(doc) {
                             self.outlining = None;
                         }
@@ -185,10 +189,23 @@ impl Worker {
                         let links = self.docs.get_mut(&doc).map_or(Vec::new(), |d| d.links(page));
                         self.send(&FromWorker::Links { doc, page, links })?
                     }
+                    ToWorker::Text { doc, page } => {
+                        let text = self.docs.get_mut(&doc).map_or_else(Default::default, |d| d.text(page));
+                        self.send(&FromWorker::Text { doc, page, text: Box::new(text) })?
+                    }
                     _ => {}
                 }
             } else if let Some((doc, start, end)) = self.sizes.pop_front() {
                 self.report_sizes(doc, start, end)?;
+            } else if let Some((doc, start, end)) = self.index.pop_front() {
+                // One page, then back to see what has come in
+                if start + 1 < end {
+                    self.index.push_front((doc, start + 1, end));
+                }
+                if let Some(d) = self.docs.get_mut(&doc) {
+                    let text = d.text(start).text;
+                    self.send(&FromWorker::PageString { doc, page: start, text })?
+                }
             }
             // A slice of the outline between jobs
             if let Some(doc) = self.outlining {
@@ -237,6 +254,7 @@ impl Worker {
                     }
                 }
                 ToWorker::Sizes { doc, start, end } => self.sizes.push_back((doc, start, end)),
+                ToWorker::Index { doc, start, end } => self.index.push_back((doc, start, end)),
                 ToWorker::Shutdown => return Err(io::ErrorKind::UnexpectedEof.into()),
                 other => self.queue.push_back(other),
             }
@@ -249,13 +267,14 @@ impl Worker {
     }
 
     /// Opens and closes go first (renders depend on them), then the quick questions (outline,
-    /// links), then renders in order
+    /// links), then renders in order, then text (it never holds up a render)
     fn next_job(&mut self) -> Option<ToWorker> {
         let pos = self
             .queue
             .iter()
             .position(|m| matches!(m, ToWorker::Open { .. } | ToWorker::Close { .. }))
             .or_else(|| self.queue.iter().position(|m| matches!(m, ToWorker::Outline { .. } | ToWorker::Links { .. })))
+            .or_else(|| self.queue.iter().position(|m| !matches!(m, ToWorker::Text { .. })))
             .unwrap_or(0);
         self.queue.remove(pos)
     }

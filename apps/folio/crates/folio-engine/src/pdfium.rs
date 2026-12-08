@@ -4,6 +4,7 @@
 
 use crate::backend::{Outcome, PdfBackend, PdfDocument, Target};
 use crate::protocol::{Dest, Link, LinkTarget, OpenError, OutlineItem, Region, RenderSpec};
+use crate::text::{Glyph, PageText, ROTATED};
 use pdfium_render::prelude::*;
 use std::path::Path;
 
@@ -108,6 +109,8 @@ const OUTLINE_DEPTH: u16 = 32;
 const OUTLINE_ITEMS: usize = 50_000;
 const PDFACTION_GOTO: u64 = 1;
 const PDFACTION_URI: u64 = 3;
+/// More characters than any real page has (a page drawn as millions of tiny glyphs is cut off)
+const TEXT_CHARS: i32 = 100_000;
 
 impl Doc {
     /// A point in page space as fractions of the page (top-left origin, rotation applied)
@@ -328,5 +331,46 @@ impl PdfDocument for Doc {
             }
         }
         out
+    }
+
+    fn text(&mut self, page_index: u32) -> PageText {
+        let b = self.b;
+        let Some((w, h)) = self.page_size(page_index) else { return PageText::default() };
+        let Some(page) = self.page(page_index) else { return PageText::default() };
+        let tp = unsafe { b.FPDFText_LoadPage(page) };
+        if tp.is_null() {
+            return PageText::build(w, h, &[]);
+        }
+        let rotation = unsafe { b.FPDFPage_GetRotation(page) }.rem_euclid(4) as f32 * std::f32::consts::FRAC_PI_2;
+        let n = unsafe { b.FPDFText_CountChars(tp) }.clamp(0, TEXT_CHARS);
+        let mut glyphs = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            let u = unsafe { b.FPDFText_GetUnicode(tp, i) };
+            // pdfium marks a hyphen it found breaking a word as 2
+            let c = if u == 2 { Some('\u{00ad}') } else { char::from_u32(u) };
+            let Some(c) = c else { continue };
+            if c.is_whitespace() {
+                // A space or line break, real or one pdfium inferred from a gap: it only marks
+                // where words part
+                glyphs.push(Glyph { c: ' ', r: [0.; 4], flags: 0 });
+                continue;
+            }
+            let mut r = FS_RECTF { left: 0., top: 0., right: 0., bottom: 0. };
+            if unsafe { b.FPDFText_GetLooseCharBox(tp, i, &mut r) } == 0 {
+                continue;
+            }
+            let (ax, ay) = self.to_fraction(page, f64::from(r.left), f64::from(r.top));
+            let (bx, by) = self.to_fraction(page, f64::from(r.right), f64::from(r.bottom));
+            let rect = [ax.min(bx) * w, ay.min(by) * h, ax.max(bx) * w, ay.max(by) * h];
+            // Upright on screen once the page's own rotation is applied
+            let angle = unsafe { b.FPDFText_GetCharAngle(tp, i) };
+            let turn = (angle + rotation).rem_euclid(std::f32::consts::TAU);
+            let upright = turn < 0.2 || turn > std::f32::consts::TAU - 0.2;
+            let turn_other = (angle - rotation).rem_euclid(std::f32::consts::TAU);
+            let upright = upright || turn_other < 0.2 || turn_other > std::f32::consts::TAU - 0.2;
+            glyphs.push(Glyph { c, r: rect, flags: if upright || angle < 0. { 0 } else { ROTATED } });
+        }
+        unsafe { b.FPDFText_ClosePage(tp) };
+        PageText::build(w, h, &glyphs)
     }
 }

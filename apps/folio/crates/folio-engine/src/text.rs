@@ -20,6 +20,11 @@ pub const SPACE_BEFORE: u8 = 2;
 /// A hyphen put there only to break a word at the line's end: never copied
 pub const SOFT_HYPHEN: u8 = 4;
 
+/// The narrowest gap between columns, in line heights (a line's box is ~1.2 em, and gutters
+/// can be as narrow as ~1 em: A&A's are 11 pt with 9 pt type); justified text's widest word
+/// spaces stay under it
+const GUTTER: f32 = 0.65;
+
 /// A character as the engine reports it
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glyph {
@@ -133,7 +138,7 @@ fn runs(glyphs: &[Glyph]) -> Vec<Run> {
             let bh = h(&run.band).max(0.1);
             let same_line = y_overlap(&run.band, &g.r) >= 0.4 * bh.min(h(&g.r).max(0.1));
             let back = g.r[2] <= last.r[0] - 0.1 * bh;
-            let jump = g.r[0] - last.r[2] > 1.0 * bh;
+            let jump = g.r[0] - last.r[2] > GUTTER * bh;
             same_line && !back && !jump
         });
         if joins {
@@ -182,7 +187,15 @@ fn xy_cut(items: Vec<usize>, runs: &[Run], line_h: f32, out: &mut Vec<Vec<usize>
         return;
     }
     let mid = |i: usize, a: usize| (runs[i].r[a] + runs[i].r[a + 2]) / 2.;
-    let gutters = |band: &[usize]| gaps(band, runs, 0, 2, line_h);
+    // A gutter has a column of text on each side: a strip of numbers, bullets or labels beside
+    // the text isn't one (it's read with its lines)
+    let gutters = |band: &[usize]| {
+        let x0 = band.iter().map(|&i| runs[i].r[0]).fold(f32::MAX, f32::min);
+        let x1 = band.iter().map(|&i| runs[i].r[2]).fold(f32::MIN, f32::max);
+        let mut g = gaps(band, runs, 0, 2, GUTTER * line_h);
+        g.retain(|&(a, b)| a - x0 >= 4. * line_h && x1 - b >= 4. * line_h);
+        g
+    };
     // Bands, top to bottom
     let cuts = gaps(&items, runs, 1, 3, 0.5 * line_h);
     let mut bands: Vec<Vec<usize>> = vec![Vec::new(); cuts.len() + 1];
@@ -382,9 +395,23 @@ impl PageText {
                 let full = !line.vertical && !next.vertical && many && line.r[2] >= right - 1.5 * line.band;
                 let similar = (next.band / line.band - 1.).abs() < 0.25;
                 let ends_sentence = matches!(last.c, '.' | ':' | '!' | '?' | ';');
+                // A table of contents' line: dot leaders, or a number set far off at the end
+                let leaders = line.glyphs.windows(3).any(|w| w.iter().all(|&i| gs[i].c == '.'));
+                let set_off = line.glyphs.len() >= 2 && last.c.is_ascii_digit() && {
+                    let k = line.glyphs.iter().rposition(|&i| !gs[i].c.is_ascii_digit()).unwrap_or(0);
+                    let word_start = line.glyphs[(k + 1).min(line.glyphs.len() - 1)];
+                    k + 1 < line.glyphs.len() && gs[word_start].r[0] - gs[line.glyphs[k]].r[2] > 2. * line.band
+                };
                 // A new paragraph: after a sentence, the next line set in (or in another region)
                 let indented = !last_region_line && next.r[0] > left + 0.8 * line.band;
-                let runs_on = full && similar && !(ends_sentence && (last_region_line || indented));
+                // The next line is a list's item: a bullet, or a number set off by a wide gap
+                let item = matches!(first.c, '•' | '◦' | '▪' | '‣' | '–' | '—' | '∙' | '·') || {
+                    let k = next.glyphs.iter().position(|&i| !(gs[i].c.is_ascii_digit() || gs[i].c == '.')).unwrap_or(next.glyphs.len());
+                    (1..=6).contains(&k)
+                        && k < next.glyphs.len()
+                        && gs[next.glyphs[k]].r[0] - gs[next.glyphs[k - 1]].r[2] > next.band
+                };
+                let runs_on = full && similar && !leaders && !set_off && !item && !(ends_sentence && (last_region_line || indented));
                 let soft = last.flags & SOFT_HYPHEN != 0 || last.c == '\u{00ad}';
                 if is_hyphen(last.c) && (runs_on || soft) {
                     let own = page.chars.last().map_or(0, |c| c.len as usize);
@@ -651,6 +678,21 @@ mod tests {
             p.text,
             "A Title Across The Page\nLeft column one Left column two Left column end.\nRight column one Right column two Right column end."
         );
+    }
+
+    #[test]
+    fn numbers_and_labels_beside_lines_are_read_with_them() {
+        // A list's numbers in their own strip: not a column
+        let p = page(&[
+            ("1", 50., 100.),
+            ("Introduction to the subject at hand", 80., 100.),
+            ("2", 50., 114.),
+            ("Methods used throughout this work", 80., 114.),
+        ]);
+        assert_eq!(p.text, "1 Introduction to the subject at hand\n2 Methods used throughout this work");
+        // Contents with dot leaders and page numbers: a line each
+        let p = page(&[("Scope . . . . . . . . 4", 50., 100.), ("Terms . . . . . . . . 9", 50., 114.), ("Notation          12", 50., 128.)]);
+        assert_eq!(p.text, "Scope . . . . . . . . 4\nTerms . . . . . . . . 9\nNotation 12");
     }
 
     #[test]

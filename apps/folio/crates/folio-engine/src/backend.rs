@@ -3,6 +3,7 @@
 //! the protocol or the app.
 
 use crate::protocol::{Link, OpenError, OutlineItem, RenderSpec};
+use crate::text::PageText;
 
 /// Where a render goes: BGRA, `stride` bytes per row
 pub struct Target {
@@ -36,4 +37,6 @@ pub trait PdfDocument {
     fn outline_step(&mut self, budget: usize, slice: std::time::Duration) -> Option<Vec<OutlineItem>>;
     /// The links on `page`
     fn links(&mut self, page: u32) -> Vec<Link>;
+    /// The text on `page`, laid out for reading (empty for a scanned page)
+    fn text(&mut self, page: u32) -> PageText;
 }

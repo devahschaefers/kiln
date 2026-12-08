@@ -6,6 +6,8 @@
 //!   folio-engine-probe previews <pdf> [--workers N] [--width PX] [--n N]   throughput
 //!   folio-engine-probe sharp <pdf> [--workers N] [--width PX] [--n N]      latency per page
 //!   folio-engine-probe outline <pdf> [--workers N]                         read the outline
+//!   folio-engine-probe text <pdf> --page N                                 one page's text (printed)
+//!   folio-engine-probe index <pdf> [--workers N]                           every page's text: pages/s
 //!
 //! Prints one JSON object per run.
 
@@ -95,6 +97,52 @@ fn main() {
                 "{{\"cmd\":\"outline\",\"pdf\":\"{pdf}\",\"pages\":{pages},\"items\":{},\"with_dest\":{with_dest},\"outline_ms\":{:.1}}}",
                 items.len(),
                 ms(done - t)
+            );
+        }
+        "text" => {
+            let page = opt("--page", 1).saturating_sub(1) as u32;
+            let t = Instant::now();
+            pool.send(0, &ToWorker::Text { doc: 1, page });
+            let (done, text) = loop {
+                if let (t2, Event::Text { text, .. }) = recv() {
+                    break (t2, text);
+                }
+            };
+            eprintln!("{}", text.text);
+            println!(
+                "{{\"cmd\":\"text\",\"pdf\":\"{pdf}\",\"page\":{},\"chars\":{},\"lines\":{},\"bytes\":{},\"text_ms\":{:.1}}}",
+                page + 1,
+                text.chars.len(),
+                text.lines.len(),
+                text.text.len(),
+                ms(done - t)
+            );
+        }
+        "index" => {
+            // Every page, split between the workers as the app's index does
+            let t = Instant::now();
+            let per = pages.div_ceil(workers as u32);
+            for w in 0..workers {
+                let (a, b) = (w as u32 * per, ((w as u32 + 1) * per).min(pages));
+                if a < b {
+                    pool.send(w, &ToWorker::Index { doc: 1, start: a, end: b });
+                }
+            }
+            let (mut got, mut bytes, mut empty) = (0u32, 0usize, 0u32);
+            let mut done = t;
+            while got < pages {
+                if let (t2, Event::PageString { text, .. }) = recv() {
+                    got += 1;
+                    bytes += text.len();
+                    empty += u32::from(text.is_empty());
+                    done = t2;
+                }
+            }
+            let secs = (done - t).as_secs_f64();
+            println!(
+                "{{\"cmd\":\"index\",\"pdf\":\"{pdf}\",\"workers\":{workers},\"pages\":{pages},\"bytes\":{bytes},\"pages_without_text\":{empty},\"index_ms\":{:.0},\"pages_per_s\":{:.0}}}",
+                secs * 1000.,
+                f64::from(pages) / secs
             );
         }
         "previews" | "sharp" => {
