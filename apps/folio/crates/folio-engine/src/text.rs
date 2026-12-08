@@ -203,7 +203,9 @@ fn xy_cut(items: Vec<usize>, runs: &[Run], line_h: f32, out: &mut Vec<Vec<usize>
         let y = mid(i, 1);
         bands[cuts.partition_point(|c| c.1 <= y)].push(i);
     }
-    let mut merged: Vec<(Vec<usize>, Vec<(f32, f32)>)> = Vec::new();
+    // Each band: its runs, and its gutters (x from, x to)
+    type Band = (Vec<usize>, Vec<(f32, f32)>);
+    let mut merged: Vec<Band> = Vec::new();
     for band in bands.into_iter().filter(|b| !b.is_empty()) {
         let g = gutters(&band);
         if let Some(last) = merged.last_mut() {
@@ -247,7 +249,9 @@ fn region_lines(region: &[usize], runs: &[Run], glyphs: &[Glyph]) -> Vec<Line> {
         let (ra, rb) = (&runs[a], &runs[b]);
         (ra.band[1] + ra.band[3]).total_cmp(&(rb.band[1] + rb.band[3]))
     });
-    let mut lines: Vec<(Vec<usize>, [f32; 4], [f32; 4], bool)> = Vec::new();
+    // Each line: its runs, box, band, vertical
+    type Building = (Vec<usize>, [f32; 4], [f32; 4], bool);
+    let mut lines: Vec<Building> = Vec::new();
     for i in order {
         let run = &runs[i];
         if !run.vertical {
@@ -511,7 +515,7 @@ impl PageText {
         if i >= n {
             return (n, n);
         }
-        let word = |c: char| c.is_alphanumeric() || c == '_' || spell(c) != "";
+        let word = |c: char| c.is_alphanumeric() || c == '_' || !spell(c).is_empty();
         if !word(self.chars[i].c) {
             return (i, i + 1);
         }

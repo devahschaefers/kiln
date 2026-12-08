@@ -13,6 +13,9 @@ use gpui_kit::*;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// A page's matches: byte ranges of its text
+type PageHits = Arc<[(u32, u32)]>;
+
 /// Pages a background pass searches before handing its matches over
 const BATCH: usize = 192;
 const SLIDE: Duration = Duration::from_millis(180);
@@ -27,7 +30,7 @@ pub struct Find {
     pub input_text: String,
     gen: u64,
     /// Each page's matches (byte ranges of its text); None: not searched yet
-    hits: Vec<Option<Arc<[(u32, u32)]>>>,
+    hits: Vec<Option<PageHits>>,
     pub total: usize,
     pub searched: usize,
     /// The current match: page, and which on it
@@ -202,7 +205,7 @@ impl FolioApp {
                     .spawn(async move {
                         chunk
                             .into_iter()
-                            .filter_map(|p| snap[p].as_ref().map(|t| (p, Arc::<[(u32, u32)]>::from(search::find(t, &q)))))
+                            .filter_map(|p| snap[p].as_ref().map(|t| (p, PageHits::from(search::find(t, &q)))))
                             .collect::<Vec<_>>()
                     })
                     .await;
@@ -216,7 +219,7 @@ impl FolioApp {
     }
 
     /// Matches for some pages came in
-    fn take_hits(&mut self, gen: u64, found: Vec<(usize, Arc<[(u32, u32)]>)>, cx: &mut Context<Self>) {
+    fn take_hits(&mut self, gen: u64, found: Vec<(usize, PageHits)>, cx: &mut Context<Self>) {
         let Some(f) = self.find.as_mut().filter(|f| f.gen == gen) else { return };
         for (p, h) in found {
             if f.hits[p].is_none() {
@@ -246,7 +249,7 @@ impl FolioApp {
         for p in fresh {
             if f.hits.get(p as usize).is_some_and(|h| h.is_none()) {
                 if let Some(Some(t)) = v.index.pages.get(p as usize) {
-                    found.push((p as usize, Arc::<[(u32, u32)]>::from(search::find(t, &q))));
+                    found.push((p as usize, PageHits::from(search::find(t, &q))));
                 }
             }
         }
@@ -468,7 +471,7 @@ impl FolioApp {
 
 /// The first page from `from` on (then from the start) with a match, if every page before it
 /// in that order has been searched
-fn first_from(hits: &[Option<Arc<[(u32, u32)]>>], from: usize) -> Option<usize> {
+fn first_from(hits: &[Option<PageHits>], from: usize) -> Option<usize> {
     let n = hits.len();
     for p in (from.min(n)..n).chain(0..from.min(n)) {
         match &hits[p] {
@@ -482,12 +485,11 @@ fn first_from(hits: &[Option<Arc<[(u32, u32)]>>], from: usize) -> Option<usize> 
 
 #[cfg(test)]
 mod tests {
-    use super::first_from;
-    use std::sync::Arc;
+    use super::{first_from, PageHits};
 
     #[test]
     fn the_first_match_waits_for_the_pages_before_it() {
-        let some = |n: usize| Some(Arc::<[(u32, u32)]>::from(vec![(0, 1); n]));
+        let some = |n: usize| Some(PageHits::from(vec![(0, 1); n]));
         let mut hits = vec![None; 10];
         // A match on page 8 came first; pages 5..8 haven't been searched
         hits[8] = some(2);

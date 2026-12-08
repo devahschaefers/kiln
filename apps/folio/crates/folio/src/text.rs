@@ -295,6 +295,6 @@ pub fn hl_colors(kind: Hl, night: bool) -> (Hsla, Option<Hsla>) {
     match kind {
         Hl::Selection => (theme::alpha(theme::accent(), if night { 0.42 } else { 0.28 }), None),
         Hl::Match => (theme::alpha(theme::hsl(46., 95., 55.), if night { 0.34 } else { 0.42 }), None),
-        Hl::Current => (theme::alpha(theme::hsl(28., 95., 55.), if night { 0.55 } else { 0.55 }), Some(theme::hsl(24., 90., 45.))),
+        Hl::Current => (theme::alpha(theme::hsl(28., 95., 55.), 0.55), Some(theme::hsl(24., 90., 45.))),
     }
 }
