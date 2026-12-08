@@ -129,6 +129,8 @@ case $SET in
         shot rotated "open:$CORPUS/scan.pdf,sharp,rotate,page:3,sharp,wait:800"
         shot view-menu "open:$CORPUS/paper.pdf,sharp,spread:two,sharp,viewmenu,wait:400"
         shot presentation "open:$CORPUS/paper.pdf,sharp,present,wait:300,turn:1,sharp,wait:1200"
+        shot scrubber "open:$CORPUS/huge.pdf,sharp,scrub:0.62,wait:1500"
+        shot indicator "open:$CORPUS/paper.pdf,sharp,page:9,sharp,key:space,wait:400,holdbar,sharp,wait:300"
         shot presentation-chrome "open:$CORPUS/paper.pdf,sharp,present,wait:300,present:chrome,sharp,wait:200" ;;
     pill)
         # Where the Ask pill goes for selections ending in different places (VERIFY-M4b)

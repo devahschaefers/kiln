@@ -335,12 +335,12 @@ pub struct FolioApp {
     goto: Option<(Entity<InputState>, Subscription)>,
     /// Dragging the scrollbar's thumb: where in the thumb it was grabbed
     thumb_drag: Option<f64>,
-    hover_bar: bool,
+    pub(crate) hover_bar: bool,
     /// The pointer's height over the scrollbar (the scrubber shows the page it would go to)
-    scrub_y: Option<f64>,
+    pub(crate) scrub_y: Option<f64>,
     pub drop_hover: bool,
     /// The scrollbar and zoom pill show until these
-    bar_until: Option<Instant>,
+    pub(crate) bar_until: Option<Instant>,
     zoom_pill_until: Option<Instant>,
     /// Shown in the zoom pill instead of the zoom (bookmarked, night mode)
     notice: Option<&'static str>,
@@ -1025,7 +1025,7 @@ impl FolioApp {
         }
     }
 
-    fn show_bar(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_bar(&mut self, cx: &mut Context<Self>) {
         self.bar_until = Some(Instant::now() + Duration::from_millis(1200));
         self.schedule_hide(cx);
     }
@@ -1207,8 +1207,12 @@ impl FolioApp {
         let compact = win_w < left_w + full_right + 150.;
         let right_w = if compact { 263. + ask_w } else { full_right };
         let room = win_w - left_w - right_w;
-        // Padding that moves the title's middle to the window's, as far as room allows
-        let pad = (right_w - left_w).max(0.).min((room - 200.).max(0.));
+        // Padding that moves the title's middle to the window's, as far as room allows: a
+        // long title gives up the centring before it's cut short (its width estimated from its
+        // length; 13 px text runs about 7 px a character)
+        let shown = self.viewer.as_ref().map_or(0, |v| v.doc_title.as_ref().unwrap_or(&v.title).chars().count());
+        let title_w = (shown as f32 * 7.).min(TITLE_W) + 16.;
+        let pad = (right_w - left_w).max(0.).min((room - title_w).max(0.));
         let traffic = if cfg!(target_os = "macos") { 78. } else { 12. };
         let icon_button = |id: &'static str, icon: &'static str| {
             Button::bare(id)
@@ -1926,6 +1930,12 @@ impl FolioApp {
                 }
                 _ => None,
             };
+            // Its page's preview is asked for (a long jump's page isn't near the view)
+            let want = scrub.filter(|_| self.thumb_drag.is_none()).map(|(_, p)| p);
+            if let Some(v) = self.viewer.as_mut().filter(|v| v.scrub != want) {
+                v.scrub = want;
+                v.pump(&mut self.engine);
+            }
             if let Some((y, page)) = scrub {
                 let pic = self.viewer.as_ref().and_then(|v| v.preview(page).map(|p| (p.img.clone(), p.w, p.h)));
                 let (pw, ph) = pic.as_ref().map_or((0., 0.), |(_, w, h)| {
@@ -2372,13 +2382,15 @@ impl Render for FolioApp {
                 if this.presenting() {
                     return this.step_page(1, cx);
                 }
-                this.with_viewer(cx, |v| v.glide_by(ARROW))
+                this.with_viewer(cx, |v| v.glide_by(ARROW));
+                this.show_bar(cx);
             }))
             .on_action(cx.listener(|this, _: &LineUp, _, cx| {
                 if this.presenting() {
                     return this.step_page(-1, cx);
                 }
-                this.with_viewer(cx, |v| v.glide_by(-ARROW))
+                this.with_viewer(cx, |v| v.glide_by(-ARROW));
+                this.show_bar(cx);
             }))
             .on_action(cx.listener(|this, _: &ScrollLeft, _, cx| {
                 if this.viewer.as_ref().is_some_and(|v| v.paged && v.content_size().0 <= v.view_w + 1.) {

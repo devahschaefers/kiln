@@ -575,6 +575,19 @@ impl FolioApp {
                             this.toggle_present(window, cx)
                         }
                     }),
+                    // The pointer on the scrollbar at a fraction of its height (the scrubber)
+                    "scrub" => this.update(cx, |this, cx| {
+                        let h = this.viewer.as_ref().map_or(0., |v| v.view_h);
+                        this.hover_bar = true;
+                        this.scrub_y = Some(arg.parse::<f64>().unwrap_or(0.5) * h);
+                        this.show_bar(cx);
+                        cx.notify();
+                    }),
+                    // The scrollbar and the page indicator stay (a picture of them)
+                    "holdbar" => this.update(cx, |this, cx| {
+                        this.bar_until = Some(Instant::now() + Duration::from_secs(120));
+                        cx.notify();
+                    }),
                     // As if a file were dragged over the window (a picture of the highlight)
                     "drophover" => this.update(cx, |this, cx| {
                         this.drop_hover = arg != "off";

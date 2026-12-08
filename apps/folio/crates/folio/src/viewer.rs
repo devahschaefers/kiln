@@ -240,6 +240,8 @@ pub struct Viewer {
     pub index: TextIndex,
     /// The pages the thumbnail sidebar shows, while it's open
     pub thumbs: Option<(usize, usize)>,
+    /// The page the scrollbar's scrubber shows (its preview is wanted, wherever it is)
+    pub scrub: Option<usize>,
     /// The thumbnail sidebar's column: the same pages, small (the sidebar sets its zoom and gaps)
     pub thumb_layout: Layout,
     pub history: History,
@@ -342,6 +344,7 @@ impl Viewer {
             told_clipped: false,
             index: TextIndex::default(),
             thumbs: None,
+            scrub: None,
             thumb_layout: Layout::new(0, (612., 792.)),
             history: History::default(),
             restore: None,
@@ -861,7 +864,8 @@ impl Viewer {
             fast: self.fast(now),
             hurry: self.velocity.get(self.secs(now)).abs() > self.view_h * HURRY_VIEWS,
             zooming: self.zoom_at.is_some_and(|t| now - t < ZOOM_SETTLE),
-            thumbs: self.thumbs,
+            // The scrubber's page is wanted before the sidebar's
+            thumbs: self.scrub.map(|p| (p, p + 1)).or(self.thumbs),
         }
     }
 
