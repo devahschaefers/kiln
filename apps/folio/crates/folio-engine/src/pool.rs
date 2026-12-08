@@ -248,7 +248,7 @@ fn read_loop(worker: usize, life: u32, mut rx: UnixStream, control: Arc<Control>
                     break;
                 }
                 let len = w as usize * h as usize * 4;
-                let mut data = Vec::with_capacity(len);
+                let mut data = big_vec(len);
                 // SAFETY: the worker owns nothing in this slot until we free it below
                 data.extend_from_slice(unsafe { arena.slot(slot, len) });
                 control.free_slot(slot);
@@ -260,4 +260,22 @@ fn read_loop(worker: usize, life: u32, mut rx: UnixStream, control: Arc<Control>
         sink(ev);
     }
     sink(Event::Died { worker, life });
+}
+
+/// An empty Vec with room for `len` bytes. A big one asks the kernel for huge pages, so filling
+/// a 20 MB bitmap takes a few dozen page faults instead of five thousand (most of a copy's cost).
+fn big_vec(len: usize) -> Vec<u8> {
+    const HUGE: usize = 2 << 20;
+    let v: Vec<u8> = Vec::with_capacity(len);
+    #[cfg(target_os = "linux")]
+    if len >= 4 * HUGE {
+        let start = v.as_ptr() as usize;
+        let aligned = (start + HUGE - 1) & !(HUGE - 1);
+        let end = (start + len) & !(HUGE - 1);
+        if end > aligned {
+            // SAFETY: advice on memory this Vec owns and hasn't touched yet
+            unsafe { libc::madvise(aligned as *mut libc::c_void, end - aligned, libc::MADV_HUGEPAGE) };
+        }
+    }
+    v
 }

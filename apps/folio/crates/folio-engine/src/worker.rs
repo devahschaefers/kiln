@@ -19,6 +19,8 @@ pub const WORKER_FLAG: &str = "--folio-worker";
 const SIZES_CHUNK: u32 = 384;
 /// Give the arena's memory back after this long with nothing to do
 const IDLE_TRIM: Duration = Duration::from_secs(2);
+/// Enough for a full page on a big HiDPI window (2560 x 3300)
+const PREFAULT_BYTES: usize = 32 << 20;
 
 pub struct WorkerArgs {
     pub sock: RawFd,
@@ -214,7 +216,25 @@ impl Worker {
 
     fn open(&mut self, doc: DocId, path: &str) -> io::Result<()> {
         let t = Instant::now();
-        match self.backend.open(path) {
+        // The first page's render comes right after the open: while pdfium parses, commit the
+        // memory it will draw into
+        let prefault = self.trimmed.then(|| {
+            let ptr = self.arena.slot_ptr(0) as usize;
+            std::thread::spawn(move || {
+                #[cfg(target_os = "linux")]
+                // SAFETY: advice on the arena mapping, which outlives this thread (joined below)
+                unsafe {
+                    libc::madvise(ptr as *mut libc::c_void, PREFAULT_BYTES, 23);
+                }
+                let _ = ptr;
+            })
+        });
+        self.trimmed = false;
+        let result = self.backend.open(path);
+        if let Some(t) = prefault {
+            let _ = t.join();
+        }
+        match result {
             Ok(d) => {
                 let first = d.page_size(0).unwrap_or((0., 0.));
                 let pages = d.page_count();

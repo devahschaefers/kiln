@@ -262,6 +262,18 @@ impl Arena {
         std::slice::from_raw_parts(self.slot_ptr(slot), len.min(SLOT_BYTES))
     }
 
+    /// Commit the first `len` bytes of `slot` now (Linux 5.14+; elsewhere a no-op), so the
+    /// render that writes them doesn't stop for thousands of page faults
+    pub fn prefault(&self, slot: usize, len: usize) {
+        #[cfg(target_os = "linux")]
+        // SAFETY: advice on our own mapping; MADV_POPULATE_WRITE (23) only commits pages
+        unsafe {
+            libc::madvise(self.slot_ptr(slot) as *mut libc::c_void, len.min(SLOT_BYTES), 23);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (slot, len);
+    }
+
     /// Return a slot's pages to the OS
     pub fn trim(&self, slot: usize) {
         self.shm.punch(slot * SLOT_BYTES, SLOT_BYTES);
