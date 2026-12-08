@@ -11,7 +11,7 @@
 //!
 //! Coordinates are points from the page's top-left corner (rotation applied).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A character drawn rotated (vertical text, a margin note): its run keeps the page's order
 pub const ROTATED: u8 = 1;
@@ -19,6 +19,8 @@ pub const ROTATED: u8 = 1;
 pub const SPACE_BEFORE: u8 = 2;
 /// A hyphen put there only to break a word at the line's end: never copied
 pub const SOFT_HYPHEN: u8 = 4;
+/// A space pdfium inferred from a gap (none was in the page's text)
+pub const GENERATED: u8 = 8;
 
 /// The narrowest gap between columns, in line heights (a line's box is ~1.2 em, and gutters
 /// can be as narrow as ~1 em: A&A's are 11 pt with 9 pt type); justified text's widest word
@@ -175,14 +177,21 @@ fn gaps(items: &[usize], runs: &[Run], lo: usize, hi: usize, min: f32) -> Vec<(f
     out
 }
 
+/// A part of the page read as a unit: its runs, and whether it's a table (read row by row)
+struct Region {
+    runs: Vec<usize>,
+    table: bool,
+}
+
 /// Order runs into regions, top to bottom and column by column (an X-Y cut). The page is cut
 /// into bands at white gaps across it; neighbouring bands that share a gutter are one band again
 /// (two columns whose paragraph breaks happen to line up), and a band with a gutter is cut into
-/// its columns, each ordered the same way. A band with neither is a region.
-fn xy_cut(items: Vec<usize>, runs: &[Run], line_h: f32, out: &mut Vec<Vec<usize>>) {
+/// its columns, each ordered the same way. A band with neither is a region. A band whose two
+/// sides the page draws by turns, row after row, with a narrow side, is a table.
+fn xy_cut(items: Vec<usize>, runs: &[Run], line_h: f32, cut: f32, out: &mut Vec<Region>) {
     if items.len() <= 1 {
         if !items.is_empty() {
-            out.push(items);
+            out.push(Region { runs: items, table: false });
         }
         return;
     }
@@ -197,7 +206,7 @@ fn xy_cut(items: Vec<usize>, runs: &[Run], line_h: f32, out: &mut Vec<Vec<usize>
         g
     };
     // Bands, top to bottom
-    let cuts = gaps(&items, runs, 1, 3, 0.5 * line_h);
+    let cuts = gaps(&items, runs, 1, 3, cut);
     let mut bands: Vec<Vec<usize>> = vec![Vec::new(); cuts.len() + 1];
     for i in items {
         let y = mid(i, 1);
@@ -224,118 +233,399 @@ fn xy_cut(items: Vec<usize>, runs: &[Run], line_h: f32, out: &mut Vec<Vec<usize>
         match g.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))) {
             Some(&(a, b)) => {
                 let x = (a + b) / 2.;
+                if is_table(&band, runs, x, line_h) {
+                    out.push(Region { runs: band, table: true });
+                    continue;
+                }
                 let (left, right): (Vec<usize>, Vec<usize>) = band.into_iter().partition(|&i| mid(i, 0) < x);
-                xy_cut(left, runs, line_h, out);
-                xy_cut(right, runs, line_h, out);
+                xy_cut(left, runs, line_h, cut, out);
+                xy_cut(right, runs, line_h, cut, out);
             }
-            None if whole => out.push(band),
-            None => xy_cut(band, runs, line_h, out),
+            None if whole => out.push(Region { runs: band, table: false }),
+            None => xy_cut(band, runs, line_h, cut, out),
         }
     }
 }
 
-/// A line being laid out: its characters (indices into the glyphs), left to right
+/// Whether a band split at `x` is a table: the page draws its two sides by turns (a row's cells,
+/// then the next row's), and one side is narrow. Two columns of prose are drawn one after the
+/// other, and even when they're drawn line by line across both, both are wide.
+fn is_table(band: &[usize], runs: &[Run], x: f32, line_h: f32) -> bool {
+    let mut order = band.to_vec();
+    order.sort_unstable();
+    let left = |i: usize| (runs[i].r[0] + runs[i].r[2]) / 2. < x;
+    let switches = order.windows(2).filter(|w| left(w[0]) != left(w[1])).count();
+    let (l, r): (Vec<usize>, Vec<usize>) = order.iter().partition(|&&i| left(i));
+    // The narrowest column: between the white gaps down the band
+    let x0 = band.iter().map(|&i| runs[i].r[0]).fold(f32::MAX, f32::min);
+    let x1 = band.iter().map(|&i| runs[i].r[2]).fold(f32::MIN, f32::max);
+    let g = gaps(band, runs, 0, 2, GUTTER * line_h);
+    let edges: Vec<f32> = std::iter::once(x0).chain(g.iter().flat_map(|g| [g.0, g.1])).chain([x1]).collect();
+    let narrowest = edges.chunks(2).map(|c| c[1] - c[0]).fold(f32::MAX, f32::min);
+    let narrow = narrowest < 15. * line_h;
+    narrow && switches >= 4 && switches * 2 >= l.len().min(r.len())
+}
+
+/// A line being laid out: its characters (indices into the glyphs) in reading order, and what
+/// follows it when that's already known (in a table: a space within a cell, a tab, a line break)
 struct Line {
     glyphs: Vec<usize>,
     r: [f32; 4],
     band: f32,
     vertical: bool,
+    sep: Option<&'static str>,
 }
 
-/// The lines of a region: runs on one baseline joined, top to bottom
-fn region_lines(region: &[usize], runs: &[Run], glyphs: &[Glyph]) -> Vec<Line> {
-    let mut order: Vec<usize> = region.to_vec();
+/// Runs that share a baseline as one line. It reads by words (pieces of runs between gaps), left
+/// to right; words stacked over each other (an exponent over a subscript, a fraction's numerator
+/// over its bar over its denominator) read top to bottom, each whole.
+fn line_of(rs: &[usize], runs: &[Run], gs: &[Glyph]) -> Line {
+    let mut r = runs[rs[0]].r;
+    let mut band = 0f32;
+    // (glyphs, x0, x1, y middle)
+    let mut words: Vec<(Vec<usize>, f32, f32, f32)> = Vec::new();
+    for &ri in rs {
+        let run = &runs[ri];
+        r = union(r, run.r);
+        let bh = h(&run.band).max(0.1);
+        band = band.max(bh);
+        let mut word: Vec<usize> = Vec::new();
+        let mut flush = |w: &mut Vec<usize>| {
+            if !w.is_empty() {
+                let x0 = w.iter().map(|&i| gs[i].r[0]).fold(f32::MAX, f32::min);
+                let x1 = w.iter().map(|&i| gs[i].r[2]).fold(f32::MIN, f32::max);
+                let y0 = w.iter().map(|&i| gs[i].r[1]).fold(f32::MAX, f32::min);
+                let y1 = w.iter().map(|&i| gs[i].r[3]).fold(f32::MIN, f32::max);
+                words.push((std::mem::take(w), x0, x1, (y0 + y1) / 2.));
+            }
+        };
+        for &gi in &run.glyphs {
+            if let Some(&p) = word.last() {
+                if gs[gi].flags & SPACE_BEFORE != 0 || gs[gi].r[0] - gs[p].r[2] > 0.15 * bh {
+                    flush(&mut word);
+                }
+            }
+            word.push(gi);
+        }
+        flush(&mut word);
+    }
+    words.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut clusters: Vec<Vec<(Vec<usize>, f32, f32, f32)>> = Vec::new();
+    for w in words {
+        let stacked = clusters.last().is_some_and(|c| {
+            c.iter().any(|m| m.2.min(w.2) - m.1.max(w.1) > 0.5 * (m.2 - m.1).min(w.2 - w.1).max(0.1))
+        });
+        if stacked {
+            clusters.last_mut().unwrap().push(w);
+        } else {
+            clusters.push(vec![w]);
+        }
+    }
+    let mut glyphs = Vec::new();
+    for mut c in clusters {
+        c.sort_by(|a, b| a.3.total_cmp(&b.3));
+        for w in c {
+            glyphs.extend(w.0);
+        }
+    }
+    Line { glyphs, r, band: band.max(0.1), vertical: false, sep: None }
+}
+
+/// Group runs into rows by baseline (runs overlapping 40 % of the lower one's height), top to
+/// bottom; each row is (runs, band)
+fn rows_of(region: &[usize], runs: &[Run]) -> Vec<(Vec<usize>, [f32; 4])> {
+    let mut order: Vec<usize> = region.iter().copied().filter(|&i| !runs[i].vertical).collect();
     order.sort_by(|&a, &b| {
         let (ra, rb) = (&runs[a], &runs[b]);
         (ra.band[1] + ra.band[3]).total_cmp(&(rb.band[1] + rb.band[3]))
     });
-    // Each line: its runs, box, band, vertical
-    type Building = (Vec<usize>, [f32; 4], [f32; 4], bool);
-    let mut lines: Vec<Building> = Vec::new();
+    let mut rows: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
     for i in order {
         let run = &runs[i];
-        if !run.vertical {
-            if let Some(l) = lines.last_mut().filter(|l| !l.3) {
-                let bh = h(&l.2).min(h(&run.band)).max(0.1);
-                if y_overlap(&l.2, &run.band) >= 0.4 * bh {
-                    l.0.extend(&run.glyphs);
-                    l.1 = union(l.1, run.r);
-                    if h(&run.band) > h(&l.2) {
-                        l.2 = run.band;
-                    }
-                    continue;
+        if let Some(l) = rows.last_mut() {
+            let bh = h(&l.1).min(h(&run.band)).max(0.1);
+            if y_overlap(&l.1, &run.band) >= 0.4 * bh {
+                l.0.push(i);
+                if h(&run.band) > h(&l.1) {
+                    l.1 = run.band;
                 }
+                continue;
             }
         }
-        lines.push((run.glyphs.clone(), run.r, run.band, run.vertical));
+        rows.push((vec![i], run.band));
     }
-    lines
-        .into_iter()
-        .map(|(mut g, r, band, vertical)| {
-            if !vertical {
-                g.sort_by(|&a, &b| (glyphs[a].r[0] + glyphs[a].r[2]).total_cmp(&(glyphs[b].r[0] + glyphs[b].r[2])));
-            }
-            Line { glyphs: g, r, band: h(&band).max(0.1), vertical }
-        })
-        .collect()
+    rows
 }
 
-/// Words written with a hyphen somewhere on the page ("well-known"), lowercased: a word split
-/// at a line's end that's also written whole with its hyphen keeps it
-fn hyphenated_words(lines: &[Vec<Line>], glyphs: &[Glyph]) -> HashSet<String> {
-    let mut set = HashSet::new();
+/// The lines of a region: runs on one baseline joined, top to bottom; rotated runs as they are,
+/// where they fall
+fn region_lines(region: &[usize], runs: &[Run], gs: &[Glyph]) -> Vec<Line> {
+    let mut lines: Vec<Line> = rows_of(region, runs).iter().map(|(rs, _)| line_of(rs, runs, gs)).collect();
+    for &i in region.iter().filter(|&&i| runs[i].vertical) {
+        let run = &runs[i];
+        let at = lines.partition_point(|l| l.r[1] + l.r[3] <= run.r[1] + run.r[3]);
+        lines.insert(at, Line { glyphs: run.glyphs.clone(), r: run.r, band: h(&run.band).max(0.1), vertical: true, sep: None });
+    }
+    lines
+}
+
+/// A table's lines, row by row: each row's cells left to right, separated by tabs; a cell's
+/// wrapped lines joined by spaces. Columns are the white gaps down the whole table; a row starts
+/// where the first column has text (or after a wider gap), and lines with nothing in the first
+/// column carry on the row above.
+fn table_lines(region: &[usize], runs: &[Run], gs: &[Glyph], line_h: f32) -> Vec<Line> {
+    let cols: Vec<f32> = gaps(region, runs, 0, 2, GUTTER * line_h).iter().map(|g| (g.0 + g.1) / 2.).collect();
+    let col_of = |i: usize| cols.partition_point(|&x| x < (runs[i].r[0] + runs[i].r[2]) / 2.);
+    let n = cols.len() + 1;
+    // Rows of the table: for each column, the pieces (runs on one printed line) in it
+    let mut table: Vec<Vec<Vec<Vec<usize>>>> = Vec::new();
+    let mut prev: Option<[f32; 4]> = None;
+    for (rs, band) in rows_of(region, runs) {
+        let mut cells: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for i in rs {
+            cells[col_of(i)].push(i);
+        }
+        let gap = prev.map_or(f32::MAX, |p| band[1] - p[3]);
+        let new_row = table.is_empty() || !cells[0].is_empty() || gap > 0.9 * line_h;
+        if new_row {
+            table.push(vec![Vec::new(); n]);
+        }
+        let row = table.last_mut().unwrap();
+        for (c, cell) in cells.into_iter().enumerate() {
+            if !cell.is_empty() {
+                row[c].push(cell);
+            }
+        }
+        prev = Some(band);
+    }
+    let mut out: Vec<Line> = Vec::new();
+    for row in table {
+        let used: Vec<usize> = (0..n).filter(|&c| !row[c].is_empty()).collect();
+        for (k, &c) in used.iter().enumerate() {
+            let pieces = &row[c];
+            for (pi, piece) in pieces.iter().enumerate() {
+                let mut line = line_of(piece, runs, gs);
+                line.sep = Some(if pi + 1 < pieces.len() {
+                    " "
+                } else if let Some(&next) = used.get(k + 1) {
+                    ["\t", "\t\t", "\t\t\t", "\t\t\t\t"][(next - c - 1).min(3)]
+                } else {
+                    "\n"
+                });
+                out.push(line);
+            }
+        }
+    }
+    // Rotated runs (a table's sideways header) come after it
+    for &i in region.iter().filter(|&&i| runs[i].vertical) {
+        let run = &runs[i];
+        out.push(Line { glyphs: run.glyphs.clone(), r: run.r, band: h(&run.band).max(0.1), vertical: true, sep: Some("\n") });
+    }
+    out
+}
+
+/// The page's words, lowercased: those written with a hyphen ("well-known"), and all of them
+/// (letters only), for deciding what a hyphen at a line's end is
+struct Words {
+    hyphenated: HashSet<String>,
+    /// How many times each is written (a line-end fragment counts itself once)
+    all: HashMap<String, u32>,
+}
+
+fn page_words(lines: &[Vec<Line>], glyphs: &[Glyph]) -> Words {
+    let mut w = Words { hyphenated: HashSet::new(), all: HashMap::new() };
     for l in lines.iter().flatten() {
         let mut word = String::new();
-        let mut has_hyphen = false;
         let mut prev: Option<usize> = None;
-        let flush = |w: &mut String, hy: &mut bool, set: &mut HashSet<String>| {
-            if *hy && !w.ends_with('-') && !w.starts_with('-') {
-                set.insert(w.to_lowercase());
+        let flush = |word: &mut String, w: &mut Words| {
+            let t = word.trim_matches('-').to_lowercase();
+            if t.contains('-') {
+                w.hyphenated.insert(t.clone());
             }
-            w.clear();
-            *hy = false;
+            for part in t.split('-').filter(|p| p.chars().count() >= 2) {
+                *w.all.entry(part.to_string()).or_default() += 1;
+            }
+            word.clear();
         };
         for &gi in &l.glyphs {
             let g = &glyphs[gi];
             let gap = prev.is_some_and(|p| g.flags & SPACE_BEFORE != 0 || g.r[0] - glyphs[p].r[2] > 0.15 * l.band);
-            if gap || !(g.c.is_alphanumeric() || g.c == '-') {
-                flush(&mut word, &mut has_hyphen, &mut set);
+            let letter = g.c.is_alphanumeric() || !spell(g.c).is_empty();
+            if gap || !(letter || g.c == '-') {
+                flush(&mut word, &mut w);
             }
-            if g.c.is_alphanumeric() || g.c == '-' {
-                has_hyphen |= g.c == '-';
-                word.push(g.c);
+            if letter {
+                match spell(g.c) {
+                    "" => word.push(g.c),
+                    s => word.push_str(s),
+                }
+            } else if g.c == '-' {
+                word.push('-');
             }
             prev = Some(gi);
         }
-        flush(&mut word, &mut has_hyphen, &mut set);
+        flush(&mut word, &mut w);
     }
-    set
+    w
 }
 
-/// The letters just before position `end` in `s` (the word a hyphen ends)
+/// The word a line-end hyphen follows: letters and digits, and hyphens inside it ("end-of")
 fn word_before(s: &str) -> String {
-    let w: Vec<char> = s.chars().rev().take_while(|c| c.is_alphabetic()).collect();
-    w.into_iter().rev().collect()
+    let w: Vec<char> = s.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '-').collect();
+    let w: String = w.into_iter().rev().collect();
+    w.trim_start_matches('-').to_string()
+}
+
+/// Whether a hyphen at a line's end, between `before` and `after` (the next line's first
+/// letters), is part of the word. It's only there for the break when a lowercase letter follows
+/// and the page writes the joined word, or doesn't write the pair as words of their own
+/// ("mis- sion" → "mission"); it stays in a compound ("end-of- line", "polarization- sensitive"
+/// where the page has "polarization" and "sensitive" but not "polarizationsensitive", or writes
+/// "polarization-sensitive").
+fn keeps_hyphen(before: &str, after: &str, next_lower: bool, words: &Words) -> bool {
+    if !next_lower || before.is_empty() || after.is_empty() {
+        return true;
+    }
+    if before.contains('-') {
+        return true;
+    }
+    let (b, a) = (before.to_lowercase(), after.to_lowercase());
+    let seen = |w: &str| words.all.get(w).copied().unwrap_or(0);
+    if seen(&format!("{b}{a}")) > 0 {
+        return false;
+    }
+    if words.hyphenated.contains(&format!("{b}-{a}")) {
+        return true;
+    }
+    // Both halves written elsewhere as words of their own
+    b.chars().count() >= 3 && a.chars().count() >= 3 && seen(&b) >= 2 && seen(&a) >= 2
+}
+
+/// Which way most of a page's text runs on screen, when that isn't left to right
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Turn {
+    /// Top to bottom (a quarter turn clockwise): lines follow each other right to left
+    Down,
+    /// Bottom to top: lines follow each other left to right
+    Up,
+    /// Upside down
+    Over,
+}
+
+impl Turn {
+    /// A box on screen into the text's own frame (where it reads left to right), on a page `w`
+    /// by `h`
+    fn into_text(self, r: [f32; 4], w: f32, h: f32) -> [f32; 4] {
+        match self {
+            Turn::Down => [r[1], w - r[2], r[3], w - r[0]],
+            Turn::Up => [h - r[3], r[0], h - r[1], r[2]],
+            Turn::Over => [w - r[2], h - r[3], w - r[0], h - r[1]],
+        }
+    }
+
+    /// Back from the text's frame to the screen
+    fn onto_page(self, r: [f32; 4], w: f32, h: f32) -> [f32; 4] {
+        match self {
+            Turn::Down => [w - r[3], r[0], w - r[1], r[2]],
+            Turn::Up => [r[1], h - r[2], r[3], h - r[0]],
+            Turn::Over => [w - r[2], h - r[3], w - r[0], h - r[1]],
+        }
+    }
+
+    /// The text frame's size
+    fn size(self, w: f32, h: f32) -> (f32, f32) {
+        if self == Turn::Over { (w, h) } else { (h, w) }
+    }
+}
+
+/// The way most of the page's text runs, if it's mostly turned (a landscape table on a portrait
+/// page, or a page whose /Rotate shows its text sideways or upside down)
+fn page_turn(gs: &[Glyph]) -> Option<Turn> {
+    let turned = gs.iter().filter(|g| g.flags & ROTATED != 0).count();
+    if turned * 2 < gs.len() || gs.len() < 2 {
+        return None;
+    }
+    let (mut down, mut up, mut left) = (0usize, 0usize, 0usize);
+    let mid = |g: &Glyph| ((g.r[0] + g.r[2]) / 2., (g.r[1] + g.r[3]) / 2.);
+    for p in gs.windows(2) {
+        if p[0].flags & p[1].flags & ROTATED == 0 {
+            continue;
+        }
+        let ((ax, ay), (bx, by)) = (mid(&p[0]), mid(&p[1]));
+        let (dx, dy) = (bx - ax, by - ay);
+        let size = h(&p[0].r).max(p[0].r[2] - p[0].r[0]).max(0.1);
+        if dx.abs().max(dy.abs()) > 3. * size {
+            continue;
+        }
+        if dy.abs() > dx.abs() {
+            if dy > 0. { down += 1 } else { up += 1 }
+        } else if dx < 0. {
+            left += 1;
+        }
+    }
+    let most = down.max(up).max(left);
+    if most == 0 {
+        None
+    } else if most == down {
+        Some(Turn::Down)
+    } else if most == up {
+        Some(Turn::Up)
+    } else {
+        Some(Turn::Over)
+    }
 }
 
 impl PageText {
-    /// Lay out a page's characters (in the order the page draws them) for reading and copying
+    /// Lay out a page's characters (in the order the page draws them) for reading and copying.
+    /// A page whose text mostly runs another way is laid out in the text's own frame.
     pub fn build(w: f32, h_pt: f32, glyphs: &[Glyph]) -> PageText {
+        let shown: Vec<Glyph> = glyphs.iter().copied().filter(|g| !g.c.is_whitespace()).collect();
+        let Some(turn) = page_turn(&shown) else { return PageText::build_upright(w, h_pt, glyphs) };
+        let (tw, th) = turn.size(w, h_pt);
+        let turned: Vec<Glyph> = glyphs
+            .iter()
+            .map(|g| {
+                if g.c.is_whitespace() {
+                    *g
+                } else {
+                    Glyph { c: g.c, r: turn.into_text(g.r, w, h_pt), flags: g.flags ^ ROTATED }
+                }
+            })
+            .collect();
+        let mut page = PageText::build_upright(tw, th, &turned);
+        page.w = w;
+        page.h = h_pt;
+        for c in &mut page.chars {
+            c.r = turn.onto_page(c.r, w, h_pt);
+        }
+        for l in &mut page.lines {
+            l.r = turn.onto_page(l.r, w, h_pt);
+            l.vertical = turn != Turn::Over && !l.vertical;
+        }
+        page
+    }
+
+    fn build_upright(w: f32, h_pt: f32, glyphs: &[Glyph]) -> PageText {
         // Spaces only mark the gap before the next character; controls are dropped
         let mut gs: Vec<Glyph> = Vec::with_capacity(glyphs.len());
-        let mut space = false;
+        // A space in the page's text, or only one pdfium inferred (which it also does where the
+        // baseline shifts: "χ" then a touching exponent "2")
+        let (mut space, mut real) = (false, false);
         for g in glyphs {
             if g.c.is_whitespace() || g.c == '\u{fffe}' || g.c == '\u{feff}' {
                 space = true;
+                real |= g.flags & GENERATED == 0;
                 continue;
             }
             if g.c.is_control() || g.r[2] < g.r[0] || g.r[3] < g.r[1] {
                 continue;
             }
             let mut g = *g;
-            if space {
+            let apart = gs.last().is_some_and(|p: &Glyph| g.r[0] - p.r[2] > 0.1 * h(&p.r).max(h(&g.r)));
+            if space && (real || apart) {
                 g.flags |= SPACE_BEFORE;
             }
+            real = false;
             if g.c == '\u{00ad}' {
                 g.flags |= SOFT_HYPHEN;
             }
@@ -350,9 +640,32 @@ impl PageText {
         let runs = runs(&gs);
         let line_h = median(runs.iter().filter(|r| !r.vertical).map(|r| h(&r.band)).collect());
         let mut regions = Vec::new();
-        xy_cut((0..runs.len()).collect(), &runs, line_h, &mut regions);
-        let regions: Vec<Vec<Line>> = regions.iter().map(|r| region_lines(r, &runs, &gs)).collect();
-        let compounds = hyphenated_words(&regions, &gs);
+        // Bands part at white wider than the page's usual space between lines (half a line, or
+        // more where the lines are set loosely)
+        let all: Vec<usize> = (0..runs.len()).collect();
+        let rows = rows_of(&all, &runs);
+        let leading = median(rows.windows(2).map(|w| w[1].1[1] - w[0].1[3]).filter(|&g| g > 0. && g < 2. * line_h).collect());
+        let cut = (1.4 * leading).clamp(0.5 * line_h, 0.9 * line_h);
+        xy_cut(all, &runs, line_h, cut, &mut regions);
+        // A table's header row, a line of a few words just above it, is its first row
+        for k in (1..regions.len()).rev() {
+            let (head, table) = (&regions[k - 1], &regions[k]);
+            if !table.table || head.table {
+                continue;
+            }
+            let rows = rows_of(&head.runs, &runs);
+            let top = table.runs.iter().map(|&i| runs[i].r[1]).fold(f32::MAX, f32::min);
+            let bottom = head.runs.iter().map(|&i| runs[i].r[3]).fold(f32::MIN, f32::max);
+            if rows.len() == 1 && head.runs.len() >= 2 && top - bottom < 1.5 * line_h && top > bottom {
+                let head = regions.remove(k - 1);
+                regions[k - 1].runs.extend(head.runs);
+            }
+        }
+        let regions: Vec<Vec<Line>> = regions
+            .iter()
+            .map(|r| if r.table { table_lines(&r.runs, &runs, &gs, line_h) } else { region_lines(&r.runs, &runs, &gs) })
+            .collect();
+        let words = page_words(&regions, &gs);
 
         // Lay the text out: what separates each character from the next
         let total: usize = regions.iter().flatten().map(|l| l.glyphs.len()).sum();
@@ -377,12 +690,11 @@ impl PageText {
                     }
                     page.offs.push(text.len() as u32);
                     let at = text.len();
-                    let soft = g.flags & SOFT_HYPHEN != 0 && k + 1 < line.glyphs.len();
-                    if !soft {
-                        match spell(g.c) {
-                            "" => text.push(g.c),
-                            s => text.push_str(s),
-                        }
+                    // A soft hyphen inside a line is drawn: it copies as a hyphen
+                    match (g.c, spell(g.c)) {
+                        ('\u{00ad}', _) => text.push('-'),
+                        (c, "") => text.push(c),
+                        (_, s) => text.push_str(s),
                     }
                     page.chars.push(TChar { c: g.c, r: g.r, len: (text.len() - at) as u8 });
                 }
@@ -393,10 +705,28 @@ impl PageText {
                 // region's right edge), else a line break
                 let next = region.get(li + 1).or_else(|| regions.get(ri + 1).and_then(|r| r.first()));
                 let Some(next) = next else { continue };
+                if let Some(sep) = line.sep {
+                    text.push_str(sep);
+                    continue;
+                }
                 let last_region_line = li + 1 == region.len();
                 let last = &gs[*line.glyphs.last().unwrap()];
                 let first = &gs[next.glyphs[0]];
-                let full = !line.vertical && !next.vertical && many && line.r[2] >= right - 1.5 * line.band;
+                let level = !line.vertical && !next.vertical && many;
+                // A full line, or a ragged one the next line's first word wouldn't have fitted
+                // on (the break was the text wrapping, not the writer's)
+                let first_word = {
+                    let mut x1 = gs[next.glyphs[0]].r[2];
+                    for &i in &next.glyphs[1..] {
+                        if gs[i].flags & SPACE_BEFORE != 0 || gs[i].r[0] - x1 > 0.15 * next.band {
+                            break;
+                        }
+                        x1 = gs[i].r[2];
+                    }
+                    x1 - gs[next.glyphs[0]].r[0]
+                };
+                let wrapped = line.r[2] + 0.25 * line.band + first_word > right + 0.2 * line.band;
+                let full = level && (line.r[2] >= right - 1.5 * line.band || (wrapped && !last_region_line));
                 // The same size of type (a footnote or caption, a little smaller, is apart)
                 // Down past a gap into another region (a footnote, or the text going on below a
                 // figure) only the same size runs on: a footnote can be within a point of the body
@@ -420,14 +750,14 @@ impl PageText {
                         && gs[next.glyphs[k]].r[0] - gs[next.glyphs[k - 1]].r[2] > next.band
                 };
                 let runs_on = full && similar && !leaders && !set_off && !item && !(ends_sentence && (last_region_line || indented));
-                let soft = last.flags & SOFT_HYPHEN != 0 || last.c == '\u{00ad}';
+                // A hyphen pdfium says breaks a word here, or the writer's soft hyphen
+                let soft = last.flags & SOFT_HYPHEN != 0;
                 if is_hyphen(last.c) && (runs_on || soft) {
                     let own = page.chars.last().map_or(0, |c| c.len as usize);
                     let before = &text[..text.len() - own];
                     if soft || before.ends_with(|c: char| c.is_alphanumeric()) {
                         // A word broken at the line's end: joined again, without the hyphen if
-                        // it's only there for the break (a lowercase letter follows, and the page
-                        // doesn't write the word with a hyphen elsewhere: "well-known")
+                        // it's only there for the break
                         let before = word_before(before);
                         let after: String = next
                             .glyphs
@@ -436,8 +766,8 @@ impl PageText {
                             .take_while(|(k, &i)| gs[i].c.is_alphabetic() && (*k == 0 || gs[i].flags & SPACE_BEFORE == 0))
                             .map(|(_, &i)| gs[i].c)
                             .collect();
-                        let compound = compounds.contains(&format!("{before}-{after}").to_lowercase());
-                        if soft || (first.c.is_lowercase() && !before.is_empty() && !compound) {
+                        let drop = last.c == '\u{00ad}' || !keeps_hyphen(&before, &after, first.c.is_lowercase(), &words);
+                        if drop {
                             let c = page.chars.last_mut().unwrap();
                             text.truncate(text.len() - c.len as usize);
                             c.len = 0;
@@ -494,8 +824,24 @@ impl PageText {
         };
         let line = self.lines.iter().min_by(|a, b| dist(&a.r).total_cmp(&dist(&b.r)))?;
         let (s, e) = (line.start as usize, line.end as usize);
-        let past = |c: &TChar| if line.vertical { (c.r[1] + c.r[3]) / 2. > y } else { (c.r[0] + c.r[2]) / 2. > x };
-        Some(self.chars[s..e].iter().position(past).map_or(e, |k| s + k))
+        if s >= e {
+            return Some(s);
+        }
+        // The nearest character, then before or after it along the way the line runs (right,
+        // down, up or left on screen)
+        let mid = |i: usize| {
+            let r = &self.chars[i].r;
+            ((r[0] + r[2]) / 2., (r[1] + r[3]) / 2.)
+        };
+        let k = (s..e).min_by(|&a, &b| dist(&self.chars[a].r).total_cmp(&dist(&self.chars[b].r)))?;
+        let (dx, dy) = if e - s < 2 {
+            if line.vertical { (0., 1.) } else { (1., 0.) }
+        } else {
+            let (a, b) = if k + 1 < e { (mid(k), mid(k + 1)) } else { (mid(k - 1), mid(k)) };
+            (b.0 - a.0, b.1 - a.1)
+        };
+        let (cx, cy) = mid(k);
+        Some(if (x - cx) * dx + (y - cy) * dy > 0. { k + 1 } else { k })
     }
 
     /// Whether a point is on a line of text (where the cursor becomes an I-beam)
@@ -672,19 +1018,20 @@ mod tests {
     fn two_columns_are_read_one_after_the_other() {
         // Drawn line by line across both columns, as some PDFs do
         let mut g = Vec::new();
-        let left = ["Left column one", "Left column two", "Left column end."];
-        let right = ["Right column one", "Right column two", "Right column end."];
+        // Columns of prose are wide (here 40 characters, 20 line heights)
+        let left = ["Left column one goes on as prose does here", "Left column two goes on as prose does here", "Left column end."];
+        let right = ["Right column one goes on as prose does too", "Right column two goes on as prose does too", "Right column end."];
         for (i, (l, r)) in left.iter().zip(right).enumerate() {
             let y = 200. + i as f32 * 14.;
             g.extend(set(l, 50., y));
-            g.extend(set(r, 320., y));
+            g.extend(set(r, 330., y));
         }
         // A title across both, drawn last
         g.extend(set("A Title Across The Page", 200., 150.));
         let p = PageText::build(600., 800., &g);
         assert_eq!(
             p.text,
-            "A Title Across The Page\nLeft column one Left column two Left column end.\nRight column one Right column two Right column end."
+            "A Title Across The Page\nLeft column one goes on as prose does here Left column two goes on as prose does here Left column end.\nRight column one goes on as prose does too Right column two goes on as prose does too Right column end."
         );
     }
 
@@ -746,6 +1093,141 @@ mod tests {
         g.extend(set("and goes on after it", 50., 300.));
         let p = PageText::build(600., 800., &g);
         assert!(p.text.contains("across and goes"), "{}", p.text);
+    }
+
+    /// A page cut from a real PDF (tests/glyphs: what `folio-engine-probe glyphs` prints)
+    fn real(src: &str) -> PageText {
+        let mut lines = src.lines().filter(|l| !l.starts_with('#'));
+        let size: Vec<f32> = lines.next().unwrap().split(' ').skip(1).map(|v| v.parse().unwrap()).collect();
+        let g: Vec<Glyph> = lines
+            .map(|l| {
+                let f: Vec<&str> = l.split(' ').collect();
+                let c = if f[0] == "_" { ' ' } else { f[0].chars().next().unwrap() };
+                let n: Vec<f32> = f[1..5].iter().map(|v| v.parse().unwrap()).collect();
+                Glyph { c, r: [n[0], n[1], n[2], n[3]], flags: f[5].parse().unwrap() }
+            })
+            .collect();
+        PageText::build(size[0], size[1], &g)
+    }
+
+    #[test]
+    fn an_exponent_over_a_subscript_reads_whole_and_finds() {
+        // paper.pdf p. 11: χ, an exponent 2, and under it the subscript "eff", with line breaks
+        // pdfium made up where the baseline shifts
+        let p = real(include_str!("../tests/glyphs/exponent-over-subscript.txt"));
+        assert!(p.text.contains("give χ2eff = 0."), "{}", p.text);
+        assert!(!p.text.contains("χ 2") && !p.text.contains("χ e"), "{}", p.text);
+    }
+
+    #[test]
+    fn a_stacked_fraction_reads_word_by_word() {
+        // spec.pdf p. 134: miterLength over a bar over lineWidth = 1 over sin(φ/2)
+        let p = real(include_str!("../tests/glyphs/fraction.txt"));
+        assert!(p.text.contains("miterLength"), "{}", p.text);
+        assert!(p.text.contains("lineWidth"), "{}", p.text);
+        assert!(p.text.contains("sin"), "{}", p.text);
+        let numer = p.text.find("miterLength").unwrap();
+        assert!(numer < p.text.find("lineWidth").unwrap(), "numerator first: {}", p.text);
+    }
+
+    #[test]
+    fn tables_copy_row_by_row_with_tabs() {
+        // spec.pdf p. 104, Table 40: Key, Type, Value; a value wraps onto a second line
+        let p = real(include_str!("../tests/glyphs/key-type-value-table.txt"));
+        assert!(p.text.contains("Key\tType\tValue\n"), "{}", p.text);
+        assert!(
+            p.text.contains("C0\tarray\t(Optional) An array of n numbers that shall define the function result when x = 0.0. Default value: [0.0].\nC1\tarray"),
+            "{}",
+            p.text
+        );
+        assert!(p.text.contains("\nN\tnumber\t(Required) The interpolation exponent."), "{}", p.text);
+        // paper.pdf p. 15, Table 1: six columns of numbers, one row each
+        let p = real(include_str!("../tests/glyphs/numbers-table.txt"));
+        assert!(p.text.contains("Parameter\tPlik best fit\tPlik [1]\tCamSpec [2]\t([2] − [1])/σ1\tCombined\n"), "{}", p.text);
+        assert!(p.text.contains("0.022383\t0.02237 ± 0.00015\t0.02229 ± 0.00015\t−0.5\t0.02233 ± 0.00015\n"), "{}", p.text);
+    }
+
+    #[test]
+    fn a_line_end_hyphen_stays_in_a_compound_and_goes_in_a_broken_word() {
+        // Justified: every line reaches the right edge
+        let p = page(&[
+            ("the polarization of sensitive ones, polariza-", 50., 100.),
+            ("tion here and so on for the polarization-", 50., 114.),
+            ("sensitive ones and so on and on for an end-of-", 50., 128.),
+            ("line marker and so on and so on and a two-", 50., 142.),
+            ("element array and two element arrays and so", 50., 156.),
+        ]);
+        // "polariza-tion": "tion" isn't a word of its own; "polarization-sensitive": both halves
+        // are; "end-of-line": already a compound; "two-element": both are words
+        assert!(p.text.contains("polarization here"), "{}", p.text);
+        assert!(p.text.contains("polarization-sensitive"), "{}", p.text);
+        assert!(p.text.contains("end-of-line"), "{}", p.text);
+        assert!(p.text.contains("two-element"), "{}", p.text);
+        // pdfium's own break hyphen (code 2) and a soft hyphen are decided the same way
+        let mut g = set("a docu", 50., 100.);
+        g.push(Glyph { c: '-', r: [86., 100., 90., 112.], flags: SOFT_HYPHEN });
+        g.extend(set("ment and non\u{ad}negative", 50., 114.));
+        let p = PageText::build(600., 800., &g);
+        assert_eq!(p.text, "a document and non-negative", "a soft hyphen inside a line is drawn, so it copies");
+    }
+
+    #[test]
+    fn a_ragged_right_paragraph_runs_on_but_short_lines_stay() {
+        // Not justified: lines end where words stop fitting (the next line's first word is longer
+        // than the room left), so they run on; a short line followed by a word that would have
+        // fitted is a real break
+        let p = page(&[
+            ("words that wrap at the end of a line", 50., 100.),
+            ("because the next one is wide", 50., 114.),
+            ("extraordinarily long and so on until", 50., 128.),
+            ("the end.", 50., 142.),
+            ("Short line", 50., 156.),
+            ("and more", 50., 170.),
+        ]);
+        assert!(p.text.starts_with("words that wrap at the end of a line because the next one is wide extraordinarily long"), "{}", p.text);
+        assert!(p.text.contains("Short line\nand more"), "{}", p.text);
+    }
+
+    #[test]
+    fn spaces_pdfium_made_up_count_only_where_there_is_a_gap() {
+        let g = vec![
+            Glyph { c: 'h', r: [50., 100., 56., 112.], flags: 0 },
+            Glyph { c: ' ', r: [0.; 4], flags: GENERATED },
+            Glyph { c: '2', r: [56., 96., 59.5, 104.], flags: 0 },
+            Glyph { c: ' ', r: [0.; 4], flags: GENERATED },
+            Glyph { c: 'v', r: [64., 100., 70., 112.], flags: 0 },
+        ];
+        assert_eq!(PageText::build(600., 800., &g).text, "h2 v");
+    }
+
+    #[test]
+    fn a_page_turned_sideways_or_over_reads_from_its_first_line() {
+        // Three lines of text running down the page (a quarter turn clockwise): the first line is
+        // the rightmost
+        let mut g = Vec::new();
+        for (k, line) in ["first line", "second line", "third line"].iter().enumerate() {
+            let x = 300. - k as f32 * 16.;
+            for (i, c) in line.chars().enumerate() {
+                let y = 100. + i as f32 * 6.;
+                g.push(if c == ' ' { Glyph { c, r: [0.; 4], flags: 0 } } else { Glyph { c, r: [x, y, x + 12., y + 5.5], flags: ROTATED } });
+            }
+        }
+        let p = PageText::build(600., 800., &g);
+        assert_eq!(p.text, "first line second line third line", "full lines of one paragraph, in order");
+        assert!(p.lines.iter().all(|l| l.vertical));
+        // A press below the middle of "first" lands after it
+        let f = p.chars[4].r;
+        assert_eq!(p.hit((f[0] + f[2]) / 2., f[3] + 1.), Some(5));
+        // Upside down: drawn left from the right, lines going up
+        let mut g = Vec::new();
+        for (k, line) in ["one", "two"].iter().enumerate() {
+            let y = 700. - k as f32 * 14.;
+            for (i, c) in line.chars().enumerate() {
+                let x = 500. - i as f32 * 6.;
+                g.push(Glyph { c, r: [x - 5.5, y - 12., x, y], flags: ROTATED });
+            }
+        }
+        assert_eq!(PageText::build(600., 800., &g).text, "one two");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use crate::backend::{Outcome, PdfBackend, PdfDocument, Target};
 use crate::protocol::{Dest, Link, LinkTarget, OpenError, OutlineItem, Region, RenderSpec};
-use crate::text::{Glyph, PageText, ROTATED};
+use crate::text::{Glyph, PageText, GENERATED, ROTATED, SOFT_HYPHEN};
 use pdfium_render::prelude::*;
 use std::path::Path;
 
@@ -334,12 +334,19 @@ impl PdfDocument for Doc {
     }
 
     fn text(&mut self, page_index: u32) -> PageText {
+        match self.glyphs(page_index) {
+            Some((w, h, glyphs)) => PageText::build(w, h, &glyphs),
+            None => PageText::default(),
+        }
+    }
+
+    fn glyphs(&mut self, page_index: u32) -> Option<(f32, f32, Vec<Glyph>)> {
         let b = self.b;
-        let Some((w, h)) = self.page_size(page_index) else { return PageText::default() };
-        let Some(page) = self.page(page_index) else { return PageText::default() };
+        let (w, h) = self.page_size(page_index)?;
+        let page = self.page(page_index)?;
         let tp = unsafe { b.FPDFText_LoadPage(page) };
         if tp.is_null() {
-            return PageText::build(w, h, &[]);
+            return Some((w, h, Vec::new()));
         }
         let rotation = unsafe { b.FPDFPage_GetRotation(page) }.rem_euclid(4) as f32 * std::f32::consts::FRAC_PI_2;
         let n = unsafe { b.FPDFText_CountChars(tp) }.clamp(0, TEXT_CHARS);
@@ -347,12 +354,13 @@ impl PdfDocument for Doc {
         for i in 0..n {
             let u = unsafe { b.FPDFText_GetUnicode(tp, i) };
             // pdfium marks a hyphen it found breaking a word as 2
-            let c = if u == 2 { Some('\u{00ad}') } else { char::from_u32(u) };
+            let c = if u == 2 { Some('-') } else { char::from_u32(u) };
             let Some(c) = c else { continue };
             if c.is_whitespace() {
                 // A space or line break, real or one pdfium inferred from a gap: it only marks
                 // where words part
-                glyphs.push(Glyph { c: ' ', r: [0.; 4], flags: 0 });
+                let generated = unsafe { b.FPDFText_IsGenerated(tp, i) } == 1;
+                glyphs.push(Glyph { c: ' ', r: [0.; 4], flags: if generated { GENERATED } else { 0 } });
                 continue;
             }
             let mut r = FS_RECTF { left: 0., top: 0., right: 0., bottom: 0. };
@@ -368,9 +376,10 @@ impl PdfDocument for Doc {
             let upright = turn < 0.2 || turn > std::f32::consts::TAU - 0.2;
             let turn_other = (angle - rotation).rem_euclid(std::f32::consts::TAU);
             let upright = upright || turn_other < 0.2 || turn_other > std::f32::consts::TAU - 0.2;
-            glyphs.push(Glyph { c, r: rect, flags: if upright || angle < 0. { 0 } else { ROTATED } });
+            let breaks = if u == 2 { SOFT_HYPHEN } else { 0 };
+            glyphs.push(Glyph { c, r: rect, flags: breaks | if upright || angle < 0. { 0 } else { ROTATED } });
         }
         unsafe { b.FPDFText_ClosePage(tp) };
-        PageText::build(w, h, &glyphs)
+        Some((w, h, glyphs))
     }
 }

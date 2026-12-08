@@ -7,7 +7,9 @@
 //!   folio-engine-probe sharp <pdf> [--workers N] [--width PX] [--n N]      latency per page
 //!   folio-engine-probe outline <pdf> [--workers N]                         read the outline
 //!   folio-engine-probe text <pdf> --page N                                 one page's text (printed)
-//!   folio-engine-probe index <pdf> [--workers N]                           every page's text: pages/s
+//!   folio-engine-probe index <pdf> [--workers N] [--out FILE]              every page's text: pages/s
+//!   folio-engine-probe glyphs <pdf> --page N [--from X --to Y]   the page's characters as drawn,
+//!       one per line: `c x0 y0 x1 y1 flags` (in-process; a fixture for the text tests)
 //!
 //! Prints one JSON object per run.
 
@@ -32,6 +34,20 @@ fn main() {
     };
     let workers = opt("--workers", 4);
     let lib = find_pdfium().expect("no libpdfium: run script/fetch-pdfium or set FOLIO_PDFIUM");
+    if cmd == "glyphs" {
+        use folio_engine::backend::PdfBackend;
+        let pdfium = folio_engine::pdfium::Pdfium::load(&lib).unwrap();
+        let mut doc = pdfium.open(&pdf).map_err(|e| e.1).unwrap();
+        let page = opt("--page", 1).saturating_sub(1) as u32;
+        let (from, to) = (opt("--from", 0), opt("--to", usize::MAX));
+        let (w, h, glyphs) = doc.glyphs(page).unwrap();
+        println!("page {w} {h}");
+        for g in glyphs.iter().skip(from).take(to.saturating_sub(from)) {
+            let c = if g.c == ' ' { "_".to_string() } else { g.c.to_string() };
+            println!("{c} {:.2} {:.2} {:.2} {:.2} {}", g.r[0], g.r[1], g.r[2], g.r[3], g.flags);
+        }
+        return;
+    }
     let exe = std::env::current_exe().unwrap();
     let t0 = Instant::now();
     let (tx, rx) = mpsc::channel();
@@ -130,13 +146,19 @@ fn main() {
             }
             let (mut got, mut bytes, mut empty) = (0u32, 0usize, 0u32);
             let mut done = t;
+            // With --out FILE: every page's text, in page order, pages split by form feeds
+            let mut texts = vec![String::new(); pages as usize];
             while got < pages {
-                if let (t2, Event::PageString { text, .. }) = recv() {
+                if let (t2, Event::PageString { page, text, .. }) = recv() {
                     got += 1;
                     bytes += text.len();
                     empty += u32::from(text.is_empty());
                     done = t2;
+                    texts[page as usize] = text.to_string();
                 }
+            }
+            if let Some(out) = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)) {
+                std::fs::write(out, texts.join("\u{c}")).unwrap();
             }
             let secs = (done - t).as_secs_f64();
             println!(
