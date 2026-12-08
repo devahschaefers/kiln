@@ -23,7 +23,7 @@ for _ in $(seq 100); do [[ -s $WORK/port ]] && break; sleep 0.05; done
 READING="space shift+space Next Prior Home End Up Down Left Right ctrl+a"
 SEL="sharp,page:5,sharp,seltext:5:Before summarizing:compared to 2015."
 STEPS="sharp,page:5,sharp,wait:300,\
-settings:ai,wait:300,xtype:$KEY,xkey:$READING,fields,xkey:End BackSpace BackSpace,fields,xkey:Return,wait:1500,fields,xkey:Escape,wait:300,fields,\
+keysettings,wait:300,xtype:$KEY,xkey:$READING,fields,xkey:End BackSpace BackSpace,fields,xkey:Return,wait:1500,fields,xkey:Escape,wait:300,fields,\
 $SEL,wait:300,xkey:ctrl+Return,wait:500,xtype:What does this mean?,xkey:$READING,fields,xkey:End,xtype: 1 2 3,fields,xkey:ctrl+a BackSpace,\
 xtype:What does this mean?,xkey:Return,askwait,fields,\
 xkey:Escape,wait:400,askstate,xkey:ctrl+f,wait:300,xtype:qqzx polarization 12,fields,xkey:$READING,fields,xkey:Escape,wait:300,\

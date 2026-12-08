@@ -931,3 +931,50 @@ default is to delete. The full before and after list is in `docs/COPY.md`.
 - **The send control** is a round button: an arrow while there is text, a filled square while an
   answer streams. It is accent-coloured when it can send and dimmed when the field is empty. The
   old stop icon (an outlined square) read as an empty checkbox.
+
+## Mathematics in answers
+
+The owner asked for real typesetting: "Unicode approximation is not acceptable". The suggested
+route was mitex (LaTeX to Typst) plus Typst rendered to SVG. Folio uses **RaTeX** instead
+(crates `ratex-parser`, `ratex-layout`, `ratex-svg`; MIT; KaTeX fonts, OFL):
+- It is a Rust port of KaTeX. It parses LaTeX itself, so there is no conversion step to lose
+  constructs in. KaTeX's coverage is what models write: `aligned`, `pmatrix`/`bmatrix`,
+  `cases`, `\left…\right`, accents, `\mathbb`, `\operatorname`, `\text`.
+- It is far lighter than Typst: no compiler, no package to vendor for mitex's scope, and a
+  0.6 MB font crate.
+- `ratex-svg` with `standalone` + `embed-fonts` writes every glyph as an outline (`<path>`),
+  so the SVG needs no fonts to draw.
+
+How it is drawn (`crates/folio-math`, `crates/folio/src/texmath.rs`):
+- `folio_core::ai::math::render` rewrites `\(…\)` to `$…$`, and `$$…$$` / `\[…\]` to a `$$`
+  block on lines of its own. It escapes a `$` that isn't math, using Pandoc's rule ("$5 and
+  $10" stays text). While an answer streams, a display not yet closed is held back.
+- gpui-base's Markdown view parses `$…$` (InlineMath) and `$$` blocks (Math). Two
+  `MarkdownPlugin`s take them:
+  - inline: an `InlineElement` with its baseline, so a formula sits on the line like a word;
+  - display: centred, scrolling sideways when wider than the panel.
+- Each formula is drawn once on the background executor and kept, per formula and kind. It is
+  served to GPUI as an asset `math/<n>.svg`. GPUI rasterises an SVG at its on-screen size and
+  draws it as a mask in the element's text colour. So formulas are crisp at every zoom and
+  scale, and match the text in light, dark and night.
+- Until a formula is ready (well under a millisecond, but off the main thread), its plain
+  reading shows. A formula RaTeX can't read shows its TeX source.
+- Sizes: Computer Modern has a lower x-height than Inter. Inline formulas are drawn at
+  1.15 em and displays at 1.2 em, close to KaTeX's own 1.21.
+- The instructions ask the model to write all mathematics as LaTeX (`$…$`, `$$` blocks,
+  environments allowed), never as Unicode or in code blocks.
+- Proof: `cargo test -p folio-math` renders a corpus of 25 tricky formulas, all as outlines,
+  with sane metrics. `script/check-math` checks 12 formulas drawn, the broken one not, and Copy
+  keeping the TeX. Screens: `docs/shots/clean/after/*-math.png`.
+
+## Resizing the window
+
+The owner couldn't resize the window on a Mac. GPUI's macOS window has the resizable style
+whenever `is_resizable` is set (the default), so the style wasn't the cause. The cause was the
+default size: 960×1040 pt is taller than a 13–14″ MacBook's visible area. The window opened
+with its bottom edge, and its resize corner, below the Dock and off screen. Now:
+- the first size is fitted to the display's visible bounds, less a margin (`place::fit`);
+- a remembered size and origin are clamped into the display they're on.
+Linux's client-side decorations resize from gpui-component's window border, as before. The
+Ask panel's width is dragged at its left edge (300–760 pt) and remembered, like the sidebar's
+(`check-panels`).
