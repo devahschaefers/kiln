@@ -40,6 +40,7 @@ pub struct Job {
 }
 
 /// Who pays for the question
+#[derive(Clone)]
 pub enum Auth {
     /// An OpenAI API key
     Key(String),

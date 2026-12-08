@@ -1202,7 +1202,7 @@ impl FolioApp {
         const TITLE_W: f32 = 420.;
         // The groups' widths (as laid out below), to centre the title on the window
         let left_w = if cfg!(target_os = "macos") { 78. } else { 12. } + 66.;
-        let ask_w = if self.ai.connected { 43. } else { 0. };
+        let ask_w = if self.ai_provider().is_some() { 43. } else { 0. };
         let full_right = 400. + ask_w;
         let compact = win_w < left_w + full_right + 150.;
         let right_w = if compact { 263. + ask_w } else { full_right };
@@ -1412,8 +1412,8 @@ impl FolioApp {
                             cx.notify();
                         })),
                 )
-                // Ask AI shows here only once it's connected (hidden unless wanted)
-                .when(self.ai.connected, |d| {
+                // Ask AI shows here only once it's set up (hidden unless wanted)
+                .when(self.ai_provider().is_some(), |d| {
                     d.child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mx(zpx(6.))).child(
                         toggle("ask", "icons/folio/sparkles.svg", self.ai.panel.open)
                             .tooltip(kiln_ui::tooltip(tip("Ask", "⌘↩", "Ctrl+Enter")))
@@ -2575,7 +2575,8 @@ impl Render for FolioApp {
             // A file dragged over an open document: where it goes
             .when(self.drop_hover && self.viewer.is_some(), |d| d.child(drop_overlay()))
             .children(self.view_menu_el(px(f32::from(window.viewport_size().height) - 16.), cx))
-            .children(self.settings_sheet(cx));
+            .children(self.settings_sheet(cx))
+            .children(self.plan_welcome(cx));
         root
     }
 }

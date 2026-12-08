@@ -52,6 +52,12 @@
 //! - `settings[:ai]`        open Settings (with Ask AI unfolded); `closesettings`
 //! - `aikey:<key>`          connect with this key through Settings (as typed and Connect
 //!   pressed), waiting for the outcome; `disconnect`; `model:<id>`
+//! - `signin[:continue|another|allow]`  Sign in with ChatGPT, as its button (Continue with
+//!   ChatGPT; "Use a different account"; "Allow Plan Use…"); `signinwait[:<s>]` wait for it to
+//!   end, then write the sign-in's state (`kind: "signin"`); `signincancel`; `signout` (waits,
+//!   then writes it); `signinstate` write it now; `gotit` dismiss "You're using your ChatGPT
+//!   plan"; `provider:plan|key` who pays; `planmodel:<slug>`; `keysettings` open Settings at
+//!   "Use an API key instead"
 //! - `ask`                  ask about the selection (as ⌘↩); `askq:<question>` type a question
 //!   in the panel and send it (no commas: they split steps); `askfocus` put the keyboard in the
 //!   Ask field (as a click; then `xtype` a question and `xkey:Return`, as a reader does);
@@ -638,6 +644,37 @@ impl FolioApp {
                         Ok(())
                     }
                     "model" => this.update(cx, |this, cx| this.set_model(arg, cx)),
+                    "signin" => this.update(cx, |this, cx| {
+                        let how = match arg {
+                            "another" => crate::signin::How::Another,
+                            "allow" => crate::signin::How::AllowPlan,
+                            _ => crate::signin::How::Continue,
+                        };
+                        this.ai_sign_in(how, cx)
+                    }),
+                    "signincancel" => this.update(cx, |this, cx| this.ai_sign_in_cancel(cx)),
+                    "signinwait" | "signout" => {
+                        if name == "signout" {
+                            this.update(cx, |this, cx| this.ai_sign_out(cx)).ok();
+                        }
+                        let limit = Duration::from_secs(arg.parse().unwrap_or(30));
+                        let start = Instant::now();
+                        while start.elapsed() < limit {
+                            let busy = this.update(cx, |this, _| this.ai.chatgpt.signing_in.is_some() || this.ai.chatgpt.busy.is_some()).unwrap_or(false);
+                            if !busy {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        this.update(cx, |this, _| bench_line(this.ai_state_line()))
+                    }
+                    "signinstate" => this.update(cx, |this, _| bench_line(this.ai_state_line())),
+                    "gotit" => this.update(cx, |this, cx| this.ai_welcome_done(cx)),
+                    "provider" => this.update(cx, |this, cx| {
+                        this.ai_set_provider(if arg == "key" { crate::signin::Provider::Key } else { crate::signin::Provider::Plan }, cx)
+                    }),
+                    "planmodel" => this.update(cx, |this, cx| this.set_plan_model(arg, cx)),
+                    "keysettings" => this.update_in(cx, |this, window, cx| this.open_settings_key(window, cx)),
                     "ask" => this.update_in(cx, |this, window, cx| this.ask_about_selection(window, cx)),
                     "askq" => {
                         let q = arg.to_string();

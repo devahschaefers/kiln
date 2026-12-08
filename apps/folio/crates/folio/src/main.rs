@@ -23,6 +23,7 @@ mod handoff;
 mod hud;
 mod panels;
 mod settings;
+mod signin;
 mod text;
 mod theme;
 mod view;

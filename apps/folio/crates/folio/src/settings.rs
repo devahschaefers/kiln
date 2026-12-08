@@ -1,11 +1,12 @@
-//! Settings (⌘,): a sheet over the window. Night mode, and Ask AI, folded away until opened:
-//! connect OpenAI with an API key (checked with OpenAI, then kept only in the system's secret
-//! store), choose the model, and read what is sent and when.
-//!
-//! Sign in with ChatGPT is not offered: see DECISIONS.md ("M4: Ask AI").
+//! Settings (⌘,): a sheet over the window. Night mode, reduce motion, and Ask AI, folded away
+//! until opened: sign in with ChatGPT to use the reader's plan (`signin.rs`), or, folded under
+//! "Use an API key instead", connect an OpenAI API key (checked with OpenAI, then kept only in
+//! the system's secret store); choose who pays when both are set up, choose the model, and read
+//! what is sent and when.
 
 use crate::app::FolioApp;
 use crate::ask::{SET_CONNECTED, SET_HINT, SET_MODEL};
+use crate::signin::Provider;
 use crate::theme;
 use folio_core::ai::openai::{self, AskError};
 use folio_core::ai::{net, secrets};
@@ -44,12 +45,28 @@ impl FolioApp {
             }
         });
         let focus = cx.focus_handle();
-        if ai && !self.ai.connected {
+        if ai && self.ai.chatgpt.key_open && !self.ai.connected {
             key_input.update(cx, |s, cx| s.focus(window, cx));
         } else {
             focus.focus(window, cx);
         }
         self.ai.settings = Some(Sheet { ai_open: ai, key_input, focus, _sub: sub, busy: None, msg: None });
+        if ai && self.ai.chatgpt.who.as_ref().is_some_and(|w| w.plan_ok) && self.ai.chatgpt.models.is_empty() {
+            self.ai_fetch_models(cx);
+        }
+        cx.notify();
+    }
+
+    /// Settings with "Use an API key instead" open, the key field ready
+    pub fn open_settings_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai.chatgpt.key_open = true;
+        self.open_settings(true, window, cx);
+        if let Some(s) = self.ai.settings.as_mut() {
+            s.ai_open = true;
+            if !self.ai.connected {
+                s.key_input.update(cx, |i, cx| i.focus(window, cx));
+            }
+        }
         cx.notify();
     }
 
@@ -155,6 +172,8 @@ impl FolioApp {
                         let hint: String = key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
                         this.ai.set_key(Some(key));
                         this.ai.connected = true;
+                        this.ai.chatgpt.provider = Provider::Key;
+                        this.remember_setting(crate::signin::SET_PROVIDER, "key".into());
                         this.ai.hint = hint.clone();
                         this.remember_setting(SET_CONNECTED, "1".into());
                         this.remember_setting(SET_HINT, hint);
@@ -250,7 +269,11 @@ impl FolioApp {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_reduce_motion(cx))),
             );
 
-        let status = if self.ai.connected { "On" } else { "Off" };
+        let status = match self.ai_provider() {
+            Some(Provider::Plan) => "ChatGPT plan",
+            Some(Provider::Key) => "API key",
+            None => "Off",
+        };
         let ai_header = div()
             .id("set-ai")
             .flex()
@@ -263,14 +286,9 @@ impl FolioApp {
             .cursor_pointer()
             .hover(|d| d.bg(theme::hover_bg()))
             .on_click(cx.listener(|this, _, window, cx| {
-                let connected = this.ai.connected;
                 if let Some(s) = this.ai.settings.as_mut() {
                     s.ai_open = !s.ai_open;
-                    if s.ai_open && !connected {
-                        s.key_input.update(cx, |i, cx| i.focus(window, cx));
-                    } else {
-                        s.focus.focus(window, cx);
-                    }
+                    s.focus.focus(window, cx);
                 }
                 cx.notify();
             }))
@@ -282,10 +300,12 @@ impl FolioApp {
         let mut ai = div().flex().flex_col().gap(zpx(10.)).pb(zpx(6.));
         if s.ai_open {
             ai = ai.child(small("Ask OpenAI about what you read: select text, then ask. Folio sends nothing until you do.".into()));
+            ai = ai.child(self.plan_settings(cx));
+            let mut keys = div().flex().flex_col().gap(zpx(10.));
             let store_name = self.ai.store.as_ref().map(|s| s.name.clone());
             if self.ai.connected {
                 let hint = if self.ai.hint.is_empty() { String::new() } else { format!(" ending in \u{2026}{}", self.ai.hint) };
-                ai = ai.child(
+                keys = keys.child(
                     row()
                         .child(svg().flex_none().path("icons/folio/key-round.svg").size(zpx(14.)).text_color(theme::ink_muted()))
                         .child(div().flex_1().min_w_0().text_size(zpx(12.5)).text_color(theme::ink()).child(format!(
@@ -300,7 +320,7 @@ impl FolioApp {
                         ),
                 );
             } else {
-                ai = ai
+                keys = keys
                     .child(div().text_size(zpx(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child("OpenAI API key"))
                     .child(
                         row()
@@ -331,18 +351,94 @@ impl FolioApp {
                     )));
             }
             if let Some(b) = s.busy {
-                ai = ai.child(div().text_size(zpx(12.)).text_color(theme::ink_subtle()).child(b));
+                keys = keys.child(div().text_size(zpx(12.)).text_color(theme::ink_subtle()).child(b));
             } else if let Some((m, bad)) = &s.msg {
-                ai = ai.child(
+                keys = keys.child(
                     div()
                         .text_size(zpx(12.))
                         .text_color(if *bad { theme::hsl(12., 75., if theme::is_dark() { 65. } else { 45. }) } else { theme::ink_muted() })
                         .child(m.clone()),
                 );
             }
+            let key_open = self.ai.chatgpt.key_open || self.ai.connected || s.busy.is_some() || s.msg.is_some();
+            ai = ai.child(
+                div()
+                    .id("set-key-disclosure")
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.))
+                    .pt(zpx(4.))
+                    .cursor_pointer()
+                    .text_size(zpx(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::ink())
+                    .focus_visible(|st| st.underline())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let open = !this.ai.chatgpt.key_open;
+                        this.ai.chatgpt.key_open = open;
+                        if let Some(s) = this.ai.settings.as_ref() {
+                            if open && !this.ai.connected {
+                                s.key_input.update(cx, |i, cx| i.focus(window, cx));
+                            } else {
+                                s.focus.focus(window, cx);
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .child(svg().flex_none().path(if key_open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }).size(zpx(13.)).text_color(theme::ink_subtle()))
+                    .child(if self.ai.connected { "API key" } else { "Use an API key instead" }),
+            );
+            if key_open {
+                ai = ai.child(div().pl(zpx(19.)).child(keys));
+            }
+            // Both set up: the reader picks who pays
+            if self.ai.connected && self.ai.chatgpt.who.is_some() {
+                let current = self.ai_provider();
+                let choice = |id: &'static str, p: Provider, label: &'static str, what: &'static str| {
+                    let on = current == Some(p);
+                    div()
+                        .id(id)
+                        .tab_index(0)
+                        .flex()
+                        .items_start()
+                        .gap(zpx(10.))
+                        .px(zpx(8.))
+                        .py(zpx(6.))
+                        .mx(zpx(-8.))
+                        .rounded(zpx(7.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(theme::hover_bg()))
+                        .focus_visible(|st| st.shadow(theme::focus_ring().to_vec()))
+                        .on_click(cx.listener(move |this, _, _, cx| this.ai_set_provider(p, cx)))
+                        .child(radio(on))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .child(div().text_size(zpx(13.)).text_color(theme::ink()).child(label))
+                                .child(div().text_size(zpx(11.5)).text_color(theme::ink_subtle()).child(what)),
+                        )
+                };
+                ai = ai
+                    .child(div().pt(zpx(6.)).text_size(zpx(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child("Questions are paid for by"))
+                    .child(choice("pay-plan", Provider::Plan, "Your ChatGPT plan", "Usage included in your plan or credits"))
+                    .child(choice("pay-key", Provider::Key, "Your API key", "Billed to your OpenAI API account"));
+            }
             ai = ai.child(div().pt(zpx(6.)).text_size(zpx(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child("Model"));
-            for (id, name, what) in openai::MODELS {
-                let on = self.ai.model == *id;
+            let plan = self.ai_provider() == Some(Provider::Plan);
+            let models: Vec<(String, String, String)> = if plan {
+                self.ai.chatgpt.models.iter().map(|(slug, name)| (slug.clone(), name.clone(), String::new())).collect()
+            } else {
+                openai::MODELS.iter().map(|(id, name, what)| (id.to_string(), name.to_string(), what.to_string())).collect()
+            };
+            if plan && models.is_empty() {
+                ai = ai.child(small("Your ChatGPT account\u{2019}s models show here once Folio has asked for them; until then, questions use its first.".into()));
+            }
+            for (id, name, what) in models {
+                let on = if plan { self.ai.chatgpt.model == id } else { self.ai.model == id };
+                let pick = id.clone();
                 ai = ai.child(
                     div()
                         .id(SharedString::from(format!("model-{id}")))
@@ -355,39 +451,41 @@ impl FolioApp {
                         .rounded(zpx(7.))
                         .cursor_pointer()
                         .hover(|d| d.bg(theme::hover_bg()))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_model(id, cx)))
-                        .child(
-                            div()
-                                .mt(zpx(2.))
-                                .size(zpx(14.))
-                                .flex_none()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(if on { theme::accent() } else { theme::ink_subtle() })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(on, |d| d.child(div().size(zpx(7.)).rounded_full().bg(theme::accent()))),
-                        )
+                        .tab_index(0)
+                        .focus_visible(|st| st.shadow(theme::focus_ring().to_vec()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if plan {
+                                this.set_plan_model(&pick, cx)
+                            } else {
+                                this.set_model(&pick, cx)
+                            }
+                        }))
+                        .child(radio(on))
                         .child(
                             div()
                                 .flex_1()
                                 .flex()
                                 .flex_col()
-                                .child(div().text_size(zpx(13.)).text_color(theme::ink()).child(*name))
-                                .child(div().text_size(zpx(11.5)).text_color(theme::ink_subtle()).child(*what)),
+                                .child(div().text_size(zpx(13.)).text_color(theme::ink()).child(name))
+                                .when(!what.is_empty(), |d| d.child(div().text_size(zpx(11.5)).text_color(theme::ink_subtle()).child(what))),
                         ),
                 );
             }
             ai = ai
                 .child(div().pt(zpx(6.)).text_size(zpx(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child("What is sent"))
-                .child(small(
+                .child(small(if plan {
+                    "Only when you ask: the PDF itself, with each question (ChatGPT plan use keeps no files; over 50 MB, the text of the pages around your selection instead), \
+                     your selection with the text around it and its page numbers, your question, and the thread's earlier questions and answers. \
+                     Folio asks with storage off, so nothing is kept in your ChatGPT history, and it never sees your ChatGPT conversations. \
+                     Usage counts toward your ChatGPT plan, under OpenAI's terms for it."
+                        .into()
+                } else {
                     "Only when you ask: the PDF (uploaded once and deleted by OpenAI after 30 days; over 50 MB, the text of the pages around your selection instead), \
                      your selection with the text around it and its page numbers, your question, and the thread's earlier questions and answers. \
                      Folio asks with storage off, so the answers aren't saved to your OpenAI account; OpenAI may still keep requests for up to 30 days to check for abuse, \
                      under its API data policy."
-                        .into(),
-                ));
+                        .into()
+                }));
         }
 
         let mod_key = if cfg!(target_os = "macos") { "⌘," } else { "Ctrl+," };
@@ -451,6 +549,21 @@ impl FolioApp {
                 .into_any_element(),
         )
     }
+}
+
+/// A radio button's dot
+fn radio(on: bool) -> Div {
+    div()
+        .mt(zpx(2.))
+        .size(zpx(14.))
+        .flex_none()
+        .rounded_full()
+        .border_1()
+        .border_color(if on { theme::accent() } else { theme::ink_subtle() })
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(on, |d| d.child(div().size(zpx(7.)).rounded_full().bg(theme::accent())))
 }
 
 /// `s` with its first letter a capital ("the GNOME Keyring is locked" opens a sentence)

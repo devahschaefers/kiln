@@ -84,6 +84,8 @@ pub struct Ai {
     thread: Option<Entity<AskThread>>,
     /// What the thread showed when last drawn (`ask_frame` redraws it when this changes)
     thread_sig: u64,
+    /// Sign in with ChatGPT (`signin.rs`)
+    pub chatgpt: crate::signin::ChatGpt,
 }
 
 pub struct Panel {
@@ -153,11 +155,13 @@ impl Ai {
             settings: None,
             thread: None,
             thread_sig: 0,
+            chatgpt: crate::signin::ChatGpt::new(),
         }
     }
 
     /// From the store's settings at startup
     pub fn load(&mut self, s: &HashMap<String, String>) {
+        self.chatgpt.load(s);
         self.connected = s.get(SET_CONNECTED).map(String::as_str) == Some("1");
         self.disclosed = s.get(SET_DISCLOSED).map(String::as_str) == Some("1");
         self.hint = s.get(SET_HINT).cloned().unwrap_or_default();
@@ -177,6 +181,11 @@ impl Ai {
 
     pub fn set_key(&mut self, key: Option<String>) {
         self.key = key;
+    }
+
+    /// The key, once read
+    pub fn key_now(&self) -> Option<String> {
+        self.key.clone()
     }
 
     /// The width now (it eases open and shut like the side panel)
@@ -342,7 +351,7 @@ impl FolioApp {
         if q.is_empty() || self.ai.running() {
             return;
         }
-        if !self.ai.connected {
+        if self.ai_provider().is_none() {
             cx.notify();
             return;
         }
@@ -371,19 +380,22 @@ impl FolioApp {
         }
         let gen = self.ai.panel.gen;
         let n = self.ai.panel.turns.len();
-        self.with_key(cx, move |this, cx| {
-            // Unless stopped, or the thread was replaced, while the key was being read
+        self.with_auth(cx, move |this, auth, cx| {
+            // Unless stopped, or the thread was replaced, while the key or sign-in was being read
             let p = &this.ai.panel;
             if p.gen == gen && p.turns.len() == n && p.turns.last().is_some_and(|t| matches!(t.state, State::Waiting(_))) {
-                this.ask_start(cx);
+                match auth {
+                    Ok(a) => this.ask_start(a, cx),
+                    Err(e) => this.ask_failed(e, cx),
+                }
             }
         });
         cx.notify();
     }
 
-    /// Run `then` once the key is at hand (read from the store the first time); without one,
-    /// the turn fails with "Connect OpenAI"
-    fn with_key(&mut self, cx: &mut Context<Self>, then: impl FnOnce(&mut FolioApp, &mut Context<Self>) + 'static) {
+    /// Run `then` once the key is at hand (read from the store the first time; `with_auth`
+    /// says what pays)
+    pub(crate) fn with_key(&mut self, cx: &mut Context<Self>, then: impl FnOnce(&mut FolioApp, &mut Context<Self>) + 'static) {
         if self.ai.key.is_some() {
             return then(self, cx);
         }
@@ -433,11 +445,7 @@ impl FolioApp {
     /// is at hand (asked of the workers, waited for briefly), so that whenever the file can't go
     /// whole (over 50 MB, or its upload fails) those pages' text goes, not only the ones that
     /// happened to be loaded (VERIFY-M4 M-4)
-    fn ask_start(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.ai.key.clone() else {
-            let e = if self.ai.locked { AskError::Locked } else { AskError::NoKey };
-            return self.ask_failed(e, cx);
-        };
+    fn ask_start(&mut self, key: session::Auth, cx: &mut Context<Self>) {
         let Some(range) = self.fallback_range() else { return };
         let cancel = Arc::new(AtomicBool::new(false));
         self.ai.panel.running = Some(cancel.clone());
@@ -517,15 +525,22 @@ impl FolioApp {
         out
     }
 
-    fn ask_go(&mut self, key: String, cancel: Arc<AtomicBool>, cx: &mut Context<Self>) {
+    fn ask_go(&mut self, auth: session::Auth, cancel: Arc<AtomicBool>, cx: &mut Context<Self>) {
         let (Some(v), Some(i), Some(range)) = (self.viewer.as_ref(), self.ai.panel.turns.len().checked_sub(1), self.fallback_range()) else { return };
-        let tag = net::key_tag(&key);
         let now_s = kiln_core::time::now_ms() / 1000;
         let doc = self.doc_key;
-        let file_id = doc
-            .and_then(|d| self.ai.files.get(&d))
-            .filter(|(_, exp, t)| *t == tag && (*exp == 0 || *exp > now_s as u64 + 3600))
-            .map(|(id, _, _)| id.clone());
+        // An uploaded copy is the key's alone; the ChatGPT plan sends the PDF each time
+        let (tag, file_id, model) = match &auth {
+            session::Auth::Key(key) => {
+                let tag = net::key_tag(key);
+                let file_id = doc
+                    .and_then(|d| self.ai.files.get(&d))
+                    .filter(|(_, exp, t)| *t == tag && (*exp == 0 || *exp > now_s as u64 + 3600))
+                    .map(|(id, _, _)| id.clone());
+                (tag, file_id, self.ai.model.clone())
+            }
+            session::Auth::Plan(_) => (String::new(), None, self.ai.chatgpt.model.clone()),
+        };
         let mut pages = Vec::new();
         let mut total = 0;
         for p in range {
@@ -539,8 +554,8 @@ impl FolioApp {
         }
         let job = session::Job {
             base: net::base(),
-            auth: session::Auth::Key(key),
-            model: self.ai.model.clone(),
+            auth,
+            model,
             pdf: v.path.clone(),
             title: v.title.to_string(),
             page_count: v.pages,
@@ -580,13 +595,16 @@ impl FolioApp {
         match u {
             Update::Uploading => t.state = State::Waiting("Sending the PDF…"),
             Update::Uploaded(id, exp) => {
-                if let Some(d) = doc {
+                if let (Some(d), false) = (doc, tag.is_empty()) {
                     let exp = exp.unwrap_or(0);
                     self.ai.files.insert(d, (id.clone(), exp, tag.to_string()));
                     self.remember_setting(&format!("{SET_FILE}{d}"), format!("{id}|{exp}|{tag}"));
                 }
             }
-            Update::Models(_) => {}
+            Update::Models(m) => {
+                self.ai_plan_models(m, cx);
+                return;
+            }
             Update::Sending(sent) => {
                 t.state = State::Waiting("Thinking…");
                 t.note = match sent {
@@ -618,15 +636,22 @@ impl FolioApp {
                 self.ai.panel.running = None;
             }
             Update::Failed(e) => {
+                let ended = e == AskError::SignedOut;
+                let off = e == AskError::PlanOff;
                 t.state = State::Failed(e);
                 t.dirty = true;
                 self.ai.panel.running = None;
+                if ended {
+                    self.ai_plan_ended(cx);
+                } else if off {
+                    self.ai_plan_off(cx);
+                }
             }
         }
         cx.notify();
     }
 
-    fn ask_failed(&mut self, e: AskError, cx: &mut Context<Self>) {
+    pub(crate) fn ask_failed(&mut self, e: AskError, cx: &mut Context<Self>) {
         if let Some(t) = self.ai.panel.turns.last_mut() {
             t.state = State::Failed(e);
         }
@@ -677,6 +702,7 @@ impl FolioApp {
     /// Unlock the keyring (the desktop asks for its password), then ask again
     pub fn ask_unlock(&mut self, cx: &mut Context<Self>) {
         let store = self.ai.store.clone();
+        let item = if self.ai_provider() == Some(crate::signin::Provider::Plan) { secrets::CHATGPT } else { secrets::OPENAI_KEY };
         let dir = crate::DIRS.data_dir();
         if let Some(t) = self.ai.panel.turns.last_mut() {
             t.state = State::Waiting("Waiting for the keyring…");
@@ -687,7 +713,7 @@ impl FolioApp {
                 .background_executor()
                 .spawn(async move {
                     let store = store.unwrap_or_else(|| Arc::new(secrets::open(&dir)));
-                    let r = store.unlock(secrets::OPENAI_KEY);
+                    let r = store.unlock(item);
                     (store, r)
                 })
                 .await;
@@ -696,6 +722,7 @@ impl FolioApp {
                 match r {
                     Ok(()) => {
                         this.ai.locked = false;
+                        this.ai.chatgpt.account = None;
                         this.ask_retry_any(cx);
                     }
                     Err(e) => {
@@ -941,7 +968,7 @@ impl FolioApp {
 
     /// After a selection is made: the pill comes once it has been still a moment
     pub fn selection_settled(&mut self, cx: &mut Context<Self>) {
-        if !self.ai.connected || self.text.sel.is_none_or(|s| s.is_empty()) {
+        if self.ai_provider().is_none() || self.text.sel.is_none_or(|s| s.is_empty()) {
             self.ai.settled = None;
             return;
         }
@@ -975,7 +1002,13 @@ impl FolioApp {
                 .tooltip(kiln_ui::tooltip(tip))
                 .child(svg().flex_none().path(icon).size(zpx(15.)).text_color(theme::ink_muted()))
         };
-        let model_name = openai::MODELS.iter().find(|m| m.0 == self.ai.model).map_or(self.ai.model.clone(), |m| m.1.to_string());
+        let plan = self.ai_provider() == Some(crate::signin::Provider::Plan);
+        let model_name = if plan {
+            let c = &self.ai.chatgpt;
+            c.models.iter().find(|m| m.0 == c.model).map_or(if c.model.is_empty() { "ChatGPT".to_string() } else { c.model.clone() }, |m| m.1.clone())
+        } else {
+            openai::MODELS.iter().find(|m| m.0 == self.ai.model).map_or(self.ai.model.clone(), |m| m.1.to_string())
+        };
 
         let header = div()
             .h(zpx(44.))
@@ -1002,7 +1035,7 @@ impl FolioApp {
         let thread = thread.clone().cached(StyleRefinement::default().flex_1().min_h_0().w_full());
 
         // The field, with the passage it's about
-        let composer = if self.ai.connected {
+        let composer = if self.ai_provider().is_some() {
             let pending = self.ai.panel.pending.as_ref().map(|c| {
                 div()
                     .flex()
@@ -1042,7 +1075,7 @@ impl FolioApp {
                 .flex()
                 .flex_col()
                 .gap(zpx(6.))
-                .when(!self.ai.disclosed || self.ai.panel.show_sent, |d| d.child(disclosure(self.viewer.as_ref().map(|v| v.path.clone()))))
+                .when(!self.ai.disclosed || self.ai.panel.show_sent, |d| d.child(disclosure(self.viewer.as_ref().map(|v| v.path.clone()), plan)))
                 .children(pending)
                 .child(
                     div()
@@ -1080,6 +1113,29 @@ impl FolioApp {
                         .child(div().flex_1().min_w(zpx(8.)))
                         .child(div().flex_none().child(if running { "Esc stops" } else { newline })),
                 )
+                // Who pays, by the field (/siwc/ui-ux-guidelines: "Using ChatGPT plan")
+                .when(plan, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(5.))
+                            .text_size(zpx(11.))
+                            .text_color(theme::ink_subtle())
+                            .child(svg().flex_none().path("icons/folio/chatgpt.svg").size(zpx(11.)).text_color(theme::ink_muted()))
+                            .child("Using ChatGPT plan")
+                            .child(div().child("\u{b7}"))
+                            .child(
+                                div()
+                                    .id("ask-usage")
+                                    .text_color(theme::accent())
+                                    .cursor_pointer()
+                                    .hover(|d| d.underline())
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_usage(cx)))
+                                    .child("Manage usage"),
+                            ),
+                    )
+                })
                 .into_any_element()
         } else {
             self.connect_card(cx)
@@ -1109,6 +1165,12 @@ impl FolioApp {
     }
 
     fn connect_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = &self.ai.chatgpt;
+        let status = if c.signing_in.is_some() {
+            Some(("Finish signing in in your browser\u{2026}".to_string(), false))
+        } else {
+            c.msg.clone().filter(|(_, bad)| *bad)
+        };
         div()
             .flex_none()
             .m(zpx(12.))
@@ -1119,18 +1181,36 @@ impl FolioApp {
             .bg(theme::field_bg())
             .flex()
             .flex_col()
-            .gap(zpx(8.))
-            .child(div().text_size(zpx(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Connect OpenAI to ask"))
+            .gap(zpx(10.))
+            .child(div().text_size(zpx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Use your ChatGPT plan to ask"))
             .child(
                 div()
                     .text_size(zpx(12.))
+                    .line_height(rems(1.45))
                     .text_color(theme::ink_muted())
-                    .child("Add an OpenAI API key in Settings. Nothing about this document is sent until you ask."),
+                    .child("Sign in with ChatGPT and questions use the usage in your plan. Nothing about this document is sent until you ask."),
             )
+            .child(self.chatgpt_button("ask-chatgpt", crate::signin::How::Continue, cx))
+            .children(status.map(|(m, bad)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.))
+                    .child(div().flex_1().text_size(zpx(12.)).text_color(if bad { crate::signin::problem() } else { theme::ink_muted() }).child(m))
+                    .when(c.signing_in.is_some(), |d| {
+                        d.child(kiln_ui::Button::new("ask-signin-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| this.ai_sign_in_cancel(cx))))
+                    })
+            }))
             .child(
-                kiln_ui::Button::new("ask-open-settings", "Open Settings…")
-                    .variant(kiln_ui::ButtonVariant::Primary)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(true, window, cx))),
+                div()
+                    .id("ask-use-key")
+                    .tab_index(0)
+                    .text_size(zpx(12.))
+                    .text_color(theme::accent())
+                    .cursor_pointer()
+                    .hover(|d| d.underline())
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings_key(window, cx)))
+                    .child("Use an API key instead"),
             )
             .into_any_element()
     }
@@ -1138,6 +1218,9 @@ impl FolioApp {
     fn error_card(&self, e: &AskError, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let settings = e.wants_settings();
         let locked = *e == AskError::Locked;
+        let usage = e.wants_usage();
+        let signed_out = *e == AskError::SignedOut;
+        let key_too = self.ai.connected;
         div()
             .p(zpx(10.))
             .rounded(zpx(8.))
@@ -1165,11 +1248,35 @@ impl FolioApp {
                         .flex()
                         .gap(zpx(6.))
                         .pt(zpx(4.))
+                        // A usage limit: Manage usage first, an API key second (/siwc/ui-ux-guidelines)
+                        .when(usage, |d| {
+                            d.child(
+                                kiln_ui::Button::new("ask-usage-limit", "Manage Usage")
+                                    .variant(kiln_ui::ButtonVariant::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_usage(cx))),
+                            )
+                            .child(if key_too {
+                                kiln_ui::Button::new("ask-use-key-now", "Ask with the API Key").on_click(cx.listener(|this, _, _, cx| {
+                                    this.ai_set_provider(crate::signin::Provider::Key, cx);
+                                    this.ask_retry(cx);
+                                }))
+                            } else {
+                                kiln_ui::Button::new("ask-add-key", "Use an API Key…").on_click(cx.listener(|this, _, window, cx| this.open_settings_key(window, cx)))
+                            })
+                        })
+                        .when(signed_out, |d| {
+                            d.child(
+                                kiln_ui::Button::new("ask-signin-again", "Continue with ChatGPT")
+                                    .variant(kiln_ui::ButtonVariant::Primary)
+                                    .disabled(self.ai.chatgpt.signing_in.is_some())
+                                    .on_click(cx.listener(|this, _, _, cx| this.ai_sign_in(crate::signin::How::Continue, cx))),
+                            )
+                        })
                         .when(settings, |d| {
                             d.child(kiln_ui::Button::new("ask-err-settings", "Open Settings…").on_click(cx.listener(|this, _, window, cx| this.open_settings(true, window, cx))))
                         })
                         .when(locked, |d| d.child(kiln_ui::Button::new("ask-unlock", "Unlock…").on_click(cx.listener(|this, _, _, cx| this.ask_unlock(cx)))))
-                        .when(!settings, |d| d.child(kiln_ui::Button::new("ask-retry", "Try Again").on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))))),
+                        .when(!settings && !usage, |d| d.child(kiln_ui::Button::new("ask-retry", "Try Again").on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))))),
                 )
             })
             .into_any_element()
@@ -1206,9 +1313,14 @@ impl FolioApp {
             State::Failed(e) => format!("failed: {}", e.title()),
         });
         format!(
-            "{{\"kind\":\"ask\",\"open\":{},\"connected\":{},\"turns\":{},\"state\":{:?},\"answer_chars\":{},\"first_ms\":{},\"done_ms\":{},\"note\":{},\"citations\":{:?},\"pending\":{},\"flash\":{}}}",
+            "{{\"kind\":\"ask\",\"open\":{},\"connected\":{},\"provider\":{:?},\"turns\":{},\"state\":{:?},\"answer_chars\":{},\"first_ms\":{},\"done_ms\":{},\"note\":{},\"citations\":{:?},\"pending\":{},\"flash\":{}}}",
             p.open,
             self.ai.connected,
+            match self.ai_provider() {
+                Some(crate::signin::Provider::Plan) => "plan",
+                Some(crate::signin::Provider::Key) => "key",
+                None => "none",
+            },
             p.turns.len(),
             state,
             last.map_or(0, |t| t.turn.answer.chars().count()),
@@ -1310,7 +1422,7 @@ impl FolioApp {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let p = &self.ai.panel;
-        (p.gen, p.turns.len(), p.pending.is_some(), self.ai.connected, theme::is_dark(), kiln_ui::zoom::zoom().to_bits()).hash(&mut h);
+        (p.gen, p.turns.len(), p.pending.is_some(), self.ai_provider().is_some(), theme::is_dark(), kiln_ui::zoom::zoom().to_bits()).hash(&mut h);
         for t in &p.turns {
             let state = match &t.state {
                 State::Waiting(w) => format!("w{w}"),
@@ -1362,10 +1474,12 @@ fn waiting(what: &str) -> Div {
     div().flex().items_center().gap(zpx(8.)).text_size(zpx(12.)).text_color(theme::ink_subtle()).child(kiln_ui::Breathe::new("ask-wait", div().size(zpx(7.)).rounded_full().bg(theme::accent()))).child(what.to_string())
 }
 
-fn disclosure(path: Option<std::path::PathBuf>) -> Div {
+fn disclosure(path: Option<std::path::PathBuf>, plan: bool) -> Div {
     let size = path.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
     let what = match size {
         Some(b) if b >= openai::MAX_FILE => format!("the text of the pages around your selection (this PDF is {:.0} MB, over OpenAI's limit)", b as f64 / 1e6),
+        // ChatGPT plan use keeps no files: the PDF goes with each question
+        Some(b) if plan => format!("this PDF ({}, with each question)", fmt_size(b)),
         Some(b) => format!("this PDF ({}, kept by OpenAI for 30 days so follow-ups don't send it again)", fmt_size(b)),
         None => "this PDF".to_string(),
     };
