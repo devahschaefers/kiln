@@ -645,6 +645,7 @@ impl FolioApp {
                     }
                     "model" => this.update(cx, |this, cx| this.set_model(arg, cx)),
                     "signin" => this.update(cx, |this, cx| {
+                        bench_line(format!("{{\"kind\":\"signinstart\",\"t\":{:.3}}}", unix_now()));
                         let how = match arg {
                             "another" => crate::signin::How::Another,
                             "allow" => crate::signin::How::AllowPlan,
@@ -652,7 +653,10 @@ impl FolioApp {
                         };
                         this.ai_sign_in(how, cx)
                     }),
-                    "signincancel" => this.update(cx, |this, cx| this.ai_sign_in_cancel(cx)),
+                    "signincancel" => this.update(cx, |this, cx| {
+                        bench_line(format!("{{\"kind\":\"signincancel\",\"t\":{:.3}}}", unix_now()));
+                        this.ai_sign_in_cancel(cx)
+                    }),
                     "signinwait" | "signout" => {
                         if name == "signout" {
                             this.update(cx, |this, cx| this.ai_sign_out(cx)).ok();
@@ -664,8 +668,9 @@ impl FolioApp {
                             if !busy {
                                 break;
                             }
-                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                            cx.background_executor().timer(Duration::from_millis(5)).await;
                         }
+                        bench_line(format!("{{\"kind\":\"signinwaited\",\"t\":{:.3}}}", unix_now()));
                         this.update(cx, |this, _| bench_line(this.ai_state_line()))
                     }
                     "signinstate" => this.update(cx, |this, _| bench_line(this.ai_state_line())),
@@ -1116,4 +1121,9 @@ fn find_line(this: &FolioApp) {
         f.shown_ms.map_or("null".into(), |m| format!("{m:.1}")),
         f.done_ms.map_or("null".into(), |m| format!("{m:.0}")),
     ));
+}
+
+/// Now, in Unix seconds (for lines a script compares with its own clock)
+fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64())
 }

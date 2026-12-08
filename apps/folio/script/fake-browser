@@ -5,11 +5,13 @@ It asks the mock sign-in server (script/mock-openai) for that URL, as a browser 
 reader signed in and allowed Folio, then follows the redirect to Folio's callback on 127.0.0.1
 and keeps the page Folio shows.
 
-  fake-browser [--log FILE] [--mock WORD]… [--stay] [--wait S] URL
+  fake-browser [--log FILE] [--mock WORD]… [--stay] [--wait S] [--loris N] URL
 
 --mock adds mock=<words> to the URL (see script/mock-openai: deny, noplan, account2, badsig…);
 --stay stops after the authorization (the reader never comes back: Folio times out or is
-cancelled); --wait waits S seconds before going (the reader taking their time).
+cancelled); --wait waits S seconds before going (the reader taking their time); --loris opens N
+slow connections to Folio's callback first (a byte every half second, for 20 s), as a hostile
+local program could, and keeps them going while the browser goes on.
 
 What it logs (one JSON line) never has the URL's values, only its parameter names and the hosts.
 """
@@ -17,9 +19,23 @@ import argparse
 import http.client
 import json
 import re
+import socket
 import sys
+import threading
 import time
 import urllib.parse
+
+
+def loris(port, seconds):
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        s.sendall(b"GET /auth/callback?state=x HTTP/1.1\r\n")
+        end = time.time() + seconds
+        while time.time() < end:
+            s.sendall(b"X")
+            time.sleep(0.5)
+    except OSError:
+        pass
 
 
 def get(url):
@@ -37,6 +53,7 @@ def main():
     p.add_argument("--mock", action="append", default=[])
     p.add_argument("--stay", action="store_true")
     p.add_argument("--wait", type=float, default=0)
+    p.add_argument("--loris", type=int, default=0)
     p.add_argument("url")
     a = p.parse_args()
     entry = {"browser": "opened", "t": round(time.time(), 3)}
@@ -44,6 +61,13 @@ def main():
         u = urllib.parse.urlsplit(a.url)
         entry["authorize_host"] = f"{u.scheme}://{u.netloc}{u.path}"
         entry["params"] = sorted(k for k, _ in urllib.parse.parse_qsl(u.query, keep_blank_values=True))
+        if a.loris:
+            q = dict(urllib.parse.parse_qsl(u.query))
+            port = urllib.parse.urlsplit(q.get("redirect_uri", "")).port
+            for _ in range(a.loris):
+                threading.Thread(target=loris, args=(port, 20), daemon=True).start()
+            time.sleep(0.3)
+            entry["loris"] = a.loris
         time.sleep(a.wait)
         url = a.url + ("&mock=" + ",".join(a.mock) if a.mock else "")
         status, location, body = get(url)
@@ -54,7 +78,9 @@ def main():
             cb = urllib.parse.urlsplit(location)
             entry["callback"] = f"{cb.scheme}://{cb.netloc}{cb.path}"
             entry["callback_params"] = sorted(k for k, _ in urllib.parse.parse_qsl(cb.query))
+            t = time.time()
             status, _, page = get(location)
+            entry["callback_s"] = round(time.time() - t, 3)
             entry["page_status"] = status
             m = re.search(r"<h1>(.*?)</h1>.*?<p>(.*?)</p>", page, re.S)
             entry["page"] = [m.group(1), m.group(2)] if m else page[:200]

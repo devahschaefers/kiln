@@ -20,7 +20,8 @@
 #   6. Short-lived tokens are refreshed before they expire, each refresh rotating the token.
 #   7. ChatGPT forgot the session (a refresh refused): "Sign in to ChatGPT again".
 #   8. A callback with another state is refused and the sign-in waits on (then times out);
-#      Cancel ends a sign-in at once.
+#      Cancel ends a sign-in at once; slow local clients on the callback port stall neither the
+#      sign-in nor Cancel nor the timeout.
 #   9. Sign out revokes (the refresh token, at the discovery document's endpoint) and forgets;
 #      Continue then signs in again with the saved registration (login_hint, no id_token_hint,
 #      no agent_name_hint); another account registers anew; a revocation that fails is said.
@@ -92,6 +93,13 @@ BROWSER=(--mock wrongstate)
 TIMEOUT=3 run wrongstate "sharp,settings:ai,signin,signinwait:10"
 BROWSER=(--stay --wait 0.2)
 run cancel "sharp,settings:ai,signin,wait:1200,signincancel,signinwait:5"
+# Slow local clients on the callback port (VERIFY-M5 M-1): the sign-in, Cancel and the timeout
+# carry on as if they weren't there
+BROWSER=(--loris 6)
+run loris "sharp,settings:ai,signin,signinwait"
+BROWSER=(--loris 6 --stay)
+run loriscancel "sharp,settings:ai,signin,wait:1500,signincancel,signinwait:5"
+TIMEOUT=2 run loristimeout "sharp,settings:ai,signin,signinwait:15"
 BROWSER=()
 run both "sharp,aikey:$KEY,signinstate,closesettings,$SEL,wait:200,ask,$(q 'With the key?'),askwait,provider:plan,$(q 'With the plan?'),askwait,signinstate"
 run signout "sharp,settings:ai,signout,closesettings,$SEL,wait:200,ask,wait:200,askstate,settings:ai,signin,signinwait"
@@ -215,6 +223,19 @@ check(wp and wp[0].get("page_status") == 400 and "out of date" in wp[0]["page"][
       f"a callback with another state is refused ({wp[0].get('page', [''])[0] if wp else None}); the sign-in waits on, then times out, keeping who was signed in")
 cn = lines("cancel", "signin")[-1]
 check(cn["message"] == "Sign-in cancelled." and not cn["signing_in"] and not cn["problem"], f"Cancel ends a sign-in ({cn['message']!r})")
+
+lb = [b for b in pages("loris") if b.get("loris")]
+ls_ = lines("loris", "signin")[-1]
+check(lb and lb[0]["page"][0] == "You\u2019re signed in" and lb[0]["callback_s"] < 1.0 and ls_["who"] == "reader@example.com" and not ls_["problem"],
+      f"with {lb[0].get('loris') if lb else 0} slow clients on the callback port, signing in goes through at once (the page in {lb[0].get('callback_s') if lb else None} s)")
+lc = lines("loriscancel", "signincancel")[-1]["t"]
+lw = lines("loriscancel", "signinwaited")[-1]["t"]
+check(lines("loriscancel", "signin")[-1]["message"] == "Sign-in cancelled." and lw - lc < 0.15,
+      f"and Cancel takes effect in {round((lw - lc) * 1000)} ms")
+t0 = lines("loristimeout", "signinstart")[-1]["t"]
+t1 = lines("loristimeout", "signinwaited")[-1]["t"]
+check("timed out" in lines("loristimeout", "signin")[-1]["message"].lower() and t1 - t0 < 2.5,
+      f"and the 2 s timeout fires at {round(t1 - t0, 2)} s")
 
 bo = lines("both", "signin")
 ba = lines("both", "ask")

@@ -11,7 +11,8 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const PATH: &str = "/auth/callback";
@@ -46,9 +47,15 @@ impl Listener {
         Ok(Listener { listener, redirect_uri: format!("http://127.0.0.1:{port}{PATH}") })
     }
 
-    /// Wait for the callback carrying `state`, until `cancel` is set or `timeout` passes
+    /// Wait for the callback carrying `state`, until `cancel` is set or `timeout` passes.
+    ///
+    /// The accept loop never reads: each connection is read on its own thread, against a total
+    /// deadline ([`HEAD_DEADLINE`]), so a slow or stalled local client can hold up neither the
+    /// real callback nor Cancel and the timeout, which are checked every [`TICK`] (VERIFY-M5 M-1).
     pub fn wait(&self, state: &str, cancel: &AtomicBool, timeout: Duration) -> Result<Callback, Wait> {
         let start = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel::<Callback>();
+        let open = Arc::new(AtomicUsize::new(0));
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Wait::Cancelled);
@@ -56,50 +63,73 @@ impl Listener {
             if start.elapsed() > timeout {
                 return Err(Wait::TimedOut);
             }
-            let stream = match self.listener.accept() {
-                Ok((s, _)) => s,
+            if let Ok(cb) = rx.try_recv() {
+                return Ok(cb);
+            }
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    // Too many at once: a flood, not a browser; dropped unanswered
+                    if open.fetch_add(1, Ordering::SeqCst) >= MAX_OPEN {
+                        open.fetch_sub(1, Ordering::SeqCst);
+                        continue;
+                    }
+                    let (tx, mine, state) = (tx.clone(), open.clone(), state.to_string());
+                    let spawned = std::thread::Builder::new().name("folio-callback".into()).spawn(move || {
+                        if let Some(cb) = one(stream, &state) {
+                            let _ = tx.send(cb);
+                        }
+                        mine.fetch_sub(1, Ordering::SeqCst);
+                    });
+                    if spawned.is_err() {
+                        open.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => {
-                    std::thread::sleep(Duration::from_millis(40));
-                    continue;
+                    std::thread::sleep(TICK);
                 }
                 Err(e) => return Err(Wait::Failed(format!("the sign-in listener failed ({})", e.kind()))),
-            };
-            if let Some(cb) = self.one(stream, state) {
-                return Ok(cb);
             }
         }
     }
-
-    /// One connection: the callback if it is this attempt's, else answered and dropped
-    fn one(&self, mut stream: TcpStream, state: &str) -> Option<Callback> {
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-        let head = read_head(&mut stream)?;
-        let line = head.lines().next().unwrap_or("");
-        let mut words = line.split(' ');
-        let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        log::info!("sign-in: the callback listener got {method} {path}");
-        if method != "GET" || path != PATH {
-            respond(&mut stream, 404, &page(Page::NotHere));
-            return None;
-        }
-        let params: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
-        if params.get("state").map(String::as_str) != Some(state) {
-            // Not this attempt's (an old tab, or a forgery): this attempt carries on
-            respond(&mut stream, 400, &page(Page::Stale));
-            return None;
-        }
-        Some(Callback { params, stream })
-    }
 }
 
-/// The request's head (up to its blank line, at most 16 KB)
-fn read_head(s: &mut TcpStream) -> Option<String> {
+/// How often the wait looks at Cancel, the timeout and new connections
+const TICK: Duration = Duration::from_millis(20);
+/// A request's head must arrive whole within this (a browser sends it at once)
+const HEAD_DEADLINE: Duration = Duration::from_secs(2);
+/// Connections read at once; more are dropped
+const MAX_OPEN: usize = 16;
+
+/// One connection: the callback if it is this attempt's, else answered and dropped
+fn one(mut stream: TcpStream, state: &str) -> Option<Callback> {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let head = read_head(&mut stream, Instant::now() + HEAD_DEADLINE)?;
+    let line = head.lines().next().unwrap_or("");
+    let mut words = line.split(' ');
+    let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    log::info!("sign-in: the callback listener got {method} {path}");
+    if method != "GET" || path != PATH {
+        respond(&mut stream, 404, &page(Page::NotHere));
+        return None;
+    }
+    let params: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+    if params.get("state").map(String::as_str) != Some(state) {
+        // Not this attempt's (an old tab, or a forgery): this attempt carries on
+        respond(&mut stream, 400, &page(Page::Stale));
+        return None;
+    }
+    Some(Callback { params, stream })
+}
+
+/// The request's head (up to its blank line, at most 16 KB), all of it by `deadline`
+fn read_head(s: &mut TcpStream, deadline: Instant) -> Option<String> {
     let mut buf = Vec::with_capacity(1024);
     let mut b = [0u8; 1024];
     while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
+        s.set_read_timeout(Some(left)).ok()?;
         let n = s.read(&mut b).ok()?;
         if n == 0 {
             break;
@@ -226,6 +256,64 @@ mod tests {
         let t = Instant::now();
         assert_eq!(l.wait("s", &cancel, Duration::from_secs(30)).err(), Some(Wait::Cancelled));
         assert!(t.elapsed() < Duration::from_secs(2));
+    }
+
+    /// Slow local clients (one byte now and then, or nothing at all) hold up neither the real
+    /// callback nor Cancel (VERIFY-M5 M-1)
+    #[test]
+    fn slow_clients_stall_nothing() {
+        let l = Listener::bind().unwrap();
+        let port: u16 = l.redirect_uri.trim_start_matches("http://127.0.0.1:").split('/').next().unwrap().parse().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut lorises = Vec::new();
+        for _ in 0..4 {
+            let stop = stop.clone();
+            lorises.push(std::thread::spawn(move || {
+                let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                let _ = s.write_all(b"GET /auth/callback?state=s HTTP/1.1\r\n");
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = s.write_all(b"X");
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        // The real callback, behind the slow ones, comes through at once
+        let uri = l.redirect_uri.clone();
+        let real = std::thread::spawn(move || get(&uri, "/auth/callback?code=c&state=s"));
+        let t = Instant::now();
+        let cb = l.wait("s", &AtomicBool::new(false), Duration::from_secs(30)).unwrap();
+        assert!(t.elapsed() < Duration::from_millis(500), "the callback waited {:?}", t.elapsed());
+        cb.finish(Ok(""));
+        assert!(real.join().unwrap().starts_with("HTTP/1.1 200"));
+        // Cancel takes effect within ~100 ms while slow clients are connected
+        let l = Listener::bind().unwrap();
+        let port2: u16 = l.redirect_uri.trim_start_matches("http://127.0.0.1:").split('/').next().unwrap().parse().unwrap();
+        let held: Vec<TcpStream> = (0..4).map(|_| TcpStream::connect(("127.0.0.1", port2)).unwrap()).collect();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        let set = Arc::new(std::sync::Mutex::new(None));
+        let s2 = set.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            *s2.lock().unwrap() = Some(Instant::now());
+            c.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(l.wait("s", &cancel, Duration::from_secs(30)).err(), Some(Wait::Cancelled));
+        let lag = set.lock().unwrap().unwrap().elapsed();
+        assert!(lag < Duration::from_millis(100), "Cancel took {lag:?}");
+        // And the timeout too
+        let l = Listener::bind().unwrap();
+        let port3: u16 = l.redirect_uri.trim_start_matches("http://127.0.0.1:").split('/').next().unwrap().parse().unwrap();
+        let _held3: Vec<TcpStream> = (0..4).map(|_| TcpStream::connect(("127.0.0.1", port3)).unwrap()).collect();
+        let t = Instant::now();
+        assert_eq!(l.wait("s", &AtomicBool::new(false), Duration::from_millis(400)).err(), Some(Wait::TimedOut));
+        assert!(t.elapsed() < Duration::from_millis(500), "the timeout fired at {:?}", t.elapsed());
+        drop(held);
+        stop.store(true, Ordering::Relaxed);
+        for t in lorises {
+            t.join().unwrap();
+        }
     }
 
     #[test]
