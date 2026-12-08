@@ -112,8 +112,8 @@ feasible, accessibility (keyboard focus, contrast), and anything that makes it f
 Preview. Compare side by side with Preview screenshots and fix every gap found.
 
 ## 5. Machine and repo rules (binding; also read `AGENTS.md` at the Kiln root)
-- Work only in the worktree `~/Dev/.worktrees/Kiln/folio` (branch `folio`). Never push; Kiln has no
-  remote. Don't touch `~/Dev/Kiln` (main checkout), `~/Dev/Flint`, `~/Dev/markify`, or other apps'
+- Work only in the worktree `~/Dev/.worktrees/Kiln/folio` (branch `folio`). Never push: the lead
+  pushes Kiln's `origin`. Don't touch `~/Dev/Kiln` (main checkout), `~/Dev/Flint`, `~/Dev/markify`, or other apps'
   code, except adding small, clearly needed generic pieces to `crates/` (then Flint and Markify
   must still build, test and clippy: `tools/cargo-checks.sh`).
 - Build with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_BUILD_JOBS=3 nice -n 5`

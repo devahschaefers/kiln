@@ -47,8 +47,8 @@ cargo run --release -p folio              # the start screen
 cargo run --release -p folio -- ~/Documents/some.pdf
 ```
 
-A development build finds pdfium in `vendor/pdfium` by itself. To use another copy, set
-`FOLIO_PDFIUM=/path/to/libpdfium.dylib`.
+A development build finds pdfium in `vendor/pdfium` by itself. (`FOLIO_PDFIUM` points it at
+another copy, but like every `FOLIO_…` variable it makes a development run; see below.)
 
 **A normal launch is a real one.** With no `FOLIO_…` variables set, Folio:
 - uses your real library database (`~/Library/Application Support/folio`);
