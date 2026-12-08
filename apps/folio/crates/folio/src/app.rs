@@ -5,6 +5,7 @@ use crate::engine::Engine;
 use crate::hud::FramePerf;
 use crate::panels::{Panel, Sidebar};
 use crate::theme::{self, alpha};
+use crate::view::{keys, tip};
 use crate::viewer::{PageDraw, Viewer, ZoomMode};
 use folio_core::store::{Bookmark, DocKey, DocState, Thumb};
 use folio_core::store_thread::{Cmd, Reply, StoreThread, QUIT_FLUSH};
@@ -37,6 +38,8 @@ actions!(
     folio,
     [
         Open,
+        FocusNextControl,
+        FocusPrevControl,
         CloseDocument,
         ZoomIn,
         ZoomOut,
@@ -109,6 +112,8 @@ fn bindings() -> Vec<KeyBinding> {
     let d = Some(DOC_KEYS);
     vec![
         binding("secondary-o", Open, None),
+        binding("tab", FocusNextControl, None),
+        binding("shift-tab", FocusPrevControl, None),
         binding("secondary-w", CloseDocument, k),
         binding("secondary-q", QuitFolio, None),
         binding("secondary-=", ZoomIn, k),
@@ -1090,11 +1095,34 @@ impl FolioApp {
 
     // --- render ---------------------------------------------------------------------------------
 
-    fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The toolbar: sidebar and open on the left, the title, then page, zoom and view controls.
+    /// On a narrow window the zoom controls go (the keys still zoom) and the title gives way;
+    /// otherwise the title sits in the window's middle.
+    fn toolbar(&mut self, win_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
         const TITLE_W: f32 = 420.;
+        // The groups' widths (as laid out below), to centre the title on the window
+        let left_w = if cfg!(target_os = "macos") { 78. } else { 12. } + 66.;
+        let ask_w = if self.ai.connected { 43. } else { 0. };
+        let full_right = 400. + ask_w;
+        let compact = win_w < left_w + full_right + 150.;
+        let right_w = if compact { 263. + ask_w } else { full_right };
+        let room = win_w - left_w - right_w;
+        // Padding that moves the title's middle to the window's, as far as room allows
+        let pad = (right_w - left_w).max(0.).min((room - 200.).max(0.));
         let traffic = if cfg!(target_os = "macos") { 78. } else { 12. };
         let icon_button = |id: &'static str, icon: &'static str| {
-            Button::bare(id).variant(ButtonVariant::Ghost).icon(icon).icon_size(16.).w(zpx(30.)).h(zpx(28.)).p_0().justify_center().rounded(zpx(7.))
+            Button::bare(id)
+                .variant(ButtonVariant::Ghost)
+                .icon(icon)
+                .icon_size(16.)
+                .w(zpx(30.))
+                .h(zpx(28.))
+                .p_0()
+                .justify_center()
+                .rounded(zpx(7.))
+                .tab_index(0)
+                .active(|s| s.bg(theme::pressed_bg()))
+                .focus_visible(|s| s.shadow(theme::focus_ring().to_vec()))
         };
         let bar = div().flex_none().h(zpx(TOOLBAR_H)).w_full().relative().flex().items_center();
         // The start screen's bar is part of the desk: just somewhere to drag the window by
@@ -1115,27 +1143,28 @@ impl FolioApp {
                     .child(
                         icon_button("sidebar", "icons/folio/sidebar.svg")
                             .when(self.sidebar.open, |b| b.bg(theme::alpha(theme::accent(), 0.12)).icon_color(theme::accent()))
-                            .tooltip(kiln_ui::tooltip(if cfg!(target_os = "macos") { "Sidebar  ⌥⌘S" } else { "Sidebar  Ctrl Alt S" }))
+                            .tooltip(kiln_ui::tooltip(tip("Sidebar", "⌥⌘S", "Ctrl+Alt+S")))
                             .on_click(cx.listener(|this, _, _, cx| this.show_panel(None, true, cx))),
                     )
                     .child(
                         icon_button("open", "icons/folio/open.svg")
-                            .tooltip(kiln_ui::tooltip(if cfg!(target_os = "macos") { "Open  ⌘O" } else { "Open  Ctrl O" }))
+                            .tooltip(kiln_ui::tooltip(tip("Open", "⌘O", "Ctrl+O")))
                             .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx))),
                     ),
             );
         let Some(v) = self.viewer.as_ref() else { return bar };
-        // The title, centred on the window
+        // The title, centred on the window where there's room
         bar = bar.child(
             div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top_0()
-                .bottom_0()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px(zpx(8.))
+                .pl(zpx(pad + 8.))
                 .flex()
                 .items_center()
                 .justify_center()
+                .when(room < 70., |d| d.invisible())
                 .child(
                     div()
                         .id("doc-title")
@@ -1172,6 +1201,8 @@ impl FolioApp {
             // Looks like the field it becomes on a click
             div()
                 .id("page-field")
+                .tab_index(0)
+                .focus_visible(|s| s.shadow(theme::focus_ring().to_vec()))
                 .min_w(zpx(44.))
                 .h(zpx(24.))
                 .px(zpx(8.))
@@ -1187,7 +1218,7 @@ impl FolioApp {
                 .text_size(zpx(13.))
                 .text_color(theme::ink())
                 .child(page_text)
-                .tooltip(kiln_ui::tooltip(if cfg!(target_os = "macos") { "Go to page  ⌘G" } else { "Go to page  Ctrl G" }))
+                .tooltip(kiln_ui::tooltip(tip("Go to page", "⌥⌘G", "Ctrl+Alt+G")))
                 .on_click(cx.listener(|this, _, window, cx| this.open_goto(window, cx)))
                 .into_any_element()
         };
@@ -1196,12 +1227,45 @@ impl FolioApp {
         let toggle = |id: &'static str, icon: &'static str, on: bool| {
             icon_button(id, icon).when(on, |b| b.bg(theme::alpha(theme::accent(), 0.12)).icon_color(theme::accent()))
         };
+        // Zoom out, the zoom (a click: actual size), zoom in; not on a narrow window
+        let zoom_group = (!compact).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(4.))
+                    .child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mr(zpx(6.)))
+                    .child(icon_button("zoom-out", "icons/minus.svg").tooltip(kiln_ui::tooltip(tip("Zoom out", "⌘−", "Ctrl+−"))).on_click(cx.listener(|this, _, _, cx| {
+                    this.with_viewer(cx, |v| v.zoom_step(false));
+                    this.show_zoom(cx);
+                })))
+                    .child(
+                    div()
+                        .id("zoom-label")
+                        .tab_index(0)
+                        .focus_visible(|s| s.shadow(theme::focus_ring().to_vec()))
+                        .active(|s| s.bg(theme::pressed_bg()))
+                        .w(zpx(48.))
+                        .flex()
+                        .justify_center()
+                        .text_size(zpx(12.))
+                        .text_color(theme::ink_muted())
+                        .cursor_pointer()
+                        .rounded(zpx(6.))
+                        .hover(|s| s.bg(theme::hover_bg()))
+                        .tooltip(kiln_ui::tooltip(tip("Actual size", "⌘0", "Ctrl+0")))
+                            .child(zoom)
+                        .on_click(cx.listener(|this, _, _, cx| this.with_viewer(cx, |v| v.set_mode(ZoomMode::Free)))),
+                )
+                    .child(icon_button("zoom-in", "icons/plus.svg").tooltip(kiln_ui::tooltip(tip("Zoom in", "⌘+", "Ctrl++"))).on_click(cx.listener(|this, _, _, cx| {
+                    this.with_viewer(cx, |v| v.zoom_step(true));
+                    this.show_zoom(cx);
+                })))
+        });
         bar.child(
             div()
-                .absolute()
-                .right(zpx(10.))
-                .top_0()
-                .bottom_0()
+                .flex_none()
+                .h_full()
+                .pr(zpx(10.))
                 .flex()
                 .items_center()
                 .gap(zpx(4.))
@@ -1214,49 +1278,26 @@ impl FolioApp {
                         .child(page_field)
                         .child(div().text_size(zpx(13.)).text_color(theme::ink_subtle()).child(of)),
                 )
-                .child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mr(zpx(6.)))
-                .child(icon_button("zoom-out", "icons/minus.svg").on_click(cx.listener(|this, _, _, cx| {
-                    this.with_viewer(cx, |v| v.zoom_step(false));
-                    this.show_zoom(cx);
-                })))
-                .child(
-                    div()
-                        .id("zoom-label")
-                        .w(zpx(48.))
-                        .flex()
-                        .justify_center()
-                        .text_size(zpx(12.))
-                        .text_color(theme::ink_muted())
-                        .cursor_pointer()
-                        .rounded(zpx(6.))
-                        .hover(|s| s.bg(theme::hover_bg()))
-                        .tooltip(kiln_ui::tooltip(if cfg!(target_os = "macos") { "Actual size  ⌘0" } else { "Actual size  Ctrl 0" }))
-                        .child(zoom)
-                        .on_click(cx.listener(|this, _, _, cx| this.with_viewer(cx, |v| v.set_mode(ZoomMode::Free)))),
-                )
-                .child(icon_button("zoom-in", "icons/plus.svg").on_click(cx.listener(|this, _, _, cx| {
-                    this.with_viewer(cx, |v| v.zoom_step(true));
-                    this.show_zoom(cx);
-                })))
+                .children(zoom_group)
                 .child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mx(zpx(6.)))
                 .child(
                     toggle("night", "icons/moon.svg", self.night)
-                        .tooltip(kiln_ui::tooltip(if cfg!(target_os = "macos") { "Night mode  ⇧⌘N" } else { "Night mode  Ctrl Shift N" }))
+                        .tooltip(kiln_ui::tooltip(tip("Night mode", "⇧⌘N", "Ctrl+Shift+N")))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_night(cx))),
                 )
                 .child(
                     toggle("fit-width", "icons/folio/fit-width.svg", mode == ZoomMode::FitWidth)
-                        .tooltip(kiln_ui::tooltip("Fit width  Ctrl 8"))
+                        .tooltip(kiln_ui::tooltip(tip("Fit width", "⌘8", "Ctrl+8")))
                         .on_click(cx.listener(|this, _, _, cx| this.with_viewer(cx, |v| v.set_mode(ZoomMode::FitWidth)))),
                 )
                 .child(
                     toggle("fit-page", "icons/folio/fit-page.svg", mode == ZoomMode::FitPage)
-                        .tooltip(kiln_ui::tooltip("Fit page  Ctrl 9"))
+                        .tooltip(kiln_ui::tooltip(tip("Fit page", "⌘9", "Ctrl+9")))
                         .on_click(cx.listener(|this, _, _, cx| this.with_viewer(cx, |v| v.set_mode(ZoomMode::FitPage)))),
                 )
                 .child(
                     toggle("view-menu", "icons/folio/view.svg", self.view_menu.is_some() || v.paged || v.layout.spread() != folio_core::layout::Spread::Single)
-                        .tooltip(kiln_ui::tooltip("Reading mode: single page, two pages, rotate, presentation"))
+                        .tooltip(kiln_ui::tooltip("Reading mode"))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                             if this.view_menu.take().is_none() {
@@ -1271,7 +1312,7 @@ impl FolioApp {
                 .when(self.ai.connected, |d| {
                     d.child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mx(zpx(6.))).child(
                         toggle("ask", "icons/folio/sparkles.svg", self.ai.panel.open)
-                            .tooltip(kiln_ui::tooltip(if cfg!(target_os = "macos") { "Ask  ⌘↩" } else { "Ask  Ctrl Enter" }))
+                            .tooltip(kiln_ui::tooltip(tip("Ask", "⌘↩", "Ctrl+Enter")))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_ask(window, cx))),
                     )
                 }),
@@ -1323,7 +1364,7 @@ impl FolioApp {
                     .text_size(zpx(13.))
                     .text_color(theme::ink_muted())
                     .child("Drop a file anywhere in this window, or press")
-                    .child(keycap(if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl O" })),
+                    .child(keycap(keys("⌘O", "Ctrl+O"))),
             )
             .child(
                 Button::new("choose", "Choose a File…")
@@ -2148,7 +2189,8 @@ impl Render for FolioApp {
         };
         let side = (side_w > 0.5).then(|| self.sidebar(side_w, cx));
         let ask = (ask_w > 0.5).then(|| self.ask_panel(ask_w, window, cx));
-        let toolbar = (!presenting).then(|| self.toolbar(cx));
+        let win_w = f32::from(window.viewport_size().width);
+        let toolbar = (!presenting).then(|| self.toolbar(win_w, cx));
         let root = kiln_ui::shell::root_frame(div(), cx)
             .relative()
             .key_context(KEY_CONTEXT)
@@ -2240,6 +2282,8 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &Presentation, window, cx| this.toggle_present(window, cx)))
+            .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevControl, window, cx| window.focus_prev(cx))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, _: &MouseDownEvent, _, cx| this.go_back(true, cx)),
@@ -2268,6 +2312,9 @@ impl Render for FolioApp {
                     this.ask_stop(cx);
                 } else if this.ai.panel.open && (!this.focus.contains_focused(window, cx) || this.text.sel.is_none()) {
                     this.close_ask(window, cx);
+                } else if !this.focus.contains_focused(window, cx) {
+                    // A toolbar control has the keyboard (Tab): back to the pages
+                    this.focus.focus(window, cx);
                 } else {
                     this.text.sel = None;
                     this.ai.settled = None;
@@ -2350,7 +2397,7 @@ impl Render for FolioApp {
                     .min_h_0()
                     .children(side)
                     // The pages' column has the keyboard focus and the reading keys (`bind_keys`)
-                    .child(div().flex_1().min_w_0().flex().flex_col().min_h_0().key_context(DOC_CONTEXT).track_focus(&self.focus).child(content))
+                    .child(div().flex_1().min_w_0().flex().flex_col().min_h_0().key_context(DOC_CONTEXT).track_focus(&self.focus).tab_index(0).child(content))
                     .children(ask),
             )
             .children(self.message_card(cx))

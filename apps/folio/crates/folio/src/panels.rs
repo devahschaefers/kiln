@@ -373,7 +373,7 @@ impl FolioApp {
     /// The side panel at its current width (the content keeps its full width and is clipped)
     pub fn sidebar(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let panel = self.sidebar.panel;
-        let mk = |k: &str| if cfg!(target_os = "macos") { format!("⌥⌘{k}") } else { format!("Ctrl Alt {k}") };
+        let mk = |k: &str| if cfg!(target_os = "macos") { format!("⌥⌘{k}") } else { format!("Ctrl+Alt+{k}") };
         let tips: [&'static str; 3] = [
             Box::leak(format!("Thumbnails  {}", mk("1")).into_boxed_str()),
             Box::leak(format!("Outline  {}", mk("2")).into_boxed_str()),
@@ -808,7 +808,7 @@ impl FolioApp {
 
     fn bookmarks_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.bookmarks.is_empty() {
-            let key = if cfg!(target_os = "macos") { "⌘D" } else { "Ctrl D" };
+            let key = if cfg!(target_os = "macos") { "⌘D" } else { "Ctrl+D" };
             return empty_note(Box::leak(format!("No bookmarks yet. Press {key} to bookmark the page you're on.").into_boxed_str()));
         }
         let current = self.viewer.as_ref().map_or(usize::MAX, |v| v.current_page());

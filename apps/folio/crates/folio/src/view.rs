@@ -26,6 +26,11 @@ pub struct Present {
     pub chrome_until: Instant,
 }
 
+/// A control's tooltip: what it does and its keys
+pub fn tip(label: &str, mac: &'static str, other: &'static str) -> String {
+    format!("{label}  {}", keys(mac, other))
+}
+
 /// The keys, as the menus and tooltips show them
 pub fn keys(mac: &'static str, other: &'static str) -> &'static str {
     if cfg!(target_os = "macos") {
@@ -200,7 +205,7 @@ impl FolioApp {
                         .shadow(theme::popover_shadows().to_vec())
                         .on_mouse_move(cx.listener(|this, _, _, cx| this.wake_present_chrome(cx)))
                         .child(
-                            button("present-prev", "icons/folio/chevron-left.svg", keys("Previous  ←", "Previous  ←"))
+                            button("present-prev", "icons/folio/chevron-left.svg", "Previous  ←")
                                 .on_click(cx.listener(|this, _, _, cx| this.step_page(-1, cx))),
                         )
                         .child(
@@ -213,7 +218,7 @@ impl FolioApp {
                                 .child(format!("{page} of {of}")),
                         )
                         .child(
-                            button("present-next", "icons/folio/chevron-right.svg", keys("Next  →", "Next  →"))
+                            button("present-next", "icons/folio/chevron-right.svg", "Next  →")
                                 .on_click(cx.listener(|this, _, _, cx| this.step_page(1, cx))),
                         )
                         .child(div().w(zpx(1.)).h(zpx(20.)).mx(zpx(4.)).bg(theme::alpha(theme::hsl(0., 0., 100.), 0.16)))

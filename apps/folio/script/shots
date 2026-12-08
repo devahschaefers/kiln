@@ -116,7 +116,8 @@ case $SET in
         FULL=1 shot scale2-toolbar "$p5,wait:600"
         shot tiny "$p5,wait:600" FOLIO_SIZE=420x520
         shot tiny-start "-" FOLIO_SIZE=420x520
-        shot huge-window "$p5,wait:600" FOLIO_SIZE=2400x1500 ;;
+        shot huge-window "$p5,wait:600" FOLIO_SIZE=2400x1500
+        FULL=1 shot focus-ring "$p5,key:tab tab tab tab,wait:400" ;;
     modes)
         # The reading modes (M5)
         shot two-pages "open:$CORPUS/paper.pdf,sharp,spread:two,page:4,sharp,wait:600"

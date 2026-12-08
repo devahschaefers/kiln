@@ -146,6 +146,17 @@ pub fn page_shadows() -> [BoxShadow; 3] {
 }
 
 /// A floating bar's shadow (find)
+/// The ring round a control the keyboard is on (Tab)
+pub fn focus_ring() -> [BoxShadow; 1] {
+    use gpui_kit::{point, px};
+    [BoxShadow { color: alpha(accent(), 0.85), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: true }]
+}
+
+/// A control held down
+pub fn pressed_bg() -> Hsla {
+    alpha(ink(), if is_dark() { 0.16 } else { 0.10 })
+}
+
 pub fn popover_shadows() -> [BoxShadow; 2] {
     use gpui_kit::{point, px};
     let (a, b) = if is_dark() { (0.45, 0.35) } else { (0.10, 0.12) };

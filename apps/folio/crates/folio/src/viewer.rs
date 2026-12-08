@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 /// Logical pixels per point at 100 %: a point is 1/72 inch; on macOS a logical pixel is a point,
 /// elsewhere 1/96 inch (as browsers and pdf.js do)
 pub const BASE_ZOOM: f64 = if cfg!(target_os = "macos") { 1.0 } else { 96. / 72. };
+/// Fit Width goes no further than this (250%)
+pub const FIT_WIDTH_CAP: f64 = 2.5 * BASE_ZOOM;
 /// Zoom stops for the keys, in percent
 const STOPS: &[f64] = &[
     10., 25., 33., 50., 67., 75., 90., 100., 110., 125., 150., 175., 200., 250., 300., 400., 500., 600., 800., 1000.,
@@ -430,7 +432,7 @@ impl Viewer {
         let (lo, hi) = self.row_span();
         // Forward lands on the page's top; back on its end, as if read backwards
         self.sy = if by > 0 { lo } else { hi };
-        self.turned = Some((Instant::now(), by.signum() as i8));
+        self.turned = (!crate::theme::reduce_motion()).then(|| (Instant::now(), by.signum() as i8));
         self.dir = by.signum() as i8;
         self.moved();
         true
@@ -482,7 +484,9 @@ impl Viewer {
 
     fn fit_zoom(&self) -> Option<f64> {
         match self.mode {
-            ZoomMode::FitWidth => Some(self.layout.fit_width(self.view_w)),
+            // Capped: on a huge window a letter page would otherwise grow to three times its
+            // size, its lines too long to read; past the cap the page sits on the desk
+            ZoomMode::FitWidth => Some(self.layout.fit_width(self.view_w).min(FIT_WIDTH_CAP)),
             ZoomMode::FitPage => Some(self.layout.fit_page(self.current_page(), self.view_w, self.view_h)),
             ZoomMode::Free => None,
         }
@@ -634,7 +638,7 @@ impl Viewer {
             return;
         }
         let z = match mode {
-            ZoomMode::FitWidth => self.layout.fit_width(self.view_w),
+            ZoomMode::FitWidth => self.layout.fit_width(self.view_w).min(FIT_WIDTH_CAP),
             ZoomMode::FitPage => self.layout.fit_page(self.current_page(), self.view_w, self.view_h),
             ZoomMode::Free => BASE_ZOOM,
         };
@@ -678,7 +682,7 @@ impl Viewer {
             let row = self.row_for(y);
             if row != self.row {
                 self.row = row;
-                self.turned = Some((Instant::now(), if y > self.sy { 1 } else { -1 }));
+                self.turned = (!crate::theme::reduce_motion()).then(|| (Instant::now(), if y > self.sy { 1 } else { -1 }));
                 self.sy = y;
                 self.glide = None;
                 self.clamp();
@@ -689,6 +693,13 @@ impl Viewer {
         let y = y.clamp(0., self.max_y());
         if (y - self.sy).abs() > 0.5 {
             self.dir = if y > self.sy { 1 } else { -1 };
+        }
+        if crate::theme::reduce_motion() {
+            self.glide = None;
+            self.sy = y;
+            self.clamp();
+            self.moved();
+            return;
         }
         self.glide = Some(Glide::new(y));
         self.last_step = Some(Instant::now());
@@ -1480,7 +1491,7 @@ impl Viewer {
             _ => ZoomMode::FitWidth,
         };
         self.layout.zoom = match self.mode {
-            ZoomMode::FitWidth => self.layout.fit_width(self.view_w),
+            ZoomMode::FitWidth => self.layout.fit_width(self.view_w).min(FIT_WIDTH_CAP),
             ZoomMode::FitPage => self.layout.fit_page(page, self.view_w, self.view_h),
             ZoomMode::Free => r.zoom.clamp(MIN_ZOOM, MAX_ZOOM),
         };

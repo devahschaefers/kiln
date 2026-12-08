@@ -702,6 +702,19 @@ impl FolioApp {
                         cx.background_executor().timer(Duration::from_millis(250)).await;
                         Ok(())
                     }
+                    // Keys dispatched to the window as if typed (no X server in between)
+                    "key" => cx.update(|window, cx| {
+                        for k in arg.split_whitespace() {
+                            // (parse wants a 'static string, as the keymap's are)
+                            let k: &'static str = Box::leak(k.to_string().into_boxed_str());
+                            match gpui_kit::Keystroke::parse(k) {
+                                Ok(ks) => {
+                                    window.dispatch_keystroke(ks, cx);
+                                }
+                                Err(e) => log::warn!("dev: bad key {k}: {e:?}"),
+                            }
+                        }
+                    }),
                     "fields" => this.update(cx, |this, cx| bench_line(this.fields_line(cx))),
                     "quit" => {
                         this.update(cx, |this, _| this.save_place()).ok();
