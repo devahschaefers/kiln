@@ -117,7 +117,9 @@ pub fn tidy_title(raw: &str) -> String {
     let placeholder = ["untitled", "title", "no title", "document", "microsoft word", "slide 1", "(anonymous)", "none"];
     let filey = [".pdf", ".doc", ".docx", ".tex", ".dvi", ".ps", ".indd", ".rtf", ".odt", ".pptx", ".ppt", ".xls"]
         .iter()
-        .any(|e| lower.ends_with(e));
+        .any(|e| lower.ends_with(e))
+        // One word with an extension: a file's name ("PDF32000.book")
+        || !t.contains(' ') && t.rsplit_once('.').is_some_and(|(a, e)| !a.is_empty() && (2..=5).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()));
     if t.chars().filter(|c| c.is_alphanumeric()).count() < 3
         || placeholder.contains(&lower.as_str())
         || lower.starts_with("microsoft word - ")
@@ -1062,10 +1064,12 @@ mod tests {
     #[test]
     fn a_title_is_shown_only_when_it_is_one() {
         assert_eq!(tidy_title("  Planck 2018 results.\n VI. Cosmological   parameters "), "Planck 2018 results. VI. Cosmological parameters");
-        for junk in ["", "  ", "untitled", "Untitled", "Microsoft Word - thesis.docx", "paper.pdf", "main.tex", "/tmp/x/out", "C:\\docs\\a b", "--", "Document"] {
+        for junk in ["", "  ", "untitled", "Untitled", "Microsoft Word - thesis.docx", "paper.pdf", "main.tex", "PDF32000.book", "/tmp/x/out", "C:\\docs\\a b", "--", "Document"] {
             assert_eq!(tidy_title(junk), "", "{junk:?}");
         }
         assert_eq!(tidy_title("PDF Reference, sixth edition"), "PDF Reference, sixth edition");
+        assert_eq!(tidy_title("James B. Eads"), "James B. Eads");
+        assert_eq!(tidy_title("Version 1.2"), "Version 1.2");
         let long = "word ".repeat(80);
         let t = tidy_title(&long);
         assert!(t.ends_with('…') && t.chars().count() <= 160, "{t}");
