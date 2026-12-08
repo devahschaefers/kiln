@@ -575,6 +575,11 @@ impl FolioApp {
                             this.toggle_present(window, cx)
                         }
                     }),
+                    // As if a file were dragged over the window (a picture of the highlight)
+                    "drophover" => this.update(cx, |this, cx| {
+                        this.drop_hover = arg != "off";
+                        cx.notify();
+                    }),
                     "viewmenu" => this.update(cx, |this, cx| {
                         this.view_menu = Some(point(px(640.), kiln_ui::px(crate::app::TOOLBAR_H + 4.)));
                         cx.notify();

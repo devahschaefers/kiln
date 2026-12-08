@@ -313,7 +313,7 @@ pub struct FolioApp {
     hover_bar: bool,
     /// The pointer's height over the scrollbar (the scrubber shows the page it would go to)
     scrub_y: Option<f64>,
-    drop_hover: bool,
+    pub drop_hover: bool,
     /// The scrollbar and zoom pill show until these
     bar_until: Option<Instant>,
     zoom_pill_until: Option<Instant>,
@@ -1329,61 +1329,74 @@ impl FolioApp {
     fn start_screen(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let error = self.engine.error.clone();
         let hover = self.drop_hover;
-        let sheet = |dx: f32, dy: f32, op: f32| {
-            div()
-                .absolute()
-                .left(zpx(dx))
-                .top(zpx(dy))
-                .w(zpx(88.))
-                .h(zpx(114.))
-                .rounded(zpx(4.))
-                .bg(theme::paper())
-                .opacity(op)
-                .shadow(theme::page_shadows().to_vec())
-        };
-        let lines = div()
-            .absolute()
-            .left(zpx(34.))
-            .top(zpx(30.))
+        // The drop card: the app's mark, what to do, and the button; it lights up while a file
+        // is dragged over the window
+        let ring = if hover { theme::accent() } else { alpha(theme::ink(), if theme::is_dark() { 0.22 } else { 0.16 }) };
+        let mark = div()
+            .size(zpx(84.))
+            .rounded(zpx(22.))
             .flex()
-            .flex_col()
-            .gap(zpx(7.))
-            .children([46., 58., 40., 54., 30.].map(|w| div().w(zpx(w)).h(zpx(3.)).rounded(zpx(2.)).bg(theme::alpha(theme::ink(), 0.10))));
-        let art = div()
-            .relative()
-            .w(zpx(120.))
-            .h(zpx(130.))
-            .child(sheet(10., 10., 0.7))
-            .child(sheet(22., 4., 1.).child(div()))
-            .child(lines);
+            .items_center()
+            .justify_center()
+            .bg(alpha(theme::accent(), if hover { 0.16 } else { 0.09 }))
+            .child(
+                svg()
+                    .path(if hover { "icons/folio/drop.svg" } else { "icons/folio/mark.svg" })
+                    .size(zpx(if hover { 40. } else { 52. }))
+                    .text_color(theme::accent()),
+            );
         let mut col = div()
+            .id("drop-card")
+            .w(zpx(520.))
+            .max_w_full()
             .flex()
             .flex_col()
             .items_center()
-            .gap(zpx(14.))
-            .child(art)
-            .child(div().text_size(zpx(19.)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child("Open a PDF"))
+            .gap(zpx(12.))
+            .px(zpx(32.))
+            .pt(zpx(34.))
+            .pb(zpx(30.))
+            .rounded(zpx(18.))
+            .border_2()
+            .border_dashed()
+            .border_color(ring)
+            .bg(if hover { alpha(theme::accent(), 0.06) } else { alpha(theme::paper(), if theme::is_dark() { 0.03 } else { 0.45 }) })
+            .child(mark)
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(6.))
-                    .text_size(zpx(13.))
-                    .text_color(theme::ink_muted())
-                    .child("Drop a file anywhere in this window, or press")
-                    .child(keycap(keys("⌘O", "Ctrl+O"))),
+                    .mt(zpx(6.))
+                    .text_size(zpx(21.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::ink())
+                    .child(if hover { "Drop to open" } else { "Open a PDF" }),
             )
             .child(
-                Button::new("choose", "Choose a File…")
-                    .variant(ButtonVariant::Primary)
-                    .mt(zpx(8.))
-                    .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx))),
+                div()
+                    .text_size(zpx(13.))
+                    .text_center()
+                    .text_color(theme::ink_muted())
+                    .child(if hover { "Let go to open it." } else { "Drag a file here, or choose one to read." }),
+            )
+            .child(
+                div()
+                    .mt(zpx(10.))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(10.))
+                    .child(
+                        Button::new("choose", "Choose a File…")
+                            .variant(ButtonVariant::Primary)
+                            .tab_index(0)
+                            .focus_visible(|s| s.shadow(theme::focus_ring().to_vec()))
+                            .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx))),
+                    )
+                    .child(keycap(keys("⌘O", "Ctrl+O"))),
             );
         if let Some(e) = error {
             col = col.child(div().mt(zpx(10.)).max_w(zpx(420.)).text_center().text_size(zpx(12.)).text_color(theme::hsl(4., 62., 46.)).child(e));
         }
         let body = if self.recents.is_empty() {
-            div().size_full().flex().items_center().justify_center().child(col).into_any_element()
+            div().size_full().flex().items_center().justify_center().px(zpx(16.)).child(col).into_any_element()
         } else {
             div()
                 .id("start")
@@ -1394,6 +1407,7 @@ impl FolioApp {
                 .items_center()
                 .pt(zpx(36.))
                 .pb(zpx(40.))
+                .px(zpx(16.))
                 .child(col)
                 .child(self.recent_grid(cx))
                 .into_any_element()
@@ -1403,18 +1417,6 @@ impl FolioApp {
             .relative()
             .bg(theme::desk())
             .child(body)
-            .when(hover, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .inset(zpx(14.))
-                        .rounded(zpx(14.))
-                        .border_2()
-                        .border_dashed()
-                        .border_color(alpha(theme::accent(), 0.6))
-                        .bg(alpha(theme::accent(), 0.05)),
-                )
-            })
             .into_any_element()
     }
 
@@ -1998,6 +2000,37 @@ fn fade_out(until: Option<Instant>, now: Instant, window: &mut Window) -> f32 {
 }
 
 /// A key, drawn as a keycap
+/// Over an open document while a file is dragged across the window
+fn drop_overlay() -> Div {
+    div()
+        .absolute()
+        .inset(zpx(10.))
+        .rounded(zpx(16.))
+        .border_2()
+        .border_dashed()
+        .border_color(theme::accent())
+        .bg(alpha(theme::accent(), 0.07))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(8.))
+                .px(zpx(18.))
+                .h(zpx(42.))
+                .rounded_full()
+                .bg(theme::accent())
+                .shadow(theme::popover_shadows().to_vec())
+                .text_size(zpx(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::hsl(0., 0., 100.))
+                .child(svg().path("icons/folio/drop.svg").size(zpx(16.)).text_color(theme::hsl(0., 0., 100.)))
+                .child("Drop to open"),
+        )
+}
+
 pub fn keycap(text: &'static str) -> Div {
     div()
         .flex_none()
@@ -2408,6 +2441,8 @@ impl Render for FolioApp {
                     .children(ask),
             )
             .children(self.message_card(cx))
+            // A file dragged over an open document: where it goes
+            .when(self.drop_hover && self.viewer.is_some(), |d| d.child(drop_overlay()))
             .children(self.view_menu_el(px(f32::from(window.viewport_size().height) - 16.), cx))
             .children(self.settings_sheet(cx));
         root

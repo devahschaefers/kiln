@@ -267,6 +267,8 @@ const OWN: &[(&str, &[u8])] = &[
     ("icons/folio/rotate-ccw.svg", include_bytes!("../assets/icons/rotate-ccw.svg")),
     ("icons/folio/present.svg", include_bytes!("../assets/icons/present.svg")),
     ("icons/folio/view.svg", include_bytes!("../assets/icons/view.svg")),
+    ("icons/folio/mark.svg", include_bytes!("../assets/icons/mark.svg")),
+    ("icons/folio/drop.svg", include_bytes!("../assets/icons/drop.svg")),
     ("icons/folio/check.svg", include_bytes!("../assets/icons/check.svg")),
     ("icons/folio/chevron-left.svg", include_bytes!("../assets/icons/chevron-left.svg")),
     ("icons/folio/chevron-right.svg", include_bytes!("../assets/icons/chevron-right.svg")),

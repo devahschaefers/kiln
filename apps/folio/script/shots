@@ -117,6 +117,9 @@ case $SET in
         shot tiny "$p5,wait:600" FOLIO_SIZE=420x520
         shot tiny-start "-" FOLIO_SIZE=420x520
         shot huge-window "$p5,wait:600" FOLIO_SIZE=2400x1500
+        shot start-drop "drophover,wait:300"
+        RENDER_SETTLE_MS=3000 shot start-recents "${many}close,wait:500"
+        shot doc-drop "$p5,drophover,wait:300"
         FULL=1 shot focus-ring "$p5,key:tab tab tab tab,wait:400" ;;
     modes)
         # The reading modes (M5)
