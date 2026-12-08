@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Download and verify the pinned prebuilt PDFium binary (bblanchon/pdfium-binaries
+# chromium/8179) into the gitignored apps/folio/vendor/pdfium-8179/ directory.
+#
+# Usage:
+#   apps/folio/script/fetch-pdfium [--dest <dir>] [--force]
+set -euo pipefail
+
+VERSION="8179"
+RELEASE="chromium%2F${VERSION}"
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+FOLIO_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
+DEST="$FOLIO_DIR/vendor/pdfium-${VERSION}"
+FORCE=0
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --dest) DEST=$2; shift 2 ;;
+        --force) FORCE=1; shift ;;
+        -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "fetch-pdfium: unknown argument '$1'" >&2; exit 2 ;;
+    esac
+done
+
+OS=$(uname -s)
+ARCH=$(uname -m)
+case "${OS}-${ARCH}" in
+    Linux-x86_64)
+        ASSET="pdfium-linux-x64.tgz"
+        EXPECTED_SHA="b4766a6bf2856efbcc6c3cc7d6ae9022bdc6bb36ddc1acdd92d1f1873f773f4b"
+        LIB_REL="lib/libpdfium.so"
+        ;;
+    Linux-aarch64|Linux-arm64)
+        ASSET="pdfium-linux-arm64.tgz"
+        EXPECTED_SHA="18bb6d568257b28d14f6c3b8bfb48caf73d4615b319ca4d43b424c2a03431d9f"
+        LIB_REL="lib/libpdfium.so"
+        ;;
+    Darwin-arm64)
+        ASSET="pdfium-mac-arm64.tgz"
+        EXPECTED_SHA="44b7c6f55dd33454d0909728bd0adf6c86a8e141b36f07a6b6f50e228e1dfb46"
+        LIB_REL="lib/libpdfium.dylib"
+        ;;
+    Darwin-x86_64)
+        ASSET="pdfium-mac-x64.tgz"
+        EXPECTED_SHA="b29bbfe37efcad5b443fa3556c0485ec96fc1992d5b19d84df49d48fbed1d0d2"
+        LIB_REL="lib/libpdfium.dylib"
+        ;;
+    *)
+        echo "fetch-pdfium: unsupported platform ${OS}-${ARCH}" >&2
+        exit 1
+        ;;
+esac
+
+if [[ $FORCE -eq 0 && -f "$DEST/$LIB_REL" && -f "$DEST/.sha256" ]]; then
+    if [[ $(cat "$DEST/.sha256") == "$EXPECTED_SHA" ]]; then
+        echo "fetch-pdfium: already installed and verified at $DEST/$LIB_REL"
+        exit 0
+    fi
+fi
+
+URL="https://github.com/bblanchon/pdfium-binaries/releases/download/${RELEASE}/${ASSET}"
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/folio-pdfium.XXXXXX")
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+TARBALL="$TMP_DIR/$ASSET"
+echo "fetch-pdfium: downloading $URL"
+curl -fsSL --retry 3 -o "$TARBALL" "$URL"
+
+if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL_SHA=$(sha256sum "$TARBALL" | awk '{print $1}')
+elif command -v shasum >/dev/null 2>&1; then
+    ACTUAL_SHA=$(shasum -a 256 "$TARBALL" | awk '{print $1}')
+else
+    echo "fetch-pdfium: need sha256sum or shasum to verify download" >&2
+    exit 1
+fi
+
+if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+    echo "fetch-pdfium: checksum mismatch for $ASSET" >&2
+    echo "  expected: $EXPECTED_SHA" >&2
+    echo "  actual:   $ACTUAL_SHA" >&2
+    exit 1
+fi
+
+rm -rf "$DEST"
+mkdir -p "$DEST"
+tar -xzf "$TARBALL" -C "$DEST"
+printf '%s\n' "$EXPECTED_SHA" >"$DEST/.sha256"
+
+if [[ ! -f "$DEST/$LIB_REL" ]]; then
+    echo "fetch-pdfium: expected library missing at $DEST/$LIB_REL" >&2
+    exit 1
+fi
+
+echo "fetch-pdfium: verified and installed $DEST/$LIB_REL (chromium/$VERSION)"
