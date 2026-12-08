@@ -5,8 +5,9 @@ use std::collections::VecDeque;
 /// The last few seconds of frames
 #[derive(Clone, Debug)]
 pub struct Frames {
-    /// (when, ms since the previous frame, ms of CPU spent building and painting it)
-    frames: VecDeque<(f64, f32, f32)>,
+    /// (when, ms since the previous frame, ms of CPU spent building and painting it, whether
+    /// it was part of an animation)
+    frames: VecDeque<(f64, f32, f32, bool)>,
     keep: f64,
     pub dropped_total: u64,
     pub frames_total: u64,
@@ -26,7 +27,7 @@ impl Frames {
         if animating && gap_ms > self.period_ms * 1.5 {
             self.dropped_total += ((gap_ms / self.period_ms).round() as u64).saturating_sub(1).max(1);
         }
-        self.frames.push_back((t, gap_ms, cpu_ms));
+        self.frames.push_back((t, gap_ms, cpu_ms, animating));
         while self.frames.front().is_some_and(|f| t - f.0 > self.keep) {
             self.frames.pop_front();
         }
@@ -34,6 +35,17 @@ impl Frames {
 
     pub fn recent_gaps(&self) -> Vec<f32> {
         self.frames.iter().map(|f| f.1).collect()
+    }
+
+    /// The gaps before frames of an animation (an idle app paints only when something changes,
+    /// so the other gaps say nothing about smoothness)
+    pub fn recent_animating_gaps(&self) -> Vec<f32> {
+        self.frames.iter().filter(|f| f.3).map(|f| f.1).collect()
+    }
+
+    /// (gap, whether it was animating) for each recent frame
+    pub fn recent(&self) -> Vec<(f32, bool)> {
+        self.frames.iter().map(|f| (f.1, f.3)).collect()
     }
 
     pub fn recent_cpu(&self) -> Vec<f32> {
@@ -79,6 +91,16 @@ mod tests {
         f.push(1.0, 900., 1., false); // idle, not a drop
         assert_eq!(f.dropped_total, 2);
         assert_eq!(f.frames_total, 3);
+    }
+
+    #[test]
+    fn idle_gaps_stay_out_of_the_animation_numbers() {
+        let mut f = Frames::new(16.7);
+        f.push(0.0, 400., 1., false);
+        f.push(0.02, 16.7, 2., true);
+        f.push(0.04, 17., 2., true);
+        assert_eq!(f.recent_animating_gaps(), vec![16.7, 17.]);
+        assert_eq!(f.recent().len(), 3);
     }
 
     #[test]

@@ -190,6 +190,8 @@ impl FolioApp {
                             if let Some(v) = this.viewer.as_mut() {
                                 let (w, h) = (v.view_w / 2., v.view_h / 2.);
                                 v.zoom_to(pct / 100. * BASE_ZOOM, w, h, ZoomMode::Free);
+                                // A jump, like a key press: no gesture to wait out
+                                v.zoom_ended();
                                 v.pump(&mut this.engine);
                             }
                             cx.notify();

@@ -3,6 +3,7 @@
 # repo small. Stops the display at the end.
 #
 #   script/shots [out dir]        default docs/shots/m1
+#   ONLY=scan,zoomed-tiles script/shots   just those
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 APP_DIR=$(cd "$HERE/.." && pwd)
@@ -16,6 +17,7 @@ trap '"$RENDER" --stop >/dev/null 2>&1 || true' EXIT
 
 shot() { # shot <name> <steps> [VAR=value…]
     local name=$1 steps=$2; shift 2
+    [[ -z ${ONLY:-} || ,$ONLY, == *,$name,* ]] || return 0
     "$RENDER" folio "$WT" "$steps" "$OUT/$name.full.png" FOLIO_SIZE=1000x1100 "$@"
     # Half size (the render is at 2x)
     convert "$OUT/$name.full.png" -resize 50% -strip -define png:compression-level=9 "$OUT/$name.png"
@@ -25,6 +27,7 @@ shot() { # shot <name> <steps> [VAR=value…]
 shot start -
 shot spec-fit-width "open:$CORPUS/spec.pdf,sharp,page:12,sharp"
 shot huge-middle "open:$CORPUS/huge.pdf,sharp,at:0.5,sharp"
-shot zoomed-tiles "open:$CORPUS/map.pdf,sharp,zoom:400,sharp,wait:500,hud"
+# map.pdf takes ~0.6 s per tile, longer than the default hold, so wait for the frame longer
+RENDER_SETTLE_MS=5000 RENDER_HOLD_MS=4000 shot zoomed-tiles "open:$CORPUS/map.pdf,sharp,zoom:400,sharp,wait:500,hud"
 shot scan "open:$CORPUS/scan.pdf,sharp,page:${SCAN_PAGE:-12},sharp"
 ls -la "$OUT"

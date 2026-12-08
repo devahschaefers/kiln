@@ -72,7 +72,7 @@ impl FramePerf {
 
     /// Gaps between recent frames while animating, ms
     pub fn gap_summary(&self) -> Summary {
-        summarize(&self.frames.recent_gaps())
+        summarize(&self.frames.recent_animating_gaps())
     }
 }
 
@@ -101,11 +101,12 @@ fn lat(q: &VecDeque<f32>) -> String {
     }
 }
 
-/// A sparkline of recent frame gaps: a bar per frame, the 60 Hz period marked
+/// A sparkline of recent frame gaps: a bar per frame, the 60 Hz period marked; a late frame of
+/// an animation is red, an idle gap grey
 fn spark(p: &FramePerf) -> impl IntoElement {
-    let gaps = p.frames.recent_gaps();
+    let gaps = p.frames.recent();
     let period = p.frames.period_ms;
-    let tail: Vec<f32> = gaps.iter().rev().take(90).rev().copied().collect();
+    let tail: Vec<(f32, bool)> = gaps.iter().rev().take(90).rev().copied().collect();
     let h = 34.;
     div()
         .relative()
@@ -114,10 +115,16 @@ fn spark(p: &FramePerf) -> impl IntoElement {
         .flex()
         .items_end()
         .gap(zpx(1.))
-        .children(tail.into_iter().map(move |g| {
+        .children(tail.into_iter().map(move |(g, animating)| {
             let frac = (g / (period * 3.)).clamp(0.03, 1.);
-            let bad = g > period * 1.5;
-            div().flex_1().h(zpx(h * frac)).bg(if bad { theme::hsl(8., 80., 62.) } else { theme::hsl(150., 45., 60.) })
+            let color = if !animating {
+                alpha(theme::paper(), 0.22)
+            } else if g > period * 1.5 {
+                theme::hsl(8., 80., 62.)
+            } else {
+                theme::hsl(150., 45., 60.)
+            };
+            div().flex_1().h(zpx(h * frac)).bg(color)
         }))
         .child(div().absolute().left_0().right_0().bottom(zpx(h / 3.)).h(zpx(1.)).bg(alpha(theme::paper(), 0.35)))
 }
@@ -147,7 +154,10 @@ pub fn panel(v: &Viewer, engine: &Engine, p: &FramePerf, now: Instant) -> impl I
         .gap(zpx(1.))
         .child(spark(p))
         .child(row("fps", format!("{:.0}", p.frames.fps())))
-        .child(row("frame gap", format!("{:.1} / {:.1} / {:.1}", gaps.p50, gaps.p95, gaps.max)))
+        .child(row(
+            "frame gap",
+            if gaps.n == 0 { "idle".into() } else { format!("{:.1} / {:.1} / {:.1}", gaps.p50, gaps.p95, gaps.max) },
+        ))
         .child(row("frame cpu", format!("{:.1} / {:.1} / {:.1}", cpu.p50, cpu.p95, cpu.max)))
         .child(row("dropped", format!("{} of {}", p.frames.dropped_total, p.frames.frames_total)))
         .child(row("blank frames", p.blank_frames.to_string()))
