@@ -9,7 +9,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 APP_DIR=$(cd "$HERE/.." && pwd)
 CORPUS=${FOLIO_CORPUS:-$HOME/Dev/.worktrees/pdf-spike/corpus}
 DISPLAY_NUM=${BENCH_DISPLAY:-:96}
-SCALE=${BENCH_SCALE:-2}
+SCALE=${BENCH_SCALE:-1}
 VK=${BENCH_VK:-nvidia}
 SIZE=${BENCH_SIZE:-960x1040}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/Dev/.kiln-target/folio}
@@ -75,3 +75,16 @@ median() { sort -n | awk '{a[NR]=$1} END{if(NR==0){print "nan"} else if(NR%2){pr
 
 # json_field <field> : from one JSON line on stdin
 json_field() { python3 -I -c 'import json,sys; print(json.loads(sys.stdin.readline())[sys.argv[1]])' "$1"; }
+
+# focus_window <pid>: give the app's window the keyboard focus, as a click would (GPUI draws an
+# unfocused window at a reduced rate, and Xvfb has no window manager to focus it)
+focus_window() {
+    local pid=$1 win=""
+    for _ in $(seq 100); do
+        win=$(DISPLAY=$DISPLAY_NUM xdotool search --onlyvisible --pid "$pid" 2>/dev/null | head -1 || true)
+        [[ -n $win ]] && break
+        sleep 0.05
+    done
+    [[ -n $win ]] || { say "no window to focus"; return; }
+    DISPLAY=$DISPLAY_NUM xdotool windowfocus "$win" 2>/dev/null || say "couldn't focus window $win"
+}

@@ -31,6 +31,7 @@ for f in "${FILES[@]}"; do
     for _ in $(seq "$RUNS"); do
         : >"$OUT"
         run_folio "$WORK/cold.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPEN="sharp,wait:100,quit" FOLIO_T0="$(now_ns)" -- "$f"
+        focus_window "$APP_PID" &   # what a window manager does when the window maps
         wait_lines 1 30 || say "no measurement for $f"
         wait "$APP_PID" 2>/dev/null || true
         v=$(grep '"kind":"open"' "$OUT" | head -1 | json_field first_sharp_ms || echo nan)
@@ -45,13 +46,14 @@ say "warm opens ($RUNS each)"
 : >"$OUT"
 run_folio "$WORK/warm.log" FOLIO_BENCH_OUT="$OUT" --
 HOST=$APP_PID
+focus_window "$HOST"
 sleep 2
 n=0
 for f in "${FILES[@]}"; do
     vals=()
     for _ in $(seq "$RUNS"); do
         n=$((n + 1))
-        FOLIO_T0="$(now_ns)" run_folio "$WORK/hand.log" FOLIO_T0="$(now_ns)" -- "$f"
+        run_folio "$WORK/hand.log" FOLIO_T0="$(now_ns)" -- "$f"
         wait "$APP_PID" 2>/dev/null || true
         wait_lines "$n" 30 || say "no measurement for $f"
         v=$(grep '"kind":"open"' "$OUT" | sed -n "${n}p" | json_field first_sharp_ms || echo nan)

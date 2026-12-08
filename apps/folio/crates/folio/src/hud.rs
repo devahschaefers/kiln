@@ -19,6 +19,8 @@ pub struct FramePerf {
     epoch: Instant,
     /// Whether this frame is part of an animation (gaps then count as drops)
     pub animating: bool,
+    /// Whether the frame before was (the gap from an idle frame to an animation's first isn't a drop)
+    was_animating: bool,
     /// Frames painted while some visible page had nothing at all to show
     pub blank_frames: u64,
     /// The CPU time of the last frames, render() to the end of paint, ms
@@ -37,6 +39,7 @@ impl FramePerf {
             last_paint: None,
             epoch: Instant::now(),
             animating: false,
+            was_animating: false,
             blank_frames: 0,
             cpu: VecDeque::new(),
             drops: Vec::new(),
@@ -53,8 +56,9 @@ impl FramePerf {
         let now = Instant::now();
         let cpu = self.render_started.take().map_or(0., |s| (now - s).as_secs_f32() * 1000.);
         let gap = self.last_paint.map_or(0., |l| (now - l).as_secs_f32() * 1000.);
-        // A gap after idling isn't a frame time
-        let animating = self.animating && gap < 250.;
+        // Only a gap between two frames of a running animation can be a dropped frame
+        let animating = self.animating && self.was_animating;
+        self.was_animating = self.animating;
         self.frames.push((now - self.epoch).as_secs_f64(), gap, cpu, animating);
         self.last_paint = Some(now);
         self.cpu.push_back(cpu);

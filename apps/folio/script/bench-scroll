@@ -15,6 +15,7 @@ OUT=$WORK/out.jsonl
 : >"$OUT"
 STEPS="sharp,at:0.4,sharp,wait:300,fling:$SPEED:$SECS,wait:200,fling:-$SPEED:$SECS,wait:200,fling:$((SPEED * 3)):2,wait:200,pinch:2.5:500,wait:200,pinch:0.4:500,quit"
 run_folio "$WORK/app.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPEN="$STEPS" -- "$FILE"
+focus_window "$APP_PID"
 wait "$APP_PID" 2>/dev/null || true
 grep -E '"kind":"(fling|pinch)"' "$OUT" || { tail -30 "$WORK/app.log" >&2; exit 6; }
 [[ -n ${BENCH_JSON:-} ]] && cat "$OUT" >>"$BENCH_JSON"

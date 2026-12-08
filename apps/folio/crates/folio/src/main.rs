@@ -27,6 +27,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// `FOLIO_TRACE=1`: log a launch milestone, ms since the launch began
+pub fn trace(what: std::fmt::Arguments) {
+    if *TRACE.get_or_init(|| kiln_core::env::flag("FOLIO_TRACE")) {
+        let ms = T0.get().map_or(0., |t| t.elapsed().as_secs_f64() * 1000.);
+        log::info!("trace {ms:7.1} ms  {what}");
+    }
+}
+
 pub const DIRS: kiln_core::dirs::AppDirs = kiln_core::dirs::AppDirs::new("folio").logs_name("Folio");
 
 fn main() {
@@ -36,7 +47,9 @@ fn main() {
         std::process::exit(worker::run(w));
     }
     let t0 = launch_t0();
+    let _ = T0.set(t0);
     init_logging();
+    trace(format_args!("main"));
 
     let file = args.iter().skip(1).find(|a| !a.starts_with("--")).map(PathBuf::from);
     let t0_ns = kiln_core::env::parse::<u128>("FOLIO_T0");
@@ -67,7 +80,8 @@ fn main() {
     let sink: folio_engine::Sink = Arc::new(move |e| {
         let _ = ev_tx.unbounded_send(e);
     });
-    let engine = engine::Engine::start(sink);
+    let mut engine = engine::Engine::start(sink);
+    trace(format_args!("workers spawned"));
     let (ho_tx, ho_rx) = futures::channel::mpsc::unbounded::<OpenRequest>();
     if let Some(listener) = listener {
         handoff::listen(listener, move |req| {
@@ -79,9 +93,15 @@ fn main() {
             }
         });
     }
-    let first = file.or_else(dev::first_file).map(|path| OpenRequest { path, t0 });
+    // The workers start parsing the file now, while GPUI and the window come up
+    let first = file.or_else(dev::first_file).map(|path| {
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let doc = engine.open(&path.to_string_lossy());
+        (OpenRequest { path, t0 }, doc)
+    });
 
     gpui_kit::application().with_assets(theme::ASSETS).run(move |cx: &mut App| {
+        trace(format_args!("gpui running"));
         gpui_kit::init(cx);
         kiln_ui::install(theme::kiln_theme(), cx);
         app::bind_keys(cx);
@@ -95,6 +115,7 @@ fn main() {
             .transparent_titlebar(Some(point(px(16.), px(16.))))
             .kind(if dev::requested() { WindowKind::PopUp } else { WindowKind::Normal })
             .open(cx, |window, cx| {
+                trace(format_args!("window open"));
                 let (engine, ev_rx, ho_rx, first) = parts.take().expect("one window");
                 cx.new(|cx| FolioApp::new(engine, ev_rx, ho_rx, first, window, cx))
             });

@@ -51,38 +51,47 @@ actions!(
     ]
 );
 
+/// ⌘ on macOS, Ctrl elsewhere
+const MOD: &str = if cfg!(target_os = "macos") { "cmd-" } else { "ctrl-" };
+
+fn binding<A: Action>(keys: &str, action: A, context: Option<&str>) -> KeyBinding {
+    // Bound once at startup; the keymap wants 'static strings
+    let keys: &'static str = Box::leak(keys.replace("secondary-", MOD).into_boxed_str());
+    KeyBinding::new(keys, action, context)
+}
+
 pub fn bind_keys(cx: &mut App) {
     let k = Some(KEY_CONTEXT);
     cx.bind_keys([
-        KeyBinding::new("secondary-o", Open, None),
-        KeyBinding::new("secondary-w", CloseDocument, k),
-        KeyBinding::new("secondary-q", QuitFolio, None),
-        KeyBinding::new("secondary-=", ZoomIn, k),
-        KeyBinding::new("secondary-+", ZoomIn, k),
-        KeyBinding::new("secondary-shift-=", ZoomIn, k),
-        KeyBinding::new("secondary--", ZoomOut, k),
-        KeyBinding::new("secondary-0", ActualSize, k),
-        KeyBinding::new("secondary-8", FitWidth, k),
-        KeyBinding::new("secondary-9", FitPage, k),
-        KeyBinding::new("space", PageDown, k),
-        KeyBinding::new("shift-space", PageUp, k),
-        KeyBinding::new("pagedown", PageDown, k),
-        KeyBinding::new("pageup", PageUp, k),
-        KeyBinding::new("down", LineDown, k),
-        KeyBinding::new("up", LineUp, k),
-        KeyBinding::new("left", ScrollLeft, k),
-        KeyBinding::new("right", ScrollRight, k),
-        KeyBinding::new("alt-down", NextPage, k),
-        KeyBinding::new("alt-up", PrevPage, k),
-        KeyBinding::new("home", FirstPage, k),
-        KeyBinding::new("end", LastPage, k),
-        KeyBinding::new("secondary-up", FirstPage, k),
-        KeyBinding::new("secondary-down", LastPage, k),
-        KeyBinding::new("secondary-g", GoToPage, k),
-        KeyBinding::new("secondary-alt-g", GoToPage, k),
-        KeyBinding::new("f12", ToggleHud, None),
-        KeyBinding::new("secondary-alt-shift-p", ToggleHud, None),
-        KeyBinding::new("escape", Dismiss, None),
+        binding("secondary-o", Open, None),
+        binding("secondary-w", CloseDocument, k),
+        binding("secondary-q", QuitFolio, None),
+        binding("secondary-=", ZoomIn, k),
+        binding("secondary-+", ZoomIn, k),
+        binding("secondary-shift-=", ZoomIn, k),
+        binding("secondary--", ZoomOut, k),
+        binding("secondary-0", ActualSize, k),
+        binding("secondary-8", FitWidth, k),
+        binding("secondary-9", FitPage, k),
+        binding("space", PageDown, k),
+        binding("shift-space", PageUp, k),
+        binding("pagedown", PageDown, k),
+        binding("pageup", PageUp, k),
+        binding("down", LineDown, k),
+        binding("up", LineUp, k),
+        binding("left", ScrollLeft, k),
+        binding("right", ScrollRight, k),
+        binding("alt-down", NextPage, k),
+        binding("alt-up", PrevPage, k),
+        binding("home", FirstPage, k),
+        binding("end", LastPage, k),
+        binding("secondary-up", FirstPage, k),
+        binding("secondary-down", LastPage, k),
+        binding("secondary-g", GoToPage, k),
+        binding("secondary-alt-g", GoToPage, k),
+        binding("f12", ToggleHud, None),
+        binding("secondary-alt-shift-p", ToggleHud, None),
+        binding("escape", Dismiss, None),
     ]);
 }
 
@@ -107,17 +116,16 @@ pub struct FolioApp {
     bar_until: Option<Instant>,
     zoom_pill_until: Option<Instant>,
     hide_timer: Option<Task<()>>,
-    notice: Option<(SharedString, Instant)>,
     pub dev: crate::dev::Dev,
     _tasks: Vec<Task<()>>,
 }
 
 impl FolioApp {
     pub fn new(
-        mut engine: Engine,
+        engine: Engine,
         events: UnboundedReceiver<Event>,
         handoffs: UnboundedReceiver<OpenRequest>,
-        first: Option<OpenRequest>,
+        first: Option<(OpenRequest, folio_engine::DocId)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -152,10 +160,8 @@ impl FolioApp {
                 }
             }
         }));
-        let viewer = first.map(|r| {
-            let doc = engine.open(&r.path.to_string_lossy());
-            Viewer::new(doc, r.path, r.t0)
-        });
+        // The first file was sent to the workers before the window existed
+        let viewer = first.map(|(r, doc)| Viewer::new(doc, r.path, r.t0));
         let mut app = FolioApp {
             focus,
             engine,
@@ -169,7 +175,6 @@ impl FolioApp {
             bar_until: None,
             zoom_pill_until: None,
             hide_timer: None,
-            notice: None,
             dev: crate::dev::Dev::from_env(),
             _tasks: tasks,
         };
@@ -251,12 +256,6 @@ impl FolioApp {
             cx.background_executor().timer(wait).await;
             this.update(cx, |_, cx| cx.notify()).ok();
         }));
-    }
-
-    fn notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.notice = Some((text.into(), Instant::now() + Duration::from_millis(2500)));
-        self.zoom_pill_until = Some(Instant::now() + Duration::from_millis(2500));
-        self.schedule_hide(cx);
     }
 
     // --- input ----------------------------------------------------------------------------------
@@ -362,7 +361,7 @@ impl FolioApp {
     fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let traffic = if cfg!(target_os = "macos") { 78. } else { 12. };
         let icon_button = |id: &'static str, icon: &'static str| {
-            Button::bare(id).variant(ButtonVariant::Ghost).icon(icon).icon_size(16.).w(zpx(30.)).h(zpx(28.)).rounded(zpx(7.))
+            Button::bare(id).variant(ButtonVariant::Ghost).icon(icon).icon_size(16.).w(zpx(30.)).h(zpx(28.)).p_0().justify_center().rounded(zpx(7.))
         };
         let mut bar = div()
             .flex_none()
@@ -622,6 +621,9 @@ impl FolioApp {
 
     fn document(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = Instant::now();
+        if self.perf.borrow().frames.frames_total < 3 {
+            crate::trace(format_args!("render() of the document view"));
+        }
         let vs = window.viewport_size();
         let scale = window.scale_factor() as f64;
         let toolbar = f64::from(f32::from(zpx(TOOLBAR_H)));
@@ -642,6 +644,10 @@ impl FolioApp {
         let draws = v.draw_list();
         let blank = v.blank_pages();
         let first_sharp = v.opened && v.times.first_sharp_ms.is_none() && v.all_sharp();
+        if first_sharp {
+            // The frame after this one is when this one is on screen (see first_sharp_shown)
+            window.request_animation_frame();
+        }
         let drops: Vec<_> = v.drops.drain(..).collect();
         perf.borrow_mut().drops.extend(drops);
         perf.borrow_mut().animating = animating;
@@ -759,10 +765,7 @@ impl FolioApp {
         }
         // The zoom (or a notice) for a moment after it changes
         if let Some(until) = self.zoom_pill_until.filter(|t| *t > now) {
-            let text = match &self.notice {
-                Some((t, n_until)) if *n_until > now => t.clone(),
-                _ => format!("{zoom_pct:.0}%").into(),
-            };
+            let text = format!("{zoom_pct:.0}%");
             let _ = until;
             area = area.child(
                 div().absolute().bottom(zpx(22.)).left_0().right_0().flex().justify_center().child(
@@ -817,6 +820,7 @@ impl FolioApp {
         let Some(v) = self.viewer.as_mut() else { return };
         if v.times.first_sharp_ms.is_none() {
             let ms = v.t0.elapsed().as_secs_f64() * 1000.;
+            crate::trace(format_args!("first sharp frame presented"));
             v.times.first_sharp_ms = Some(ms);
             log::info!(
                 "open {}: opened {:.1} ms, first preview {:.1} ms, first page sharp on screen {:.1} ms",
@@ -880,7 +884,10 @@ impl Render for FolioApp {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.prompt_open(window, cx)))
             .on_action(cx.listener(|this, _: &CloseDocument, _, cx| this.close_document(cx)))
-            .on_action(cx.listener(|_, _: &QuitFolio, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &QuitFolio, _, cx| {
+                this.engine.shutdown();
+                cx.quit()
+            }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 this.with_viewer(cx, |v| v.zoom_step(true));
                 this.show_zoom(cx);

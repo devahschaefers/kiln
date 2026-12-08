@@ -59,23 +59,56 @@ pub fn dir() -> PathBuf {
     crate::DIRS.data_dir()
 }
 
+/// Where the first copy listens. On Linux an abstract socket named after the folder (no
+/// length limit on the folder's path, and nothing left behind by a crash); elsewhere
+/// `folio.sock` in the folder.
+#[cfg(target_os = "linux")]
+fn bind(sock: &Path) -> std::io::Result<UnixListener> {
+    UnixListener::bind_addr(&abstract_addr(sock)?)
+}
+
+#[cfg(target_os = "linux")]
+fn connect(sock: &Path) -> std::io::Result<UnixStream> {
+    UnixStream::connect_addr(&abstract_addr(sock)?)
+}
+
+#[cfg(target_os = "linux")]
+fn abstract_addr(sock: &Path) -> std::io::Result<std::os::unix::net::SocketAddr> {
+    use std::hash::{Hash, Hasher};
+    use std::os::linux::net::SocketAddrExt;
+    // SipHash with fixed keys: the same name in every process
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    sock.hash(&mut h);
+    std::os::unix::net::SocketAddr::from_abstract_name(format!("folio-{:016x}", h.finish()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bind(sock: &Path) -> std::io::Result<UnixListener> {
+    // A socket left by a copy that crashed
+    let _ = std::fs::remove_file(sock);
+    UnixListener::bind(sock)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn connect(sock: &Path) -> std::io::Result<UnixStream> {
+    UnixStream::connect(sock)
+}
+
 pub fn claim(dir: &Path) -> Claim {
     if std::fs::create_dir_all(dir).is_err() {
         return Claim::Alone;
     }
     let sock = dir.join("folio.sock");
     match InstanceLock::acquire(&dir.join("folio.lock")) {
-        Ok(lock) => {
-            // A socket left by a copy that crashed
-            let _ = std::fs::remove_file(&sock);
-            match UnixListener::bind(&sock) {
-                Ok(listener) => Claim::First { lock, listener },
-                Err(e) => {
-                    log::warn!("can't listen on {}: {e}", sock.display());
-                    Claim::Alone
-                }
+        Ok(lock) => match bind(&sock) {
+            Ok(listener) => Claim::First { lock, listener },
+            Err(e) => {
+                log::warn!("can't listen on {}: {e}", sock.display());
+                // Still the only copy: keep the lock, just without hand-offs
+                std::mem::forget(lock);
+                Claim::Alone
             }
-        }
+        },
         Err(LockError::Held) => Claim::Running(sock),
         Err(e) => {
             log::warn!("no single-instance lock: {e}");
@@ -88,7 +121,7 @@ pub fn claim(dir: &Path) -> Claim {
 pub fn hand_off(sock: &Path, req: &Request) -> std::io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
-        match UnixStream::connect(sock) {
+        match connect(sock) {
             Ok(mut s) => return s.write_all(req.encode().as_bytes()),
             Err(e) if Instant::now() < deadline => {
                 log::debug!("waiting for the running Folio: {e}");

@@ -70,11 +70,6 @@ impl Engine {
         self.workers.iter().filter(|w| w.ready).count()
     }
 
-    pub fn inflight(&self, w: usize) -> usize {
-        self.workers[w].inflight
-    }
-
-    /// Open `path` on every worker (closing the previous document); returns its id
     pub fn open(&mut self, path: &str) -> DocId {
         let doc = self.next_doc;
         self.next_doc += 1;
@@ -150,7 +145,8 @@ impl Engine {
     /// Keep track of worker lives; respawn the dead. Returns whether `worker`'s event is current.
     pub fn on_event(&mut self, ev: &Event) {
         match ev {
-            Event::Ready { worker, life, .. } => {
+            Event::Ready { worker, life, init_ms } => {
+                crate::trace(format_args!("worker {worker} ready (pdfium init {init_ms:.1} ms)"));
                 let w = &mut self.workers[*worker];
                 w.ready = true;
                 w.life = *life;

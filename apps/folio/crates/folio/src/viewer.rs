@@ -5,8 +5,7 @@
 use crate::engine::Engine;
 use folio_core::cache::Cache;
 use folio_core::layout::{Layout, Rect, MAX_ZOOM, MIN_ZOOM};
-use folio_core::perf::summarize;
-use folio_core::scheduler::{preview_size, sharp_for, Config, Key, Planner, Sharp, Tier, View};
+use folio_core::scheduler::{sharp_for, Config, Key, Planner, Sharp, Tier, View};
 use folio_core::scroll::{Coast, Glide, Velocity};
 use folio_engine::{Bitmap, DocId, Event, OpenError, ReqId, ToWorker};
 use gpui_kit::{point, px, size, Bounds, Pixels, RenderImage, SharedString};
@@ -96,7 +95,6 @@ fn keep(q: &mut VecDeque<f32>, v: f32) {
 
 /// What a frame draws for one page, in canvas coordinates (logical px, device-aligned)
 pub struct PageDraw {
-    pub page: usize,
     pub rect: Bounds<Pixels>,
     /// The whole page: a sharp render if there is one (of any size), else the preview
     pub base: Option<Arc<RenderImage>>,
@@ -119,6 +117,8 @@ pub struct Viewer {
     pub view_w: f64,
     pub view_h: f64,
     pub scale: f64,
+    /// The canvas has been measured (nothing is rendered for a guessed size)
+    sized: bool,
     pub cfg: Config,
     previews: Cache<u32, Pic>,
     sharp: Cache<u32, Pic>,
@@ -128,6 +128,8 @@ pub struct Viewer {
     failures: HashMap<Key, u8>,
     /// Pages whose ranges each worker was asked to size (re-asked after a respawn)
     size_ranges: Vec<(u32, u32)>,
+    /// The size requests wait until the first renders have been sent
+    sizes_sent: bool,
     pub velocity: Velocity,
     glide: Option<Glide>,
     coast: Option<Coast>,
@@ -169,6 +171,7 @@ impl Viewer {
             view_w: 800.,
             view_h: 600.,
             scale: 1.,
+            sized: false,
             cfg,
             previews: Cache::new(mb_env("FOLIO_PREVIEW_MB", 192)),
             sharp: Cache::new(mb_env("FOLIO_SHARP_MB", 320)),
@@ -177,6 +180,7 @@ impl Viewer {
             flying: HashMap::new(),
             failures: HashMap::new(),
             size_ranges: Vec::new(),
+            sizes_sent: false,
             velocity: Velocity::default(),
             glide: None,
             coast: None,
@@ -226,6 +230,7 @@ impl Viewer {
         self.view_w = w.max(50.);
         self.view_h = h.max(50.);
         self.scale = scale;
+        self.sized = true;
         if changed && self.opened {
             self.refit();
         }
@@ -455,10 +460,6 @@ impl Viewer {
         self.velocity.get(self.secs(now))
     }
 
-    pub fn zooming(&self, now: Instant) -> bool {
-        self.zoom_at.is_some_and(|t| now - t < ZOOM_SETTLE)
-    }
-
     fn view_desc(&self, now: Instant) -> View {
         let (cw, _) = self.content_size();
         View { rect: Rect::new(self.sx, self.sy, self.view_w, self.view_h), content_w: cw, scale: self.scale, dir: self.dir, fast: self.fast(now) }
@@ -516,10 +517,11 @@ impl Viewer {
 
     pub fn on_event(&mut self, ev: Event, engine: &mut Engine) {
         match ev {
-            Event::Opened { worker, doc, pages, first, .. } if doc == self.doc => {
+            Event::Opened { worker, doc, pages, first, open_ms } if doc == self.doc => {
+                crate::trace(format_args!("worker {worker} opened ({open_ms:.1} ms in pdfium)"));
                 if !self.opened {
                     self.open_with(pages as usize, first, engine);
-                } else if (self.layout.known()) < self.pages {
+                } else if self.sizes_sent && self.layout.known() < self.pages {
                     // A respawned worker: give it its share of the sizes again
                     if let Some(&(s, e)) = self.size_ranges.get(worker) {
                         engine.send(worker, &ToWorker::Sizes { doc, start: s, end: e });
@@ -588,6 +590,7 @@ impl Viewer {
     }
 
     fn open_with(&mut self, pages: usize, first: (f32, f32), engine: &mut Engine) {
+        log::info!("{}: {pages} pages", self.path.display());
         self.pages = pages;
         self.layout = Layout::new(pages, first);
         self.opened = true;
@@ -596,19 +599,27 @@ impl Viewer {
         self.sx = 0.;
         self.sy = 0.;
         self.clamp();
-        // Every worker sizes its share of the pages (page 0 is known); a worker reads its Open first
+        // Every worker sizes its share of the pages (page 0 is known), once the first renders
+        // are on their way (see pump)
         let n = engine.workers() as u32;
         let total = pages as u32;
         self.size_ranges.clear();
+        self.sizes_sent = false;
         if total > 1 {
             let per = (total - 1).div_ceil(n);
             for w in 0..n {
                 let s = 1 + w * per;
                 let e = (s + per).min(total);
                 self.size_ranges.push((s.min(total), e));
-                if s < e {
-                    engine.send(w as usize, &ToWorker::Sizes { doc: self.doc, start: s, end: e });
-                }
+            }
+        }
+    }
+
+    fn send_sizes(&mut self, engine: &mut Engine) {
+        self.sizes_sent = true;
+        for (w, &(s, e)) in self.size_ranges.iter().enumerate() {
+            if s < e {
+                engine.send(w, &ToWorker::Sizes { doc: self.doc, start: s, end: e });
             }
         }
     }
@@ -618,6 +629,7 @@ impl Viewer {
         let center = self.current_page() as f64;
         match key {
             Key::Preview { page, .. } => {
+                crate::trace(format_args!("preview page {} arrived ({ms:.1} ms after asking)", page + 1));
                 keep(&mut self.latency.preview, ms);
                 if self.times.first_preview_ms.is_none() {
                     self.times.first_preview_ms = Some(self.since_t0());
@@ -629,6 +641,7 @@ impl Viewer {
                 self.drops.extend(gone.into_iter().map(|p| p.img));
             }
             Key::Sharp { page, .. } => {
+                crate::trace(format_args!("sharp page {} arrived ({ms:.1} ms after asking)", page + 1));
                 keep(&mut self.latency.sharp, ms);
                 if let Some(old) = self.sharp.insert(page, pic, bytes) {
                     self.drops.push(old.img);
@@ -656,7 +669,7 @@ impl Viewer {
 
     /// Cancel what's no longer wanted, kill stuck workers, and send new requests
     pub fn pump(&mut self, engine: &mut Engine) {
-        if !self.opened {
+        if !self.opened || !self.sized {
             return;
         }
         let now = Instant::now();
@@ -690,17 +703,20 @@ impl Viewer {
             self.drops.extend(gone.into_iter().map(|p| p.img));
         }
         let cap = engine.capacity();
-        if cap == 0 {
-            return;
-        }
         let plan = planner.plan(cap, |k| self.have(k), |p| self.any_picture(p));
         for key in plan {
             let Some(&w) = engine.free_workers().first() else { break };
             if let Some(id) = engine.render(w, key.spec(self.cfg.tile)) {
+                if self.requests < 6 {
+                    crate::trace(format_args!("asked worker {w} for {key:?}"));
+                }
                 self.requests += 1;
                 self.flights.insert(id, Flight { key, worker: w, sent: now, cancelled: None });
                 self.flying.insert(key, id);
             }
+        }
+        if !self.sizes_sent {
+            self.send_sizes(engine);
         }
     }
 
@@ -713,10 +729,6 @@ impl Viewer {
                 keep(&mut self.latency.settle, ms);
             }
         }
-    }
-
-    pub fn settle_summary(&self) -> folio_core::perf::Summary {
-        summarize(self.latency.settle.make_contiguous_copy().as_slice())
     }
 
     /// Everything goes (the document is closing): textures to release
@@ -769,23 +781,8 @@ impl Viewer {
             }
             let broken = base.is_none()
                 && self.failures.iter().any(|(k, n)| *n >= GIVE_UP && k.page() == p as u32 && k.tier() == Tier::Preview);
-            out.push(PageDraw { page: p, rect, base, tiles, broken });
+            out.push(PageDraw { rect, base, tiles, broken });
         }
         out
-    }
-
-    /// The preview size for page `p` (for tests and the HUD)
-    pub fn preview_px(&self, p: usize) -> (u32, u32) {
-        preview_size(&self.layout, p, &self.cfg)
-    }
-}
-
-trait CopyDeque {
-    fn make_contiguous_copy(&self) -> Vec<f32>;
-}
-
-impl CopyDeque for VecDeque<f32> {
-    fn make_contiguous_copy(&self) -> Vec<f32> {
-        self.iter().copied().collect()
     }
 }

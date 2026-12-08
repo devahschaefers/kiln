@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 /// The flag the app starts a worker with
 pub const WORKER_FLAG: &str = "--folio-worker";
 /// Sizes reported per message (and between which renders get their turn)
-const SIZES_CHUNK: u32 = 384;
+const SIZES_CHUNK: u32 = 96;
 /// Give the arena's memory back after this long with nothing to do
 const IDLE_TRIM: Duration = Duration::from_secs(2);
 /// Enough for a full page on a big HiDPI window (2560 x 3300)

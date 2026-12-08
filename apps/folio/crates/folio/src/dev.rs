@@ -306,8 +306,12 @@ async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
         let gaps = folio_core::perf::summarize(&f.gaps[f.gaps.len().min(1)..]);
         let period = p.frames.period_ms;
         let over = f.gaps.iter().skip(1).filter(|g| **g > period * 1.5).count();
+        let cpu: Vec<f32> = p.cpu.iter().rev().take((p.frames.frames_total - f.frames0) as usize).copied().collect();
+        let cpu = folio_core::perf::summarize(&cpu);
         bench_line(format!(
-            "{{\"kind\":\"fling\",\"file\":{:?},\"speed\":{speed},\"secs\":{secs},\"frames\":{},\"dropped\":{},\"gaps_over_1_5x\":{over},\"gap_p50\":{:.2},\"gap_p95\":{:.2},\"gap_max\":{:.2},\"blank_frames\":{},\"pages_from\":{},\"pages_to\":{},\"settle_to_sharp_ms\":{:.1}}}",
+            "{{\"kind\":\"fling\",\"cpu_p50\":{:.2},\"cpu_p95\":{:.2},\"file\":{:?},\"speed\":{speed},\"secs\":{secs},\"frames\":{},\"dropped\":{},\"gaps_over_1_5x\":{over},\"gap_p50\":{:.2},\"gap_p95\":{:.2},\"gap_max\":{:.2},\"blank_frames\":{},\"pages_from\":{},\"pages_to\":{},\"settle_to_sharp_ms\":{:.1}}}",
+            cpu.p50,
+            cpu.p95,
             v.map_or(String::new(), |v| v.title.to_string()),
             p.frames.frames_total - f.frames0,
             p.frames.dropped_total - f.dropped0,
