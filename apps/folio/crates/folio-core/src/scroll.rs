@@ -12,6 +12,9 @@ pub struct Velocity {
 
 /// Samples older than this don't count
 const WINDOW: f64 = 0.1;
+/// Nothing has moved for this long: stopped (a scroll that stops dead reads 0 this soon, not a
+/// whole window later)
+const IDLE: f64 = 0.035;
 
 impl Velocity {
     /// The position at time `t`
@@ -24,6 +27,9 @@ impl Velocity {
 
     /// px/s at time `now` (0 once nothing has moved for a window)
     pub fn get(&self, now: f64) -> f64 {
+        if self.samples.back().is_none_or(|(t, _)| now - t > IDLE) {
+            return 0.;
+        }
         let recent: Vec<&(f64, f64)> = self.samples.iter().filter(|(t, _)| now - t <= WINDOW).collect();
         if recent.len() < 2 {
             return 0.;
@@ -45,7 +51,7 @@ impl Velocity {
     /// inside the window), in the same seconds as the samples
     pub fn quiet_at(&self) -> Option<f64> {
         let n = self.samples.len();
-        (n >= 2).then(|| self.samples[n - 2].0 + WINDOW)
+        (n >= 2).then(|| (self.samples[n - 2].0 + WINDOW).min(self.samples[n - 1].0 + IDLE))
     }
 }
 
@@ -123,6 +129,7 @@ mod tests {
         let q = v.quiet_at().unwrap();
         assert!(v.get(q - 0.001).abs() > 2500., "still fast just before");
         assert_eq!(v.get(q + 1e-6), 0.);
+        assert!(q - 9. / 60. <= IDLE + 1e-9, "a scroll that stops dead is quiet {IDLE} s after its last step");
     }
 
     #[test]

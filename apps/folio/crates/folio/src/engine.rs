@@ -221,6 +221,11 @@ impl Engine {
         }
     }
 
+    /// The workers' process ids (for the dev steps)
+    pub fn pids(&self) -> Vec<u32> {
+        self.pool.as_ref().map_or(Vec::new(), |p| (0..p.len()).filter_map(|i| p.pid(i)).collect())
+    }
+
     pub fn life(&self, worker: usize) -> u32 {
         self.workers[worker].life
     }

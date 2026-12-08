@@ -24,6 +24,9 @@ const STOPS: &[f64] = &[
 ];
 /// Faster than this (px/s) is a fling: previews first, no tiles
 const FLING: f64 = 2500.;
+/// Faster than this many view heights a second, a page is in view for less than a sharp
+/// render takes to arrive (~20 ms): previews only
+const HURRY_VIEWS: f64 = 20.;
 /// A zoom gesture counts as ongoing this long after its last step
 pub const ZOOM_SETTLE: Duration = Duration::from_millis(160);
 /// A cancelled request should come back within this; then its worker is presumed stuck
@@ -512,6 +515,7 @@ impl Viewer {
             scale: self.scale,
             dir: self.dir,
             fast: self.fast(now),
+            hurry: self.velocity.get(self.secs(now)).abs() > self.view_h * HURRY_VIEWS,
             zooming: self.zoom_at.is_some_and(|t| now - t < ZOOM_SETTLE),
         }
     }

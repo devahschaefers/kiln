@@ -1,6 +1,6 @@
 # Shared by Folio's benchmark scripts (sourced, not run).
 #
-# Knobs: FOLIO_CORPUS (default the pdf-spike corpus), BENCH_DISPLAY (:96), BENCH_SCALE (2),
+# Knobs: FOLIO_CORPUS (default the pdf-spike corpus), BENCH_DISPLAY (:96), BENCH_SCALE (1),
 #   BENCH_VK=nvidia|lavapipe|system (nvidia: frame times on software Vulkan mean nothing),
 #   FOLIO_BIN (a prebuilt binary; else a release build), BENCH_SIZE (960x1040)
 set -euo pipefail

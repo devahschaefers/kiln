@@ -13,6 +13,10 @@
 //!   and time how long until every visible page is sharp
 //! - `pinch:<factor>[:<ms>]` zoom by `factor` around the middle over that long (default 400 ms),
 //!   in per-frame steps like a trackpad pinch, then time the sharp tiles
+//! - `freeze` / `thaw`      stop / continue every render worker (SIGSTOP / SIGCONT), to see
+//!   the watchdog at work
+//! - `stats`                write the engine's state (`kind: "stats"`): respawns, requests in
+//!   flight, whether everything visible is sharp
 //! - `quit`                 quit
 //!
 //! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp
@@ -216,6 +220,23 @@ impl FolioApp {
                         pinch(&this, cx, arg).await;
                         Ok(())
                     }
+                    "freeze" | "thaw" => this.update(cx, |this, _| {
+                        let sig = if name == "freeze" { libc::SIGSTOP } else { libc::SIGCONT };
+                        for pid in this.engine.pids() {
+                            // SAFETY: a signal to our own worker process
+                            unsafe { libc::kill(pid as libc::pid_t, sig) };
+                        }
+                    }),
+                    "stats" => this.update(cx, |this, _| {
+                        let v = this.viewer.as_ref();
+                        bench_line(format!(
+                            "{{\"kind\":\"stats\",\"respawns\":{},\"in_flight\":{},\"sharp\":{},\"zoom_pct\":{:.0}}}",
+                            this.engine.respawns,
+                            v.map_or(0, |v| v.inflight()),
+                            v.is_some_and(|v| v.all_sharp()),
+                            v.map_or(0., |v| v.zoom_percent())
+                        ));
+                    }),
                     "quit" => {
                         cx.update(|_, cx| cx.quit()).ok();
                         Ok(())
@@ -278,8 +299,8 @@ async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
     if ok.is_err() {
         return;
     }
-    // Collect the frame gaps while it runs
-    let mut seen = 0u64;
+    // Collect the gaps between the fling's own frames (not the idle gap before it)
+    let Ok(mut seen) = this.update(cx, |this, _| this.perf.borrow().frames.frames_total) else { return };
     loop {
         cx.background_executor().timer(Duration::from_millis(8)).await;
         let Ok(done) = this.update(cx, |this, _| {
@@ -288,9 +309,9 @@ async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
             let f = this.dev.fling.as_mut().unwrap();
             let total = p.frames.frames_total;
             if total > seen {
-                let new = (total - seen).min(p.frames.recent_gaps().len() as u64) as usize;
-                let g = p.frames.recent_gaps();
-                f.gaps.extend_from_slice(&g[g.len() - new..]);
+                let g = p.frames.recent();
+                let new = ((total - seen) as usize).min(g.len());
+                f.gaps.extend(g[g.len() - new..].iter().filter(|(_, animating)| *animating).map(|(gap, _)| *gap));
                 seen = total;
             }
             let v = this.viewer.as_ref();
@@ -315,9 +336,9 @@ async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
     let _ = this.update(cx, |this, _| {
         let p = this.perf.borrow();
         let v = this.viewer.as_ref();
-        let gaps = folio_core::perf::summarize(&f.gaps[f.gaps.len().min(1)..]);
+        let gaps = folio_core::perf::summarize(&f.gaps);
         let period = p.frames.period_ms;
-        let over = f.gaps.iter().skip(1).filter(|g| **g > period * 1.5).count();
+        let over = f.gaps.iter().filter(|g| **g > period * 1.5).count();
         let cpu: Vec<f32> = p.cpu.iter().rev().take((p.frames.frames_total - f.frames0) as usize).copied().collect();
         let cpu = folio_core::perf::summarize(&cpu);
         bench_line(format!(
