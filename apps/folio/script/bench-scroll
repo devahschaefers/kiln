@@ -13,6 +13,8 @@
 #   sidebar huge.pdf with the thumbnail sidebar open: the warm and long flings again (its
 #           thumbnails follow the reader and ask for previews of their own), then the panel
 #           sliding out and in (the pages stretch while it moves, sharp after)
+#   ask     huge.pdf with the Ask panel open and a long answer streaming into it (from
+#           script/mock-openai, ~20 words a second): the warm and long flings again
 #
 # Each fling says where it landed: "fresh" when a page in view had never been drawn sharp in the
 # current look (its sharp time includes rendering it), "cached" when all were (the time is only
@@ -21,10 +23,10 @@
 # Flings step the scroll once per frame (as a trackpad does) and stop dead; gaps are measured
 # between the fling's own frames only.
 #
-#   script/bench-scroll [scenario…]      default: all six
+#   script/bench-scroll [scenario…]      default: all seven
 source "$(dirname "$0")/common.sh"
 SCENARIOS=("$@")
-[[ ${#SCENARIOS[@]} -gt 0 ]] || SCENARIOS=(warm long zoomed pinch early sidebar)
+[[ ${#SCENARIOS[@]} -gt 0 ]] || SCENARIOS=(warm long zoomed pinch early sidebar ask)
 build
 display
 OUT=$WORK/out.jsonl
@@ -38,7 +40,22 @@ scenario() { # scenario <name> <file> <steps>
     focus_window "$APP_PID"
     wait "$APP_PID" 2>/dev/null || true
     grep -q '"kind":"\(fling\|pinch\|slide\)"' "$part" || { tail -30 "$WORK/$name.log" >&2; exit 6; }
-    sed "s/^{/{\"scenario\":\"$name\",/" "$part" | grep -E '"kind":"(fling|pinch|slide)"' | tee -a "$OUT"
+    sed "s/^{/{\"scenario\":\"$name\",/" "$part" | grep -E '"kind":"(fling|pinch|slide|ask)"' | tee -a "$OUT"
+}
+
+ask_scenario() { # flings while an answer streams: a mock server, a launch to connect, then the bench
+    python3 -I "$HERE/mock-openai" --port-file "$WORK/mock.port" --log "$WORK/mock.jsonl" 2>>"$WORK/mock.log" &
+    local mock=$!
+    PIDS+=("$mock")
+    for _ in $(seq 100); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
+    export FOLIO_STORE=$WORK/ask-store.sqlite FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/mock.port")/v1"
+    run_folio "$WORK/ask-connect.log" FOLIO_OPEN="sharp,aikey:sk-mock-bench-0000000000000000,quit" -- "$CORPUS/huge.pdf"
+    focus_window "$APP_PID"
+    wait "$APP_PID" 2>/dev/null || true
+    scenario ask "$CORPUS/huge.pdf" \
+        "sharp,seltext:1:NOTE:design needs.,ask,askq:#slow a long answer while the pages move,askstream:60,askstate,at:0.4,sharp,wait:300,fling:20000:4,wait:200,fling:-20000:4,wait:200,fling:60000:2,wait:200,at:0.02,sharp,fling:150000:8,wait:200,fling:-150000:8,wait:300,askstate,quit"
+    unset FOLIO_STORE FOLIO_OPENAI_BASE
+    kill "$mock" 2>/dev/null || true
 }
 
 for s in "${SCENARIOS[@]}"; do
@@ -55,6 +72,7 @@ for s in "${SCENARIOS[@]}"; do
         early)
             scenario early "$CORPUS/huge.pdf" "sharp,fling:20000:2,wait:300,quit"
             scenario early-outline "$CORPUS/huge.pdf" "panel:outline!,sharp,fling:20000:3,wait:300,quit" ;;
+        ask) ask_scenario ;;
         pinch) scenario pinch "$CORPUS/huge.pdf" "sharp,at:0.4,sharp,wait:300,pinch:2.5:500,wait:200,pinch:0.4:500,quit" ;;
         *) say "unknown scenario $s"; exit 2 ;;
     esac

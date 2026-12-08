@@ -62,6 +62,10 @@ pub struct Ai {
     pub settled: Option<Instant>,
     flash: Option<Flash>,
     pub settings: Option<crate::settings::Sheet>,
+    /// The thread, drawn as a cached view: the pages scrolling beside it don't lay it out again
+    thread: Option<Entity<AskThread>>,
+    /// What the thread showed when last drawn (`ask_frame` redraws it when this changes)
+    thread_sig: u64,
 }
 
 pub struct Panel {
@@ -124,6 +128,8 @@ impl Ai {
             settled: None,
             flash: None,
             settings: None,
+            thread: None,
+            thread_sig: 0,
         }
     }
 
@@ -583,6 +589,13 @@ impl FolioApp {
         if grew && self.ai.panel.follow {
             self.ai.panel.scroll.scroll_to_bottom();
         }
+        let sig = self.thread_sig();
+        if sig != self.ai.thread_sig {
+            self.ai.thread_sig = sig;
+            if let Some(t) = &self.ai.thread {
+                t.update(cx, |_, cx| cx.notify());
+            }
+        }
         let Some(f) = self.ai.flash.as_mut().filter(|f| !f.resolved) else { return };
         let Some(t) = self.viewer.as_ref().and_then(|v| v.text(f.page)) else { return };
         f.resolved = true;
@@ -729,86 +742,12 @@ impl FolioApp {
             })
             .child(icon_button("ask-close", "icons/folio/x.svg", "Close").on_click(cx.listener(|this, _, window, cx| this.close_ask(window, cx))));
 
-        // The thread
-        let entity = cx.entity().downgrade();
-        let mut body = div().flex().flex_col().gap(zpx(18.)).px(zpx(16.)).pt(zpx(14.)).pb(zpx(18.));
-        if self.ai.panel.turns.is_empty() {
-            body = body.child(self.ask_intro(cx));
-        }
-        for (i, t) in self.ai.panel.turns.iter().enumerate() {
-            let mut turn = div().flex().flex_col().gap(zpx(8.));
-            if let Some(c) = &t.turn.context {
-                turn = turn.child(quote(c));
-            }
-            turn = turn.child(div().text_size(zpx(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child(t.turn.question.clone()));
-            if let Some(n) = &t.note {
-                turn = turn.child(div().text_size(zpx(11.5)).text_color(theme::ink_subtle()).child(n.clone()));
-            }
-            let e = entity.clone();
-            if !t.turn.answer.is_empty() {
-                turn = turn.child(
-                    div().text_size(zpx(13.5)).line_height(rems(1.5)).text_color(theme::ink()).child(
-                        TextView::new(&t.view).selectable(true).stream_fade(true).on_link_click(move |url, _, _, cx| {
-                            let url = url.to_string();
-                            e.update(cx, |this, cx| this.ask_follow(&url, cx)).ok();
-                        }),
-                    ),
-                );
-            }
-            match &t.state {
-                State::Waiting(what) => turn = turn.child(waiting(what)),
-                State::Streaming => {}
-                State::Done | State::Stopped => {
-                    let stopped = t.state == State::Stopped;
-                    turn = turn.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(4.))
-                            .text_size(zpx(11.5))
-                            .text_color(theme::ink_subtle())
-                            .when(stopped, |d| d.child("Stopped."))
-                            .when(!t.turn.answer.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .id(("ask-copy", i))
-                                        .flex()
-                                        .items_center()
-                                        .gap(zpx(4.))
-                                        .px(zpx(6.))
-                                        .h(zpx(22.))
-                                        .rounded(zpx(6.))
-                                        .cursor_pointer()
-                                        .hover(|d| d.bg(theme::hover_bg()).text_color(theme::ink_muted()))
-                                        .on_click(cx.listener(move |this, _, _, cx| this.ask_copy(i, cx)))
-                                        .child(svg().flex_none().path("icons/copy.svg").size(zpx(12.)).text_color(theme::ink_subtle()))
-                                        .child("Copy"),
-                                )
-                            }),
-                    );
-                }
-                State::Failed(e) => turn = turn.child(self.error_card(e, i + 1 == self.ai.panel.turns.len(), cx)),
-            }
-            body = body.child(turn);
-        }
-        let thread = div()
-            .id("ask-thread")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.ai.panel.scroll)
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, _| {
-                // Scrolling up stops following the newest words; back at the bottom resumes
-                let dy = f32::from(ev.delta.pixel_delta(px(16.)).y);
-                if dy > 0. {
-                    this.ai.panel.follow = false;
-                } else {
-                    let s = &this.ai.panel.scroll;
-                    let max = f32::from(s.max_offset().y);
-                    this.ai.panel.follow = max - (-f32::from(s.offset().y)) < 24.;
-                }
-            }))
-            .child(body);
+        // The thread: its own cached view (see `AskThread`)
+        let thread = self.ai.thread.get_or_insert_with(|| {
+            let app = cx.entity().downgrade();
+            cx.new(|_| AskThread { app, watched: HashMap::new() })
+        });
+        let thread = thread.clone().cached(StyleRefinement::default().flex_1().min_h_0().w_full());
 
         // The field, with the passage it's about
         let composer = if self.ai.connected {
@@ -1015,6 +954,109 @@ impl FolioApp {
         )
     }
 
+    /// The thread's contents (drawn by `AskThread`)
+    fn ask_thread(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let entity = cx.entity().downgrade();
+        let mut body = div().flex().flex_col().gap(zpx(18.)).px(zpx(16.)).pt(zpx(14.)).pb(zpx(18.));
+        if self.ai.panel.turns.is_empty() {
+            body = body.child(self.ask_intro(cx));
+        }
+        for (i, t) in self.ai.panel.turns.iter().enumerate() {
+            let mut turn = div().flex().flex_col().gap(zpx(8.));
+            if let Some(c) = &t.turn.context {
+                turn = turn.child(quote(c));
+            }
+            turn = turn.child(div().text_size(zpx(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child(t.turn.question.clone()));
+            if let Some(n) = &t.note {
+                turn = turn.child(div().text_size(zpx(11.5)).text_color(theme::ink_subtle()).child(n.clone()));
+            }
+            let e = entity.clone();
+            if !t.turn.answer.is_empty() {
+                turn = turn.child(
+                    div().text_size(zpx(13.5)).line_height(rems(1.5)).text_color(theme::ink()).child(
+                        TextView::new(&t.view).selectable(true).stream_fade(true).on_link_click(move |url, _, _, cx| {
+                            let url = url.to_string();
+                            e.update(cx, |this, cx| this.ask_follow(&url, cx)).ok();
+                        }),
+                    ),
+                );
+            }
+            match &t.state {
+                State::Waiting(what) => turn = turn.child(waiting(what)),
+                State::Streaming => {}
+                State::Done | State::Stopped => {
+                    let stopped = t.state == State::Stopped;
+                    turn = turn.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(4.))
+                            .text_size(zpx(11.5))
+                            .text_color(theme::ink_subtle())
+                            .when(stopped, |d| d.child("Stopped."))
+                            .when(!t.turn.answer.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id(("ask-copy", i))
+                                        .flex()
+                                        .items_center()
+                                        .gap(zpx(4.))
+                                        .px(zpx(6.))
+                                        .h(zpx(22.))
+                                        .rounded(zpx(6.))
+                                        .cursor_pointer()
+                                        .hover(|d| d.bg(theme::hover_bg()).text_color(theme::ink_muted()))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.ask_copy(i, cx)))
+                                        .child(svg().flex_none().path("icons/copy.svg").size(zpx(12.)).text_color(theme::ink_subtle()))
+                                        .child("Copy"),
+                                )
+                            }),
+                    );
+                }
+                State::Failed(e) => turn = turn.child(self.error_card(e, i + 1 == self.ai.panel.turns.len(), cx)),
+            }
+            body = body.child(turn);
+        }
+        div()
+            .id("ask-thread")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.ai.panel.scroll)
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, _| {
+                // Scrolling up stops following the newest words; back at the bottom resumes
+                let dy = f32::from(ev.delta.pixel_delta(px(16.)).y);
+                if dy > 0. {
+                    this.ai.panel.follow = false;
+                } else {
+                    let s = &this.ai.panel.scroll;
+                    let max = f32::from(s.max_offset().y);
+                    this.ai.panel.follow = max - (-f32::from(s.offset().y)) < 24.;
+                }
+            }))
+            .child(body)
+            .into_any_element()
+    }
+
+    /// What decides how the thread looks, besides the answers' text (their views tell
+    /// `AskThread` themselves)
+    fn thread_sig(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let p = &self.ai.panel;
+        (p.gen, p.turns.len(), p.pending.is_some(), self.ai.connected, theme::is_dark(), kiln_ui::zoom::zoom().to_bits()).hash(&mut h);
+        for t in &p.turns {
+            let state = match &t.state {
+                State::Waiting(w) => format!("w{w}"),
+                State::Streaming => "s".into(),
+                State::Done => "d".into(),
+                State::Stopped => "x".into(),
+                State::Failed(e) => format!("f{}", e.title()),
+            };
+            (state, t.turn.answer.is_empty(), t.note.is_some(), t.turn.context.is_some()).hash(&mut h);
+        }
+        h.finish()
+    }
+
     /// The first citation link in the last answer (dev steps follow it)
     pub fn first_citation(&self, n: usize) -> Option<String> {
         let t = self.ai.panel.turns.last()?;
@@ -1080,5 +1122,27 @@ fn fmt_size(b: u64) -> String {
         format!("{:.1} MB", b as f64 / 1e6)
     } else {
         format!("{} KB", (b / 1000).max(1))
+    }
+}
+
+/// The thread as a view of its own, drawn cached: while the pages scroll, a long answer beside
+/// them isn't laid out and painted again each frame. It is drawn again when `ask_frame` sees the
+/// thread change, when an answer's view changes (new text parsed, its words fading in, a
+/// selection in it), or when something in it is hovered, clicked or scrolled.
+pub struct AskThread {
+    app: WeakEntity<FolioApp>,
+    watched: HashMap<EntityId, Subscription>,
+}
+
+impl Render for AskThread {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(app) = self.app.upgrade() else { return div().into_any_element() };
+        let views: Vec<Entity<TextViewState>> = app.read(cx).ai.panel.turns.iter().map(|t| t.view.clone()).collect();
+        self.watched.retain(|id, _| views.iter().any(|v| v.entity_id() == *id));
+        for v in views {
+            self.watched.entry(v.entity_id()).or_insert_with(|| cx.observe(&v, |_, _, cx| cx.notify()));
+        }
+        let _ = window;
+        app.update(cx, |app, cx| app.ask_thread(cx))
     }
 }

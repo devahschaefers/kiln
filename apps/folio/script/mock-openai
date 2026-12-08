@@ -11,7 +11,7 @@
 What the question contains picks the scenario:
   #401 refused key · #quota out of credit · #rate 429 with Retry-After · #500 server error ·
   #missing the uploaded file is gone (once per question) · #fail the stream fails part way ·
-  #slow a long answer (about 25 s) · anything else: an answer citing the selection's page
+  #slow a long answer, slowly (~20 words a second) · #long the same at once · anything else: an answer citing the selection's page
 
 Every request is logged as one JSON line (--log): method, path, whether a key came, and what
 the body held (never the key itself).
@@ -61,7 +61,9 @@ ratio = measured / expected  # close to 1 means agreement
 
 So the selection says the measurement agrees with the model within its errors [p. {page}]."""
 
-SLOW = " ".join(f"Sentence {i} of a long answer, streamed slowly so the panel can be measured while it grows [p. {{page}}]." for i in range(1, 400))
+SLOW = "\n\n".join(
+    " ".join(f"Sentence {i} of a long answer, streamed slowly so the panel can be measured while it grows [p. {{page}}]." for i in range(j, j + 4))
+    for j in range(1, 400, 4))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -196,8 +198,10 @@ class Handler(BaseHTTPRequestHandler):
         words = (sel.group(1).split() if sel else ["the", "selected", "text"])[:5]
         quote = " ".join(words).replace('"', "")
         topic = " ".join(words[:3]) or "the selection"
-        text = (SLOW if "#slow" in question else ANSWER).format(page=page, quote=quote, topic=topic)
-        self.stream(text, fail="#fail" in question, delay=(ARGS.delay if "#slow" not in question else 60) / 1000)
+        long = "#slow" in question or "#long" in question
+        text = (SLOW if long else ANSWER).format(page=page, quote=quote, topic=topic)
+        delay = 60 if "#slow" in question else 0.5 if "#long" in question else ARGS.delay
+        self.stream(text, fail="#fail" in question, delay=delay / 1000)
 
     def stream(self, text, fail, delay):
         self.send_response(200)
