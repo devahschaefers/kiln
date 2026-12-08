@@ -1,7 +1,7 @@
 //! Debug hooks for looking at the UI (the same idea as Flint's FLINT_OPEN /
 //! FLINT_SHOT). The harness is Kiln's (`kiln-dev`): the variables, the step
 //! runner, the screenshot and the steps every app has (`wait`, `quit`,
-//! `scrollbench`, `mouse`, `click`, `pointer`, `keys`). Markify's own steps
+//! `scrollbench`, `mouse`, `click`, `pointer`, `keys`, `zoom`). Markify's own steps
 //! and when it counts as ready or loading live here.
 //!
 //! - `MARKIFY_OPEN=<steps>` opens a screen once the library has loaded.
@@ -16,7 +16,7 @@
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
 //!   front / back), `lyrics`, `lyrics-scroll:<end|top|points>`, `nowplaying[:<album>]` / `nowplaying-ambient` / `nowplaying-menu`
 //!   (the full-window Now Playing view, playing if nothing does), `palette[:<query>]`, `menu:<n>` (a row's
-//!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `devices` (the bar's device picker), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `keys:<keystrokes>` (space-separated, through
+//!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `devices` (the bar's device picker), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `zoom:<factor>`, `keys:<keystrokes>` (space-separated, through
 //!   the real key dispatcher), `recents:seed` (both search pages' Recent
 //!   filled from the library), `pointer:<x>/<y>` (the mouse rests there, in
 //!   points, for hover), `wait:<ms>`, `scrollbench[:<pt per frame>]`
@@ -40,6 +40,8 @@
 //!   caret shows even in a window that isn't active (as on a bare X server)
 //!   and holds still instead of blinking, so a frame always has it.
 //!   `MARKIFY_BLINK=1` keeps the blink.
+//! - `MARKIFY_ZOOM=<factor>` starts at that interface zoom (snapped to a ⌘ +/−
+//!   step, 0.5–3); the step `zoom:<factor>` sets it mid-run.
 
 use crate::app::*;
 use crate::interact::*;
@@ -67,6 +69,11 @@ pub fn shot_requested() -> bool {
 /// frame a capture grabs never lands in the blink's hidden half
 pub fn still_caret() -> bool {
     DEV.still_caret()
+}
+
+/// Apply `MARKIFY_ZOOM`, if set (the harness's `<P>_ZOOM`)
+pub fn apply_zoom() {
+    kiln_dev::apply_zoom(&DEV);
 }
 
 pub fn window_size() -> (f32, f32) {

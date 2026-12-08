@@ -48,9 +48,10 @@ fn main() {
         app::bind_keys(cx);
         shell::quit_when_last_window_closes(cx);
 
+        dev::apply_zoom();
         let (w, h) = dev::window_size();
         let mut start = Some(start);
-        WindowSpec::new("Markify", size(px(w), px(h)), size(px(900.), px(600.)))
+        WindowSpec::new("Markify", size(px(w), px(h)), size(px(hearth::zoom::MIN_WINDOW.0), px(hearth::zoom::MIN_WINDOW.1)))
             .transparent_titlebar(Some(point(px(20.), px(18.))))
             // A screenshot run floats, so a tiling window manager leaves its size alone
             .kind(dev::DEV.window_kind())

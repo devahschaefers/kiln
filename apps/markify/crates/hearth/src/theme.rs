@@ -9,6 +9,15 @@ use gpui_kit::{rgb, rgba, Rgba};
 pub const FONT: &str = "Helvetica Neue";
 pub const MONO: &str = "Menlo";
 
+/// How wide `text` comes out in [`FONT`] at `size` points in `weight`, in
+/// points (where a layout has to know whether a line fits before it's laid out)
+pub fn text_width(window: &gpui_kit::Window, text: &str, weight: gpui_kit::FontWeight, size: f32) -> f32 {
+    use gpui_kit::{font, px, Hsla, TextRun};
+    let font = gpui_kit::Font { weight, ..font(FONT) };
+    let run = TextRun { len: text.len(), font, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
+    window.text_system().shape_line(text.to_string().into(), px(size), &[run], None).width().into()
+}
+
 // Page rhythm: every page's first line (title, or back link + actions) sits in
 // a row this tall, this far below the drag band, level with the icon strip
 /// The band under the traffic lights that drags the window
@@ -356,8 +365,8 @@ pub fn kiln_theme() -> kiln_ui::Theme {
     });
     // breathing (the loading ghosts): 1.4 s, between 0.55 and full
     t.set_look(BreatheLook { period_ms: Slot::Set(1400), low: Slot::Set(0.55), high: Slot::Set(1.), easing: Slot::Set(Easing::BounceInOut) });
-    // context_menu (a row's or a card's right-click menu), today's values exactly
-    t.set_look(ContextMenuLook { width: Slot::Set(220.), margin: Slot::Set(8.), margin_zooms: Slot::Set(true), text: Slot::Set(13.5), fg: Slot::Set(h(BODY)) });
+    // context_menu (a row's or a card's right-click menu); its margin from the window's edge in window points
+    t.set_look(ContextMenuLook { width: Slot::Set(220.), margin: Slot::Set(8.), margin_zooms: Slot::Set(false), text: Slot::Set(13.5), fg: Slot::Set(h(BODY)) });
     // The command palette (markify views/palette.rs) and the scrim behind it,
     // today's values exactly
     t.set_look(ModalLook {

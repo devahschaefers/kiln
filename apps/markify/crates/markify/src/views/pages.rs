@@ -39,6 +39,76 @@ pub fn grid_rows(items: Vec<AnyElement>, columns: usize, gap: f32) -> Div {
 pub const HEADER: f32 = HEADER_ART;
 /// Below this content width a page header's art and title step down
 const NARROW: f32 = 600.;
+/// Below this one the art stands above the title instead of beside it
+/// (beside it, the title would have under 224 pt)
+const STACKED: f32 = 400.;
+
+/// How a collection page's header is laid out, in zoomed points
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeaderShape {
+    pub art: f32,
+    pub title: f32,
+    pub line: f32,
+    /// The art above the title, not beside it
+    pub stacked: bool,
+    /// The width the title and the facts have
+    pub text: f32,
+}
+
+/// The header for a page `content` zoomed points wide, at `zoom` in a
+/// window `window_h` points tall. Zoomed in, the art stops growing at 30%
+/// of the window's height, the title at 8%.
+pub fn header_shape(content: f32, window_h: f32, zoom: f32) -> HeaderShape {
+    use hearth::zoom::cap;
+    let (art, title, line) = if content < NARROW { (148., 32., 36.) } else { (HEADER, 40., 44.) };
+    let stacked = content < STACKED;
+    let art = art * cap(zoom, art, window_h * 0.3) / zoom;
+    let art = if stacked { art.min(content * 0.6) } else { art }.floor();
+    let t = cap(zoom, title, window_h * 0.08) / zoom;
+    let text = if stacked { content } else { content - art - 28. };
+    HeaderShape { art, title: title * t, line: (line * t).round(), stacked, text }
+}
+
+/// Roughly how wide `text` comes out in the facts line (13.5 pt, a little
+/// generous, so a line that might not fit is split)
+fn fact_width(text: &str) -> f32 {
+    text.chars().count() as f32 * 13.5 * 0.56
+}
+/// A "·" and the room either side of it
+const FACT_SEPARATOR: f32 = 7. * 2. + 5.;
+/// What a fact that gives way (the lead, a long one) keeps of its width
+const FACT_SHRUNK: f32 = 80.;
+/// A fact longer than this gives way with an ellipsis; shorter ones (a
+/// year, the counts) never do
+const FACT_SHRINKS: usize = 24;
+
+/// The facts in lines that fit `room`, given the widths of the lead and
+/// the rest (already shrunk where they may shrink): whether the lead takes
+/// a line of its own, and the indexes of the rest on each line (the first
+/// line has the lead too, unless it's alone). No line starts with a "·"
+/// and none is cut: a fact that doesn't fit starts the next line.
+fn fact_lines(lead: Option<f32>, rest: &[f32], room: f32) -> (bool, Vec<Vec<usize>>) {
+    let rest_w = rest.iter().sum::<f32>() + FACT_SEPARATOR * rest.len().saturating_sub(1) as f32;
+    let alone = lead.is_some_and(|l| !rest.is_empty() && l + FACT_SEPARATOR + rest_w > room);
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut used = if alone { None } else { lead };
+    if used.is_some() {
+        lines.push(Vec::new());
+    }
+    for (i, w) in rest.iter().enumerate() {
+        match (used, lines.last_mut()) {
+            (Some(u), Some(line)) if u + FACT_SEPARATOR + w <= room => {
+                used = Some(u + FACT_SEPARATOR + w);
+                line.push(i);
+            }
+            _ => {
+                lines.push(vec![i]);
+                used = Some(*w);
+            }
+        }
+    }
+    (alone, lines)
+}
 
 /// One card in a grid or shelf
 pub struct Card {
@@ -242,7 +312,10 @@ impl MarkifyApp {
     /// How many cards a grid row holds, and their art's size
     pub fn card_art(&self) -> (usize, f32) {
         let width = self.content_width() + CARD_GAP;
-        let columns = ((width / (MIN_CARD + CARD_GAP)).floor() as usize).max(2);
+        // At least two across, unless two would leave a card's title under
+        // 100 pt (a narrow page, zoomed far in)
+        let fewest = if width / 2. - CARD_GAP >= 100. { 2 } else { 1 };
+        let columns = ((width / (MIN_CARD + CARD_GAP)).floor() as usize).max(fewest);
         (columns, (width / columns as f32 - CARD_GAP).floor())
     }
 
@@ -365,10 +438,13 @@ impl MarkifyApp {
     /// Compact tiles (art 48, title over subtitle), four to a row: quick
     /// ways back into things
     fn tiles(&mut self, id: &'static str, cards: Vec<Card>, cx: &mut Context<Self>) -> AnyElement {
-        const COLUMNS: usize = 4;
         const GAP: f32 = 12.;
+        // Four across, fewer where four would leave a tile's title less than
+        // a row's room (a narrow page: zoomed in, a small window, the queue open)
+        const TILE_MIN: f32 = 2. * TILE_PAD + 48. + 12. + ROW_TEXT_MIN;
         let width = self.content_width();
-        let tile_w = ((width - GAP * (COLUMNS as f32 - 1.)) / COLUMNS as f32).floor();
+        let columns = (((width + GAP) / (TILE_MIN + GAP)).floor() as usize).clamp(1, 4);
+        let tile_w = ((width - GAP * (columns as f32 - 1.)) / columns as f32).floor();
         // Wide enough for the hover glyphs beside the title
         let roomy = tile_w >= TILE_ROOMY;
         let mut items: Vec<AnyElement> = Vec::new();
@@ -485,7 +561,7 @@ impl MarkifyApp {
                     .into_any_element(),
             );
         }
-        grid_rows(items, COLUMNS, GAP).into_any_element()
+        grid_rows(items, columns, GAP).into_any_element()
     }
 
     /// A section heading over a shelf or list, with an optional "Show all"
@@ -517,6 +593,7 @@ impl MarkifyApp {
         let words: Vec<String> = search.map(|st| query_words(&st.query)).unwrap_or_default();
         let field_focused = search.is_some_and(|st| st.focused);
         let window = self.row_window.clone();
+        let room = self.content_width();
         // The selection's playable songs, once for all its rows' drags
         let mut picked: Option<std::rc::Rc<[Track]>> = None;
         for (i, t) in tracks.iter().enumerate() {
@@ -597,6 +674,7 @@ impl MarkifyApp {
                     artists: linked.ranges,
                     on_album: album_route(&t.album).filter(|_| matches!(style, Rows::List | Rows::Artist(_))).map(|r| Self::on_link(vec![r], cx)),
                 },
+                room,
             };
             let app = cx.entity().downgrade();
             let dragged: std::rc::Rc<[Track]> = if selected {
@@ -668,7 +746,7 @@ impl MarkifyApp {
         if !self.library.loaded {
             return self.render_home_loading();
         }
-        let header = vec![div().flex().items_center().h(px(TOP_ROW)).child(page_title("Home")).into_any_element()];
+        let header = vec![self.page_title_row("Home")];
         // Nothing came back: say why, or that there's nothing yet
         if self.library.is_blank() && self.library.recent.is_empty() {
             let body = match self.library.problem.clone() {
@@ -750,7 +828,18 @@ impl MarkifyApp {
     /// The header art's size: smaller when the page is narrow (a small
     /// window, or the queue open), so the title and facts keep room
     pub fn header_art(&self) -> f32 {
-        if self.content_width() < NARROW { 148. } else { HEADER }
+        self.header_shape().art
+    }
+
+    pub fn header_shape(&self) -> HeaderShape {
+        header_shape(self.content_width(), self.viewport.height.into(), hearth::zoom::zoom())
+    }
+
+    /// A page's title row ("Home", "Library"): zoomed in, it stops growing
+    /// at 8% of the window's height, like a collection's title
+    pub fn page_title_row(&self, title: &'static str) -> AnyElement {
+        let z = hearth::zoom::cap(hearth::zoom::zoom(), TOP_ROW, f32::from(self.viewport.height) * 0.08);
+        hearth::zoom::scoped(z, || div().flex().items_center().h(px(TOP_ROW)).child(page_title(title)).into_any_element())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -767,13 +856,13 @@ impl MarkifyApp {
         let playing_here = context.is_some() && self.now.context_uri == context;
         let is_playing = playing_here && self.now.playing;
         // One hero size (a step down in a narrow window); long titles wrap
-        // to two lines
-        let narrow = self.content_width() < NARROW;
-        let title_size = if narrow { 32. } else { 40. };
+        // to two lines. In a very narrow one the art stands above them.
+        let shape = self.header_shape();
         let head = div()
             .flex()
-            .items_end()
-            .gap(px(28.))
+            .when(shape.stacked, |d| d.flex_col().items_start())
+            .when(!shape.stacked, |d| d.items_end())
+            .gap(px(if shape.stacked { 16. } else { 28. }))
             .pb(px(4.))
             .child(art)
             .child(
@@ -782,6 +871,7 @@ impl MarkifyApp {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    .when(shape.stacked, |d| d.w_full())
                     // The facts line's baseline sits on the art's bottom edge
                     // (its 20 pt line box hangs ~4 pt below the baseline)
                     .mb(px(-4.))
@@ -797,8 +887,8 @@ impl MarkifyApp {
                     .child(
                         div()
                             .mt(px(6.))
-                            .text_size(px(title_size))
-                            .line_height(px(if narrow { 36. } else { 44. }))
+                            .text_size(px(shape.title))
+                            .line_height(px(shape.line))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(INK))
                             .line_clamp(2)
@@ -808,7 +898,7 @@ impl MarkifyApp {
                     .when_some(description.filter(|d| !d.is_empty()), |d, desc| {
                         d.child(div().mt(px(8.)).text_size(px(13.5)).line_height(px(20.)).text_color(c(DIM)).line_clamp(2).text_ellipsis().child(desc))
                     })
-                    .child(div().mt(px(10.)).h(px(20.)).min_w_0().flex().items_center().child(facts)),
+                    .child(div().mt(px(10.)).min_w_0().flex().items_center().child(facts)),
             );
         // An empty playlist has nothing to play or queue: the actions show
         // but don't answer
@@ -857,9 +947,17 @@ impl MarkifyApp {
 
     /// "Artist · 2019 · 12 songs, 47 min": the artist links to their page
     fn facts(&mut self, lead: Option<(String, Option<String>)>, rest: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
-        // One line: the lead (a long list of artists) gives way with an
-        // ellipsis, the counts after it never do
-        let mut line = div().flex().items_center().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(13.5)).text_color(c(DIM));
+        // A line: the lead (a long list of artists) gives way with an
+        // ellipsis, the counts after it never do. Where they don't fit
+        // beside it, the lead takes a line of its own and the facts follow
+        // on as many lines as they need.
+        let shrunk = |text: &str| if text.chars().count() > FACT_SHRINKS { fact_width(text).min(FACT_SHRUNK) } else { fact_width(text) };
+        let widths: Vec<f32> = rest.iter().map(|f| shrunk(f)).collect();
+        let lead_w = lead.as_ref().map(|(name, _)| fact_width(name).min(FACT_SHRUNK));
+        let (alone, lines) = fact_lines(lead_w, &widths, self.header_shape().text);
+        let new_line = || div().h(px(20.)).flex().items_center().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(13.5)).text_color(c(DIM));
+        let mut out: Vec<Div> = Vec::new();
+        let mut line = new_line();
         let mut first = true;
         if let Some((name, uri)) = lead {
             line = line.child(
@@ -877,8 +975,17 @@ impl MarkifyApp {
                     .child(name),
             );
             first = false;
+            if alone {
+                out.push(std::mem::replace(&mut line, new_line()));
+                first = true;
+            }
         }
-        for item in rest {
+        let starts: Vec<usize> = lines.iter().skip(1).filter_map(|l| l.first().copied()).collect();
+        for (i, item) in rest.into_iter().enumerate() {
+            if starts.contains(&i) {
+                out.push(std::mem::replace(&mut line, new_line()));
+                first = true;
+            }
             if !first {
                 line = line.child(div().flex_none().px(px(7.)).text_color(c(HINT)).child("·"));
             }
@@ -887,9 +994,13 @@ impl MarkifyApp {
             // ones (a year, the counts) never shrink: "4 hr 30…" says less
             // than the artist list losing a name
             let fact = div().child(item.clone());
-            line = line.child(if item.chars().count() > 24 { fact.flex_shrink(0.5).min_w_0().truncate() } else { fact.flex_none() });
+            line = line.child(if item.chars().count() > FACT_SHRINKS { fact.flex_shrink(0.5).min_w_0().truncate() } else { fact.flex_none() });
         }
-        line.into_any_element()
+        out.push(line);
+        if out.len() == 1 {
+            return out.remove(0).into_any_element();
+        }
+        div().flex().flex_col().min_w_0().children(out).into_any_element()
     }
 
     fn render_album(&mut self, album: Rc<Album>, cx: &mut Context<Self>) -> AnyElement {
@@ -1149,6 +1260,12 @@ impl MarkifyApp {
         // The play button's centre sits as far in from the right as the
         // picture's from the left
         let pad = 10.;
+        // A narrow page gives up the verbs' room, then the picture, so the
+        // words keep a row's room and the play button stays on the card
+        let around = 2. * pad + (LIKED_CARD_ART - LIKED_CARD_PLAY) / 2. + 16. + LIKED_CARD_PLAY;
+        let (picture_w, verbs_w) = (LIKED_CARD_ART + 16., ROW_VERBS_W + 10.);
+        let with_verbs = width - around - picture_w - verbs_w >= ROW_TEXT_MIN;
+        let with_picture = with_verbs || width - around - picture_w >= ROW_TEXT_MIN;
         div()
             .id("artist-liked-card")
             .relative()
@@ -1164,9 +1281,9 @@ impl MarkifyApp {
             .cursor_pointer()
             .group(CARD_GROUP)
             .children(probe)
-            .child(cover)
+            .when(with_picture, |d| d.child(cover))
             .child(text)
-            .child(div().flex().flex_none().items_center().gap(px(10.)).child(verbs).child(play))
+            .child(div().flex().flex_none().items_center().gap(px(10.)).when(with_verbs, |d| d.child(verbs)).child(play))
             .when(on, |d| d.child(cursor_ring(10.)))
             .on_drag(DraggedTracks(liked.into()), move |d: &DraggedTracks, _, _, cx| {
                 cx.new(|_| DragPreview { label: name.clone().into(), covers: vec![peek.clone()], count: d.0.len() })
@@ -1192,13 +1309,7 @@ impl MarkifyApp {
         let header = self.collection_header(art, "", &format!("Liked songs by {}", artist.name), facts, None, context, cx);
         self.plan_rows(tracks.len(), 48.);
         let rows = self.track_rows("artist-liked-track", &tracks, Rows::Artist(vec![artist.uri.clone()]), cx);
-        let footer = if tracks.is_empty() {
-            let hint = format!("Songs by {} you like in Spotify show up here.", artist.name);
-            vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child(hint).into_any_element()]
-        } else {
-            vec![]
-        };
-        self.page_frame("page-artist-liked", header, rows, footer, tint)
+        self.page_frame("page-artist-liked", header, rows, vec![], tint)
     }
 
     // Search
@@ -1368,7 +1479,7 @@ impl MarkifyApp {
                 }
                 let view = scroll.bounds();
                 // Clear of the top band (and the mini header) and the foot fade
-                let (top, bottom) = (view.top() + px(DRAG_BAND + PAGE_TOP + 40.), view.bottom() - px(32.));
+                let (top, bottom) = (view.top() + hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP + 40.), view.bottom() - px(32.));
                 let mut offset = scroll.offset();
                 if bounds.bottom() > bottom {
                     offset.y -= bounds.bottom() - bottom;
@@ -1625,6 +1736,46 @@ pub(crate) fn stale_empty_hint(why: &crate::session::Problem) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_header_is_as_drawn_at_100_percent() {
+        use super::{header_shape, HEADER};
+        let wide = header_shape(1088., 900., 1.0);
+        assert_eq!((wide.art, wide.title, wide.line, wide.stacked), (HEADER, 40., 44., false));
+        let narrow = header_shape(500., 600., 1.0);
+        assert_eq!((narrow.art, narrow.title, narrow.line, narrow.stacked), (148., 32., 36., false));
+    }
+
+    #[test]
+    fn zoomed_in_the_header_keeps_to_its_share_of_the_window() {
+        use super::header_shape;
+        for (w, h) in [(1440., 900.), (900., 1400.), (900., 600.)] {
+            for zoom in hearth::zoom::STEPS {
+                let content = crate::views::root::frame_layout(w, h, zoom, false).content;
+                let s = header_shape(content, h, zoom);
+                let at = format!("{w}×{h} at {zoom}");
+                // Art and title, in window points, within their share
+                assert!(s.art * zoom <= (h * 0.3).max(200.) + 0.5, "{at}: art {}", s.art);
+                assert!(s.title * zoom <= (h * 0.08).max(40.) + 0.01, "{at}: title {}", s.title);
+                // The art fits the page, and the title has room
+                assert!(s.art <= content && s.text >= 120., "{at}: {s:?} in {content}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_facts_line_never_starts_with_a_dot_or_cuts_a_count() {
+        use super::fact_lines;
+        // Room for everything: one line, lead first
+        assert_eq!(fact_lines(Some(80.), &[30., 120.], 400.), (false, vec![vec![0, 1]]));
+        // Not beside the lead: the lead alone, the counts under it
+        assert_eq!(fact_lines(Some(80.), &[30., 120.], 200.), (true, vec![vec![0, 1]]));
+        // Not even on a line of their own: one to a line, none cut
+        assert_eq!(fact_lines(Some(80.), &[30., 120.], 130.), (true, vec![vec![0], vec![1]]));
+        assert_eq!(fact_lines(None, &[30., 120., 40.], 160.), (false, vec![vec![0], vec![1], vec![2]]));
+        // No lead and nothing else
+        assert_eq!(fact_lines(Some(80.), &[], 40.), (false, vec![vec![]]));
+    }
+
     #[test]
     fn an_artists_liked_songs_context_is_theirs_alone() {
         use super::{liked_context, liked_context_artist};

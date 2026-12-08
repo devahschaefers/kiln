@@ -132,9 +132,19 @@ impl MarkifyApp {
         }
     }
 
+    /// The context menu, at a zoom that keeps all of it inside the window
+    /// (growing more slowly as it nears the window's height, so every step
+    /// of ⌘ + still shows; it scrolls only if the estimate falls short)
     pub fn render_context_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
-        let max_h = self.viewport.height - px(24.);
+        let tall: f32 = MENU_PAD + menu.entries.iter().map(|e| if matches!(e, MenuEntry::Separator) { MENU_DIVIDER } else { MENU_ITEM }).sum::<f32>();
+        let zoom = hearth::zoom::toward(hearth::zoom::chosen(), (f32::from(self.viewport.height) - 2. * MENU_MARGIN) / tall);
+        hearth::zoom::scoped(zoom, || self.render_context_menu_at(cx))
+    }
+
+    fn render_context_menu_at(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.context_menu.as_ref()?;
+        let max_h = self.viewport.height - gpui_kit::px(2. * MENU_MARGIN);
         let mut panel = context_menu(menu.position, max_h);
         let keyed = menu.selected;
         for (i, entry) in menu.entries.iter().enumerate() {
@@ -182,6 +192,14 @@ impl MarkifyApp {
         Some(panel.into_any_element())
     }
 }
+
+/// A menu's rows at 100%, a little generous: an item (13.5 pt type and 7
+/// above and below), a divider, the panel's padding and border; and how
+/// far it keeps from the window's edges, in window points
+const MENU_ITEM: f32 = 38.;
+const MENU_DIVIDER: f32 = 17.;
+const MENU_PAD: f32 = 18.;
+const MENU_MARGIN: f32 = 8.;
 
 /// What a drag of page rows looks like under the cursor
 pub struct DragPreview {

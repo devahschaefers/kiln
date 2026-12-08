@@ -58,6 +58,53 @@ pub struct TrackRow {
     pub marks: Marks,
     /// The artists and the album as links to their pages
     pub links: RowLinks,
+    /// How wide the row is, in zoomed points (`f32::INFINITY`: as wide as
+    /// it likes): a narrow one gives up columns ([`row_columns`])
+    pub room: f32,
+}
+
+/// A row's title and artists keep at least this much width: narrower, the
+/// row gives up its other columns first
+pub const ROW_TEXT_MIN: f32 = 120.;
+
+/// Which of a row's secondary columns it shows
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowColumns {
+    pub album: bool,
+    /// The room kept for the hover verbs
+    pub verbs: bool,
+    /// The duration, or a collection's count
+    pub trail: bool,
+}
+
+/// The space between a row's pieces, and the spacer that stands before a
+/// track row's trail
+pub const ROW_GAP: f32 = 14.;
+pub const ROW_SPACER: f32 = 10.;
+
+/// What a row `room` zoomed points wide shows, with `lead` before the text
+/// and a trail `trail` wide after it (the verbs' room and the duration or
+/// count): everything, where the title and artist still have
+/// [`ROW_TEXT_MIN`]; narrower, it gives up the album, then the verbs' room
+/// (they're in the row's menu and on the keys too), then the trail. A row
+/// with no album to show starts from the second; `spacer`: a spacer (and a
+/// gap) stands before its trail.
+pub fn row_columns(room: f32, lead: f32, trail: f32, album: bool, spacer: bool) -> RowColumns {
+    // With an album, it and the text share what's left; a spacer and a gap
+    // stand between them
+    let with_album = (room - lead - 4. * ROW_GAP - ROW_SPACER - trail) / 2.;
+    let without = room - lead - 2. * ROW_GAP - trail - if spacer { ROW_GAP + ROW_SPACER } else { 0. };
+    let verbs = ROW_VERBS_W + ROW_VERBS_GAP;
+    let fits = |text: f32| text >= ROW_TEXT_MIN;
+    if album && fits(with_album) {
+        RowColumns { album: true, verbs: true, trail: true }
+    } else if fits(without) {
+        RowColumns { album: false, verbs: true, trail: true }
+    } else if fits(without + verbs) {
+        RowColumns { album: false, verbs: false, trail: true }
+    } else {
+        RowColumns { album: false, verbs: false, trail: false }
+    }
 }
 
 /// Which of a row's names are links, and what following one does. A link
@@ -143,6 +190,13 @@ pub fn level_bars(animate: bool) -> AnyElement {
 pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
     let id: ElementId = id.into();
     let can_play = row.on_play.is_some();
+    let lead_w = match &row.lead {
+        Lead::Number(_) => 28.,
+        Lead::Art(..) => ROW_ART,
+    };
+    let had_album = row.album.is_some();
+    // (a row that never had an album keeps the spacer before its trail)
+    let shown = row_columns(row.room, lead_w, TRAIL_W, had_album, !had_album);
     let play_glyph = |size: f32| svg().path("icons/play-fill.svg").size(px(size)).text_color(c(INK));
     let lead_box = match row.lead {
         Lead::Number(n) => div()
@@ -258,18 +312,18 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
     let text = grow(div(), TITLE_PARTS).flex().flex_col().gap(px(2.)).child(title_line).when(!row.compact, |d| {
         d.child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).text_color(c(META)).child(artists_text(row.artists, artist_marks)))
     });
-    let has_actions = !row.hover_actions.is_empty();
+    let has_actions = !row.hover_actions.is_empty() && shown.verbs;
     // The verbs hold their place while hidden: hover changes no layout
     let trail = div()
         .flex_none()
-        .w(px(TRAIL_W))
+        .when(shown.verbs, |d| d.w(px(TRAIL_W)))
         .flex()
         .items_center()
         .justify_end()
         .gap(px(ROW_VERBS_GAP))
         .when(has_actions, |d| d.child(row_verbs().invisible().group_hover(ROW_GROUP, |s| s.visible()).children(row.hover_actions)))
         .child(div().text_size(px(13.5)).font_features(tabular()).text_color(c(QUIET)).child(fmt_duration(row.duration_ms)));
-    let album = row.album.map(|album| match on_album {
+    let album = row.album.filter(|_| shown.album).map(|album| match on_album {
         Some(on) => {
             let whole = std::iter::once(0..album.len()).collect();
             link_text((id.clone(), "album"), album).marks(album_marks).links(whole, on).into_any_element()
@@ -284,7 +338,7 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .h(px(if row.compact { 48. } else { TRACK_ROW }))
         .flex()
         .items_center()
-        .gap(px(14.))
+        .gap(px(ROW_GAP))
         .rounded(px(8.))
         .when(block && row.joined.0, |d| d.rounded_t(px(0.)))
         .when(block && row.joined.1, |d| d.rounded_b(px(0.)))
@@ -297,12 +351,12 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .when(!block && !row.cursor, |d| d.hover(|s| s.bg(veil(ROW))))
         .child(lead)
         .child(text)
-        .child(div().w(px(10.)).flex_none())
+        .when(shown.album || (!had_album && shown.trail), |d| d.child(div().w(px(ROW_SPACER)).flex_none()))
         .map(|d| match album {
             Some(album) => d.child(grow(div(), ALBUM_PARTS).truncate().text_size(px(13.5)).text_color(c(DIM)).child(album)),
             None => d,
         })
-        .child(trail)
+        .when(shown.trail, |d| d.child(trail))
 }
 
 /// "E" for explicit: a bare letter, no box
@@ -610,5 +664,40 @@ mod tests {
         assert_eq!(fmt_total(120 * 60_000), "2 hr");
         assert_eq!(fmt_count(1, "song", "songs"), "1 song");
         assert_eq!(fmt_count(12, "song", "songs"), "12 songs");
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn a_narrow_row_gives_up_album_then_verbs_then_duration() {
+        let all = RowColumns { album: true, verbs: true, trail: true };
+        // A playlist's rows at 100% in a laptop's window, and in an infinitely wide one
+        assert_eq!(row_columns(1088., ROW_ART, TRAIL_W, true, false), all);
+        assert_eq!(row_columns(f32::INFINITY, ROW_ART, TRAIL_W, true, false), all);
+        // An album's own rows have no album column, and keep the rest
+        assert_eq!(row_columns(1088., 28., TRAIL_W, false, true), RowColumns { album: false, ..all });
+        // Narrowing: the album goes first, then the verbs' room, then the duration
+        let mut last = all;
+        let mut seen = vec![all];
+        for room in (100..1088).rev().map(|r| r as f32) {
+            let now = row_columns(room, ROW_ART, TRAIL_W, true, false);
+            assert!(now.album <= last.album && now.verbs <= last.verbs && now.trail <= last.trail, "{room}: {now:?} after {last:?}");
+            if now != last {
+                seen.push(now);
+            }
+            last = now;
+        }
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        // The title and artist keep their room until nothing else is left to give
+        let text = |room: f32| {
+            let s = row_columns(room, ROW_ART, TRAIL_W, true, false);
+            room - ROW_ART - 14. - if s.trail { 14. + if s.verbs { TRAIL_W } else { TRAIL_W - ROW_VERBS_W - ROW_VERBS_GAP } } else { 0. }
+        };
+        for room in [163., 248., 300., 400., 500.] {
+            assert!(text(room) >= ROW_TEXT_MIN.min(room - ROW_ART - 14.), "{room}: {}", text(room));
+        }
     }
 }
