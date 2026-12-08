@@ -146,7 +146,7 @@ impl Doc {
             return None;
         }
         let b = self.b;
-        match unsafe { b.FPDFAction_GetType(action) } as u64 {
+        match unsafe { b.FPDFAction_GetType(action) } {
             PDFACTION_GOTO => self.dest(unsafe { b.FPDFAction_GetDest(self.doc, action) }).map(LinkTarget::Page),
             PDFACTION_URI => {
                 let n = unsafe { b.FPDFAction_GetURIPath(self.doc, action, std::ptr::null_mut(), 0) } as usize;
@@ -165,12 +165,12 @@ impl Doc {
     fn title(&self, bm: FPDF_BOOKMARK) -> String {
         let b = self.b;
         let n = unsafe { b.FPDFBookmark_GetTitle(bm, std::ptr::null_mut(), 0) } as usize;
-        if n < 2 || n > 64 << 10 {
+        if !(2..=64 << 10).contains(&n) {
             return String::new();
         }
         let mut buf = vec![0u8; n];
         unsafe { b.FPDFBookmark_GetTitle(bm, buf.as_mut_ptr().cast(), n as _) };
-        let units: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+        let units: Vec<u16> = buf.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|u| *u != 0).collect();
         // Titles often carry line breaks and runs of spaces from how they were typed
         String::from_utf16_lossy(&units).split_whitespace().collect::<Vec<_>>().join(" ")
     }
@@ -296,7 +296,7 @@ impl PdfDocument for Doc {
                 w.stack.push((child, level + 1));
             }
             n += 1;
-            if n % 16 == 0 && std::time::Instant::now() >= until && !w.stack.is_empty() {
+            if n.is_multiple_of(16) && std::time::Instant::now() >= until && !w.stack.is_empty() {
                 self.walk = Some(w);
                 return None;
             }
