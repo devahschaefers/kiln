@@ -302,8 +302,9 @@ struct Line {
 fn line_of(rs: &[usize], runs: &[Run], gs: &[Glyph]) -> Line {
     let mut r = runs[rs[0]].r;
     let mut band = 0f32;
-    // (glyphs, x0, x1, y middle)
-    let mut words: Vec<(Vec<usize>, f32, f32, f32)> = Vec::new();
+    // A word: its glyphs, x0, x1 and y middle
+    type Word = (Vec<usize>, f32, f32, f32);
+    let mut words: Vec<Word> = Vec::new();
     for &ri in rs {
         let run = &runs[ri];
         r = union(r, run.r);
@@ -330,7 +331,7 @@ fn line_of(rs: &[usize], runs: &[Run], gs: &[Glyph]) -> Line {
         flush(&mut word);
     }
     words.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let mut clusters: Vec<Vec<(Vec<usize>, f32, f32, f32)>> = Vec::new();
+    let mut clusters: Vec<Vec<Word>> = Vec::new();
     for w in words {
         let stacked = clusters.last().is_some_and(|c| {
             c.iter().any(|m| m.2.min(w.2) - m.1.max(w.1) > 0.5 * (m.2 - m.1).min(w.2 - w.1).max(0.1))
