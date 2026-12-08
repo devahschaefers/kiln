@@ -23,10 +23,13 @@
 # Flings step the scroll once per frame (as a trackpad does) and stop dead; gaps are measured
 # between the fling's own frames only.
 #
-#   script/bench-scroll [scenario…]      default: all seven
+#   motion  paper.pdf: M5's animations (zoom steps and fits, glides near and far and back,
+#           single-page turns), each timed from the action until it and its crossfades end
+#
+#   script/bench-scroll [scenario…]      default: all eight
 source "$(dirname "$0")/common.sh"
 SCENARIOS=("$@")
-[[ ${#SCENARIOS[@]} -gt 0 ]] || SCENARIOS=(warm long zoomed pinch early sidebar ask)
+[[ ${#SCENARIOS[@]} -gt 0 ]] || SCENARIOS=(warm long zoomed pinch early sidebar ask motion)
 build
 display
 OUT=$WORK/out.jsonl
@@ -39,8 +42,8 @@ scenario() { # scenario <name> <file> <steps>
     run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$part" FOLIO_OPEN="$steps" -- "$file"
     focus_window "$APP_PID"
     wait "$APP_PID" 2>/dev/null || true
-    grep -q '"kind":"\(fling\|pinch\|slide\)"' "$part" || { tail -30 "$WORK/$name.log" >&2; exit 6; }
-    sed "s/^{/{\"scenario\":\"$name\",/" "$part" | grep -E '"kind":"(fling|pinch|slide|ask)"' | tee -a "$OUT"
+    grep -q '"kind":"\(fling\|pinch\|slide\|motion\)"' "$part" || { tail -30 "$WORK/$name.log" >&2; exit 6; }
+    sed "s/^{/{\"scenario\":\"$name\",/" "$part" | grep -E '"kind":"(fling|pinch|slide|ask|motion)"' | tee -a "$OUT"
 }
 
 ask_scenario() { # flings while an answer streams: a mock server, a launch to connect, then the bench
@@ -73,6 +76,10 @@ for s in "${SCENARIOS[@]}"; do
             scenario early "$CORPUS/huge.pdf" "sharp,fling:20000:2,wait:300,quit"
             scenario early-outline "$CORPUS/huge.pdf" "panel:outline!,sharp,fling:20000:3,wait:300,quit" ;;
         ask) ask_scenario ;;
+        # M5's animations: zoom steps and fits (animated), glides to a page near and far (and
+        # back), single-page turns; every one ends with its crossfades
+        motion) scenario motion "$CORPUS/paper.pdf" \
+            "sharp,wait:300,motion:zoomin,motion:zoomin,motion:zoomout,motion:fitpage,motion:fitwidth,motion:travel:9,motion:travel:60,motion:back,motion:back,paged,sharp,motion:turn,motion:turn,motion:turn,quit" ;;
         pinch) scenario pinch "$CORPUS/huge.pdf" "sharp,at:0.4,sharp,wait:300,pinch:2.5:500,wait:200,pinch:0.4:500,quit" ;;
         *) say "unknown scenario $s"; exit 2 ;;
     esac

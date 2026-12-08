@@ -97,3 +97,31 @@ crisp (pages map 1:1 to device pixels).
 
 Every existing check and bench stays green, with zero dropped frames. Screenshots go in
 `docs/shots/m5/`, with a before/after set for the biggest changes.
+
+## What was delivered
+
+Against the plan above (details and reasons in DECISIONS.md, "M5: delight"; pictures in
+`shots/m5/`, with `shots/m5/before/` for the biggest changes):
+
+1. **Reading modes**: all of it. Continuous and single page; two pages and two pages with a
+   cover, meeting at a spine; rotate left/right; presentation (full screen, black surround,
+   keys and clicks turn, auto-hiding controls); the scrubber with the hovered page's preview
+   (fetched even for a page thousands away); the View menu with keys; remembered per document.
+2. **Motion**: all of it. Crossfade (140 ms), animated zoom (190 ms, log-space, exact end),
+   glides for links, outline, find, history and Go to Page (with a cut for long jumps), the page
+   indicator, scrollbar and zoom pill fading, page-turn slides; Reduce motion in Settings and
+   `FOLIO_REDUCE_MOTION`. Panels already slid (M2).
+3. **Visual system**: the toolbar with the document's own title, grouped and adaptive;
+   tooltips with platform keys on every control; pressed and keyboard-focus states; a dark-mode
+   page edge. *Not done*: a full spacing/type token table in `theme.rs` (sizes are still
+   literals at each call site, though they follow the 4/8/12/16 and 11/12/13/15/19 steps).
+4. **Start screen**: the drop card with the app's mark that lights up on drag, the recents bug
+   fixed (every card has its first page), the key beside the button. *Not done*: a fuller
+   keyboard-hints row.
+5. **Small things**: Open Recent, window size and place remembered, keyboard scrolling (already
+   smooth), drop highlight over a document, Save a Copy, Copy Page as Image, a reading-width cap
+   (Fit Width ≤ 250%) and a compact toolbar. *Print*: not possible with GPUI on Linux without a
+   toolkit; written down why.
+6. **Accessibility**: Tab reaches every toolbar control with a visible ring, Enter/Space press
+   it, Esc returns to the pages; contrast is a test in all three looks and the two secondary
+   inks were darkened to pass AA.

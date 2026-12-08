@@ -879,7 +879,7 @@ impl FolioApp {
         self.schedule_hide(cx);
     }
 
-    fn go_back(&mut self, back: bool, cx: &mut Context<Self>) {
+    pub(crate) fn go_back(&mut self, back: bool, cx: &mut Context<Self>) {
         self.with_viewer(cx, |v| {
             v.go_back(back);
         });

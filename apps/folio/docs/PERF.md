@@ -127,6 +127,48 @@ trackpad pinch reports its end, which ends that wait at once.
 Scale 2 on Xvfb drops frames during flings because the X server's software present of a 4 MP
 frame takes longer than a frame (CPU per frame stays ~1 ms); see DECISIONS.md.
 
+## M5: motion and the new modes (bench-scroll motion; release, scale 1, nvidia)
+
+Each of M5's animations is timed from the action until it has stopped and its crossfades are
+done; gaps count only frames drawn while something moved. Eight runs of the scenario:
+
+| motion (paper.pdf) | ms to still | frames | dropped | gap p95 / max ms |
+|---|---|---|---|---|
+| zoom step in / out (190 ms, log-space) | 410–420 | 14–18 | 0 | 16.2–16.4 / ≤ 16.4 |
+| Fit Page, Fit Width (animated) | 400–420 | 13–15 | 0 | 16.3–17.1 / ≤ 17.1 |
+| glide to page 9 (near) | 640 | 27 | 0 | 16.2 / 16.3 |
+| glide to page 60 (far: cut, then glide) | 640 | 27 | 0 | 16.1 / 16.2 |
+| Back, twice (glides) | 640 | 27 | 0 | 16.2 / 16.4 |
+| single-page turn (slide + crossfade) | 375–383 | 11–22 | 0 (7 runs), 2 (1 run, the third turn) | 16.3 / 17.6 (47.7 in that run) |
+
+"ms to still" includes the 140 ms crossfade and 60 ms of margin after the last movement. The
+one run with drops is written down rather than explained away: a 48 ms frame as the third turn's
+page arrived sharp. It didn't recur in seven runs since.
+
+The M4 scenarios were run again with all of M5 in (the crossfade layers, the page indicator, the
+scrubber, the toolbar):
+- warm, long, zoomed, early and early-outline: 0 dropped, 0 blank. Same as M4.
+- sidebar and ask: 0 dropped. In the full run they dropped 4+4 and 6 in the 150,000 px/s
+  flings, but another agent's `cargo clippy --workspace` was running (load average ~6). Run
+  again on a quieter machine: 0 and 0, one blank frame in the Ask fling, as in M4.
+- pinch: 0.4× over 500 ms drops 1, exactly as in M4 (2.5×: 0).
+
+Open (bench-open, same machine, load average ~4), cold / of it window / warm in ms:
+
+| file | cold | GPUI window | warm |
+|---|---|---|---|
+| spec.pdf | 341 | 319 | 82 |
+| paper.pdf | 319 | 301 | 85 |
+| images.pdf | 342 | 318 | 62 |
+| map.pdf | 894 | 333 | 783 |
+| huge.pdf | 329 | 303 | 166 |
+| scan.pdf | 346 | 323 | 294 |
+
+Folio's own share of a cold open (cold minus the window) is 19–26 ms, as in M2. That includes
+reading the document's title from its metadata. Warm opens are within M2's run-to-run spread,
+except scan.pdf (294 vs 247): its first page is a JPEG 2000 decode whose time swings with the
+machine's load. bench-find and bench-engine are unchanged.
+
 ## Find (bench-find; 3 runs, release, scale 1, nvidia)
 
 The index reads each page's text in two workers (a page after each render, and freely when

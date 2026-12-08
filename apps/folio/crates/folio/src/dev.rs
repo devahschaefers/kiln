@@ -319,6 +319,10 @@ impl FolioApp {
                         slide(&this, cx, arg).await;
                         Ok(())
                     }
+                    "motion" => {
+                        motion(&this, cx, arg).await;
+                        Ok(())
+                    }
                     "night" => this.update(cx, |this, cx| this.toggle_night(cx)),
                     // The side panel's scrollbar showing, as on hover (renders have no pointer)
                     "bars" => this.update(cx, |this, cx| {
@@ -948,6 +952,74 @@ async fn slide(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
             g.max,
             p.blank_frames - blank0,
             settle.unwrap_or(-1.)
+        ));
+    });
+}
+
+/// One of M5's animations, timed: `motion:zoomin|zoomout|fitpage|fitwidth|travel:<page>|turn|
+/// back`. Frames are counted from the action until it has stopped moving and its fades are
+/// done (FADE after the last movement), then a `kind: "motion"` line.
+async fn motion(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &str) {
+    let what = arg.to_string();
+    let Ok((frames0, dropped0, blank0)) = this.update(cx, |this, cx| {
+        let p = this.perf.borrow();
+        let base = (p.frames.frames_total, p.frames.dropped_total, p.blank_frames);
+        drop(p);
+        let (name, n) = what.split_once(':').unwrap_or((what.as_str(), ""));
+        match name {
+            "zoomin" | "zoomout" => this.with_viewer(cx, |v| v.zoom_step(name == "zoomin")),
+            "fitpage" => this.with_viewer(cx, |v| v.set_mode(crate::viewer::ZoomMode::FitPage)),
+            "fitwidth" => this.with_viewer(cx, |v| v.set_mode(crate::viewer::ZoomMode::FitWidth)),
+            "travel" => {
+                let page = n.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                this.with_viewer(cx, |v| v.go_to_page_remembering(page));
+            }
+            "turn" => this.step_page(1, cx),
+            "back" => this.go_back(true, cx),
+            _ => log::warn!("dev: no motion {what}"),
+        }
+        cx.notify();
+        base
+    }) else {
+        return;
+    };
+    let t0 = Instant::now();
+    let mut still_since: Option<Instant> = None;
+    let mut gaps: Vec<f32> = Vec::new();
+    let mut seen = frames0;
+    while t0.elapsed() < Duration::from_secs(5) {
+        cx.background_executor().timer(Duration::from_millis(8)).await;
+        let Ok(moving) = this.update(cx, |this, _| {
+            let p = this.perf.borrow();
+            let total = p.frames.frames_total;
+            if total > seen {
+                let g = p.frames.recent();
+                let new = ((total - seen) as usize).min(g.len());
+                // Only frames drawn while something moved (not the idle wait after)
+                gaps.extend(g[g.len() - new..].iter().filter(|(_, animating)| *animating).map(|(gap, _)| *gap));
+                seen = total;
+            }
+            this.viewer.as_ref().is_some_and(|v| v.animating())
+        }) else {
+            return;
+        };
+        if moving {
+            still_since = None;
+        } else if still_since.get_or_insert_with(Instant::now).elapsed() > crate::viewer::FADE + Duration::from_millis(60) {
+            break;
+        }
+    }
+    let ms = t0.elapsed().as_secs_f64() * 1000.;
+    let _ = this.update(cx, |this, _| {
+        let p = this.perf.borrow();
+        let g = folio_core::perf::summarize(&gaps);
+        bench_line(format!(
+            "{{\"kind\":\"motion\",\"what\":{arg:?},\"ms\":{ms:.0},\"frames\":{},\"dropped\":{},\"gap_p95\":{:.2},\"gap_max\":{:.2},\"blank_frames\":{}}}",
+            p.frames.frames_total - frames0,
+            p.frames.dropped_total - dropped0,
+            g.p95,
+            g.max,
+            p.blank_frames - blank0,
         ));
     });
 }

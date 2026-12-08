@@ -5,6 +5,7 @@
 #
 #   script/shots [m1|m2|m3|m4] [out dir]       default m1, docs/shots/<set>
 #   ONLY=scan,zoomed-tiles script/shots m1  just those
+#   PNG8=1 script/shots looks docs/shots/m5   256-colour PNGs (M5's sets: looks, then modes)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 APP_DIR=$(cd "$HERE/.." && pwd)
@@ -21,12 +22,15 @@ shot() { # shot <name> <steps> [VAR=value…]
     local name=$1 steps=$2; shift 2
     [[ -z ${ONLY:-} || ,$ONLY, == *,$name,* ]] || return 0
     "$RENDER" folio "$WT" "$steps" "$OUT/$name.full.png" FOLIO_SIZE=1000x1100 "$@"
+    # PNG8=1: 256 colours, a quarter of the bytes (for big sets; text stays clean)
+    local small=() to="$OUT/$name.png"
+    [[ ${PNG8:-} ]] && small=(-colors 256) && to="PNG8:$OUT/$name.png"
     if [[ ${FULL:-} ]]; then
         # As rendered (at RENDER_SCALE: 2 for HiDPI crispness, 1 for a plain screen)
-        convert "$OUT/$name.full.png" -strip -define png:compression-level=9 "$OUT/$name.png"
+        convert "$OUT/$name.full.png" -strip "${small[@]}" -define png:compression-level=9 "$to"
     else
         # Half size (the render is at 2x)
-        convert "$OUT/$name.full.png" -resize 50% -strip -define png:compression-level=9 "$OUT/$name.png"
+        convert "$OUT/$name.full.png" -resize 50% -strip "${small[@]}" -define png:compression-level=9 "$to"
     fi
     rm -f "$OUT/$name.full.png"
 }
