@@ -7,7 +7,7 @@ use crate::panels::{Panel, Sidebar};
 use crate::theme::{self, alpha};
 use crate::view::{keys, tip};
 use crate::viewer::{PageDraw, Viewer, ZoomMode};
-use folio_core::store::{Bookmark, DocKey, DocState, Thumb};
+use folio_core::store::{Bookmark, DocKey, DocState, Recent, Thumb};
 use folio_core::store_thread::{Cmd, Reply, StoreThread, QUIT_FLUSH};
 use folio_engine::{Event, Link, LinkTarget, OpenError};
 use futures::channel::mpsc::UnboundedReceiver;
@@ -34,10 +34,19 @@ const LINE: f64 = 48.;
 /// Arrow keys scroll this far
 const ARROW: f64 = 64.;
 
+/// File ▸ Open Recent's `index`th document
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = folio, no_json)]
+pub struct OpenRecent {
+    pub index: usize,
+}
+
 actions!(
     folio,
     [
         Open,
+        SaveCopy,
+        CopyPageImage,
         FocusNextControl,
         FocusPrevControl,
         CloseDocument,
@@ -112,6 +121,8 @@ fn bindings() -> Vec<KeyBinding> {
     let d = Some(DOC_KEYS);
     vec![
         binding("secondary-o", Open, None),
+        binding("secondary-shift-s", SaveCopy, k),
+        binding("secondary-shift-c", CopyPageImage, d),
         binding("tab", FocusNextControl, None),
         binding("shift-tab", FocusPrevControl, None),
         binding("secondary-w", CloseDocument, k),
@@ -232,12 +243,26 @@ mod key_tests {
 }
 
 /// The menu bar (macOS shows it; elsewhere the keys are the same)
-pub fn menus() -> Vec<Menu> {
+/// The menus; File ▸ Open Recent lists `recent` (file names; the newest first)
+pub fn menus(recent: &[String]) -> Vec<Menu> {
+    let mut open_recent: Vec<MenuItem> =
+        recent.iter().enumerate().map(|(index, name)| MenuItem::action(name.clone(), OpenRecent { index })).collect();
+    if open_recent.is_empty() {
+        open_recent.push(MenuItem::action("No Recent Documents", OpenRecent { index: usize::MAX }).disabled(true));
+    }
     vec![
         kiln_ui::shell::app_menu("Folio", vec![MenuItem::action("Settings…", OpenSettings), MenuItem::separator()]),
-        Menu::new("File").items(vec![MenuItem::action("Open…", Open), MenuItem::separator(), MenuItem::action("Close", CloseDocument)]),
+        Menu::new("File").items(vec![
+            MenuItem::action("Open…", Open),
+            MenuItem::submenu(Menu::new("Open Recent").items(open_recent)),
+            MenuItem::separator(),
+            MenuItem::action("Save a Copy…", SaveCopy),
+            MenuItem::separator(),
+            MenuItem::action("Close", CloseDocument),
+        ]),
         Menu::new("Edit").items(vec![
             MenuItem::action("Copy", Copy),
+            MenuItem::action("Copy Page as Image", CopyPageImage),
             MenuItem::action("Select All", SelectAll),
             MenuItem::separator(),
             MenuItem::action("Find…", Find),
@@ -348,12 +373,16 @@ pub struct FolioApp {
     pages_origin: Rc<Cell<(f32, f32)>>,
     /// The start screen's recent documents
     recents: Vec<RecentCard>,
+    /// File ▸ Open Recent's documents (those still there), newest first
+    recent_paths: Vec<PathBuf>,
     /// Presentation, while it's on: what it changed
     pub present: Option<crate::view::Present>,
     /// The View menu, open at this point of the window
     pub view_menu: Option<Point<Pixels>>,
     /// What the window's title was last set to
     win_title: SharedString,
+    /// Where the window is (when it last moved or changed size)
+    win_bounds: Option<WindowBounds>,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -425,11 +454,15 @@ impl FolioApp {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         follow_appearance(false, cx);
-        let subs = vec![cx.observe_window_appearance(window, |this, _, cx| {
-            if follow_appearance(this.night, cx) {
-                cx.notify();
-            }
-        })];
+        let subs = vec![
+            cx.observe_window_appearance(window, |this, _, cx| {
+                if follow_appearance(this.night, cx) {
+                    cx.notify();
+                }
+            }),
+            // Kept at quit, for the next launch (`place`)
+            cx.observe_window_bounds(window, |this, window, _| this.win_bounds = Some(window.window_bounds())),
+        ];
         let mut tasks = Vec::new();
         // What the workers have already said (the first file was opened while the window was
         // being made) goes into the first frame
@@ -502,6 +535,9 @@ impl FolioApp {
         let subs = {
             let mut subs = subs;
             subs.push(cx.on_app_quit(|this, _| {
+                if let Some(b) = this.win_bounds {
+                    crate::place::remember(b);
+                }
                 this.save_place();
                 this.save_thumb(true);
                 // A locked store mustn't hold up quitting: what isn't written by then is lost
@@ -548,10 +584,12 @@ impl FolioApp {
             find: None,
             pages_origin: Rc::new(Cell::new((0., 0.))),
             recents: Vec::new(),
+            recent_paths: Vec::new(),
             _tasks: tasks,
             present: None,
             view_menu: None,
             win_title: SharedString::default(),
+            win_bounds: None,
             _subs: subs,
         };
         if app.viewer.is_none() {
@@ -631,6 +669,8 @@ impl FolioApp {
                 }
                 self.doc_key = Some(key);
                 self.bookmarks = bookmarks;
+                // It's the newest now: File ▸ Open Recent shows it first
+                self.store.send(Cmd::Recents { limit: 8 });
                 self.thumb_saved = has_thumb;
                 if let Some(st) = state {
                     let v = self.viewer.as_mut().expect("checked");
@@ -650,6 +690,11 @@ impl FolioApp {
                 crate::trace(format_args!("store answered for the document"));
             }
             Reply::Recents(list) => {
+                // File ▸ Open Recent follows the list
+                let here: Vec<&Recent> = list.iter().filter(|(_, here)| *here).map(|(r, _)| r).collect();
+                self.recent_paths = here.iter().map(|r| r.path.clone()).collect();
+                let names: Vec<String> = here.iter().map(|r| r.title.clone()).collect();
+                cx.set_menus(menus(&names));
                 if self.viewer.is_some() {
                     return;
                 }
@@ -920,6 +965,54 @@ impl FolioApp {
                     this.update_in(cx, |this, window, cx| this.open_path(p, Instant::now(), window, cx)).ok();
                 }
             }
+        })
+        .detach();
+    }
+
+    /// File ▸ Save a Copy…: the PDF as it is, somewhere else (Folio never changes the file)
+    fn save_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
+        let from = v.path.clone();
+        let dir = from.parent().map(Path::to_path_buf).unwrap_or_default();
+        let stem = from.file_stem().map_or("Document".into(), |s| s.to_string_lossy().into_owned());
+        let rx = cx.prompt_for_new_path(&dir, Some(&format!("{stem} copy.pdf")));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(to))) = rx.await else { return };
+            let job = {
+                let (from, to) = (from.clone(), to.clone());
+                cx.background_executor().spawn(async move { copy_file(&from, &to) })
+            };
+            let r = job.await;
+            this.update(cx, |this, cx| match r {
+                Ok(()) => this.notice("Copy saved", cx),
+                Err(e) => this.tell(format!("Folio couldn't save the copy: {e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Edit ▸ Copy Page as Image: the page the reader is on, as sharp as it's shown, as a PNG
+    pub fn copy_page_image(&mut self, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
+        let page = v.current_page();
+        let Some(pic) = v.sharp_pic(page).or_else(|| v.preview(page)) else {
+            self.notice("The page isn't drawn yet", cx);
+            return;
+        };
+        let (img, w, h) = (pic.img.clone(), pic.w, pic.h);
+        let Some(bgra) = img.as_bytes(0).map(<[u8]>::to_vec) else { return };
+        let job = cx.background_executor().spawn(async move { page_png(bgra, w, h) });
+        cx.spawn(async move |this, cx| {
+            let png = job.await;
+            this.update(cx, |this, cx| match png {
+                Some(bytes) => {
+                    cx.write_to_clipboard(ClipboardItem::new_image(&gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes)));
+                    this.notice("Page copied as an image", cx);
+                }
+                None => this.notice("Couldn't copy the page", cx),
+            })
+            .ok();
         })
         .detach();
     }
@@ -2000,6 +2093,25 @@ fn fade_out(until: Option<Instant>, now: Instant, window: &mut Window) -> f32 {
 }
 
 /// A key, drawn as a keycap
+/// Copy a file, never onto itself
+fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::canonicalize(to).ok().as_deref() == Some(from) {
+        return Err(std::io::Error::other("that's the file itself"));
+    }
+    std::fs::copy(from, to).map(|_| ())
+}
+
+/// A page's picture (BGRA, as drawn) as PNG bytes
+fn page_png(mut bgra: Vec<u8>, w: u32, h: u32) -> Option<Vec<u8>> {
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let rgba = image::RgbaImage::from_raw(w, h, bgra)?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    rgba.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
 /// Over an open document while a file is dragged across the window
 fn drop_overlay() -> Div {
     div()
@@ -2322,6 +2434,13 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &Presentation, window, cx| this.toggle_present(window, cx)))
+            .on_action(cx.listener(|this, a: &OpenRecent, window, cx| {
+                if let Some(p) = this.recent_paths.get(a.index).cloned() {
+                    this.open_path(p, Instant::now(), window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SaveCopy, window, cx| this.save_copy(window, cx)))
+            .on_action(cx.listener(|this, _: &CopyPageImage, _, cx| this.copy_page_image(cx)))
             .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevControl, window, cx| window.focus_prev(cx))
             .on_mouse_down(

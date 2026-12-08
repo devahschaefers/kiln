@@ -26,6 +26,7 @@ mod settings;
 mod text;
 mod theme;
 mod view;
+mod place;
 mod viewer;
 
 use app::{FolioApp, OpenRequest};
@@ -160,21 +161,29 @@ fn main() {
         }
         app::bind_keys(cx);
         shell::bind_app_menu_actions(cx);
-        cx.set_menus(app::menus());
+        cx.set_menus(app::menus(&[]));
         shell::quit_when_last_window_closes(cx);
 
         trace(format_args!("keys and menus"));
         let (w, h) = window_size();
         let mut parts = Some((engine, ev_rx, ho_rx, first, store));
-        WindowSpec::new("Folio", size(px(w), px(h)), size(px(520.), px(380.)))
+        let min = size(px(520.), px(380.));
+        let spec = WindowSpec::new("Folio", size(px(w), px(h)), min)
             .transparent_titlebar(Some(point(px(16.), px(16.))))
-            .kind(if dev::requested() { WindowKind::PopUp } else { WindowKind::Normal })
-            .open(cx, |window, cx| {
-                trace(format_args!("window open"));
-                let _ = WINDOW_MS.set(t0.elapsed().as_secs_f64() * 1000.);
-                let (engine, ev_rx, ho_rx, first, store) = parts.take().expect("one window");
-                cx.new(|cx| FolioApp::new(engine, ev_rx, ho_rx, first, store, window, cx))
-            });
+            .kind(if dev::requested() { WindowKind::PopUp } else { WindowKind::Normal });
+        let mut options = spec.options(cx);
+        // Where the reader left it last time
+        if let Some(b) = place::remembered(min, cx) {
+            options.window_bounds = Some(b);
+        }
+        gpui_kit::open_window(options, cx, |window, cx| {
+            trace(format_args!("window open"));
+            let _ = WINDOW_MS.set(t0.elapsed().as_secs_f64() * 1000.);
+            let (engine, ev_rx, ho_rx, first, store) = parts.take().expect("one window");
+            cx.new(|cx| FolioApp::new(engine, ev_rx, ho_rx, first, store, window, cx))
+        })
+        .expect("open window");
+        cx.activate(true);
     });
 }
 
