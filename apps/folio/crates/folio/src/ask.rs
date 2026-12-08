@@ -28,6 +28,14 @@ use std::time::{Duration, Instant};
 /// The panel's width, unzoomed points
 pub const PANEL_W: f32 = 384.;
 /// The pill shows once a selection has been still this long
+/// The Ask pill's forms: with its word, a shorter one, a round button (the word in its tooltip)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PillKind {
+    Wide,
+    Short,
+    Round,
+}
+
 const PILL_DELAY: Duration = Duration::from_millis(320);
 const PILL_FADE: Duration = Duration::from_millis(140);
 /// A cited passage glows this long
@@ -802,11 +810,9 @@ impl FolioApp {
         }
     }
 
-    /// The small "Ask" pill at the selection's end, once it has settled
-    pub fn ask_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let since = self.ai.settled?;
-        let age = since.elapsed();
-        if age < PILL_DELAY || self.text.drag.is_some() || self.text.menu.is_some() || self.ai.panel.pending.is_some() && self.ai.panel.open {
+    /// Where the Ask pill goes (canvas left and top) and in which form; None when it doesn't show
+    pub fn pill_place(&self) -> Option<(f64, f64, PillKind)> {
+        if self.text.drag.is_some() || self.text.menu.is_some() || self.ai.panel.pending.is_some() && self.ai.panel.open {
             return None;
         }
         let sel = self.text.sel.filter(|s| !s.is_empty())?;
@@ -831,29 +837,73 @@ impl FolioApp {
         let (first, last) = (canvas(*rects.first()?), canvas(*rects.last()?));
         let wide = f64::from(f32::from(zpx(64.)));
         let h = f64::from(f32::from(zpx(26.)));
+        let (short_w, short_h) = (f64::from(f32::from(zpx(50.))), f64::from(f32::from(zpx(22.))));
         // Somewhere it covers no text (VERIFY-M4: it sat on the next line's words): the pill past
-        // the end of the selection's last line, just below the selection, or above it; else, as
-        // a round button without its word, in the margin beside the last line
+        // the end of the selection's last line, just below the selection, or above it; then a
+        // shorter pill beside the line, in the page's margin or the column gap, or in the gap
+        // between the lines; else, as a round button (its tooltip says "Ask"), in the margin
+        // (VERIFY-M4b: the round button came too often, so "Ask" was rarely seen)
         let lines: Vec<[f64; 4]> = t.lines.iter().map(|l| canvas(l.r)).collect();
-        let free = |l: f64, tp: f64, w: f64| {
-            l >= 4. && l + w <= v.view_w - 18. && tp >= 4. && tp + h <= v.view_h - 4. && !lines.iter().any(|c| c[0] < l + w + 3. && c[2] > l - 3. && c[1] < tp + h + 1. && c[3] > tp - 1.)
+        // A line's box runs from its ascenders to its descenders; in the gap between lines the
+        // short pill may overlap an eighth of it at the top and bottom, where only the tallest
+        // letters and the descenders reach
+        let free = |l: f64, tp: f64, w: f64, hh: f64, slack: f64| {
+            l >= 4.
+                && l + w <= v.view_w - 18.
+                && tp >= 4.
+                && tp + hh <= v.view_h - 4.
+                && !lines.iter().any(|c| {
+                    let inset = (c[3] - c[1]) * slack;
+                    c[0] < l + w + 3. && c[2] > l - 3. && c[1] + inset < tp + hh + 1. && c[3] - inset > tp - 1.
+                })
         };
         let line = t.lines.iter().find(|l| (l.start as usize) < e && e <= l.end as usize).map_or(last, |l| canvas(l.r));
-        let mid = (last[1] + last[3]) / 2. - h / 2.;
-        let (left, top, w) = [
-            (line[2] + 8., mid, wide),
-            (last[2] - wide, last[3] + 4., wide),
-            (last[2] + 8., mid, wide),
-            (first[0], first[1] - h - 4., wide),
-            (line[0] - h - 8., mid, h),
-            (line[2] + 6., mid, h),
-            (pr.x + pr.w + 6., mid, h),
-            (pr.x - h - 6., mid, h),
+        let mid = |hh: f64| (line[1] + line[3]) / 2. - hh / 2.;
+        // The gap under the selection's last line, between it and the next line down
+        let below = lines.iter().filter(|c| c[1] >= line[3] - 1. && c[0] < line[2] && c[2] > line[0]).map(|c| c[1]).fold(f64::INFINITY, f64::min);
+        let gap = if below.is_finite() { (line[3] + below) / 2. - short_h / 2. } else { line[3] + 3. };
+        let (left, top, kind) = [
+            (line[2] + 8., mid(h), PillKind::Wide, 0.),
+            (last[2] - wide, last[3] + 4., PillKind::Wide, 0.),
+            (first[0], first[1] - h - 4., PillKind::Wide, 0.),
+            (line[2] + 6., mid(short_h), PillKind::Short, 0.),
+            (line[0] - short_w - 6., mid(short_h), PillKind::Short, 0.),
+            (pr.x + pr.w + 6., mid(short_h), PillKind::Short, 0.),
+            (pr.x - short_w - 6., mid(short_h), PillKind::Short, 0.),
+            ((last[2] - short_w).max(line[0]), gap, PillKind::Short, 0.12),
+            ((last[2] - short_w * 0.5).max(line[0]), gap, PillKind::Short, 0.12),
+            (line[0] - h - 8., mid(h), PillKind::Round, 0.),
+            (line[2] + 6., mid(h), PillKind::Round, 0.),
+            (pr.x + pr.w + 6., mid(h), PillKind::Round, 0.),
+            (pr.x - h - 6., mid(h), PillKind::Round, 0.),
         ]
         .into_iter()
-        .find(|&(l, tp, w)| free(l, tp, w))
-        .unwrap_or(((last[2] - wide).clamp(4., (v.view_w - wide - 18.).max(4.)), (last[3] + 6.).min(v.view_h - 36.), wide));
-        let round = w < wide;
+        .find(|&(l, tp, k, slack)| {
+            let (w, hh) = match k {
+                PillKind::Wide => (wide, h),
+                PillKind::Short => (short_w, short_h),
+                PillKind::Round => (h, h),
+            };
+            free(l, tp, w, hh, slack)
+        })
+        // Nowhere free (zoomed in, text edge to edge): the short pill in the gap under the
+        // selection's end, where it covers least
+        .map_or_else(
+            || ((last[2] - short_w).clamp(4., (v.view_w - short_w - 18.).max(4.)), gap.clamp(4., (v.view_h - short_h - 4.).max(4.)), PillKind::Short),
+            |(l, tp, k, _)| (l, tp, k),
+        );
+        Some((left, top, kind))
+    }
+
+    /// The small "Ask" pill at the selection's end, once it has settled
+    pub fn ask_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let since = self.ai.settled?;
+        let age = since.elapsed();
+        if age < PILL_DELAY {
+            return None;
+        }
+        let (left, top, kind) = self.pill_place()?;
+        let (round, short) = (kind == PillKind::Round, kind == PillKind::Short);
         let fade = ((age - PILL_DELAY).as_secs_f32() / PILL_FADE.as_secs_f32()).min(1.);
         let key = if cfg!(target_os = "macos") { "Ask (⌘↩)" } else { "Ask (Ctrl+Enter)" };
         Some(
@@ -864,25 +914,26 @@ impl FolioApp {
                 .left(px(left as f32))
                 .top(px(top as f32 + (1. - fade) * 4.))
                 .opacity(fade)
-                .h(zpx(26.))
+                .h(zpx(if short { 22. } else { 26. }))
                 .when(round, |d| d.w(zpx(26.)).justify_center())
-                .when(!round, |d| d.px(zpx(10.)))
+                .when(short, |d| d.w(zpx(50.)).justify_center())
+                .when(!round && !short, |d| d.px(zpx(10.)))
                 .flex()
                 .items_center()
-                .gap(zpx(5.))
+                .gap(zpx(if short { 4. } else { 5. }))
                 .rounded_full()
                 .bg(theme::toolbar_bg())
                 .border_1()
                 .border_color(theme::hairline())
                 .shadow(theme::popover_shadows().to_vec())
-                .text_size(zpx(12.))
+                .text_size(zpx(if short { 11.5 } else { 12. }))
                 .text_color(theme::ink())
                 .cursor_pointer()
                 .hover(|d| d.bg(theme::hover_bg()))
                 .tooltip(kiln_ui::tooltip(key))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, window, cx| this.ask_about_selection(window, cx)))
-                .child(svg().flex_none().path("icons/folio/sparkles.svg").size(zpx(13.)).text_color(theme::accent()))
+                .child(svg().flex_none().path("icons/folio/sparkles.svg").size(zpx(if short { 12. } else { 13. })).text_color(theme::accent()))
                 .when(!round, |d| d.child("Ask"))
                 .into_any_element(),
         )

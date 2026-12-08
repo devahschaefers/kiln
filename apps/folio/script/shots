@@ -79,6 +79,21 @@ case $SET in
         shot ask-answer "$p5,$sel,ask,$q,askwait,wait:1500" "$BASE_plain"
         shot ask-error "$p5,$sel,ask,$q,askwait,wait:500" "$BASE_rate"
         shot ask-night "$p5,night,$sel,ask,$q,askwait,wait:1500" "$BASE_plain" FOLIO_APPEARANCE=dark ;;
+    pill)
+        # Where the Ask pill goes for selections ending in different places (VERIFY-M4b)
+        python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-plain" 2>/dev/null &
+        MOCK=$!
+        trap 'kill "$MOCK" 2>/dev/null || true; rm -f "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        for _ in $(seq 100); do [[ -s $OUT/.mock-plain ]] && break; sleep 0.05; done
+        base="FOLIO_OPENAI_BASE=http://127.0.0.1:$(cat "$OUT/.mock-plain")/v1"
+        key="aikey:sk-mock-shots-000000000000000000"
+        p5="open:$CORPUS/paper.pdf,sharp,$key,closesettings,page:5,sharp"
+        shot pill-mid "$p5,seltext:5:Before summarizing:compared to 2015.,wait:800,pill" "$base"
+        shot pill-sentence "$p5,seltext:5:The main aim:low multipoles.,wait:800,pill" "$base"
+        shot pill-left "$p5,seltext:5:The Plik likelihood:Appendix A.,wait:800,pill" "$base"
+        shot pill-words "$p5,seltext:5:SRoll uses:destriping,wait:800,pill" "$base"
+        shot pill-spec "open:$CORPUS/spec.pdf,sharp,$key,closesettings,page:12,sharp,seltext:12:Technical Note #5094:(June 2004),wait:800,pill" "$base"
+        shot pill-zoomed "$p5,zoom:200,sharp,seltext:5:Before summarizing:compared to 2015.,wait:800,pill" "$base" ;;
     *) echo "unknown set $SET" >&2; exit 2 ;;
 esac
 ls -la "$OUT"
