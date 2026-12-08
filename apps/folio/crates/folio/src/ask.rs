@@ -460,7 +460,7 @@ impl FolioApp {
     }
 
     /// The thread as sent: a failed turn isn't (its passage goes with the next question), and
-    /// a stopped answer says it was cut short (VERIFY-M4 L-5)
+    /// an answer stopped part way says it was cut short (VERIFY-M4 L-5)
     fn turns_to_send(&self) -> Vec<Turn> {
         let all = &self.ai.panel.turns;
         let mut out: Vec<Turn> = Vec::new();
@@ -471,7 +471,10 @@ impl FolioApp {
                 let kept = !turn.answer.trim().is_empty();
                 match &t.state {
                     State::Done => {}
-                    State::Stopped | State::Failed(_) if kept => turn.answer.push_str("\n\n[This answer was cut short.]"),
+                    // What came before the reader stopped it, or Folio did (too long, too slow)
+                    State::Stopped | State::Failed(AskError::LongAnswer | AskError::TooSlow { started: true, .. }) if kept => {
+                        turn.answer.push_str("\n\n[This answer was cut short.]")
+                    }
                     _ => {
                         carry = turn.context.take().or(carry);
                         continue;

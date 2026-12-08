@@ -2115,12 +2115,13 @@ impl FolioApp {
         let key = self.ai.settings.as_ref().map(|s| s.key_input.read(cx).value().chars().count());
         let q = |v: Option<String>| v.map_or("null".into(), |v| format!("{v:?}"));
         format!(
-            "{{\"kind\":\"fields\",\"ask\":{},\"find\":{},\"goto\":{},\"key_chars\":{},\"page\":{},\"selection\":{}}}",
+            "{{\"kind\":\"fields\",\"ask\":{},\"find\":{},\"goto\":{},\"key_chars\":{},\"page\":{},\"y\":{:.0},\"selection\":{}}}",
             q(ask),
             q(find),
             q(goto),
             key.map_or("null".into(), |n| n.to_string()),
             self.viewer.as_ref().map_or(0, |v| v.current_page() + 1),
+            self.viewer.as_ref().map_or(0., |v| v.sy),
             self.text.sel.is_some(),
         )
     }

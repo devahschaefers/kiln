@@ -53,7 +53,9 @@
 //! - `aikey:<key>`          connect with this key through Settings (as typed and Connect
 //!   pressed), waiting for the outcome; `disconnect`; `model:<id>`
 //! - `ask`                  ask about the selection (as ⌘↩); `askq:<question>` type a question
-//!   in the panel and send it (no commas: they split steps); `askstop`, `asknew`, `askclose`
+//!   in the panel and send it (no commas: they split steps); `askfocus` put the keyboard in the
+//!   Ask field (as a click; then `xtype` a question and `xkey:Return`, as a reader does);
+//!   `askstop` (writes when, `kind: "askstop"`), `asknew`, `askclose`
 //! - `askwait[:<s>]`        wait for the answer to finish, then write the thread's state
 //!   (`kind: "ask"`); `askstream[:<s>]` wait for its first words; `askstate` write it now
 //! - `askcopy`              copy the last answer (as its Copy button; to `FOLIO_COPY_OUT`)
@@ -191,8 +193,9 @@ impl FolioApp {
             let mut first_open = true;
             for step in steps {
                 let (name, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
-                // Never the key an `aikey` step carries
-                log::info!("dev step {}", if name == "aikey" { "aikey:…" } else { step.as_str() });
+                // Never a key, set (`aikey`) or typed (`xtype:sk-…`)
+                let secret = name == "aikey" || arg.starts_with("sk-");
+                log::info!("dev step {}", if secret { format!("{name}:…") } else { step.clone() });
                 let ok = match name {
                     "open" => {
                         if first_open {
@@ -581,7 +584,17 @@ impl FolioApp {
                             this.ask_send(window, cx);
                         })
                     }
-                    "askstop" => this.update(cx, |this, cx| this.ask_stop(cx)),
+                    "askstop" => this.update(cx, |this, cx| {
+                        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64());
+                        this.ask_stop(cx);
+                        bench_line(format!("{{\"kind\":\"askstop\",\"t\":{t:.3}}}"));
+                    }),
+                    // As a click in the Ask field would
+                    "askfocus" => this.update_in(cx, |this, window, cx| {
+                        if let Some((i, _)) = &this.ai.panel.input {
+                            i.update(cx, |s, cx| s.focus(window, cx));
+                        }
+                    }),
                     "asknew" => this.update_in(cx, |this, window, cx| this.ask_new_thread(window, cx)),
                     "askclose" => this.update_in(cx, |this, window, cx| this.close_ask(window, cx)),
                     "askstate" => this.update(cx, |this, _| bench_line(this.ask_state_line())),

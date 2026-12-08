@@ -8,9 +8,16 @@
 #      citations, a citation followed (page and glow), a follow-up that resends the thread
 #      but not the PDF, copy, the calm errors (rate limit, quota, a stream failing), stop.
 #   3. A later launch reuses the uploaded copy; when OpenAI has lost it, uploads again.
-#   4. An upload refused as too large: the text of the pages around the selection goes instead.
-#   5. Offline: said plainly. 6. Disconnect: the key leaves the store.
+#   4. An upload refused as too large: the text of the pages around the selection goes instead;
+#      a PDF over 50 MB: the text of the pages around the selection (±3), read for the purpose.
+#   5. Stop while the model is silent closes the connection at once; silence (keep-alives
+#      only) past the limit ends calmly as "took too long".
+#   6. Offline: said plainly. 7. Folio won't call OpenAI from a script without FOLIO_LIVE=1, nor a
+#      development address that isn't this machine. 8. Disconnect: the key leaves the store.
 #   And the key appears in no log.
+#
+# Questions are typed with real key events (xdotool, XTEST) into the Ask field and sent with
+# Return, as a reader does; the mock checks they arrive byte for byte.
 #
 #   script/check-ask
 source "$(dirname "$0")/common.sh"
@@ -36,14 +43,22 @@ mock() { # mock <name> [args]: start the mock (port in MOCK_PORT, log in MOCK_LO
 
 stop_mock() { kill "$MOCK_PID" 2>/dev/null || true; wait "$MOCK_PID" 2>/dev/null || true; }
 
+q() { # q <question>: steps typing it into the Ask field and sending it (no commas)
+    printf 'askfocus,xtype:%s,xkey:Return' "$1"
+}
+
+BASE_OF() { printf 'http://127.0.0.1:%s/v1' "$MOCK_PORT"; }
+EXTRA=()
 run() { # run <name> <file> <steps>: one launch; its lines tagged with the run, and the mock log lines it caused
     local name=$1 file=$2 steps=$3
     local part=$WORK/$name.jsonl before
     : >"$part"
     before=$(wc -l <"$MOCK_LOG")
     say "run $name"
+    local -a base=(FOLIO_OPENAI_BASE="$(BASE_OF)")
+    [[ ${NO_BASE:-} ]] && base=()
     run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$part" FOLIO_COPY_OUT="$WORK/$name.copy.txt" \
-        FOLIO_OPENAI_BASE="http://127.0.0.1:$MOCK_PORT/v1" FOLIO_OPEN="$steps,quit" -- "$file"
+        "${base[@]}" "${EXTRA[@]}" FOLIO_OPEN="$steps,quit" -- "$file"
     focus_window "$APP_PID"
     wait "$APP_PID" 2>/dev/null || true
     sleep 0.2
@@ -51,22 +66,48 @@ run() { # run <name> <file> <steps>: one launch; its lines tagged with the run, 
     printf '{"run":"%s","log":"%s","from":%d,"to":%d}\n' "$name" "$MOCK_LOG" "$before" "$(wc -l <"$MOCK_LOG")" >>"$WORK/slices.jsonl"
 }
 
+# A PDF over OpenAI's 50 MB limit: paper.pdf with 45 MB of comment lines after its end (the
+# offsets and the last startxref stay valid), so its pages are paper.pdf's
+BIG=$WORK/big.pdf
+python3 -I - "$CORPUS/paper.pdf" "$BIG" <<'PY'
+import sys
+src = open(sys.argv[1], "rb").read()
+x = src[src.rindex(b"startxref"):]
+with open(sys.argv[2], "wb") as f:
+    f.write(src + b"\n")
+    line = b"%" + b"0123456789abcdef" * 62 + b"\n"
+    for _ in range(45 * 1024):
+        f.write(line)
+    f.write(x)
+PY
+
 mock main
-run silent "$CORPUS/paper.pdf" "$SEL,wait:400,ask,wait:300,askstate,askq:What does this mean?,wait:800,askstate"
+run silent "$CORPUS/paper.pdf" "$SEL,wait:400,ask,wait:300,askstate,$(q 'What does this mean?'),wait:800,askstate"
 run connect "$CORPUS/paper.pdf" "$SEL,wait:500,pill,aikey:sk-bad-000000000000000000000000,aikey:$KEY,closesettings,$SEL,wait:500,pill"
 run quiet "$CORPUS/paper.pdf" "$SEL,wait:500,pill,ask,wait:300,askstate,wait:1000"
-run ask "$CORPUS/paper.pdf" "$SEL,wait:200,ask,askq:What does this passage mean?,askwait,\
-cite:1,wait:400,where,cite:0,wait:600,askstate,where,askq:And how does it compare with the 2015 results?,askwait,askcopy,\
-askq:#rate please,askwait,askq:#quota please,askwait,askq:#fail please,askwait,askq:#slow please,askstream,wait:600,askstop,wait:300,askstate"
-run again "$CORPUS/paper.pdf" "$SEL,wait:200,ask,askq:What is this about?,askwait,askq:#missing once more,askwait"
+run ask "$CORPUS/paper.pdf" "$SEL,wait:200,ask,$(q 'What does this mean?'),fields,askwait,\
+cite:1,wait:400,where,cite:0,wait:600,askstate,where,$(q 'And how does it compare with the 2015 results?'),askwait,askcopy,\
+$(q '#rate please'),askwait,$(q '#quota please'),askwait,$(q '#fail please'),askwait,$(q '#slow please'),askstream,wait:600,askstop,wait:300,askstate,\
+$(q '#stall please'),askstream,wait:1500,askstop,wait:1200,askstate"
+run again "$CORPUS/paper.pdf" "$SEL,wait:200,ask,$(q 'What is this about?'),askwait,$(q '#missing once more'),askwait"
+EXTRA=(FOLIO_ASK_LIMITS=3,2,30)
+run slow "$CORPUS/paper.pdf" "$SEL,wait:200,ask,$(q '#keepalive please'),askwait:20,$(q '#think please'),askwait:20"
+EXTRA=()
+run big "$BIG" "$SEL,wait:200,ask,$(q 'What does the passage say?'),askwait"
 stop_mock
 
-mock big --upload-status 413
-run toobig "$CORPUS/spec.pdf" "sharp,page:3,sharp,seltext:3:Foreword:Conformance,wait:200,ask,askq:What is this document about?,askwait"
+mock toobig --upload-status 413
+run toobig "$CORPUS/spec.pdf" "sharp,page:3,sharp,seltext:3:Foreword:Conformance,wait:200,ask,$(q 'What is this document about?'),askwait"
 stop_mock
 
 MOCK_PORT=1 # nothing listens there
-run offline "$CORPUS/paper.pdf" "$SEL,ask,askq:Anyone there?,askwait"
+run offline "$CORPUS/paper.pdf" "$SEL,ask,$(q 'Anyone there?'),askwait"
+# Without a local stand-in, a script never reaches OpenAI (no FOLIO_LIVE=1); nor may the stand-in
+# be anywhere but this machine
+NO_BASE=1 run nolive "$CORPUS/paper.pdf" "$SEL,ask,$(q 'Is OpenAI there?'),askwait"
+BASE_OF() { printf 'http://127.0.0.1@example.com/v1'; }
+run elsewhere "$CORPUS/paper.pdf" "$SEL,ask,$(q 'Is it there?'),askwait"
+BASE_OF() { printf 'http://127.0.0.1:%s/v1' "$MOCK_PORT"; }
 mock last
 run disconnect "$CORPUS/paper.pdf" "sharp,settings:ai,wait:200,disconnect,wait:300,askstate,$SEL,wait:500,pill"
 stop_mock
@@ -117,6 +158,8 @@ check(st[1]["flash"] and st[1]["flash"]["page"] == 5 and st[1]["flash"]["rects"]
 check(len(uploads) == 1 and uploads[0]["fields"].get("purpose") == "user_data" and uploads[0]["fields"].get("expires_after[seconds]") == "2592000"
       and uploads[0]["fields"].get("pdf") and uploads[0]["bytes"] == (pathlib.Path.home() / "Dev/.worktrees/pdf-spike/corpus/paper.pdf").stat().st_size,
       f"the PDF is uploaded once, whole ({uploads[0]['bytes'] if uploads else 0:,} bytes, expiring in 30 days)")
+check(resp[0]["question_raw"] == "What does this mean?" and lines("ask", "fields")[0]["ask"] == "",
+      f"the question typed with real keys arrives byte for byte ({resp[0]['question_raw']!r}), and the field empties")
 check(resp[0]["doc"] == "file_id" and resp[0]["has_selection"] and resp[0]["has_nearby"] and resp[0]["selected_on"] == "page 5"
       and resp[0]["store"] is False and resp[0]["stream"] is True and resp[0]["model"] == "gpt-6.2-astra",
       "the question carries the file id, the selection, its page and the text around it")
@@ -129,7 +172,14 @@ check(errs[:2] == ["failed: Too many questions at once", "failed: Your OpenAI ac
       f"errors are said calmly: {errs}")
 check(st[6]["state"] == "streaming" and st[7]["state"] == "stopped" and 0 < st[7]["answer_chars"] < 20000,
       f"Stop keeps what came ({st[7]['answer_chars']} characters) and stops")
-check(any(r.get("event") == "client closed the stream" for r in a), "and the connection is let go")
+stops = lines("ask", "askstop")
+closed = [r["t"] for r in a if r.get("event") == "client closed"]
+check(len(stops) == 2 and len(closed) == 2, f"each Stop lets the connection go ({len(closed)} closed)")
+stall = [r for r in resp if "#stall" in (r.get("question_raw") or "")][0]
+lag = closed[-1] - stops[-1]["t"] if closed and stops else 99
+check(st[9]["state"] == "stopped" and 0 <= lag < 1.0, f"Stop while the model is silent closes the stream at once ({lag * 1000:.0f} ms after Stop)")
+check(stall["earlier"] == {"rate": 0, "quota": 0, "fail": 0, "slow": 1, "stall": 0} and stall["cut_short"] == 1,
+      f"failed questions aren't resent; the stopped answer goes marked as cut short ({stall['earlier']}, {stall['cut_short']} marked)")
 
 g = sent("again")
 ag = lines("again", "ask")
@@ -145,8 +195,24 @@ b = sent("toobig")
 check(tb["state"] == "done" and tb["note"] and "text of the pages" in tb["note"], f"an upload refused: the pages' text goes instead ({tb['note']})")
 check([r.get("doc") for r in b if r.get("path") == "/v1/responses"] == ["text_pages"], "and the request holds that text")
 
+sl = lines("slow", "ask")
+sm = sent("slow")
+check([x["state"] for x in sl] == ["failed: The answer took too long"] * 2 and 0 < sl[0]["answer_chars"] and sl[1]["answer_chars"] == 0
+      and len([r for r in sm if r.get("event") == "client closed"]) == 2,
+      f"silence with only keep-alives ends calmly, mid-answer or before it, and lets go ({[x['state'] for x in sl]}, kept {sl[0]['answer_chars']} characters)")
+bg = lines("big", "ask")[-1]
+br = [r for r in sent("big") if r.get("path") == "/v1/responses"]
+check(bg["state"] == "done" and "50 MB" in (bg["note"] or "") and not [r for r in sent("big") if r.get("path") == "/v1/files"],
+      f"over 50 MB: nothing uploaded, and the reader is told ({bg['note']})")
+check(br and br[0]["doc"] == "text_pages" and br[0]["text_pages"] == [2, 3, 4, 5, 6, 7, 8],
+      f"the text of pages 5 ± 3 goes, read for the question ({br[0]['text_pages'] if br else None})")
+
 off = lines("offline", "ask")[-1]
 check(off["state"] == "failed: Can't reach OpenAI", f"offline: {off['state']}")
+
+nl, el = lines("nolive", "ask")[-1], lines("elsewhere", "ask")[-1]
+check(nl["state"] == el["state"] == "failed: Folio won't call OpenAI from here" and not sent("nolive") and not sent("elsewhere"),
+      f"a script without FOLIO_LIVE=1 reaches no OpenAI, nor a stand-in off this machine ({nl['state']}; {el['state']})")
 
 d = lines("disconnect", "ask")[-1]
 check(not d["connected"] and not lines("disconnect", "pill")[0]["visible"],
