@@ -1,39 +1,69 @@
-# Folio: M1 performance
+# Folio: performance
 
 Measured 2026-12-08 on lemonstuff (Linux, Xvfb on :96, NVIDIA Vulkan, release build), with the
 corpus in `~/Dev/.worktrees/pdf-spike/corpus/`. Window 960×1040, scale 1 unless noted.
-Reproduce with `script/bench-open`, `script/bench-scroll`, `script/bench-engine`.
+Reproduce with `script/bench-open`, `script/bench-scroll`, `script/bench-engine`,
+`script/check-watchdog`.
 
 ## Open (ms to the first page sharp on screen; median of 5 runs)
 
 | file | cold | of it, GPUI window | warm (handoff) | budget cold < 300 / warm < 100 |
 |---|---|---|---|---|
-| spec.pdf | 323 | 312 | 73 | cold ✗ (window), warm ✓ |
-| paper.pdf | 288 | 278 | 76 | ✓ / ✓ |
-| images.pdf | 292 | 280 | 55 | ✓ / ✓ |
-| huge.pdf | 328 | 319 | 150 | cold ✗ (window), warm ✗ (pdfium parse) |
-| scan.pdf | 302 | 290 | 284 | cold ≈, warm ✗ (JPEG 2000 decode) |
-| map.pdf | 855 | 291 | 744 | ✗ / ✗ (600 ms page parse) |
+| spec.pdf | 326 | 307 | 74 | cold ✗ (window), warm ✓ |
+| paper.pdf | 333 | 310 | 74 | cold ✗ (window), warm ✓ |
+| images.pdf | 321 | 300 | 56 | cold ✗ (window), warm ✓ |
+| huge.pdf | 352 | 333 | 154 | cold ✗ (window), warm ✗ (pdfium parse) |
+| scan.pdf | 355 | 329 | 303 | ✗ / ✗ (JPEG 2000 decode) |
+| map.pdf | 880 | 324 | 774 | ✗ / ✗ (600 ms page parse) |
 
-Scale 2 (3 runs), cold / window / warm: spec 338/317/118, paper 325/304/113, images 319/301/102,
+Folio's own share of a cold open (everything but creating GPUI's window) is 19–26 ms for every
+file but map.pdf. The window's share varies by ±50 ms between identical runs on this machine
+(284–399 ms in three traced runs of the same file); in the M1 run it was 278–319 ms. Scale 2
+(M1 run, 3 runs), cold / window / warm: spec 338/317/118, paper 325/304/113, images 319/301/102,
 huge 361/339/207, scan 712/360/728, map 1223/337/1111.
 
-## Scrolling huge.pdf (bench-scroll)
+## Scrolling (bench-scroll)
 
-| | scale 1 | scale 2 |
-|---|---|---|
-| fling 20 000 px/s: dropped, gap p50/p95 | 0, 16.0/16.3 | 76, 17.9/… |
-| fling −20 000 px/s | 0, 16.0/16.8 | 145, 32/… |
-| fling 60 000 px/s | 0, 16.0/16.5 | 71, 35.8/… |
-| blank frames in all flings | 0 | 0 |
-| settle → sharp | 0 / 0 / 4.1 ms | 0–4.2 ms |
-| pinch 2.5× (500 ms): dropped, sharp after the gesture | 0, 189 ms | 16, 260 ms |
-| pinch 0.4× (500 ms) | 1, 177 ms | 15, 197 ms |
+Flings step the scroll once per frame and stop dead (no deceleration, the hardest case for
+"sharp after settling"); gap statistics come from the fling's own frames only.
 
-"Sharp after" includes the 160 ms settle wait that a dev pinch gets (a real trackpad pinch
-reports its end, so that wait goes away).
+| scenario | pages | dropped | gap p95 / max ms | blank frames | settle → sharp |
+|---|---|---|---|---|---|
+| warm: huge.pdf 20,000 px/s ↓ | 2146→2214 | 0 | 16.2 / 18.4 | 0 | 39 ms |
+| warm: 20,000 px/s ↑ | 2214→2146 | 0 | 16.2 / 19.9 | 0 | 0 ms |
+| warm: 60,000 px/s ↓ | 2146→2248 | 0 | 16.2 / 17.2 | 0 | 52 ms |
+| long: huge.pdf 150,000 px/s ↓, 8 s | 108→1130 | 0 | 16.3 / 18.3 | 0 | 47 ms |
+| long: 150,000 px/s ↑, 8 s | 1130→108 | 0 | 16.2 / 17.6 | 0 | 43 ms |
+| zoomed: spec.pdf at 400 % (tiles), 3,000 px/s | 3→4 | 1 | 16.3 / 28.3 | 0 | 42 ms |
+| zoomed: spec.pdf at 400 %, −4,000 px/s | 4→3 | 0 | 16.3 / 16.4 | 0 | 31 ms |
+| zoomed: map.pdf at 800 %, 3,000 px/s | 1 | 0 | 16.1 / 16.5 | 0 | 70 ms |
 
-## Engine alone (bench-engine, 4 workers, sharp = 2048 px wide)
+The long flings cross ~1,000 pages each way, well past the ±500-page preview window, so most
+pages are met for the first time mid-fling. Before this round they dropped 12–16 frames on the
+way up (sharp pages uploaded after they had left the view); now flings faster than 20 view
+heights a second ask for previews only. Tiled views used to stay blurry after a fast scroll
+stopped (nothing redrew to ask for the tiles); the wake timer now asks within ~35 ms of the
+last movement.
+
+| pinch (huge.pdf) | dropped | blank | sharp after the gesture |
+|---|---|---|---|
+| 2.5× over 500 ms | 0 | 0 | 231 ms |
+| 0.4× over 500 ms | 2 | 0 | 165 ms |
+
+"Sharp after" includes the 160 ms a scripted pinch waits for the gesture to settle; a real
+trackpad pinch reports its end, which ends that wait at once.
+
+Scale 2 on Xvfb drops frames during flings because the X server's software present of a 4 MP
+frame takes longer than a frame (CPU per frame stays ~1 ms); see DECISIONS.md.
+
+## Watchdog (check-watchdog)
+
+Every worker is stopped (SIGSTOP) with requests in flight, the view jumps so they are cancelled,
+and the app is left idle for 2.5 s: all 4 workers were killed 1.5 s in and restarted, and the
+page went sharp before the workers were continued. Before this round nothing happened until
+something redrew.
+
+## Engine alone (bench-engine, 4 workers, sharp = 2048 px wide; M1 run)
 
 | file | open → page 1 | previews/s | sharp p50 / p95 |
 |---|---|---|---|

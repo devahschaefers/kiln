@@ -34,9 +34,12 @@ around the reader (`FOLIO_PREVIEW_WINDOW`). A page is rendered whole at device r
 from the reader first, then the least recently used, down to 90 % of the budget; every evicted
 bitmap's texture is released with `Window::drop_image` at the next paint.
 
-**Fling.** Above 2500 px/s the planner asks for previews only (in the scroll direction first);
-sharp renders and tiles wait for the scroll to slow. A zoom gesture counts as "fast" for 160 ms
-after its last step: the current bitmaps stretch, and sharp renders follow when it settles.
+**Fling.** Above 2500 px/s the planner asks for no tiles: first a preview for any visible page
+without a picture, then previews ahead in the scroll direction, then sharp whole pages for
+what is visible. Above 20 view heights a second (~20,000 px/s in a 1,000 px window) it asks for
+previews only: a page is in view for less time than a sharp render takes, and uploading it
+after it has gone cost frames. The velocity reads 0 once nothing has moved for 35 ms, so a
+scroll that stops dead is sharp ~50 ms later.
 
 **Screenshots.** GPUI's X11 backend can't render a window to an image, so there is no
 `FOLIO_SHOT`; screenshots are X grabs by `tools/linux-render/render.sh`, which now knows `folio`
@@ -46,8 +49,6 @@ and Markify runs are unchanged.
 **Forms.** Form-field appearances are drawn from their appearance streams (`FPDF_ANNOT`); the
 interactive form layer (`FPDF_FFLDraw`) isn't used yet.
 
-**Leftover file.** `crates/folio-core/src/document.rs` was written by an earlier, stopped run. It
-isn't part of the build (not in `lib.rs`); this run couldn't delete it. Remove it.
 
 **Speculative first page.** Before GPUI starts, worker 0 is asked to render page 1 at the size a
 fit-width window would want (`ToWorker::RenderFit`, sized by the shared `protocol::fit_first`).
@@ -85,3 +86,41 @@ in PERF.md for reference.
 **HUD frame numbers.** The app paints only when something changes, so only gaps between frames
 of an animation (scrolling, a fling, a zoom) count as dropped frames or appear in the HUD's frame
 gap row; idle gaps are grey in the sparkline.
+
+## After the M1 verification
+
+**Planning runs on deadlines, not frames.** The planner's inputs change with time alone: a fling
+stops counting as one, a zoom gesture settles, a failed request's backoff ends, a request
+becomes overdue. `Viewer::next_wake` gives the earliest of these and the app arms one timer for
+it; when it fires, the viewer pumps (and re-arms) without a redraw. The hung-worker watchdog
+is part of every pump, so it runs while the app is idle (`script/check-watchdog`).
+
+**Failures are retried.** A failed request (or one whose worker died under it) is asked for
+again after 300 ms, then 900 ms, and given up after the third failure. Only given-up tiles
+count as "done" when deciding whether a page is sharp.
+
+**The hand-off socket is private.** It lives in `$XDG_RUNTIME_DIR/folio` (or `/tmp/folio-<uid>`),
+checked to be our own 0700 folder and not a symlink; both ends check the peer's uid
+(SO_PEERCRED, getpeereid on macOS); the first copy acknowledges each request, and a launch
+that gets no acknowledgement within a second opens the file itself. Its name is an FNV hash of
+the instance folder (the std hasher may change between Rust releases).
+
+**Paths are bytes.** File names travel to the workers as bytes; a name that isn't UTF-8 is
+opened by the worker and handed to pdfium as `/proc/self/fd/N` (`/dev/fd/N` on macOS), since
+pdfium-render only takes `&str`.
+
+**Page geometry.** Pages sit 36 px from the window's sides and 24 px apart. Going to a page
+shows a gap of desk above it and nothing of the page before. Fit Page sizes the page to leave
+a gap above and below and centres it, so its neighbours stay out of view (unless the page is
+fitted by width).
+
+**Type.** Folio bundles Inter 4.1 (SIL OFL; Regular, Medium, SemiBold, 1.2 MB, licence in
+`assets/fonts/`) and registers it at startup, so the UI looks the same everywhere and Linux
+doesn't fall back to whatever is installed. It costs nothing measurable at startup.
+
+**Dark chrome.** The chrome follows the system's appearance (re-installing the theme when it
+changes); `FOLIO_APPEARANCE=light|dark` overrides it (Xvfb has no desktop portal to ask).
+The pages stay paper.
+
+**Menus.** File, View and Go menus name the actions with their keys (macOS shows a menu bar;
+elsewhere the keys are the same).

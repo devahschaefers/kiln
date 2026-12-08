@@ -329,21 +329,7 @@ impl Worker {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn worker_args_round_trip_and_anything_else_is_not_a_worker() {
-        let a = WorkerArgs { sock: 7, control: 8, arena: 9, lib: "/opt/lib/libpdfium.so".into() };
-        let mut argv = vec!["folio".to_string()];
-        argv.extend(a.to_args());
-        let b = WorkerArgs::parse(&argv).unwrap();
-        assert_eq!((b.sock, b.control, b.arena, b.lib), (7, 8, 9, PathBuf::from("/opt/lib/libpdfium.so")));
-        assert!(WorkerArgs::parse(&["folio".into(), "a.pdf".into()]).is_none());
-        assert!(WorkerArgs::parse(&["folio".into(), WORKER_FLAG.into(), "x".into()]).is_none());
-    }
-}
 
 /// Open `path` even if it isn't UTF-8 (pdfium takes a C string through pdfium-render's `&str`):
 /// such a file is opened here and pdfium reads it through its descriptor's path
@@ -360,4 +346,20 @@ fn open_any(backend: &dyn PdfBackend, path: &std::path::Path) -> Result<Box<dyn 
     // pdfium has its own descriptor by now
     drop(file);
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_args_round_trip_and_anything_else_is_not_a_worker() {
+        let a = WorkerArgs { sock: 7, control: 8, arena: 9, lib: "/opt/lib/libpdfium.so".into() };
+        let mut argv = vec!["folio".to_string()];
+        argv.extend(a.to_args());
+        let b = WorkerArgs::parse(&argv).unwrap();
+        assert_eq!((b.sock, b.control, b.arena, b.lib), (7, 8, 9, PathBuf::from("/opt/lib/libpdfium.so")));
+        assert!(WorkerArgs::parse(&["folio".into(), "a.pdf".into()]).is_none());
+        assert!(WorkerArgs::parse(&["folio".into(), WORKER_FLAG.into(), "x".into()]).is_none());
+    }
 }

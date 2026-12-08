@@ -87,8 +87,8 @@ fn row(label: &'static str, value: String) -> Div {
         .flex()
         .justify_between()
         .gap(zpx(14.))
-        .child(div().text_color(alpha(theme::paper(), 0.6)).child(label))
-        .child(div().text_color(theme::paper()).child(value))
+        .child(div().text_color(alpha(theme::pill_fg(), 0.6)).child(label))
+        .child(div().text_color(theme::pill_fg()).child(value))
 }
 
 fn lat(q: &VecDeque<f32>) -> String {
@@ -118,7 +118,7 @@ fn spark(p: &FramePerf) -> impl IntoElement {
         .children(tail.into_iter().map(move |(g, animating)| {
             let frac = (g / (period * 3.)).clamp(0.03, 1.);
             let color = if !animating {
-                alpha(theme::paper(), 0.22)
+                alpha(theme::pill_fg(), 0.22)
             } else if g > period * 1.5 {
                 theme::hsl(8., 80., 62.)
             } else {
@@ -126,7 +126,7 @@ fn spark(p: &FramePerf) -> impl IntoElement {
             };
             div().flex_1().h(zpx(h * frac)).bg(color)
         }))
-        .child(div().absolute().left_0().right_0().bottom(zpx(h / 3.)).h(zpx(1.)).bg(alpha(theme::paper(), 0.35)))
+        .child(div().absolute().left_0().right_0().bottom(zpx(h / 3.)).h(zpx(1.)).bg(alpha(theme::pill_fg(), 0.35)))
 }
 
 pub fn panel(v: &Viewer, engine: &Engine, p: &FramePerf, now: Instant) -> impl IntoElement {
@@ -145,7 +145,10 @@ pub fn panel(v: &Viewer, engine: &Engine, p: &FramePerf, now: Instant) -> impl I
         .w(zpx(272.))
         .p(zpx(10.))
         .rounded(zpx(8.))
-        .bg(alpha(theme::hsl(220., 12., 12.), 0.86))
+        .bg(theme::hud_bg())
+        .border_1()
+        .border_color(alpha(theme::pill_fg(), 0.08))
+        .shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.3), offset: point(px(0.), px(4.)), blur_radius: px(16.), spread_radius: px(0.), inset: false }])
         .font_family(theme::MONO)
         .text_size(zpx(11.))
         .line_height(zpx(15.))

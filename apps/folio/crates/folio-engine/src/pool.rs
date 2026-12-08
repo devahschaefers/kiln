@@ -289,17 +289,7 @@ fn bitmap_len(w: u32, h: u32) -> Option<usize> {
     (w > 0 && h > 0 && len <= crate::shm::SLOT_BYTES).then_some(len)
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_bitmap_must_be_real_and_fit_a_slot() {
-        assert_eq!(super::bitmap_len(2, 3), Some(24));
-        assert_eq!(super::bitmap_len(0, 3), None);
-        assert_eq!(super::bitmap_len(4096, 4096), Some(64 << 20));
-        assert_eq!(super::bitmap_len(4096, 4097), None);
-        assert_eq!(super::bitmap_len(u32::MAX, u32::MAX), None);
-    }
-}
+
 
 /// An empty Vec with room for `len` bytes. A big one asks the kernel for huge pages, so filling
 /// a 20 MB bitmap takes a few dozen page faults instead of five thousand (most of a copy's cost).
@@ -317,4 +307,16 @@ fn big_vec(len: usize) -> Vec<u8> {
         }
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_bitmap_must_be_real_and_fit_a_slot() {
+        assert_eq!(super::bitmap_len(2, 3), Some(24));
+        assert_eq!(super::bitmap_len(0, 3), None);
+        assert_eq!(super::bitmap_len(4096, 4096), Some(64 << 20));
+        assert_eq!(super::bitmap_len(4096, 4097), None);
+        assert_eq!(super::bitmap_len(u32::MAX, u32::MAX), None);
+    }
 }

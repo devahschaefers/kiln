@@ -118,11 +118,13 @@ fn main() {
         trace(format_args!("gpui running"));
         gpui_kit::init(cx);
         trace(format_args!("gpui-kit initialised"));
+        theme::register_fonts(cx);
+        trace(format_args!("fonts"));
         kiln_ui::install(theme::kiln_theme(), cx);
         trace(format_args!("theme installed"));
         app::bind_keys(cx);
         shell::bind_app_menu_actions(cx);
-        cx.set_menus(vec![shell::app_menu("Folio", vec![])]);
+        cx.set_menus(app::menus());
         shell::quit_when_last_window_closes(cx);
 
         trace(format_args!("keys and menus"));

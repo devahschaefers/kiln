@@ -11,7 +11,7 @@ use futures::StreamExt;
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use kiln_ui::{px as zpx, Button, ButtonVariant, KeyHint};
+use kiln_ui::{px as zpx, Button, ButtonVariant};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -95,6 +95,32 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// The menu bar (macOS shows it; elsewhere the keys are the same)
+pub fn menus() -> Vec<Menu> {
+    vec![
+        kiln_ui::shell::app_menu("Folio", vec![]),
+        Menu::new("File").items(vec![MenuItem::action("Open…", Open), MenuItem::separator(), MenuItem::action("Close", CloseDocument)]),
+        Menu::new("View").items(vec![
+            MenuItem::action("Actual Size", ActualSize),
+            MenuItem::action("Zoom In", ZoomIn),
+            MenuItem::action("Zoom Out", ZoomOut),
+            MenuItem::separator(),
+            MenuItem::action("Fit Width", FitWidth),
+            MenuItem::action("Fit Page", FitPage),
+            MenuItem::separator(),
+            MenuItem::action("Performance HUD", ToggleHud),
+        ]),
+        Menu::new("Go").items(vec![
+            MenuItem::action("Next Page", NextPage),
+            MenuItem::action("Previous Page", PrevPage),
+            MenuItem::action("First Page", FirstPage),
+            MenuItem::action("Last Page", LastPage),
+            MenuItem::separator(),
+            MenuItem::action("Go to Page…", GoToPage),
+        ]),
+    ]
+}
+
 /// A file to open and when the request began (the process start, or a hand-off's sender's)
 pub struct OpenRequest {
     pub path: PathBuf,
@@ -121,6 +147,23 @@ pub struct FolioApp {
     wake: Option<(Instant, Task<()>)>,
     pub dev: crate::dev::Dev,
     _tasks: Vec<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+/// Dark chrome when the system is dark (FOLIO_APPEARANCE=light|dark overrides it); re-installs
+/// the theme when that changes. True if it changed.
+fn follow_appearance(window: &Window, cx: &mut App) -> bool {
+    let dark = match kiln_core::env::value("FOLIO_APPEARANCE").as_deref() {
+        Some("dark") => true,
+        Some("light") => false,
+        _ => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+    };
+    if dark == theme::is_dark() {
+        return false;
+    }
+    theme::set_dark(dark);
+    kiln_ui::install(theme::kiln_theme(), cx);
+    true
 }
 
 impl FolioApp {
@@ -135,6 +178,12 @@ impl FolioApp {
         crate::trace(format_args!("root view"));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        follow_appearance(window, cx);
+        let subs = vec![cx.observe_window_appearance(window, |_, window, cx| {
+            if follow_appearance(window, cx) {
+                cx.notify();
+            }
+        })];
         let mut tasks = Vec::new();
         // What the workers have already said (the first file was opened while the window was
         // being made) goes into the first frame
@@ -192,6 +241,7 @@ impl FolioApp {
             wake: None,
             dev: crate::dev::Dev::from_env(),
             _tasks: tasks,
+            _subs: subs,
         };
         if app.viewer.is_none() {
             // Started without a file: every open measured is a hand-off or a later open
@@ -421,13 +471,12 @@ impl FolioApp {
         let icon_button = |id: &'static str, icon: &'static str| {
             Button::bare(id).variant(ButtonVariant::Ghost).icon(icon).icon_size(16.).w(zpx(30.)).h(zpx(28.)).p_0().justify_center().rounded(zpx(7.))
         };
-        let mut bar = div()
-            .flex_none()
-            .h(zpx(TOOLBAR_H))
-            .w_full()
-            .relative()
-            .flex()
-            .items_center()
+        let bar = div().flex_none().h(zpx(TOOLBAR_H)).w_full().relative().flex().items_center();
+        // The start screen's bar is part of the desk: just somewhere to drag the window by
+        if self.viewer.is_none() {
+            return bar.bg(theme::desk()).child(kiln_ui::shell::drag_band().absolute().inset_0());
+        }
+        let mut bar = bar
             .bg(theme::toolbar_bg())
             .border_b_1()
             .border_color(theme::hairline())
@@ -438,7 +487,11 @@ impl FolioApp {
                     .items_center()
                     .gap(zpx(6.))
                     .pl(zpx(traffic))
-                    .child(icon_button("open", "icons/folio/open.svg").on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx)))),
+                    .child(
+                        icon_button("open", "icons/folio/open.svg")
+                            .tooltip(kiln_ui::tooltip(if cfg!(target_os = "macos") { "Open  ⌘O" } else { "Open  Ctrl O" }))
+                            .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx))),
+                    ),
             );
         let Some(v) = self.viewer.as_ref() else { return bar };
         // The title, centred on the window
@@ -475,27 +528,32 @@ impl FolioApp {
                 .flex()
                 .items_center()
                 .rounded(zpx(6.))
-                .bg(theme::paper())
+                .bg(theme::field_bg())
                 .border_1()
                 .border_color(theme::accent())
                 .text_size(zpx(13.))
                 .child(gpui_kit::base::Input::new(input))
                 .into_any_element()
         } else {
+            // Looks like the field it becomes on a click
             div()
                 .id("page-field")
-                .min_w(zpx(40.))
+                .min_w(zpx(44.))
                 .h(zpx(24.))
                 .px(zpx(8.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(zpx(6.))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::alpha(theme::ink(), 0.06)))
+                .bg(alpha(theme::field_bg(), if theme::is_dark() { 1. } else { 0.7 }))
+                .border_1()
+                .border_color(theme::hairline())
+                .cursor_text()
+                .hover(|s| s.border_color(alpha(theme::accent(), 0.5)))
                 .text_size(zpx(13.))
                 .text_color(theme::ink())
                 .child(page_text)
+                .tooltip(kiln_ui::tooltip(if cfg!(target_os = "macos") { "Go to page  ⌘G" } else { "Go to page  Ctrl G" }))
                 .on_click(cx.listener(|this, _, window, cx| this.open_goto(window, cx)))
                 .into_any_element()
         };
@@ -536,6 +594,9 @@ impl FolioApp {
                         .text_size(zpx(12.))
                         .text_color(theme::ink_muted())
                         .cursor_pointer()
+                        .rounded(zpx(6.))
+                        .hover(|s| s.bg(theme::hover_bg()))
+                        .tooltip(kiln_ui::tooltip(if cfg!(target_os = "macos") { "Actual size  ⌘0" } else { "Actual size  Ctrl 0" }))
                         .child(zoom)
                         .on_click(cx.listener(|this, _, _, cx| this.with_viewer(cx, |v| v.set_mode(ZoomMode::Free)))),
                 )
@@ -602,7 +663,7 @@ impl FolioApp {
                     .text_size(zpx(13.))
                     .text_color(theme::ink_muted())
                     .child("Drop a file anywhere in this window, or press")
-                    .child(KeyHint::new(if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl O" })),
+                    .child(keycap(if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl O" })),
             )
             .child(
                 Button::new("choose", "Choose a File…")
@@ -668,6 +729,14 @@ impl FolioApp {
                     )
                     .child(div().text_size(zpx(13.)).text_color(theme::ink_muted()).text_center().child(detail))
                     .child(
+                        div()
+                            .max_w(zpx(440.))
+                            .truncate()
+                            .text_size(zpx(11.5))
+                            .text_color(theme::ink_subtle())
+                            .child(v.path.display().to_string()),
+                    )
+                    .child(
                         Button::new("other", "Open Another…")
                             .variant(ButtonVariant::Secondary)
                             .mt(zpx(8.))
@@ -700,6 +769,11 @@ impl FolioApp {
             window.request_animation_frame();
         }
         let draws = v.draw_list();
+        // Pages still waiting for their first picture (a slow page, like a big map): say so
+        // after a moment instead of showing a bare sheet
+        let waited = v.times.opened_ms.is_some_and(|o| v.t0.elapsed().as_secs_f64() * 1000. > o + 250.);
+        let pending: Vec<Bounds<Pixels>> =
+            if waited { draws.iter().filter(|d| d.base.is_none() && d.tiles.is_empty() && !d.broken).map(|d| d.rect).collect() } else { Vec::new() };
         // A page with nothing to show once the document has shown something (a preview arrives
         // within a few ms of a page coming near, so this counts what scrolling outran)
         let blank = if v.times.first_preview_ms.is_some() { v.blank_pages() } else { 0 };
@@ -818,8 +892,8 @@ impl FolioApp {
                         .flex()
                         .items_center()
                         .rounded(zpx(13.))
-                        .bg(alpha(theme::ink(), 0.82))
-                        .text_color(theme::paper())
+                        .bg(theme::pill_bg())
+                        .text_color(theme::pill_fg())
                         .text_size(zpx(12.))
                         .child(format!("Page {} of {}", fmt_n(current + 1), fmt_n(pages))),
                 );
@@ -837,11 +911,25 @@ impl FolioApp {
                         .flex()
                         .items_center()
                         .rounded(zpx(15.))
-                        .bg(alpha(theme::ink(), 0.82))
-                        .text_color(theme::paper())
+                        .bg(theme::pill_bg())
+                        .text_color(theme::pill_fg())
                         .text_size(zpx(13.))
                         .child(text),
                 ),
+            );
+        }
+        for (i, r) in pending.into_iter().enumerate() {
+            area = area.child(
+                div()
+                    .absolute()
+                    .left(r.origin.x)
+                    .top(r.origin.y)
+                    .w(r.size.width)
+                    .h(r.size.height)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(kiln_ui::Breathe::new(("rendering", i), div().text_size(zpx(13.)).text_color(hsla(0., 0., 0.45, 1.)).child("Rendering…"))),
             );
         }
         if waiting {
@@ -894,6 +982,25 @@ impl FolioApp {
             self.dev.on_first_sharp(v);
         }
     }
+}
+
+/// A key, drawn as a keycap
+pub fn keycap(text: &'static str) -> Div {
+    div()
+        .flex_none()
+        .h(zpx(20.))
+        .px(zpx(6.))
+        .flex()
+        .items_center()
+        .rounded(zpx(5.))
+        .border_1()
+        .border_color(theme::hairline())
+        .border_b_2()
+        .bg(theme::toolbar_bg())
+        .text_size(zpx(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::ink_muted())
+        .child(text)
 }
 
 /// 5364 -> "5,364"
