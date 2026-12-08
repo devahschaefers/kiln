@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Folio
+GenericName=PDF Reader
+Comment=Read PDF documents
+Exec=folio %f
+Icon=dev.kiln.Folio
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+StartupNotify=true
+StartupWMClass=dev.kiln.Folio

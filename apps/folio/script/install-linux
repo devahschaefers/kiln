@@ -1,0 +1,78 @@
+#!/bin/bash
+# Install Folio for this user on Linux: the program, its pdfium, a launcher entry that offers
+# Folio for PDFs (Open With, and a file manager's double-click once it is the default) and an
+# icon. Run it again after a change.
+#
+#   script/install-linux                 release build, installed under ~/.local
+#   script/install-linux --default       also make Folio the default app for PDFs
+#   script/install-linux --prefix DIR    install under DIR instead of ~/.local
+#   script/install-linux --bin FILE      install FILE instead of building
+#   script/install-linux --uninstall     remove what an install put there
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[[ "$(uname)" == Linux ]] || { echo "script/install-linux is for Linux; on macOS run script/app" >&2; exit 1; }
+
+prefix="$HOME/.local"
+bin=""
+make_default=0
+uninstall=0
+while (($#)); do
+    case "$1" in
+        --prefix) prefix="$2"; shift ;;
+        --bin) bin="$2"; shift ;;
+        --default) make_default=1 ;;
+        --uninstall) uninstall=1 ;;
+        -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "unknown option $1 (see script/install-linux --help)" >&2; exit 1 ;;
+    esac
+    shift
+done
+
+id=dev.kiln.Folio
+libdir="$prefix/lib/folio"
+apps="$prefix/share/applications"
+icons="$prefix/share/icons/hicolor/scalable/apps"
+
+refresh() {
+    command -v update-desktop-database >/dev/null && update-desktop-database -q "$apps" || true
+    command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$prefix/share/icons/hicolor" 2>/dev/null || true
+}
+
+if ((uninstall)); then
+    rm -rf "${libdir:?}"
+    rm -f "$prefix/bin/folio" "$apps/$id.desktop" "$icons/$id.svg"
+    refresh
+    echo "Folio removed from $prefix"
+    exit 0
+fi
+
+lib=vendor/pdfium/lib/libpdfium.so
+if [[ ! -f $lib ]]; then
+    echo "==> fetch pdfium"
+    script/fetch-pdfium
+fi
+if [[ -z $bin ]]; then
+    echo "==> cargo build (release)"
+    cargo build -p folio --release
+    target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+    bin="$target_dir/release/folio"
+fi
+[[ -x $bin ]] || { echo "no program at $bin" >&2; exit 1; }
+
+echo "==> install to $prefix"
+mkdir -p "$libdir" "$prefix/bin" "$apps" "$icons"
+# Folio finds its pdfium next to the program
+install -m 755 "$bin" "$libdir/folio.new" && mv "$libdir/folio.new" "$libdir/folio"
+install -m 644 "$lib" "$libdir/libpdfium.so"
+ln -sfn "$libdir/folio" "$prefix/bin/folio"
+sed "s|^Exec=folio |Exec=\"$libdir/folio\" |" dist/$id.desktop >"$apps/$id.desktop"
+# The mark is drawn in currentColor for the app; an icon needs a colour of its own
+sed 's/currentColor/#4a5a78/g' crates/folio/assets/icons/mark.svg >"$icons/$id.svg"
+refresh
+
+if ((make_default)); then
+    xdg-mime default "$id.desktop" application/pdf
+    echo "==> Folio is now the default for PDFs ($(xdg-mime query default application/pdf))"
+fi
+echo "Installed. Open a PDF with Folio from the file manager, or run $prefix/bin/folio FILE."

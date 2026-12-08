@@ -101,6 +101,9 @@ fn main() {
     let mut engine = engine::Engine::start(sink);
     trace(format_args!("workers spawned"));
     let (ho_tx, ho_rx) = futures::channel::mpsc::unbounded::<OpenRequest>();
+    // Files the system asks to open (macOS: Finder's Open With, a double-click when Folio is the
+    // default, a drop on the Dock icon) go the same way as a second launch's
+    let os_open = ho_tx.clone();
     if let Some(listener) = listener {
         handoff::listen(listener, move |req| {
             let t0 = req.t0_ns.and_then(instant_of).unwrap_or_else(Instant::now);
@@ -145,7 +148,13 @@ fn main() {
     }
     let store = (store, reply_rx);
 
-    gpui_kit::application().with_assets(theme::Assets).run(move |cx: &mut App| {
+    let application = gpui_kit::application().with_assets(theme::Assets);
+    application.on_open_urls(move |urls| {
+        for path in urls.iter().filter_map(|u| path_of_file_url(u)) {
+            let _ = os_open.unbounded_send(OpenRequest { path, t0: Instant::now() });
+        }
+    });
+    application.run(move |cx: &mut App| {
         trace(format_args!("gpui running"));
         gpui_kit::init(cx);
         trace(format_args!("gpui-kit initialised"));
@@ -182,6 +191,8 @@ fn main() {
             .transparent_titlebar(Some(point(px(16.), px(16.))))
             .kind(if dev::requested() { WindowKind::PopUp } else { WindowKind::Normal });
         let mut options = spec.options(cx);
+        // Matches the launcher entry (dist/dev.kiln.Folio.desktop): its icon and name in docks
+        options.app_id = Some(APP_ID.into());
         // Where the reader left it last time
         if let Some(b) = place::remembered(min, cx) {
             options.window_bounds = Some(b);
@@ -195,6 +206,37 @@ fn main() {
         .expect("open window");
         cx.activate(true);
     });
+}
+
+/// Folio's application id, as macOS's bundle and Linux's launcher entry know it
+const APP_ID: &str = "dev.kiln.Folio";
+
+/// The file a `file://` URL names (percent-escapes undone), or None for any other URL
+fn path_of_file_url(url: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let rest = url.strip_prefix("file://")?;
+    // file:///path, or file://localhost/path
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let b = rest.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
 }
 
 /// The file to open: the first argument that isn't a `--flag`
@@ -245,7 +287,7 @@ fn init_logging() {
 
 #[cfg(test)]
 mod tests {
-    use super::file_arg;
+    use super::{file_arg, path_of_file_url};
     use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
@@ -256,5 +298,15 @@ mod tests {
         let args = vec![OsString::from("folio"), OsString::from("--x"), name.to_owned()];
         assert_eq!(file_arg(&args), Some(PathBuf::from(name)));
         assert_eq!(file_arg(&[OsString::from("folio")]), None);
+    }
+
+    #[test]
+    fn file_urls_become_paths() {
+        assert_eq!(path_of_file_url("file:///Users/r/Papers/A%20Study%20%E2%80%94%202024.pdf"), Some(PathBuf::from("/Users/r/Papers/A Study — 2024.pdf")));
+        assert_eq!(path_of_file_url("file://localhost/tmp/x.pdf"), Some(PathBuf::from("/tmp/x.pdf")));
+        assert_eq!(path_of_file_url("file:///tmp/100%.pdf"), Some(PathBuf::from("/tmp/100%.pdf")));
+        assert_eq!(path_of_file_url("file:///tmp/caf%E9.pdf"), Some(PathBuf::from(OsStr::from_bytes(b"/tmp/caf\xe9.pdf"))));
+        assert_eq!(path_of_file_url("https://example.com/x.pdf"), None);
+        assert_eq!(path_of_file_url("file://server/share/x.pdf"), None);
     }
 }

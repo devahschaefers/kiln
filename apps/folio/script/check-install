@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# The Linux install (script/install-linux) in a sandbox prefix, with XDG_* pointed into it so the
+# reader's own launcher entries and default apps are never touched:
+#   1. the launcher entry is valid, offers Folio for application/pdf and is in the MIME cache;
+#   2. --default makes it the default for PDFs (xdg-mime, in the sandbox);
+#   3. its Exec line, run as a file manager would with a PDF, opens that PDF, in a window whose
+#      class matches the entry's StartupWMClass;
+#   4. --uninstall removes what was installed.
+#
+#   FOLIO_BIN=… script/check-install
+source "$(dirname "$0")/common.sh"
+build
+display
+P=$WORK/prefix
+export XDG_DATA_HOME=$P/share XDG_CONFIG_HOME=$P/config XDG_DATA_DIRS=$P/share
+mkdir -p "$XDG_CONFIG_HOME"
+"$APP_DIR/script/install-linux" --prefix "$P" --bin "$BIN" --default >"$WORK/install.log" 2>&1
+entry=$P/share/applications/dev.kiln.Folio.desktop
+desktop-file-validate "$entry" >"$WORK/validate" 2>&1 && echo ok >>"$WORK/validate" || true
+xdg-mime query default application/pdf >"$WORK/default" 2>&1 || true
+cp "$P/share/applications/mimeinfo.cache" "$WORK/mimecache" 2>/dev/null || : >"$WORK/mimecache"
+
+# The Exec line as a file manager runs it: %f becomes the file
+exec_line=$(sed -n 's/^Exec=//p' "$entry")
+eval "set -- ${exec_line//%f/\"\$CORPUS/paper.pdf\"}"
+BIN=$1; shift
+run_folio "$WORK/run.log" FOLIO_BENCH_OUT="$WORK/run.jsonl" FOLIO_OPEN="sharp,where,wait:400,quit" -- "$@"
+win=""
+for _ in $(seq 400); do
+    win=$(DISPLAY=$DISPLAY_NUM xdotool search --onlyvisible --class dev.kiln.Folio 2>/dev/null | head -1 || true)
+    [[ -n $win ]] && break
+    sleep 0.05
+done
+[[ -n $win ]] && DISPLAY=$DISPLAY_NUM xprop -id "$win" WM_CLASS >"$WORK/wmclass" 2>/dev/null || : >"$WORK/wmclass"
+for _ in $(seq 400); do grep -q '"kind":"where"' "$WORK/run.jsonl" 2>/dev/null && break; sleep 0.05; done
+sleep 1
+"$APP_DIR/script/install-linux" --prefix "$P" --uninstall >>"$WORK/install.log" 2>&1
+find "$P" -type f -o -type l | grep -v -e '/config/' -e 'mimeinfo.cache$' -e 'icon-theme.cache$' >"$WORK/left" || true
+
+python3 -I - "$WORK" "$entry" <<'PY'
+import json, pathlib, sys
+w = pathlib.Path(sys.argv[1])
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+v = (w / "validate").read_text()
+check(v.strip().endswith("ok"), f"the launcher entry is valid ({v.strip()[:80]})")
+m = [l for l in (w / "mimecache").read_text().splitlines() if l.startswith("application/pdf=")]
+check(m and "dev.kiln.Folio.desktop" in m[0], f"and listed for application/pdf in the MIME cache ({m[0] if m else 'missing'})")
+d = (w / "default").read_text().strip()
+check(d == "dev.kiln.Folio.desktop", f"--default makes Folio the default for PDFs ({d})")
+lines = [json.loads(l) for l in open(w / "run.jsonl")] if (w / "run.jsonl").exists() else []
+where = next((l for l in lines if l["kind"] == "where"), {})
+check(str(where.get("file", "")).endswith("paper.pdf"), f"its Exec line opens the PDF it is given ({where.get('file')})")
+c = (w / "wmclass").read_text()
+check('"dev.kiln.Folio"' in c, f"in a window of class dev.kiln.Folio, matching StartupWMClass ({c.strip()})")
+left = (w / "left").read_text().split()
+check(not left, f"--uninstall removes it all ({len(left)} files left)")
+sys.exit(0 if ok else 1)
+PY
