@@ -354,3 +354,174 @@ an encoded CR or LF in any header but `body` is refused.
 **Find remembers** its last query and options; ⌘F opens with it selected. Find's progress is a
 hairline under the bar while the index reads. bench-find now reports two times: "first match
 found" (anywhere) and "first shown" (the current match picked and brought into view).
+
+## M4: Ask AI
+
+**Sign in with ChatGPT: not used; an API key instead.** OpenAI does document a "Sign in with
+ChatGPT" OAuth flow for third parties (developers.openai.com/siwc), so we read it closely
+(December 2026):
+- **Identity sign-in for apps and sites** ("Sign in with ChatGPT"): "currently available to
+  selected commercial partners through a limited trial". A client id is requested through a form
+  and registered under OAuth apps in the Platform after review
+  (/siwc/quickstart, /siwc/request-client-id, /siwc/ui-ux-guidelines).
+- **"ChatGPT plan usage"**, which lets a user's ChatGPT plan pay for model calls, is the part a
+  reader app would want. It is "available to all open-source partners and selected private
+  clients" (/siwc/token-sharing-open-source). Open-source and locally hosted apps register
+  dynamically, with no client secret:
+  - `client_id=dynamic_agent_client` plus `ext_agent_host_id` and `agent_name_hint`;
+  - a loopback redirect (`http://127.0.0.1:<port>/auth/callback`) and PKCE;
+  - scopes `openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`;
+  - resource `https://api.openai.com/v1`;
+  - tokens from `https://auth.openai.com/api/accounts/oauth/token`
+    (/siwc/token-sharing-open-source/sign-in, /token-reference).
+  - Access tokens last an hour; refresh tokens last 30 days and rotate.
+  - Paid or remotely hosted apps go through an interest form.
+- The preview's limits (/siwc/preview-limitations, /models-and-inference,
+  /profiles-and-sessions): `store: false` and `stream: true` are required; there is no Files
+  API, so a PDF goes inline as `file_data`; there is no `previous_response_id`; and many request
+  fields are refused.
+
+Folio is private: no public repository and no open-source licence. So it is neither an "open-source
+partner" nor a selected private client, and the dynamic path's terms don't clearly cover it.
+Reusing another product's client (Codex CLI's, say) is ruled out. So M4 asks for an **API key**
+pasted in Settings. The client is shaped so the other path can be added if the owner qualifies
+(open-sourcing Folio, or applying as a private client):
+- each request is self-contained (`store: false`, the thread resent);
+- `session` can already send the PDF inline (`Doc::Inline`) instead of uploading it;
+- the key is just a bearer token.
+
+**Model.** The default is **GPT-6.2 Astra** (`gpt-6.2-astra`), OpenAI's current flagship and its
+recommendation for long-document questions; Settings also offers Sol (`gpt-6.2-sol`, about a
+quarter of the price) and Luna (`gpt-6-luna`, the cheapest)
+(developers.openai.com/api/docs/models, /api/docs/guides/latest-model, /api/docs/models/gpt-6.2-astra,
+/api/docs/models/gpt-6.2-sol). An unknown model id (`model_not_found`) says "That model isn't
+available" and points to Settings.
+
+**The request** (Responses API, `POST /v1/responses`, `stream: true`, `store: false`;
+/api/docs/guides/file-inputs, /api/docs/guides/streaming-responses):
+- a developer message with the instructions, first and the same every time, so OpenAI's prompt
+  cache can reuse the prefix;
+- a user message with the document, then each turn:
+  - the question, with the selection, its page numbers and ~1,500 characters around it on the
+    first turn;
+  - for earlier turns, the answer as an assistant message.
+- **The PDF goes once.** `POST /v1/files` with `purpose=user_data` and `expires_after` 30 days
+  (/api/reference/resources/files/methods/create). The file id is kept per document with its
+  expiry and a tag of the key (8 bytes of its SHA-256, so another key never reuses it).
+  - A later question, even in a later launch, sends only the id.
+  - If OpenAI has lost the file ("No such File object"), Folio uploads once more and asks again.
+- **Too large or refused.** Over 50 MB (the per-file and per-request limit), or when the upload
+  fails for any other reason (refused as too large, a server error), the question carries the text of the pages around the passage instead
+  (three either side, at most 120,000 characters). The answer then says so in a line under the
+  question.
+- Errors that would fail the question anyway (bad key, quota, region, offline, rate limit) end
+  the upload at once, with that error.
+
+**Errors are said plainly**, each with what to do (/api/docs/guides/error-codes):
+- `invalid_api_key` / 401: "OpenAI didn't accept the key" → Settings;
+- `insufficient_quota`, `credit_balance_exhausted`, spend limits: "out of credit";
+- 429 `rate_limit_exceeded`: "Too many questions at once — try again in N seconds", from
+  `Retry-After`;
+- overloaded or 5xx: "OpenAI is busy";
+- `unsupported_country_region_territory`: not available here;
+- `context_length_exceeded` and too-large files: "too large";
+- `response.incomplete`: "stopped early";
+- no connection or a timeout: "Can't reach OpenAI".
+
+The stream is cancellable: Stop sets a flag that the reading thread checks after every chunk.
+The connection is dropped and the words that came stay.
+
+**Networking in the app.** kiln-net has GET only, so `folio-core::ai::net` adds POST, multipart
+upload and streaming POST on the same ureq agent. Timeouts: 15 s to connect, 300 s between
+reads, since a long answer can pause. It uses kiln-net's error kinds, `Retry-After` parsing and
+redaction. `ai::sse` is a small server-sent-events parser (LF/CR/CRLF, a CR split across
+chunks, comments, a BOM, a 16 MB line cap). Moving these into kiln-net is left for later, as the
+spec says.
+
+**Secrets.** Only the OS store holds the key:
+- **macOS:** `kiln_core::secrets::KeychainStore`. Not built or tested here: this machine is
+  Linux.
+- **Linux:** the Secret Service over D-Bus (zbus, blocking): items in the default collection,
+  created if missing, with attributes `service=Folio` and `account=openai-api-key`; locked items
+  are unlocked through the service's prompt. Settings names the store it found ("GNOME Keyring",
+  from the service's process name).
+  - The session uses the `plain` algorithm: the secret crosses the user's own session bus
+    unencrypted, as with most Secret Service clients. Adding `dh-ietf1024-sha256-aes128-cbc-pkcs7`
+    is a possible hardening.
+- **Without a Secret Service** (a bare window manager), a sealed file in Folio's data folder:
+  ChaCha20-Poly1305 (ring), the 32-byte key in a separate 0600 file, the folder 0700, the
+  item's name bound as associated data. This keeps the key out of a stray `grep`, a copied file
+  or a backup of one file. It is not protection against code running as the same user.
+- `FOLIO_SECRETS=memory|file:<dir>` picks a store for tests and scripted runs, so they never touch
+  the owner's keyring. `script/check-secrets` tests the Secret Service store against a private
+  gnome-keyring-daemon in its own `dbus-run-session`.
+- The key is never logged. Errors carry OpenAI's message with kiln-net's redaction (which
+  catches `sk-…`), and the dev step that types a key logs it as `aikey:…`. check-ask greps every
+  log and output for the key.
+
+**Connecting** checks the key with `GET /v1/models` before keeping it, so a refused key is never
+stored. Settings shows "Connected with an API key ending in …abcd, kept in GNOME Keyring" (the
+last four characters, kept in the settings to recognise it), the model and a plain note on what
+is sent. Disconnect deletes the key. Uploaded copies are not deleted from OpenAI: they expire on
+their own after 30 days, and deleting them would need the key we were asked to forget.
+
+**Hidden unless wanted.** Until a key is connected there is no Ask button, no pill and no
+toolbar icon. The context menu's "Ask about This…" and ⌘↩ open the panel with a card to connect.
+Nothing is sent before a question:
+- opening the panel, selecting and typing are all local;
+- the first time the panel opens, it says what a question will send, including the file's
+  size;
+- check-ask checks the mock server sees no request until the question.
+
+**The Ask affordance.** A small "Ask" pill sits beside the selection's end. It appears
+320 ms after the selection settles and fades in over 140 ms, so it never flickers during a
+drag. Clicking it, ⌘↩ (Ctrl+Enter), the context menu's "Ask about This…" or the Edit menu's "Ask
+About Selection" open the panel.
+
+**The panel** slides in from the right (384 pt) like the sidebar: the pages stretch while it
+moves, sharp after. A thread holds:
+- the quoted passage with its pages;
+- the question, and the streamed answer, rendered as Markdown (gpui-component's TextView with its
+  stream fade);
+- under the answer, Copy (the Markdown as written).
+
+Follow-ups keep the thread; New thread starts over; Stop stops; Esc stops, then closes. If you
+scroll up while an answer streams, the panel stops following the end; scrolling back to the
+bottom resumes it.
+
+**Citations** `[p. 12]`, `[pp. 3–5]` and `[p. 12: "exact words"]` become links:
+- following one jumps to the page (with Back remembering where you were);
+- when words are given, they are found on the page and glow for 1.8 s; without words, the whole
+  page glows faintly.
+
+Links outside the document go through the same check as links in a PDF. Code spans, fenced code
+and existing links are left alone.
+
+**Math** in answers: `$…$` and `$$…$$` are turned into Unicode (Greek, operators, super- and
+subscripts, `\frac`, `\sqrt`, accents), inline in italics and a display on its own line.
+TextView has no math layout, and a raw `$\chi^2$` reads worse than "χ²". Prices like "$5" and
+code are untouched.
+
+**Performance.** The answer thread is its own GPUI view, drawn cached. Before that, a long answer
+was laid out and painted again on every frame of a page fling (a 39,000-character answer
+dropped 96 and 250 frames). It is now redrawn only:
+- when the thread changes shape (`ask_frame` keeps a hash);
+- when an answer's markdown view notifies (it's observed);
+- on interaction inside it.
+
+The network and parsing run on their own thread; the UI gets updates over a channel and
+coalesces them to one `set_text` a frame. bench-scroll's `ask` scenario: 0 dropped frames while
+a long answer streams (PERF.md).
+
+**Testing without OpenAI.** `script/mock-openai` is a local server for the three endpoints:
+- it streams the Responses API's real event sequence;
+- it checks the request's shape (model, `stream`/`store`, message order, a document);
+- scenarios are chosen by words in the question: refused key, quota, rate limit with
+  Retry-After, server error, lost file, failing stream, slow, long or stalled answer.
+
+`FOLIO_OPENAI_BASE` points Folio at it and is honoured only for `http://127.0.0.1` or
+`localhost`, so no setting can send a key elsewhere. `script/check-ask` drives eight launches end
+to end on :96 (24 checks). Unit tests cover SSE parsing, request building, error
+classification, the upload body, citations, math, the sealed file and the session's
+upload/reuse/re-upload/fallback logic against an in-process fake server. The real API was not
+called; the owner's live check is still to come.

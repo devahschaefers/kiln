@@ -11,12 +11,13 @@
 What the question contains picks the scenario:
   #401 refused key · #quota out of credit · #rate 429 with Retry-After · #500 server error ·
   #missing the uploaded file is gone (once per question) · #fail the stream fails part way ·
-  #slow a long answer, slowly (~20 words a second) · #long the same at once · anything else: an answer citing the selection's page
+  #slow a long answer, slowly (~20 words a second) · #long the same at once ·
+  #stall half an answer, then nothing for two minutes (a still frame of one streaming) · anything else: an answer citing the selection's page
 
 Every request is logged as one JSON line (--log): method, path, whether a key came, and what
 the body held (never the key itself).
 
-  script/mock-openai --port-file FILE --log FILE [--delay MS] [--upload-status N]
+  script/mock-openai --port-file FILE --log FILE [--delay MS] [--upload-status N] [--scenario WORD]…
 """
 import argparse
 import json
@@ -158,6 +159,7 @@ class Handler(BaseHTTPRequestHandler):
             elif part.get("type") == "input_text" and "--- Page" in part.get("text", ""):
                 doc_kind = "text_pages"
         question = inp[-1].get("content", "") if inp else ""
+        question += "".join(f" #{w}" for w in ARGS.scenario)  # as if every question asked for it
         roles = [i.get("role") for i in inp]
         entry = {
             "method": "POST", "path": "/v1/responses", "key_sent": sent, "model": req.get("model"),
@@ -201,9 +203,9 @@ class Handler(BaseHTTPRequestHandler):
         long = "#slow" in question or "#long" in question
         text = (SLOW if long else ANSWER).format(page=page, quote=quote, topic=topic)
         delay = 60 if "#slow" in question else 0.5 if "#long" in question else ARGS.delay
-        self.stream(text, fail="#fail" in question, delay=delay / 1000)
+        self.stream(text, fail="#fail" in question, delay=delay / 1000, stall="#stall" in question)
 
-    def stream(self, text, fail, delay):
+    def stream(self, text, fail, delay, stall=False):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -223,6 +225,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b": keep-alive\n\n")
             pieces = re.findall(r"\S+\s*|\s+", text)
             for i in range(0, len(pieces), 4):
+                if stall and i > len(pieces) // 2:  # hold the stream open, as a slow model would
+                    time.sleep(120)
                 if fail and i > len(pieces) // 3:
                     ev("response.failed", response={"id": rid, "status": "failed", "error": {"code": "server_error", "message": "The model stopped unexpectedly."}})
                     return
@@ -244,6 +248,7 @@ def main():
     p.add_argument("--log")
     p.add_argument("--delay", type=int, default=30, help="ms between streamed chunks")
     p.add_argument("--upload-status", type=int, default=200, help="answer uploads with this status")
+    p.add_argument("--scenario", action="append", default=[], help="a scenario word for every question (e.g. stall, rate)")
     ARGS = p.parse_args()
     srv = ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler)
     srv.daemon_threads = True

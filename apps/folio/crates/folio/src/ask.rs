@@ -1112,7 +1112,7 @@ fn disclosure(path: Option<std::path::PathBuf>) -> Div {
         .line_height(rems(1.4))
         .text_color(theme::ink_muted())
         .child(svg().path("icons/folio/shield-check.svg").flex_none().size(zpx(14.)).mt(zpx(1.)).text_color(theme::accent()))
-        .child(div().flex_1().child(format!(
+        .child(div().flex_1().min_w_0().child(format!(
             "When you ask, Folio sends OpenAI {what}, your selection with the text around it and its page numbers, and your question. Nothing is sent before you ask."
         )))
 }

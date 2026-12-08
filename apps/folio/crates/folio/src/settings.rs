@@ -104,7 +104,7 @@ impl FolioApp {
                     Ok(unchecked) => {
                         sheet.key_input.update(cx, |s, cx| s.set_value("", window, cx));
                         sheet.msg = Some(match unchecked {
-                            None => (format!("Connected. The key is kept in {name}."), false),
+                            None => ("Connected.".to_string(), false),
                             Some(e) => (format!("Saved in {name}, but Folio couldn't check it with OpenAI just now ({}).", e.title().to_lowercase()), false),
                         });
                         let hint: String = key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
@@ -219,8 +219,8 @@ impl FolioApp {
                 let hint = if self.ai.hint.is_empty() { String::new() } else { format!(" ending in \u{2026}{}", self.ai.hint) };
                 ai = ai.child(
                     row()
-                        .child(svg().flex_none().path("icons/key-round.svg").size(zpx(14.)).text_color(theme::ink_muted()))
-                        .child(div().flex_1().text_size(zpx(12.5)).text_color(theme::ink()).child(format!(
+                        .child(svg().flex_none().path("icons/folio/key-round.svg").size(zpx(14.)).text_color(theme::ink_muted()))
+                        .child(div().flex_1().min_w_0().text_size(zpx(12.5)).text_color(theme::ink()).child(format!(
                             "Connected with an API key{hint}, kept in {}.",
                             store_name.unwrap_or_else(|| "the system keyring".into())
                         )))

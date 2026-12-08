@@ -64,6 +64,11 @@ Flings step the scroll once per frame and stop dead (no deceleration, the hardes
 | sidebar open: 150,000 px/s ↓, 8 s | 108→1480 | 0 | 16.2 / 18.2 | 0 | fresh | 32 ms |
 | sidebar open: 150,000 px/s ↑, 8 s | 1480→107 | 0 | 16.2 / 16.8 | 0 | fresh | 32 ms |
 | sidebar slides out / in | — | 0 / 0 | 16.0 / 16.3, 16.1 / 16.1 | 0 | — | 8 / 4 ms |
+| Ask panel open, an answer streaming: huge.pdf 20,000 px/s ↓ | 2146→2265 | 0 | 17.0 / 18.9 | 0 | fresh | 32 ms |
+| Ask, streaming: 20,000 px/s ↑ | 2265→2147 | 0 | 17.0 / 17.2 | 0 | cached | 0 ms |
+| Ask, streaming: 60,000 px/s ↓ | 2147→2324 | 0 | 17.1 / 17.6 | 0 | fresh | 40 ms |
+| Ask, streaming: 150,000 px/s ↓, 8 s | 108→1880 | 0 | 17.1 / 18.0 | 2 | fresh | 55 ms |
+| Ask, streaming: 150,000 px/s ↑, 8 s | 1880→108 | 0 | 17.1 / 17.9 | 0 | fresh | 44 ms |
 
 M3 round. "Lands on" splits the sharp times honestly: **fresh** means at least one page in view
 had never been drawn sharp in the current look when the fling stopped, so the time includes
@@ -85,6 +90,16 @@ The sidebar scenario opens the thumbnail sidebar first, so its flings also scrol
 panel and keep its thumbnails' previews. At 150,000 px/s (170 pages a second) 0–2 frames per
 run show a page still blank (three runs: 0, 1, 2); none drop. Sliding the panel takes 13–15
 frames and drops none; the pages are sharp 4–27 ms after it stops.
+
+The ask scenario (M4) flings with the Ask panel open (384 pt, so the pages are narrower and
+more of them are in view) while a long answer streams into it from script/mock-openai
+(about 20 words a second; 9,500 characters by the end). It drops none. The two blank frames in
+the fast fling down didn't come back in four more runs of the same fling (0 each, streaming or
+not). The first version dropped frames, and more as the answer grew (51 in the last fling;
+a finished 39,000-character answer: 96 and 250): GPUI laid out and painted the whole thread on
+every frame, though Folio's own frame work stayed under 1.5 ms. The thread is now a cached
+view, redrawn only when it changes (DECISIONS, M4). Streaming adds ~0.7 ms of frame CPU (p50
+1.2–1.6 ms against 0.6–0.8 ms without the panel).
 
 The long flings cross ~1,000 pages each way, well past the ±500-page preview window, so most
 pages are met for the first time mid-fling. Before this round they dropped 12–16 frames on the

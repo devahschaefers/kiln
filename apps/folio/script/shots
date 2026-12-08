@@ -3,7 +3,7 @@
 # the repo small. Each render starts with a fresh home (and so an empty store). Stops the
 # display at the end.
 #
-#   script/shots [m1|m2|m3] [out dir]       default m1, docs/shots/<set>
+#   script/shots [m1|m2|m3|m4] [out dir]       default m1, docs/shots/<set>
 #   ONLY=scan,zoomed-tiles script/shots m1  just those
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -55,6 +55,30 @@ case $SET in
         shot find-huge-mid-index "open:$CORPUS/huge.pdf,sharp,at:0.3,sharp,find:interrupt,wait:1500,indexpause"
         shot context-menu "$p5,seltext:5:The SRoll mapmaking algorithm:with each other.,menu:5:mapmaking,wait:300"
         shot find-night "open:$CORPUS/paper.pdf,sharp,page:5,sharp,night,find:polarization,findwait,findnext,wait:1200" ;;
+    m4)
+        # Ask AI against script/mock-openai (never OpenAI): each render has a fresh home, so each
+        # connects first with a made-up key, kept in a sealed file in that home. A mock per
+        # scenario (a stalled stream, a rate limit), so no scenario word shows in a question.
+        MOCKS=()
+        trap 'kill "${MOCKS[@]}" 2>/dev/null || true; rm -f "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        mock() { # mock <name> [--scenario WORD]: sets BASE_<name>
+            python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-$1" "${@:2}" 2>/dev/null &
+            MOCKS+=($!)
+            for _ in $(seq 100); do [[ -s $OUT/.mock-$1 ]] && break; sleep 0.05; done
+            printf -v "BASE_$1" 'FOLIO_OPENAI_BASE=http://127.0.0.1:%s/v1' "$(cat "$OUT/.mock-$1")"
+        }
+        mock plain; mock stall --scenario stall; mock rate --scenario rate
+        key="aikey:sk-mock-shots-000000000000000000"
+        p5="open:$CORPUS/paper.pdf,sharp,$key,closesettings,page:5,sharp"
+        sel="seltext:5:Before summarizing:compared to 2015."
+        q="askq:What does this passage say about the 2018 maps?"
+        shot settings-ai "open:$CORPUS/paper.pdf,sharp,$key,wait:400" "$BASE_plain"
+        shot ask-pill "$p5,$sel,wait:800" "$BASE_plain"
+        shot ask-first-time "$p5,$sel,ask,wait:800" "$BASE_plain"
+        shot ask-streaming "$p5,$sel,ask,$q,askstream,wait:2500" "$BASE_stall"
+        shot ask-answer "$p5,$sel,ask,$q,askwait,wait:1500" "$BASE_plain"
+        shot ask-error "$p5,$sel,ask,$q,askwait,wait:500" "$BASE_rate"
+        shot ask-night "$p5,night,$sel,ask,$q,askwait,wait:1500" "$BASE_plain" FOLIO_APPEARANCE=dark ;;
     *) echo "unknown set $SET" >&2; exit 2 ;;
 esac
 ls -la "$OUT"

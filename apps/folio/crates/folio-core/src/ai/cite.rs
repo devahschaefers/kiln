@@ -141,7 +141,8 @@ fn scan(s: &str, close: char) -> Option<Found> {
 
 fn emit(f: &Found, out: &mut String) {
     for (n, (text, page)) in f.items.iter().enumerate() {
-        let label = if n == 0 { format!("{} {text}", f.word) } else { text.clone() };
+        // A no-break space: "p." and its number never part at a line's end
+        let label = if n == 0 { format!("{}\u{a0}{text}", f.word) } else { text.clone() };
         if n > 0 {
             out.push_str(", ");
         }
@@ -213,21 +214,21 @@ mod tests {
 
     #[test]
     fn the_usual_ways_of_citing_become_links() {
-        assert_eq!(link("See [p. 12]."), "See [p. 12](folio://page/12).");
-        assert_eq!(link("See (p. 12)."), "See ([p. 12](folio://page/12)).");
-        assert_eq!(link("[pp. 12\u{2013}14] and [page 3]"), "[pp. 12\u{2013}14](folio://page/12) and [page 3](folio://page/3)");
-        assert_eq!(link("[p 7] [P. 8]"), "[p 7](folio://page/7) [P. 8](folio://page/8)");
-        assert_eq!(link("[p. 3, 7]"), "[p. 3](folio://page/3), [7](folio://page/7)");
-        assert_eq!(link("[pp. 3 and 9-10]"), "[pp. 3](folio://page/3), [9-10](folio://page/9)");
+        assert_eq!(link("See [p. 12]."), "See [p.\u{a0}12](folio://page/12).");
+        assert_eq!(link("See (p. 12)."), "See ([p.\u{a0}12](folio://page/12)).");
+        assert_eq!(link("[pp. 12\u{2013}14] and [page 3]"), "[pp.\u{a0}12\u{2013}14](folio://page/12) and [page\u{a0}3](folio://page/3)");
+        assert_eq!(link("[p 7] [P. 8]"), "[p\u{a0}7](folio://page/7) [P.\u{a0}8](folio://page/8)");
+        assert_eq!(link("[p. 3, 7]"), "[p.\u{a0}3](folio://page/3), [7](folio://page/7)");
+        assert_eq!(link("[pp. 3 and 9-10]"), "[pp.\u{a0}3](folio://page/3), [9-10](folio://page/9)");
     }
 
     #[test]
     fn a_quote_rides_along_to_find_on_the_page() {
         let l = link("It says so [p. 5: \"the χ² test\"].");
-        assert_eq!(l, "It says so [p. 5](folio://page/5?q=the%20%CF%87%C2%B2%20test).");
+        assert_eq!(l, "It says so [p.\u{a0}5](folio://page/5?q=the%20%CF%87%C2%B2%20test).");
         let url = l.split(['(', ')']).nth(1).unwrap();
         assert_eq!(parse(url), Some(Cite { page: 5, quote: Some("the χ² test".into()) }));
-        assert_eq!(link("[p. 5: \u{201c}curly\u{201d}]"), "[p. 5](folio://page/5?q=curly)");
+        assert_eq!(link("[p. 5: \u{201c}curly\u{201d}]"), "[p.\u{a0}5](folio://page/5?q=curly)");
         assert_eq!(parse("folio://page/9"), Some(Cite { page: 9, quote: None }));
         assert_eq!(parse("folio://page/0"), None);
         assert_eq!(parse("https://example.com"), None);
@@ -248,7 +249,7 @@ mod tests {
             assert_eq!(link(s), s, "{s}");
         }
         // Outside the code on the same line it still links
-        assert_eq!(link("`x` [p. 2]"), "`x` [p. 2](folio://page/2)");
-        assert_eq!(link("```\n[p. 3]\n```\n[p. 4]"), "```\n[p. 3]\n```\n[p. 4](folio://page/4)");
+        assert_eq!(link("`x` [p. 2]"), "`x` [p.\u{a0}2](folio://page/2)");
+        assert_eq!(link("```\n[p. 3]\n```\n[p. 4]"), "```\n[p. 3]\n```\n[p.\u{a0}4](folio://page/4)");
     }
 }
