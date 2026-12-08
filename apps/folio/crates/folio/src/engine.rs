@@ -130,6 +130,20 @@ impl Engine {
         Some(id)
     }
 
+    /// Ask `worker` for the first page at the fit-width size a view `view_w` wide at `scale`
+    /// will want (sent with the Open, before the window or the page's size is known)
+    pub fn render_fit(&mut self, worker: usize, view_w: f64, pad: f64, scale: f64, max_px: u64) -> Option<ReqId> {
+        let (doc, _) = self.doc.clone()?;
+        let id = self.next_id;
+        self.next_id += 1;
+        let m = ToWorker::RenderFit { id, doc, view_w: view_w as f32, pad: pad as f32, scale: scale as f32, max_px: max_px.min(u32::MAX as u64) as u32 };
+        if !self.send(worker, &m) {
+            return None;
+        }
+        self.workers[worker].inflight += 1;
+        Some(id)
+    }
+
     pub fn cancel(&mut self, worker: usize, id: ReqId) {
         if let Some(p) = self.pool.as_mut() {
             p.cancel(worker, id);

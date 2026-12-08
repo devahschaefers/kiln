@@ -72,8 +72,7 @@ pub struct Layout {
     pub pad_x: f64,
 }
 
-pub const MIN_ZOOM: f64 = 0.05;
-pub const MAX_ZOOM: f64 = 64.0;
+pub use folio_engine::protocol::{MAX_ZOOM, MIN_ZOOM};
 
 impl Layout {
     /// `pages` pages, all assumed to be `first` (points) until told otherwise
@@ -261,6 +260,17 @@ fn sane((w, h): (f32, f32)) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_workers_first_page_guess_is_the_layouts_fit_width_render() {
+        for page in [(612f32, 792f32), (595.276, 841.89), (1728., 2088.), (300.5, 200.25), (8.5, 11.)] {
+            for (view_w, scale) in [(960., 1.), (960., 2.), (1333., 1.25), (520., 1.5)] {
+                let mut l = Layout::new(10, page);
+                l.zoom = l.fit_width(view_w);
+                assert_eq!(folio_engine::protocol::fit_first(page, view_w, l.pad_x, scale), l.page_px(0, scale), "{page:?} {view_w} {scale}");
+            }
+        }
+    }
 
     const LETTER: (f32, f32) = (612., 792.);
 

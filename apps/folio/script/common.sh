@@ -80,10 +80,10 @@ json_field() { python3 -I -c 'import json,sys; print(json.loads(sys.stdin.readli
 # unfocused window at a reduced rate, and Xvfb has no window manager to focus it)
 focus_window() {
     local pid=$1 win=""
-    for _ in $(seq 100); do
+    for _ in $(seq 1000); do
         win=$(DISPLAY=$DISPLAY_NUM xdotool search --onlyvisible --pid "$pid" 2>/dev/null | head -1 || true)
         [[ -n $win ]] && break
-        sleep 0.05
+        sleep 0.005
     done
     [[ -n $win ]] || { say "no window to focus"; return; }
     DISPLAY=$DISPLAY_NUM xdotool windowfocus "$win" 2>/dev/null || say "couldn't focus window $win"

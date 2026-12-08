@@ -4,7 +4,7 @@
 
 use crate::backend::{Outcome, PdfBackend, PdfDocument, Target};
 use crate::pdfium::Pdfium;
-use crate::protocol::{DocId, FrameBuf, FromWorker, Message, ReqId, ToWorker};
+use crate::protocol::{DocId, FrameBuf, FromWorker, Message, Region, RenderSpec, ReqId, ToWorker};
 use crate::shm::{Arena, Control, Shm, ARENA_BYTES, CONTROL_BYTES, SLOTS, SLOT_BYTES};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read};
@@ -155,6 +155,21 @@ impl Worker {
                         self.sizes.retain(|s| s.0 != doc);
                     }
                     ToWorker::Render { id, doc, spec } => self.render(id, doc, spec)?,
+                    ToWorker::RenderFit { id, doc, view_w, pad, scale, max_px } => {
+                        let size = self.docs.get(&doc).and_then(|d| d.page_size(0));
+                        match size {
+                            Some(page) => {
+                                let (w, h) = crate::protocol::fit_first(page, view_w.into(), pad.into(), scale.into());
+                                if w as u64 * h as u64 > max_px as u64 {
+                                    self.send(&FromWorker::Cancelled { id })?
+                                } else {
+                                    let spec = RenderSpec { page: 0, page_w: w, page_h: h, region: Region::Full };
+                                    self.render(id, doc, spec)?
+                                }
+                            }
+                            None => self.send(&FromWorker::Cancelled { id })?,
+                        }
+                    }
                     ToWorker::Trim => self.trim(),
                     _ => {}
                 }
@@ -191,7 +206,7 @@ impl Worker {
             match m {
                 ToWorker::Cancel { id } => {
                     let before = self.queue.len();
-                    self.queue.retain(|q| !matches!(q, ToWorker::Render { id: i, .. } if *i == id));
+                    self.queue.retain(|q| !matches!(q, ToWorker::Render { id: i, .. } | ToWorker::RenderFit { id: i, .. } if *i == id));
                     if self.queue.len() != before {
                         self.send(&FromWorker::Cancelled { id })?;
                     }
@@ -259,7 +274,7 @@ impl Worker {
         self.send(&FromWorker::Sizes { doc, start, sizes })
     }
 
-    fn render(&mut self, id: ReqId, doc: DocId, spec: crate::protocol::RenderSpec) -> io::Result<()> {
+    fn render(&mut self, id: ReqId, doc: DocId, spec: RenderSpec) -> io::Result<()> {
         if self.control.is_cancelled(id) {
             return self.send(&FromWorker::Cancelled { id });
         }

@@ -56,11 +56,29 @@ pub enum ToWorker {
     /// Report the sizes of pages `start..end`, in chunks
     Sizes { doc: DocId, start: u32, end: u32 },
     Render { id: ReqId, doc: DocId, spec: RenderSpec },
+    /// Render the first page whole at the width that fits a view `view_w` logical px wide with
+    /// `pad` on each side, at `scale` device px per logical px (see [`fit_first`]); sent with
+    /// the Open, before the app knows the page's size. Skipped (Cancelled) above `max_px`.
+    RenderFit { id: ReqId, doc: DocId, view_w: f32, pad: f32, scale: f32, max_px: u32 },
     /// Drop the request if it hasn't started (a running one is stopped through the control block)
     Cancel { id: ReqId },
     /// Give back the arena's unused memory
     Trim,
     Shutdown,
+}
+
+/// Zoom limits (logical px per point); the layout uses the same
+pub const MIN_ZOOM: f64 = 0.05;
+pub const MAX_ZOOM: f64 = 64.;
+
+/// A page `page` points big drawn at fit width in a view `view_w` logical px wide with `pad`
+/// each side, in device px at `scale`: the layout's own arithmetic for the first page (only
+/// page sizes known so far are the first page's), so a [`ToWorker::RenderFit`] render is exactly
+/// what the planner asks for once the window is up.
+pub fn fit_first(page: (f32, f32), view_w: f64, pad: f64, scale: f64) -> (u32, u32) {
+    let (w, h) = (f64::from(page.0), f64::from(page.1));
+    let zoom = ((view_w - 2. * pad) / w.max(1.)).clamp(MIN_ZOOM, MAX_ZOOM);
+    (((w * zoom * scale).round() as u32).max(1), ((h * zoom * scale).round() as u32).max(1))
 }
 
 /// Why a document didn't open (pdfium's error codes, named)
@@ -256,6 +274,9 @@ impl Message for ToWorker {
             ToWorker::Cancel { id } => e.u8(5).u64(*id),
             ToWorker::Trim => e.u8(6),
             ToWorker::Shutdown => e.u8(7),
+            ToWorker::RenderFit { id, doc, view_w, pad, scale, max_px } => {
+                e.u8(8).u64(*id).u32(*doc).f32(*view_w).f32(*pad).f32(*scale).u32(*max_px)
+            }
         };
         e.0
     }
@@ -270,6 +291,14 @@ impl Message for ToWorker {
             5 => ToWorker::Cancel { id: d.u64()? },
             6 => ToWorker::Trim,
             7 => ToWorker::Shutdown,
+            8 => ToWorker::RenderFit {
+                id: d.u64()?,
+                doc: d.u32()?,
+                view_w: d.f32()?,
+                pad: d.f32()?,
+                scale: d.f32()?,
+                max_px: d.u32()?,
+            },
             t => return Err(bad_tag(t)),
         };
         d.end()?;
@@ -376,6 +405,7 @@ mod tests {
             ToWorker::Cancel { id: 99 },
             ToWorker::Trim,
             ToWorker::Shutdown,
+            ToWorker::RenderFit { id: 1, doc: 1, view_w: 960., pad: 20., scale: 2., max_px: 8 << 20 },
         ]
     }
 

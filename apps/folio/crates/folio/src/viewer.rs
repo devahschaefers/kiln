@@ -102,6 +102,15 @@ pub struct PageDraw {
     pub broken: bool,
 }
 
+/// The first page, asked for at a guessed fit-width size while the window was being made
+#[derive(Clone, Copy, Debug)]
+pub struct FirstGuess {
+    pub id: ReqId,
+    pub worker: usize,
+    pub view_w: f64,
+    pub scale: f64,
+}
+
 pub struct Viewer {
     pub doc: DocId,
     pub path: PathBuf,
@@ -130,6 +139,8 @@ pub struct Viewer {
     size_ranges: Vec<(u32, u32)>,
     /// The size requests wait until the first renders have been sent
     sizes_sent: bool,
+    /// A first-page render asked for before the window existed: (id, worker, view_w, scale)
+    pub guess: Option<FirstGuess>,
     pub velocity: Velocity,
     glide: Option<Glide>,
     coast: Option<Coast>,
@@ -181,6 +192,7 @@ impl Viewer {
             failures: HashMap::new(),
             size_ranges: Vec::new(),
             sizes_sent: false,
+            guess: None,
             velocity: Velocity::default(),
             glide: None,
             coast: None,
@@ -499,6 +511,20 @@ impl Viewer {
         })
     }
 
+    /// The topmost visible page is drawn at the current resolution (what "first page sharp"
+    /// means in the open-time budgets)
+    pub fn first_page_sharp(&self) -> bool {
+        if !self.opened {
+            return false;
+        }
+        let planner = Planner::new(&self.layout, self.view_desc(Instant::now()), &self.cfg);
+        let Some(p) = planner.visible().next() else { return false };
+        match planner.sharp(p) {
+            Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h),
+            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.contains(k) || self.failures.contains_key(k)),
+        }
+    }
+
     pub fn inflight(&self) -> usize {
         self.flights.len()
     }
@@ -599,6 +625,18 @@ impl Viewer {
         self.sx = 0.;
         self.sy = 0.;
         self.clamp();
+        // The guessed first page is in flight as the sharp render the planner will want (if the
+        // window came out as guessed; if not, pump cancels it like any unwanted request)
+        if let Some(g) = self.guess.take() {
+            let (w, h) = folio_engine::protocol::fit_first(first, g.view_w, self.layout.pad_x, g.scale);
+            let key = Key::Sharp { page: 0, w, h };
+            if (w as u64) * (h as u64) <= self.cfg.sharp_max_px && self.mode == ZoomMode::FitWidth {
+                self.flights.insert(g.id, Flight { key, worker: g.worker, sent: Instant::now(), cancelled: None });
+                self.flying.insert(key, g.id);
+            } else {
+                engine.cancel(g.worker, g.id);
+            }
+        }
         // Every worker sizes its share of the pages (page 0 is known), once the first renders
         // are on their way (see pump)
         let n = engine.workers() as u32;

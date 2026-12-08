@@ -125,19 +125,26 @@ impl FolioApp {
         engine: Engine,
         events: UnboundedReceiver<Event>,
         handoffs: UnboundedReceiver<OpenRequest>,
-        first: Option<(OpenRequest, folio_engine::DocId)>,
+        first: Option<(OpenRequest, folio_engine::DocId, Option<crate::viewer::FirstGuess>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::trace(format_args!("root view"));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut tasks = Vec::new();
+        // What the workers have already said (the first file was opened while the window was
+        // being made) goes into the first frame
+        let mut events = events;
+        let mut early = Vec::new();
+        while let Ok(ev) = events.try_recv() {
+            early.push(ev);
+        }
         // The workers' events, a batch at a time
         tasks.push(cx.spawn(async move |this, cx| {
-            let mut events = events;
             while let Some(ev) = events.next().await {
                 let mut batch = vec![ev];
-                while let Ok(Some(ev)) = events.try_recv().map(Some) {
+                while let Ok(ev) = events.try_recv() {
                     batch.push(ev);
                 }
                 if this.update(cx, |this, cx| this.on_events(batch, cx)).is_err() {
@@ -161,7 +168,11 @@ impl FolioApp {
             }
         }));
         // The first file was sent to the workers before the window existed
-        let viewer = first.map(|(r, doc)| Viewer::new(doc, r.path, r.t0));
+        let viewer = first.map(|(r, doc, guess)| {
+            let mut v = Viewer::new(doc, r.path, r.t0);
+            v.guess = guess;
+            v
+        });
         let mut app = FolioApp {
             focus,
             engine,
@@ -178,6 +189,9 @@ impl FolioApp {
             dev: crate::dev::Dev::from_env(),
             _tasks: tasks,
         };
+        if !early.is_empty() {
+            app.on_events(early, cx);
+        }
         app.dev_start(window, cx);
         app
     }
@@ -643,7 +657,7 @@ impl FolioApp {
         }
         let draws = v.draw_list();
         let blank = v.blank_pages();
-        let first_sharp = v.opened && v.times.first_sharp_ms.is_none() && v.all_sharp();
+        let first_sharp = v.opened && v.times.first_sharp_ms.is_none() && v.first_page_sharp();
         if first_sharp {
             // The frame after this one is when this one is on screen (see first_sharp_shown)
             window.request_animation_frame();

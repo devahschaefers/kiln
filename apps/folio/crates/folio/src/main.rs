@@ -97,18 +97,33 @@ fn main() {
     let first = file.or_else(dev::first_file).map(|path| {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         let doc = engine.open(&path.to_string_lossy());
-        (OpenRequest { path, t0 }, doc)
+        // And worker 0 renders the first page at the size the window will want, so it can be
+        // sharp in the window's first frame
+        let (w, _) = window_size();
+        let scale = guess_scale();
+        let cfg = folio_core::scheduler::Config::default();
+        let pad = folio_core::layout::Layout::new(0, (1., 1.)).pad_x;
+        let guess = engine.render_fit(0, f64::from(w), pad, scale, cfg.sharp_max_px).map(|id| viewer::FirstGuess {
+            id,
+            worker: 0,
+            view_w: f64::from(w),
+            scale,
+        });
+        (OpenRequest { path, t0 }, doc, guess)
     });
 
     gpui_kit::application().with_assets(theme::ASSETS).run(move |cx: &mut App| {
         trace(format_args!("gpui running"));
         gpui_kit::init(cx);
+        trace(format_args!("gpui-kit initialised"));
         kiln_ui::install(theme::kiln_theme(), cx);
+        trace(format_args!("theme installed"));
         app::bind_keys(cx);
         shell::bind_app_menu_actions(cx);
         cx.set_menus(vec![shell::app_menu("Folio", vec![])]);
         shell::quit_when_last_window_closes(cx);
 
+        trace(format_args!("keys and menus"));
         let (w, h) = window_size();
         let mut parts = Some((engine, ev_rx, ho_rx, first));
         WindowSpec::new("Folio", size(px(w), px(h)), size(px(520.), px(380.)))
@@ -120,6 +135,16 @@ fn main() {
                 cx.new(|cx| FolioApp::new(engine, ev_rx, ho_rx, first, window, cx))
             });
     });
+}
+
+/// The window's scale factor, before there is a window: what GPUI will use on X11 when it's
+/// told (as under Xvfb), else 1 (2 on macOS, where nearly every screen is Retina). A wrong guess
+/// costs one wasted render.
+fn guess_scale() -> f64 {
+    if cfg!(target_os = "macos") {
+        return 2.;
+    }
+    kiln_core::env::parse::<f64>("GPUI_X11_SCALE_FACTOR").filter(|s| *s > 0.).unwrap_or(1.)
 }
 
 /// When the launch began: FOLIO_T0 (set by a benchmark just before exec) or now
