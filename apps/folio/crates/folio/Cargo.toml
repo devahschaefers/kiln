@@ -15,6 +15,8 @@ log.workspace = true
 libc.workspace = true
 env_logger = "0.11"
 futures = "0.3"
+# file:// URLs from macOS (Finder, the Dock, `open`)
+url = "2"
 # GPUI's RenderImage frames are image 0.25 buffers (BGRA bytes, as pdfium renders them)
 image = { version = "0.25", default-features = false, features = ["png"] }
 

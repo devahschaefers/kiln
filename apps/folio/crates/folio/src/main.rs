@@ -99,6 +99,9 @@ fn main() {
     let mut engine = engine::Engine::start(sink);
     trace(format_args!("workers spawned"));
     let (ho_tx, ho_rx) = futures::channel::mpsc::unbounded::<OpenRequest>();
+    // macOS hands files from Finder, the Dock and `open` to the running app as URLs (never as
+    // arguments): they take the same path as a second launch's
+    let finder_tx = ho_tx.clone();
     if let Some(listener) = listener {
         handoff::listen(listener, move |req| {
             let t0 = req.t0_ns.and_then(instant_of).unwrap_or_else(Instant::now);
@@ -143,7 +146,13 @@ fn main() {
     }
     let store = (store, reply_rx);
 
-    gpui_kit::application().with_assets(theme::ASSETS).run(move |cx: &mut App| {
+    let application = gpui_kit::application().with_assets(theme::ASSETS);
+    application.on_open_urls(move |urls| {
+        for path in urls.iter().filter_map(|u| file_of_url(u)) {
+            let _ = finder_tx.unbounded_send(OpenRequest { path, t0: Instant::now() });
+        }
+    });
+    application.run(move |cx: &mut App| {
         trace(format_args!("gpui running"));
         gpui_kit::init(cx);
         trace(format_args!("gpui-kit initialised"));
@@ -186,6 +195,12 @@ fn main() {
         .expect("open window");
         cx.activate(true);
     });
+}
+
+/// The file a `file://` URL names (as macOS sends them), or None for any other URL
+fn file_of_url(u: &str) -> Option<PathBuf> {
+    let url = url::Url::parse(u).ok()?;
+    (url.scheme() == "file").then(|| url.to_file_path().ok()).flatten()
 }
 
 /// The file to open: the first argument that isn't a `--flag`

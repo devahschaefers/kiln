@@ -1763,6 +1763,7 @@ dependencies = [
  "kiln-ui",
  "libc",
  "log",
+ "url",
 ]
 
 [[package]]
