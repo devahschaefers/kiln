@@ -17,6 +17,14 @@
 //!   the watchdog at work
 //! - `stats`                write the engine's state (`kind: "stats"`): respawns, requests in
 //!   flight, whether everything visible is sharp
+//! - `close`                close the document (back to the start screen and its recents)
+//! - `panel:thumbs|outline|bookmarks|none`  show a side panel, or none (`panel:thumbs!`: at
+//!   once, without sliding)
+//! - `night`                toggle night mode
+//! - `bookmark`             bookmark the current page (or remove its bookmark)
+//! - `jump:<n>`             go to page n remembering where the reader was (as a link does)
+//! - `back` / `forward`     through the places jumped from
+//! - `where`                write where the reader is (`kind: "where"`: page, zoom, panel)
 //! - `quit`                 quit
 //!
 //! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp
@@ -237,7 +245,44 @@ impl FolioApp {
                             v.map_or(0., |v| v.zoom_percent())
                         ));
                     }),
+                    "close" => this.update(cx, |this, cx| this.close_document(cx)),
+                    "panel" => this.update(cx, |this, cx| {
+                        let (name, now) = arg.strip_suffix('!').map_or((arg, false), |n| (n, true));
+                        match crate::panels::Panel::parse(name) {
+                            Some(p) => {
+                                if !(this.sidebar.open && this.sidebar.panel == p) {
+                                    this.sidebar.show(Some(p), !now);
+                                }
+                            }
+                            None => this.sidebar.set_open(false, !now),
+                        }
+                        cx.notify();
+                    }),
+                    "night" => this.update(cx, |this, cx| this.toggle_night(cx)),
+                    "bookmark" => this.update(cx, |this, cx| this.toggle_bookmark(None, cx)),
+                    "jump" => {
+                        let n: usize = arg.parse().unwrap_or(1);
+                        this.update(cx, |this, cx| this.with_viewer(cx, |v| v.go_to_page_remembering(n.saturating_sub(1))))
+                    }
+                    "back" | "forward" => this.update(cx, |this, cx| {
+                        this.with_viewer(cx, |v| {
+                            v.go_back(name == "back");
+                        })
+                    }),
+                    "where" => this.update(cx, |this, _| {
+                        let v = this.viewer.as_ref();
+                        bench_line(format!(
+                            "{{\"kind\":\"where\",\"file\":{:?},\"page\":{},\"zoom_pct\":{:.0},\"panel\":{:?},\"bookmarks\":{},\"night\":{}}}",
+                            v.map_or(String::new(), |v| v.title.to_string()),
+                            v.map_or(0, |v| v.current_page() + 1),
+                            v.map_or(0., |v| v.zoom_percent()),
+                            this.sidebar.remembered().unwrap_or_default(),
+                            this.bookmarks.len(),
+                            this.night
+                        ));
+                    }),
                     "quit" => {
+                        this.update(cx, |this, _| this.save_place()).ok();
                         cx.update(|_, cx| cx.quit()).ok();
                         Ok(())
                     }

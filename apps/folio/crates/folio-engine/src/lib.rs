@@ -11,7 +11,7 @@ pub mod shm;
 pub mod worker;
 
 pub use pool::{Bitmap, Event, Pool, PoolConfig, Sink};
-pub use protocol::{DocId, OpenError, Region, ReqId, RenderSpec, ToWorker};
+pub use protocol::{Dest, DocId, Link, LinkTarget, OpenError, OutlineItem, Region, ReqId, RenderSpec, ToWorker};
 
 use std::path::{Path, PathBuf};
 

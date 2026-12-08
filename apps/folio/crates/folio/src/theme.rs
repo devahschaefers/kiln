@@ -112,6 +112,30 @@ pub fn page_shadows() -> [BoxShadow; 3] {
     ]
 }
 
+/// A thumbnail's shadow: the page's, smaller
+pub fn thumb_shadows() -> [BoxShadow; 2] {
+    use gpui_kit::{point, px};
+    let (a, b) = if is_dark() { (0.6, 0.35) } else { (0.18, 0.10) };
+    let ink = |a: f32| hsla(30. / 360., 0.25, 0.08, a);
+    [
+        BoxShadow { color: ink(a), offset: point(px(0.), px(0.5)), blur_radius: px(1.), spread_radius: px(0.), inset: false },
+        BoxShadow { color: ink(b), offset: point(px(0.), px(2.)), blur_radius: px(6.), spread_radius: px(0.), inset: false },
+    ]
+}
+
+/// The side panel beside the pages
+pub fn sidebar_bg() -> Hsla {
+    pick(hsl(36., 9., 94.5), hsl(30., 4., 13.5))
+}
+
+/// Night mode: how much the pages are dimmed
+pub const NIGHT_DIM: f32 = 0.30;
+
+/// Night mode's veil over each page: a warm dark, so white paper reads as soft grey
+pub fn night_veil() -> Hsla {
+    hsla(28. / 360., 0.30, 0.06, NIGHT_DIM)
+}
+
 pub fn kiln_theme() -> Theme {
     let dark = is_dark();
     let palette = Palette {
@@ -166,6 +190,7 @@ const OWN: &[(&str, &[u8])] = &[
     ("icons/folio/fit-page.svg", include_bytes!("../assets/icons/fit-page.svg")),
     ("icons/folio/document.svg", include_bytes!("../assets/icons/document.svg")),
     ("icons/folio/open.svg", include_bytes!("../assets/icons/open.svg")),
+    ("icons/folio/sidebar.svg", include_bytes!("../assets/icons/sidebar.svg")),
     ("fonts/Inter-Regular.ttf", include_bytes!("../assets/fonts/Inter-Regular.ttf")),
     ("fonts/Inter-Medium.ttf", include_bytes!("../assets/fonts/Inter-Medium.ttf")),
     ("fonts/Inter-SemiBold.ttf", include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),

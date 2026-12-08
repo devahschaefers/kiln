@@ -115,6 +115,9 @@ pub struct View {
     /// A zoom gesture is under way: the bitmaps on screen stretch, and nothing but a missing
     /// preview is rendered until it ends (every step would change the sizes wanted)
     pub zooming: bool,
+    /// The pages the thumbnail sidebar shows (`start..end`), if it's open: they get previews
+    /// right after the previews ahead, and keep them, wherever the reader is
+    pub thumbs: Option<(usize, usize)>,
 }
 
 /// How a visible page is drawn sharp
@@ -292,6 +295,12 @@ impl<'a> Planner<'a> {
                 }
             }
         }
+        // The thumbnails in sight
+        for p in self.thumbs() {
+            if push(self.preview_key(p), &mut out) {
+                return out;
+            }
+        }
         if self.view.fast {
             if !self.view.hurry && sharp_visible(&mut out, &mut push) {
                 return out;
@@ -340,6 +349,20 @@ impl<'a> Planner<'a> {
         self.center.saturating_sub(self.cfg.window)..(self.center + self.cfg.window + 1).min(n)
     }
 
+    /// The pages the thumbnail sidebar shows (empty when it's closed)
+    pub fn thumbs(&self) -> Range<usize> {
+        match self.view.thumbs {
+            Some((s, e)) => s.min(self.layout.len())..e.min(self.layout.len()),
+            None => 0..0,
+        }
+    }
+
+    /// Whether page `p` keeps its preview: it's in the window around the reader, or a thumbnail
+    /// in sight
+    pub fn keeps_preview(&self, p: usize) -> bool {
+        self.window().contains(&p) || self.thumbs().contains(&p)
+    }
+
     /// Whether a request (in flight or cached) still matters for this view
     pub fn wants(&self, key: &Key) -> bool {
         let p = key.page() as usize;
@@ -347,7 +370,7 @@ impl<'a> Planner<'a> {
             return false;
         }
         match *key {
-            Key::Preview { .. } => self.window().contains(&p),
+            Key::Preview { .. } => self.keeps_preview(p),
             Key::Sharp { w, h, .. } => {
                 let near = self.visible.start.saturating_sub(1)..self.visible.end + 1;
                 near.contains(&p) && self.sharp_key(p) == Key::Sharp { page: p as u32, w, h }
@@ -379,7 +402,7 @@ mod tests {
     /// A 1000 x 900 view whose top is at page `p`'s top (it sees the top of the next page too)
     fn view_at(l: &Layout, p: usize, dir: i8, fast: bool) -> View {
         let (cw, _) = l.content_size(1000.);
-        View { rect: Rect::new(0., l.page_top(p), 1000., 900.), content_w: cw, scale: 2., dir, fast, hurry: false, zooming: false }
+        View { rect: Rect::new(0., l.page_top(p), 1000., 900.), content_w: cw, scale: 2., dir, fast, hurry: false, zooming: false, thumbs: None }
     }
 
     fn none(_: &Key) -> bool {
@@ -461,7 +484,7 @@ mod tests {
         let (cw, _) = l.content_size(1000.);
         let r = l.page_rect(3, cw);
         // A 1000 x 800 view on the page's middle
-        let view = View { rect: Rect::new(r.x + 1000., r.y + 2000., 1000., 800.), content_w: cw, scale: 2., dir: 0, fast: false, hurry: false, zooming: false };
+        let view = View { rect: Rect::new(r.x + 1000., r.y + 2000., 1000., 800.), content_w: cw, scale: 2., dir: 0, fast: false, hurry: false, zooming: false, thumbs: None };
         let p = Planner::new(&l, view, &cfg);
         let Sharp::Tiled { base, page } = p.sharp(3) else { panic!("not tiled") };
         assert_eq!(page, (7344, 9504));
@@ -515,7 +538,7 @@ mod tests {
     fn an_empty_document_plans_nothing() {
         let l = doc(0);
         let cfg = Config::default();
-        let view = View { rect: Rect::new(0., 0., 100., 100.), content_w: 100., scale: 1., dir: 0, fast: false, hurry: false, zooming: false };
+        let view = View { rect: Rect::new(0., 0., 100., 100.), content_w: 100., scale: 1., dir: 0, fast: false, hurry: false, zooming: false, thumbs: None };
         assert!(Planner::new(&l, view, &cfg).plan(10, none, |_| false).is_empty());
     }
 
@@ -543,5 +566,27 @@ mod tests {
         let hurry = Planner::new(&l, view, &cfg);
         let plan = hurry.plan(64, none, |_| true);
         assert!(!plan.is_empty() && plan.iter().all(|k| k.tier() == Tier::Preview), "{plan:?}");
+    }
+
+    #[test]
+    fn thumbnails_in_sight_get_previews_and_keep_them_far_from_the_reader() {
+        let l = doc(5000);
+        let cfg = Config { window: 50, ..Config::default() };
+        let mut view = view_at(&l, 10, 0, false);
+        view.thumbs = Some((3000, 3006));
+        let p = Planner::new(&l, view, &cfg);
+        // Sharp for what the reader sees comes first, then the thumbnails before previews further out
+        let plan = p.plan(64, none, |_| true);
+        let first_thumb = plan.iter().position(|k| k.page() >= 3000).expect("thumbnails asked for");
+        let last_sharp = plan.iter().rposition(|k| k.tier() == Tier::Sharp && (10..=11).contains(&k.page())).unwrap();
+        assert!(last_sharp < first_thumb, "{plan:?}");
+        assert_eq!((3000..3006).filter(|&t| plan.contains(&p.preview_key(t))).count(), 6);
+        let far = plan.iter().rposition(|k| k.tier() == Tier::Preview && k.page() < 3000 && k.page() > 40);
+        assert!(far.is_none_or(|f| f > first_thumb));
+        assert!(p.wants(&p.preview_key(3003)) && p.keeps_preview(3005));
+        assert!(!p.wants(&p.preview_key(3006)) && !p.keeps_preview(2000));
+        // Closed, they are not wanted
+        let p = Planner::new(&l, view_at(&l, 10, 0, false), &cfg);
+        assert!(!p.wants(&p.preview_key(3003)));
     }
 }

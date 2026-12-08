@@ -4,12 +4,14 @@
 
 use crate::engine::Engine;
 use folio_core::cache::Cache;
-use folio_core::layout::{Layout, Rect, MAX_ZOOM, MIN_ZOOM};
+use folio_core::history::History;
+use folio_core::layout::{Anchor, Layout, Rect, MAX_ZOOM, MIN_ZOOM};
 use folio_core::scheduler::{sharp_for, Config, Key, Planner, Sharp, Tier, View};
 use folio_core::scroll::{Coast, Glide, Velocity};
-use folio_engine::{Bitmap, DocId, Event, OpenError, ReqId, ToWorker};
+use folio_core::store::DocState;
+use folio_engine::{Bitmap, Dest, DocId, Event, Link, OpenError, OutlineItem, ReqId, ToWorker};
 use gpui_kit::{point, px, size, Bounds, Pixels, RenderImage, SharedString};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -113,6 +115,7 @@ fn keep(q: &mut VecDeque<f32>, v: f32) {
 
 /// What a frame draws for one page, in canvas coordinates (logical px, device-aligned)
 pub struct PageDraw {
+    pub page: usize,
     pub rect: Bounds<Pixels>,
     /// The whole page: a sharp render if there is one (of any size), else the preview
     pub base: Option<Arc<RenderImage>>,
@@ -176,6 +179,19 @@ pub struct Viewer {
     pub requests: u64,
     pub cancels: u64,
     last_center: usize,
+    /// The document's outline, once a worker has read it (empty: it has none)
+    pub outline: Option<Arc<Vec<OutlineItem>>>,
+    outline_asked: bool,
+    /// Each page's links, once a worker has read them (asked for as pages come into view)
+    links: HashMap<u32, Arc<Vec<Link>>>,
+    links_asked: HashSet<u32>,
+    /// The pages the thumbnail sidebar shows, while it's open
+    pub thumbs: Option<(usize, usize)>,
+    /// The thumbnail sidebar's column: the same pages, small (the sidebar sets its zoom and gaps)
+    pub thumb_layout: Layout,
+    pub history: History,
+    /// Where the reader was last time, put back when the document opens
+    pub restore: Option<DocState>,
 }
 
 fn mb_env(name: &str, default: usize) -> usize {
@@ -227,6 +243,14 @@ impl Viewer {
             requests: 0,
             cancels: 0,
             last_center: 0,
+            outline: None,
+            outline_asked: false,
+            links: HashMap::new(),
+            links_asked: HashSet::new(),
+            thumbs: None,
+            thumb_layout: Layout::new(0, (612., 792.)),
+            history: History::default(),
+            restore: None,
         }
     }
 
@@ -257,12 +281,19 @@ impl Viewer {
     /// The canvas size and scale for this frame; refits the zoom if a fit mode is on
     pub fn set_viewport(&mut self, w: f64, h: f64, scale: f64) {
         let changed = (w - self.view_w).abs() > 0.5 || (h - self.view_h).abs() > 0.5 || scale != self.scale;
+        let was_sized = self.sized;
         self.view_w = w.max(50.);
         self.view_h = h.max(50.);
         self.scale = scale;
         self.sized = true;
         if changed && self.opened {
+            let z = self.layout.zoom;
             self.refit();
+            if was_sized && (self.layout.zoom - z).abs() > 1e-9 {
+                // The window or the panels beside the pages are changing size: the pictures
+                // stretch while it lasts (as in a pinch) and sharp ones follow when it stops
+                self.zoom_at = Some(Instant::now());
+            }
         }
     }
 
@@ -517,6 +548,7 @@ impl Viewer {
             fast: self.fast(now),
             hurry: self.velocity.get(self.secs(now)).abs() > self.view_h * HURRY_VIEWS,
             zooming: self.zoom_at.is_some_and(|t| now - t < ZOOM_SETTLE),
+            thumbs: self.thumbs,
         }
     }
 
@@ -617,6 +649,7 @@ impl Viewer {
             }
             Event::Sizes { doc, start, sizes, .. } if doc == self.doc && self.opened => {
                 let a = self.layout.anchor(self.sy);
+                self.thumb_layout.set_sizes(start as usize, &sizes);
                 if self.layout.set_sizes(start as usize, &sizes) {
                     if let Some(z) = self.fit_zoom() {
                         if self.mode == ZoomMode::FitWidth {
@@ -652,7 +685,17 @@ impl Viewer {
                     self.flying.remove(&f.key);
                 }
             }
+            Event::Outline { doc, items, .. } if doc == self.doc => {
+                self.outline = Some(Arc::new(items));
+            }
+            Event::Links { doc, page, links, .. } if doc == self.doc => {
+                self.links.insert(page, Arc::new(links));
+            }
             Event::Died { worker, .. } => {
+                // Questions it hadn't answered are asked again
+                self.outline_asked &= self.outline.is_some();
+                let links = &self.links;
+                self.links_asked.retain(|p| links.contains_key(p));
                 // The request it was working on (the oldest still wanted) may be what killed it
                 let mut mine: Vec<(ReqId, Instant, bool)> =
                     self.flights.iter().filter(|(_, f)| f.worker == worker).map(|(id, f)| (*id, f.sent, f.cancelled.is_some())).collect();
@@ -676,12 +719,16 @@ impl Viewer {
         log::info!("{}: {pages} pages", self.path.display());
         self.pages = pages;
         self.layout = Layout::new(pages, first);
+        self.thumb_layout = Layout::new(pages, first);
         self.opened = true;
         self.times.opened_ms = Some(self.since_t0());
         self.layout.zoom = self.fit_zoom().unwrap_or(BASE_ZOOM);
         self.sx = 0.;
         self.sy = 0.;
         self.clamp();
+        if let Some(r) = self.restore.take() {
+            self.put_back(&r);
+        }
         // The guessed first page is in flight as the sharp render the planner will want (if the
         // window came out as guessed; if not, pump cancels it like any unwanted request)
         if let Some(g) = self.guess.take() {
@@ -732,7 +779,8 @@ impl Viewer {
                 if let Some(old) = self.previews.insert(page, pic, bytes) {
                     self.drops.push(old.img);
                 }
-                let gone = self.previews.evict(|p| (*p as f64 - center).abs());
+                let thumbs = self.thumbs.map_or(0..0, |(s, e)| s as u32..e as u32);
+                let gone = self.previews.evict(|p| if thumbs.contains(p) { 0. } else { (*p as f64 - center).abs() });
                 self.drops.extend(gone.into_iter().map(|p| p.img));
             }
             Key::Sharp { page, .. } => {
@@ -837,8 +885,7 @@ impl Viewer {
         let center = planner.center();
         if center.abs_diff(self.last_center) > 8 {
             self.last_center = center;
-            let window = planner.window();
-            let gone = self.previews.retain(|p| window.contains(&(*p as usize)));
+            let gone = self.previews.retain(|p| planner.keeps_preview(*p as usize));
             self.drops.extend(gone.into_iter().map(|p| p.img));
         }
         let cap = engine.capacity();
@@ -857,6 +904,167 @@ impl Viewer {
         if !self.sizes_sent {
             self.send_sizes(engine);
         }
+        self.ask(now, engine);
+    }
+
+    /// The outline once, and the links of the pages in view (not during a fling: it would ask
+    /// for hundreds of pages no one stops on)
+    fn ask(&mut self, now: Instant, engine: &mut Engine) {
+        let Some(w) = engine.any_open_worker() else { return };
+        if !self.outline_asked && engine.send(w, &ToWorker::Outline { doc: self.doc }) {
+            self.outline_asked = true;
+        }
+        if self.fast(now) {
+            return;
+        }
+        for p in self.layout.visible(self.sy, self.sy + self.view_h) {
+            let p = p as u32;
+            if !self.links_asked.contains(&p) && engine.send(w, &ToWorker::Links { doc: self.doc, page: p }) {
+                self.links_asked.insert(p);
+            }
+        }
+    }
+
+    // --- navigation -------------------------------------------------------------------------------
+
+    /// Where the reader is: the view's top, as a page and a fraction of it
+    pub fn anchor(&self) -> Anchor {
+        self.layout.anchor(self.sy)
+    }
+
+    /// What to remember of this document (`panel`: the side panel the app has open)
+    pub fn state(&self, panel: Option<String>) -> DocState {
+        let a = self.anchor();
+        let mode = match self.mode {
+            ZoomMode::FitWidth => "width",
+            ZoomMode::FitPage => "page",
+            ZoomMode::Free => "free",
+        };
+        DocState { page: a.page as u32, frac: a.frac, sx: self.sx, mode: mode.into(), zoom: self.layout.zoom, panel }
+    }
+
+    /// Back to a remembered place (the document has just opened)
+    pub(crate) fn put_back(&mut self, r: &DocState) {
+        let page = (r.page as usize).min(self.pages.saturating_sub(1));
+        self.mode = match r.mode.as_str() {
+            "page" => ZoomMode::FitPage,
+            "free" => ZoomMode::Free,
+            _ => ZoomMode::FitWidth,
+        };
+        self.layout.zoom = match self.mode {
+            ZoomMode::FitWidth => self.layout.fit_width(self.view_w),
+            ZoomMode::FitPage => self.layout.fit_page(page, self.view_w, self.view_h),
+            ZoomMode::Free => r.zoom.clamp(MIN_ZOOM, MAX_ZOOM),
+        };
+        if self.mode == ZoomMode::FitPage {
+            self.sy = self.page_y(page);
+        } else {
+            self.sy = self.layout.resolve(Anchor { page, frac: r.frac.clamp(-1., 2.) });
+            self.sx = r.sx;
+        }
+        self.clamp();
+    }
+
+    /// The top of the view for a destination: its point a little below the top, or the page
+    pub fn dest_y(&self, d: Dest) -> f64 {
+        let page = (d.page as usize).min(self.layout.len().saturating_sub(1));
+        match d.y {
+            Some(y) if self.mode != ZoomMode::FitPage => {
+                let (_, h) = self.layout.size_pt(page);
+                self.layout.page_top(page) + f64::from(y.clamp(0., 1.)) * h * self.layout.zoom - self.layout.gap
+            }
+            _ => self.page_y(page),
+        }
+    }
+
+    /// Jump to `y`, remembering where the reader was (a link, an outline entry, a thumbnail)
+    pub fn jump_remembering(&mut self, y: f64) {
+        if self.layout.is_empty() {
+            return;
+        }
+        let to = self.layout.anchor(y.clamp(0., self.max_y()));
+        self.history.jump(self.anchor(), to);
+        if (y - self.sy).abs() < self.view_h * 3. {
+            self.glide_to(y);
+        } else {
+            self.jump_to(y);
+        }
+    }
+
+    pub fn go_to_dest(&mut self, d: Dest) {
+        let y = self.dest_y(d);
+        self.jump_remembering(y);
+    }
+
+    pub fn go_to_page_remembering(&mut self, page: usize) {
+        if self.layout.is_empty() {
+            return;
+        }
+        let y = self.page_y(page.min(self.layout.len() - 1));
+        self.jump_remembering(y);
+    }
+
+    /// ⌘[ (`back`) or ⌘]; false if there's nowhere to go
+    pub fn go_back(&mut self, back: bool) -> bool {
+        let here = self.anchor();
+        let to = if back { self.history.back(here) } else { self.history.forward(here) };
+        let Some(to) = to else { return false };
+        let y = self.layout.resolve(to);
+        if (y - self.sy).abs() < self.view_h * 3. {
+            self.glide_to(y);
+        } else {
+            self.jump_to(y);
+        }
+        true
+    }
+
+    /// The link under a point of the canvas (logical px from its top-left), if any
+    pub fn link_at(&self, x: f64, y: f64) -> Option<(usize, Link)> {
+        if !self.opened || self.layout.is_empty() {
+            return None;
+        }
+        let (cw, _) = self.content_size();
+        let (cx, cy) = (x + self.sx, y + self.sy);
+        let page = self.layout.page_at(cy);
+        let r = self.layout.page_rect(page, cw);
+        if cx < r.x || cx > r.x + r.w || cy < r.y || cy > r.y + r.h {
+            return None;
+        }
+        let (fx, fy) = (((cx - r.x) / r.w) as f32, ((cy - r.y) / r.h) as f32);
+        let links = self.links.get(&(page as u32))?;
+        // The smallest link containing the point (links can nest)
+        links
+            .iter()
+            .filter(|l| fx >= l.rect[0] && fx <= l.rect[2] && fy >= l.rect[1] && fy <= l.rect[3])
+            .min_by(|a, b| {
+                let area = |l: &Link| (l.rect[2] - l.rect[0]) * (l.rect[3] - l.rect[1]);
+                area(a).total_cmp(&area(b))
+            })
+            .map(|l| (page, l.clone()))
+    }
+
+    /// The outline entry the reader is in: the one starting nearest above a third of the way down
+    /// the view
+    pub fn current_section(&self) -> Option<usize> {
+        let items = self.outline.as_ref()?;
+        let mid = self.layout.anchor(self.sy + self.view_h / 3.);
+        let here = mid.page as f64 + mid.frac;
+        // The latest start at or above (an outline needn't be in page order); of equal ones, the
+        // deepest (it comes later)
+        let mut best: Option<(usize, f64)> = None;
+        for (i, it) in items.iter().enumerate() {
+            let Some(d) = it.dest else { continue };
+            let at = d.page as f64 + d.y.map_or(0., f64::from);
+            if at <= here + 1e-6 && best.is_none_or(|(_, b)| at >= b) {
+                best = Some((i, at));
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
+    /// The preview of a page, if there is one (thumbnails)
+    pub fn preview(&self, page: usize) -> Option<&Pic> {
+        self.previews.peek(&(page as u32))
     }
 
     /// The scroll has settled and everything visible is sharp: how long that took
@@ -920,7 +1128,7 @@ impl Viewer {
             }
             let broken = base.is_none()
                 && self.failures.iter().any(|(k, f)| f.given_up() && k.page() == p as u32 && k.tier() == Tier::Preview);
-            out.push(PageDraw { rect, base, tiles, broken });
+            out.push(PageDraw { page: p, rect, base, tiles, broken });
         }
         out
     }
@@ -1026,5 +1234,86 @@ mod tests {
         assert!((top - below).abs() < 1., "centred: {top} above, {below} below");
         assert!(top <= v.layout.gap + 0.5, "no part of the page above shows");
         assert!(below <= v.layout.gap + 0.5, "nor of the page below");
+    }
+
+    #[test]
+    fn a_remembered_place_comes_back_with_its_zoom() {
+        let mut v = open_viewer();
+        v.zoom_to(2.0, 0., 0., ZoomMode::Free);
+        v.jump_to(v.layout.page_top(30) + 0.4 * 792. * 2.0);
+        v.sx = 40.;
+        let st = v.state(Some("outline".into()));
+        assert_eq!((st.page, st.mode.as_str(), st.panel.as_deref()), (30, "free", Some("outline")));
+        let mut w = open_viewer();
+        w.put_back(&st);
+        assert_eq!(w.mode, ZoomMode::Free);
+        assert!((w.layout.zoom - 2.0).abs() < 1e-9);
+        assert!((w.sy - v.sy).abs() < 0.5 && (w.sx - 40.).abs() < 0.5);
+        // A fit mode is refitted to this window, and a page past the end is the last page
+        let st = DocState { page: 400, frac: 0., sx: 0., mode: "page".into(), zoom: 9., panel: None };
+        let mut w = open_viewer();
+        w.put_back(&st);
+        assert_eq!(w.mode, ZoomMode::FitPage);
+        assert_eq!(w.current_page(), 49);
+    }
+
+    #[test]
+    fn back_and_forward_return_through_the_jumps() {
+        let mut v = open_viewer();
+        v.go_to_page(2, false);
+        let start = v.anchor().page;
+        v.go_to_page_remembering(40);
+        assert_eq!(v.current_page(), 40);
+        v.go_to_dest(Dest { page: 20, y: Some(0.5) });
+        let at = v.anchor();
+        assert_eq!(at.page, 20);
+        // The destination's point is a gap below the view's top
+        assert!((v.sy - (v.layout.page_top(20) + 0.5 * 792. * v.layout.zoom - v.layout.gap)).abs() < 0.5);
+        assert!(v.go_back(true));
+        assert_eq!(v.current_page(), 40);
+        assert!(v.go_back(true));
+        assert_eq!(v.anchor().page, start);
+        assert!(!v.go_back(true));
+        assert!(v.go_back(false));
+        assert_eq!(v.current_page(), 40);
+    }
+
+    #[test]
+    fn the_link_under_the_pointer_is_the_smallest_one_there() {
+        let mut v = open_viewer();
+        v.go_to_page(3, false);
+        let (cw, _) = v.content_size();
+        let r = v.layout.page_rect(3, cw);
+        let big = Link { rect: [0., 0., 1., 0.5], target: folio_engine::LinkTarget::Uri("https://example.org".into()) };
+        let small = Link { rect: [0.1, 0.1, 0.3, 0.2], target: folio_engine::LinkTarget::Page(Dest { page: 9, y: None }) };
+        v.links.insert(3, Arc::new(vec![big.clone(), small.clone()]));
+        let at = |fx: f64, fy: f64| (r.x + fx * r.w - v.sx, r.y + fy * r.h - v.sy);
+        let (x, y) = at(0.2, 0.15);
+        assert_eq!(v.link_at(x, y), Some((3, small)));
+        let (x, y) = at(0.8, 0.3);
+        assert_eq!(v.link_at(x, y), Some((3, big)));
+        let (x, y) = at(0.8, 0.7);
+        assert_eq!(v.link_at(x, y), None);
+        // Beside the page
+        assert_eq!(v.link_at(r.x - v.sx - 5., y), None);
+    }
+
+    #[test]
+    fn the_current_section_is_the_one_started_last_above_the_view() {
+        let mut v = open_viewer();
+        let item = |level, title: &str, page, y: Option<f32>| OutlineItem { level, title: title.into(), dest: Some(Dest { page, y }) };
+        v.outline = Some(Arc::new(vec![
+            item(0, "One", 0, None),
+            item(1, "One.a", 4, Some(0.5)),
+            item(0, "Two", 10, None),
+            item(1, "Two.a", 10, None),
+            item(0, "Three", 30, None),
+        ]));
+        v.go_to_page(5, false);
+        assert_eq!(v.current_section(), Some(1));
+        v.go_to_page(12, false);
+        assert_eq!(v.current_section(), Some(3), "of two entries starting together, the deeper");
+        v.go_to_page(45, false);
+        assert_eq!(v.current_section(), Some(4));
     }
 }

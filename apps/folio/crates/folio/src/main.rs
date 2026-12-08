@@ -10,12 +10,15 @@
 //! - `FOLIO_WORKERS`, `FOLIO_PREVIEW_MB`, `FOLIO_SHARP_MB`, `FOLIO_TILE_MB`,
 //!   `FOLIO_PREVIEW_WINDOW`: the engine and the caches' budgets
 //! - `FOLIO_PDFIUM=<libpdfium>`, `FOLIO_INSTANCE_DIR=<dir>`, `FOLIO_SIZE=<w>x<h>`
+//! - `FOLIO_STORE=<file>`: the store (recents, places, bookmarks) instead of the data folder's
+//! - `FOLIO_APPEARANCE=light|dark`: the chrome's appearance instead of the system's
 
 mod app;
 mod dev;
 mod engine;
 mod handoff;
 mod hud;
+mod panels;
 mod theme;
 mod viewer;
 

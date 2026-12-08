@@ -121,6 +121,13 @@ impl Engine {
         v
     }
 
+    /// A worker with the current document open, the least busy (for small questions: the
+    /// outline, a page's links; a worker answers those before renders)
+    pub fn any_open_worker(&self) -> Option<usize> {
+        let (doc, _) = self.doc.as_ref()?;
+        (0..self.workers.len()).filter(|&i| self.workers[i].opened == Some(*doc)).min_by_key(|&i| self.held(i))
+    }
+
     /// Room for this many more requests right now
     pub fn capacity(&self) -> usize {
         self.free_workers().iter().map(|&i| DEPTH - self.held(i)).sum()
