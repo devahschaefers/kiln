@@ -11,7 +11,7 @@
 
 use crate::style::{merge, paint, state_style, under, Refinement};
 use crate::theme::{Look, Paint, ShadowSpec, Slot, Theme, ThemeExt};
-use crate::zoom::px;
+use crate::zoom::{px, BuiltAt};
 use gpui_kit::{
     anchored, deferred, div, AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, Interactivity,
     IntoElement, Overflow, ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
@@ -221,6 +221,7 @@ macro_rules! forward_styled_parent {
 /// The floating panel menus and popovers sit in. Clicks inside never reach
 /// what's behind it (a menu's backdrop).
 pub struct PopoverPanel {
+    at: BuiltAt,
     base: Div,
     /// `None`: no width set, so the panel sizes to its entries
     width: Option<f32>,
@@ -230,7 +231,7 @@ pub struct PopoverPanel {
 impl PopoverPanel {
     /// A panel `width` points wide (unzoomed)
     pub fn new(width: f32) -> Self {
-        Self { base: div().occlude(), width: Some(width), max_h: None }
+        Self { at: BuiltAt::here(), base: div().occlude(), width: Some(width), max_h: None }
     }
 
     /// Scroll (vertically only) rather than grow past `max_h`, so a panel
@@ -273,13 +274,16 @@ impl PopoverPanel {
 
 impl RenderOnce for PopoverPanel {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = PopoverLook::resolve(&cx.kiln_theme()).panel;
-        let PopoverPanel { mut base, width, max_h } = self;
-        under(Self::look_style(&look, width, max_h), base.style());
-        match max_h {
-            Some(_) => base.id("popover-panel").into_any_element(),
-            None => base.into_any_element(),
-        }
+        let at = self.at;
+        at.render(move || {
+            let look = PopoverLook::resolve(&cx.kiln_theme()).panel;
+            let PopoverPanel { mut base, width, max_h, at: _ } = self;
+            under(Self::look_style(&look, width, max_h), base.style());
+            match max_h {
+                Some(_) => base.id("popover-panel").into_any_element(),
+                None => base.into_any_element(),
+            }
+        })
     }
 }
 
@@ -293,6 +297,7 @@ impl InteractiveElement for PopoverPanel {
 
 /// The small caps label over a group of entries
 pub struct PopoverLabel {
+    at: BuiltAt,
     base: Div,
     label: SharedString,
     children: Vec<AnyElement>,
@@ -300,7 +305,7 @@ pub struct PopoverLabel {
 
 impl PopoverLabel {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { base: div(), label: label.into(), children: Vec::new() }
+        Self { at: BuiltAt::here(), base: div(), label: label.into(), children: Vec::new() }
     }
 
     fn look_style(look: &PopoverLabelLook) -> StyleRefinement {
@@ -337,11 +342,14 @@ impl PopoverLabel {
 
 impl RenderOnce for PopoverLabel {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = PopoverLook::resolve(&cx.kiln_theme()).label;
-        let PopoverLabel { mut base, label, children } = self;
-        under(Self::look_style(&look), base.style());
-        // The label first, as `div().child(label)` had it; children after
-        base.child(Self::text(&look, label)).children(children)
+        let at = self.at;
+        at.render(move || {
+            let look = PopoverLook::resolve(&cx.kiln_theme()).label;
+            let PopoverLabel { mut base, label, children, at: _ } = self;
+            under(Self::look_style(&look), base.style());
+            // The label first, as `div().child(label)` had it; children after
+            base.child(Self::text(&look, label)).children(children)
+        })
     }
 }
 
@@ -356,6 +364,7 @@ impl ParentElement for PopoverLabel {
 /// One entry of a menu: a row that lights on hover. `current` marks the
 /// entry that is in effect (the chosen filter, the screen you're on).
 pub struct PopoverItem {
+    at: BuiltAt,
     base: Stateful<Div>,
     current: bool,
     hover: Option<Box<StyleRefinement>>,
@@ -363,7 +372,7 @@ pub struct PopoverItem {
 
 impl PopoverItem {
     pub fn new(id: impl Into<ElementId>, current: bool) -> Self {
-        Self { base: div().id(id), current, hover: None }
+        Self { at: BuiltAt::here(), base: div().id(id), current, hover: None }
     }
 
     /// Merged over the look's hover and any earlier `.hover` (never asserts)
@@ -391,11 +400,14 @@ impl PopoverItem {
 
 impl RenderOnce for PopoverItem {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = PopoverLook::resolve(&cx.kiln_theme()).item;
-        let PopoverItem { mut base, current, hover } = self;
-        under(Self::look_style(&look, current), base.style());
-        let h = state_style(look.hover, hover);
-        base.hover(move |_| h)
+        let at = self.at;
+        at.render(move || {
+            let look = PopoverLook::resolve(&cx.kiln_theme()).item;
+            let PopoverItem { mut base, current, hover, at: _ } = self;
+            under(Self::look_style(&look, current), base.style());
+            let h = state_style(look.hover, hover);
+            base.hover(move |_| h)
+        })
     }
 }
 
@@ -411,12 +423,13 @@ impl StatefulInteractiveElement for PopoverItem {}
 
 /// The rule between groups of entries
 pub struct PopoverDivider {
+    at: BuiltAt,
     base: Div,
 }
 
 impl PopoverDivider {
     pub fn new() -> Self {
-        Self { base: div() }
+        Self { at: BuiltAt::here(), base: div() }
     }
 
     fn look_style(look: &DividerLook) -> StyleRefinement {
@@ -442,10 +455,13 @@ impl Default for PopoverDivider {
 
 impl RenderOnce for PopoverDivider {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = PopoverLook::resolve(&cx.kiln_theme()).divider;
-        let PopoverDivider { mut base } = self;
-        under(Self::look_style(&look), base.style());
-        base
+        let at = self.at;
+        at.render(move || {
+            let look = PopoverLook::resolve(&cx.kiln_theme()).divider;
+            let PopoverDivider { mut base, at: _ } = self;
+            under(Self::look_style(&look), base.style());
+            base
+        })
     }
 }
 
@@ -507,6 +523,7 @@ pub const CONTEXT_MENU_PRIORITY: usize = 2;
 /// call site's ([`PopoverItem`], [`PopoverDivider`], ...); `Styled` and
 /// `ParentElement` go to the panel, so call-site styles beat the look.
 pub struct ContextMenu {
+    at: BuiltAt,
     panel: PopoverPanel,
     position: Point<Pixels>,
     priority: usize,
@@ -518,7 +535,7 @@ impl ContextMenu {
         // No width until the look gives one: `width: Inherit` sets none, so
         // the menu sizes to its entries
         let panel = PopoverPanel { width: None, ..PopoverPanel::new(0.) }.bounded(max_h);
-        Self { panel, position, priority: CONTEXT_MENU_PRIORITY }
+        Self { at: BuiltAt::here(), panel, position, priority: CONTEXT_MENU_PRIORITY }
     }
 
     /// The deferred draw's priority (default [`CONTEXT_MENU_PRIORITY`])
@@ -530,15 +547,18 @@ impl ContextMenu {
 
 impl RenderOnce for ContextMenu {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = ContextMenuLook::resolve(&cx.kiln_theme());
-        let ContextMenu { mut panel, position, priority } = self;
-        panel.width = look.width.value();
-        under(look.style(), panel.base.style());
-        let mut anchor = anchored().position(position);
-        if let Some(m) = look.margin.value() {
-            anchor = anchor.snap_to_window_with_margin(px(m));
-        }
-        deferred(anchor.child(panel)).with_priority(priority)
+        let at = self.at;
+        at.render(move || {
+            let look = ContextMenuLook::resolve(&cx.kiln_theme());
+            let ContextMenu { mut panel, position, priority, at: _ } = self;
+            panel.width = look.width.value();
+            under(look.style(), panel.base.style());
+            let mut anchor = anchored().position(position);
+            if let Some(m) = look.margin.value() {
+                anchor = anchor.snap_to_window_with_margin(px(m));
+            }
+            deferred(anchor.child(panel)).with_priority(priority)
+        })
     }
 }
 

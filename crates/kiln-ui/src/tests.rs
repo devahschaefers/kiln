@@ -129,3 +129,64 @@ fn reading_before_install_panics_in_debug() {
         let _ = cx.kiln_theme();
     });
 }
+
+/// A component sizes at the zoom of the piece it was built in
+/// (`zoom::scoped`), though GPUI renders it after that scope has ended; built
+/// outside any scope, at the chosen zoom
+#[test]
+fn components_size_at_the_zoom_they_were_built_in() {
+    use crate::zoom::{scoped, set_zoom, TEST_LOCK};
+    use crate::{Button, ButtonLook, ButtonLooks, ButtonVariant, ContextMenu, ContextMenuLook, KeyHint, KeyHintLook};
+    use gpui_kit::{canvas, div, Bounds, IntoElement, ParentElement, Pixels, Styled, Window};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let _zoom = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_zoom(3.0);
+    type Probe = Rc<Cell<Bounds<Pixels>>>;
+    let probes: [Probe; 6] = Default::default();
+    let mine = probes.clone();
+
+    struct View([Probe; 6]);
+    impl gpui_kit::Render for View {
+        fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+            let probe = |cell: &Probe| {
+                let cell = cell.clone();
+                canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+            };
+            let p = &self.0;
+            let build = |i: usize| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .child(Button::bare(("b", i)).variant(ButtonVariant::Ghost).relative().child(probe(&p[i])))
+                    .child(KeyHint::new("esc").relative().child(probe(&p[i + 1])))
+                    .child(ContextMenu::new(Default::default(), gpui_kit::px(400.)).relative().child(probe(&p[i + 2])))
+            };
+            div().child(scoped(1.5, || build(0))).child(build(3))
+        }
+    }
+
+    let mut cx = TestAppContext::single();
+    cx.update(|cx| {
+        let mut t = Theme::dark();
+        let ghost = ButtonLook { width: Slot::Set(20.), ..ButtonLook::INHERIT };
+        let looks = ButtonLooks::from_tokens(&t);
+        t.set_look(ButtonLooks { ghost, ..looks });
+        t.set_look(KeyHintLook { text: Slot::Set(10.), ..KeyHintLook::INHERIT });
+        t.set_look(ContextMenuLook { width: Slot::Set(100.), ..ContextMenuLook::INHERIT });
+        install(t, cx);
+    });
+    let (_view, vcx) = cx.add_window_view(|_, _| View(mine));
+    vcx.run_until_parked();
+    set_zoom(1.0);
+    let [button, hint, menu, button3, hint3, menu3] = probes.map(|p| p.get());
+    assert_eq!(button.size.width, px(30.), "the button's look at the piece's 150%");
+    assert_eq!(button3.size.width, px(60.), "and at the chosen 300% outside it");
+    // (inside the panel's hairline border, which doesn't zoom)
+    assert_eq!(menu3.size.width - menu.size.width, px(150.), "the menu's panel at 150% and 300%");
+    // (a line's height is rounded to device pixels, so within one point of twice)
+    let (h, h3) = (f32::from(hint.size.height), f32::from(hint3.size.height));
+    assert!(h > 10. && (h3 - 2. * h).abs() <= 1., "the hint's text at 150% and 300%: {h} and {h3}");
+}

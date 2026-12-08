@@ -3,7 +3,7 @@
 
 use crate::style::{under, Refinement};
 use crate::theme::{Look, Slot, Theme, ThemeExt};
-use crate::zoom::px;
+use crate::zoom::{px, BuiltAt};
 use gpui_kit::{
     div, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement,
     RenderOnce, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, ViewElement, Window,
@@ -88,13 +88,14 @@ impl Look for ToggleLook {
 /// Forwards `Styled` and the interactive traits to the track, so
 /// `.on_click(..)` and `.tooltip(..)` chain as on a div.
 pub struct Toggle {
+    at: BuiltAt,
     base: Stateful<Div>,
     on: bool,
 }
 
 impl Toggle {
     pub fn new(id: impl Into<ElementId>, on: bool) -> Self {
-        Self { base: div().id(id), on }
+        Self { at: BuiltAt::here(), base: div().id(id), on }
     }
 
     fn track_style(look: &ToggleLook, on: bool) -> StyleRefinement {
@@ -131,10 +132,13 @@ impl Toggle {
 
 impl RenderOnce for Toggle {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = ToggleLook::resolve(&cx.kiln_theme());
-        let Toggle { mut base, on } = self;
-        under(Self::track_style(&look, on), base.style());
-        base.child(Self::knob(&look, on))
+        let at = self.at;
+        at.render(move || {
+            let look = ToggleLook::resolve(&cx.kiln_theme());
+            let Toggle { mut base, on, at: _ } = self;
+            under(Self::track_style(&look, on), base.style());
+            base.child(Self::knob(&look, on))
+        })
     }
 }
 
@@ -189,6 +193,7 @@ impl Look for KeyHintLook {
 /// A keyboard shortcut or usage hint beside a control ("⌘,", "esc",
 /// "⏎ open"): small, quiet, on one line, never squeezed
 pub struct KeyHint {
+    at: BuiltAt,
     base: Div,
     text: SharedString,
     children: Vec<AnyElement>,
@@ -196,7 +201,7 @@ pub struct KeyHint {
 
 impl KeyHint {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { base: div(), text: text.into(), children: Vec::new() }
+        Self { at: BuiltAt::here(), base: div(), text: text.into(), children: Vec::new() }
     }
 
     fn look_style(look: &KeyHintLook) -> StyleRefinement {
@@ -213,10 +218,13 @@ impl KeyHint {
 
 impl RenderOnce for KeyHint {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = KeyHintLook::resolve(&cx.kiln_theme());
-        let KeyHint { mut base, text, children } = self;
-        under(Self::look_style(&look), base.style());
-        base.child(text).children(children)
+        let at = self.at;
+        at.render(move || {
+            let look = KeyHintLook::resolve(&cx.kiln_theme());
+            let KeyHint { mut base, text, children, at: _ } = self;
+            under(Self::look_style(&look), base.style());
+            base.child(text).children(children)
+        })
     }
 }
 

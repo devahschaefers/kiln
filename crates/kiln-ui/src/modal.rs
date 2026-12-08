@@ -11,7 +11,7 @@
 
 use crate::style::{paint, under, Refinement};
 use crate::theme::{Look, Paint, ShadowSpec, Slot, Theme, ThemeExt};
-use crate::zoom::px;
+use crate::zoom::{px, BuiltAt};
 use gpui_kit::{
     div, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement,
     RenderOnce, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, ViewElement, Window,
@@ -92,21 +92,25 @@ impl Look for ModalLook {
 /// layer over its positioned parent. It has an id, so it can take clicks
 /// (`on_mouse_down` to close) and hold children (the panel, centred).
 pub struct Scrim {
+    at: BuiltAt,
     base: Stateful<Div>,
 }
 
 impl Scrim {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { base: div().id(id) }
+        Self { at: BuiltAt::here(), base: div().id(id) }
     }
 }
 
 impl RenderOnce for Scrim {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = ModalLook::resolve(&cx.kiln_theme());
-        let Scrim { mut base } = self;
-        under(look.scrim_style(), base.style());
-        base
+        let at = self.at;
+        at.render(move || {
+            let look = ModalLook::resolve(&cx.kiln_theme());
+            let Scrim { mut base, at: _ } = self;
+            under(look.scrim_style(), base.style());
+            base
+        })
     }
 }
 
@@ -116,12 +120,13 @@ impl StatefulInteractiveElement for Scrim {}
 /// reaches the scrim or the page under it. Size and layout are the call
 /// site's.
 pub struct ModalPanel {
+    at: BuiltAt,
     base: Div,
 }
 
 impl ModalPanel {
     pub fn new() -> Self {
-        Self { base: div().occlude() }
+        Self { at: BuiltAt::here(), base: div().occlude() }
     }
 }
 
@@ -133,10 +138,13 @@ impl Default for ModalPanel {
 
 impl RenderOnce for ModalPanel {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = ModalLook::resolve(&cx.kiln_theme());
-        let ModalPanel { mut base } = self;
-        under(look.panel_style(), base.style());
-        base
+        let at = self.at;
+        at.render(move || {
+            let look = ModalLook::resolve(&cx.kiln_theme());
+            let ModalPanel { mut base, at: _ } = self;
+            under(look.panel_style(), base.style());
+            base
+        })
     }
 }
 
