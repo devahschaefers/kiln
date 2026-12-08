@@ -139,12 +139,17 @@ fn scan(s: &str, close: char) -> Option<Found> {
     s[i..].starts_with(close).then_some(Found { word, items, quote, len: i + close.len_utf8() })
 }
 
-fn emit(f: &Found, out: &mut String) {
+fn emit(f: &Found, pages: usize, out: &mut String) {
     for (n, (text, page)) in f.items.iter().enumerate() {
         // A no-break space: "p." and its number never part at a line's end
         let label = if n == 0 { format!("{}\u{a0}{text}", f.word) } else { text.clone() };
         if n > 0 {
             out.push_str(", ");
+        }
+        // A page the document doesn't have stays as written, not a link
+        if *page > pages {
+            out.push_str(&label);
+            continue;
         }
         // The quote belongs to the citation, and points at its first page
         let c = Cite { page: *page, quote: if n == 0 { f.quote.clone() } else { None } };
@@ -154,6 +159,11 @@ fn emit(f: &Found, out: &mut String) {
 
 /// `md` with its citations turned into links
 pub fn link(md: &str) -> String {
+    link_within(md, usize::MAX)
+}
+
+/// [`link`], for a document of `pages` pages: a citation of a page past its end isn't a link
+pub fn link_within(md: &str, pages: usize) -> String {
     let mut out = String::with_capacity(md.len() + 64);
     let mut fence: Option<&str> = None;
     for line in md.split_inclusive('\n') {
@@ -170,12 +180,12 @@ pub fn link(md: &str) -> String {
             out.push_str(line);
             continue;
         }
-        link_line(line, &mut out);
+        link_line(line, pages, &mut out);
     }
     out
 }
 
-fn link_line(line: &str, out: &mut String) {
+fn link_line(line: &str, pages: usize, out: &mut String) {
     let mut i = 0;
     let mut code = false;
     let b = line.as_bytes();
@@ -188,14 +198,19 @@ fn link_line(line: &str, out: &mut String) {
             let prev = line[..i].chars().next_back();
             if let Some(f) = (prev != Some('!') && prev != Some(']')).then(|| scan(&line[i + 1..], close)).flatten() {
                 let end = i + 1 + f.len;
-                // Already a link: "[p. 3](...)"
+                // Already a link: "[p. 3](...)"; none of its pages in the document: as written
+                if f.items.iter().all(|(_, p)| *p > pages) {
+                    out.push_str(&line[i..end]);
+                    i = end;
+                    continue;
+                }
                 if !(c == b'[' && line[end..].starts_with('(')) {
                     if c == b'(' {
                         out.push('(');
-                        emit(&f, out);
+                        emit(&f, pages, out);
                         out.push(')');
                     } else {
-                        emit(&f, out);
+                        emit(&f, pages, out);
                     }
                     i = end;
                     continue;
@@ -251,5 +266,12 @@ mod tests {
         // Outside the code on the same line it still links
         assert_eq!(link("`x` [p. 2]"), "`x` [p.\u{a0}2](folio://page/2)");
         assert_eq!(link("```\n[p. 3]\n```\n[p. 4]"), "```\n[p. 3]\n```\n[p.\u{a0}4](folio://page/4)");
+    }
+
+    #[test]
+    fn pages_past_the_end_are_not_links() {
+        assert_eq!(link_within("See [p. 9999] and [p. 3].", 12), "See [p. 9999] and [p.\u{a0}3](folio://page/3).");
+        assert_eq!(link_within("(pp. 3, 40)", 12), "([pp.\u{a0}3](folio://page/3), 40)");
+        assert_eq!(link("[p. 9999]"), "[p.\u{a0}9999](folio://page/9999)");
     }
 }

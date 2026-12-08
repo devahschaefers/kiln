@@ -370,7 +370,7 @@ fn follow_appearance(night: bool, cx: &mut App) -> bool {
         return false;
     }
     theme::set_dark(dark);
-    kiln_ui::install(theme::kiln_theme(), cx);
+    theme::install(cx);
     true
 }
 

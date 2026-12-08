@@ -63,6 +63,18 @@ pub fn ink_subtle() -> Hsla {
     pick(hsl(32., 4., 56.), hsl(32., 4., 50.))
 }
 
+/// Install Folio's look (startup, and when the appearance changes). Links in text views (an
+/// answer's citations) take the accent, so "p. 5" reads as something to click.
+pub fn install(cx: &mut gpui_kit::App) {
+    kiln_ui::install(kiln_theme(), cx);
+    let (link, hover) = (accent(), pick(hsl(218., 60., 34.), hsl(214., 80., 76.)));
+    gpui_kit::component::Theme::update(cx, move |k| {
+        k.colors.link = link;
+        k.colors.link_hover = hover;
+        k.colors.link_active = hover;
+    });
+}
+
 pub fn accent() -> Hsla {
     pick(hsl(218., 52., 42.), hsl(214., 72., 68.))
 }
@@ -195,6 +207,8 @@ pub fn kiln_theme() -> Theme {
         toast: ShadowSpec { color: shadow, x: 0., y: 3., blur: 10., spread: 0. },
         modal: ShadowSpec { color: shadow, x: 0., y: 14., blur: 40., spread: 0. },
     };
+    // Room for "Ask about This…  Ctrl+Enter" with the menu's own padding on the right
+    t.set_look(kiln_ui::popover::ContextMenuLook { width: kiln_ui::theme::Slot::Set(236.), ..kiln_ui::popover::ContextMenuLook::INHERIT });
     t
 }
 

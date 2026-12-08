@@ -245,6 +245,14 @@ pub fn tex(s: &str) -> String {
                             out.push(mark);
                         }
                     }
+                    // Font and size switches ("{\rm eff}") and sizing of delimiters: the
+                    // letters that follow are kept as they are
+                    "rm" | "it" | "bf" | "sf" | "tt" | "cal" | "mit" | "em" | "displaystyle" | "textstyle" | "scriptstyle" | "left" | "right" | "big"
+                    | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" | "limits" | "nolimits" => {
+                        if s[i..].starts_with(' ') {
+                            i += 1;
+                        }
+                    }
                     _ => match SYMBOLS.iter().find(|(n, _)| *n == name) {
                         Some((_, u)) => out.push_str(u),
                         None => out.push_str(name),
@@ -272,6 +280,9 @@ mod tests {
 
     #[test]
     fn tex_becomes_readable_unicode() {
+        assert!(!tex(r"\chi^2_{\rm eff}").contains("rm"), "{}", tex(r"\chi^2_{\rm eff}"));
+        assert_eq!(tex(r"{\bf x}"), "x");
+        assert_eq!(tex(r"\left( a \right)"), "( a )");
         assert_eq!(tex(r"\chi^2"), "χ²");
         assert_eq!(tex(r"\alpha + \beta_i \leq \infty"), "α + βᵢ ≤ ∞");
         assert_eq!(tex(r"\frac{1}{2}"), "1/2");

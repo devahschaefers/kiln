@@ -146,7 +146,7 @@ fn main() {
         trace(format_args!("gpui-kit initialised"));
         theme::register_fonts(cx);
         trace(format_args!("fonts"));
-        kiln_ui::install(theme::kiln_theme(), cx);
+        theme::install(cx);
         trace(format_args!("theme installed"));
         if first_copy {
             let dir = dir.clone();

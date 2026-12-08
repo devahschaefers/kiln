@@ -75,7 +75,8 @@ impl FolioApp {
                     }
                 }
             }))
-            .child(div().flex_1().pt(zpx(1.)).child(m.text.clone()))
+            // min_w_0: the words wrap inside the card, never run past it
+            .child(div().flex_1().min_w_0().pt(zpx(1.)).child(m.text.clone()))
             .child(
                 div()
                     .id("message-close")

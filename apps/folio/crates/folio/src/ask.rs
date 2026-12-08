@@ -86,6 +86,8 @@ pub struct Panel {
     scroll: ScrollHandle,
     /// Keep the newest words in view (until the reader scrolls up)
     follow: bool,
+    /// "What is sent" asked for again (it shows by itself only the first time)
+    pub show_sent: bool,
 }
 
 pub struct UiTurn {
@@ -130,7 +132,7 @@ impl Ai {
             locked: false,
             store: None,
             files: HashMap::new(),
-            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true },
+            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, show_sent: false },
             settled: None,
             flash: None,
             settings: None,
@@ -216,8 +218,8 @@ fn motion_ms(cx: &App) -> u64 {
 }
 
 /// What the answer view shows: citations as links, math as Unicode
-fn display(md: &str) -> String {
-    math::render(&cite::link(md))
+fn display(md: &str, pages: usize) -> String {
+    math::render(&cite::link_within(md, pages))
 }
 
 fn take_chars(s: &str, n: usize, from_end: bool) -> String {
@@ -230,6 +232,12 @@ fn take_chars(s: &str, n: usize, from_end: bool) -> String {
     } else {
         format!("{}…", s.chars().take(n).collect::<String>())
     }
+}
+
+/// Pieces of text joined as they sit on the page: with a space between them (the page's own
+/// break between two characters isn't part of either), never "(2020).Before"
+fn seam(parts: &[&str]) -> String {
+    parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ")
 }
 
 fn pages_label((a, b): (usize, usize)) -> String {
@@ -251,7 +259,7 @@ impl FolioApp {
         let (pa, pb) = (a.page as usize, (b.page as usize).min(v.pages.saturating_sub(1)));
         let before = v.text(pa).and_then(|t| sel.on_page(pa, t.chars.len()).map(|(s, _)| t.copy(0, s).to_string())).unwrap_or_default();
         let after = v.text(pb).and_then(|t| sel.on_page(pb, t.chars.len()).map(|(_, e)| t.copy(e, t.chars.len()).to_string())).unwrap_or_default();
-        let nearby = format!("{}{}{}", take_chars(&before, NEARBY, true), text.trim(), take_chars(&after, NEARBY, false));
+        let nearby = seam(&[&take_chars(before.trim_end(), NEARBY, true), text.trim(), &take_chars(after.trim_start(), NEARBY, false)]);
         Some(Passage { selection: take_chars(text.trim(), MAX_SELECTION, false), pages: (pa + 1, pb + 1), nearby })
     }
 
@@ -712,9 +720,10 @@ impl FolioApp {
     /// is here
     pub fn ask_frame(&mut self, cx: &mut Context<Self>) {
         let mut grew = false;
+        let pages = self.viewer.as_ref().map_or(usize::MAX, |v| v.pages);
         for t in self.ai.panel.turns.iter_mut().filter(|t| t.dirty) {
             t.dirty = false;
-            let md = display(&t.turn.answer);
+            let md = display(&t.turn.answer, pages);
             t.view.update(cx, |v, cx| v.set_text(&md, cx));
             grew = true;
         }
@@ -779,13 +788,31 @@ impl FolioApp {
         }
         let t = v.text(page)?;
         let (s, e) = sel.on_page(page, t.chars.len())?;
-        let r = *t.rects(s, e).last()?;
+        let rects = t.rects(s, e);
         let pr = v.page_on_canvas(page);
-        let x = pr.x + f64::from(r[2] / t.w) * pr.w;
-        let y = pr.y + f64::from(r[3] / t.h) * pr.h;
+        let canvas = |r: [f32; 4]| -> [f64; 4] {
+            [
+                pr.x + f64::from(r[0] / t.w) * pr.w,
+                pr.y + f64::from(r[1] / t.h) * pr.h,
+                pr.x + f64::from(r[2] / t.w) * pr.w,
+                pr.y + f64::from(r[3] / t.h) * pr.h,
+            ]
+        };
+        let (first, last) = (canvas(*rects.first()?), canvas(*rects.last()?));
         let w = f64::from(f32::from(zpx(64.)));
-        let left = (x - w).clamp(4., (v.view_w - w - 18.).max(4.));
-        let top = (y + 6.).min(v.view_h - 36.);
+        let h = f64::from(f32::from(zpx(26.)));
+        // Somewhere it covers no text (VERIFY-M4: it sat on the next line's words): past the end
+        // of the selection's last line, else just below the selection, else above it
+        let lines: Vec<[f64; 4]> = t.lines.iter().map(|l| canvas(l.r)).collect();
+        let free = |l: f64, tp: f64| {
+            l >= 4. && l + w <= v.view_w - 18. && tp >= 4. && tp + h <= v.view_h - 4. && !lines.iter().any(|c| c[0] < l + w + 3. && c[2] > l - 3. && c[1] < tp + h + 1. && c[3] > tp - 1.)
+        };
+        let line_end = t.lines.iter().find(|l| (l.start as usize) < e && e <= l.end as usize).map_or(last[2], |l| canvas(l.r)[2]);
+        let mid = (last[1] + last[3]) / 2. - h / 2.;
+        let (left, top) = [(line_end + 8., mid), (last[2] - w, last[3] + 4.), (last[2] + 8., mid), (first[0], first[1] - h - 4.), (last[0], last[3] + 4.)]
+            .into_iter()
+            .find(|&(l, tp)| free(l, tp))
+            .unwrap_or(((last[2] - w).clamp(4., (v.view_w - w - 18.).max(4.)), (last[3] + 6.).min(v.view_h - 36.)));
         let fade = ((age - PILL_DELAY).as_secs_f32() / PILL_FADE.as_secs_f32()).min(1.);
         let key = if cfg!(target_os = "macos") { "Ask (⌘↩)" } else { "Ask (Ctrl+Enter)" };
         Some(
@@ -922,7 +949,7 @@ impl FolioApp {
                 .flex()
                 .flex_col()
                 .gap(zpx(6.))
-                .when(!self.ai.disclosed, |d| d.child(disclosure(self.viewer.as_ref().map(|v| v.path.clone()))))
+                .when(!self.ai.disclosed || self.ai.panel.show_sent, |d| d.child(disclosure(self.viewer.as_ref().map(|v| v.path.clone()))))
                 .children(pending)
                 .child(
                     div()
@@ -944,6 +971,19 @@ impl FolioApp {
                         .text_size(zpx(11.))
                         .text_color(theme::ink_subtle())
                         .child(model_name)
+                        .child(
+                            div()
+                                .id("ask-what-sent")
+                                .ml(zpx(8.))
+                                .text_color(theme::accent())
+                                .cursor_pointer()
+                                .hover(|d| d.underline())
+                                .child(if self.ai.panel.show_sent { "Hide" } else { "What is sent" })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ai.panel.show_sent = !this.ai.panel.show_sent;
+                                    cx.notify();
+                                })),
+                        )
                         .child(div().flex_1())
                         .child(if running { "Stop with Esc".to_string() } else { format!("Shift+Enter for a new line · {mod_key}↩ asks from the page") }),
                 )
@@ -1061,7 +1101,7 @@ impl FolioApp {
         let last = p.turns.last();
         let cites: Vec<String> = last
             .map(|t| {
-                let l = cite::link(&t.turn.answer);
+                let l = cite::link_within(&t.turn.answer, self.viewer.as_ref().map_or(usize::MAX, |v| v.pages));
                 l.match_indices("folio://page/").map(|(i, _)| l[i..].split(')').next().unwrap_or("").to_string()).collect()
             })
             .unwrap_or_default();
@@ -1194,7 +1234,7 @@ impl FolioApp {
     /// The first citation link in the last answer (dev steps follow it)
     pub fn first_citation(&self, n: usize) -> Option<String> {
         let t = self.ai.panel.turns.last()?;
-        let l = cite::link(&t.turn.answer);
+        let l = cite::link_within(&t.turn.answer, self.viewer.as_ref().map_or(usize::MAX, |v| v.pages));
         l.match_indices("folio://page/").nth(n).map(|(i, _)| l[i..].split(')').next().unwrap_or("").to_string())
     }
 
@@ -1219,8 +1259,8 @@ fn quote(c: &Passage) -> Div {
                 .text_size(zpx(12.5))
                 .line_height(rems(1.45))
                 .text_color(theme::ink_muted())
-                .max_h(zpx(5. * 12.5 * 1.45))
-                .overflow_hidden()
+                .line_clamp(5)
+                .text_ellipsis()
                 .child(c.selection.clone()),
         )
 }
