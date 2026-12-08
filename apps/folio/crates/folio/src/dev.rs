@@ -428,16 +428,16 @@ async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
             break;
         }
     }
-    // The first gap was measured from before the fling
-    let settled_at = Instant::now();
-    let Ok(Some(f)) = this.update(cx, |this, cx| {
+    // Where it landed: pages already drawn sharp (the time is only swapping them in), or at
+    // least one never drawn sharp in this look (the time includes rendering it)
+    let Ok(Some((f, cached))) = this.update(cx, |this, cx| {
         cx.notify();
-        this.dev.fling.take()
+        let cached = this.viewer.as_ref().is_some_and(|v| v.all_sharp());
+        this.dev.fling.take().map(|f| (f, cached))
     }) else {
         return;
     };
     let settle = wait_sharp(this, cx, Duration::from_secs(15)).await;
-    let _ = settled_at;
     let _ = this.update(cx, |this, _| {
         let p = this.perf.borrow();
         let v = this.viewer.as_ref();
@@ -447,7 +447,7 @@ async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
         let cpu: Vec<f32> = p.cpu.iter().rev().take((p.frames.frames_total - f.frames0) as usize).copied().collect();
         let cpu = folio_core::perf::summarize(&cpu);
         bench_line(format!(
-            "{{\"kind\":\"fling\",\"cpu_p50\":{:.2},\"cpu_p95\":{:.2},\"file\":{:?},\"speed\":{speed},\"secs\":{secs},\"frames\":{},\"dropped\":{},\"gaps_over_1_5x\":{over},\"gap_p50\":{:.2},\"gap_p95\":{:.2},\"gap_max\":{:.2},\"blank_frames\":{},\"pages_from\":{},\"pages_to\":{},\"settle_to_sharp_ms\":{:.1}}}",
+            "{{\"kind\":\"fling\",\"cpu_p50\":{:.2},\"cpu_p95\":{:.2},\"file\":{:?},\"speed\":{speed},\"secs\":{secs},\"frames\":{},\"dropped\":{},\"gaps_over_1_5x\":{over},\"gap_p50\":{:.2},\"gap_p95\":{:.2},\"gap_max\":{:.2},\"blank_frames\":{},\"pages_from\":{},\"pages_to\":{},\"settle_to_sharp_ms\":{:.1},\"landing\":\"{}\"}}",
             cpu.p50,
             cpu.p95,
             v.map_or(String::new(), |v| v.title.to_string()),
@@ -460,6 +460,7 @@ async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
             f.pages0 + 1,
             v.map_or(0, |v| v.current_page() + 1),
             settle.unwrap_or(-1.),
+            if cached { "cached" } else { "fresh" },
         ));
     });
 }

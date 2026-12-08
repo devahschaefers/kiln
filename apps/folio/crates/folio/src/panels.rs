@@ -28,6 +28,8 @@ const THUMB_GAP: f64 = 34.;
 const ROW_H: f32 = 28.;
 /// Outlines longer than this start with only their top level showing
 const EXPAND_ALL_UP_TO: usize = 80;
+/// How long the view must be still before a long outline is first laid out
+const OUTLINE_STILL: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
@@ -65,6 +67,11 @@ pub struct OutlineRows {
     pub collapsed: HashSet<usize>,
     /// The outline these were made from
     of: Option<Arc<Vec<OutlineItem>>>,
+    /// The list has been laid out once (the first layout of a long outline's rows, ~10 ms of
+    /// text shaping, waits for the view to be still)
+    pub shown: bool,
+    /// A wake-up is due to show it
+    wake: bool,
 }
 
 impl OutlineRows {
@@ -74,6 +81,7 @@ impl OutlineRows {
         self.parents = (0..items.len()).filter(|&i| items.get(i + 1).is_some_and(|n| n.level > items[i].level)).collect();
         self.collapsed = if items.len() <= EXPAND_ALL_UP_TO { HashSet::new() } else { self.parents.clone() };
         self.of = Some(items.clone());
+        self.shown = false;
         self.rebuild();
     }
 
@@ -645,6 +653,32 @@ impl FolioApp {
         };
         if items.is_empty() {
             return empty_note("This document has no outline.");
+        }
+        if !self.sidebar.outline.shown {
+            // Its first layout would cost a frame mid-fling: show it once the view is still
+            if v.animating() || v.moved_at.elapsed() < OUTLINE_STILL {
+                if !std::mem::replace(&mut self.sidebar.outline.wake, true) {
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            cx.background_executor().timer(OUTLINE_STILL).await;
+                            let still = this.update(cx, |this, cx| {
+                                let still = this.viewer.as_ref().is_none_or(|v| !v.animating() && v.moved_at.elapsed() >= OUTLINE_STILL);
+                                if still {
+                                    this.sidebar.outline.wake = false;
+                                    cx.notify();
+                                }
+                                still
+                            });
+                            if !matches!(still, Ok(false)) {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                }
+                return empty_note("Reading the outline…");
+            }
+            self.sidebar.outline.shown = true;
         }
         let current_row = self.sidebar.follow_section(v);
         let rows = self.sidebar.outline.rows.clone();

@@ -46,24 +46,42 @@ Read in 6 ms slices between render jobs, so a render waits at most one slice beh
 Flings step the scroll once per frame and stop dead (no deceleration, the hardest case for
 "sharp after settling"); gap statistics come from the fling's own frames only.
 
-| scenario | pages | dropped | gap p95 / max ms | blank frames | settle → sharp |
-|---|---|---|---|---|---|
-| warm: huge.pdf 20,000 px/s ↓ | 2146→2214 | 0 | 16.2 / 18.2 | 0 | 32 ms |
-| warm: 20,000 px/s ↑ | 2214→2146 | 0 | 16.2 / 19.1 | 0 | 0 ms |
-| warm: 60,000 px/s ↓ | 2146→2248 | 0 | 16.2 / 16.5 | 0 | 51 ms |
-| long: huge.pdf 150,000 px/s ↓, 8 s | 108→1130 | 0 | 16.2 / 18.7 | 0 | 44 ms |
-| long: 150,000 px/s ↑, 8 s | 1130→107 | 0 | 16.1 / 19.9 | 0 | 48 ms |
-| zoomed: spec.pdf at 400 % (tiles), 3,000 px/s | 3→4 | 0 | 16.1 / 20.6 | 0 | 40 ms |
-| zoomed: spec.pdf at 400 %, −4,000 px/s | 4→3 | 0 | 16.2 / 16.2 | 0 | 30 ms |
-| zoomed: map.pdf at 800 %, 3,000 px/s | 1 | 0 | 16.1 / 16.4 | 0 | 56 ms |
-| sidebar open: huge.pdf 20,000 px/s ↓ | 2146→2238 | 0 | 16.7 / 18.2 | 0 | 32 ms |
-| sidebar open: 20,000 px/s ↑ | 2238→2146 | 0 | 16.4 / 17.4 | 0 | 0 ms |
-| sidebar open: 60,000 px/s ↓ | 2146→2283 | 0 | 16.4 / 16.5 | 0 | 36 ms |
-| sidebar open: 150,000 px/s ↓, 8 s | 108→1481 | 0 | 16.2 / 18.8 | 2 | 32 ms |
-| sidebar open: 150,000 px/s ↑, 8 s | 1481→108 | 0 | 16.2 / 16.6 | 0 | 32 ms |
-| sidebar slides out / in | — | 0 / 0 | 16.0 / 16.3, 16.4 / 16.4 | 0 | 19 / 4 ms |
+| scenario | pages | dropped | gap p95 / max ms | blank frames | lands on | settle → sharp |
+|---|---|---|---|---|---|---|
+| warm: huge.pdf 20,000 px/s ↓ | 2146→2214 | 0 | 16.2 / 18.5 | 0 | fresh | 40 ms |
+| warm: 20,000 px/s ↑ | 2214→2146 | 0 | 16.1 / 19.1 | 0 | cached | 0 ms |
+| warm: 60,000 px/s ↓ | 2146→2248 | 0 | 16.2 / 16.5 | 0 | fresh | 51 ms |
+| long: huge.pdf 150,000 px/s ↓, 8 s | 108→1131 | 0 | 16.2 / 18.7 | 0 | fresh | 59 ms |
+| long: 150,000 px/s ↑, 8 s | 1131→110 | 0 | 16.2 / 18.8 | 0 | fresh | 36 ms |
+| zoomed: spec.pdf at 400 % (tiles), 3,000 px/s | 3→4 | 0 | 16.2 / 23.1 | 0 | fresh | 33 ms |
+| zoomed: spec.pdf at 400 %, −4,000 px/s | 4→3 | 0 | 16.1 / 16.2 | 0 | fresh | 40 ms |
+| zoomed: map.pdf at 800 %, 3,000 px/s | 1 | 0 | 16.1 / 17.8 | 0 | fresh | 58 ms |
+| early: huge.pdf flung as page 1 turns sharp, 20,000 px/s, 2 s | 1→35 | 0 | 16.2 / 16.4 | 0 | fresh | 42 ms |
+| early, outline panel open: 20,000 px/s, 3 s | 1→70 | 0 | 16.5 / 17.2 | 0 | fresh | 54 ms |
+| sidebar open: huge.pdf 20,000 px/s ↓ | 2146→2238 | 0 | 16.7 / 17.8 | 0 | fresh | 37 ms |
+| sidebar open: 20,000 px/s ↑ | 2238→2146 | 0 | 16.2 / 16.5 | 0 | cached | 0 ms |
+| sidebar open: 60,000 px/s ↓ | 2146→2284 | 0 | 16.4 / 16.6 | 0 | fresh | 41 ms |
+| sidebar open: 150,000 px/s ↓, 8 s | 108→1480 | 0 | 16.2 / 18.2 | 0 | fresh | 32 ms |
+| sidebar open: 150,000 px/s ↑, 8 s | 1480→107 | 0 | 16.2 / 16.8 | 0 | fresh | 32 ms |
+| sidebar slides out / in | — | 0 / 0 | 16.0 / 16.3, 16.1 / 16.1 | 0 | — | 8 / 4 ms |
 
-M2 run. The sidebar scenario opens the thumbnail sidebar first, so its flings also scroll the
+M3 round. "Lands on" splits the sharp times honestly: **fresh** means at least one page in view
+had never been drawn sharp in the current look when the fling stopped, so the time includes
+rendering it (32–59 ms, median 40); **cached** means every page in view already had its sharp
+picture (0 ms, nothing to wait for). Earlier tables mixed the two. The two worst fresh landings
+(long ↓ 59 ms, map.pdf 58 ms) are a little over the ~50 ms aim; map.pdf's tiles take ~0.6 s each
+from scratch, so 58 ms there means its tiles were already rendering from the slow pass.
+
+The early scenario is the verifier's case (L-2): a fling the moment huge.pdf's first page is
+sharp, while its 4,106-entry outline, links and previews are still arriving. Plain, it drops
+none (the outline and links are asked for once the first page is sharp, not raced against it).
+With the outline panel open it used to drop 1 frame every run (a 27 ms gap ~20 ms after the
+outline arrived): the list's first layout shapes the text of ~35 rows, ~10 ms on the main thread,
+all inside GPUI's layout and paint (our render() and event handling take < 2 ms, measured).
+The panel now says "Reading the outline…" until the view has been still for 150 ms and lays
+the list out then; 0 dropped in 5 of 5 runs.
+
+The sidebar scenario opens the thumbnail sidebar first, so its flings also scroll the
 panel and keep its thumbnails' previews. At 150,000 px/s (170 pages a second) 0–2 frames per
 run show a page still blank (three runs: 0, 1, 2); none drop. Sliding the panel takes 13–15
 frames and drops none; the pages are sharp 4–27 ms after it stops.
