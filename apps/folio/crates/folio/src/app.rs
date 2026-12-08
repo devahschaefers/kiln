@@ -377,6 +377,10 @@ pub struct FolioApp {
     recents: Vec<RecentCard>,
     /// File ▸ Open Recent's documents (those still there), newest first
     recent_paths: Vec<PathBuf>,
+    /// And their names
+    recent_names: Vec<String>,
+    /// The toolbar's Open menu (Open…, and the recent documents), open at this point
+    pub file_menu: Option<Point<Pixels>>,
     /// Presentation, while it's on: what it changed
     pub present: Option<crate::view::Present>,
     /// The View menu, open at this point of the window
@@ -588,6 +592,8 @@ impl FolioApp {
             pages_origin: Rc::new(Cell::new((0., 0.))),
             recents: Vec::new(),
             recent_paths: Vec::new(),
+            recent_names: Vec::new(),
+            file_menu: None,
             _tasks: tasks,
             present: None,
             view_menu: None,
@@ -701,6 +707,7 @@ impl FolioApp {
                 self.recent_paths = here.iter().map(|r| r.path.clone()).collect();
                 let names: Vec<String> = here.iter().map(|r| r.title.clone()).collect();
                 cx.set_menus(menus(&names));
+                self.recent_names = names;
                 if self.viewer.is_some() {
                     return;
                 }
@@ -963,27 +970,95 @@ impl FolioApp {
         cx.notify();
     }
 
-    fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
+        cx.spawn_in(window, async move |this, cx| match rx.await {
+            Ok(Ok(Some(paths))) => {
                 if let Some(p) = paths.into_iter().next() {
                     this.update_in(cx, |this, window, cx| this.open_path(p, Instant::now(), window, cx)).ok();
                 }
+            }
+            Ok(Ok(None)) => {}
+            r => {
+                no_chooser(match r {
+                    Ok(Err(e)) => Some(e.to_string()),
+                    _ => None,
+                });
+                this.update(cx, |this, cx| this.tell("No file chooser could open. Drop a PDF on the window instead.", cx)).ok();
             }
         })
         .detach();
     }
 
+    /// The toolbar's Open button: the chooser, or a menu of it and the recent documents
+    pub(crate) fn toggle_file_menu(&mut self, x: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_menu.take().is_some() {
+        } else if self.recent_paths.is_empty() {
+            self.prompt_open(window, cx);
+        } else {
+            self.file_menu = Some(point(px(x.max(8.)), zpx(TOOLBAR_H + 4.)));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn recent_names(&self) -> &[String] {
+        &self.recent_names
+    }
+
+    /// Open Recent's `index`th document (the menu bar's and the toolbar's)
+    pub(crate) fn open_recent(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_menu = None;
+        if let Some(p) = self.recent_paths.get(index).cloned() {
+            self.open_path(p, Instant::now(), window, cx);
+        }
+    }
+
+    pub fn file_menu_el(&self, max_h: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.file_menu?;
+        let mut menu = kiln_ui::ContextMenu::new(at, max_h).w(px(280.)).child(
+            kiln_ui::PopoverItem::new("file-open", false)
+                .gap(px(9.))
+                .child(svg().path("icons/folio/open.svg").size(px(15.)).flex_none().text_color(theme::ink_muted()))
+                .child("Open\u{2026}")
+                .child(div().ml_auto().pl(px(20.)).text_color(theme::ink_subtle()).child(crate::view::keys("\u{2318}O", "Ctrl+O")))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.file_menu = None;
+                    this.prompt_open(window, cx);
+                })),
+        );
+        menu = menu.child(kiln_ui::PopoverDivider::new());
+        for (i, name) in self.recent_names.iter().enumerate().take(10) {
+            menu = menu.child(
+                kiln_ui::PopoverItem::new(SharedString::from(format!("file-recent-{i}")), false)
+                    .gap(px(9.))
+                    .child(svg().path("icons/folio/page.svg").size(px(15.)).flex_none().text_color(theme::ink_muted()))
+                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_recent(i, window, cx))),
+            );
+        }
+        Some(menu.into_any_element())
+    }
+
     /// File ▸ Save a Copy…: the PDF as it is, somewhere else (Folio never changes the file)
-    fn save_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
         let from = v.path.clone();
         let dir = from.parent().map(Path::to_path_buf).unwrap_or_default();
         let stem = from.file_stem().map_or("Document".into(), |s| s.to_string_lossy().into_owned());
         let rx = cx.prompt_for_new_path(&dir, Some(&format!("{stem} copy.pdf")));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(to))) = rx.await else { return };
+            let to = match rx.await {
+                Ok(Ok(Some(to))) => to,
+                Ok(Ok(None)) => return,
+                r => {
+                    no_chooser(match r {
+                        Ok(Err(e)) => Some(e.to_string()),
+                        _ => None,
+                    });
+                    this.update(cx, |this, cx| this.tell("No file chooser could open, so nothing was saved.", cx)).ok();
+                    return;
+                }
+            };
             let job = {
                 let (from, to) = (from.clone(), to.clone());
                 cx.background_executor().spawn(async move { copy_file(&from, &to) })
@@ -1276,7 +1351,10 @@ impl FolioApp {
                     .child(
                         icon_button("open", "icons/folio/open.svg")
                             .tooltip(kiln_ui::tooltip(tip("Open", "⌘O", "Ctrl+O")))
-                            .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx))),
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.toggle_file_menu(f32::from(ev.position().x) - 20., window, cx)
+                            })),
                     ),
             );
         let Some(v) = self.viewer.as_ref() else { return bar };
@@ -1770,7 +1848,7 @@ impl FolioApp {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.press_link = this.hover_link.as_ref().map(|l| l.1.clone());
-                    if this.view_menu.take().is_some() || this.ai.model_menu.take().is_some() {
+                    if this.view_menu.take().is_some() || this.ai.model_menu.take().is_some() || this.file_menu.take().is_some() {
                         cx.notify();
                         return;
                     }
@@ -2400,11 +2478,7 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &Presentation, window, cx| this.toggle_present(window, cx)))
-            .on_action(cx.listener(|this, a: &OpenRecent, window, cx| {
-                if let Some(p) = this.recent_paths.get(a.index).cloned() {
-                    this.open_path(p, Instant::now(), window, cx);
-                }
-            }))
+            .on_action(cx.listener(|this, a: &OpenRecent, window, cx| this.open_recent(a.index, window, cx)))
             .on_action(cx.listener(|this, _: &SaveCopy, window, cx| this.save_copy(window, cx)))
             .on_action(cx.listener(|this, _: &CopyPageImage, _, cx| this.copy_page_image(cx)))
             .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
@@ -2424,7 +2498,11 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 // The nearest thing first: the menu, Settings, Go to Page, the find bar, an
                 // answer coming in, the Ask panel when it has the keyboard, the selection
-                if this.text.menu.take().is_some() || this.view_menu.take().is_some() || this.ai.model_menu.take().is_some() {
+                if this.text.menu.take().is_some()
+                    || this.view_menu.take().is_some()
+                    || this.ai.model_menu.take().is_some()
+                    || this.file_menu.take().is_some()
+                {
                 } else if this.presenting() {
                     this.toggle_present(window, cx);
                 } else if this.ai.settings.is_some() {
@@ -2538,6 +2616,7 @@ impl Render for FolioApp {
             // A file dragged over an open document: where it goes
             .when(self.drop_hover && self.viewer.is_some(), |d| d.child(drop_overlay()))
             .children(self.view_menu_el(px(f32::from(window.viewport_size().height) - 16.), cx))
+            .children(self.file_menu_el(px(f32::from(window.viewport_size().height) - 16.), cx))
             .children(self.model_menu_el(cx))
             .children(self.settings_sheet(cx))
             .children(self.plan_welcome(cx));
@@ -2592,4 +2671,10 @@ mod tests {
             assert!((crate::viewer::BASE_ZOOM - 4. / 3.).abs() < 1e-12);
         }
     }
+}
+
+/// Log why no file chooser could open (the reader is told only that it couldn't): on Linux the
+/// chooser is the desktop portal's, which a bare window manager may not run
+fn no_chooser(why: Option<String>) {
+    log::warn!("no file chooser could open: {}", why.as_deref().unwrap_or("its answer was dropped"));
 }

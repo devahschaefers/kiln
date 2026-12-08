@@ -36,6 +36,9 @@
 //! - `findstat`             write find's state now (`kind: "find"`: matches so far, how much of
 //!   the document the index has read)
 //! - `findwait[:<s>]`       wait until every page has been searched, then write it
+//! - `filemenu`             the toolbar's Open button; `filemenustat` writes its menu
+//!   (`kind: "filemenu"`: open, the recent documents' names); `recent:<i>` opens the i-th;
+//!   `savecopy` as File ▸ Save a Copy…
 //! - `message`              write what the reader is being told now (`kind: "message"`)
 //! - `indexpause`           ask for no more pages for find's index (pictures of find part way)
 //! - `seltext:<page>:<from>[:<to>]`  drag from the start of the text `from` on that page to the
@@ -604,6 +607,18 @@ impl FolioApp {
                         this.drop_hover = arg != "off";
                         cx.notify();
                     }),
+                    // The toolbar's Open button, as if clicked (the menu, or the chooser with no
+                    // recent documents); `filemenustat` writes it (`kind: "filemenu"`)
+                    "filemenu" => this.update_in(cx, |this, window, cx| this.toggle_file_menu(40., window, cx)),
+                    "filemenustat" => this.update(cx, |this, _| {
+                        bench_line(format!(
+                            "{{\"kind\":\"filemenu\",\"open\":{},\"recents\":{:?}}}",
+                            this.file_menu.is_some(),
+                            this.recent_names()
+                        ));
+                    }),
+                    "recent" => this.update_in(cx, |this, window, cx| this.open_recent(arg.parse().unwrap_or(0), window, cx)),
+                    "savecopy" => this.update_in(cx, |this, window, cx| this.save_copy(window, cx)),
                     "viewmenu" => this.update(cx, |this, cx| {
                         this.view_menu = Some(point(px(640.), kiln_ui::px(crate::app::TOOLBAR_H + 4.)));
                         cx.notify();

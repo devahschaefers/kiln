@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# The toolbar's Open button and the file choosers (VERIFY-M5 L-4):
+#   1. with recent documents, it opens a menu of Open… and them, and picking one opens it (Open
+#      Recent without a menu bar, as on Linux);
+#   2. with none, it goes straight to the chooser;
+#   3. when no file chooser can open (here: no session bus, so no desktop portal), Open and
+#      Save a Copy say so, and nothing is saved.
+#
+#   FOLIO_BIN=… script/check-files
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+STORE=$WORK/store.sqlite
+run() { # run <name> <steps> <file|-> [VAR=value…]
+    local name=$1 steps=$2 file=$3; shift 3
+    local -a args=()
+    [[ $file != - ]] && args=("$CORPUS/$file")
+    say "run $name"
+    FOLIO_STORE=$STORE run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$WORK/$name.jsonl" "$@" FOLIO_OPEN="$steps" -- "${args[@]}"
+    wait "$APP_PID" 2>/dev/null || true
+    [[ -f $WORK/$name.jsonl ]] && sed "s/^{/{\"run\":\"$name\",/" "$WORK/$name.jsonl" >>"$OUT"
+}
+# No session bus: the desktop portal (Linux's file chooser) can't be reached, and nothing can
+# show a dialog on the desktop
+NOBUS=DBUS_SESSION_BUS_ADDRESS=unix:path=$WORK/no-bus
+
+run empty "wait:300,filemenu,wait:1500,filemenustat,message,quit" - "$NOBUS"
+run first "sharp,quit" paper.pdf
+run second "sharp,quit" spec.pdf
+run menu "sharp,filemenu,filemenustat,recent:1,sharp,where,filemenustat,quit" map.pdf
+run save "sharp,savecopy,wait:1500,message,quit" map.pdf "$NOBUS"
+
+python3 -I - "$WORK" "$CORPUS" <<'PY'
+import json, pathlib, sys
+w = pathlib.Path(sys.argv[1])
+out = [json.loads(l) for l in open(w / "out.jsonl")]
+def get(run, kind, n=0):
+    m = [l for l in out if l["run"] == run and l["kind"] == kind]
+    return m[n] if len(m) > n else {}
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+e = get("empty", "filemenu")
+check(e.get("open") is False and e.get("recents") == [], f"with no recent documents, Open has no menu ({e})")
+m = get("empty", "message").get("text") or ""
+check(m == "No file chooser could open. Drop a PDF on the window instead.", f"and goes to the chooser, which says when it can't open ({m!r})")
+f = get("menu", "filemenu")
+rec = f.get("recents") or []
+check(f.get("open") is True and len(rec) >= 3, f"with recent documents, Open shows a menu of them ({rec})")
+where = get("menu", "where")
+check(str(where.get("file", "")).endswith("paper.pdf") or str(where.get("file", "")).endswith("spec.pdf"), f"picking the second opens it ({where.get('file')})")
+check(get("menu", "filemenu", 1).get("open") is False, "and closes the menu")
+s = get("save", "message").get("text") or ""
+check(s == "No file chooser could open, so nothing was saved.", f"Save a Copy says so when no chooser can open ({s!r})")
+sys.exit(0 if ok else 1)
+PY
