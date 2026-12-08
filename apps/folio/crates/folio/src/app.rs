@@ -430,6 +430,9 @@ impl FolioApp {
         match r {
             Reply::Ready { settings, set_aside, failed } => {
                 self.set_night(settings.get("night").map(String::as_str) == Some("1"), cx);
+                if let Some(w) = settings.get("sidebar_w").and_then(|w| w.parse::<f32>().ok()) {
+                    self.sidebar.panel_w = w.clamp(crate::panels::PANEL_MIN, crate::panels::PANEL_MAX);
+                }
                 if let Some(p) = set_aside {
                     log::warn!("store: couldn't read it; set aside as {} and started afresh", p.display());
                     self.notice("Folio's memory was unreadable; starting afresh", cx);
@@ -596,9 +599,13 @@ impl FolioApp {
 
     pub fn toggle_night(&mut self, cx: &mut Context<Self>) {
         self.set_night(!self.night, cx);
-        self.store.send(Cmd::Setting { name: "night".into(), value: if self.night { "1" } else { "0" }.into() });
+        self.remember_setting("night", if self.night { "1" } else { "0" }.into());
         self.notice(if self.night { "Night mode" } else { "Night mode off" }, cx);
         cx.notify();
+    }
+
+    pub(crate) fn remember_setting(&mut self, name: &str, value: String) {
+        self.store.send(Cmd::Setting { name: name.into(), value });
     }
 
     /// Night mode: pages in its look (asked for again; what's shown stays until they come) and
@@ -734,8 +741,8 @@ impl FolioApp {
     }
 
     /// Redraw once the transient chrome (scrollbar, zoom pill) is due to go
-    fn schedule_hide(&mut self, cx: &mut Context<Self>) {
-        let until = [self.bar_until, self.zoom_pill_until].into_iter().flatten().max();
+    pub(crate) fn schedule_hide(&mut self, cx: &mut Context<Self>) {
+        let until = [self.bar_until, self.zoom_pill_until, self.sidebar.bar_until].into_iter().flatten().max();
         let Some(until) = until else { return };
         let wait = until.saturating_duration_since(Instant::now()) + Duration::from_millis(20);
         self.hide_timer = Some(cx.spawn(async move |this, cx| {
@@ -1789,6 +1796,14 @@ impl Render for FolioApp {
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.sidebar.drag.is_some() {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.end_panel_drag(cx);
+                    } else {
+                        this.drag_panel(ev.position, cx);
+                    }
+                    return;
+                }
                 if this.thumb_drag.is_some() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.thumb_drag = None;
@@ -1802,6 +1817,9 @@ impl Render for FolioApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    if this.sidebar.drag.is_some() {
+                        this.end_panel_drag(cx);
+                    }
                     if this.thumb_drag.take().is_some() {
                         cx.notify();
                     }

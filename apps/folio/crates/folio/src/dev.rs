@@ -23,6 +23,7 @@
 //! - `slide:<panel>|none`   slide a panel in (or the open one out) and measure it
 //!   (`kind: "slide"`: frames, dropped, blank, and how long after it stopped the pages were sharp)
 //! - `night`                toggle night mode
+//! - `bars`                 show the side panel's scrollbar, as on hover
 //! - `bookmark`             bookmark the current page (or remove its bookmark)
 //! - `jump:<n>`             go to page n remembering where the reader was (as a link does)
 //! - `follow`               follow the first link to a page among the pages in view (waits up
@@ -268,6 +269,11 @@ impl FolioApp {
                         Ok(())
                     }
                     "night" => this.update(cx, |this, cx| this.toggle_night(cx)),
+                    // The side panel's scrollbar showing, as on hover (renders have no pointer)
+                    "bars" => this.update(cx, |this, cx| {
+                        this.sidebar.hover = true;
+                        cx.notify();
+                    }),
                     "bookmark" => this.update(cx, |this, cx| this.toggle_bookmark(None, cx)),
                     "jump" => {
                         let n: usize = arg.parse().unwrap_or(1);
@@ -323,7 +329,7 @@ impl FolioApp {
                     "where" => this.update(cx, |this, _| {
                         let v = this.viewer.as_ref();
                         bench_line(format!(
-                            "{{\"kind\":\"where\",\"file\":{:?},\"page\":{},\"zoom_pct\":{:.0},\"panel\":{:?},\"bookmarks\":{},\"night\":{},\"links_in_view\":{},\"outline\":{}}}",
+                            "{{\"kind\":\"where\",\"file\":{:?},\"page\":{},\"zoom_pct\":{:.0},\"panel\":{:?},\"bookmarks\":{},\"night\":{},\"links_in_view\":{},\"outline\":{},\"panel_w\":{}}}",
                             v.map_or(String::new(), |v| v.title.to_string()),
                             v.map_or(0, |v| v.current_page() + 1),
                             v.map_or(0., |v| v.zoom_percent()),
@@ -331,7 +337,8 @@ impl FolioApp {
                             this.bookmarks.len(),
                             this.night,
                             v.map_or(0, |v| v.visible_links().1),
-                            v.and_then(|v| v.outline.as_ref()).map_or(0, |o| o.len())
+                            v.and_then(|v| v.outline.as_ref()).map_or(0, |o| o.len()),
+                            this.sidebar.panel_w
                         ));
                     }),
                     "quit" => {
