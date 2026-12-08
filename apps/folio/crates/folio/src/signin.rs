@@ -157,7 +157,7 @@ fn decode_models(s: &str) -> Vec<(String, String)> {
 enum Step {
     /// Open this in the browser
     Open(String),
-    Done(Result<auth::Creds, AuthError>, Arc<secrets::Store>),
+    Done(Box<Result<auth::Creds, AuthError>>, Arc<secrets::Store>),
 }
 
 /// How long the browser has (FOLIO_SIGNIN_TIMEOUT seconds in development)
@@ -255,7 +255,7 @@ impl FolioApp {
                     let _ = tx.unbounded_send(Step::Open(pending.url.clone()));
                     pending.finish(&http, &cancel, wait, |c| auth::keep_signed_in(&store, c))
                 })();
-                let _ = tx.unbounded_send(Step::Done(result, store));
+                let _ = tx.unbounded_send(Step::Done(Box::new(result), store));
             })
             .ok();
         cx.spawn(async move |this, cx| {
@@ -264,7 +264,7 @@ impl FolioApp {
                 let alive = this
                     .update(cx, |this, cx| match step {
                         Step::Open(url) => this.open_browser(&url, cx),
-                        Step::Done(r, store) => this.signed_in(r, store, cx),
+                        Step::Done(r, store) => this.signed_in(*r, store, cx),
                     })
                     .is_ok();
                 if !alive {
@@ -804,7 +804,9 @@ fn sentence(t: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Not `super::*`: that brings GPUI's own `test` attribute, which would shadow the standard one
+    use super::{decode_models, encode_models, ChatGpt, Provider, Who, SET_HOST_ID, SET_PLAN_WHO, SET_PROVIDER};
+    use std::collections::HashMap;
 
     #[test]
     fn what_is_remembered_round_trips() {

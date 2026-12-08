@@ -350,7 +350,7 @@ pub fn tidy(message: &str) -> String {
         let bare = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
         let keyish = |w: &str| w.len() >= 24 && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && w.chars().any(|c| c.is_ascii_digit());
         // …and tokens: a JWT (eyJ…), long dotted or not
-        if bare.starts_with("sk-") || bare.starts_with("sess-") || bare.starts_with("eyJ") || keyish(bare) || bare.split('.').any(|p| keyish(p)) {
+        if bare.starts_with("sk-") || bare.starts_with("sess-") || bare.starts_with("eyJ") || keyish(bare) || bare.split('.').any(keyish) {
             out.push_str("[key]");
         } else if let Some(at) = word.find("://") {
             // No user part (kiln_net::redact keeps it), no query

@@ -34,8 +34,10 @@ pub struct Store {
     /// refreshed (none for a store in memory)
     pub dir: Option<PathBuf>,
     /// Unlocks an item (by account) when its keyring is locked (the Secret Service)
-    unlocker: Option<Box<dyn Fn(&str) -> Result<()> + Send + Sync>>,
+    unlocker: Option<Unlocker>,
 }
+
+type Unlocker = Box<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
 /// What a locked keyring's error says ([`is_locked`])
 pub const LOCKED: &str = "the keyring is locked";

@@ -153,7 +153,7 @@ fn esc(s: &str) -> String {
 /// requests of its own
 pub fn page(p: Page) -> String {
     let (title, body, ok) = match p {
-        Page::Done(who) if who.is_empty() => ("You\u{2019}re signed in".to_string(), "You can close this tab and go back to Folio.".to_string(), true),
+        Page::Done("") => ("You\u{2019}re signed in".to_string(), "You can close this tab and go back to Folio.".to_string(), true),
         Page::Done(who) => ("You\u{2019}re signed in".to_string(), format!("Folio is signed in to ChatGPT as {}. You can close this tab and go back to Folio.", esc(who)), true),
         Page::Failed(why) => ("Sign-in didn\u{2019}t finish".to_string(), format!("{} Go back to Folio to try again. You can close this tab.", esc(why)), false),
         Page::Stale => ("This sign-in link is out of date".to_string(), "It doesn\u{2019}t belong to the sign-in Folio is waiting for. Go back to Folio and start again from there.".to_string(), false),
