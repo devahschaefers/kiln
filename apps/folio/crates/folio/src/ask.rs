@@ -74,7 +74,7 @@ pub struct Panel {
     pub turns: Vec<UiTurn>,
     /// The passage the next question is about
     pub pending: Option<Passage>,
-    input: Option<(Entity<TextareaState>, Subscription)>,
+    pub(crate) input: Option<(Entity<TextareaState>, Subscription)>,
     running: Option<Arc<AtomicBool>>,
     /// Bumped by a new thread, so a stale thread's updates are dropped
     gen: u64,

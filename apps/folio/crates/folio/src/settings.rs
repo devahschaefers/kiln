@@ -17,7 +17,10 @@ use std::sync::Arc;
 
 pub struct Sheet {
     pub ai_open: bool,
-    key_input: Entity<InputState>,
+    pub(crate) key_input: Entity<InputState>,
+    /// The sheet has the keyboard while it's open (its key field when that shows), so the
+    /// pages behind it never get keys typed into Settings, and Esc and ⌘Q always work
+    focus: FocusHandle,
     _sub: Subscription,
     /// Working on it ("Checking the key…")
     pub busy: Option<&'static str>,
@@ -40,10 +43,13 @@ impl FolioApp {
                 this.ai_connect(window, cx);
             }
         });
+        let focus = cx.focus_handle();
         if ai && !self.ai.connected {
             key_input.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            focus.focus(window, cx);
         }
-        self.ai.settings = Some(Sheet { ai_open: ai, key_input, _sub: sub, busy: None, msg: None });
+        self.ai.settings = Some(Sheet { ai_open: ai, key_input, focus, _sub: sub, busy: None, msg: None });
         cx.notify();
     }
 
@@ -103,6 +109,8 @@ impl FolioApp {
                     Err(e) => sheet.msg = Some((format!("Couldn't keep the key in {name}: {}", e.detail()), true)),
                     Ok(unchecked) => {
                         sheet.key_input.update(cx, |s, cx| s.set_value("", window, cx));
+                        // The field goes; the sheet keeps the keyboard
+                        sheet.focus.focus(window, cx);
                         sheet.msg = Some(match unchecked {
                             None => ("Connected.".to_string(), false),
                             Some(e) => (format!("Saved in {name}, but Folio couldn't check it with OpenAI just now ({}).", e.title().to_lowercase()), false),
@@ -200,9 +208,15 @@ impl FolioApp {
             .rounded(zpx(8.))
             .cursor_pointer()
             .hover(|d| d.bg(theme::hover_bg()))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
+                let connected = this.ai.connected;
                 if let Some(s) = this.ai.settings.as_mut() {
                     s.ai_open = !s.ai_open;
+                    if s.ai_open && !connected {
+                        s.key_input.update(cx, |i, cx| i.focus(window, cx));
+                    } else {
+                        s.focus.focus(window, cx);
+                    }
                 }
                 cx.notify();
             }))
@@ -369,6 +383,7 @@ impl FolioApp {
             );
         Some(
             Scrim::new("settings-scrim")
+                .track_focus(&s.focus)
                 .absolute()
                 .inset_0()
                 .flex()

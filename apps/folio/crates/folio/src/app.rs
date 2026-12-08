@@ -23,6 +23,11 @@ use std::time::{Duration, Instant};
 
 pub const TOOLBAR_H: f32 = 44.;
 const KEY_CONTEXT: &str = "Folio";
+/// The pages' column (and the start screen): the reading keys live here, not in any text field
+const DOC_CONTEXT: &str = "FolioDoc";
+/// The reading keys' scope: the pages' column, unless a text field inside it (the find bar) has
+/// the keyboard. GPUI's `!` looks at the whole focus path, so any field anywhere wins.
+const DOC_KEYS: &str = "FolioDoc && !Input";
 /// Logical px per wheel line
 const LINE: f64 = 48.;
 /// Arrow keys scroll this far
@@ -84,8 +89,18 @@ fn binding<A: Action>(keys: &str, action: A, context: Option<&str>) -> KeyBindin
 }
 
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(bindings());
+}
+
+fn bindings() -> Vec<KeyBinding> {
+    // Two scopes. The window's (`k`) holds what works wherever the keyboard is: open, quit,
+    // zoom, find, settings. The document's (`d`) holds the reading keys (Space, arrows, Page Up,
+    // Home, ⌘A, ⌘C…): the pages' column, which has the keyboard focus, and never while a text
+    // field has it (the Ask field, the find bar, Go to Page, the key in Settings), so a field
+    // gets every key typed into it (VERIFY-M4 H-1: Space in the Ask field paged the document).
     let k = Some(KEY_CONTEXT);
-    cx.bind_keys([
+    let d = Some(DOC_KEYS);
+    vec![
         binding("secondary-o", Open, None),
         binding("secondary-w", CloseDocument, k),
         binding("secondary-q", QuitFolio, None),
@@ -93,50 +108,108 @@ pub fn bind_keys(cx: &mut App) {
         binding("secondary-+", ZoomIn, k),
         binding("secondary-shift-=", ZoomIn, k),
         binding("secondary--", ZoomOut, k),
-        binding("secondary-0", ActualSize, k),
-        binding("secondary-8", FitWidth, k),
-        binding("secondary-9", FitPage, k),
-        binding("space", PageDown, k),
-        binding("shift-space", PageUp, k),
-        binding("pagedown", PageDown, k),
-        binding("pageup", PageUp, k),
-        binding("down", LineDown, k),
-        binding("up", LineUp, k),
-        binding("left", ScrollLeft, k),
-        binding("right", ScrollRight, k),
-        binding("alt-down", NextPage, k),
-        binding("alt-up", PrevPage, k),
-        binding("home", FirstPage, k),
-        binding("end", LastPage, k),
-        binding("secondary-up", FirstPage, k),
-        binding("secondary-down", LastPage, k),
+        binding("secondary-0", ActualSize, d),
+        binding("secondary-8", FitWidth, d),
+        binding("secondary-9", FitPage, d),
+        binding("space", PageDown, d),
+        binding("shift-space", PageUp, d),
+        binding("pagedown", PageDown, d),
+        binding("pageup", PageUp, d),
+        binding("down", LineDown, d),
+        binding("up", LineUp, d),
+        binding("left", ScrollLeft, d),
+        binding("right", ScrollRight, d),
+        binding("alt-down", NextPage, d),
+        binding("alt-up", PrevPage, d),
+        binding("home", FirstPage, d),
+        binding("end", LastPage, d),
+        binding("secondary-up", FirstPage, d),
+        binding("secondary-down", LastPage, d),
         // ⌘G is find's next match (or Go to Page when nothing is being found)
         binding("secondary-g", FindNext, k),
         binding("secondary-shift-g", FindPrevious, k),
         binding("secondary-alt-g", GoToPage, k),
-        binding("secondary-c", Copy, k),
-        binding("secondary-a", SelectAll, k),
+        binding("secondary-c", Copy, d),
+        binding("secondary-a", SelectAll, d),
         binding("secondary-f", Find, k),
-        binding("shift-left", ExtendLeft, k),
-        binding("shift-right", ExtendRight, k),
-        binding("shift-up", ExtendUp, k),
-        binding("shift-down", ExtendDown, k),
-        binding("secondary-[", Back, k),
-        binding("secondary-]", Forward, k),
-        binding("alt-left", Back, k),
-        binding("alt-right", Forward, k),
+        binding("shift-left", ExtendLeft, d),
+        binding("shift-right", ExtendRight, d),
+        binding("shift-up", ExtendUp, d),
+        binding("shift-down", ExtendDown, d),
+        binding("secondary-[", Back, d),
+        binding("secondary-]", Forward, d),
+        binding("alt-left", Back, d),
+        binding("alt-right", Forward, d),
         binding("secondary-alt-s", ToggleSidebar, k),
         binding("secondary-alt-1", ShowThumbnails, k),
         binding("secondary-alt-2", ShowOutline, k),
         binding("secondary-alt-3", ShowBookmarks, k),
-        binding("secondary-d", ToggleBookmark, k),
+        binding("secondary-d", ToggleBookmark, d),
         binding("secondary-shift-n", ToggleNight, None),
         binding("f12", ToggleHud, None),
         binding("secondary-alt-shift-p", ToggleHud, None),
         binding("escape", Dismiss, None),
         binding("secondary-,", OpenSettings, None),
-        binding("secondary-enter", AskAI, k),
-    ]);
+        binding("secondary-enter", AskAI, d),
+    ]
+}
+
+#[cfg(test)]
+mod key_tests {
+    // Not `super::*`: GPUI's `test` attribute would come in with it
+    use super::{bindings, MOD};
+    use gpui_kit::{KeyContext, Keystroke};
+
+    fn stack(names: &[&str]) -> Vec<KeyContext> {
+        names.iter().map(|n| KeyContext::parse(n).unwrap()).collect()
+    }
+
+    /// Which bindings fire for `key` with the keyboard in `contexts`
+    fn fired(key: &str, contexts: &[KeyContext]) -> Vec<String> {
+        // (parse wants a 'static string, as the keymap does)
+        let key_str: &'static str = Box::leak(key.replace("secondary-", MOD).into_boxed_str());
+        let typed = [Keystroke::parse(key_str).unwrap()];
+        bindings()
+            .iter()
+            .filter(|b| b.match_keystrokes(&typed) == Some(false))
+            .filter(|b| b.predicate().is_none_or(|p| p.depth_of(contexts).is_some()))
+            .map(|b| format!("{key} → {}", b.action().name()))
+            .collect()
+    }
+
+    /// VERIFY-M4 H-1: no app binding takes a key a text field uses while one has the keyboard,
+    /// wherever the field is (the Ask panel, the find bar on the pages, Go to Page, Settings)
+    #[test]
+    fn text_fields_get_every_key_they_use() {
+        let keys = [
+            "space", "shift-space", "a", "z", "1", "0", "shift-a", "-", "=", ",", ".", "/", "backspace", "delete", "enter",
+            "left", "right", "up", "down", "home", "end", "pageup", "pagedown", "shift-left", "shift-right", "shift-up",
+            "shift-down", "shift-home", "shift-end", "alt-left", "alt-right", "secondary-a", "secondary-c", "secondary-v",
+            "secondary-x", "secondary-z", "secondary-left", "secondary-right", "secondary-up", "secondary-down",
+            "secondary-[", "secondary-]", "secondary-enter", "secondary-0",
+        ];
+        for fields in [
+            &["Folio", "Input"][..],                      // the Ask field, Settings, Go to Page
+            &["Folio", "FolioDoc", "Input"][..],          // the find bar, drawn on the pages
+        ] {
+            let fired: Vec<String> = keys.iter().flat_map(|k| fired(k, &stack(fields))).collect();
+            assert!(fired.is_empty(), "with {fields:?} focused: {fired:?}");
+        }
+    }
+
+    /// …and on the pages the reading keys still work
+    #[test]
+    fn the_pages_keep_their_keys() {
+        let pages = stack(&["Folio", "FolioDoc"]);
+        for (key, action) in [("space", "PageDown"), ("pagedown", "PageDown"), ("home", "FirstPage"), ("down", "LineDown"), ("secondary-a", "SelectAll"), ("secondary-c", "Copy"), ("shift-right", "ExtendRight")] {
+            let f = fired(key, &pages);
+            assert!(f.iter().any(|f| f.ends_with(action)), "{key}: {f:?}");
+        }
+        // Window keys work anywhere, a field included
+        for key in ["secondary-q", "secondary-o", "escape", "secondary-,", "secondary-f"] {
+            assert!(!fired(key, &stack(&["Folio", "Input"])).is_empty(), "{key}");
+        }
+    }
 }
 
 /// The menu bar (macOS shows it; elsewhere the keys are the same)
@@ -1842,7 +1915,6 @@ impl Render for FolioApp {
         let root = kiln_ui::shell::root_frame(div(), cx)
             .relative()
             .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.prompt_open(window, cx)))
             .on_action(cx.listener(|this, _: &CloseDocument, _, cx| this.close_document(cx)))
             .on_action(cx.listener(|this, _: &QuitFolio, _, cx| {
@@ -1936,7 +2008,7 @@ impl Render for FolioApp {
                     this.close_find(window, cx);
                 } else if this.ai.running() {
                     this.ask_stop(cx);
-                } else if this.ai.panel.open && !this.focus.contains_focused(window, cx) {
+                } else if this.ai.panel.open && (!this.focus.contains_focused(window, cx) || this.text.sel.is_none()) {
                     this.close_ask(window, cx);
                 } else {
                     this.text.sel = None;
@@ -2019,7 +2091,8 @@ impl Render for FolioApp {
                     .flex()
                     .min_h_0()
                     .children(side)
-                    .child(div().flex_1().min_w_0().flex().flex_col().min_h_0().child(content))
+                    // The pages' column has the keyboard focus and the reading keys (`bind_keys`)
+                    .child(div().flex_1().min_w_0().flex().flex_col().min_h_0().key_context(DOC_CONTEXT).track_focus(&self.focus).child(content))
                     .children(ask),
             )
             .children(self.message_card(cx))
@@ -2030,6 +2103,27 @@ impl Render for FolioApp {
 
 fn is_pdf(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+impl FolioApp {
+    /// Each text field's contents and the current page (dev steps: typing tests). The key field
+    /// gives only its length.
+    pub fn fields_line(&self, cx: &App) -> String {
+        let ask = self.ai.panel.input.as_ref().map(|(i, _)| i.read(cx).value().to_string());
+        let find = self.find.as_ref().map(|f| f.input.read(cx).value().to_string());
+        let goto = self.goto.as_ref().map(|(i, _)| i.read(cx).value().to_string());
+        let key = self.ai.settings.as_ref().map(|s| s.key_input.read(cx).value().chars().count());
+        let q = |v: Option<String>| v.map_or("null".into(), |v| format!("{v:?}"));
+        format!(
+            "{{\"kind\":\"fields\",\"ask\":{},\"find\":{},\"goto\":{},\"key_chars\":{},\"page\":{},\"selection\":{}}}",
+            q(ask),
+            q(find),
+            q(goto),
+            key.map_or("null".into(), |n| n.to_string()),
+            self.viewer.as_ref().map_or(0, |v| v.current_page() + 1),
+            self.text.sel.is_some(),
+        )
+    }
 }
 
 impl Focusable for FolioApp {

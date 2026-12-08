@@ -59,6 +59,11 @@
 //! - `askcopy`              copy the last answer (as its Copy button; to `FOLIO_COPY_OUT`)
 //! - `cite[:<n>]`           follow the nth citation in the last answer
 //! - `pill`                 write whether the Ask pill shows (`kind: "pill"`)
+//! - `xtype:<text>`         type the text with real key events (xdotool, XTEST) into whatever
+//!   has the keyboard; `xkey:<keys>` press keys the same way (xdotool names, spaces between:
+//!   `ctrl+f`, `Return`, `space`)
+//! - `fields`               write each text field's contents and where the reader is
+//!   (`kind: "fields"`: ask, find, goto, key length, page)
 //! - `quit`                 quit
 //!
 //! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp
@@ -624,6 +629,26 @@ impl FolioApp {
                         let shows = this.ask_pill(cx).is_some();
                         bench_line(format!("{{\"kind\":\"pill\",\"visible\":{shows}}}"));
                     }),
+                    // Real key events: xdotool sends them through the X server (XTEST) to the
+                    // focused window, as a keyboard would, so key bindings and text input are
+                    // tested the way a reader types
+                    "xtype" | "xkey" => {
+                        let mut args: Vec<String> = vec![if name == "xtype" { "type" } else { "key" }.into(), "--delay".into(), "25".into()];
+                        if name == "xtype" {
+                            args.push("--".into());
+                            args.push(arg.to_string());
+                        } else {
+                            args.extend(arg.split_whitespace().map(str::to_string));
+                        }
+                        let status = cx.background_executor().spawn(async move { std::process::Command::new("xdotool").args(&args).status() }).await;
+                        if !status.as_ref().is_ok_and(|s| s.success()) {
+                            log::warn!("dev: xdotool failed ({status:?})");
+                        }
+                        // Let the events arrive and be handled
+                        cx.background_executor().timer(Duration::from_millis(250)).await;
+                        Ok(())
+                    }
+                    "fields" => this.update(cx, |this, cx| bench_line(this.fields_line(cx))),
                     "quit" => {
                         this.update(cx, |this, _| this.save_place()).ok();
                         cx.update(|_, cx| cx.quit()).ok();
