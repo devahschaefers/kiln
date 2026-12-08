@@ -652,6 +652,9 @@ impl FolioApp {
                     crate::theme::set_reduce_motion(settings.get("reduce_motion").map(String::as_str) == Some("1"));
                 }
                 self.ai.load(&settings);
+                if let Some(w) = settings.get("ask_w").and_then(|w| w.parse::<f32>().ok()) {
+                    self.ai.panel.w = w.clamp(crate::ask::PANEL_MIN, crate::ask::PANEL_MAX);
+                }
                 if let Some(w) = settings.get("sidebar_w").and_then(|w| w.parse::<f32>().ok()) {
                     self.sidebar.panel_w = w.clamp(crate::panels::PANEL_MIN, crate::panels::PANEL_MAX);
                 }
@@ -2537,6 +2540,14 @@ impl Render for FolioApp {
                     }
                     return;
                 }
+                if this.ai.panel.drag.is_some() {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.end_ask_drag(cx);
+                    } else {
+                        this.drag_ask_edge(f32::from(ev.position.x), cx);
+                    }
+                    return;
+                }
                 if this.sidebar.drag.is_some() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.end_panel_drag(cx);
@@ -2559,6 +2570,7 @@ impl Render for FolioApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.text_release(cx);
+                    this.end_ask_drag(cx);
                     if this.sidebar.drag.is_some() {
                         this.end_panel_drag(cx);
                     }

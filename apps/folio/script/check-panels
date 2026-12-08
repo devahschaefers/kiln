@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The side panel by real input (VERIFY-M2 UX): its edge is dragged with the pointer (xdotool on
-# the bench display) from 232 to ~352 points wide, and a second launch opens it that wide.
+# the bench display) from 232 to ~352 points wide, and a second launch opens it that wide. Then
+# the Ask panel's left edge the same way, from 384 to ~504 (the owner's ask), remembered too.
 #
 #   script/check-panels
 source "$(dirname "$0")/common.sh"
@@ -26,10 +27,31 @@ xd mousemove $((X + 700)) "$y"
 wait "$APP" 2>/dev/null || true
 run_folio "$WORK/two.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPEN="sharp,wait:300,where,quit" -- "$CORPUS/spec.pdf"
 wait "$APP_PID" 2>/dev/null || true
+
+# The Ask panel's left edge, dragged left
+: >"$WORK/ask.jsonl"
+run_folio "$WORK/three.log" FOLIO_BENCH_OUT="$WORK/ask.jsonl" FOLIO_OPEN="sharp,ask,wait:800,where,wait:2500,where,quit" -- "$CORPUS/spec.pdf"
+APP=$APP_PID
+focus_window "$APP"
+for _ in $(seq 200); do grep -q '"kind":"where"' "$WORK/ask.jsonl" && break; sleep 0.02; done
+WIN=$(DISPLAY=$DISPLAY_NUM xdotool search --onlyvisible --pid "$APP" | head -1)
+eval "$(DISPLAY=$DISPLAY_NUM xdotool getwindowgeometry --shell "$WIN")"
+x=$((X + WIDTH - 384 + 2)) y=$((Y + 500))
+say "dragging the Ask panel's edge from $x,$y"
+xd mousemove "$x" "$y"; sleep 0.1
+xd mousedown 1; sleep 0.05
+for dx in 20 40 60 80 100 120; do xd mousemove $((x - dx)) "$y"; sleep 0.03; done
+xd mouseup 1
+xd mousemove $((X + 200)) "$y"
+wait "$APP" 2>/dev/null || true
+run_folio "$WORK/four.log" FOLIO_BENCH_OUT="$WORK/ask.jsonl" FOLIO_OPEN="sharp,wait:300,where,quit" -- "$CORPUS/spec.pdf"
+wait "$APP_PID" 2>/dev/null || true
+cat "$WORK/ask.jsonl" >>"$OUT"
 cat "$OUT"
-python3 -I - "$OUT" <<'PY'
+python3 -I - "$OUT" "$WORK/ask.jsonl" <<'PY'
 import json, sys
-w = [json.loads(l) for l in open(sys.argv[1]) if '"kind":"where"' in l]
+w = [json.loads(l) for l in open(sys.argv[1]) if '"kind":"where"' in l][:3]
+a = [json.loads(l) for l in open(sys.argv[2]) if '"kind":"where"' in l]
 ok = True
 def check(cond, what):
     global ok
@@ -40,5 +62,9 @@ before, after, again = (w + [{}] * 3)[:3]
 check(before.get("panel_w") == 232, f"the panel opened {before.get('panel_w')} wide")
 check(abs(after.get("panel_w", 0) - 352) <= 2, f"dragged to {after.get('panel_w')}")
 check(again.get("panel") == "outline" and again.get("panel_w") == after.get("panel_w"), f"reopened {again.get('panel_w')} wide with the outline")
+a0, a1, a2 = (a + [{}] * 3)[:3]
+check(a0.get("ask_w") == 384, f"the Ask panel opened {a0.get('ask_w')} wide")
+check(abs(a1.get("ask_w", 0) - 504) <= 2, f"its edge dragged to {a1.get('ask_w')}")
+check(a2.get("ask_w") == a1.get("ask_w"), f"and the next launch keeps {a2.get('ask_w')}")
 sys.exit(0 if ok else 1)
 PY

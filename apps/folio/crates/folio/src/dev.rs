@@ -390,7 +390,7 @@ impl FolioApp {
                     "where" => this.update(cx, |this, _| {
                         let v = this.viewer.as_ref();
                         bench_line(format!(
-                            "{{\"kind\":\"where\",\"file\":{:?},\"page\":{},\"zoom_pct\":{:.0},\"panel\":{:?},\"bookmarks\":{},\"night\":{},\"links_in_view\":{},\"outline\":{},\"panel_w\":{},\"view\":{:?},\"visible\":[{},{}]}}",
+                            "{{\"kind\":\"where\",\"file\":{:?},\"page\":{},\"zoom_pct\":{:.0},\"panel\":{:?},\"bookmarks\":{},\"night\":{},\"links_in_view\":{},\"outline\":{},\"panel_w\":{},\"ask_w\":{},\"view\":{:?},\"visible\":[{},{}]}}",
                             v.map_or(String::new(), |v| v.title.to_string()),
                             v.map_or(0, |v| v.current_page() + 1),
                             v.map_or(0., |v| v.zoom_percent()),
@@ -400,6 +400,7 @@ impl FolioApp {
                             v.map_or(0, |v| v.visible_links().1),
                             v.and_then(|v| v.outline.as_ref()).map_or(0, |o| o.len()),
                             this.sidebar.panel_w,
+                            this.ai.panel.w,
                             v.map_or(String::new(), |v| v.view_name()),
                             v.map_or(0, |v| v.visible_pages().start + 1),
                             v.map_or(0, |v| v.visible_pages().end),

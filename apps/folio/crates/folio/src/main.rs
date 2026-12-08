@@ -167,9 +167,16 @@ fn main() {
         shell::quit_when_last_window_closes(cx);
 
         trace(format_args!("keys and menus"));
-        let (w, h) = window_size();
-        let mut parts = Some((engine, ev_rx, ho_rx, first, store));
         let min = size(px(520.), px(380.));
+        // Never bigger than the screen's free area: a window taller than a laptop's screen (the
+        // old 1040 pt default on a MacBook) has its bottom edge and corners off-screen, out of
+        // reach for resizing
+        let (w, h) = window_size();
+        let (w, h) = match cx.primary_display().filter(|_| std::env::var_os("FOLIO_SIZE").is_none()) {
+            Some(d) => place::fit(w, h, d.visible_bounds().size, min),
+            None => (w, h),
+        };
+        let mut parts = Some((engine, ev_rx, ho_rx, first, store));
         let spec = WindowSpec::new("Folio", size(px(w), px(h)), min)
             .transparent_titlebar(Some(point(px(16.), px(16.))))
             .kind(if dev::requested() { WindowKind::PopUp } else { WindowKind::Normal });

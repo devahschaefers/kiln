@@ -16,7 +16,15 @@ fn file() -> Option<PathBuf> {
 pub fn remembered(min: Size<Pixels>, cx: &App) -> Option<WindowBounds> {
     let text = std::fs::read_to_string(file()?).ok()?;
     let (maximized, b) = parse(&text)?;
-    let b = Bounds { origin: point(px(b.0), px(b.1)), size: size(px(b.2.max(f32::from(min.width))), px(b.3.max(f32::from(min.height)))) };
+    let mut b = Bounds { origin: point(px(b.0), px(b.1)), size: size(px(b.2.max(f32::from(min.width))), px(b.3.max(f32::from(min.height)))) };
+    // Kept from a bigger screen: made to fit this one's free area, edges within reach
+    if let Some(d) = cx.displays().into_iter().find(|d| d.bounds().contains(&b.center())) {
+        let v = d.visible_bounds();
+        let (w, h) = fit(f32::from(b.size.width), f32::from(b.size.height), v.size, min);
+        b.size = size(px(w), px(h));
+        b.origin.x = b.origin.x.max(v.origin.x).min(v.origin.x + v.size.width - b.size.width);
+        b.origin.y = b.origin.y.max(v.origin.y).min(v.origin.y + v.size.height - b.size.height);
+    }
     // A screen since unplugged: start afresh, centred
     let shown = cx.displays().iter().any(|d| {
         let s = d.bounds();
@@ -28,6 +36,15 @@ pub fn remembered(min: Size<Pixels>, cx: &App) -> Option<WindowBounds> {
         return None;
     }
     Some(if maximized { WindowBounds::Maximized(b) } else { WindowBounds::Windowed(b) })
+}
+
+/// `w`×`h` made to fit a screen's free area `free` (with a margin), never below `min`
+pub fn fit(w: f32, h: f32, free: Size<Pixels>, min: Size<Pixels>) -> (f32, f32) {
+    let (fw, fh) = (f32::from(free.width), f32::from(free.height));
+    if fw < 1. || fh < 1. {
+        return (w, h);
+    }
+    (w.min(fw - 24.).max(f32::from(min.width)), h.min(fh - 24.).max(f32::from(min.height)))
 }
 
 /// Keep `b` for the next launch (full screen is presentation's: the window behind it is kept)
@@ -64,7 +81,17 @@ fn parse(text: &str) -> Option<(bool, (f32, f32, f32, f32))> {
 
 #[cfg(test)]
 mod tests {
-    use super::{format, parse};
+    use super::{fit, format, parse};
+    use gpui_kit::{px, size};
+
+    #[test]
+    fn a_window_fits_the_screen_with_its_edges_in_reach() {
+        let min = size(px(520.), px(380.));
+        // The old default on a 13\" MacBook's free area: no taller than the screen
+        assert_eq!(fit(960., 1040., size(px(1470.), px(889.)), min), (960., 865.));
+        assert_eq!(fit(960., 1040., size(px(2560.), px(1400.)), min), (960., 1040.));
+        assert_eq!(fit(960., 1040., size(px(400.), px(300.)), min), (520., 380.));
+    }
 
     #[test]
     fn a_window_place_reads_back_and_nonsense_is_ignored() {

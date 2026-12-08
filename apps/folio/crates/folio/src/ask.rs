@@ -27,6 +27,9 @@ use std::time::{Duration, Instant};
 
 /// The panel's width, unzoomed points
 pub const PANEL_W: f32 = 384.;
+/// The panel's width can be dragged between these (points)
+pub const PANEL_MIN: f32 = 300.;
+pub const PANEL_MAX: f32 = 760.;
 /// The pill shows once a selection has been still this long
 /// The Ask pill's forms: with its word, a shorter one, a round button (the word in its tooltip)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -103,6 +106,10 @@ pub struct Panel {
     follow: bool,
     /// "What is sent" asked for again (it shows by itself only the first time)
     pub show_sent: bool,
+    /// Its width (points, unzoomed; dragged at its left edge, remembered)
+    pub w: f32,
+    /// The left edge held: where the pointer was (window px) and the width then
+    pub drag: Option<(f32, f32)>,
 }
 
 pub struct UiTurn {
@@ -149,7 +156,7 @@ impl Ai {
             apply_timer: false,
             store: None,
             files: HashMap::new(),
-            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, show_sent: false },
+            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, show_sent: false, w: PANEL_W, drag: None },
             settled: None,
             flash: None,
             settings: None,
@@ -190,7 +197,7 @@ impl Ai {
 
     /// The width now (it eases open and shut like the side panel)
     pub fn width(&mut self, now: Instant, cx: &App) -> f32 {
-        let full = f32::from(zpx(PANEL_W));
+        let full = f32::from(zpx(self.panel.w));
         let p = &mut self.panel;
         let Some((from, to, t0)) = p.anim else { return if p.open { full } else { 0. } };
         let t = (now - t0).as_secs_f32() / Duration::from_millis(motion_ms(cx)).as_secs_f32();
@@ -986,7 +993,7 @@ impl FolioApp {
     /// The panel itself, `width` wide (it slides: the content keeps its width and is clipped)
     pub fn ask_panel(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let input = self.ask_input(window, cx);
-        let full = zpx(PANEL_W);
+        let full = zpx(self.ai.panel.w);
         let running = self.ai.running();
         let newline = if cfg!(target_os = "macos") { "⇧↩ new line" } else { "Shift+Enter: new line" };
         let icon_button = |id: &'static str, icon: &'static str, tip: &'static str| {
@@ -1141,9 +1148,29 @@ impl FolioApp {
             self.connect_card(cx)
         };
 
+        // The left edge: dragged to resize, like the side panel's right edge
+        let edge_on = self.ai.panel.drag.is_some();
+        let edge = div()
+            .id("ask-edge")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .w(px(6.))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .child(div().absolute().top_0().bottom_0().left_0().w(px(2.)).when(edge_on, |d| d.bg(theme::accent())))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    this.ai.panel.drag = Some((f32::from(ev.position.x), this.ai.panel.w));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
         div()
             .id("ask-panel")
             .occlude()
+            .relative()
             .flex_none()
             .w(px(width))
             .h_full()
@@ -1152,7 +1179,32 @@ impl FolioApp {
             .border_color(theme::hairline())
             .bg(theme::sidebar_bg())
             .child(div().w(full).h_full().flex().flex_col().child(header).child(thread).child(composer))
+            .child(edge)
             .into_any_element()
+    }
+
+    /// The left edge dragged to window x `x`
+    pub fn drag_ask_edge(&mut self, x: f32, cx: &mut Context<Self>) {
+        let Some((x0, w0)) = self.ai.panel.drag else { return };
+        let point = f32::from(zpx(1.)).max(0.1);
+        let w = (w0 + (x0 - x) / point).clamp(PANEL_MIN, PANEL_MAX).round();
+        if w != self.ai.panel.w {
+            self.ai.panel.w = w;
+            cx.notify();
+        }
+    }
+
+    /// The left edge let go: the width is remembered
+    pub fn end_ask_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, w0)) = self.ai.panel.drag.take() {
+            if (w0 - self.ai.panel.w).abs() >= 1. {
+                self.remember_setting("ask_w", self.ai.panel.w.to_string());
+                if let Some(v) = self.viewer.as_mut() {
+                    v.zoom_ended();
+                }
+            }
+            cx.notify();
+        }
     }
 
     fn ask_intro(&self, _cx: &mut Context<Self>) -> AnyElement {
