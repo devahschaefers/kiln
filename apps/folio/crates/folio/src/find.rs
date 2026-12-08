@@ -270,12 +270,11 @@ impl FolioApp {
         }
     }
 
-    /// The first match at or after the page in view
+    /// The first match at or after the page in view, once every page from there to it has been
+    /// searched (the index reads in two places at once: a match further on can come first)
     fn pick_current(&mut self) {
         let (Some(v), Some(f)) = (self.viewer.as_ref(), self.find.as_mut()) else { return };
-        let from = v.current_page();
-        let n = f.hits.len();
-        f.current = (from..n).chain(0..from).find(|&p| !f.hits_on(p).is_empty()).map(|p| (p as u32, 0));
+        f.current = first_from(&f.hits, v.current_page()).map(|p| (p as u32, 0));
     }
 
     /// Enter / ⌘G: the next match (or the previous), wrapping around
@@ -435,7 +434,7 @@ impl FolioApp {
                 let on = this.find.as_ref().is_some_and(|f| !f.case);
                 this.set_find_option(Some(on), None, cx);
             })))
-            .child(toggle("find-word", "icons/whole-word.svg", f.word, "Whole words").on_click(cx.listener(|this, _, _, cx| {
+            .child(toggle("find-word", "icons/folio/whole-word.svg", f.word, "Whole words").on_click(cx.listener(|this, _, _, cx| {
                 let on = this.find.as_ref().is_some_and(|f| !f.word);
                 this.set_find_option(None, Some(on), cx);
             })))
@@ -449,5 +448,42 @@ impl FolioApp {
             )
             .child(button("find-close", "icons/folio/x.svg", "Close (Esc)").on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))));
         Some(bar.into_any_element())
+    }
+}
+
+/// The first page from `from` on (then from the start) with a match, if every page before it
+/// in that order has been searched
+fn first_from(hits: &[Option<Arc<[(u32, u32)]>>], from: usize) -> Option<usize> {
+    let n = hits.len();
+    for p in (from.min(n)..n).chain(0..from.min(n)) {
+        match &hits[p] {
+            None => return None,
+            Some(h) if !h.is_empty() => return Some(p),
+            Some(_) => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_from;
+    use std::sync::Arc;
+
+    #[test]
+    fn the_first_match_waits_for_the_pages_before_it() {
+        let some = |n: usize| Some(Arc::<[(u32, u32)]>::from(vec![(0, 1); n]));
+        let mut hits = vec![None; 10];
+        // A match on page 8 came first; pages 5..8 haven't been searched
+        hits[8] = some(2);
+        assert_eq!(first_from(&hits, 5), None);
+        hits[5] = some(0);
+        hits[6] = some(1);
+        assert_eq!(first_from(&hits, 5), Some(6));
+        // Nothing from 5 to the end: wraps to the start
+        let mut hits = vec![some(0); 10];
+        hits[2] = some(3);
+        assert_eq!(first_from(&hits, 5), Some(2));
+        assert_eq!(first_from(&vec![some(0); 4], 1), None);
     }
 }
