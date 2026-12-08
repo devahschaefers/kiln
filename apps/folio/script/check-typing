@@ -26,7 +26,7 @@ STEPS="sharp,page:5,sharp,wait:300,\
 settings:ai,wait:300,xtype:$KEY,xkey:$READING,fields,xkey:End BackSpace BackSpace,fields,xkey:Return,wait:1500,fields,xkey:Escape,wait:300,fields,\
 $SEL,wait:300,xkey:ctrl+Return,wait:500,xtype:What does this mean?,xkey:$READING,fields,xkey:End,xtype: 1 2 3,fields,xkey:ctrl+a BackSpace,\
 xtype:What does this mean?,xkey:Return,askwait,fields,\
-xkey:Escape,wait:300,xkey:ctrl+f,wait:300,xtype:qqzx polarization 12,fields,xkey:$READING,fields,xkey:Escape,wait:300,\
+xkey:Escape,wait:400,askstate,xkey:ctrl+f,wait:300,xtype:qqzx polarization 12,fields,xkey:$READING,fields,xkey:Escape,wait:300,\
 xkey:ctrl+alt+g,wait:300,xtype:12,fields,xkey:space BackSpace Home End,fields,xkey:Return,wait:600,fields,\
 xkey:space,wait:500,fields,xkey:Next,wait:500,fields,xkey:Home,wait:500,fields,quit"
 run_folio "$WORK/app.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/port")/v1" FOLIO_OPEN="$STEPS" -- "$CORPUS/paper.pdf"
@@ -39,6 +39,7 @@ import json, pathlib, sys
 w, key = pathlib.Path(sys.argv[1]), sys.argv[2]
 f = [json.loads(l) for l in open(w / "out.jsonl") if '"fields"' in l]
 asks = [json.loads(l) for l in open(w / "mock.jsonl") if '"/v1/responses"' in l]
+st = [json.loads(l) for l in open(w / "out.jsonl") if '"kind":"ask"' in l]
 ok = True
 def check(cond, what):
     global ok
@@ -59,6 +60,7 @@ check(a1["ask"] == "What does this mean?  " and a1["page"] == 5 and a1["selectio
 check(a2["ask"] == "What does this mean?   1 2 3" and a2["page"] == 5, f"digits and spaces go in too ({a2['ask']!r})")
 check(asks and asks[-1]["question_raw"] == "What does this mean?" and a3["ask"] == "",
       f"Return sends it, byte for byte ({asks[-1]['question_raw'] if asks else None!r})")
+check(len(st) == 2 and st[0]["state"] == "done" and not st[1]["open"], f"Esc in the idle Ask field closes the panel ({[x.get('open') for x in st]})")
 f1, f2 = f[7:9]
 check(f1["find"] == "qqzx polarization 12", f"the find bar takes words and digits ({f1['find']!r})")
 check(f2["find"] == "qqzx polarization 12  " and f2["page"] == f1["page"] and f2["y"] == f1["y"],
