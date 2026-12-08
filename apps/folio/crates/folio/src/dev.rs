@@ -27,6 +27,7 @@
 //! - `jump:<n>`             go to page n remembering where the reader was (as a link does)
 //! - `follow`               follow the first link to a page among the pages in view (waits up
 //!   to 3 s for their links)
+//! - `hoverlink[:<n>]`      as if the pointer rested on the nth link in view (its hint shows)
 //! - `back` / `forward`     through the places jumped from
 //! - `where`                write where the reader is (`kind: "where"`: page, zoom, panel)
 //! - `quit`                 quit
@@ -285,6 +286,26 @@ impl FolioApp {
                                         }
                                         None => false,
                                     }
+                                })
+                                .unwrap_or(true);
+                            if done || start.elapsed() > Duration::from_secs(3) {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        Ok(())
+                    }
+                    "hoverlink" => {
+                        let n: usize = arg.parse().unwrap_or(0);
+                        let start = Instant::now();
+                        loop {
+                            let done = this
+                                .update(cx, |this, cx| {
+                                    let hit = this.viewer.as_ref().and_then(|v| v.nth_visible_link(n));
+                                    let found = hit.is_some();
+                                    this.hover_link = hit.map(|(p, l, _)| (p, l));
+                                    cx.notify();
+                                    found
                                 })
                                 .unwrap_or(true);
                             if done || start.elapsed() > Duration::from_secs(3) {

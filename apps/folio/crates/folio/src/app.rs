@@ -193,7 +193,7 @@ pub struct FolioApp {
     /// Night mode: the pages dimmed
     pub night: bool,
     /// The link under the pointer, and the one a press began on
-    hover_link: Option<(usize, Link)>,
+    pub hover_link: Option<(usize, Link)>,
     press_link: Option<Link>,
     /// Where the pages' canvas is in the window (last paint)
     pages_origin: Rc<Cell<(f32, f32)>>,
@@ -338,6 +338,7 @@ impl FolioApp {
             let mut subs = subs;
             subs.push(cx.on_app_quit(|this, _| {
                 this.save_place();
+                this.save_thumb(true);
                 async {}
             }));
             subs
@@ -396,7 +397,7 @@ impl FolioApp {
         if let Some(v) = self.viewer.as_mut() {
             v.pump(&mut self.engine);
         }
-        self.save_thumb();
+        self.save_thumb(false);
         self.arm(cx);
         cx.notify();
     }
@@ -456,8 +457,9 @@ impl FolioApp {
         self.saved = Some(st);
     }
 
-    /// The first page's preview, for the start screen
-    fn save_thumb(&mut self) {
+    /// The first page's preview, for the start screen. `leaving`: the document is closing, so
+    /// a sharp first page will do (made small) if it never had a preview.
+    fn save_thumb(&mut self, leaving: bool) {
         if self.thumb_saved {
             return;
         }
@@ -465,10 +467,23 @@ impl FolioApp {
         if !v.opened {
             return;
         }
-        let Some(pic) = v.preview(0) else { return };
-        let Some(bytes) = pic.img.as_bytes(0) else { return };
+        let t = match v.preview(0) {
+            Some(pic) => {
+                let Some(bytes) = pic.img.as_bytes(0) else { return };
+                Thumb { w: pic.w, h: pic.h, bgra: bytes.to_vec() }
+            }
+            None if leaving => {
+                let Some(pic) = v.sharp_pic(0) else { return };
+                let Some(bytes) = pic.img.as_bytes(0) else { return };
+                let Some(buf) = image::RgbaImage::from_raw(pic.w, pic.h, bytes.to_vec()) else { return };
+                let (w, h) = folio_core::scheduler::preview_size(&v.layout, 0, &v.cfg);
+                // Channel order doesn't matter to a resize: BGRA stays BGRA
+                let small = image::imageops::thumbnail(&buf, w, h);
+                Thumb { w, h, bgra: small.into_raw() }
+            }
+            None => return,
+        };
         self.thumb_saved = true;
-        let t = Thumb { w: pic.w, h: pic.h, bgra: bytes.to_vec() };
         if let Err(e) = store.set_thumb(key, &t).and_then(|_| store.set_pages(key, v.pages as u32)) {
             log::warn!("store: {e}");
         }
@@ -591,6 +606,7 @@ impl FolioApp {
     pub fn open_path(&mut self, path: PathBuf, t0: Instant, _window: &mut Window, cx: &mut Context<Self>) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         self.save_place();
+        self.save_thumb(true);
         let old = std::mem::take(&mut self.recents);
         self.perf.borrow_mut().drops.extend(old.into_iter().filter_map(|r| r.img.map(|i| i.0)));
         self.hover_link = None;
@@ -607,6 +623,7 @@ impl FolioApp {
 
     pub fn close_document(&mut self, cx: &mut Context<Self>) {
         self.save_place();
+        self.save_thumb(true);
         self.doc_key = None;
         self.hover_link = None;
         if let Some(mut old) = self.viewer.take() {

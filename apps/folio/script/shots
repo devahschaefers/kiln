@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# The M1 screenshots, through tools/linux-render on Folio's display (:96), shrunk to keep the
-# repo small. Stops the display at the end.
+# A milestone's screenshots, through tools/linux-render on Folio's display (:96), shrunk to keep
+# the repo small. Each render starts with a fresh home (and so an empty store). Stops the
+# display at the end.
 #
-#   script/shots [out dir]        default docs/shots/m1
-#   ONLY=scan,zoomed-tiles script/shots   just those
+#   script/shots [m1|m2] [out dir]          default m1, docs/shots/<set>
+#   ONLY=scan,zoomed-tiles script/shots m1  just those
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 APP_DIR=$(cd "$HERE/.." && pwd)
 WT=$(cd "$APP_DIR/../.." && pwd)
-OUT=${1:-$APP_DIR/docs/shots/m1}
+SET=${1:-m1}
+OUT=${2:-$APP_DIR/docs/shots/$SET}
 CORPUS=${FOLIO_CORPUS:-$HOME/Dev/.worktrees/pdf-spike/corpus}
 RENDER=$WT/tools/linux-render/render.sh
 export RENDER_DISPLAY=:96 RENDER_CLOCK=real RENDER_VK=${RENDER_VK:-nvidia}
@@ -24,10 +26,25 @@ shot() { # shot <name> <steps> [VAR=value…]
     rm -f "$OUT/$name.full.png"
 }
 
-shot start -
-shot spec-fit-width "open:$CORPUS/spec.pdf,sharp,page:12,sharp"
-shot huge-middle "open:$CORPUS/huge.pdf,sharp,at:0.5,sharp"
-# map.pdf takes ~0.6 s per tile, longer than the default hold, so wait for the frame longer
-RENDER_SETTLE_MS=5000 RENDER_HOLD_MS=4000 shot zoomed-tiles "open:$CORPUS/map.pdf,sharp,zoom:400,sharp,wait:500,hud"
-shot scan "open:$CORPUS/scan.pdf,sharp,page:${SCAN_PAGE:-12},sharp"
+case $SET in
+    m1)
+        shot start -
+        shot spec-fit-width "open:$CORPUS/spec.pdf,sharp,page:12,sharp"
+        shot huge-middle "open:$CORPUS/huge.pdf,sharp,at:0.5,sharp"
+        # map.pdf takes ~0.6 s per tile, longer than the default hold, so wait for the frame longer
+        RENDER_SETTLE_MS=5000 RENDER_HOLD_MS=4000 shot zoomed-tiles "open:$CORPUS/map.pdf,sharp,zoom:400,sharp,wait:500,hud"
+        shot scan "open:$CORPUS/scan.pdf,sharp,page:${SCAN_PAGE:-12},sharp" ;;
+    m2)
+        # Six documents opened one after another, then closed: the start screen lists them
+        many=""
+        for f in spec paper images scan huge map; do many+="open:$CORPUS/$f.pdf,sharp,"; done
+        RENDER_SETTLE_MS=3000 shot start-recents "${many}close,wait:500"
+        shot thumbnails "open:$CORPUS/paper.pdf,sharp,panel:thumbs!,page:3,sharp,wait:500"
+        shot outline "open:$CORPUS/spec.pdf,sharp,panel:outline!,page:40,sharp,wait:500"
+        shot link-hint "open:$CORPUS/paper.pdf,sharp,page:3,sharp,wait:400,hoverlink:4,wait:200"
+        shot dark "open:$CORPUS/spec.pdf,sharp,panel:thumbs!,page:6,sharp,wait:500" FOLIO_APPEARANCE=dark
+        shot dark-start "${many}close,wait:500" FOLIO_APPEARANCE=dark
+        shot night "open:$CORPUS/paper.pdf,sharp,page:2,bookmark,page:5,bookmark,panel:bookmarks!,night,sharp,wait:1500" FOLIO_APPEARANCE=dark ;;
+    *) echo "unknown set $SET" >&2; exit 2 ;;
+esac
 ls -la "$OUT"

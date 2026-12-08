@@ -1043,6 +1043,26 @@ impl Viewer {
             .map(|l| (page, l.clone()))
     }
 
+    /// The `n`th link among the pages in view and where its middle is on the canvas (dev steps)
+    pub fn nth_visible_link(&self, n: usize) -> Option<(usize, Link, (f64, f64))> {
+        let (cw, _) = self.content_size();
+        let mut i = 0;
+        for p in self.layout.visible(self.sy, self.sy + self.view_h) {
+            let r = self.layout.page_rect(p, cw);
+            for l in self.links.get(&(p as u32)).map(|l| l.as_slice()).unwrap_or(&[]) {
+                let x = r.x + f64::from(l.rect[0] + l.rect[2]) / 2. * r.w - self.sx;
+                let y = r.y + f64::from(l.rect[1] + l.rect[3]) / 2. * r.h - self.sy;
+                if (0. ..self.view_h).contains(&y) {
+                    if i == n {
+                        return Some((p, l.clone(), (x, y)));
+                    }
+                    i += 1;
+                }
+            }
+        }
+        None
+    }
+
     /// The first link to a page among the pages in view (dev steps), and how many links they
     /// have in all
     pub fn visible_links(&self) -> (Option<Link>, usize) {
@@ -1081,6 +1101,11 @@ impl Viewer {
     /// The preview of a page, if there is one (thumbnails)
     pub fn preview(&self, page: usize) -> Option<&Pic> {
         self.previews.peek(&(page as u32))
+    }
+
+    /// The sharp render of a page, if there is one
+    pub fn sharp_pic(&self, page: usize) -> Option<&Pic> {
+        self.sharp.peek(&(page as u32))
     }
 
     /// The scroll has settled and everything visible is sharp: how long that took
