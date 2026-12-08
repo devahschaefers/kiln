@@ -503,16 +503,21 @@ fn word_before(s: &str) -> String {
 /// where the page has "polarization" and "sensitive" but not "polarizationsensitive", or writes
 /// "polarization-sensitive").
 fn keeps_hyphen(before: &str, after: &str, next_lower: bool, words: &Words) -> bool {
-    if !next_lower || before.is_empty() || after.is_empty() {
+    if before.is_empty() || after.is_empty() {
         return true;
     }
-    if before.contains('-') {
-        return true;
-    }
-    let (b, a) = (before.to_lowercase(), after.to_lowercase());
     let seen = |w: &str| words.all.get(w).copied().unwrap_or(0);
+    // The page writes the joined word (also in capitals: "IA32_INTER- RUPT" where it has
+    // "INTERRUPT"); the last part of a compound counts on its own ("end-of- line")
+    let tail = before.rsplit('-').next().unwrap_or(before);
+    let (b, a) = (tail.to_lowercase(), after.to_lowercase());
     if seen(&format!("{b}{a}")) > 0 {
         return false;
+    }
+    // A word in capitals broken in two reads like a lowercase one
+    let caps = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() >= 2 && !w.chars().any(char::is_lowercase);
+    if !(next_lower || caps(tail) && caps(after)) || before.contains('-') {
+        return true;
     }
     if words.hyphenated.contains(&format!("{b}-{a}")) {
         return true;
@@ -749,12 +754,15 @@ impl PageText {
                 // region's right edge), else a line break
                 let next = region.get(li + 1).or_else(|| regions.get(ri + 1).and_then(|r| r.first()));
                 let Some(next) = next else { continue };
-                if let Some(sep) = line.sep {
+                let last = &gs[*line.glyphs.last().unwrap()];
+                // A table cell's lines run on (and a word broken there is joined like any other);
+                // its other separators (a tab, the row's end) are as they are
+                let in_cell = line.sep == Some(" ");
+                if let Some(sep) = line.sep.filter(|_| !(in_cell && is_hyphen(last.c))) {
                     text.push_str(sep);
                     continue;
                 }
                 let last_region_line = li + 1 == region.len();
-                let last = &gs[*line.glyphs.last().unwrap()];
                 let first = &gs[next.glyphs[0]];
                 let level = !line.vertical && !next.vertical && many;
                 // A full line, or a ragged one the next line's first word wouldn't have fitted
@@ -793,7 +801,7 @@ impl PageText {
                         && k < next.glyphs.len()
                         && gs[next.glyphs[k]].r[0] - gs[next.glyphs[k - 1]].r[2] > next.band
                 };
-                let runs_on = full && similar && !leaders && !set_off && !item && !(ends_sentence && (last_region_line || indented));
+                let runs_on = in_cell || (full && similar && !leaders && !set_off && !item && !(ends_sentence && (last_region_line || indented)));
                 // A hyphen pdfium says breaks a word here, or the writer's soft hyphen
                 let soft = last.flags & SOFT_HYPHEN != 0;
                 if is_hyphen(last.c) && (runs_on || soft) {
@@ -1217,6 +1225,23 @@ mod tests {
         assert!(p.text.contains("polarization-sensitive"), "{}", p.text);
         assert!(p.text.contains("end-of-line"), "{}", p.text);
         assert!(p.text.contains("two-element"), "{}", p.text);
+        // In capitals, joined when the page writes the whole word
+        let p = page(&[
+            ("the IA32_INTERRUPT_SSP_TABLE field and the IA32_INTER-", 50., 100.),
+            ("RUPT_SSP_TABLE_ADDR field must be set to it for us", 50., 114.),
+        ]);
+        assert!(p.text.contains("IA32_INTERRUPT_SSP_TABLE_ADDR"), "{}", p.text);
+        // ...and when it doesn't, as a lowercase word would be; inside a compound, the last part
+        let p = page(&[
+            ("for the field and the other one IA32_INTER-", 50., 100.),
+            ("RUPT_SSP field and the notification for it", 50., 114.),
+        ]);
+        assert!(p.text.contains("IA32_INTERRUPT_SSP"), "{}", p.text);
+        let p = page(&[
+            ("the interrupt and then it sends us a user-inter-", 50., 100.),
+            ("rupt notification for it and so on", 50., 114.),
+        ]);
+        assert!(p.text.contains("user-interrupt notification"), "{}", p.text);
         // pdfium's own break hyphen (code 2) and a soft hyphen are decided the same way
         let mut g = set("a docu", 50., 100.);
         g.push(Glyph { c: '-', r: [86., 100., 90., 112.], flags: SOFT_HYPHEN });
