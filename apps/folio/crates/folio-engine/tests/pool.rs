@@ -125,7 +125,7 @@ fn workers_open_size_and_render_into_shared_memory() {
     assert_eq!((start, sizes), (0, vec![(612., 792.), (792., 612.), (200., 100.)]));
 
     // Page 1 at 1/4 size: the box (100,100)-(300,400) in points, y up from the bottom
-    let spec = RenderSpec { page: 0, page_w: 153, page_h: 198, region: Region::Full };
+    let spec = RenderSpec { page: 0, page_w: 153, page_h: 198, region: Region::Full, night: false };
     h.pool.send(0, &ToWorker::Render { id: 7, doc: 1, spec });
     let Event::Rendered { id, bitmap, .. } = h.next() else { panic!("not rendered") };
     assert_eq!((id, bitmap.w, bitmap.h, bitmap.data.len()), (7, 153, 198, 153 * 198 * 4));
@@ -135,7 +135,7 @@ fn workers_open_size_and_render_into_shared_memory() {
     assert_eq!(px(50, 130), &[0, 0, 0, 255], "the black box");
 
     // A tile of the same page at 4x: the box's top-left corner region
-    let spec = RenderSpec { page: 0, page_w: 2448, page_h: 3168, region: Region::Tile { x: 300, y: 1500, w: 256, h: 256 } };
+    let spec = RenderSpec { page: 0, page_w: 2448, page_h: 3168, region: Region::Tile { x: 300, y: 1500, w: 256, h: 256 }, night: false };
     h.pool.send(1, &ToWorker::Open { doc: 1, path: h.dir.join("tiny.pdf") });
     let Event::Opened { worker: 1, .. } = h.next() else { panic!("worker 1 didn't open") };
     h.pool.send(1, &ToWorker::Render { id: 8, doc: 1, spec });
@@ -152,7 +152,7 @@ fn cancelled_requests_come_back_cancelled_or_done_never_lost() {
     let path = h.file("tiny.pdf", &tiny_pdf());
     h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into() });
     for id in 1..=20u64 {
-        let spec = RenderSpec { page: (id % 3) as u32, page_w: 400, page_h: 400, region: Region::Full };
+        let spec = RenderSpec { page: (id % 3) as u32, page_w: 400, page_h: 400, region: Region::Full, night: false };
         h.pool.send(0, &ToWorker::Render { id, doc: 1, spec });
     }
     for id in (1..=20u64).filter(|i| i % 2 == 0) {
@@ -205,7 +205,7 @@ fn bad_files_fail_calmly() {
     }
     assert_eq!(got, vec![(1, OpenError::NotFound), (2, OpenError::NotPdf)]);
     // A render for a document that never opened fails instead of hanging
-    let spec = RenderSpec { page: 0, page_w: 10, page_h: 10, region: Region::Full };
+    let spec = RenderSpec { page: 0, page_w: 10, page_h: 10, region: Region::Full, night: false };
     h.pool.send(0, &ToWorker::Render { id: 1, doc: 2, spec });
     loop {
         if let Event::Failed { id: 1, .. } = h.next() {
@@ -293,7 +293,7 @@ fn a_render_asked_for_while_a_long_outline_is_read_comes_back_first() {
     let path = h.file("long-outline.pdf", &long_outline_pdf(n));
     h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into() });
     h.pool.send(0, &ToWorker::Outline { doc: 1 });
-    h.pool.send(0, &ToWorker::Render { id: 7, doc: 1, spec: RenderSpec { page: 0, page_w: 60, page_h: 80, region: Region::Full } });
+    h.pool.send(0, &ToWorker::Render { id: 7, doc: 1, spec: RenderSpec { page: 0, page_w: 60, page_h: 80, region: Region::Full, night: false } });
     let mut order = Vec::new();
     while order.len() < 2 {
         match h.next() {

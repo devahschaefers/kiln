@@ -189,7 +189,7 @@ fn apply(store: &mut Store, cmd: Cmd, reply: &dyn Fn(Reply)) -> Option<Cmd> {
         Cmd::Pages { key, pages } => store.set_pages(*key, *pages),
         Cmd::Thumb { .. } => {
             let Cmd::Thumb { key, pages, make } = cmd else { unreachable!() };
-            let Some(t) = make() else { return None };
+            let t = make()?;
             let r = store.set_thumb(key, &t).and_then(|_| store.set_pages(key, pages));
             return match r {
                 Err(e) if is_busy(&e) => Some(Cmd::Thumb { key, pages, make: Box::new(move || Some(t)) }),

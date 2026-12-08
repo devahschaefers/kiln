@@ -12,7 +12,7 @@ pub const INK: [u8; 3] = [0xe6, 0xde, 0xd0];
 const CHROMA: i32 = 3; // out of 4
 
 /// Lightness is turned over along a curve, so greys keep (or gain) their contrast against the
-/// page: #777 text, 4.5:1 on white, is 6.4:1 on night paper
+/// page: #777 text, 4.5:1 on white, is 6.3:1 on night paper
 const CURVE: f32 = 1.5;
 
 /// For each lightness 0..=255, the night grey per channel (R, G, B)
@@ -33,7 +33,7 @@ fn ramps() -> &'static [[u8; 256]; 3] {
 /// Turn BGRA pixels (opaque) into night mode's look, in place
 pub fn night(bgra: &mut [u8]) {
     let ramps = ramps();
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         let (b, g, r) = (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]));
         let l = ((54 * r + 183 * g + 19 * b + 128) >> 8).clamp(0, 255);
         let li = l as usize;
