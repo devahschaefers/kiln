@@ -3,7 +3,7 @@ name = "kiln-core"
 description = "Kiln's shared plumbing with no GPUI: colour maths, list selection, env, folders, atomic writes, time, logging, instance lock, secrets"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 # Only with the `log` feature. No default features, so an app's own choice of
