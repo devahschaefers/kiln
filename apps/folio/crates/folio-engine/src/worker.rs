@@ -21,6 +21,7 @@ const SIZES_CHUNK: u32 = 96;
 /// Give the arena's memory back after this long with nothing to do
 const IDLE_TRIM: Duration = Duration::from_secs(2);
 /// Enough for a full page on a big HiDPI window (2560 x 3300)
+#[cfg(target_os = "linux")]
 const PREFAULT_BYTES: usize = 32 << 20;
 
 pub struct WorkerArgs {

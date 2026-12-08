@@ -357,7 +357,8 @@ found" (anywhere) and "first shown" (the current match picked and brought into v
 
 ## M4: Ask AI
 
-**Sign in with ChatGPT: not used; an API key instead.** OpenAI does document a "Sign in with
+**Sign in with ChatGPT: not used; an API key instead.** *(Superseded once the owner open-sourced
+Folio: see "Sign in with ChatGPT" at the end. Kept for the record.)* OpenAI does document a "Sign in with
 ChatGPT" OAuth flow for third parties (developers.openai.com/siwc), so we read it closely
 (December 2026):
 - **Identity sign-in for apps and sites** ("Sign in with ChatGPT"): "currently available to
@@ -730,3 +731,169 @@ with. The store resolves the id in order: its `Open` is always ahead in the queu
 - ink_subtle was 2.6–3.2:1 in light and 3.2–4.3:1 in dark. It and ink_muted are now as light as
   AA allows.
 - Every toolbar control, the page field and the start screen's button are Tab stops.
+
+## Sign in with ChatGPT
+
+The owner is open-sourcing Folio, so the open-source **ChatGPT plan usage** path
+(developers.openai.com/siwc/token-sharing-open-source) applies. We re-read it in December 2026:
+its sign-in, token-reference, preview-limitations, models-and-inference and profiles-and-sessions
+pages, plus /siwc/ui-ux-guidelines. Folio follows them; where they leave a choice, the choice is
+recorded here.
+
+**What changed in the docs since M4.**
+- The approved button is now **"Continue with ChatGPT"**: black #000 with the white ChatGPT mark
+  (21 px); 45 px tall, 12 px corners, Inter Medium 15/18, 12 px gap, 20 px side padding, 242 px
+  wide. A white variant, with the black mark, is allowed on dark grounds. Folio draws it with
+  its bundled Inter: black in light looks, white in dark looks.
+- New: a one-time **welcome** ("You're using your ChatGPT plan" / "Eligible usage in this app
+  uses your ChatGPT plan. Manage usage in your ChatGPT settings." / "Got it").
+- New: an in-use mark ("Using ChatGPT plan" with **Manage usage** →
+  `https://chatgpt.com/settings/usage`).
+- New: the usage-limit state has **Manage usage** as its first action.
+- Re-consent: `force_reconsent=true` only once OpenAI confirms deployment for an integration.
+  Until then, OIDC's `prompt=consent` "remains supported". Folio sends `prompt=consent` only when
+  the reader asks to allow plan use after declining it, never on an ordinary sign-in. It then
+  re-checks the granted scopes.
+- `earliest_refresh_at` now comes back with tokens; Folio honours it, see "Tokens".
+- Errors are listed by code:
+  - `subscription_sharing_*`: usage limit, not eligible, unavailable, unsupported capability,
+    route not supported, invalid user;
+  - `chatpass_v2_*`;
+  - `{"detail": …}` bodies;
+  - the refresh-token codes (`invalid_grant`, `refresh_token_reused`, …) and `invalid_client`.
+
+**The flow** (folio-core `ai::auth`, `ai::loopback`, `ai::jwt`).
+- **Discovery:** `GET {issuer}/.well-known/openid-configuration`. The issuer in the document must
+  equal the one asked. Every endpoint must be https on an openai.com host; a development issuer
+  may be loopback instead.
+- **Host id:** `urn:uuid:<v4>`, made once per install and kept in Folio's settings before the
+  first sign-in. Signing out keeps it. The docs recommend a JWK thumbprint but allow a UUID; a
+  UUID needs no key to keep.
+- **First sign-in:**
+  - `client_id=dynamic_agent_client`, `agent_name_hint=Folio`, `ext_agent_host_id`;
+  - `response_type=code`, the docs' scopes, `resource=https://api.openai.com/v1`;
+  - 32-byte random `state` and `nonce`; PKCE S256.
+  - The redirect is `http://127.0.0.1:<random port>/auth/callback`, never `localhost`. The
+    listener binds 127.0.0.1:0 for this attempt only.
+  - The callback must carry the issued `client_id`.
+- **Signing in again** (after signing out, or to allow plan use):
+  - the saved `oaiapp_…` client id, with `login_hint`; no `agent_name_hint`;
+  - `id_token_hint` only while the old session is still held (never after sign-out, as the docs
+    require);
+  - a callback naming another `client_id` is refused;
+  - the subject must match the saved registration's.
+- **The browser:** Folio opens the system browser (`cx.open_url`: NSWorkspace on macOS,
+  xdg-open on Linux). The URL is never logged, since it can carry the ID token as a hint.
+- **The callback:** a wrong path gets 404. A wrong `state` gets a 400 "This sign-in link is out
+  of date" page, and Folio goes on waiting for the right one. A good callback gets a small page,
+  "You're signed in … You can close this tab": no scripts, a strict CSP, `no-store`, light and
+  dark.
+- **Limits:** 5 minutes, then "Sign-in timed out". Cancel in Settings or the Ask panel ends it
+  at once.
+- **Code exchange:** a form POST to the token endpoint with `code_verifier`, the same
+  `redirect_uri` and the `resource`. There is no client secret.
+- **The ID token:**
+  - RS256 only, by a key from the discovery document's JWKS, matched by `kid`;
+  - `iss`, `aud` = client id, `exp` and `iat` with 5 s leeway, `nonce`, `sub`;
+  - `sid` when present.
+  - Name and email come from it, for "Signed in as Name (email)".
+- **Plan use** needs `chatgpt.tokens.use.direct` in the granted scopes. If it was declined,
+  Folio keeps the sign-in, says questions can't use the plan, and offers "Allow plan use", which
+  re-consents as above.
+
+**Tokens.**
+- **Storage:** Folio keeps access, refresh and ID tokens only in the OS secret store: the macOS
+  Keychain, or the Secret Service, or a sealed file when there is neither (the same store as the
+  API key). They are kept as one record, the docs' fields plus `expires_at`. That record also
+  remembers up to 8 registrations (client id, subject, name, email), so Continue signs back into
+  the same client. One account is active at a time.
+- **When to refresh:**
+  - when fewer than 5 minutes of the hour are left (unless `earliest_refresh_at` hasn't come and
+    30 s or more are left);
+  - and once when a request is refused with 401.
+  - The refresh sends `grant_type=refresh_token`, the issued client id, the refresh token and the
+    resource, and never `scope`.
+- **Rotation:** refreshes are serialised, so two requests never spend one rotating refresh
+  token.
+  - Within the process, one mutex covers the read, the refresh and the write.
+  - Across processes, a file lock (`std::fs::File::lock`) in the secret store's folder.
+  - Under the lock, the record is read again, so a refresh another window or process already
+    made is used rather than repeated.
+  - Tested: 2 accounts × 8 threads make exactly 1 refresh.
+- **When a refresh fails:**
+  - A refresh token that can't be used (`invalid_grant`, `refresh_token_reused`, …) ends the
+    session: "Sign in to ChatGPT again".
+  - `invalid_client` also forgets that registration, so the next sign-in registers anew.
+  - A 5xx or a network failure keeps the session and says it plainly.
+- **Sign out:**
+  - POST to the discovery document's `revocation_endpoint` with the refresh token,
+    `token_type_hint=refresh_token` and the client id.
+  - Up to 4 tries on network errors and 5xx, 0.5, 1 and 2 s apart.
+  - The tokens are deleted locally either way. If revocation wasn't confirmed, Folio says so and
+    points to ChatGPT → Settings to disconnect.
+  - The registration and the host id are kept, as the docs say.
+
+**Requests on the plan** (session `run_plan`).
+- The bearer is the access token.
+- The request has `store: false` and `stream: true`, and none of the refused fields. Folio sends
+  none of them on either path: no temperature, max_output_tokens, metadata, user or
+  safety_identifier.
+- There is no `system` role (Folio's instructions are a `developer` message) and no
+  `previous_response_id`: the whole thread is resent each time.
+- **No Files API.** The PDF goes inline as base64 `file_data` with every question, the same way
+  the thread is resent.
+  - At 50 MB or more, or when the API says the file is too large or the context too long, Folio
+    sends the pages' text instead, as on the key path.
+  - This makes each plan request larger than a key request (which sends a file id). It is the
+    price of the preview's limits.
+- **Models:** the account's own list (`GET /v1/models` with the access token, in its order).
+  Settings offers those, and the first is the default; the key path keeps its fixed three.
+- **Errors, said calmly:**
+  - `subscription_sharing_usage_limit_exceeded`, including mid-stream via `response.failed`:
+    "Your ChatGPT plan's limit is reached". **Manage Usage** comes first, then "Ask with the API
+    Key" (or "Use an API Key…").
+  - Not eligible, unavailable, route or capability refused, `chatpass_v2_*` and `{"detail"}`:
+    "ChatGPT plan use isn't available" with the reason.
+  - A 401 refreshes once and retries. A second 401 means the session has ended.
+
+**Who pays.**
+- Settings → Ask AI leads with Continue with ChatGPT. The API key moves into a "Use an API key
+  instead" disclosure. When both are set up, a "Questions are paid for by" choice appears.
+- Signing in picks the plan. Connecting a key picks the key.
+- An explicit Sign out moves questions to the key, if there is one, and says so.
+- **When the plan's sign-in ends without the reader** (ChatGPT forgot it, or the refresh token
+  expired), Folio does *not* quietly switch to the key: questions would start costing money
+  without the reader choosing it. The Ask panel says "You're signed out of ChatGPT" and offers
+  Continue with ChatGPT, or "Ask with your API key instead".
+
+**Privacy and development guards.**
+- **Before asking:** nothing goes to OpenAI until the reader signs in or asks.
+- **Logs:** they name endpoints, statuses and request ids, never tokens, codes or the
+  authorization URL. Error text from servers is scrubbed of JWT-like and key-like strings.
+- **`FOLIO_AUTH_BASE`:** a development run (any `FOLIO_` setting, without `FOLIO_LIVE=1`) signs
+  in nowhere unless `FOLIO_AUTH_BASE` names a loopback stand-in. Like `FOLIO_OPENAI_BASE`, it
+  must be loopback.
+- **`FOLIO_BROWSER`:** honoured only in development runs. It names a program to run with the
+  authorization URL instead of the system browser (script/fake-browser). A development run
+  without it opens no browser.
+- **`FOLIO_SIGNIN_TIMEOUT`:** seconds, development runs only.
+- **The stand-in:** `script/mock-openai` serves ChatGPT's sign-in too:
+  - discovery and a JWKS (an RSA-2048 key made per run);
+  - an authorize endpoint that checks every parameter;
+  - a token endpoint with one-time codes, PKCE, refresh rotation and reuse detection;
+  - revocation;
+  - the plan's API, with its preview checks and error codes.
+- **`script/check-signin`** drives all of it end to end on a display, with script/fake-browser
+  following the authorization URL. It covers:
+  - nothing sent beforehand;
+  - declining, a forged signature, a wrong nonce and a missing client id;
+  - plan use declined, then allowed;
+  - plan questions inline;
+  - a refresh on 401, proactive refreshes with rotation, and a forgotten session;
+  - limits, a stale state, timeout and cancel;
+  - sign-out with revocation, signing in again, another account, and a revocation that failed;
+  - both payers;
+  - the guards;
+  - that no token or code handed out appears anywhere in the clear.
+- The real auth.openai.com was never contacted while building this. The first live sign-in is
+  the owner's, on their Mac.

@@ -796,6 +796,9 @@ impl Account {
 
     fn lock(&self) -> Option<std::fs::File> {
         let path = self.lock_file.as_ref()?;
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
         f.lock().ok()?;
         Some(f)

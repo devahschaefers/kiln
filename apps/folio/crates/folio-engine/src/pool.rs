@@ -302,6 +302,7 @@ fn bitmap_len(w: u32, h: u32) -> Option<usize> {
 /// An empty Vec with room for `len` bytes. A big one asks the kernel for huge pages, so filling
 /// a 20 MB bitmap takes a few dozen page faults instead of five thousand (most of a copy's cost).
 fn big_vec(len: usize) -> Vec<u8> {
+    #[cfg(target_os = "linux")]
     const HUGE: usize = 2 << 20;
     let v: Vec<u8> = Vec::with_capacity(len);
     #[cfg(target_os = "linux")]
