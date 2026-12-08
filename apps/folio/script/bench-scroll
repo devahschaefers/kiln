@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Scrolling (SPEC §2): a scripted fling at full speed through a document, one step per frame,
+# down and back up; counts dropped frames and frames with a blank page, and times how long
+# after the fling stops until every visible page is sharp. Then a pinch zoom (stretch at once,
+# sharp tiles after).
+#
+#   script/bench-scroll [file] [speed px/s] [seconds]     default huge.pdf 20000 4
+source "$(dirname "$0")/common.sh"
+FILE=${1:-$CORPUS/huge.pdf}
+SPEED=${2:-20000}
+SECS=${3:-4}
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+STEPS="sharp,at:0.4,sharp,wait:300,fling:$SPEED:$SECS,wait:200,fling:-$SPEED:$SECS,wait:200,fling:$((SPEED * 3)):2,wait:200,pinch:2.5:500,wait:200,pinch:0.4:500,quit"
+run_folio "$WORK/app.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPEN="$STEPS" -- "$FILE"
+wait "$APP_PID" 2>/dev/null || true
+grep -E '"kind":"(fling|pinch)"' "$OUT" || { tail -30 "$WORK/app.log" >&2; exit 6; }
+[[ -n ${BENCH_JSON:-} ]] && cat "$OUT" >>"$BENCH_JSON"
+printf '\nbudgets: no dropped frames, no blank frames, sharp within ~50 ms of settling (scale %s, vk %s)\n' "$SCALE" "$VK"

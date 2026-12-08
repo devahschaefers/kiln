@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# The engine alone (no window): spawn + open + first page, preview throughput and sharp-render
+# latency for every corpus file, through the real worker processes and shared memory.
+#
+#   script/bench-engine [files…]     WORKERS=4 WIDTH=2048
+source "$(dirname "$0")/common.sh"
+WORKERS=${WORKERS:-4}
+WIDTH=${WIDTH:-2048}
+if [[ $# -gt 0 ]]; then FILES=("$@"); else
+    FILES=("$CORPUS"/spec.pdf "$CORPUS"/paper.pdf "$CORPUS"/images.pdf "$CORPUS"/map.pdf "$CORPUS"/huge.pdf "$CORPUS"/scan.pdf)
+fi
+(cd "$APP_DIR" && nice -n 5 cargo build --release -p folio-engine --bins) >"$WORK/build.log" 2>&1 || { tail -30 "$WORK/build.log"; exit 4; }
+PROBE=$CARGO_TARGET_DIR/release/folio-engine-probe
+for f in "${FILES[@]}"; do
+    "$PROBE" open "$f" --workers "$WORKERS" --width "$WIDTH"
+    "$PROBE" previews "$f" --workers "$WORKERS" --n 400
+    "$PROBE" sharp "$f" --workers "$WORKERS" --width "$WIDTH" --n 40
+done

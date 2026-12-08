@@ -1,0 +1,365 @@
+//! Dev steps and benchmarks. `FOLIO_OPEN` is a comma-separated list of steps run in order once
+//! the window is up:
+//!
+//! - `open:<file>`          open a file (the first `open:` also opens at launch, like an argument)
+//! - `wait:<ms>`            pause
+//! - `sharp`                wait until the document is open and every visible page is sharp
+//! - `page:<n>`             go to page n (1-based)
+//! - `at:<fraction>`        jump to that far through the document (0.5 = the middle)
+//! - `zoom:<percent>`       zoom around the middle of the view
+//! - `fit:width|page`       fit mode
+//! - `hud`                  toggle the perf HUD
+//! - `fling:<px/s>[:<s>]`   scroll at that speed (default 4 s), one step per frame, then stop
+//!                          and time how long until every visible page is sharp
+//! - `pinch:<factor>[:<ms>]` zoom by `factor` around the middle over that long (default 400 ms),
+//!                          in per-frame steps like a trackpad pinch, then time the sharp tiles
+//! - `quit`                 quit
+//!
+//! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp
+//! page of each open (`kind: "open"`), each fling (`kind: "fling"`) and pinch (`kind: "pinch"`).
+
+use crate::app::FolioApp;
+use crate::viewer::{Viewer, ZoomMode, BASE_ZOOM};
+use gpui_kit::*;
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+pub fn steps() -> Vec<String> {
+    kiln_core::env::value("FOLIO_OPEN")
+        .map(|s| s.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+pub fn requested() -> bool {
+    !steps().is_empty()
+}
+
+/// The file of the first `open:` step, opened at launch
+pub fn first_file() -> Option<PathBuf> {
+    steps().into_iter().find_map(|s| s.strip_prefix("open:").map(PathBuf::from))
+}
+
+pub fn bench_line(json: String) {
+    log::info!("bench {json}");
+    let Some(out) = kiln_core::env::path("FOLIO_BENCH_OUT") else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&out) {
+        let _ = writeln!(f, "{json}");
+    }
+}
+
+/// A scripted fling in progress
+pub struct Fling {
+    pub speed: f64,
+    pub until: Instant,
+    pub last: Instant,
+    pub dropped0: u64,
+    pub frames0: u64,
+    pub blank0: u64,
+    pub gaps: Vec<f32>,
+    pub pages0: usize,
+}
+
+/// A scripted pinch in progress
+pub struct Pinch {
+    pub factor: f64,
+    pub start_zoom: f64,
+    pub started: Instant,
+    pub dur: Duration,
+    pub blank0: u64,
+    pub dropped0: u64,
+}
+
+#[derive(Default)]
+pub struct Dev {
+    pub fling: Option<Fling>,
+    pub pinch: Option<Pinch>,
+    /// The first sharp page of the current open was shown
+    pub first_sharp: bool,
+}
+
+impl Dev {
+    pub fn from_env() -> Dev {
+        Dev::default()
+    }
+
+    pub fn animating(&self) -> bool {
+        self.fling.is_some() || self.pinch.is_some()
+    }
+
+    pub fn on_first_sharp(&mut self, v: &Viewer) {
+        self.first_sharp = true;
+        let t = &v.times;
+        bench_line(format!(
+            "{{\"kind\":\"open\",\"file\":{:?},\"pages\":{},\"opened_ms\":{:.1},\"first_preview_ms\":{:.1},\"first_sharp_ms\":{:.1}}}",
+            v.title.to_string(),
+            v.pages,
+            t.opened_ms.unwrap_or(-1.),
+            t.first_preview_ms.unwrap_or(-1.),
+            t.first_sharp_ms.unwrap_or(-1.)
+        ));
+    }
+}
+
+impl FolioApp {
+    /// Advance a scripted fling or pinch by one frame
+    pub fn dev_frame(&mut self, now: Instant, _cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.as_mut() else { return };
+        if let Some(f) = self.dev.fling.as_mut() {
+            let dt = (now - f.last).as_secs_f64().min(0.1);
+            f.last = now;
+            v.scroll_by(0., f.speed * dt);
+            if now >= f.until || v.sy >= v.max_y() - 0.5 {
+                v.stop_motion();
+            }
+        }
+        if let Some(p) = self.dev.pinch.as_ref() {
+            let t = ((now - p.started).as_secs_f64() / p.dur.as_secs_f64()).min(1.);
+            let target = p.start_zoom * p.factor.powf(t);
+            let factor = target / v.layout.zoom;
+            v.zoom_by(factor, v.view_w / 2., v.view_h / 2.);
+        }
+    }
+
+    pub fn dev_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let steps = steps();
+        if steps.is_empty() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let mut first_open = true;
+            for step in steps {
+                let (name, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
+                log::info!("dev step {step}");
+                let ok = match name {
+                    "open" => {
+                        if first_open {
+                            first_open = false;
+                            Ok(())
+                        } else {
+                            let p = PathBuf::from(arg);
+                            this.update_in(cx, |this, window, cx| {
+                                this.dev.first_sharp = false;
+                                this.open_path(p, Instant::now(), window, cx)
+                            })
+                        }
+                    }
+                    "wait" => {
+                        let ms = arg.parse().unwrap_or(500);
+                        cx.background_executor().timer(Duration::from_millis(ms)).await;
+                        Ok(())
+                    }
+                    "sharp" => {
+                        wait_sharp(&this, cx, Duration::from_secs(20)).await;
+                        Ok(())
+                    }
+                    "page" => {
+                        let n: usize = arg.parse().unwrap_or(1);
+                        this.update(cx, |this, cx| {
+                            if let Some(v) = this.viewer.as_mut() {
+                                v.go_to_page(n.saturating_sub(1), false);
+                                v.pump(&mut this.engine);
+                            }
+                            cx.notify();
+                        })
+                    }
+                    "at" => {
+                        let f: f64 = arg.parse().unwrap_or(0.5);
+                        this.update(cx, |this, cx| {
+                            if let Some(v) = this.viewer.as_mut() {
+                                let y = v.max_y() * f;
+                                v.jump_to(y);
+                                v.pump(&mut this.engine);
+                            }
+                            cx.notify();
+                        })
+                    }
+                    "zoom" => {
+                        let pct: f64 = arg.parse().unwrap_or(100.);
+                        this.update(cx, |this, cx| {
+                            if let Some(v) = this.viewer.as_mut() {
+                                let (w, h) = (v.view_w / 2., v.view_h / 2.);
+                                v.zoom_to(pct / 100. * BASE_ZOOM, w, h, ZoomMode::Free);
+                                v.pump(&mut this.engine);
+                            }
+                            cx.notify();
+                        })
+                    }
+                    "fit" => this.update(cx, |this, cx| {
+                        if let Some(v) = this.viewer.as_mut() {
+                            v.set_mode(if arg == "page" { ZoomMode::FitPage } else { ZoomMode::FitWidth });
+                            v.pump(&mut this.engine);
+                        }
+                        cx.notify();
+                    }),
+                    "hud" => this.update(cx, |this, cx| {
+                        this.hud = !this.hud;
+                        cx.notify();
+                    }),
+                    "fling" => {
+                        fling(&this, cx, arg).await;
+                        Ok(())
+                    }
+                    "pinch" => {
+                        pinch(&this, cx, arg).await;
+                        Ok(())
+                    }
+                    "quit" => {
+                        cx.update(|_, cx| cx.quit()).ok();
+                        Ok(())
+                    }
+                    _ => {
+                        log::warn!("unknown dev step {step}");
+                        Ok(())
+                    }
+                };
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+async fn wait_sharp(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, limit: Duration) -> Option<f64> {
+    let start = Instant::now();
+    loop {
+        let done = this
+            .update(cx, |this, cx| {
+                cx.notify();
+                this.viewer.as_ref().is_some_and(|v| (v.opened && v.all_sharp() && !v.animating()) || v.error.is_some())
+            })
+            .unwrap_or(true);
+        if done {
+            return Some(start.elapsed().as_secs_f64() * 1000.);
+        }
+        if start.elapsed() > limit {
+            log::warn!("dev: not sharp after {limit:?}");
+            return None;
+        }
+        cx.background_executor().timer(Duration::from_millis(4)).await;
+    }
+}
+
+async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &str) {
+    let mut parts = arg.split(':');
+    let speed: f64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(20000.);
+    let secs: f64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(4.);
+    let ok = this.update(cx, |this, cx| {
+        let now = Instant::now();
+        let p = this.perf.borrow();
+        let pages0 = this.viewer.as_ref().map_or(0, |v| v.current_page());
+        this.dev.fling = Some(Fling {
+            speed,
+            until: now + Duration::from_secs_f64(secs),
+            last: now,
+            dropped0: p.frames.dropped_total,
+            frames0: p.frames.frames_total,
+            blank0: p.blank_frames,
+            gaps: Vec::new(),
+            pages0,
+        });
+        drop(p);
+        cx.notify();
+    });
+    if ok.is_err() {
+        return;
+    }
+    // Collect the frame gaps while it runs
+    let mut seen = 0u64;
+    loop {
+        cx.background_executor().timer(Duration::from_millis(8)).await;
+        let Ok(done) = this.update(cx, |this, _| {
+            let p = this.perf.clone();
+            let p = p.borrow();
+            let f = this.dev.fling.as_mut().unwrap();
+            let total = p.frames.frames_total;
+            if total > seen {
+                let new = (total - seen).min(p.frames.recent_gaps().len() as u64) as usize;
+                let g = p.frames.recent_gaps();
+                f.gaps.extend_from_slice(&g[g.len() - new..]);
+                seen = total;
+            }
+            let v = this.viewer.as_ref();
+            Instant::now() >= f.until || v.is_some_and(|v| !v.opened || v.sy >= v.max_y() - 0.5)
+        }) else {
+            return;
+        };
+        if done {
+            break;
+        }
+    }
+    // The first gap was measured from before the fling
+    let settled_at = Instant::now();
+    let Ok(Some(f)) = this.update(cx, |this, cx| {
+        cx.notify();
+        this.dev.fling.take()
+    }) else {
+        return;
+    };
+    let settle = wait_sharp(this, cx, Duration::from_secs(15)).await;
+    let _ = settled_at;
+    let _ = this.update(cx, |this, _| {
+        let p = this.perf.borrow();
+        let v = this.viewer.as_ref();
+        let gaps = folio_core::perf::summarize(&f.gaps[f.gaps.len().min(1)..]);
+        let period = p.frames.period_ms;
+        let over = f.gaps.iter().skip(1).filter(|g| **g > period * 1.5).count();
+        bench_line(format!(
+            "{{\"kind\":\"fling\",\"file\":{:?},\"speed\":{speed},\"secs\":{secs},\"frames\":{},\"dropped\":{},\"gaps_over_1_5x\":{over},\"gap_p50\":{:.2},\"gap_p95\":{:.2},\"gap_max\":{:.2},\"blank_frames\":{},\"pages_from\":{},\"pages_to\":{},\"settle_to_sharp_ms\":{:.1}}}",
+            v.map_or(String::new(), |v| v.title.to_string()),
+            p.frames.frames_total - f.frames0,
+            p.frames.dropped_total - f.dropped0,
+            gaps.p50,
+            gaps.p95,
+            gaps.max,
+            p.blank_frames - f.blank0,
+            f.pages0 + 1,
+            v.map_or(0, |v| v.current_page() + 1),
+            settle.unwrap_or(-1.),
+        ));
+    });
+}
+
+async fn pinch(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &str) {
+    let mut parts = arg.split(':');
+    let factor: f64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(2.);
+    let ms: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(400);
+    let ok = this.update(cx, |this, cx| {
+        let p = this.perf.borrow();
+        let (blank0, dropped0) = (p.blank_frames, p.frames.dropped_total);
+        drop(p);
+        let Some(v) = this.viewer.as_ref() else { return };
+        this.dev.pinch = Some(Pinch {
+            factor,
+            start_zoom: v.layout.zoom,
+            started: Instant::now(),
+            dur: Duration::from_millis(ms),
+            blank0,
+            dropped0,
+        });
+        cx.notify();
+    });
+    if ok.is_err() {
+        return;
+    }
+    cx.background_executor().timer(Duration::from_millis(ms + 20)).await;
+    let Ok(Some(p)) = this.update(cx, |this, cx| {
+        cx.notify();
+        this.dev.pinch.take()
+    }) else {
+        return;
+    };
+    let settle = wait_sharp(this, cx, Duration::from_secs(15)).await;
+    let _ = this.update(cx, |this, _| {
+        let perf = this.perf.borrow();
+        let zoom = this.viewer.as_ref().map_or(0., |v| v.zoom_percent());
+        bench_line(format!(
+            "{{\"kind\":\"pinch\",\"factor\":{factor},\"ms\":{ms},\"zoom_pct\":{zoom:.0},\"dropped\":{},\"blank_frames\":{},\"sharp_after_ms\":{:.1}}}",
+            perf.frames.dropped_total - p.dropped0,
+            perf.blank_frames - p.blank0,
+            settle.unwrap_or(-1.)
+        ));
+    });
+}

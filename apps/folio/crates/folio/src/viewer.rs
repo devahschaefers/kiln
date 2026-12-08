@@ -1,0 +1,791 @@
+//! One open document: its page column, where the reader is, the zoom, the bitmaps it has, the
+//! requests in flight, and what each frame draws. GPUI only appears at the edges (images and
+//! the paint snapshot); the decisions are folio-core's.
+
+use crate::engine::Engine;
+use folio_core::cache::Cache;
+use folio_core::layout::{Layout, Rect, MAX_ZOOM, MIN_ZOOM};
+use folio_core::perf::summarize;
+use folio_core::scheduler::{preview_size, sharp_for, Config, Key, Planner, Sharp, Tier, View};
+use folio_core::scroll::{Coast, Glide, Velocity};
+use folio_engine::{Bitmap, DocId, Event, OpenError, ReqId, ToWorker};
+use gpui_kit::{point, px, size, Bounds, Pixels, RenderImage, SharedString};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Logical pixels per point at 100 %: a point is 1/72 inch; on macOS a logical pixel is a point,
+/// elsewhere 1/96 inch (as browsers and pdf.js do)
+pub const BASE_ZOOM: f64 = if cfg!(target_os = "macos") { 1.0 } else { 96. / 72. };
+/// Zoom stops for the keys, in percent
+const STOPS: &[f64] = &[
+    10., 25., 33., 50., 67., 75., 90., 100., 110., 125., 150., 175., 200., 250., 300., 400., 500., 600., 800., 1000.,
+    1200., 1600., 2400., 3200., 4800.,
+];
+/// Faster than this (px/s) is a fling: previews first, no tiles
+const FLING: f64 = 2500.;
+/// A zoom gesture counts as ongoing this long after its last step
+const ZOOM_SETTLE: Duration = Duration::from_millis(160);
+/// A cancelled request should come back within this; then its worker is presumed stuck
+const CANCEL_GRACE: Duration = Duration::from_millis(1500);
+/// No render takes this long (the slowest corpus page takes ~1 s)
+const RENDER_LIMIT: Duration = Duration::from_secs(25);
+/// A request that failed (or crashed its worker) this often isn't asked for again
+const GIVE_UP: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomMode {
+    FitWidth,
+    FitPage,
+    Free,
+}
+
+#[derive(Clone)]
+pub struct Pic {
+    pub img: Arc<RenderImage>,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Pic {
+    pub fn new(b: Bitmap) -> Option<Pic> {
+        let (w, h) = (b.w, b.h);
+        let buf = image::RgbaImage::from_raw(w, h, b.data)?;
+        let img = Arc::new(RenderImage::new([image::Frame::new(buf)]));
+        Some(Pic { img, w, h })
+    }
+
+    fn bytes(&self) -> usize {
+        self.w as usize * self.h as usize * 4
+    }
+}
+
+struct Flight {
+    key: Key,
+    worker: usize,
+    sent: Instant,
+    cancelled: Option<Instant>,
+}
+
+/// Timings of one open, from the moment the file was asked for (or the process started)
+#[derive(Clone, Debug, Default)]
+pub struct OpenTimes {
+    pub opened_ms: Option<f64>,
+    pub first_preview_ms: Option<f64>,
+    pub first_sharp_ms: Option<f64>,
+}
+
+/// Render latency samples per tier, for the HUD
+#[derive(Default)]
+pub struct Latency {
+    pub preview: VecDeque<f32>,
+    pub sharp: VecDeque<f32>,
+    pub tile: VecDeque<f32>,
+    pub copy: VecDeque<f32>,
+    /// From the scroll settling to every visible page sharp, ms
+    pub settle: VecDeque<f32>,
+}
+
+fn keep(q: &mut VecDeque<f32>, v: f32) {
+    q.push_back(v);
+    if q.len() > 200 {
+        q.pop_front();
+    }
+}
+
+/// What a frame draws for one page, in canvas coordinates (logical px, device-aligned)
+pub struct PageDraw {
+    pub page: usize,
+    pub rect: Bounds<Pixels>,
+    /// The whole page: a sharp render if there is one (of any size), else the preview
+    pub base: Option<Arc<RenderImage>>,
+    pub tiles: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
+    pub broken: bool,
+}
+
+pub struct Viewer {
+    pub doc: DocId,
+    pub path: PathBuf,
+    pub title: SharedString,
+    pub opened: bool,
+    pub error: Option<(OpenError, String)>,
+    pub pages: usize,
+    pub layout: Layout,
+    pub sx: f64,
+    pub sy: f64,
+    pub mode: ZoomMode,
+    /// The canvas, logical px
+    pub view_w: f64,
+    pub view_h: f64,
+    pub scale: f64,
+    pub cfg: Config,
+    previews: Cache<u32, Pic>,
+    sharp: Cache<u32, Pic>,
+    tiles: Cache<Key, Pic>,
+    flights: HashMap<ReqId, Flight>,
+    flying: HashMap<Key, ReqId>,
+    failures: HashMap<Key, u8>,
+    /// Pages whose ranges each worker was asked to size (re-asked after a respawn)
+    size_ranges: Vec<(u32, u32)>,
+    pub velocity: Velocity,
+    glide: Option<Glide>,
+    coast: Option<Coast>,
+    last_step: Option<Instant>,
+    pub dir: i8,
+    zoom_at: Option<Instant>,
+    pub moved_at: Instant,
+    settling: bool,
+    epoch: Instant,
+    /// Bitmaps evicted since the last frame: their textures are released at the next paint
+    pub drops: Vec<Arc<RenderImage>>,
+    pub t0: Instant,
+    pub times: OpenTimes,
+    pub latency: Latency,
+    pub requests: u64,
+    pub cancels: u64,
+    last_center: usize,
+}
+
+fn mb_env(name: &str, default: usize) -> usize {
+    kiln_core::env::parse::<usize>(name).unwrap_or(default) << 20
+}
+
+impl Viewer {
+    pub fn new(doc: DocId, path: PathBuf, t0: Instant) -> Viewer {
+        let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+        let cfg = Config { window: kiln_core::env::parse("FOLIO_PREVIEW_WINDOW").unwrap_or(500), ..Config::default() };
+        Viewer {
+            doc,
+            path,
+            title: title.into(),
+            opened: false,
+            error: None,
+            pages: 0,
+            layout: Layout::new(0, (612., 792.)),
+            sx: 0.,
+            sy: 0.,
+            mode: ZoomMode::FitWidth,
+            view_w: 800.,
+            view_h: 600.,
+            scale: 1.,
+            cfg,
+            previews: Cache::new(mb_env("FOLIO_PREVIEW_MB", 192)),
+            sharp: Cache::new(mb_env("FOLIO_SHARP_MB", 320)),
+            tiles: Cache::new(mb_env("FOLIO_TILE_MB", 160)),
+            flights: HashMap::new(),
+            flying: HashMap::new(),
+            failures: HashMap::new(),
+            size_ranges: Vec::new(),
+            velocity: Velocity::default(),
+            glide: None,
+            coast: None,
+            last_step: None,
+            dir: 1,
+            zoom_at: None,
+            moved_at: Instant::now(),
+            settling: false,
+            epoch: Instant::now(),
+            drops: Vec::new(),
+            t0,
+            times: OpenTimes::default(),
+            latency: Latency::default(),
+            requests: 0,
+            cancels: 0,
+            last_center: 0,
+        }
+    }
+
+    fn since_t0(&self) -> f64 {
+        self.t0.elapsed().as_secs_f64() * 1000.
+    }
+
+    fn secs(&self, t: Instant) -> f64 {
+        (t - self.epoch).as_secs_f64()
+    }
+
+    // --- geometry -------------------------------------------------------------------------------
+
+    pub fn content_size(&self) -> (f64, f64) {
+        self.layout.content_size(self.view_w)
+    }
+
+    fn clamp(&mut self) {
+        let (cw, ch) = self.content_size();
+        self.sx = self.sx.clamp(0., (cw - self.view_w).max(0.));
+        self.sy = self.sy.clamp(0., (ch - self.view_h).max(0.));
+    }
+
+    pub fn max_y(&self) -> f64 {
+        (self.content_size().1 - self.view_h).max(0.)
+    }
+
+    /// The canvas size and scale for this frame; refits the zoom if a fit mode is on
+    pub fn set_viewport(&mut self, w: f64, h: f64, scale: f64) {
+        let changed = (w - self.view_w).abs() > 0.5 || (h - self.view_h).abs() > 0.5 || scale != self.scale;
+        self.view_w = w.max(50.);
+        self.view_h = h.max(50.);
+        self.scale = scale;
+        if changed && self.opened {
+            self.refit();
+        }
+    }
+
+    fn fit_zoom(&self) -> Option<f64> {
+        match self.mode {
+            ZoomMode::FitWidth => Some(self.layout.fit_width(self.view_w)),
+            ZoomMode::FitPage => Some(self.layout.fit_page(self.current_page(), self.view_w, self.view_h)),
+            ZoomMode::Free => None,
+        }
+    }
+
+    fn refit(&mut self) {
+        if let Some(z) = self.fit_zoom() {
+            let a = self.layout.anchor(self.sy);
+            self.layout.zoom = z;
+            self.sy = self.layout.resolve(a);
+            if self.mode == ZoomMode::FitPage {
+                self.sy = self.layout.page_top(a.page) - self.layout.pad_y;
+            }
+            self.clamp();
+        }
+    }
+
+    /// The page the reader is on: the one at the middle of the view
+    pub fn current_page(&self) -> usize {
+        if self.layout.is_empty() {
+            return 0;
+        }
+        // At the very top or bottom, the first or last page
+        if self.sy <= 0.5 {
+            return 0;
+        }
+        if self.sy >= self.max_y() - 0.5 && self.max_y() > 0. {
+            return self.layout.len() - 1;
+        }
+        self.layout.page_at(self.sy + self.view_h / 2.)
+    }
+
+    pub fn zoom_percent(&self) -> f64 {
+        self.layout.zoom / BASE_ZOOM * 100.
+    }
+
+    /// Zoom to `zoom` keeping the point at (`fx`, `fy`) of the view where it is
+    pub fn zoom_to(&mut self, zoom: f64, fx: f64, fy: f64, mode: ZoomMode) {
+        if !self.opened {
+            return;
+        }
+        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let (cw, _) = self.content_size();
+        let a = self.layout.anchor(self.sy + fy);
+        let r = self.layout.page_rect(a.page, cw);
+        let rel_x = (self.sx + fx - r.x) / r.w.max(1e-9);
+        self.layout.zoom = zoom;
+        self.mode = mode;
+        let (cw2, _) = self.content_size();
+        let r2 = self.layout.page_rect(a.page, cw2);
+        self.sy = self.layout.resolve(a) - fy;
+        self.sx = r2.x + rel_x * r2.w - fx;
+        self.clamp();
+        self.glide = None;
+        self.coast = None;
+        self.zoom_at = Some(Instant::now());
+        self.moved();
+    }
+
+    pub fn zoom_step(&mut self, up: bool) {
+        let cur = self.zoom_percent();
+        let next = if up {
+            STOPS.iter().copied().find(|s| *s > cur + 0.5).unwrap_or(*STOPS.last().unwrap())
+        } else {
+            STOPS.iter().rev().copied().find(|s| *s < cur - 0.5).unwrap_or(STOPS[0])
+        };
+        self.zoom_to(next / 100. * BASE_ZOOM, self.view_w / 2., self.view_h / 2., ZoomMode::Free);
+        self.zoom_at = None;
+    }
+
+    /// A pinch or ctrl-scroll step: multiply the zoom by `factor` around a point
+    pub fn zoom_by(&mut self, factor: f64, fx: f64, fy: f64) {
+        let z = self.layout.zoom * factor;
+        self.zoom_to(z, fx, fy, ZoomMode::Free);
+    }
+
+    pub fn set_mode(&mut self, mode: ZoomMode) {
+        if !self.opened {
+            self.mode = mode;
+            return;
+        }
+        let z = match mode {
+            ZoomMode::FitWidth => self.layout.fit_width(self.view_w),
+            ZoomMode::FitPage => self.layout.fit_page(self.current_page(), self.view_w, self.view_h),
+            ZoomMode::Free => BASE_ZOOM,
+        };
+        let page = self.current_page();
+        self.zoom_to(z, self.view_w / 2., self.view_h / 2., mode);
+        self.zoom_at = None;
+        if mode == ZoomMode::FitPage {
+            self.go_to_page(page, false);
+        }
+    }
+
+    // --- scrolling ------------------------------------------------------------------------------
+
+    fn moved(&mut self) {
+        let now = Instant::now();
+        self.moved_at = now;
+        self.settling = true;
+        let t = self.secs(now);
+        self.velocity.push(t, self.sy);
+    }
+
+    /// Scroll by a precise amount now (a trackpad, a drag)
+    pub fn scroll_by(&mut self, dx: f64, dy: f64) {
+        self.glide = None;
+        self.coast = None;
+        let y0 = self.sy;
+        self.sx += dx;
+        self.sy += dy;
+        self.clamp();
+        if self.sy != y0 {
+            self.dir = if self.sy > y0 { 1 } else { -1 };
+        }
+        self.moved();
+    }
+
+    /// Glide to `y` (wheels, keys)
+    pub fn glide_to(&mut self, y: f64) {
+        self.coast = None;
+        let y = y.clamp(0., self.max_y());
+        if (y - self.sy).abs() > 0.5 {
+            self.dir = if y > self.sy { 1 } else { -1 };
+        }
+        self.glide = Some(Glide::new(y));
+        self.last_step = Some(Instant::now());
+    }
+
+    /// Glide by `dy` from wherever the current glide is heading
+    pub fn glide_by(&mut self, dy: f64) {
+        let from = self.glide.map_or(self.sy, |g| g.target);
+        self.glide_to(from + dy);
+    }
+
+    pub fn jump_to(&mut self, y: f64) {
+        self.glide = None;
+        self.coast = None;
+        let y0 = self.sy;
+        self.sy = y;
+        self.clamp();
+        if self.sy != y0 {
+            self.dir = if self.sy > y0 { 1 } else { -1 };
+        }
+        self.moved();
+    }
+
+    /// A flick ended: coast on at the measured speed
+    pub fn release(&mut self) {
+        let v = self.velocity.get(self.secs(Instant::now()));
+        if v.abs() > 400. {
+            self.coast = Some(Coast::new(v));
+            self.last_step = Some(Instant::now());
+        }
+    }
+
+    pub fn stop_motion(&mut self) {
+        self.glide = None;
+        self.coast = None;
+    }
+
+    /// Advance glides and coasts to now; true while something is still moving
+    pub fn step(&mut self, now: Instant) -> bool {
+        let dt = self.last_step.map_or(1. / 60., |t| (now - t).as_secs_f64().min(0.1));
+        self.last_step = Some(now);
+        let mut moving = false;
+        if let Some(g) = self.glide {
+            match g.step(self.sy, dt) {
+                Some(y) => {
+                    self.sy = y;
+                    moving = true;
+                }
+                None => {
+                    self.sy = g.target;
+                    self.glide = None;
+                }
+            }
+            self.clamp();
+            self.moved();
+        }
+        if let Some(c) = self.coast.as_mut() {
+            let (d, still) = c.step(dt);
+            let y0 = self.sy;
+            self.sy += d;
+            self.clamp();
+            if !still || self.sy == y0 {
+                self.coast = None;
+            } else {
+                moving = true;
+            }
+            self.moved();
+        }
+        moving
+    }
+
+    pub fn animating(&self) -> bool {
+        self.glide.is_some() || self.coast.is_some()
+    }
+
+    pub fn go_to_page(&mut self, page: usize, glide: bool) {
+        if self.layout.is_empty() {
+            return;
+        }
+        let page = page.min(self.layout.len() - 1);
+        let y = self.layout.page_top(page) - self.layout.pad_y.min(self.layout.gap * 1.5);
+        if glide && (y - self.sy).abs() < self.view_h * 3. {
+            self.glide_to(y);
+        } else {
+            self.jump_to(y);
+        }
+    }
+
+    /// Whether the view is moving fast (a fling, a zoom gesture): previews first
+    pub fn fast(&self, now: Instant) -> bool {
+        self.velocity.get(self.secs(now)).abs() > FLING || self.zoom_at.is_some_and(|t| now - t < ZOOM_SETTLE)
+    }
+
+    pub fn speed(&self, now: Instant) -> f64 {
+        self.velocity.get(self.secs(now))
+    }
+
+    pub fn zooming(&self, now: Instant) -> bool {
+        self.zoom_at.is_some_and(|t| now - t < ZOOM_SETTLE)
+    }
+
+    fn view_desc(&self, now: Instant) -> View {
+        let (cw, _) = self.content_size();
+        View { rect: Rect::new(self.sx, self.sy, self.view_w, self.view_h), content_w: cw, scale: self.scale, dir: self.dir, fast: self.fast(now) }
+    }
+
+    // --- what we have ------------------------------------------------------------------------------
+
+    fn have(&self, k: &Key) -> bool {
+        if self.flying.contains_key(k) || self.failures.get(k).is_some_and(|n| *n >= GIVE_UP) {
+            return true;
+        }
+        match *k {
+            Key::Preview { page, .. } => self.previews.contains(&page),
+            Key::Sharp { page, w, h } => self.sharp.peek(&page).is_some_and(|p| p.w == w && p.h == h),
+            Key::Tile { .. } => self.tiles.contains(k),
+        }
+    }
+
+    fn any_picture(&self, page: usize) -> bool {
+        self.previews.contains(&(page as u32)) || self.sharp.contains(&(page as u32))
+    }
+
+    /// Visible pages with nothing at all to show (should never happen once open)
+    pub fn blank_pages(&self) -> usize {
+        self.layout.visible(self.sy, self.sy + self.view_h).filter(|p| !self.any_picture(*p)).count()
+    }
+
+    /// Every visible page drawn at the current resolution
+    pub fn all_sharp(&self) -> bool {
+        if !self.opened {
+            return false;
+        }
+        let planner = Planner::new(&self.layout, self.view_desc(Instant::now()), &self.cfg);
+        planner.visible().all(|p| match planner.sharp(p) {
+            Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h),
+            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.contains(k) || self.failures.contains_key(k)),
+        })
+    }
+
+    pub fn inflight(&self) -> usize {
+        self.flights.len()
+    }
+
+    /// (count, MB, budget MB) per tier
+    pub fn cache_stats(&self) -> [(usize, f64, f64); 3] {
+        let mb = |b: usize| b as f64 / (1 << 20) as f64;
+        [
+            (self.previews.len(), mb(self.previews.bytes()), mb(self.previews.budget())),
+            (self.sharp.len(), mb(self.sharp.bytes()), mb(self.sharp.budget())),
+            (self.tiles.len(), mb(self.tiles.bytes()), mb(self.tiles.budget())),
+        ]
+    }
+
+    // --- events -------------------------------------------------------------------------------------
+
+    pub fn on_event(&mut self, ev: Event, engine: &mut Engine) {
+        match ev {
+            Event::Opened { worker, doc, pages, first, .. } if doc == self.doc => {
+                if !self.opened {
+                    self.open_with(pages as usize, first, engine);
+                } else if (self.layout.known()) < self.pages {
+                    // A respawned worker: give it its share of the sizes again
+                    if let Some(&(s, e)) = self.size_ranges.get(worker) {
+                        engine.send(worker, &ToWorker::Sizes { doc, start: s, end: e });
+                    }
+                }
+            }
+            Event::OpenFailed { doc, error, message, .. } if doc == self.doc => {
+                if !self.opened && self.error.is_none() {
+                    self.error = Some((error, message));
+                }
+            }
+            Event::Sizes { doc, start, sizes, .. } if doc == self.doc && self.opened => {
+                let a = self.layout.anchor(self.sy);
+                if self.layout.set_sizes(start as usize, &sizes) {
+                    if let Some(z) = self.fit_zoom() {
+                        if self.mode == ZoomMode::FitWidth {
+                            self.layout.zoom = z;
+                        }
+                    }
+                    self.sy = self.layout.resolve(a);
+                    self.clamp();
+                }
+            }
+            Event::Rendered { worker, id, bitmap, render_ms, copy_ms } => {
+                engine.done(worker);
+                let Some(f) = self.flights.remove(&id) else { return };
+                self.flying.remove(&f.key);
+                let total = f.sent.elapsed().as_secs_f32() * 1000.;
+                let _ = render_ms;
+                keep(&mut self.latency.copy, copy_ms);
+                let Some(pic) = Pic::new(bitmap) else { return };
+                self.insert(f.key, pic, total);
+            }
+            Event::Failed { worker, id, message } => {
+                engine.done(worker);
+                if let Some(f) = self.flights.remove(&id) {
+                    self.flying.remove(&f.key);
+                    log::warn!("page {}: {message}", f.key.page() + 1);
+                    *self.failures.entry(f.key).or_default() += 1;
+                }
+            }
+            Event::Cancelled { worker, id } => {
+                engine.done(worker);
+                if let Some(f) = self.flights.remove(&id) {
+                    self.flying.remove(&f.key);
+                }
+            }
+            Event::Died { worker, .. } => {
+                // The request it was working on (the oldest still wanted) may be what killed it
+                let mut mine: Vec<(ReqId, Instant, bool)> =
+                    self.flights.iter().filter(|(_, f)| f.worker == worker).map(|(id, f)| (*id, f.sent, f.cancelled.is_some())).collect();
+                mine.sort_by_key(|m| m.1);
+                if let Some((id, _, false)) = mine.first() {
+                    if let Some(f) = self.flights.get(id) {
+                        *self.failures.entry(f.key).or_default() += 1;
+                    }
+                }
+                for (id, _, _) in mine {
+                    if let Some(f) = self.flights.remove(&id) {
+                        self.flying.remove(&f.key);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn open_with(&mut self, pages: usize, first: (f32, f32), engine: &mut Engine) {
+        self.pages = pages;
+        self.layout = Layout::new(pages, first);
+        self.opened = true;
+        self.times.opened_ms = Some(self.since_t0());
+        self.layout.zoom = self.fit_zoom().unwrap_or(BASE_ZOOM);
+        self.sx = 0.;
+        self.sy = 0.;
+        self.clamp();
+        // Every worker sizes its share of the pages (page 0 is known); a worker reads its Open first
+        let n = engine.workers() as u32;
+        let total = pages as u32;
+        self.size_ranges.clear();
+        if total > 1 {
+            let per = (total - 1).div_ceil(n);
+            for w in 0..n {
+                let s = 1 + w * per;
+                let e = (s + per).min(total);
+                self.size_ranges.push((s.min(total), e));
+                if s < e {
+                    engine.send(w as usize, &ToWorker::Sizes { doc: self.doc, start: s, end: e });
+                }
+            }
+        }
+    }
+
+    fn insert(&mut self, key: Key, pic: Pic, ms: f32) {
+        let bytes = pic.bytes();
+        let center = self.current_page() as f64;
+        match key {
+            Key::Preview { page, .. } => {
+                keep(&mut self.latency.preview, ms);
+                if self.times.first_preview_ms.is_none() {
+                    self.times.first_preview_ms = Some(self.since_t0());
+                }
+                if let Some(old) = self.previews.insert(page, pic, bytes) {
+                    self.drops.push(old.img);
+                }
+                let gone = self.previews.evict(|p| (*p as f64 - center).abs());
+                self.drops.extend(gone.into_iter().map(|p| p.img));
+            }
+            Key::Sharp { page, .. } => {
+                keep(&mut self.latency.sharp, ms);
+                if let Some(old) = self.sharp.insert(page, pic, bytes) {
+                    self.drops.push(old.img);
+                }
+                let gone = self.sharp.evict(|p| (*p as f64 - center).abs());
+                self.drops.extend(gone.into_iter().map(|p| p.img));
+            }
+            Key::Tile { page, page_w, .. } => {
+                keep(&mut self.latency.tile, ms);
+                self.tiles.insert(key, pic, bytes);
+                let current = match sharp_for(&self.layout, page as usize, self.scale, &self.cfg) {
+                    Sharp::Tiled { page: (w, _), .. } => w,
+                    _ => 0,
+                };
+                // Tiles of another zoom go first, then the farthest pages
+                let gone = self.tiles.evict(|k| {
+                    let stale = if let Key::Tile { page_w, .. } = k { *page_w != current } else { true };
+                    (k.page() as f64 - center).abs() + if stale { 1e6 } else { 0. }
+                });
+                self.drops.extend(gone.into_iter().map(|p| p.img));
+                let _ = page_w;
+            }
+        }
+    }
+
+    /// Cancel what's no longer wanted, kill stuck workers, and send new requests
+    pub fn pump(&mut self, engine: &mut Engine) {
+        if !self.opened {
+            return;
+        }
+        let now = Instant::now();
+        let planner = Planner::new(&self.layout, self.view_desc(now), &self.cfg);
+        let mut stuck = Vec::new();
+        for (id, f) in self.flights.iter_mut() {
+            if f.cancelled.is_none() && !planner.wants(&f.key) {
+                engine.cancel(f.worker, *id);
+                f.cancelled = Some(now);
+                self.cancels += 1;
+            }
+            let hung = f.cancelled.is_some_and(|c| now - c > CANCEL_GRACE) || now - f.sent > RENDER_LIMIT;
+            if hung && !stuck.contains(&f.worker) && engine.life(f.worker) > 0 {
+                stuck.push(f.worker);
+            }
+        }
+        for w in stuck {
+            engine.kill(w);
+            // So it isn't killed again before its death is reported
+            for f in self.flights.values_mut().filter(|f| f.worker == w) {
+                f.sent = now;
+                f.cancelled = None;
+            }
+        }
+        // Previews outside the window go when the reader has moved on
+        let center = planner.center();
+        if center.abs_diff(self.last_center) > 8 {
+            self.last_center = center;
+            let window = planner.window();
+            let gone = self.previews.retain(|p| window.contains(&(*p as usize)));
+            self.drops.extend(gone.into_iter().map(|p| p.img));
+        }
+        let cap = engine.capacity();
+        if cap == 0 {
+            return;
+        }
+        let plan = planner.plan(cap, |k| self.have(k), |p| self.any_picture(p));
+        for key in plan {
+            let Some(&w) = engine.free_workers().first() else { break };
+            if let Some(id) = engine.render(w, key.spec(self.cfg.tile)) {
+                self.requests += 1;
+                self.flights.insert(id, Flight { key, worker: w, sent: now, cancelled: None });
+                self.flying.insert(key, id);
+            }
+        }
+    }
+
+    /// The scroll has settled and everything visible is sharp: how long that took
+    pub fn note_settled(&mut self) {
+        if self.settling && !self.animating() && self.all_sharp() {
+            self.settling = false;
+            let ms = self.moved_at.elapsed().as_secs_f32() * 1000.;
+            if ms < 5000. {
+                keep(&mut self.latency.settle, ms);
+            }
+        }
+    }
+
+    pub fn settle_summary(&self) -> folio_core::perf::Summary {
+        summarize(self.latency.settle.make_contiguous_copy().as_slice())
+    }
+
+    /// Everything goes (the document is closing): textures to release
+    pub fn release_all(&mut self) {
+        let mut all: Vec<Arc<RenderImage>> = Vec::new();
+        all.extend(self.previews.drain().into_iter().map(|p| p.img));
+        all.extend(self.sharp.drain().into_iter().map(|p| p.img));
+        all.extend(self.tiles.drain().into_iter().map(|p| p.img));
+        self.drops.extend(all);
+    }
+
+    // --- drawing ------------------------------------------------------------------------------------
+
+    /// What to draw this frame, relative to the canvas's top-left
+    pub fn draw_list(&self) -> Vec<PageDraw> {
+        if !self.opened {
+            return Vec::new();
+        }
+        let s = self.scale;
+        let (cw, _) = self.content_size();
+        let mut out = Vec::new();
+        for p in self.layout.visible(self.sy, self.sy + self.view_h) {
+            let r = self.layout.page_rect(p, cw);
+            let (pw, ph) = self.layout.page_px(p, s);
+            // Device-aligned origin, device-exact size: a sharp render maps 1:1 onto pixels
+            let x = ((r.x - self.sx) * s).round();
+            let y = ((r.y - self.sy) * s).round();
+            let dev = |x: f64, y: f64, w: f64, h: f64| -> Bounds<Pixels> {
+                Bounds { origin: point(px((x / s) as f32), px((y / s) as f32)), size: size(px((w / s) as f32), px((h / s) as f32)) }
+            };
+            let rect = dev(x, y, pw as f64, ph as f64);
+            let base = self.sharp.peek(&(p as u32)).or_else(|| self.previews.peek(&(p as u32))).map(|pic| pic.img.clone());
+            let mut tiles = Vec::new();
+            if let Sharp::Tiled { page: (tw, _), .. } = sharp_for(&self.layout, p, s, &self.cfg) {
+                let t = self.cfg.tile as f64;
+                // Older zooms' tiles first (stretched), the current zoom's on top
+                let mut mine: Vec<(&Key, &Pic)> = self.tiles.iter().filter(|(k, _)| k.page() == p as u32).collect();
+                mine.sort_by_key(|(k, _)| matches!(k, Key::Tile { page_w, .. } if *page_w == tw));
+                for (k, pic) in mine {
+                    let Key::Tile { page_w, col, row, .. } = *k else { continue };
+                    let k = pw as f64 / page_w as f64;
+                    let (tx, ty) = (x + col as f64 * t * k, y + row as f64 * t * k);
+                    let b = if page_w == tw {
+                        dev(tx, ty, pic.w as f64, pic.h as f64)
+                    } else {
+                        dev(tx, ty, pic.w as f64 * k, pic.h as f64 * k)
+                    };
+                    tiles.push((b, pic.img.clone()));
+                }
+            }
+            let broken = base.is_none()
+                && self.failures.iter().any(|(k, n)| *n >= GIVE_UP && k.page() == p as u32 && k.tier() == Tier::Preview);
+            out.push(PageDraw { page: p, rect, base, tiles, broken });
+        }
+        out
+    }
+
+    /// The preview size for page `p` (for tests and the HUD)
+    pub fn preview_px(&self, p: usize) -> (u32, u32) {
+        preview_size(&self.layout, p, &self.cfg)
+    }
+}
+
+trait CopyDeque {
+    fn make_contiguous_copy(&self) -> Vec<f32>;
+}
+
+impl CopyDeque for VecDeque<f32> {
+    fn make_contiguous_copy(&self) -> Vec<f32> {
+        self.iter().copied().collect()
+    }
+}

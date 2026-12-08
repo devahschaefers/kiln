@@ -1,0 +1,23 @@
+[package]
+name = "folio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+folio-core = { path = "../folio-core" }
+folio-engine = { path = "../folio-engine" }
+kiln-core = { path = "../../../../crates/kiln-core", features = ["log"] }
+kiln-ui = { path = "../../../../crates/kiln-ui" }
+gpui-kit.workspace = true
+anyhow.workspace = true
+log.workspace = true
+libc.workspace = true
+env_logger = "0.11"
+futures = "0.3"
+# GPUI's RenderImage frames are image 0.25 buffers (BGRA bytes, as pdfium renders them)
+image = { version = "0.25", default-features = false }
+
+[features]
+# render.sh builds every app with this; Folio's screenshots are X grabs, so it adds nothing
+screenshots = []

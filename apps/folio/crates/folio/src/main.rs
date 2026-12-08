@@ -1,0 +1,132 @@
+//! Folio: a PDF viewer that opens and scrolls instantly. See docs/SPEC.md.
+//!
+//! The binary is also its own render worker (`--folio-worker …`, started by the engine).
+//!
+//! Environment (see dev.rs for the dev steps):
+//! - `FOLIO_OPEN=<steps>`: dev steps after start (open, wait, page, zoom, fling, quit, …)
+//! - `FOLIO_T0=<unix ns>`: when the launch began (benchmarks set it just before exec)
+//! - `FOLIO_BENCH_OUT=<file>`: append one JSON line per measurement
+//! - `FOLIO_HUD=1`: start with the perf HUD showing (F12 toggles it)
+//! - `FOLIO_WORKERS`, `FOLIO_PREVIEW_MB`, `FOLIO_SHARP_MB`, `FOLIO_TILE_MB`,
+//!   `FOLIO_PREVIEW_WINDOW`: the engine and the caches' budgets
+//! - `FOLIO_PDFIUM=<libpdfium>`, `FOLIO_INSTANCE_DIR=<dir>`, `FOLIO_SIZE=<w>x<h>`
+
+mod app;
+mod dev;
+mod engine;
+mod handoff;
+mod hud;
+mod theme;
+mod viewer;
+
+use app::{FolioApp, OpenRequest};
+use folio_engine::worker::{self, WorkerArgs};
+use gpui_kit::*;
+use kiln_ui::shell::{self, WindowSpec};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const DIRS: kiln_core::dirs::AppDirs = kiln_core::dirs::AppDirs::new("folio").logs_name("Folio");
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    // A render worker: nothing of the app loads
+    if let Some(w) = WorkerArgs::parse(&args) {
+        std::process::exit(worker::run(w));
+    }
+    let t0 = launch_t0();
+    init_logging();
+
+    let file = args.iter().skip(1).find(|a| !a.starts_with("--")).map(PathBuf::from);
+    let t0_ns = kiln_core::env::parse::<u128>("FOLIO_T0");
+
+    // One Folio: a second launch hands its file over and leaves before loading anything heavy
+    let dir = handoff::dir();
+    let listener = match handoff::claim(&dir) {
+        handoff::Claim::Running(sock) => {
+            let req = handoff::Request { path: file.clone().map(|f| std::fs::canonicalize(&f).unwrap_or(f)), t0_ns };
+            match handoff::hand_off(&sock, &req) {
+                Ok(()) => return,
+                Err(e) => {
+                    log::warn!("couldn't reach the running Folio ({e}); opening here");
+                    None
+                }
+            }
+        }
+        handoff::Claim::First { lock, listener } => {
+            // Held for the life of the process
+            std::mem::forget(lock);
+            Some(listener)
+        }
+        handoff::Claim::Alone => None,
+    };
+
+    // The workers start loading pdfium while GPUI starts
+    let (ev_tx, ev_rx) = futures::channel::mpsc::unbounded();
+    let sink: folio_engine::Sink = Arc::new(move |e| {
+        let _ = ev_tx.unbounded_send(e);
+    });
+    let engine = engine::Engine::start(sink);
+    let (ho_tx, ho_rx) = futures::channel::mpsc::unbounded::<OpenRequest>();
+    if let Some(listener) = listener {
+        handoff::listen(listener, move |req| {
+            let t0 = req.t0_ns.and_then(instant_of).unwrap_or_else(Instant::now);
+            if let Some(path) = req.path {
+                let _ = ho_tx.unbounded_send(OpenRequest { path, t0 });
+            } else {
+                let _ = ho_tx.unbounded_send(OpenRequest { path: PathBuf::new(), t0 });
+            }
+        });
+    }
+    let first = file.or_else(dev::first_file).map(|path| OpenRequest { path, t0 });
+
+    gpui_kit::application().with_assets(theme::ASSETS).run(move |cx: &mut App| {
+        gpui_kit::init(cx);
+        kiln_ui::install(theme::kiln_theme(), cx);
+        app::bind_keys(cx);
+        shell::bind_app_menu_actions(cx);
+        cx.set_menus(vec![shell::app_menu("Folio", vec![])]);
+        shell::quit_when_last_window_closes(cx);
+
+        let (w, h) = window_size();
+        let mut parts = Some((engine, ev_rx, ho_rx, first));
+        WindowSpec::new("Folio", size(px(w), px(h)), size(px(520.), px(380.)))
+            .transparent_titlebar(Some(point(px(16.), px(16.))))
+            .kind(if dev::requested() { WindowKind::PopUp } else { WindowKind::Normal })
+            .open(cx, |window, cx| {
+                let (engine, ev_rx, ho_rx, first) = parts.take().expect("one window");
+                cx.new(|cx| FolioApp::new(engine, ev_rx, ho_rx, first, window, cx))
+            });
+    });
+}
+
+/// When the launch began: FOLIO_T0 (set by a benchmark just before exec) or now
+fn launch_t0() -> Instant {
+    kiln_core::env::parse::<u128>("FOLIO_T0").and_then(instant_of).unwrap_or_else(Instant::now)
+}
+
+/// The Instant for a wall-clock time in Unix nanoseconds (an earlier one, by how long ago it was)
+fn instant_of(ns: u128) -> Option<Instant> {
+    let now_ns = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    let ago = now_ns.checked_sub(ns)?;
+    if ago > 60_000_000_000 {
+        return None;
+    }
+    Instant::now().checked_sub(Duration::from_nanos(ago as u64))
+}
+
+fn window_size() -> (f32, f32) {
+    let parsed = kiln_core::env::value("FOLIO_SIZE").and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+    });
+    parsed.unwrap_or((960., 1040.))
+}
+
+fn init_logging() {
+    use kiln_core::log::{Capture, Setup};
+    let log = kiln_core::dirs::home().map(|h| DIRS.log_dir_in(&h).join("folio.log"));
+    let setup = Setup::new("info").file(log).is_app(kiln_core::dirs::is_installed_app).capture(Capture::Records).append(false);
+    kiln_core::log::init(&setup);
+}
