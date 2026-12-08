@@ -36,6 +36,7 @@
 //! - `findstat`             write find's state now (`kind: "find"`: matches so far, how much of
 //!   the document the index has read)
 //! - `findwait[:<s>]`       wait until every page has been searched, then write it
+//! - `indexpause`           ask for no more pages for find's index (pictures of find part way)
 //! - `seltext:<page>:<from>[:<to>]`  drag from the start of the text `from` on that page to the
 //!   end of `to` (or of `from`), through the same code as a real drag
 //! - `drag:<x0>:<y0>:<x1>:<y1>`  a drag on the pages (canvas px)
@@ -371,6 +372,12 @@ impl FolioApp {
                     }),
                     "closefind" => this.update_in(cx, |this, window, cx| this.close_find(window, cx)),
                     "findstat" => this.update(cx, |this, _| find_line(this)),
+                    // Stop the index asking for more pages (the chunks out still finish)
+                    "indexpause" => this.update(cx, |this, _| {
+                        if let Some(v) = this.viewer.as_mut() {
+                            v.index.paused = true;
+                        }
+                    }),
                     "findwait" => {
                         let limit = Duration::from_secs(arg.parse().unwrap_or(30));
                         let start = Instant::now();

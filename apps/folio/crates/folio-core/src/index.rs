@@ -24,6 +24,8 @@ pub struct TextIndex {
     pub finished_ms: Option<f64>,
     /// Pages that came in since the app last looked (find searches them)
     pub fresh: Vec<u32>,
+    /// Ask for no more chunks (a dev step, to picture find part way through)
+    pub paused: bool,
 }
 
 impl TextIndex {
@@ -65,6 +67,9 @@ impl TextIndex {
     /// The chunks to ask for now, given the workers that could read (least busy first)
     pub fn next(&mut self, workers: &[usize]) -> Vec<(usize, u32, u32)> {
         let mut sent = Vec::new();
+        if self.paused {
+            return sent;
+        }
         for &w in workers {
             if self.out.len() >= READERS {
                 break;

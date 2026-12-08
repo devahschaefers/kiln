@@ -3,7 +3,7 @@
 # the repo small. Each render starts with a fresh home (and so an empty store). Stops the
 # display at the end.
 #
-#   script/shots [m1|m2] [out dir]          default m1, docs/shots/<set>
+#   script/shots [m1|m2|m3] [out dir]       default m1, docs/shots/<set>
 #   ONLY=scan,zoomed-tiles script/shots m1  just those
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -45,6 +45,16 @@ case $SET in
         shot dark "open:$CORPUS/spec.pdf,sharp,panel:thumbs!,page:6,sharp,wait:500" FOLIO_APPEARANCE=dark
         shot dark-start "${many}close,wait:500" FOLIO_APPEARANCE=dark
         shot night "open:$CORPUS/paper.pdf,sharp,page:2,bookmark,page:5,bookmark,panel:bookmarks!,night,sharp,wait:1500" ;;
+    m3)
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        shot selection-paragraph "$p5,seltext:5:Before summarizing:compared to 2015.,wait:300"
+        shot selection-columns "$p5,seltext:5:The polarization efficiencies and polarization angles:effective calibration offsets,wait:300"
+        shot find-matches "open:$CORPUS/spec.pdf,sharp,page:40,sharp,find:JBIG2,findwait,wait:400"
+        # Find part way through reading the book: the grab waits for a still frame, which a running
+        # index never gives, so the index is paused (a dev step) 1.5 s after the find starts
+        shot find-huge-mid-index "open:$CORPUS/huge.pdf,sharp,at:0.3,sharp,find:interrupt,wait:1500,indexpause"
+        shot context-menu "$p5,seltext:5:The SRoll mapmaking algorithm:with each other.,menu:5:mapmaking,wait:300"
+        shot find-night "open:$CORPUS/paper.pdf,sharp,page:5,sharp,night,find:polarization,findwait,findnext,wait:1200" ;;
     *) echo "unknown set $SET" >&2; exit 2 ;;
 esac
 ls -la "$OUT"

@@ -446,7 +446,22 @@ impl FolioApp {
                 button("find-next", "icons/chevron-down.svg", if mod_key == "⌘" { "Next (⌘G)" } else { "Next (Enter)" })
                     .on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))),
             )
-            .child(button("find-close", "icons/folio/x.svg", "Close (Esc)").on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))));
+            .child(button("find-close", "icons/folio/x.svg", "Close (Esc)").on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))))
+            // While the index reads: how far, as a hairline along the bar's foot
+            .when(reading, |d| {
+                let done = self.viewer.as_ref().map_or(0., |v| v.index.progress()) as f32;
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(zpx(3.))
+                        .left(zpx(14.))
+                        .right(zpx(14.))
+                        .h(zpx(2.))
+                        .rounded_full()
+                        .bg(theme::hairline())
+                        .child(div().h_full().w(relative(done)).rounded_full().bg(theme::alpha(theme::accent(), 0.7))),
+                )
+            });
         Some(bar.into_any_element())
     }
 }
