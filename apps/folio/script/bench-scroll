@@ -8,14 +8,17 @@
 #   zoomed  spec.pdf at 400 % (tiled pages), then map.pdf at 800 %: a fling-speed scroll that
 #           stops dead, then the time until the visible tiles are sharp
 #   pinch   huge.pdf: pinch in 2.5x and out 0.4x (stretch at once, sharp after)
+#   sidebar huge.pdf with the thumbnail sidebar open: the warm and long flings again (its
+#           thumbnails follow the reader and ask for previews of their own), then the panel
+#           sliding out and in (the pages stretch while it moves, sharp after)
 #
 # Flings step the scroll once per frame (as a trackpad does) and stop dead; gaps are measured
 # between the fling's own frames only.
 #
-#   script/bench-scroll [scenario…]      default: all four
+#   script/bench-scroll [scenario…]      default: all five
 source "$(dirname "$0")/common.sh"
 SCENARIOS=("$@")
-[[ ${#SCENARIOS[@]} -gt 0 ]] || SCENARIOS=(warm long zoomed pinch)
+[[ ${#SCENARIOS[@]} -gt 0 ]] || SCENARIOS=(warm long zoomed pinch sidebar)
 build
 display
 OUT=$WORK/out.jsonl
@@ -28,8 +31,8 @@ scenario() { # scenario <name> <file> <steps>
     run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$part" FOLIO_OPEN="$steps" -- "$file"
     focus_window "$APP_PID"
     wait "$APP_PID" 2>/dev/null || true
-    grep -q '"kind":"\(fling\|pinch\)"' "$part" || { tail -30 "$WORK/$name.log" >&2; exit 6; }
-    sed "s/^{/{\"scenario\":\"$name\",/" "$part" | grep -E '"kind":"(fling|pinch)"' | tee -a "$OUT"
+    grep -q '"kind":"\(fling\|pinch\|slide\)"' "$part" || { tail -30 "$WORK/$name.log" >&2; exit 6; }
+    sed "s/^{/{\"scenario\":\"$name\",/" "$part" | grep -E '"kind":"(fling|pinch|slide)"' | tee -a "$OUT"
 }
 
 for s in "${SCENARIOS[@]}"; do
@@ -41,6 +44,8 @@ for s in "${SCENARIOS[@]}"; do
         zoomed)
             scenario zoomed "$CORPUS/spec.pdf" "sharp,page:3,zoom:400,sharp,fling:3000:1.5,wait:200,fling:-4000:1,wait:200,quit"
             scenario zoomed-map "$CORPUS/map.pdf" "sharp,zoom:800,sharp,fling:3000:2,wait:200,quit" ;;
+        sidebar) scenario sidebar "$CORPUS/huge.pdf" \
+            "sharp,panel:thumbs!,at:0.4,sharp,wait:300,fling:20000:4,wait:200,fling:-20000:4,wait:200,fling:60000:2,wait:200,at:0.02,sharp,fling:150000:8,wait:200,fling:-150000:8,wait:300,slide:none,wait:300,slide:thumbs,wait:200,quit" ;;
         pinch) scenario pinch "$CORPUS/huge.pdf" "sharp,at:0.4,sharp,wait:300,pinch:2.5:500,wait:200,pinch:0.4:500,quit" ;;
         *) say "unknown scenario $s"; exit 2 ;;
     esac

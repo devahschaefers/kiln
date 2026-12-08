@@ -81,6 +81,7 @@ pub fn run(args: WorkerArgs) -> i32 {
         docs: HashMap::new(),
         queue: VecDeque::new(),
         sizes: VecDeque::new(),
+        outlining: None,
         trimmed: true,
     };
     let ready = FromWorker::Ready { pid: std::process::id(), init_ms: ms(t0.elapsed()) };
@@ -114,8 +115,13 @@ struct Worker {
     queue: VecDeque<ToWorker>,
     /// Page ranges still to report
     sizes: VecDeque<(DocId, u32, u32)>,
+    /// A document whose outline is being read, a slice between jobs
+    outlining: Option<DocId>,
     trimmed: bool,
 }
+
+/// How long the outline is read for between jobs
+const OUTLINE_SLICE: Duration = Duration::from_millis(6);
 
 enum Wait {
     No,
@@ -130,7 +136,7 @@ impl Worker {
 
     fn serve(&mut self) -> io::Result<()> {
         loop {
-            let busy = !self.queue.is_empty() || !self.sizes.is_empty();
+            let busy = !self.queue.is_empty() || !self.sizes.is_empty() || self.outlining.is_some();
             let wait = if busy {
                 Wait::No
             } else if self.trimmed {
@@ -149,6 +155,9 @@ impl Worker {
                     ToWorker::Close { doc } => {
                         self.docs.remove(&doc);
                         self.sizes.retain(|s| s.0 != doc);
+                        if self.outlining == Some(doc) {
+                            self.outlining = None;
+                        }
                     }
                     ToWorker::Render { id, doc, spec } => self.render(id, doc, spec)?,
                     ToWorker::RenderFit { id, doc, view_w, pad, scale, max_px } => {
@@ -168,8 +177,11 @@ impl Worker {
                     }
                     ToWorker::Trim => self.trim(),
                     ToWorker::Outline { doc } => {
-                        let items = self.docs.get_mut(&doc).map_or(Vec::new(), |d| d.outline(crate::protocol::OUTLINE_BYTES));
-                        self.send(&FromWorker::Outline { doc, items })?
+                        if self.docs.contains_key(&doc) {
+                            self.outlining = Some(doc);
+                        } else {
+                            self.send(&FromWorker::Outline { doc, items: Vec::new() })?
+                        }
                     }
                     ToWorker::Links { doc, page } => {
                         let links = self.docs.get_mut(&doc).map_or(Vec::new(), |d| d.links(page));
@@ -179,6 +191,17 @@ impl Worker {
                 }
             } else if let Some((doc, start, end)) = self.sizes.pop_front() {
                 self.report_sizes(doc, start, end)?;
+            }
+            // A slice of the outline between jobs
+            if let Some(doc) = self.outlining {
+                match self.docs.get_mut(&doc).map(|d| d.outline_step(crate::protocol::OUTLINE_BYTES, OUTLINE_SLICE)) {
+                    Some(None) => {}
+                    Some(Some(items)) => {
+                        self.outlining = None;
+                        self.send(&FromWorker::Outline { doc, items })?
+                    }
+                    None => self.outlining = None,
+                }
             }
         }
     }

@@ -20,6 +20,8 @@
 //! - `close`                close the document (back to the start screen and its recents)
 //! - `panel:thumbs|outline|bookmarks|none`  show a side panel, or none (`panel:thumbs!`: at
 //!   once, without sliding)
+//! - `slide:<panel>|none`   slide a panel in (or the open one out) and measure it
+//!   (`kind: "slide"`: frames, dropped, blank, and how long after it stopped the pages were sharp)
 //! - `night`                toggle night mode
 //! - `bookmark`             bookmark the current page (or remove its bookmark)
 //! - `jump:<n>`             go to page n remembering where the reader was (as a link does)
@@ -260,6 +262,10 @@ impl FolioApp {
                         }
                         cx.notify();
                     }),
+                    "slide" => {
+                        slide(&this, cx, arg).await;
+                        Ok(())
+                    }
                     "night" => this.update(cx, |this, cx| this.toggle_night(cx)),
                     "bookmark" => this.update(cx, |this, cx| this.toggle_bookmark(None, cx)),
                     "jump" => {
@@ -467,6 +473,58 @@ async fn pinch(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
             "{{\"kind\":\"pinch\",\"factor\":{factor},\"ms\":{ms},\"zoom_pct\":{zoom:.0},\"dropped\":{},\"blank_frames\":{},\"sharp_after_ms\":{:.1}}}",
             perf.frames.dropped_total - p.dropped0,
             perf.blank_frames - p.blank0,
+            settle.unwrap_or(-1.)
+        ));
+    });
+}
+
+async fn slide(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &str) {
+    let Ok((frames0, dropped0, blank0)) = this.update(cx, |this, cx| {
+        let p = this.perf.borrow();
+        let base = (p.frames.frames_total, p.frames.dropped_total, p.blank_frames);
+        drop(p);
+        match crate::panels::Panel::parse(arg) {
+            Some(panel) => this.sidebar.show(Some(panel), true),
+            None => this.sidebar.set_open(false, true),
+        }
+        cx.notify();
+        base
+    }) else {
+        return;
+    };
+    let mut gaps: Vec<f32> = Vec::new();
+    let mut seen = frames0;
+    loop {
+        cx.background_executor().timer(Duration::from_millis(8)).await;
+        let Ok(done) = this.update(cx, |this, _| {
+            let p = this.perf.borrow();
+            let total = p.frames.frames_total;
+            if total > seen {
+                let g = p.frames.recent();
+                let new = ((total - seen) as usize).min(g.len());
+                gaps.extend(g[g.len() - new..].iter().filter(|(_, animating)| *animating).map(|(gap, _)| *gap));
+                seen = total;
+            }
+            !this.sidebar.animating()
+        }) else {
+            return;
+        };
+        if done {
+            break;
+        }
+    }
+    let settle = wait_sharp(this, cx, Duration::from_secs(15)).await;
+    let _ = this.update(cx, |this, _| {
+        let p = this.perf.borrow();
+        let g = folio_core::perf::summarize(&gaps);
+        bench_line(format!(
+            "{{\"kind\":\"slide\",\"panel\":{arg:?},\"file\":{:?},\"frames\":{},\"dropped\":{},\"gap_p95\":{:.2},\"gap_max\":{:.2},\"blank_frames\":{},\"sharp_after_ms\":{:.1}}}",
+            this.viewer.as_ref().map_or(String::new(), |v| v.title.to_string()),
+            p.frames.frames_total - frames0,
+            p.frames.dropped_total - dropped0,
+            g.p95,
+            g.max,
+            p.blank_frames - blank0,
             settle.unwrap_or(-1.)
         ));
     });

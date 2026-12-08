@@ -268,3 +268,45 @@ fn the_outline_and_links_come_back_with_their_targets() {
     assert!(close(links[1].rect, [0., 0.875, 1., 1.]), "{:?}", links[1].rect);
     assert_eq!(links[1].target, LinkTarget::Uri("https://example.com/x".into()));
 }
+
+/// A one-page PDF with an outline of `n` entries in a row
+fn long_outline_pdf(n: usize) -> Vec<u8> {
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >>".into(),
+        format!("<< /Type /Outlines /First 5 0 R /Last {} 0 R /Count {n} >>", 4 + n),
+    ];
+    for i in 0..n {
+        let me = 5 + i;
+        let prev = if i > 0 { format!(" /Prev {} 0 R", me - 1) } else { String::new() };
+        let next = if i + 1 < n { format!(" /Next {} 0 R", me + 1) } else { String::new() };
+        objs.push(format!("<< /Title (Entry {i}) /Parent 4 0 R{prev}{next} /Dest [3 0 R /XYZ 0 {} 0] >>", 800 - i % 800));
+    }
+    pdf(objs)
+}
+
+#[test]
+fn a_render_asked_for_while_a_long_outline_is_read_comes_back_first() {
+    let mut h = harness!(1);
+    let n = 60_000;
+    let path = h.file("long-outline.pdf", &long_outline_pdf(n));
+    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into() });
+    h.pool.send(0, &ToWorker::Outline { doc: 1 });
+    h.pool.send(0, &ToWorker::Render { id: 7, doc: 1, spec: RenderSpec { page: 0, page_w: 60, page_h: 80, region: Region::Full } });
+    let mut order = Vec::new();
+    while order.len() < 2 {
+        match h.next() {
+            Event::Rendered { id: 7, .. } => order.push("render"),
+            Event::Outline { doc: 1, items, .. } => {
+                // Capped at the most entries an outline keeps
+                assert!(items.len() >= 50_000 && items.len() <= n, "{}", items.len());
+                assert_eq!(items[3].title, "Entry 3");
+                order.push("outline");
+            }
+            Event::OpenFailed { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    assert_eq!(order, ["render", "outline"]);
+}

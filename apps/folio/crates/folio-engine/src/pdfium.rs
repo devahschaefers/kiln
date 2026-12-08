@@ -59,7 +59,7 @@ impl PdfBackend for Pdfium {
             return Err((e, format!("pdfium error {code}")));
         }
         let pages = unsafe { b.FPDF_GetPageCount(doc) }.max(0) as u32;
-        Ok(Box::new(Doc { b, doc, pages, loaded: Vec::new() }))
+        Ok(Box::new(Doc { b, doc, pages, loaded: Vec::new(), walk: None }))
     }
 }
 
@@ -69,6 +69,16 @@ struct Doc {
     pages: u32,
     /// Most recently used last
     loaded: Vec<(u32, FPDF_PAGE)>,
+    /// An outline being read, a slice at a time
+    walk: Option<Walk>,
+}
+
+/// Where reading the outline has got to: what's left (bookmark, level), depth first
+struct Walk {
+    stack: Vec<(FPDF_BOOKMARK, u16)>,
+    out: Vec<OutlineItem>,
+    seen: std::collections::HashSet<usize>,
+    bytes: usize,
 }
 
 impl Doc {
@@ -247,20 +257,21 @@ impl PdfDocument for Doc {
         }
     }
 
-    fn outline(&mut self, budget: usize) -> Vec<OutlineItem> {
+    fn outline_step(&mut self, budget: usize, slice: std::time::Duration) -> Option<Vec<OutlineItem>> {
         let b = self.b;
-        let mut out = Vec::new();
-        let mut bytes = 0usize;
-        let mut seen = std::collections::HashSet::new();
-        // Depth first with an explicit stack: (bookmark, level)
-        let mut stack = vec![];
-        let first = unsafe { b.FPDFBookmark_GetFirstChild(self.doc, std::ptr::null_mut()) };
-        if !first.is_null() {
-            stack.push((first, 0u16));
-        }
-        while let Some((bm, level)) = stack.pop() {
+        let until = std::time::Instant::now() + slice;
+        let mut w = match self.walk.take() {
+            Some(w) => w,
+            None => {
+                let first = unsafe { b.FPDFBookmark_GetFirstChild(self.doc, std::ptr::null_mut()) };
+                let stack = if first.is_null() { vec![] } else { vec![(first, 0u16)] };
+                Walk { stack, out: Vec::new(), seen: std::collections::HashSet::new(), bytes: 0 }
+            }
+        };
+        let mut n = 0u32;
+        while let Some((bm, level)) = w.stack.pop() {
             // A malformed outline can loop
-            if !seen.insert(bm as usize) || out.len() >= OUTLINE_ITEMS {
+            if !w.seen.insert(bm as usize) || w.out.len() >= OUTLINE_ITEMS {
                 continue;
             }
             let title = self.title(bm);
@@ -270,21 +281,27 @@ impl PdfDocument for Doc {
                     dest = Some(d);
                 }
             }
-            bytes += title.len() + 16;
-            if bytes > budget {
+            w.bytes += title.len() + 16;
+            if w.bytes > budget {
+                w.stack.clear();
                 break;
             }
-            out.push(OutlineItem { level, title, dest });
+            w.out.push(OutlineItem { level, title, dest });
             let next = unsafe { b.FPDFBookmark_GetNextSibling(self.doc, bm) };
             if !next.is_null() {
-                stack.push((next, level));
+                w.stack.push((next, level));
             }
             let child = unsafe { b.FPDFBookmark_GetFirstChild(self.doc, bm) };
             if !child.is_null() && level + 1 < OUTLINE_DEPTH {
-                stack.push((child, level + 1));
+                w.stack.push((child, level + 1));
+            }
+            n += 1;
+            if n % 16 == 0 && std::time::Instant::now() >= until && !w.stack.is_empty() {
+                self.walk = Some(w);
+                return None;
             }
         }
-        out
+        Some(w.out)
     }
 
     fn links(&mut self, page_index: u32) -> Vec<Link> {

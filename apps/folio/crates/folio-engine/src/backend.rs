@@ -30,8 +30,10 @@ pub trait PdfDocument {
     /// Draw `spec` into `target` (already the region's size), on white. `cancelled` is polled
     /// while drawing; once it says yes the render stops and returns [`Outcome::Cancelled`].
     fn render(&mut self, spec: &RenderSpec, target: &Target, cancelled: &dyn Fn() -> bool) -> Result<Outcome, String>;
-    /// The outline (bookmarks), depth first, at most `budget` bytes of titles
-    fn outline(&mut self, budget: usize) -> Vec<OutlineItem>;
+    /// Read the outline (bookmarks), depth first, at most `budget` bytes of titles, for up to
+    /// `slice`: the whole outline once it's read, else `None` and the next call carries on (a
+    /// big outline takes a second or more; the worker renders and answers cancels in between)
+    fn outline_step(&mut self, budget: usize, slice: std::time::Duration) -> Option<Vec<OutlineItem>>;
     /// The links on `page`
     fn links(&mut self, page: u32) -> Vec<Link>;
 }

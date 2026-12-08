@@ -5,6 +5,7 @@
 //!   folio-engine-probe open <pdf> [--workers N] [--width PX]     spawn, open, render page 1
 //!   folio-engine-probe previews <pdf> [--workers N] [--width PX] [--n N]   throughput
 //!   folio-engine-probe sharp <pdf> [--workers N] [--width PX] [--n N]      latency per page
+//!   folio-engine-probe outline <pdf> [--workers N]                         read the outline
 //!
 //! Prints one JSON object per run.
 
@@ -78,6 +79,21 @@ fn main() {
                 "{{\"cmd\":\"open\",\"pdf\":\"{pdf}\",\"pages\":{pages},\"workers_ready_ms\":{ready_ms:.1},\"first_open_ms\":{open_ms:.1},\"render_ms\":{render_ms:.1},\"copy_ms\":{copy_ms:.2},\"render_roundtrip_ms\":{:.1},\"total_ms\":{:.1}}}",
                 ms(done - t),
                 ms(done - t0)
+            );
+        }
+        "outline" => {
+            let t = Instant::now();
+            pool.send(0, &ToWorker::Outline { doc: 1 });
+            let (done, items) = loop {
+                if let (t2, Event::Outline { items, .. }) = recv() {
+                    break (t2, items);
+                }
+            };
+            let with_dest = items.iter().filter(|i| i.dest.is_some()).count();
+            println!(
+                "{{\"cmd\":\"outline\",\"pdf\":\"{pdf}\",\"pages\":{pages},\"items\":{},\"with_dest\":{with_dest},\"outline_ms\":{:.1}}}",
+                items.len(),
+                ms(done - t)
             );
         }
         "previews" | "sharp" => {

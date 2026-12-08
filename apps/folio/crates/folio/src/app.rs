@@ -324,7 +324,13 @@ impl FolioApp {
         // Where the reader is gets saved now and then, and when Folio quits
         tasks.push(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(2)).await;
-            if this.update(cx, |this, _| this.save_place()).is_err() {
+            let r = this.update(cx, |this, _| {
+                // Not while the view moves: a write is a few ms the frames shouldn't pay for
+                if this.viewer.as_ref().is_some_and(|v| v.moved_at.elapsed() > Duration::from_millis(800) && !v.animating()) {
+                    this.save_place();
+                }
+            });
+            if r.is_err() {
                 break;
             }
         }));
@@ -442,9 +448,11 @@ impl FolioApp {
         if self.saved.as_ref() == Some(&st) {
             return;
         }
+        let t = Instant::now();
         if let Err(e) = store.save_state(key, &st) {
             log::warn!("store: {e}");
         }
+        crate::trace(format_args!("place saved in {:.2} ms", t.elapsed().as_secs_f64() * 1000.));
         self.saved = Some(st);
     }
 
@@ -1557,7 +1565,14 @@ impl Render for FolioApp {
         self.perf.borrow_mut().render_started();
         let now = Instant::now();
         let failed = self.viewer.as_ref().is_some_and(|v| v.error.is_some() && !v.opened);
+        let sliding = self.sidebar.animating();
         let side_w = if self.viewer.is_some() && !failed { self.sidebar.width(now, cx) } else { 0. };
+        if sliding && !self.sidebar.animating() {
+            // The panel has stopped: like the end of a pinch, sharp pages can come now
+            if let Some(v) = self.viewer.as_mut() {
+                v.zoom_ended();
+            }
+        }
         if self.sidebar.animating() {
             window.request_animation_frame();
         }
