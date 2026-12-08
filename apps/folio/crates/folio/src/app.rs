@@ -2113,7 +2113,7 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// A page's picture (BGRA, as drawn) as PNG bytes
 fn page_png(mut bgra: Vec<u8>, w: u32, h: u32) -> Option<Vec<u8>> {
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     let rgba = image::RgbaImage::from_raw(w, h, bgra)?;
