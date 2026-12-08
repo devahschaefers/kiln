@@ -3,6 +3,7 @@
 //! frame statistics ([`perf`]), back and forward ([`history`]) and what is remembered between
 //! runs ([`store`], written on its own thread by [`store_thread`]).
 
+pub mod ai;
 pub mod cache;
 pub mod history;
 pub mod index;
