@@ -3,7 +3,7 @@
 # the repo small. Each render starts with a fresh home (and so an empty store). Stops the
 # display at the end.
 #
-#   script/shots [m1|m2|m3|m4] [out dir]       default m1, docs/shots/<set>
+#   script/shots [m1|m2|m3|m4|signin] [out dir]       default m1, docs/shots/<set>
 #   ONLY=scan,zoomed-tiles script/shots m1  just those
 #   PNG8=1 script/shots looks docs/shots/m5   256-colour PNGs (M5's sets: looks, then modes)
 set -euo pipefail
@@ -151,6 +151,37 @@ case $SET in
         shot pill-words "$p5,seltext:5:SRoll uses:destriping,wait:800,pill" "$base"
         shot pill-spec "open:$CORPUS/spec.pdf,sharp,$key,closesettings,page:12,sharp,seltext:12:Technical Note #5094:(June 2004),wait:800,pill" "$base"
         shot pill-zoomed "$p5,zoom:200,sharp,seltext:5:Before summarizing:compared to 2015.,wait:800,pill" "$base" ;;
+    signin)
+        # Sign in with ChatGPT against script/mock-openai's stand-in for ChatGPT's sign-in (never
+        # auth.openai.com); script/fake-browser plays the browser. Each render has a fresh home,
+        # so each signs in anew. A second stand-in answers every question with the plan's limit.
+        MOCKS=()
+        trap 'kill "${MOCKS[@]}" 2>/dev/null || true; rm -f "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        mock() { # mock <name> [args]: sets BASE_<name> and AUTH_<name>
+            python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-$1" "${@:2}" 2>/dev/null &
+            MOCKS+=($!)
+            for _ in $(seq 100); do [[ -s $OUT/.mock-$1 ]] && break; sleep 0.05; done
+            printf -v "BASE_$1" 'FOLIO_OPENAI_BASE=http://127.0.0.1:%s/v1' "$(cat "$OUT/.mock-$1")"
+            printf -v "AUTH_$1" 'FOLIO_AUTH_BASE=http://127.0.0.1:%s' "$(cat "$OUT/.mock-$1")"
+        }
+        mock plain; mock limit --scenario planlimit
+        browser="FOLIO_BROWSER=python3 -I $HERE/fake-browser"
+        stay="FOLIO_BROWSER=python3 -I $HERE/fake-browser --stay"
+        key="aikey:sk-mock-shots-000000000000000000"
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        sel="seltext:5:Before summarizing:compared to 2015."
+        q="askq:What does this passage say about the 2018 maps?"
+        in="settings:ai,signin,signinwait"
+        for look in light dark; do
+            shot "$look-settings-invite" "open:$CORPUS/paper.pdf,sharp,settings:ai,wait:600" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-settings-signing-in" "open:$CORPUS/paper.pdf,sharp,settings:ai,signin,wait:1500" "$BASE_plain" "$AUTH_plain" "$stay" FOLIO_APPEARANCE=$look
+            shot "$look-welcome" "open:$CORPUS/paper.pdf,sharp,$in,wait:800" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-settings-signed-in" "open:$CORPUS/paper.pdf,sharp,$in,gotit,wait:800" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-settings-both" "open:$CORPUS/paper.pdf,sharp,$key,$in,gotit,wait:800" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-ask-connect" "$p5,$sel,ask,wait:800" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-ask-plan" "$p5,$in,gotit,closesettings,$sel,ask,$q,askwait,wait:1500" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
+            shot "$look-ask-limit" "$p5,$in,gotit,closesettings,$sel,ask,$q,askwait,wait:800" "$BASE_limit" "$AUTH_limit" "$browser" FOLIO_APPEARANCE=$look
+        done ;;
     *) echo "unknown set $SET" >&2; exit 2 ;;
 esac
 ls -la "$OUT"
