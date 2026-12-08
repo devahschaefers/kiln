@@ -10,21 +10,21 @@ WT=$(cd "$APP_DIR/../.." && pwd)
 OUT=${1:-$APP_DIR/docs/shots/m1}
 CORPUS=${FOLIO_CORPUS:-$HOME/Dev/.worktrees/pdf-spike/corpus}
 RENDER=$WT/tools/linux-render/render.sh
-export RENDER_DISPLAY=:96 RENDER_CLOCK=real
+export RENDER_DISPLAY=:96 RENDER_CLOCK=real RENDER_VK=${RENDER_VK:-nvidia}
 mkdir -p "$OUT"
 trap '"$RENDER" --stop >/dev/null 2>&1 || true' EXIT
 
 shot() { # shot <name> <steps> [VAR=value…]
     local name=$1 steps=$2; shift 2
     "$RENDER" folio "$WT" "$steps" "$OUT/$name.full.png" FOLIO_SIZE=1000x1100 "$@"
-    # Half size (the render is at 2x), palette-reduced
-    convert "$OUT/$name.full.png" -resize 50% -strip -colors 256 "png8:$OUT/$name.png"
+    # Half size (the render is at 2x)
+    convert "$OUT/$name.full.png" -resize 50% -strip -define png:compression-level=9 "$OUT/$name.png"
     rm -f "$OUT/$name.full.png"
 }
 
 shot start -
 shot spec-fit-width "open:$CORPUS/spec.pdf,sharp,page:12,sharp"
 shot huge-middle "open:$CORPUS/huge.pdf,sharp,at:0.5,sharp"
-shot zoomed-tiles "open:$CORPUS/map.pdf,sharp,zoom:400,sharp,hud"
-shot scan "open:$CORPUS/scan.pdf,sharp,page:2,sharp"
+shot zoomed-tiles "open:$CORPUS/map.pdf,sharp,zoom:400,sharp,wait:500,hud"
+shot scan "open:$CORPUS/scan.pdf,sharp,page:${SCAN_PAGE:-12},sharp"
 ls -la "$OUT"

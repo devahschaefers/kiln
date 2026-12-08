@@ -213,7 +213,7 @@ impl FolioApp {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         if let Some(mut old) = self.viewer.take() {
             old.release_all();
-            self.perf.borrow_mut().drops.extend(old.drops.drain(..));
+            self.perf.borrow_mut().drops.append(&mut old.drops);
         }
         let doc = self.engine.open(&path.to_string_lossy());
         self.viewer = Some(Viewer::new(doc, path, t0));
@@ -224,7 +224,7 @@ impl FolioApp {
     fn close_document(&mut self, cx: &mut Context<Self>) {
         if let Some(mut old) = self.viewer.take() {
             old.release_all();
-            self.perf.borrow_mut().drops.extend(old.drops.drain(..));
+            self.perf.borrow_mut().drops.append(&mut old.drops);
         }
         self.engine.close();
         self.goto = None;
@@ -421,7 +421,7 @@ impl FolioApp {
         if !v.opened {
             return bar;
         }
-        let page_text = format!("{}", fmt_n(v.current_page() + 1));
+        let page_text = fmt_n(v.current_page() + 1);
         let of = format!("of {}", fmt_n(v.pages));
         let page_field = if let Some((input, _)) = &self.goto {
             div()
@@ -656,13 +656,15 @@ impl FolioApp {
             window.request_animation_frame();
         }
         let draws = v.draw_list();
-        let blank = v.blank_pages();
+        // A page with nothing to show once the document has shown something (a preview arrives
+        // within a few ms of a page coming near, so this counts what scrolling outran)
+        let blank = if v.times.first_preview_ms.is_some() { v.blank_pages() } else { 0 };
         let first_sharp = v.opened && v.times.first_sharp_ms.is_none() && v.first_page_sharp();
         if first_sharp {
             // The frame after this one is when this one is on screen (see first_sharp_shown)
             window.request_animation_frame();
         }
-        let drops: Vec<_> = v.drops.drain(..).collect();
+        let drops = std::mem::take(&mut v.drops);
         perf.borrow_mut().drops.extend(drops);
         perf.borrow_mut().animating = animating;
         let opened = v.opened;
@@ -687,7 +689,7 @@ impl FolioApp {
             move |bounds, _, window, cx| {
                 paint_pages(bounds, &draws, window);
                 let mut p = perf.borrow_mut();
-                let drops: Vec<_> = p.drops.drain(..).collect();
+                let drops = std::mem::take(&mut p.drops);
                 p.released += drops.len() as u64;
                 for img in drops {
                     let _ = window.drop_image(img);
@@ -853,7 +855,7 @@ pub fn fmt_n(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);

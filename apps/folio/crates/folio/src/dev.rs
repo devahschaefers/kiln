@@ -10,9 +10,9 @@
 //! - `fit:width|page`       fit mode
 //! - `hud`                  toggle the perf HUD
 //! - `fling:<px/s>[:<s>]`   scroll at that speed (default 4 s), one step per frame, then stop
-//!                          and time how long until every visible page is sharp
+//!   and time how long until every visible page is sharp
 //! - `pinch:<factor>[:<ms>]` zoom by `factor` around the middle over that long (default 400 ms),
-//!                          in per-frame steps like a trackpad pinch, then time the sharp tiles
+//!   in per-frame steps like a trackpad pinch, then time the sharp tiles
 //! - `quit`                 quit
 //!
 //! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp

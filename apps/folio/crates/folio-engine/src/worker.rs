@@ -202,7 +202,7 @@ impl Worker {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         self.input.push(&buf[..got]);
-        while let Some(m) = self.input.next::<ToWorker>()? {
+        while let Some(m) = self.input.next_message::<ToWorker>()? {
             match m {
                 ToWorker::Cancel { id } => {
                     let before = self.queue.len();

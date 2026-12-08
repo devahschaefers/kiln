@@ -42,7 +42,7 @@ impl PdfBackend for Pdfium {
         let b = self.b;
         let doc = unsafe { b.FPDF_LoadDocument(path, None) };
         if doc.is_null() {
-            let code = unsafe { b.FPDF_GetLastError() } as u64;
+            let code = unsafe { b.FPDF_GetLastError() };
             let e = match code {
                 FPDF_ERR_FILE => {
                     if Path::new(path).exists() {

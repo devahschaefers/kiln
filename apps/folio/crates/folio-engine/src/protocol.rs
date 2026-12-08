@@ -370,7 +370,7 @@ impl FrameBuf {
     }
 
     /// The next whole message, if one has arrived
-    pub fn next<M: Message>(&mut self) -> io::Result<Option<M>> {
+    pub fn next_message<M: Message>(&mut self) -> io::Result<Option<M>> {
         if self.buf.len() < 4 {
             return Ok(None);
         }
@@ -443,7 +443,7 @@ mod tests {
             let mut got = Vec::new();
             for piece in stream.chunks(chunk) {
                 fb.push(piece);
-                while let Some(m) = fb.next::<FromWorker>().unwrap() {
+                while let Some(m) = fb.next_message::<FromWorker>().unwrap() {
                     got.push(m);
                 }
             }
@@ -471,7 +471,7 @@ mod tests {
         assert!(FromWorker::read_from(&mut huge.as_slice()).is_err());
         let mut fb = FrameBuf::default();
         fb.push(&huge);
-        assert!(fb.next::<FromWorker>().is_err());
+        assert!(fb.next_message::<FromWorker>().is_err());
         // A string length that runs past the body
         let mut body = vec![3u8, 1, 0, 0, 0, 2];
         body.extend_from_slice(&1000u32.to_le_bytes());

@@ -108,13 +108,13 @@ fn main() {
             let mut done = 0;
             let mut bytes = 0usize;
             while done < pages_to_do.len() {
-                for w in 0..workers {
-                    while inflight[w] < depth && next < pages_to_do.len() {
+                for (w, inflight) in inflight.iter_mut().enumerate() {
+                    while *inflight < depth && next < pages_to_do.len() {
                         let p = pages_to_do[next];
                         let id = next as u64 + 1;
                         sent_at.insert(id, Instant::now());
                         pool.send(w, &ToWorker::Render { id, doc: 1, spec: spec(p, sizes[p as usize]) });
-                        inflight[w] += 1;
+                        *inflight += 1;
                         next += 1;
                     }
                 }
