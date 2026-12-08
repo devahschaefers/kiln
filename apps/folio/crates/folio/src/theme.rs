@@ -128,12 +128,15 @@ pub fn sidebar_bg() -> Hsla {
     pick(hsl(36., 9., 94.5), hsl(30., 4., 13.5))
 }
 
-/// Night mode: how much the pages are dimmed
-pub const NIGHT_DIM: f32 = 0.30;
-
-/// Night mode's veil over each page: a warm dark, so white paper reads as soft grey
-pub fn night_veil() -> Hsla {
-    hsla(28. / 360., 0.30, 0.06, NIGHT_DIM)
+/// A page's paper before its picture comes: white, or night mode's warm dark (the workers
+/// render pages in night mode's look: folio_engine::look)
+pub fn page_paper(night: bool) -> Hsla {
+    if night {
+        let [r, g, b] = folio_engine::look::PAPER;
+        gpui_kit::Rgba { r: f32::from(r) / 255., g: f32::from(g) / 255., b: f32::from(b) / 255., a: 1. }.into()
+    } else {
+        paper()
+    }
 }
 
 pub fn kiln_theme() -> Theme {
@@ -195,6 +198,7 @@ const OWN: &[(&str, &[u8])] = &[
     ("icons/folio/outline.svg", include_bytes!("../assets/icons/outline.svg")),
     ("icons/folio/bookmark.svg", include_bytes!("../assets/icons/bookmark.svg")),
     ("icons/folio/external.svg", include_bytes!("../assets/icons/external.svg")),
+    ("icons/folio/x.svg", include_bytes!("../assets/icons/x.svg")),
     ("fonts/Inter-Regular.ttf", include_bytes!("../assets/fonts/Inter-Regular.ttf")),
     ("fonts/Inter-Medium.ttf", include_bytes!("../assets/fonts/Inter-Medium.ttf")),
     ("fonts/Inter-SemiBold.ttf", include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
@@ -209,3 +213,32 @@ pub fn register_fonts(cx: &mut gpui_kit::App) {
     }
 }
 pub const ASSETS: kiln_ui::assets::Layered = kiln_ui::assets::Layered::new(OWN);
+
+#[cfg(test)]
+mod tests {
+    use super::ASSETS;
+    use gpui_kit::AssetSource;
+
+    /// Every icon the code names is one Folio or GPUI Kit has (VERIFY-M2 L-3: the recents'
+    /// forget button named `icons/x.svg`, which neither had, and drew an empty circle)
+    #[test]
+    fn every_icon_named_in_the_code_exists() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut named = Vec::new();
+        for f in std::fs::read_dir(&dir).unwrap() {
+            let src = std::fs::read_to_string(f.unwrap().path()).unwrap();
+            let mut rest = src.as_str();
+            while let Some(i) = rest.find("\"icons/") {
+                let tail = &rest[i + 1..];
+                let end = tail.find('"').unwrap();
+                if tail[..end].ends_with(".svg") {
+                    named.push(tail[..end].to_string());
+                }
+                rest = &tail[end..];
+            }
+        }
+        assert!(named.len() > 10, "{named:?}");
+        let missing: Vec<&String> = named.iter().filter(|p| !matches!(ASSETS.load(p), Ok(Some(_)))).collect();
+        assert!(missing.is_empty(), "missing icons: {missing:?}");
+    }
+}

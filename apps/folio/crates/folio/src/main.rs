@@ -62,6 +62,7 @@ fn main() {
 
     // One Folio: a second launch hands its file over and leaves before loading anything heavy
     let dir = handoff::dir();
+    let mut first_copy = false;
     let listener = match handoff::claim(&dir) {
         handoff::Claim::Running(sock) => {
             let req = handoff::Request { path: file.clone().map(|f| std::fs::canonicalize(&f).unwrap_or(f)), t0_ns };
@@ -76,6 +77,7 @@ fn main() {
         handoff::Claim::First { lock, listener } => {
             // Held for the life of the process
             std::mem::forget(lock);
+            first_copy = true;
             Some(listener)
         }
         handoff::Claim::Alone => None,
@@ -141,6 +143,14 @@ fn main() {
         trace(format_args!("fonts"));
         kiln_ui::install(theme::kiln_theme(), cx);
         trace(format_args!("theme installed"));
+        if first_copy {
+            let dir = dir.clone();
+            cx.on_app_quit(move |_| {
+                handoff::release(&dir);
+                async {}
+            })
+            .detach();
+        }
         app::bind_keys(cx);
         shell::bind_app_menu_actions(cx);
         cx.set_menus(app::menus());

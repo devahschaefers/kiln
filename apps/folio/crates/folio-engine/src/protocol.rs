@@ -30,6 +30,8 @@ pub struct RenderSpec {
     pub page_w: u32,
     pub page_h: u32,
     pub region: Region,
+    /// Night mode's look (see [`crate::look`]) instead of the page as it is
+    pub night: bool,
 }
 
 impl RenderSpec {
@@ -217,7 +219,8 @@ impl Enc {
         match s.region {
             Region::Full => self.u8(0),
             Region::Tile { x, y, w, h } => self.u8(1).i32(x).i32(y).u32(w).u32(h),
-        }
+        };
+        self.u8(u8::from(s.night))
     }
 }
 
@@ -293,7 +296,8 @@ impl<'a> Dec<'a> {
             1 => Region::Tile { x: self.i32()?, y: self.i32()?, w: self.u32()?, h: self.u32()? },
             t => return Err(bad_tag(t)),
         };
-        Ok(RenderSpec { page, page_w, page_h, region })
+        let night = self.u8()? != 0;
+        Ok(RenderSpec { page, page_w, page_h, region, night })
     }
     fn end(&self) -> io::Result<()> {
         if self.buf.is_empty() {
@@ -522,7 +526,7 @@ mod tests {
     use super::*;
 
     fn spec(region: Region) -> RenderSpec {
-        RenderSpec { page: 5363, page_w: 2048, page_h: 2650, region }
+        RenderSpec { page: 5363, page_w: 2048, page_h: 2650, region, night: matches!(region, Region::Tile { .. }) }
     }
 
     fn all_to() -> Vec<ToWorker> {

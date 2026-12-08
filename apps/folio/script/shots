@@ -44,7 +44,7 @@ case $SET in
         shot link-hint "open:$CORPUS/paper.pdf,sharp,page:3,sharp,wait:400,hoverlink:4,wait:200"
         shot dark "open:$CORPUS/spec.pdf,sharp,panel:thumbs!,page:6,sharp,wait:500" FOLIO_APPEARANCE=dark
         shot dark-start "${many}close,wait:500" FOLIO_APPEARANCE=dark
-        shot night "open:$CORPUS/paper.pdf,sharp,page:2,bookmark,page:5,bookmark,panel:bookmarks!,night,sharp,wait:1500" FOLIO_APPEARANCE=dark ;;
+        shot night "open:$CORPUS/paper.pdf,sharp,page:2,bookmark,page:5,bookmark,panel:bookmarks!,night,sharp,wait:1500" ;;
     *) echo "unknown set $SET" >&2; exit 2 ;;
 esac
 ls -la "$OUT"

@@ -65,7 +65,7 @@ fn main() {
     let width = opt("--width", if cmd == "previews" { 192 } else { 1600 }) as u32;
     let spec = |page: u32, (w, h): (f32, f32)| {
         let ph = ((h / w) * width as f32).round().max(1.) as u32;
-        RenderSpec { page, page_w: width, page_h: ph, region: Region::Full }
+        RenderSpec { page, page_w: width, page_h: ph, region: Region::Full, night: false }
     };
     match cmd.as_str() {
         "open" => {

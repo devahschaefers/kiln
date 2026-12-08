@@ -65,14 +65,16 @@ pub struct Pic {
     pub img: Arc<RenderImage>,
     pub w: u32,
     pub h: u32,
+    /// In night mode's look: drawn until a picture in the current look replaces it
+    pub night: bool,
 }
 
 impl Pic {
-    pub fn new(b: Bitmap) -> Option<Pic> {
+    pub fn new(b: Bitmap, night: bool) -> Option<Pic> {
         let (w, h) = (b.w, b.h);
         let buf = image::RgbaImage::from_raw(w, h, b.data)?;
         let img = Arc::new(RenderImage::new([image::Frame::new(buf)]));
-        Some(Pic { img, w, h })
+        Some(Pic { img, w, h, night })
     }
 
     fn bytes(&self) -> usize {
@@ -82,6 +84,8 @@ impl Pic {
 
 struct Flight {
     key: Key,
+    /// Asked for in night mode's look
+    night: bool,
     worker: usize,
     sent: Instant,
     cancelled: Option<Instant>,
@@ -195,6 +199,8 @@ pub struct Viewer {
     pub history: History,
     /// Where the reader was last time, put back when the document opens
     pub restore: Option<DocState>,
+    /// Pages are asked for in night mode's look
+    pub night: bool,
 }
 
 fn mb_env(name: &str, default: usize) -> usize {
@@ -254,6 +260,7 @@ impl Viewer {
             thumb_layout: Layout::new(0, (612., 792.)),
             history: History::default(),
             restore: None,
+            night: false,
         }
     }
 
@@ -563,10 +570,11 @@ impl Viewer {
         if self.flying.contains_key(k) || self.failures.get(k).is_some_and(|f| f.given_up() || now < f.retry_at) {
             return true;
         }
+        let look = |p: &Pic| p.night == self.night;
         match *k {
-            Key::Preview { page, .. } => self.previews.contains(&page),
-            Key::Sharp { page, w, h } => self.sharp.peek(&page).is_some_and(|p| p.w == w && p.h == h),
-            Key::Tile { .. } => self.tiles.contains(k),
+            Key::Preview { page, .. } => self.previews.peek(&page).is_some_and(look),
+            Key::Sharp { page, w, h } => self.sharp.peek(&page).is_some_and(|p| p.w == w && p.h == h && look(p)),
+            Key::Tile { .. } => self.tiles.peek(k).is_some_and(look),
         }
     }
 
@@ -586,8 +594,8 @@ impl Viewer {
         }
         let planner = Planner::new(&self.layout, self.view_desc(Instant::now()), &self.cfg);
         planner.visible().all(|p| match planner.sharp(p) {
-            Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h),
-            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.contains(k) || self.gave_up(k)),
+            Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h && s.night == self.night),
+            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.peek(k).is_some_and(|t| t.night == self.night) || self.gave_up(k)),
         })
     }
 
@@ -611,8 +619,8 @@ impl Viewer {
         let planner = Planner::new(&self.layout, self.view_desc(Instant::now()), &self.cfg);
         let Some(p) = planner.visible().next() else { return false };
         match planner.sharp(p) {
-            Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h),
-            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.contains(k) || self.gave_up(k)),
+            Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h && s.night == self.night),
+            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.peek(k).is_some_and(|t| t.night == self.night) || self.gave_up(k)),
         }
     }
 
@@ -668,7 +676,7 @@ impl Viewer {
                 self.flying.remove(&f.key);
                 let total = f.sent.elapsed().as_secs_f32() * 1000.;
                 keep(&mut self.latency.copy, copy_ms);
-                match Pic::new(bitmap) {
+                match Pic::new(bitmap, f.night) {
                     Some(pic) => {
                         self.failures.remove(&f.key);
                         self.insert(f.key, pic, total);
@@ -738,7 +746,7 @@ impl Viewer {
             let (w, h) = folio_engine::protocol::fit_first(first, g.view_w, self.layout.pad_x, g.scale);
             let key = Key::Sharp { page: 0, w, h };
             if (w as u64) * (h as u64) <= self.cfg.sharp_max_px && self.mode == ZoomMode::FitWidth {
-                self.flights.insert(g.id, Flight { key, worker: g.worker, sent: Instant::now(), cancelled: None });
+                self.flights.insert(g.id, Flight { key, night: false, worker: g.worker, sent: Instant::now(), cancelled: None });
                 self.flying.insert(key, g.id);
             } else {
                 engine.cancel(g.worker, g.id);
@@ -895,12 +903,14 @@ impl Viewer {
         let plan = planner.plan(cap, |k| self.have(k, now), |p| self.any_picture(p));
         for key in plan {
             let Some(&w) = engine.free_workers().first() else { break };
-            if let Some(id) = engine.render(w, key.spec(self.cfg.tile)) {
+            let mut spec = key.spec(self.cfg.tile);
+            spec.night = self.night;
+            if let Some(id) = engine.render(w, spec) {
                 if self.requests < 6 {
                     crate::trace(format_args!("asked worker {w} for {key:?}"));
                 }
                 self.requests += 1;
-                self.flights.insert(id, Flight { key, worker: w, sent: now, cancelled: None });
+                self.flights.insert(id, Flight { key, night: self.night, worker: w, sent: now, cancelled: None });
                 self.flying.insert(key, id);
             }
         }
@@ -955,6 +965,14 @@ impl Viewer {
     /// Put the reader back at a remembered place, now or once the page sizes are known. The
     /// store answers on its own time, so a view the reader has already moved stays where it is.
     /// True if the place was (or will be) put back.
+    /// Night mode's look on or off: what's on screen stays until pictures in the new look come
+    pub fn set_night(&mut self, on: bool, engine: &mut Engine) {
+        if self.night != on {
+            self.night = on;
+            self.pump(engine);
+        }
+    }
+
     pub fn restore_place(&mut self, r: DocState) -> bool {
         if !self.opened {
             self.restore = Some(r);
@@ -1244,7 +1262,7 @@ mod tests {
         let mut v = open_viewer();
         let now = Instant::now();
         let key = Key::Preview { page: 3, w: 192, h: 248 };
-        v.flights.insert(7, Flight { key, worker: 0, sent: now, cancelled: None });
+        v.flights.insert(7, Flight { key, night: false, worker: 0, sent: now, cancelled: None });
         let wake = v.next_wake(now).unwrap();
         assert!(wake >= now + RENDER_LIMIT, "a running render gets the render limit");
         // Cancelled and not back: due after the grace

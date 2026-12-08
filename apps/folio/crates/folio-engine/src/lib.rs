@@ -4,6 +4,7 @@
 //! shared memory ([`shm`]) in BGRA, which is what GPUI draws.
 
 pub mod backend;
+pub mod look;
 pub mod pdfium;
 pub mod pool;
 pub mod protocol;

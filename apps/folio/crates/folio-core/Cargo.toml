@@ -10,6 +10,7 @@ folio-engine = { path = "../folio-engine" }
 kiln-sqlite = { path = "../../../../crates/kiln-sqlite" }
 anyhow.workspace = true
 log.workspace = true
+url = "2"
 
 [dev-dependencies]
 kiln-sqlite = { path = "../../../../crates/kiln-sqlite", features = ["testing"] }

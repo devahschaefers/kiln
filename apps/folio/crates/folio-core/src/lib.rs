@@ -6,6 +6,7 @@
 pub mod cache;
 pub mod history;
 pub mod layout;
+pub mod links;
 pub mod perf;
 pub mod scheduler;
 pub mod scroll;

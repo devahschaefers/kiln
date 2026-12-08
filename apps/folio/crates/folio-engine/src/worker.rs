@@ -166,7 +166,7 @@ impl Worker {
                                 if w as u64 * h as u64 > max_px as u64 {
                                     self.send(&FromWorker::Cancelled { id })?
                                 } else {
-                                    let spec = RenderSpec { page: 0, page_w: w, page_h: h, region: Region::Full };
+                                    let spec = RenderSpec { page: 0, page_w: w, page_h: h, region: Region::Full, night: false };
                                     self.render(id, doc, spec)?
                                 }
                             }
@@ -337,7 +337,13 @@ impl Worker {
         let control = &self.control;
         let cancelled = || control.is_cancelled(id);
         let d = self.docs.get_mut(&doc).expect("checked above");
-        let result = d.render(&spec, &target, &cancelled);
+        let mut result = d.render(&spec, &target, &cancelled);
+        if spec.night && result == Ok(Outcome::Done) {
+            // SAFETY: the slot is this request's (claimed above) and holds w x h BGRA pixels
+            let px = unsafe { std::slice::from_raw_parts_mut(target.ptr, (target.stride * h) as usize) };
+            crate::look::night(px);
+            result = Ok(Outcome::Done);
+        }
         self.control.set_running(0);
         match result {
             Ok(Outcome::Done) => {

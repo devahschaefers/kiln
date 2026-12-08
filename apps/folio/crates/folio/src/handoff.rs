@@ -190,6 +190,11 @@ pub fn claim(dir: &Path) -> Claim {
     }
 }
 
+/// Quitting: take the socket away (the lock goes with the process), so nothing is left behind
+pub fn release(dir: &Path) {
+    let _ = std::fs::remove_file(socket_path(dir));
+}
+
 /// Give `req` to the running copy and wait for it to say it has it. The copy may still be
 /// starting, so keep trying to connect for a second. An error means: open the file here.
 pub fn hand_off(sock: &Path, req: &Request) -> std::io::Result<()> {
@@ -290,12 +295,15 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         listen(listener, move |r| tx.send(r).unwrap());
         let Claim::Running(sock) = claim(&dir) else { panic!("second copy got the lock") };
+        assert!(sock.exists());
         let req = Request { path: Some("/tmp/a.pdf".into()), t0_ns: Some(42) };
         hand_off(&sock, &req).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), req);
+        // Quitting leaves no socket behind
+        release(&dir);
+        assert!(!sock.exists());
         drop(lock);
         std::fs::remove_dir_all(&dir).ok();
-        let _ = std::fs::remove_file(&sock);
     }
 
     #[test]

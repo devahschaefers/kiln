@@ -355,13 +355,10 @@ impl FolioApp {
                 .top(px((r.y - sy) as f32))
                 .w(px(r.w as f32))
                 .h(px(r.h as f32))
-                .bg(theme::paper())
+                .bg(theme::page_paper(self.night))
                 .shadow(theme::thumb_shadows().to_vec());
             if let Some(pic) = v.preview(p) {
                 sheet = sheet.child(img(pic.img.clone()).size_full());
-            }
-            if self.night {
-                sheet = sheet.child(div().absolute().inset_0().bg(theme::night_veil()));
             }
             let ring = div()
                 .absolute()
@@ -582,7 +579,7 @@ impl FolioApp {
                             .justify_center()
                             .rounded(zpx(5.))
                             .hover(|s| s.bg(theme::hover_bg()))
-                            .child(svg().path("icons/x.svg").size(zpx(12.)).text_color(theme::ink_muted()))
+                            .child(svg().path("icons/folio/x.svg").size(zpx(12.)).text_color(theme::ink_muted()))
                             .tooltip(kiln_ui::tooltip("Remove bookmark"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();

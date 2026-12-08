@@ -242,14 +242,15 @@ fn ago(ms: i64) -> String {
     }
 }
 
-/// Dark chrome when the system is dark (FOLIO_APPEARANCE=light|dark overrides it); re-installs
-/// the theme when that changes. True if it changed.
-fn follow_appearance(window: &Window, cx: &mut App) -> bool {
-    let dark = match kiln_core::env::value("FOLIO_APPEARANCE").as_deref() {
+/// Dark chrome when the system is dark (FOLIO_APPEARANCE=light|dark overrides it) or night
+/// mode is on; re-installs the theme when that changes. True if it changed.
+fn follow_appearance(night: bool, cx: &mut App) -> bool {
+    let system = match kiln_core::env::value("FOLIO_APPEARANCE").as_deref() {
         Some("dark") => true,
         Some("light") => false,
-        _ => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+        _ => matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
     };
+    let dark = system || night;
     if dark == theme::is_dark() {
         return false;
     }
@@ -271,9 +272,9 @@ impl FolioApp {
         crate::trace(format_args!("root view"));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        follow_appearance(window, cx);
-        let subs = vec![cx.observe_window_appearance(window, |_, window, cx| {
-            if follow_appearance(window, cx) {
+        follow_appearance(false, cx);
+        let subs = vec![cx.observe_window_appearance(window, |this, _, cx| {
+            if follow_appearance(this.night, cx) {
                 cx.notify();
             }
         })];
@@ -428,7 +429,7 @@ impl FolioApp {
     fn on_store(&mut self, r: Reply, cx: &mut Context<Self>) {
         match r {
             Reply::Ready { settings, set_aside, failed } => {
-                self.night = settings.get("night").map(String::as_str) == Some("1");
+                self.set_night(settings.get("night").map(String::as_str) == Some("1"), cx);
                 if let Some(p) = set_aside {
                     log::warn!("store: couldn't read it; set aside as {} and started afresh", p.display());
                     self.notice("Folio's memory was unreadable; starting afresh", cx);
@@ -594,10 +595,21 @@ impl FolioApp {
     }
 
     pub fn toggle_night(&mut self, cx: &mut Context<Self>) {
-        self.night = !self.night;
+        self.set_night(!self.night, cx);
         self.store.send(Cmd::Setting { name: "night".into(), value: if self.night { "1" } else { "0" }.into() });
         self.notice(if self.night { "Night mode" } else { "Night mode off" }, cx);
         cx.notify();
+    }
+
+    /// Night mode: pages in its look (asked for again; what's shown stays until they come) and
+    /// dark chrome
+    fn set_night(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.night = on;
+        if let Some(v) = self.viewer.as_mut() {
+            v.set_night(on, &mut self.engine);
+        }
+        follow_appearance(on, cx);
+        self.arm(cx);
     }
 
     pub fn show_panel(&mut self, panel: Option<Panel>, animate: bool, cx: &mut Context<Self>) {
@@ -666,7 +678,9 @@ impl FolioApp {
             self.perf.borrow_mut().drops.append(&mut old.drops);
         }
         let doc = self.engine.open(&path);
-        self.viewer = Some(Viewer::new(doc, path, t0));
+        let mut v = Viewer::new(doc, path, t0);
+        v.night = self.night;
+        self.viewer = Some(v);
         self.goto = None;
         self.remember_open();
         cx.notify();
@@ -813,14 +827,14 @@ impl FolioApp {
     pub fn follow_link(&mut self, link: Link, cx: &mut Context<Self>) {
         match link.target {
             LinkTarget::Page(d) => self.with_viewer(cx, |v| v.go_to_dest(d)),
-            LinkTarget::Uri(uri) => {
-                let lower = uri.to_ascii_lowercase();
-                if ["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
-                    cx.open_url(&uri);
-                } else {
-                    log::info!("not following a link to {uri:?} (only web and mail links open)");
+            LinkTarget::Uri(uri) => match folio_core::links::check(&uri) {
+                Ok(url) => cx.open_url(&url),
+                Err(why) => {
+                    log::info!("not following a link to {uri:?}: {why}");
+                    self.notice("Folio doesn't open this kind of link", cx);
+                    cx.notify();
                 }
-            }
+            },
         }
     }
 
@@ -1203,7 +1217,7 @@ impl FolioApp {
                         .border_color(theme::hairline())
                         .invisible()
                         .group_hover("recent", |s| s.visible())
-                        .child(svg().path("icons/x.svg").size(zpx(11.)).text_color(theme::ink_muted()))
+                        .child(svg().path("icons/folio/x.svg").size(zpx(11.)).text_color(theme::ink_muted()))
                         .tooltip(kiln_ui::tooltip("Remove from recents"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1333,13 +1347,16 @@ impl FolioApp {
         }
 
         let origin = self.pages_origin.clone();
-        let night = self.night;
-        let marked: Vec<usize> = self.bookmarks.iter().map(|b| b.page as usize).collect();
+        let marks = Marks {
+            night: self.night,
+            bookmarked: self.bookmarks.iter().map(|b| b.page as usize).collect(),
+            link: self.hover_link.as_ref().filter(|(_, l)| link_opens(l)).map(|(p, l)| (*p, l.rect)),
+        };
         let canvas = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
-                paint_pages(bounds, &draws, night, &marked, window);
+                paint_pages(bounds, &draws, &marks, window);
                 let mut p = perf.borrow_mut();
                 let drops = std::mem::take(&mut p.drops);
                 p.released += drops.len() as u64;
@@ -1389,12 +1406,15 @@ impl FolioApp {
                     }
                 }),
             )
-            .when(self.hover_link.is_some(), |d| d.cursor_pointer())
+            .when(self.hover_link.as_ref().is_some_and(|(_, l)| link_opens(l)), |d| d.cursor_pointer())
             .child(canvas);
         // Where the link under the pointer goes
         if let Some((_, link)) = &self.hover_link {
             let text = match &link.target {
-                LinkTarget::Uri(u) => u.clone(),
+                LinkTarget::Uri(u) => match folio_core::links::check(u) {
+                    Ok(u) => u,
+                    Err(why) => format!("Won't open ({why})"),
+                },
                 LinkTarget::Page(d) => format!("Go to page {}", fmt_n(d.page as usize + 1)),
             };
             let external = matches!(link.target, LinkTarget::Uri(_));
@@ -1595,7 +1615,32 @@ pub fn fmt_n(n: usize) -> String {
     out
 }
 
-fn paint_pages(bounds: Bounds<Pixels>, draws: &[PageDraw], night: bool, marked: &[usize], window: &mut Window) {
+/// What is drawn over the pages besides their pictures
+pub struct Marks {
+    pub night: bool,
+    pub bookmarked: Vec<usize>,
+    /// The link under the pointer: its page, and its rect as fractions of the page
+    pub link: Option<(usize, [f32; 4])>,
+}
+
+/// Whether a link does anything when clicked (a web or mail link Folio will hand on, or a page)
+fn link_opens(l: &Link) -> bool {
+    match &l.target {
+        LinkTarget::Page(_) => true,
+        LinkTarget::Uri(u) => folio_core::links::check(u).is_ok(),
+    }
+}
+
+/// A rect given as fractions of the page `r`, in window pixels
+fn on_page(r: Bounds<Pixels>, f: [f32; 4]) -> Bounds<Pixels> {
+    let (w, h) = (r.size.width, r.size.height);
+    Bounds {
+        origin: point(r.origin.x + w * f[0], r.origin.y + h * f[1]),
+        size: size(w * (f[2] - f[0]).max(0.), h * (f[3] - f[1]).max(0.)),
+    }
+}
+
+fn paint_pages(bounds: Bounds<Pixels>, draws: &[PageDraw], marks: &Marks, window: &mut Window) {
     let shadows = theme::page_shadows();
     let o = bounds.origin;
     let at = |b: Bounds<Pixels>| Bounds { origin: point(b.origin.x + o.x, b.origin.y + o.y), size: b.size };
@@ -1603,7 +1648,7 @@ fn paint_pages(bounds: Bounds<Pixels>, draws: &[PageDraw], night: bool, marked: 
         for d in draws {
             let r = at(d.rect);
             window.paint_drop_shadows(r, Corners::default(), &shadows);
-            window.paint_quad(fill(r, theme::paper()));
+            window.paint_quad(fill(r, theme::page_paper(marks.night)));
             if let Some(img) = &d.base {
                 let _ = window.paint_image(r, r, Corners::default(), img.clone(), 0, false);
             }
@@ -1615,10 +1660,15 @@ fn paint_pages(bounds: Bounds<Pixels>, draws: &[PageDraw], night: bool, marked: 
                 let c = Bounds { origin: point(r.origin.x + r.size.width / 2. - px(12.), r.origin.y + r.size.height / 2. - px(1.)), size: size(px(24.), px(2.)) };
                 window.paint_quad(fill(c, alpha(theme::ink(), 0.2)));
             }
-            if night {
-                window.paint_quad(fill(r, theme::night_veil()));
+            if let Some((_, f)) = marks.link.filter(|(p, _)| *p == d.page) {
+                // A soft wash over the link and a line under it, a little larger than its box
+                let b = on_page(r, f);
+                let b = Bounds { origin: point(b.origin.x - px(2.), b.origin.y - px(1.)), size: size(b.size.width + px(4.), b.size.height + px(2.)) };
+                window.paint_quad(fill(b, alpha(theme::accent(), 0.12)).corner_radii(px(3.)));
+                let line = Bounds { origin: point(b.origin.x + px(1.), b.origin.y + b.size.height - px(1.5)), size: size(b.size.width - px(2.), px(1.5)) };
+                window.paint_quad(fill(line, alpha(theme::accent(), 0.65)));
             }
-            if marked.contains(&d.page) {
+            if marks.bookmarked.contains(&d.page) {
                 // A ribbon over the page's top edge, near its right corner
                 let w = px(12.);
                 let b = Bounds { origin: point(r.origin.x + r.size.width - px(36.), r.origin.y - px(3.)), size: size(w, px(22.)) };
