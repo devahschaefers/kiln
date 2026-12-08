@@ -20,6 +20,10 @@ set -uo pipefail
 SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 HOME_DIR=${KILN_RENDER_HOME:-$HOME/.local/share/kiln-render}
 TARGET_ROOT=${KILN_TARGET:-$HOME/Dev/.kiln-target}
+# A path that isn't absolute (a bare or leading ~ that didn't expand, as from
+# `env VAR=~/…` in zsh, or a relative one) is taken from $HOME (from Markify's 39c4b89)
+from_home() { case $1 in /*) printf %s "$1" ;; '~') printf %s "$HOME" ;; *) printf %s "$HOME/${1#\~/}" ;; esac; }
+HOME_DIR=$(from_home "$HOME_DIR") TARGET_ROOT=$(from_home "$TARGET_ROOT")
 MANIFEST=${BASELINE_MANIFEST:-$SELF_DIR/../../docs/baseline/screens.tsv}
 STORE="$HOME_DIR/baseline"
 RENDER="$SELF_DIR/render.sh"
