@@ -692,7 +692,11 @@ impl PageText {
         let mut regions = Vec::new();
         // Bands part at white wider than the page's usual space between lines (half a line, or
         // more where the lines are set loosely)
-        let all: Vec<usize> = (0..runs.len()).collect();
+        // Sideways runs (a margin stamp, a rotated label) aren't part of the page's flow: they
+        // are laid out after it, each a block of its own (VERIFY-M4 L-7: arXiv's stamp in the
+        // middle of an abstract)
+        let all: Vec<usize> = (0..runs.len()).filter(|&i| !runs[i].vertical).collect();
+        let sideways: Vec<usize> = (0..runs.len()).filter(|&i| runs[i].vertical).collect();
         let rows = rows_of(&all, &runs);
         let leading = median(rows.windows(2).map(|w| w[1].1[1] - w[0].1[3]).filter(|&g| g > 0. && g < 2. * line_h).collect());
         let cut = (1.4 * leading).clamp(0.5 * line_h, 0.9 * line_h);
@@ -711,6 +715,9 @@ impl PageText {
                 regions[k - 1].runs.extend(head.runs);
             }
         }
+        if !sideways.is_empty() {
+            regions.push(Region { runs: sideways, table: false });
+        }
         let regions: Vec<Vec<Line>> = regions
             .iter()
             .map(|r| if r.table { table_lines(&r.runs, &runs, &gs, line_h) } else { region_lines(&r.runs, &runs, &gs) })
@@ -728,13 +735,20 @@ impl PageText {
             let many = region.len() >= 2;
             for (li, line) in region.iter().enumerate() {
                 let start = page.chars.len() as u32;
+                let gap_of = |p: &Glyph, g: &Glyph| if line.vertical { (g.r[1] - p.r[3]).max(p.r[1] - g.r[3]) } else { g.r[0] - p.r[2] };
+                // Letter-spaced type ("E A R T H  A S  A R T"): a space is a gap well past the
+                // line's own spacing between letters, not just past a fraction of its size
+                let tracking = {
+                    let gaps: Vec<f32> = line.glyphs.windows(2).filter(|w| gs[w[1]].flags & SPACE_BEFORE == 0).map(|w| gap_of(&gs[w[0]], &gs[w[1]])).collect();
+                    if gaps.len() >= 3 { median(gaps).max(0.) } else { 0. }
+                };
                 for (k, &gi) in line.glyphs.iter().enumerate() {
                     let g = &gs[gi];
                     if k > 0 {
                         let p = &gs[line.glyphs[k - 1]];
-                        let gap = if line.vertical { (g.r[1] - p.r[3]).max(p.r[1] - g.r[3]) } else { g.r[0] - p.r[2] };
+                        let gap = gap_of(p, g);
                         let w = if line.vertical { g.r[2] - g.r[0] } else { line.band };
-                        if g.flags & SPACE_BEFORE != 0 || gap > 0.15 * w {
+                        if g.flags & SPACE_BEFORE != 0 || gap > (0.15 * w).max(1.8 * tracking) {
                             text.push(' ');
                         }
                     }
@@ -778,7 +792,10 @@ impl PageText {
                     }
                     x1 - gs[next.glyphs[0]].r[0]
                 };
-                let wrapped = line.r[2] + 0.25 * line.band + first_word > right + 0.2 * line.band;
+                // ("Would have fitted" with room to spare: the region's widest line can hang past
+                // the measure by a little, and a word that fits by a point or two was still
+                // wrapped, as on images p. 10, "surreal to / the sublime", VERIFY-M4 L-4)
+                let wrapped = line.r[2] + 0.25 * line.band + first_word > right - 0.3 * line.band;
                 let full = level && (line.r[2] >= right - 1.5 * line.band || (wrapped && !last_region_line));
                 // The same size of type (a footnote or caption, a little smaller, is apart)
                 // Down past a gap into another region (a footnote, or the text going on below a
@@ -819,7 +836,10 @@ impl PageText {
                             .take_while(|(k, &i)| gs[i].c.is_alphabetic() && (*k == 0 || gs[i].flags & SPACE_BEFORE == 0))
                             .map(|(_, &i)| gs[i].c)
                             .collect();
-                        let drop = last.c == '\u{00ad}' || !keeps_hyphen(&before, &after, first.c.is_lowercase(), &words);
+                        // The next line goes on with a hyphen ("polarization- sensitive-bolometer-only",
+                        // "end- of-line"): a compound broken at one of its hyphens, which stays
+                        let compound = next.glyphs.get(after.chars().count()).is_some_and(|&i| is_hyphen(gs[i].c) && gs[i].flags & SPACE_BEFORE == 0);
+                        let drop = last.c == '\u{00ad}' || !compound && !keeps_hyphen(&before, &after, first.c.is_lowercase(), &words);
                         if drop {
                             let c = page.chars.last_mut().unwrap();
                             text.truncate(text.len() - c.len as usize);
@@ -1226,6 +1246,14 @@ mod tests {
         assert!(p.text.contains("polarization-sensitive"), "{}", p.text);
         assert!(p.text.contains("end-of-line"), "{}", p.text);
         assert!(p.text.contains("two-element"), "{}", p.text);
+        // Broken at one hyphen of a longer compound: the hyphen stays (VERIFY-M4 L-2)
+        let p = page(&[
+            ("lists the results for the many polarization-", 50., 100.),
+            ("sensitive-bolometer-only maps and the end-", 50., 114.),
+            ("of-line markers and so on for the rest of it", 50., 128.),
+        ]);
+        assert!(p.text.contains("polarization-sensitive-bolometer-only"), "{}", p.text);
+        assert!(p.text.contains("end-of-line"), "{}", p.text);
         // In capitals, joined when the page writes the whole word
         let p = page(&[
             ("the IA32_INTERRUPT_SSP_TABLE field and the IA32_INTER-", 50., 100.),
@@ -1408,5 +1436,40 @@ mod tests {
         assert_eq!(p.lines.len(), 2);
         assert!(p.text.contains("arXiv"), "{}", p.text);
         assert!(p.text.contains("Body text here"));
+    }
+
+    /// A run of letters going up the page (as a margin stamp is drawn): bottom to top from `y`,
+    /// each `step` apart, a space where the text has one
+    fn upward(s: &str, x: f32, y: f32, step: f32) -> Vec<Glyph> {
+        let mut out = Vec::new();
+        let mut space = false;
+        let mut at = y;
+        for c in s.chars() {
+            if c == ' ' {
+                space = true;
+                at -= step;
+                continue;
+            }
+            out.push(Glyph { c, r: [x, at - 5., x + 9., at], flags: ROTATED | if space { SPACE_BEFORE } else { 0 } });
+            space = false;
+            at -= step + 1.3;
+        }
+        out
+    }
+
+    #[test]
+    fn a_sideways_stamp_comes_after_the_page_and_tracked_capitals_stay_whole() {
+        // arXiv's stamp up the left margin, beside an abstract: the abstract reads through, the
+        // stamp comes after it (VERIFY-M4 L-7)
+        let mut g = set("We present results from the final mission and", 60., 100.);
+        g.extend(set("combine them with the lensing reconstruction to", 60., 114.));
+        g.extend(set("improve the measurement of the optical depth.", 60., 128.));
+        g.extend(upward("arXiv:1807 v4", 20., 150., 5.));
+        let p = PageText::build(600., 800., &g);
+        assert!(p.text.contains("lensing reconstruction to improve the"), "{}", p.text);
+        assert!(p.text.ends_with("depth.\narXiv:1807 v4"), "{}", p.text);
+        // Capitals set with tracking: one word, its letters 1.3 apart (VERIFY-M4 L-4, "E ARTH")
+        let p = PageText::build(600., 800., &upward("EARTH AS ART", 20., 160., 5.));
+        assert_eq!(p.text, "EARTH AS ART");
     }
 }
