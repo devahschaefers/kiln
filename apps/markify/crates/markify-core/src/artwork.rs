@@ -106,6 +106,10 @@ impl Artwork {
             threads: PARALLEL,
             thread_name: "markify-art",
             retry_after: RETRY_AFTER,
+            // A cover that couldn't be written is shown and fetched again next time
+            fail_unstored: false,
+            // The folder is trimmed only after a cover is stored
+            evict_when: url_cache::EvictWhen::AfterStore,
             ..url_cache::Config::default()
         };
         let fetch = Arc::new(move |url: &str| fetch(url).map(|bytes| Fetched { bytes, truncated: false }));

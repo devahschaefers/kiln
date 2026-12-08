@@ -391,7 +391,10 @@ fn new_evict(layout: Layout, entries: &[(String, u64, bool, SystemTime)], cap: u
     }
     let before: Vec<String> = state.index.keys().cloned().collect();
     let order = eviction_order(&state.index, SystemTime::now(), cache.inner().config.unused_grace);
-    cache.inner().evict(&mut state);
+    // As `run` does: only over the cap
+    if state.bytes > cap {
+        cache.inner().evict(&mut state);
+    }
     let removed: Vec<String> = order.into_iter().filter(|h| !state.index.contains_key(h)).collect();
     assert_eq!(removed.len() + state.index.len(), before.len());
     drop(state);
@@ -559,6 +562,56 @@ fn writes_go_through_tmp_and_land_by_priority() {
     assert_eq!(cache.status("https://x.test/unstored"), Status::Failed);
     assert_eq!(cache.disk_usage(), (200, 2));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_unstored_download_can_stay_retryable() {
+    let dir = temp_dir("unstored-retry");
+    let fake = Fake::new();
+    let config = Config { fail_unstored: false, ..flat(1 << 20) };
+    let cache = UrlCache::open(dir.clone(), config, fake.fetch());
+    std::fs::remove_dir_all(dir.join("tmp")).unwrap();
+    std::fs::write(dir.join("tmp"), b"in the way").unwrap();
+    let url = "https://x.test/unstored";
+    assert_eq!(get(&cache, url, Priority::Now), body(url));
+    assert_eq!(cache.status(url), Status::Unknown, "not failed, not cached");
+    assert_eq!(cache.failed_at(url), None);
+    // Asked again: fetched again, and handed over again
+    assert_eq!(get(&cache, url, Priority::Now), body(url));
+    assert_eq!(fake.count(url), 2);
+    assert_eq!(cache.disk_usage(), (0, 0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn evicting_only_after_a_store_leaves_an_over_cap_folder_alone_until_then() {
+    for when in [EvictWhen::AfterStore, EvictWhen::AfterEveryJob] {
+        let dir = temp_dir(&format!("evict-when-{when:?}"));
+        let fake = Fake::new();
+        // Fill 5 x 100 bytes under a big cap
+        let cache = UrlCache::open(dir.clone(), flat(1 << 20), fake.fetch());
+        for i in 0..5 {
+            get(&cache, &format!("https://x.test/{i}"), Priority::Now).unwrap();
+        }
+        drop(cache);
+        // Reopen over a 300-byte cap: 500 bytes, over it
+        let config = Config { evict_when: when, ..flat(300) };
+        let cache = UrlCache::open(dir.clone(), config, fake.fetch());
+        assert_eq!(cache.disk_usage(), (500, 5));
+        // A disk hit and a failure
+        get(&cache, "https://x.test/0", Priority::Now).unwrap();
+        assert_eq!(get(&cache, "https://x.test/missing", Priority::Now), None);
+        match when {
+            EvictWhen::AfterStore => assert_eq!(cache.disk_usage(), (500, 5), "no store yet: nothing evicted"),
+            EvictWhen::AfterEveryJob => assert!(cache.disk_usage().0 <= 270, "evicted to 90 % of the cap"),
+        }
+        // A stored download: both are within the cap (AfterStore trims to
+        // 90 % now; AfterEveryJob already had, and 200 + 100 is not over 300)
+        get(&cache, "https://x.test/new", Priority::Now).unwrap();
+        assert!(cache.disk_usage().0 <= 300);
+        drop(cache);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[test]

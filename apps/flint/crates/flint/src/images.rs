@@ -74,6 +74,10 @@ fn images() -> &'static UrlCache {
             retry_after: RETRY_AFTER,
             // Everything a 2xx answered: the cache serves CSS and fonts to Blitz too
             accept: url_cache::accept_all,
+            // An image that couldn't be written waits out the retry window
+            fail_unstored: true,
+            // The folder is checked after every fetch, failed ones too
+            evict_when: url_cache::EvictWhen::AfterEveryJob,
         };
         let cache = UrlCache::open(dir.clone(), config, url_cache::http(client));
         let (bytes, images) = cache.disk_usage();

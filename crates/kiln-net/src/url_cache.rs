@@ -93,6 +93,23 @@ pub struct Config {
     pub retry_after: Duration,
     /// Whether fetched bytes may be cached; a rejected fetch counts as failed
     pub accept: fn(&Fetched) -> bool,
+    /// A download that couldn't be written to disk (a full disk, `tmp/`
+    /// gone): `true` counts the URL as failed for `retry_after`, as Flint
+    /// always has; `false` hands the bytes over and fetches again next time,
+    /// as Markify always has
+    pub fail_unstored: bool,
+    /// When the folder is checked against `disk_cap`
+    pub evict_when: EvictWhen,
+}
+
+/// When a cache checks its folder against the cap
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvictWhen {
+    /// After every job: a disk read, a failure or a stored download. Flint's.
+    AfterEveryJob,
+    /// Only after a download is stored, so a cache opened over its cap keeps
+    /// its files until it next stores one (offline, never). Markify's.
+    AfterStore,
 }
 
 impl Default for Config {
@@ -107,6 +124,8 @@ impl Default for Config {
             unused_grace: Duration::from_secs(7 * 24 * 3600),
             retry_after: Duration::from_secs(60),
             accept: accept_all,
+            fail_unstored: true,
+            evict_when: EvictWhen::AfterEveryJob,
         }
     }
 }
@@ -294,8 +313,9 @@ impl UrlCache {
         }
     }
 
-    /// When `url` last failed, however long ago (until it next succeeds or
-    /// fails again)
+    /// When `url` last failed, however long ago. A later success doesn't
+    /// clear it; only another failure moves it (Markify's prefetch relies on
+    /// that).
     pub fn failed_at(&self, url: &str) -> Option<Instant> {
         self.inner().lock().failed.get(url).copied()
     }
@@ -508,11 +528,16 @@ impl Inner {
             }
             state.bytes += size;
         }
-        // Nothing, or fetched but not stored: tried again after retry_after
-        if bytes.is_none() || (fetched && stored.is_none()) {
+        // Nothing, or (where the app wants it) fetched but not stored: tried
+        // again after retry_after
+        if bytes.is_none() || (fetched && stored.is_none() && self.config.fail_unstored) {
             state.failed.insert(url.to_string(), Instant::now());
         }
-        if state.bytes > self.config.disk_cap {
+        let check = match self.config.evict_when {
+            EvictWhen::AfterEveryJob => true,
+            EvictWhen::AfterStore => stored.is_some(),
+        };
+        if check && state.bytes > self.config.disk_cap {
             self.evict(&mut state);
         }
         let waiters = state.pending.remove(url).map(|p| p.waiters).unwrap_or_default();
