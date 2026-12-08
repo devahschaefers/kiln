@@ -53,7 +53,7 @@ fn main() {
         WindowSpec::new("Markify", size(px(w), px(h)), size(px(900.), px(600.)))
             .transparent_titlebar(Some(point(px(20.), px(18.))))
             // A screenshot run floats, so a tiling window manager leaves its size alone
-            .kind(if dev::shot_requested() { WindowKind::PopUp } else { WindowKind::Normal })
+            .kind(dev::DEV.window_kind())
             .open(cx, |window, cx| {
                 let start = start.take().expect("one window");
                 cx.new(|cx| MarkifyApp::new(start, window, cx))

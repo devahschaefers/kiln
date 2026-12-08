@@ -1,0 +1,28 @@
+[package]
+name = "kiln-dev"
+description = "Kiln's GPUI dev harness: <APP>_OPEN step runner, <APP>_SHOT screenshots, frame timing"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+gpui-kit = "0.9.0"
+log = "0.4"
+# With `screenshots` only: Window::render_to_image needs GPUI's test-support
+# (the same route the apps took for their own screenshots)
+gpui-pre = { version = "=0.3.11", optional = true, features = ["test-support"] }
+gpui-pre-platform = { version = "=0.3.11", optional = true, features = ["test-support"] }
+# With `screenshots` only: saving the frame as a PNG
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
+
+[target.'cfg(unix)'.dependencies]
+# The scroll benchmark times the main thread's CPU (frame_stats::thread_cpu)
+libc = "0.2"
+
+[dev-dependencies]
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+
+[features]
+# <APP>_SHOT=<file.png>: save the window's frame and quit; frames drawn on a timer.
+# Off in release builds: apps turn it on from their own `screenshots` feature.
+screenshots = ["dep:gpui-pre", "dep:gpui-pre-platform", "dep:image"]

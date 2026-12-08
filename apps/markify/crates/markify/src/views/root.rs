@@ -31,7 +31,7 @@ impl Render for MarkifyApp {
         crate::frame_stats::render_started();
         self.viewport = window.viewport_size();
         self.drop_hidden_focus(window, cx);
-        if self.dev_open.is_some() {
+        if self.dev.pending() {
             self.dev_open_pending(window, cx);
         }
         #[cfg(feature = "screenshots")]
