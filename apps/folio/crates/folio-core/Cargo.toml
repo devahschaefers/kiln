@@ -1,0 +1,9 @@
+[package]
+name = "folio-core"
+description = "Folio's document model with no GPUI: page layout with variable heights, the render scheduler, bitmap caches, scrolling"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+folio-engine = { path = "../folio-engine" }
