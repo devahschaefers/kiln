@@ -14,7 +14,8 @@ What the question contains picks the scenario:
   #slow a long answer, slowly (~20 words a second) · #long the same at once ·
   #stall half an answer, then silence for two minutes (a model thinking) ·
   #keepalive half an answer, then only keep-alive comments, one a second ·
-  #think no words at all, only keep-alives · anything else: an answer citing the selection's page
+  #think no words at all, only keep-alives · #math an answer full of TeX (inline, displays,
+  matrices, a price, a broken formula) · anything else: an answer citing the selection's page
 
 It is also a stand-in for ChatGPT's sign-in (Sign in with ChatGPT for open-source apps, as
 documented at developers.openai.com/siwc/token-sharing-open-source), so Folio can sign in
@@ -103,6 +104,32 @@ ratio = measured / expected  # close to 1 means agreement
 ```
 
 So the selection says the measurement agrees with the model within its errors [p. {page}]."""
+
+# Not str.format'd (TeX is all braces): {page} is replaced on its own
+MATH = r"""The fit minimises $\chi^2 = \sum_{\ell} \frac{(C_\ell - \hat{C}_\ell)^2}{\sigma_\ell^2}$ over the multipoles $30 \leq \ell \leq 2508$ [p. {page}].
+
+The likelihood is Gaussian in the spectra:
+
+$$
+\mathcal{L}(\theta) \propto \exp\left(-\frac{1}{2} \sum_{\ell\ell'} \Delta C_\ell \, M^{-1}_{\ell\ell'} \, \Delta C_{\ell'}\right)
+$$
+
+with the covariance built from the cross-spectra, for instance \(M = \Sigma^{TT} + \Sigma^{EE}\), and a rotation of the polarisation angle $\psi$:
+
+\[
+R(\psi) = \begin{pmatrix} \cos 2\psi & -\sin 2\psi \\ \sin 2\psi & \cos 2\psi \end{pmatrix}
+\]
+
+The steps, aligned:
+
+$$
+\begin{aligned}
+d_t &= G\left[I + \rho\,(Q \cos 2\psi + U \sin 2\psi)\right] + n_t \\
+\hat{\rho} &= 1 - \epsilon, \quad \epsilon \approx 0.1\text{--}0.3\,\%
+\end{aligned}
+$$
+
+Greek and operators inline: $\alpha$, $\beta_i$, $\Omega_m h^2$, $\nabla \cdot \mathbf{E} = \rho / \varepsilon_0$, and $\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}$. A price is not math: it costs $5 and $10. A broken formula shows its source: $\frac{a}{$."""
 
 SLOW = "\n\n".join(
     " ".join(f"Sentence {i} of a long answer, streamed slowly so the panel can be measured while it grows [p. {{page}}]." for i in range(j, j + 4))
@@ -555,7 +582,7 @@ class Handler(BaseHTTPRequestHandler):
         quote = " ".join(words).replace('"', "")
         topic = " ".join(words[:3]) or "the selection"
         long = "#slow" in question or "#long" in question
-        text = (SLOW if long else ANSWER).format(page=page, quote=quote, topic=topic)
+        text = MATH.replace("{page}", str(page)) if "#math" in question else (SLOW if long else ANSWER).format(page=page, quote=quote, topic=topic)
         delay = 60 if "#slow" in question else 0.5 if "#long" in question else ARGS.delay
         hold = next((w for w in ("stall", "keepalive", "think") if f"#{w}" in question), None)
         fail = "#fail" in question

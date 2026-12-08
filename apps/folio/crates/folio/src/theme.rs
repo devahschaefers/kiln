@@ -299,6 +299,22 @@ pub fn register_fonts(cx: &mut gpui_kit::App) {
 }
 pub const ASSETS: kiln_ui::assets::Layered = kiln_ui::assets::Layered::new(OWN);
 
+/// Folio's assets, and the formulas drawn for answers (`math/…`, made as they come)
+pub struct Assets;
+
+impl gpui_kit::AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path.starts_with("math/") {
+            return Ok(crate::texmath::asset(path));
+        }
+        ASSETS.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
+        ASSETS.list(path)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ASSETS;

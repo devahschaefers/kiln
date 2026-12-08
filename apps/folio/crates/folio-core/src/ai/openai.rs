@@ -89,8 +89,10 @@ the whole document is attached (or, when it was too large, the text of the pages
 Answer the question using the document, focusing on the passage. Be accurate and direct, and say so when the \
 document doesn't answer it. Write Markdown. Cite the pages you rely on as [p. 12], or as [p. 12: \"a few exact \
 words from that page\"] to point at a specific passage; use the PDF's page numbers counting the first page as 1, \
-not the numbers printed on the pages. Write mathematics with LaTeX between $ and $ (or $$ and $$ for a display) \
-only when plain text won't do.";
+not the numbers printed on the pages. Write all mathematics as LaTeX, which Folio typesets: formulas, symbols, \
+and variables with subscripts or superscripts, inline between $ and $, and a display on lines of its own between \
+$$ and $$ (environments such as aligned, pmatrix and cases work). Never write mathematics as Unicode or in code \
+blocks.";
 
 fn doc_part(doc: &Doc, title: &str, page_count: usize) -> Vec<Value> {
     let about = format!("The document is \u{201c}{title}\u{201d}, {page_count} pages.");

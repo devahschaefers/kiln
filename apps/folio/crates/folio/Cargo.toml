@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 folio-core = { path = "../folio-core" }
 folio-engine = { path = "../folio-engine" }
+folio-math = { path = "../folio-math" }
 kiln-core = { path = "../../../../crates/kiln-core", features = ["log"] }
 kiln-ui = { path = "../../../../crates/kiln-ui" }
 gpui-kit.workspace = true

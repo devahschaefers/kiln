@@ -217,6 +217,7 @@ case $SET in
             shot "$look-error" "open:$CORPUS/tricky-truncated.pdf,wait:1200" "${A[@]}"
             shot "$look-ask-connect" "$p5,$sel,ask,wait:800" "${P[@]}"
             RENDER_SETTLE_MS=6000 shot "$look-ask-plan" "$p5,$in,gotit,closesettings,$sel,ask,$q,askwait,wait:1500" "${P[@]}"
+            RENDER_SETTLE_MS=6000 shot "$look-math" "$p5,$in,gotit,closesettings,$sel,ask,askq:Write the likelihood out #math,askwait,wait:1500" "${P[@]}"
             RENDER_SETTLE_MS=6000 shot "$look-ask-limit" "$p5,$in,gotit,closesettings,$sel,ask,$q,askwait,wait:800" "$BASE_limit" "$AUTH_limit" "$browser" FOLIO_APPEARANCE=$app
             shot "$look-settings" "$p5,settings:ai,wait:600" "${P[@]}"
             RENDER_SETTLE_MS=6000 shot "$look-welcome" "$p5,$in,wait:800" "${P[@]}"

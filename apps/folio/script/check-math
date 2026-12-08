@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Formulas in answers are typeset (folio-math), against script/mock-openai's "#math" answer: TeX
+# inline as $…$ and \(…\), displayed as $$…$$ and \[…\] (a fraction under \left…\right, a
+# pmatrix, an aligned block), Greek and operators, a price that isn't math, and a broken formula.
+#   1. every formula is drawn (12), the broken one isn't and shows its source (1), none is left
+#      half done;
+#   2. Copy keeps the TeX as the model wrote it.
+# How it looks: script/shots clean (light, dark, night) and docs/shots/clean/after/*-math.png.
+#
+#   script/check-math
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+rm -f "$WORK/mock.port"
+python3 -I "$HERE/mock-openai" --port-file "$WORK/mock.port" 2>>"$WORK/mock.log" &
+MOCK=$!
+trap 'kill "$MOCK" 2>/dev/null || true' EXIT
+for _ in $(seq 100); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
+KEY=sk-mock-0123456789abcdefghijklmn
+
+say "run math"
+run_folio "$WORK/math.log" FOLIO_BENCH_OUT="$OUT" FOLIO_COPY_OUT="$WORK/copy.txt" FOLIO_STORE="$WORK/store.sqlite" \
+    FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/mock.port")/v1" \
+    FOLIO_OPEN="sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,ask,askq:Write the likelihood out #math,askwait,wait:800,mathstat,askcopy,quit" \
+    -- "$CORPUS/paper.pdf"
+focus_window "$APP_PID"
+wait "$APP_PID" 2>/dev/null || true
+
+python3 -I - "$WORK" <<'PY'
+import json, pathlib, sys
+w = pathlib.Path(sys.argv[1])
+out = [json.loads(l) for l in open(w / "out.jsonl")]
+ask = [l for l in out if l["kind"] == "ask"]
+math = [l for l in out if l["kind"] == "math"]
+copy = (w / "copy.txt").read_text() if (w / "copy.txt").exists() else ""
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+check(ask and ask[-1]["state"] == "done", f"the answer came ({ask[-1]['state'] if ask else None})")
+m = math[-1] if math else {}
+check(m.get("drawn") == 12, f"every formula is typeset: 9 inline, 3 displays ({m.get('drawn')})")
+check(m.get("failed") == 1, f"the broken one isn't, and shows its source instead ({m.get('failed')})")
+check(m.get("drawing") == 0, f"none is left half drawn ({m.get('drawing')})")
+check(r"\chi^2" in copy and r"\begin{pmatrix}" in copy and r"\[" in copy and "$5" in copy, f"Copy keeps the TeX as written ({len(copy)} characters)")
+sys.exit(0 if ok else 1)
+PY

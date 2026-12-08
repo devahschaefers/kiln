@@ -727,6 +727,11 @@ impl FolioApp {
                     "asknew" => this.update_in(cx, |this, window, cx| this.ask_new_thread(window, cx)),
                     "askclose" => this.update_in(cx, |this, window, cx| this.close_ask(window, cx)),
                     "askstate" => this.update(cx, |this, _| bench_line(this.ask_state_line())),
+                    "mathstat" => {
+                        let (drawn, failed, drawing) = crate::texmath::stats();
+                        bench_line(format!("{{\"kind\":\"math\",\"drawn\":{drawn},\"failed\":{failed},\"drawing\":{drawing}}}"));
+                        Ok(())
+                    }
                     "askwait" | "askstream" => {
                         let limit = Duration::from_secs(arg.parse().unwrap_or(30));
                         let start = Instant::now();

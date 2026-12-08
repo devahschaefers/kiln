@@ -247,9 +247,10 @@ fn motion_ms(cx: &App) -> u64 {
     u64::from(cx.kiln_theme().motion.normal_ms.max(1))
 }
 
-/// What the answer view shows: citations as links, math as Unicode
-fn display(md: &str, pages: usize) -> String {
-    math::render(&cite::link_within(md, pages))
+/// What the answer view shows: citations as links, math in the forms it typesets (while the
+/// answer streams, a display still being written waits for its end)
+fn display(md: &str, pages: usize, streaming: bool) -> String {
+    math::render(&cite::link_within(md, pages), streaming)
 }
 
 fn take_chars(s: &str, n: usize, from_end: bool) -> String {
@@ -632,6 +633,7 @@ impl FolioApp {
             }
             Update::Cancelled => {
                 t.state = State::Stopped;
+                t.dirty = true;
                 self.ai.panel.running = None;
             }
             Update::Failed(e) => {
@@ -653,6 +655,7 @@ impl FolioApp {
     pub(crate) fn ask_failed(&mut self, e: AskError, cx: &mut Context<Self>) {
         if let Some(t) = self.ai.panel.turns.last_mut() {
             t.state = State::Failed(e);
+            t.dirty = true;
         }
         self.ai.panel.running = None;
         cx.notify();
@@ -791,7 +794,7 @@ impl FolioApp {
         }
         for t in self.ai.panel.turns.iter_mut().filter(|t| t.dirty && !moving && due) {
             t.dirty = false;
-            let md = display(&t.turn.answer, pages);
+            let md = display(&t.turn.answer, pages, t.state == State::Streaming);
             t.view.update(cx, |v, cx| v.set_text(&md, cx));
             grew = true;
         }
@@ -1443,7 +1446,7 @@ impl FolioApp {
             if !t.turn.answer.is_empty() {
                 turn = turn.child(
                     div().text_size(zpx(13.5)).line_height(rems(1.5)).text_color(theme::ink()).child(
-                        TextView::new(&t.view).selectable(true).stream_fade(true).on_link_click(move |url, _, _, cx| {
+                        TextView::new(&t.view).plugin(crate::texmath::InlineMath).plugin(crate::texmath::DisplayMath).selectable(true).stream_fade(true).on_link_click(move |url, _, _, cx| {
                             let url = url.to_string();
                             e.update(cx, |this, cx| this.ask_follow(&url, cx)).ok();
                         }),

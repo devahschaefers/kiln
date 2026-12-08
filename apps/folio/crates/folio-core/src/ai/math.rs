@@ -1,15 +1,20 @@
-//! Mathematics in answers. The Markdown view shows TeX source as it is, so `$…$` and `$$…$$`
-//! are turned into plain Unicode first: Greek letters and common symbols by name, `^2` and `_i`
-//! as superscripts and subscripts where Unicode has them, `\frac{a}{b}` as a/b, `\sqrt{x}` as
-//! √x. Inline math becomes italic text; a display becomes its own paragraph. Prices ("$5 and
-//! $10"), code and links are left alone (an opening `$` must touch its formula, the closing one
-//! must not be followed by a digit, as in Pandoc).
+//! Mathematics in answers, made ready for the Markdown view. Models write TeX four ways:
+//! `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` displayed. The view's Markdown parser knows
+//! `$…$` inline and a `$$` block on lines of its own, and draws both as typeset formulas
+//! (folio-math), so the other forms are rewritten into those. A `$` that isn't math (prices:
+//! "$5 and $10") is escaped, since the parser would otherwise take it for a formula: an opening
+//! `$` must touch its formula and the closing one must not be followed by a digit, as in Pandoc.
+//! Code spans and fences are left alone. [`tex`] gives a formula's plain-text reading (for
+//! copying and screen readers).
 
-/// `md` with its math turned to Unicode
-pub fn render(md: &str) -> String {
-    let mut out = String::with_capacity(md.len());
+/// `md` with its math in the forms the Markdown view draws. `streaming`: `md` is an answer still
+/// arriving, so a display not yet closed is left out until it is (drawn half written, it would
+/// only fail)
+pub fn render(md: &str, streaming: bool) -> String {
+    let mut out = String::with_capacity(md.len() + 16);
     let mut fence: Option<&str> = None;
-    let mut display: Option<String> = None;
+    // Inside a display spanning lines: its text so far, and the closing delimiter
+    let mut display: Option<(String, &str)> = None;
     for line in md.split_inclusive('\n') {
         let t = line.trim_start();
         if let Some(f) = fence {
@@ -19,14 +24,14 @@ pub fn render(md: &str) -> String {
             }
             continue;
         }
-        if let Some(d) = display.as_mut() {
-            // Inside a display spanning lines
-            match line.find("$$") {
+        if let Some((d, close)) = display.as_mut() {
+            match line.find(*close) {
                 Some(e) => {
                     d.push_str(&line[..e]);
-                    out.push_str(&format!("\n*{}*\n", tex(d.trim())));
+                    block(d, &mut out);
+                    let rest = &line[e + close.len()..];
                     display = None;
-                    inline_line(&line[e + 2..], &mut out);
+                    inline_line(&rest[after_block(rest.as_bytes(), 0)..], &mut out);
                 }
                 None => d.push_str(line),
             }
@@ -38,18 +43,36 @@ pub fn render(md: &str) -> String {
             continue;
         }
         // A display opening on this line and closing on a later one
-        if let Some(s) = line.find("$$").filter(|&s| !line[s + 2..].contains("$$") && !in_code(line, s)) {
+        let opens = [("$$", "$$"), ("\\[", "\\]")]
+            .into_iter()
+            .find_map(|(o, c)| line.find(o).filter(|&s| !line[s + 2..].contains(c) && !in_code(line, s)).map(|s| (s, c)));
+        if let Some((s, close)) = opens {
             inline_line(&line[..s], &mut out);
-            display = Some(line[s + 2..].to_string());
+            display = Some((line[s + 2..].to_string(), close));
             continue;
         }
         inline_line(line, &mut out);
     }
-    if let Some(d) = display {
-        out.push_str("$$");
-        out.push_str(&d);
+    if let Some((d, _)) = display {
+        if !streaming {
+            block(&d, &mut out);
+        }
     }
     out
+}
+
+/// A display as a `$$` block on lines of its own
+fn block(body: &str, out: &mut String) {
+    let body = body.trim();
+    if body.is_empty() {
+        return;
+    }
+    if !out.is_empty() && !out.ends_with("\n\n") {
+        out.push_str(if out.ends_with('\n') { "\n" } else { "\n\n" });
+    }
+    out.push_str("$$\n");
+    out.push_str(body);
+    out.push_str("\n$$\n\n");
 }
 
 /// Whether byte `at` of `line` is inside an inline code span
@@ -65,10 +88,27 @@ fn inline_line(line: &str, out: &mut String) {
         let c = b[i];
         if c == b'`' {
             code = !code;
-        } else if c == b'\\' && b.get(i + 1) == Some(&b'$') {
+        } else if !code && c == b'\\' && b.get(i + 1) == Some(&b'$') {
             out.push_str("\\$");
             i += 2;
             continue;
+        } else if !code && c == b'\\' && matches!(b.get(i + 1), Some(b'(') | Some(b'[')) {
+            let (close, display) = if b[i + 1] == b'(' { ("\\)", false) } else { ("\\]", true) };
+            if let Some(e) = line[i + 2..].find(close) {
+                let body = line[i + 2..i + 2 + e].trim();
+                if !body.is_empty() {
+                    if display {
+                        block(body, out);
+                    } else {
+                        inline(body, out);
+                    }
+                    i += 2 + e + 2;
+                    if display {
+                        i = after_block(b, i);
+                    }
+                    continue;
+                }
+            }
         } else if !code && c == b'$' {
             let display = b.get(i + 1) == Some(&b'$');
             let open = if display { 2 } else { 1 };
@@ -76,23 +116,47 @@ fn inline_line(line: &str, out: &mut String) {
             let close = if display { rest.find("$$") } else { find_inline_close(rest) };
             if let Some(e) = close {
                 let body = &rest[..e];
-                let ok = !body.is_empty() && (display || (!body.starts_with(' ') && !body.ends_with(' ')));
+                let ok = !body.trim().is_empty() && (display || (!body.starts_with(' ') && !body.ends_with(' ')));
                 if ok {
-                    let u = tex(body.trim());
                     if display {
-                        out.push_str(&format!("\n\n*{u}*\n\n"));
+                        block(body, out);
                     } else {
-                        out.push_str(&format!("*{u}*"));
+                        inline(body, out);
                     }
                     i += open + e + open;
+                    if display {
+                        i = after_block(b, i);
+                    }
                     continue;
                 }
             }
+            // Not math: a price, or a lone dollar
+            out.push_str(if display { "\\$\\$" } else { "\\$" });
+            i += open;
+            continue;
         }
         let ch = line[i..].chars().next().unwrap_or(' ');
         out.push(ch);
         i += ch.len_utf8();
     }
+}
+
+/// Past the blanks and the line end after a display (the block ends its own line)
+fn after_block(b: &[u8], mut i: usize) -> usize {
+    while matches!(b.get(i), Some(b' ') | Some(b'\t')) {
+        i += 1;
+    }
+    if b.get(i) == Some(&b'\n') {
+        i += 1;
+    }
+    i
+}
+
+/// Inline math as `$…$`, on one line
+fn inline(body: &str, out: &mut String) {
+    out.push('$');
+    out.push_str(&body.trim().replace('\n', " "));
+    out.push('$');
 }
 
 /// The closing `$` of inline math: not escaped, not followed by a digit, on the same line
@@ -298,14 +362,21 @@ mod tests {
     }
 
     #[test]
-    fn inline_and_display_math_render_and_prices_do_not() {
-        assert_eq!(render("The $\\chi^2$ test."), "The *χ²* test.");
-        assert_eq!(render("It costs $5 and $10."), "It costs $5 and $10.");
-        assert_eq!(render("Both $ x $ and $5$."), "Both $ x $ and *5*.");
-        assert_eq!(render("So\n$$E = mc^2$$\nends"), "So\n\n\n*E = mc²*\n\n\nends");
-        assert_eq!(render("Over\n$$\n\\frac{a}{b}\n$$\nlines"), "Over\n\n*a/b*\n\nlines");
-        assert_eq!(render("`$x$` and\n```\n$y$\n```\n"), "`$x$` and\n```\n$y$\n```\n");
-        assert_eq!(render("escaped \\$x$"), "escaped \\$x$");
-        assert_eq!(render("unclosed $x"), "unclosed $x");
+    fn math_comes_out_in_the_forms_the_view_draws_and_prices_do_not() {
+        assert_eq!(render("The $\\chi^2$ test.", false), "The $\\chi^2$ test.");
+        assert_eq!(render("The \\(\\chi^2\\) test.", false), "The $\\chi^2$ test.");
+        assert_eq!(render("It costs $5 and $10.", false), "It costs \\$5 and \\$10.");
+        assert_eq!(render("Both $ x $ and $5$.", false), "Both \\$ x \\$ and $5$.");
+        assert_eq!(render("So\n$$E = mc^2$$\nends", false), "So\n\n$$\nE = mc^2\n$$\n\nends");
+        assert_eq!(render("So \\[E = mc^2\\] ends", false), "So \n\n$$\nE = mc^2\n$$\n\nends");
+        assert_eq!(render("Over\n$$\n\\frac{a}{b}\n$$\nlines", false), "Over\n\n$$\n\\frac{a}{b}\n$$\n\nlines");
+        assert_eq!(render("Over\n\\[\n\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\n\\]\n", false), "Over\n\n$$\n\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\n$$\n\n");
+        assert_eq!(render("`$x$` and\n```\n$y$\n```\n", false), "`$x$` and\n```\n$y$\n```\n");
+        assert_eq!(render("escaped \\$x$", false), "escaped \\$x\\$");
+        assert_eq!(render("unclosed $x", false), "unclosed \\$x");
+        assert_eq!(render("a display never closed\n$$\nx^2", false), "a display never closed\n\n$$\nx^2\n$$\n\n");
+        // While the answer streams, a display waits for its end
+        assert_eq!(render("so\n$$\nx^2 +", true), "so\n");
+        assert_eq!(render("so \\[x^2 +", true), "so ");
     }
 }

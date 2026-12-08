@@ -26,6 +26,7 @@ mod panels;
 mod settings;
 mod signin;
 mod text;
+mod texmath;
 mod theme;
 mod view;
 mod place;
@@ -144,7 +145,7 @@ fn main() {
     }
     let store = (store, reply_rx);
 
-    gpui_kit::application().with_assets(theme::ASSETS).run(move |cx: &mut App| {
+    gpui_kit::application().with_assets(theme::Assets).run(move |cx: &mut App| {
         trace(format_args!("gpui running"));
         gpui_kit::init(cx);
         trace(format_args!("gpui-kit initialised"));

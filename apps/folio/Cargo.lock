@@ -1772,6 +1772,7 @@ dependencies = [
  "env_logger",
  "folio-core",
  "folio-engine",
+ "folio-math",
  "futures",
  "gpui-kit",
  "image",
