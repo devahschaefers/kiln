@@ -209,7 +209,7 @@ present (a copy, which starts from the original's place); new. Migration 3 keeps
 recently opened row of each path.
 
 **An unreadable store** (not a database, or a failed migration) is renamed aside as
-`folio-unreadable-<ms>.sqlite` (with its -wal/-shm) and a fresh one made; the reader is told
+`<name>-unreadable-<ms>.sqlite` beside it (`store-unreadable-…` for the app's store) (with its -wal/-shm) and a fresh one made; the reader is told
 once, calmly. A store from a newer Folio, or one locked by another process, is left alone and
 Folio runs without memory that session.
 
@@ -267,9 +267,7 @@ the foot of one column to the head of the next joins too. Ligatures copy as thei
 **De-hyphenation where safe.** A soft hyphen always joins. A hyphen at a line's end joins the
 word without a space; it is dropped only when the next letter is lower case and the page
 doesn't write the same pair hyphenated elsewhere ("mis- sion" → "mission"; a compound the page
-also writes whole with its hyphen keeps it). A real compound
-split at a line's end and found nowhere else on the page loses its hyphen ("parity-violating"
-→ "parityviolating"); that is the price of joining the far more common split words.
+also writes whole with its hyphen keeps it). (Refined after the M3 verification: see below.)
 
 **Selection** is an anchor and a focus, both (page, character). Double-click selects a word,
 triple a line, and dragging on grows by words or lines; shift-click and shift-arrows move the
@@ -301,3 +299,58 @@ under it first, as text editors do.
 
 **`indexpause`** is a dev step that stops the index asking for more pages, only so a
 screenshot can show find part way through (the render tool waits for a still frame).
+
+## After the M3 verification
+
+**Lines are ordered by words, not runs.** A run is cut into words (at pdfium's spaces or a gap
+over 0.15 of the band); words are sorted by x and those overlapping by more than half the
+narrower one form a cluster read top to bottom. So a stacked superscript and subscript
+("χ²ₑ"), or a fraction's numerator over its bar over its denominator, stay together in place
+instead of interleaving letter by letter ("χ e 2ff"). pdfium's generated spaces count only when
+there is a visible gap (over 0.1 of the height): it puts them between a base and its exponent,
+which hid "χ2" from find (0 → 61 matches on paper.pdf; pdftotext finds 59).
+
+**Tables copy row by row.** A band split by a gutter is a table, not two columns, when the
+content stream crosses the gutter back and forth (at least 4 switches, and at least half the
+smaller side's runs) and its narrowest column is under 15 lines wide. Two-column prose draws a
+whole column, then the next; a table draws a row's cells, then the next row. Rows are emitted
+with tabs between cells, a cell's wrapped lines stay in its row (joined like a paragraph), and
+a one-line header just above joins the table. The band cut also follows the page's leading
+(1.4 × median, within 0.5–0.9 of a line), so a caption stays out of a table under it.
+
+**Compound hyphens.** A hyphen at a line's end goes when the page writes the joined word
+(also in capitals, and the last part of a compound: "user-inter- rupt" → "user-interrupt");
+it stays when the page writes the pair hyphenated, or when both halves (3+ letters each) occur
+on the page as words of their own at least twice and the joined word doesn't
+("polarization- sensitive" → "polarization-sensitive", where pdftotext gives
+"polarizationsensitive"). Otherwise it goes ("mis- sion"). On huge.pdf, "interrupt" is found
+4,621 times (pdftotext 4,622; before: 4,611).
+
+**Ragged paragraphs.** Lines that don't reach the region's right edge still run on when the
+next line's first word would not have fitted on them: that is why they broke. A short line
+followed by one whose first word would have fitted is a real break.
+
+**Rotated pages** (/Rotate 90, 180, 270, or text drawn sideways) are laid out in the text's
+own frame and mapped back, so they read from their first line, not bottom to top.
+
+**No silent cap.** A page keeps up to 200,000 drawn characters (pdfium's generated ones
+don't count); past that the rest is counted, and the reader is told once ("Page N has more text than
+Folio reads … the last M can't be selected or found"). Boxes go over IPC as 16-bit fractions of
+the page (under a hundredth of a point on any real page) with varint offsets, about 14 bytes a
+character, so a page at the cap fits the 4 MB frame (a test sends one).
+
+**Messages** are one card at the window's foot, shown for 5 s plus 60 ms a character, kept while
+hovered, with a close button. The corrupt-store notice uses it and shows on the start screen as
+well as over a document.
+
+**Clicks and drags.** A plain click leaves a caret (an empty selection) that shift-click
+extends. A drag held within 28 px of the window's top or bottom edge (or past it) scrolls at a
+speed growing toward and beyond the edge, driven by a timer, not by further mouse events, so
+it works whatever the window manager does with the pointer outside the window.
+
+**mailto** links follow RFC 6068: spaces are %20 (not +), `to` addresses keep `@` and `,`, and
+an encoded CR or LF in any header but `body` is refused.
+
+**Find remembers** its last query and options; ⌘F opens with it selected. Find's progress is a
+hairline under the bar while the index reads. bench-find now reports two times: "first match
+found" (anywhere) and "first shown" (the current match picked and brought into view).

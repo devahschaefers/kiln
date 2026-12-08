@@ -125,6 +125,13 @@ pages arrive; pages already read are searched in the background in batches of 19
 | paper, "Planck", then match case | first match; case re-searched | 5 ms; 872 → 869 in 6–7 ms |
 | scan (142 pages, OCR layer; 9 pages have no text) | "the"; nonsense | 2,049 matches, index 2.1–2.3 s; 0 and "No matches" 2–7 ms after it |
 
+After the M3 verification fixes (words clustered per line, tables, hyphen rules): the index
+reads huge.pdf at ~1,030 pages/s in folio-engine-probe (was ~1,180, ~10 % slower) and 1,573/s
+in a later warm run; huge "interrupt": first match found 117 ms, first shown 427 ms (the
+current match waits until every page before it has been searched), every page searched 5.5 s,
+4,621 matches, fling 0 dropped; typing: shown 8.6 ms after the last letter; paper phrase: found
+631 ms, shown 894 ms. "χ2" on paper.pdf: 61 matches (was 0; pdftotext 59).
+
 Before the index shared workers with renders (it read only when a worker's queue was empty),
 huge's first match took 536 ms: preview prefetch around the reader held it up.
 
