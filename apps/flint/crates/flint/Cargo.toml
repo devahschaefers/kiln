@@ -25,7 +25,6 @@ uuid = { version = "1", features = ["v4"] }
 # regexes, colours, timestamps), which kiln-core leaves to the app
 env_logger = "0.11"
 futures = "0.3"
-sha1 = "0.10"
 gpui-pre = { version = "=0.3.11", optional = true, features = ["test-support"] }
 gpui-pre-platform = { version = "=0.3.11", optional = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
