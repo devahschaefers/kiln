@@ -829,20 +829,31 @@ impl FolioApp {
             ]
         };
         let (first, last) = (canvas(*rects.first()?), canvas(*rects.last()?));
-        let w = f64::from(f32::from(zpx(64.)));
+        let wide = f64::from(f32::from(zpx(64.)));
         let h = f64::from(f32::from(zpx(26.)));
-        // Somewhere it covers no text (VERIFY-M4: it sat on the next line's words): past the end
-        // of the selection's last line, else just below the selection, else above it
+        // Somewhere it covers no text (VERIFY-M4: it sat on the next line's words): the pill past
+        // the end of the selection's last line, just below the selection, or above it; else, as
+        // a round button without its word, in the margin beside the last line
         let lines: Vec<[f64; 4]> = t.lines.iter().map(|l| canvas(l.r)).collect();
-        let free = |l: f64, tp: f64| {
+        let free = |l: f64, tp: f64, w: f64| {
             l >= 4. && l + w <= v.view_w - 18. && tp >= 4. && tp + h <= v.view_h - 4. && !lines.iter().any(|c| c[0] < l + w + 3. && c[2] > l - 3. && c[1] < tp + h + 1. && c[3] > tp - 1.)
         };
-        let line_end = t.lines.iter().find(|l| (l.start as usize) < e && e <= l.end as usize).map_or(last[2], |l| canvas(l.r)[2]);
+        let line = t.lines.iter().find(|l| (l.start as usize) < e && e <= l.end as usize).map_or(last, |l| canvas(l.r));
         let mid = (last[1] + last[3]) / 2. - h / 2.;
-        let (left, top) = [(line_end + 8., mid), (last[2] - w, last[3] + 4.), (last[2] + 8., mid), (first[0], first[1] - h - 4.), (last[0], last[3] + 4.)]
-            .into_iter()
-            .find(|&(l, tp)| free(l, tp))
-            .unwrap_or(((last[2] - w).clamp(4., (v.view_w - w - 18.).max(4.)), (last[3] + 6.).min(v.view_h - 36.)));
+        let (left, top, w) = [
+            (line[2] + 8., mid, wide),
+            (last[2] - wide, last[3] + 4., wide),
+            (last[2] + 8., mid, wide),
+            (first[0], first[1] - h - 4., wide),
+            (line[0] - h - 8., mid, h),
+            (line[2] + 6., mid, h),
+            (pr.x + pr.w + 6., mid, h),
+            (pr.x - h - 6., mid, h),
+        ]
+        .into_iter()
+        .find(|&(l, tp, w)| free(l, tp, w))
+        .unwrap_or(((last[2] - wide).clamp(4., (v.view_w - wide - 18.).max(4.)), (last[3] + 6.).min(v.view_h - 36.), wide));
+        let round = w < wide;
         let fade = ((age - PILL_DELAY).as_secs_f32() / PILL_FADE.as_secs_f32()).min(1.);
         let key = if cfg!(target_os = "macos") { "Ask (⌘↩)" } else { "Ask (Ctrl+Enter)" };
         Some(
@@ -854,7 +865,8 @@ impl FolioApp {
                 .top(px(top as f32 + (1. - fade) * 4.))
                 .opacity(fade)
                 .h(zpx(26.))
-                .px(zpx(10.))
+                .when(round, |d| d.w(zpx(26.)).justify_center())
+                .when(!round, |d| d.px(zpx(10.)))
                 .flex()
                 .items_center()
                 .gap(zpx(5.))
@@ -871,7 +883,7 @@ impl FolioApp {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, window, cx| this.ask_about_selection(window, cx)))
                 .child(svg().flex_none().path("icons/folio/sparkles.svg").size(zpx(13.)).text_color(theme::accent()))
-                .child("Ask")
+                .when(!round, |d| d.child("Ask"))
                 .into_any_element(),
         )
     }
@@ -898,7 +910,7 @@ impl FolioApp {
         let input = self.ask_input(window, cx);
         let full = zpx(PANEL_W);
         let running = self.ai.running();
-        let mod_key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+        let newline = if cfg!(target_os = "macos") { "⇧↩ new line" } else { "Shift+Enter: new line" };
         let icon_button = |id: &'static str, icon: &'static str, tip: &'static str| {
             div()
                 .id(id)
@@ -1014,8 +1026,8 @@ impl FolioApp {
                                     cx.notify();
                                 })),
                         )
-                        .child(div().flex_1())
-                        .child(if running { "Stop with Esc".to_string() } else { format!("Shift+Enter for a new line · {mod_key}↩ asks from the page") }),
+                        .child(div().flex_1().min_w(zpx(8.)))
+                        .child(div().flex_none().child(if running { "Esc stops" } else { newline })),
                 )
                 .into_any_element()
         } else {
