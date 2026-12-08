@@ -1,6 +1,9 @@
-//! The continuous page column: every page stacked top to bottom, centred, each at its own size
-//! (pages in one PDF can differ). Positions come from prefix sums of the page heights, so
-//! finding the page at a scroll offset is a binary search, whatever the document's length.
+//! The continuous page column: rows of pages stacked top to bottom, centred, each page at its own
+//! size (pages in one PDF can differ). A row is one page, or two side by side ([`Spread`]: a
+//! book's facing pages, meeting at the spine). Positions come from prefix sums of the rows'
+//! heights, so finding the row at a scroll offset is a binary search, whatever the document's
+//! length. The view can be turned a quarter at a time ([`Layout::rotation`]): sizes are then the
+//! turned page's.
 //!
 //! Units: page sizes are PDF points; everything else is the window's logical pixels, as `f64`
 //! (a 5,000-page manual is millions of pixels tall, past where `f32` is pixel-precise). `zoom`
@@ -54,21 +57,58 @@ pub struct Anchor {
     pub frac: f64,
 }
 
+/// How pages sit in rows
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Spread {
+    /// One page per row
+    #[default]
+    Single,
+    /// Facing pages, two per row (pages 1–2, 3–4…)
+    Two,
+    /// Facing pages after a cover alone on the right (1, 2–3, 4–5…), as a printed book
+    Cover,
+}
+
+impl Spread {
+    pub fn name(self) -> &'static str {
+        match self {
+            Spread::Single => "single",
+            Spread::Two => "two",
+            Spread::Cover => "cover",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Spread> {
+        [Spread::Single, Spread::Two, Spread::Cover].into_iter().find(|v| v.name() == s)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Layout {
+    /// Each page's size as the PDF has it (points), before turning
     sizes: Vec<(f64, f64)>,
     is_known: Vec<bool>,
     known: usize,
-    /// prefix[i] = the heights of pages 0..i, in points
+    spread: Spread,
+    /// Quarter turns clockwise, 0–3
+    rotation: u8,
+    /// The first page of each row, and `len` at the end
+    rows: Vec<u32>,
+    /// Each page's row
+    row_of: Vec<u32>,
+    /// prefix[r] = the heights of rows 0..r, in points (a row is as tall as its tallest page)
     prefix: Vec<f64>,
+    /// The widest page (turned), in points
     max_w: f64,
     /// Logical pixels per point
     pub zoom: f64,
-    /// Between pages, logical pixels (not zoomed)
+    /// Between rows, logical pixels (not zoomed)
     pub gap: f64,
-    /// Above the first page and below the last
+    /// Between facing pages, at the spine
+    pub spine: f64,
+    /// Above the first row and below the last
     pub pad_y: f64,
-    /// The least space beside the widest page
+    /// The least space beside the widest row
     pub pad_x: f64,
 }
 
@@ -82,10 +122,15 @@ impl Layout {
             sizes: vec![first; pages],
             is_known: vec![false; pages],
             known: 0,
+            spread: Spread::Single,
+            rotation: 0,
+            rows: Vec::new(),
+            row_of: Vec::new(),
             prefix: Vec::new(),
             max_w: 0.,
             zoom: 1.,
             gap: 24.,
+            spine: 2.,
             pad_y: 28.,
             pad_x: 36.,
         };
@@ -110,6 +155,22 @@ impl Layout {
         self.known
     }
 
+    pub fn spread(&self) -> Spread {
+        self.spread
+    }
+
+    /// Quarter turns clockwise
+    pub fn rotation(&self) -> u8 {
+        self.rotation
+    }
+
+    /// Lay the pages out in rows of `spread`, turned `rotation` quarter turns
+    pub fn arrange(&mut self, spread: Spread, rotation: u8) {
+        self.spread = spread;
+        self.rotation = rotation % 4;
+        self.rebuild();
+    }
+
     /// Set the real sizes of pages `start..`; returns whether anything moved
     pub fn set_sizes(&mut self, start: usize, sizes: &[(f32, f32)]) -> bool {
         let mut changed = false;
@@ -132,67 +193,158 @@ impl Layout {
         changed
     }
 
+    /// The page's size as shown: turned with the view
+    fn shown(&self, i: usize) -> (f64, f64) {
+        let (w, h) = self.sizes[i];
+        if self.rotation % 2 == 1 {
+            (h, w)
+        } else {
+            (w, h)
+        }
+    }
+
     fn rebuild(&mut self) {
+        let n = self.sizes.len();
+        self.rows.clear();
+        self.row_of.clear();
+        self.row_of.reserve(n);
+        let mut i = 0;
+        while i < n {
+            let r = self.rows.len() as u32;
+            self.rows.push(i as u32);
+            let two = match self.spread {
+                Spread::Single => false,
+                Spread::Two => true,
+                Spread::Cover => i > 0,
+            };
+            let count = if two { 2.min(n - i) } else { 1 };
+            for _ in 0..count {
+                self.row_of.push(r);
+            }
+            i += count;
+        }
+        self.rows.push(n as u32);
         self.prefix.clear();
-        self.prefix.reserve(self.sizes.len() + 1);
-        let mut sum = 0.;
+        self.prefix.reserve(self.rows.len());
         self.prefix.push(0.);
+        let mut sum = 0.;
         let mut max_w: f64 = 0.;
-        for &(w, h) in &self.sizes {
+        for r in 0..self.rows.len() - 1 {
+            let mut h: f64 = 0.;
+            for p in self.rows[r] as usize..self.rows[r + 1] as usize {
+                let (pw, ph) = self.shown(p);
+                h = h.max(ph);
+                max_w = max_w.max(pw);
+            }
             sum += h;
             self.prefix.push(sum);
-            max_w = max_w.max(w);
         }
         self.max_w = max_w;
     }
 
-    /// Page `i`'s size in points
+    /// Page `i`'s size in points, as shown (turned with the view)
     pub fn size_pt(&self, i: usize) -> (f64, f64) {
-        self.sizes[i]
+        self.shown(i)
     }
 
-    /// The widest page, in points
+    /// The widest page, in points (as shown)
     pub fn max_width_pt(&self) -> f64 {
         self.max_w
     }
 
-    /// The top of page `i` (`i == len` is just past the last page's gap)
+    /// Whether pages face each other in rows of two
+    fn facing(&self) -> bool {
+        self.spread != Spread::Single
+    }
+
+    /// How many rows
+    pub fn rows(&self) -> usize {
+        self.rows.len() - 1
+    }
+
+    /// Page `i`'s row
+    pub fn row_of(&self, i: usize) -> usize {
+        self.row_of.get(i).map_or(self.rows(), |&r| r as usize)
+    }
+
+    /// The pages in row `r`
+    pub fn row_pages(&self, r: usize) -> Range<usize> {
+        let r = r.min(self.rows().saturating_sub(1));
+        self.rows.get(r).map_or(0, |&a| a as usize)..self.rows.get(r + 1).map_or(0, |&b| b as usize)
+    }
+
+    /// The top of row `r` (`r == rows` is just past the last row's gap)
+    pub fn row_top(&self, r: usize) -> f64 {
+        self.pad_y + self.prefix[r] * self.zoom + r as f64 * self.gap
+    }
+
+    /// Row `r`'s height, logical px
+    pub fn row_h(&self, r: usize) -> f64 {
+        (self.prefix[r + 1] - self.prefix[r]) * self.zoom
+    }
+
+    /// The top of page `i` (`i == len` is just past the last row's gap). A page shorter than
+    /// the page beside it is centred on the row.
     pub fn page_top(&self, i: usize) -> f64 {
-        self.pad_y + self.prefix[i] * self.zoom + i as f64 * self.gap
+        if i >= self.len() {
+            return self.row_top(self.rows());
+        }
+        let r = self.row_of(i);
+        self.row_top(r) + (self.row_h(r) - self.shown(i).1 * self.zoom) / 2.
     }
 
     /// The column's size: at least the viewport's width, so narrow pages centre in it
     pub fn content_size(&self, view_w: f64) -> (f64, f64) {
         let n = self.len();
-        let h = if n == 0 { 0. } else { self.page_top(n) - self.gap + self.pad_y };
-        let w = view_w.max(self.max_w * self.zoom + 2. * self.pad_x);
+        let h = if n == 0 { 0. } else { self.row_top(self.rows()) - self.gap + self.pad_y };
+        let w = view_w.max(self.row_width() + 2. * self.pad_x);
         (w, h)
     }
 
-    /// Page `i`'s box in content coordinates (centred in a column `content_w` wide)
+    /// The widest row, logical px: facing pages meet at a spine down the middle
+    fn row_width(&self) -> f64 {
+        if self.facing() {
+            2. * self.max_w * self.zoom + self.spine
+        } else {
+            self.max_w * self.zoom
+        }
+    }
+
+    /// Page `i`'s box in content coordinates (centred in a column `content_w` wide; facing
+    /// pages either side of its middle, a cover on the right, a last page alone on the left)
     pub fn page_rect(&self, i: usize, content_w: f64) -> Rect {
-        let (w, h) = self.sizes[i];
+        let (w, h) = self.shown(i);
         let (w, h) = (w * self.zoom, h * self.zoom);
-        Rect::new((content_w - w) / 2., self.page_top(i), w, h)
+        let x = if self.facing() {
+            let mid = content_w / 2.;
+            let right = (i + usize::from(self.spread == Spread::Cover)) % 2 == 1;
+            if right {
+                mid + self.spine / 2.
+            } else {
+                mid - self.spine / 2. - w
+            }
+        } else {
+            (content_w - w) / 2.
+        };
+        Rect::new(x, self.page_top(i), w, h)
     }
 
     /// Page `i` in device pixels at `scale` (what a sharp render of it is)
     pub fn page_px(&self, i: usize, scale: f64) -> (u32, u32) {
-        let (w, h) = self.sizes[i];
+        let (w, h) = self.shown(i);
         (((w * self.zoom * scale).round() as u32).max(1), ((h * self.zoom * scale).round() as u32).max(1))
     }
 
-    /// The page whose slot (the page and the gap below it) holds `y`, clamped to the document
-    pub fn page_at(&self, y: f64) -> usize {
-        let n = self.len();
+    /// The row whose slot (the row and the gap below it) holds `y`, clamped to the document
+    pub fn row_at(&self, y: f64) -> usize {
+        let n = self.rows();
         if n == 0 {
             return 0;
         }
-        // The first page whose top is past y, minus one
         let (mut lo, mut hi) = (0usize, n);
         while lo < hi {
             let mid = (lo + hi) / 2;
-            if self.page_top(mid) <= y {
+            if self.row_top(mid) <= y {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -201,54 +353,69 @@ impl Layout {
         lo.saturating_sub(1).min(n - 1)
     }
 
-    /// The pages any part of which is between `y0` and `y1`
+    /// The first page of the row whose slot holds `y`, clamped to the document
+    pub fn page_at(&self, y: f64) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        self.rows[self.row_at(y)] as usize
+    }
+
+    /// The pages any part of whose row is between `y0` and `y1`
     pub fn visible(&self, y0: f64, y1: f64) -> Range<usize> {
-        let n = self.len();
+        let n = self.rows();
         if n == 0 || y1 <= y0 {
             return 0..0;
         }
-        let mut first = self.page_at(y0);
-        // y0 in the gap below `first`: the next page is the first one seen
-        if self.page_top(first) + self.sizes[first].1 * self.zoom <= y0 && first + 1 < n {
+        let mut first = self.row_at(y0);
+        // y0 in the gap below `first`: the next row is the first seen
+        if self.row_top(first) + self.row_h(first) <= y0 && first + 1 < n {
             first += 1;
         }
-        let mut last = self.page_at(y1);
-        if self.page_top(last) >= y1 && last > first {
+        let mut last = self.row_at(y1);
+        if self.row_top(last) >= y1 && last > first {
             last -= 1;
         }
-        first..(last + 1).max(first + 1).min(n)
+        let last = last.max(first).min(n - 1);
+        self.rows[first] as usize..self.rows[last + 1] as usize
     }
 
+    /// A place: the row's first page, and how far down the row
     pub fn anchor(&self, y: f64) -> Anchor {
         if self.is_empty() {
             return Anchor { page: 0, frac: 0. };
         }
-        let page = self.page_at(y);
-        let h = (self.sizes[page].1 * self.zoom).max(1e-9);
-        Anchor { page, frac: (y - self.page_top(page)) / h }
+        let r = self.row_at(y);
+        let h = self.row_h(r).max(1e-9);
+        Anchor { page: self.rows[r] as usize, frac: (y - self.row_top(r)) / h }
     }
 
     pub fn resolve(&self, a: Anchor) -> f64 {
         if self.is_empty() {
             return 0.;
         }
-        let page = a.page.min(self.len() - 1);
-        self.page_top(page) + a.frac * self.sizes[page].1 * self.zoom
+        let r = self.row_of(a.page.min(self.len() - 1));
+        self.row_top(r) + a.frac * self.row_h(r)
     }
 
-    /// The zoom at which the widest page fills `view_w`, less the side padding
+    /// The zoom at which the widest row fills `view_w`, less the side padding
     pub fn fit_width(&self, view_w: f64) -> f64 {
-        ((view_w - 2. * self.pad_x) / self.max_w.max(1.)).clamp(MIN_ZOOM, MAX_ZOOM)
+        let (pages, spine) = if self.facing() { (2., self.spine) } else { (1., 0.) };
+        ((view_w - 2. * self.pad_x - spine) / (pages * self.max_w.max(1.))).clamp(MIN_ZOOM, MAX_ZOOM)
     }
 
-    /// The zoom at which page `i` fits the viewport whole, with a gap's width of desk above and
-    /// below it (so, centred, it shows no part of its neighbours)
+    /// The zoom at which page `i`'s row fits the viewport whole, with a gap's width of desk
+    /// above and below it (so, centred, it shows no part of its neighbours)
     pub fn fit_page(&self, i: usize, view_w: f64, view_h: f64) -> f64 {
         if self.is_empty() {
             return 1.;
         }
-        let (w, h) = self.sizes[i.min(self.len() - 1)];
-        let zw = (view_w - 2. * self.pad_x) / w.max(1.);
+        let r = self.row_of(i.min(self.len() - 1));
+        let pages = self.row_pages(r);
+        let w = pages.clone().map(|p| self.shown(p).0).fold(0., f64::max);
+        let h = pages.map(|p| self.shown(p).1).fold(0., f64::max);
+        let (zw, spine) = if self.facing() { (2. * w, self.spine) } else { (w, 0.) };
+        let zw = (view_w - 2. * self.pad_x - spine) / zw.max(1.);
         let zh = (view_h - 2. * self.gap) / h.max(1.);
         zw.min(zh).clamp(MIN_ZOOM, MAX_ZOOM)
     }
@@ -413,4 +580,56 @@ mod tests {
         assert_eq!(l.content_size(100.).1, 0.);
         assert_eq!(l.resolve(l.anchor(5.)), 0.);
     }
+
+    #[test]
+    fn facing_pages_share_a_row_and_meet_at_the_spine() {
+        let mut l = Layout::new(5, LETTER);
+        l.zoom = 1.;
+        l.arrange(Spread::Two, 0);
+        assert_eq!(l.rows(), 3);
+        assert_eq!(l.row_pages(0), 0..2);
+        assert_eq!(l.row_pages(2), 4..5);
+        let (w, _) = l.content_size(100.);
+        assert_eq!(w, 2. * 612. + l.spine + 2. * l.pad_x);
+        let (a, b) = (l.page_rect(0, w), l.page_rect(1, w));
+        assert_eq!(a.y, b.y);
+        assert!((b.x - a.right() - l.spine).abs() < 1e-9 && (a.right() + l.spine / 2. - w / 2.).abs() < 1e-9);
+        assert_eq!(l.page_rect(4, w).right(), a.right(), "a last page alone is a left page");
+        assert_eq!(l.visible(l.row_top(1) + 5., l.row_top(1) + 50.), 2..4);
+        assert_eq!(l.page_at(l.row_top(1) + 5.), 2);
+        // With a cover: it is alone, on the right
+        l.arrange(Spread::Cover, 0);
+        assert_eq!(l.row_pages(0), 0..1);
+        assert_eq!(l.row_pages(1), 1..3);
+        assert_eq!(l.page_rect(0, w).x, w / 2. + l.spine / 2.);
+        assert_eq!(l.page_rect(1, w).right(), w / 2. - l.spine / 2.);
+        // An anchor keeps its page through a change of rows
+        l.arrange(Spread::Single, 0);
+        let a = l.anchor(l.page_top(3) + 10.);
+        l.arrange(Spread::Two, 0);
+        assert_eq!(l.row_of(a.page), 1);
+        assert!((l.fit_width(2. * 612. + l.spine + 2. * l.pad_x) - 1.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_turned_view_swaps_each_pages_width_and_height() {
+        let mut l = mixed();
+        l.arrange(Spread::Single, 1);
+        assert_eq!(l.size_pt(0), (792., 612.));
+        assert_eq!(l.size_pt(1), (792., 1224.));
+        assert_eq!(l.page_px(2, 1.), (100, 200));
+        assert_eq!(l.page_top(1), 20. + 612. + 10.);
+        l.arrange(Spread::Single, 2);
+        assert_eq!(l.size_pt(1), (1224., 792.));
+    }
+
+    #[test]
+    fn a_short_page_beside_a_tall_one_is_centred_on_the_row() {
+        let mut l = Layout::new(2, LETTER);
+        l.set_sizes(0, &[LETTER, (612., 392.)]);
+        l.zoom = 1.;
+        l.arrange(Spread::Two, 0);
+        assert_eq!(l.page_top(1), l.page_top(0) + 200.);
+    }
 }
+

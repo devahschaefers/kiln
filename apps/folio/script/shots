@@ -21,8 +21,13 @@ shot() { # shot <name> <steps> [VAR=value…]
     local name=$1 steps=$2; shift 2
     [[ -z ${ONLY:-} || ,$ONLY, == *,$name,* ]] || return 0
     "$RENDER" folio "$WT" "$steps" "$OUT/$name.full.png" FOLIO_SIZE=1000x1100 "$@"
-    # Half size (the render is at 2x)
-    convert "$OUT/$name.full.png" -resize 50% -strip -define png:compression-level=9 "$OUT/$name.png"
+    if [[ ${FULL:-} ]]; then
+        # As rendered (at RENDER_SCALE: 2 for HiDPI crispness, 1 for a plain screen)
+        convert "$OUT/$name.full.png" -strip -define png:compression-level=9 "$OUT/$name.png"
+    else
+        # Half size (the render is at 2x)
+        convert "$OUT/$name.full.png" -resize 50% -strip -define png:compression-level=9 "$OUT/$name.png"
+    fi
     rm -f "$OUT/$name.full.png"
 }
 
@@ -79,6 +84,39 @@ case $SET in
         shot ask-answer "$p5,$sel,ask,$q,askwait,wait:1500" "$BASE_plain"
         shot ask-error "$p5,$sel,ask,$q,askwait,wait:500" "$BASE_rate"
         shot ask-night "$p5,night,$sel,ask,$q,askwait,wait:1500" "$BASE_plain" FOLIO_APPEARANCE=dark ;;
+    looks)
+        # Every screen in the three looks (light, dark, night), and a few at scale 1 and in a
+        # tiny and a huge window: the M5 critique, and its after
+        python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-plain" 2>/dev/null &
+        MOCK=$!
+        trap 'kill "$MOCK" 2>/dev/null || true; rm -f "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        for _ in $(seq 100); do [[ -s $OUT/.mock-plain ]] && break; sleep 0.05; done
+        base="FOLIO_OPENAI_BASE=http://127.0.0.1:$(cat "$OUT/.mock-plain")/v1"
+        key="aikey:sk-mock-shots-000000000000000000"
+        many=""
+        for f in spec paper images scan huge map; do many+="open:$CORPUS/$f.pdf,sharp,"; done
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        for look in light dark night; do
+            app=light; n=""
+            [[ $look == dark ]] && app=dark
+            [[ $look == night ]] && n="night,"
+            shot "$look-start-empty" "-" FOLIO_APPEARANCE=$app
+            RENDER_SETTLE_MS=3000 shot "$look-start" "${many}close,wait:500" FOLIO_APPEARANCE=$app
+            shot "$look-paper" "$p5,${n}wait:600" FOLIO_APPEARANCE=$app
+            shot "$look-thumbs" "open:$CORPUS/paper.pdf,sharp,${n}panel:thumbs!,page:3,sharp,wait:600" FOLIO_APPEARANCE=$app
+            shot "$look-outline" "open:$CORPUS/spec.pdf,sharp,${n}panel:outline!,page:40,sharp,wait:600" FOLIO_APPEARANCE=$app
+            shot "$look-find" "open:$CORPUS/spec.pdf,sharp,${n}page:40,sharp,find:JBIG2,findwait,wait:600" FOLIO_APPEARANCE=$app
+            shot "$look-settings" "open:$CORPUS/paper.pdf,sharp,${n}$key,wait:600" "$base" FOLIO_APPEARANCE=$app
+            shot "$look-ask" "$p5,${n}$key,closesettings,seltext:5:Before summarizing:compared to 2015.,ask,askq:What does this passage say about the 2018 maps?,askwait,wait:1500" "$base" FOLIO_APPEARANCE=$app
+            shot "$look-menu" "$p5,${n}seltext:5:The SRoll mapmaking algorithm:with each other.,menu:5:mapmaking,wait:400" FOLIO_APPEARANCE=$app
+        done
+        FULL=1 RENDER_SCALE=1 shot scale1-paper "$p5,wait:600"
+        FULL=1 RENDER_SCALE=1 shot scale1-thumbs "open:$CORPUS/paper.pdf,sharp,panel:thumbs!,page:3,sharp,wait:600"
+        FULL=1 RENDER_SCALE=1 shot scale1-start "${many}close,wait:500"
+        FULL=1 shot scale2-toolbar "$p5,wait:600"
+        shot tiny "$p5,wait:600" FOLIO_SIZE=420x520
+        shot tiny-start "-" FOLIO_SIZE=420x520
+        shot huge-window "$p5,wait:600" FOLIO_SIZE=2400x1500 ;;
     pill)
         # Where the Ask pill goes for selections ending in different places (VERIFY-M4b)
         python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-plain" 2>/dev/null &
