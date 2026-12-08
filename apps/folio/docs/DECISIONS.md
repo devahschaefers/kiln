@@ -240,3 +240,64 @@ makes the next launch wait for a dead listener.
 
 **Benches** report each fling's landing as fresh (a page in view never drawn sharp in this
 look) or cached, since a cached landing's 0 ms flattered the averages.
+
+## M3: text
+
+**Text comes from the workers.** pdfium's text page is read in the worker that has the
+document (`ToWorker::Text`, ~1 ms a page on huge.pdf, ~9–14 ms on paper.pdf), each character
+with its loose box, and turned there into a `PageText`: characters in reading order, lines,
+the copyable string and a map between them. The app keeps the last 48 pages' text and asks
+for pages in view after their renders; it never touches pdfium. Highlights (selection,
+matches) are drawn as shapes over the page from those boxes, so they are crisp at any zoom
+and a new selection never re-renders a page.
+
+**Reading order is an X-Y cut.** Runs of glyphs become bands at horizontal gaps of half a
+line; bands that share a gutter join again; a gutter (a vertical gap ≥ 0.65 line high with at
+least 4 lines' width of text either side) splits a band into columns, recursively. So two
+columns read left then right, a centred title above them stays first, and a table of
+contents' page-number column isn't a column.
+
+**Spaces and line breaks.** A space where pdfium marks one or where the gap is wider than
+0.15 of the line's height. Lines in a paragraph join with a space when the line reaches the
+region's right edge and the next is the same size of type (within 12 %; within 6 % when the
+next is below a gap in another region, so a footnote a point smaller stays apart) and isn't a
+list item, a dot-leader line or a sentence's end before an indent. A paragraph that runs from
+the foot of one column to the head of the next joins too. Ligatures copy as their letters.
+
+**De-hyphenation where safe.** A soft hyphen always joins. A hyphen at a line's end joins the
+word without a space; it is dropped only when the next letter is lower case and the page
+doesn't write the same pair hyphenated elsewhere ("mis- sion" → "mission", but
+"polarization- sensitive" stays when the page has "polarization-sensitive"). A real compound
+split at a line's end and found nowhere else on the page loses its hyphen ("parity-violating"
+→ "parityviolating"); that is the price of joining the far more common split words.
+
+**Selection** is an anchor and a focus, both (page, character). Double-click selects a word,
+triple a line, and dragging on grows by words or lines; shift-click and shift-arrows move the
+focus only, across pages. ⌘A selects every page; copying pages wholly selected uses the
+index's strings, so ⌘A on a long book reads it in the workers (showing "Copying…") instead of
+holding every page's boxes.
+
+**The find index starts with the first find** (or a copy that needs it), not at open: it is
+5 s of two workers' time and 13 MB on huge.pdf, wasted on the many documents nobody searches.
+Two workers read at once, from the reader's page on and then from the start, in chunks of 4,
+8, 16 and then 32 pages (small first, so both read near the reader). A worker reads one index
+page after each render and freely when idle: reading only when idle let preview prefetch hold
+the first match back half a second.
+
+**Matches** are searched in folded text: whitespace runs are one space (a phrase crosses a
+line), ligatures are letters, curly quotes straight, and case folds the Unicode way (ß = ss,
+final sigma = sigma). Pages already read are searched off the main thread in batches of 192;
+pages read later are searched as they come (a few µs each). The current match is the first at
+or after the reader's page, chosen only once every page between has been searched (the second
+reader can find a later one first). The count says "12 of 340+" while reading.
+
+**Keys.** ⌘F opens the bar (it slides in, 180 ms); Enter / ⇧Enter and ⌘G / ⇧⌘G step; Esc
+closes and gives focus back to the pages. Go to page moves to ⌥⌘G, and ⌘G still opens it when
+there is nothing to find. The whole-word toggle's icon is Folio's own (gpui-kit has none).
+
+**The right-click menu** has Copy and Select All, a divider, and a disabled "Ask about This…"
+marked "Soon" where M4's question will go. A right-click outside the selection selects the word
+under it first, as text editors do.
+
+**`indexpause`** is a dev step that stops the index asking for more pages, only so a
+screenshot can show find part way through (the render tool waits for a still frame).

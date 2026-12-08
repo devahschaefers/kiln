@@ -104,6 +104,33 @@ trackpad pinch reports its end, which ends that wait at once.
 Scale 2 on Xvfb drops frames during flings because the X server's software present of a 4 MP
 frame takes longer than a frame (CPU per frame stays ~1 ms); see DECISIONS.md.
 
+## Find (bench-find; 3 runs, release, scale 1, nvidia)
+
+The index reads each page's text in two workers (a page after each render, and freely when
+idle), from the reader's page on, in chunks of 4, 8, 16 then 32 pages. Matches stream in as
+pages arrive; pages already read are searched in the background in batches of 192.
+
+| scenario | what | result |
+|---|---|---|
+| huge (5,364 pages), find "interrupt" from p. 1,610 as the index starts | first match found | 116 / 119 / 132 ms |
+| | read by 300 ms | 122–138 pages |
+| | fling 20,000 px/s × 3 s while the index reads | 0 dropped (3 × 190 frames), gap p95 16.3 ms, max 18.6–22.6 ms, sharp 41–45 ms after landing (fresh) |
+| | every page searched | 4.90 / 4.95 / 5.08 s, 4,617 matches |
+| typing (a letter every 80 ms, each restarts the search) | first match after the last letter | 0.2–13.7 ms |
+| | fling after | 0 dropped, gap p95 16.3 ms, sharp 31–55 ms |
+| | every page searched | 4.26–4.36 s |
+| paper (73 pages), "cosmic microwave background" from p. 5 | first match | 554–624 ms: the next one is 60 pages on (p. 65); paper's pages cost ~9–14 ms each to read |
+| | every page searched | 849–891 ms, 22 matches |
+| paper, "the", then whole words | first match; whole words re-searched | 4–10 ms; 5,120 → 4,362 in 12–16 ms |
+| paper, "Planck", then match case | first match; case re-searched | 5 ms; 872 → 869 in 6–7 ms |
+| scan (142 pages, OCR layer; 9 pages have no text) | "the"; nonsense | 2,049 matches, index 2.1–2.3 s; 0 and "No matches" 2–7 ms after it |
+
+Before the index shared workers with renders (it read only when a worker's queue was empty),
+huge's first match took 536 ms: preview prefetch around the reader held it up.
+
+Copying (check-text): a paragraph 0.1 ms; ⌘A on paper (429,430 characters, through the
+index) 973 ms from cold.
+
 ## Watchdog (check-watchdog)
 
 Every worker is stopped (SIGSTOP) with requests in flight, the view jumps so they are cancelled,
