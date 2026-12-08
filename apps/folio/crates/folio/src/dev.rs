@@ -76,6 +76,9 @@ pub struct Dev {
     pub pinch: Option<Pinch>,
     /// The first sharp page of the current open was shown
     pub first_sharp: bool,
+    /// Opens measured so far; the first is the launch's own (if it opened a file)
+    pub launches: u32,
+    launch_open: bool,
 }
 
 impl Dev {
@@ -89,9 +92,14 @@ impl Dev {
 
     pub fn on_first_sharp(&mut self, v: &Viewer) {
         self.first_sharp = true;
+        let launch_open = self.launches == 0;
+        self.launches += 1;
+        self.launch_open = launch_open;
         let t = &v.times;
         bench_line(format!(
-            "{{\"kind\":\"open\",\"file\":{:?},\"pages\":{},\"opened_ms\":{:.1},\"first_preview_ms\":{:.1},\"first_sharp_ms\":{:.1}}}",
+            "{{\"kind\":\"open\",\"window_ms\":{:.1},\"file\":{:?},\"pages\":{},\"opened_ms\":{:.1},\"first_preview_ms\":{:.1},\"first_sharp_ms\":{:.1}}}",
+            // For a launch: when its window existed; for a hand-off the window was already there
+            if self.launch_open { crate::WINDOW_MS.get().copied().unwrap_or(-1.) } else { 0. },
             v.title.to_string(),
             v.pages,
             t.opened_ms.unwrap_or(-1.),
@@ -103,7 +111,7 @@ impl Dev {
 
 impl FolioApp {
     /// Advance a scripted fling or pinch by one frame
-    pub fn dev_frame(&mut self, now: Instant, _cx: &mut Context<Self>) {
+    pub fn dev_frame(&mut self, now: Instant, cx: &mut Context<Self>) {
         let Some(v) = self.viewer.as_mut() else { return };
         if let Some(f) = self.dev.fling.as_mut() {
             let dt = (now - f.last).as_secs_f64().min(0.1);
@@ -118,6 +126,8 @@ impl FolioApp {
             let target = p.start_zoom * p.factor.powf(t);
             let factor = target / v.layout.zoom;
             v.zoom_by(factor, v.view_w / 2., v.view_h / 2.);
+            // As the pinch handler does
+            self.show_zoom(cx);
         }
     }
 
@@ -226,8 +236,8 @@ async fn wait_sharp(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, li
     let start = Instant::now();
     loop {
         let done = this
-            .update(cx, |this, cx| {
-                cx.notify();
+            // Only looks: frames come from the app itself, as they would without this step
+            .update(cx, |this, _| {
                 this.viewer.as_ref().is_some_and(|v| (v.opened && v.all_sharp() && !v.animating()) || v.error.is_some())
             })
             .unwrap_or(true);

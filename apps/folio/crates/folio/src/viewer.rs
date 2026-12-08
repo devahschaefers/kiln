@@ -25,7 +25,7 @@ const STOPS: &[f64] = &[
 /// Faster than this (px/s) is a fling: previews first, no tiles
 const FLING: f64 = 2500.;
 /// A zoom gesture counts as ongoing this long after its last step
-const ZOOM_SETTLE: Duration = Duration::from_millis(160);
+pub const ZOOM_SETTLE: Duration = Duration::from_millis(160);
 /// A cancelled request should come back within this; then its worker is presumed stuck
 const CANCEL_GRACE: Duration = Duration::from_millis(1500);
 /// No render takes this long (the slowest corpus page takes ~1 s)
@@ -327,6 +327,11 @@ impl Viewer {
         self.zoom_to(z, fx, fy, ZoomMode::Free);
     }
 
+    /// A zoom gesture said it ended: sharp renders can start now, not after the settle time
+    pub fn zoom_ended(&mut self) {
+        self.zoom_at = None;
+    }
+
     pub fn set_mode(&mut self, mode: ZoomMode) {
         if !self.opened {
             self.mode = mode;
@@ -474,7 +479,14 @@ impl Viewer {
 
     fn view_desc(&self, now: Instant) -> View {
         let (cw, _) = self.content_size();
-        View { rect: Rect::new(self.sx, self.sy, self.view_w, self.view_h), content_w: cw, scale: self.scale, dir: self.dir, fast: self.fast(now) }
+        View {
+            rect: Rect::new(self.sx, self.sy, self.view_w, self.view_h),
+            content_w: cw,
+            scale: self.scale,
+            dir: self.dir,
+            fast: self.fast(now),
+            zooming: self.zoom_at.is_some_and(|t| now - t < ZOOM_SETTLE),
+        }
     }
 
     // --- what we have ------------------------------------------------------------------------------

@@ -116,6 +116,8 @@ pub struct FolioApp {
     bar_until: Option<Instant>,
     zoom_pill_until: Option<Instant>,
     hide_timer: Option<Task<()>>,
+    /// Redraws when a zoom gesture has settled, so its sharp renders are asked for
+    settle_timer: Option<Task<()>>,
     pub dev: crate::dev::Dev,
     _tasks: Vec<Task<()>>,
 }
@@ -186,9 +188,14 @@ impl FolioApp {
             bar_until: None,
             zoom_pill_until: None,
             hide_timer: None,
+            settle_timer: None,
             dev: crate::dev::Dev::from_env(),
             _tasks: tasks,
         };
+        if app.viewer.is_none() {
+            // Started without a file: every open measured is a hand-off or a later open
+            app.dev.launches = 1;
+        }
         if !early.is_empty() {
             app.on_events(early, cx);
         }
@@ -256,9 +263,14 @@ impl FolioApp {
         self.schedule_hide(cx);
     }
 
-    fn show_zoom(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_zoom(&mut self, cx: &mut Context<Self>) {
         self.zoom_pill_until = Some(Instant::now() + Duration::from_millis(900));
         self.schedule_hide(cx);
+        let wait = crate::viewer::ZOOM_SETTLE + Duration::from_millis(5);
+        self.settle_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| this.with_viewer(cx, |_| {})).ok();
+        }));
     }
 
     /// Redraw once the transient chrome (scrollbar, zoom pill) is due to go
@@ -328,6 +340,9 @@ impl FolioApp {
         let origin_y = f64::from(f32::from(zpx(TOOLBAR_H)));
         let (fx, fy) = (f64::from(f32::from(ev.position.x)), f64::from(f32::from(ev.position.y)) - origin_y);
         v.zoom_by((1. + ev.delta as f64).clamp(0.5, 2.), fx, fy);
+        if ev.phase == TouchPhase::Ended {
+            v.zoom_ended();
+        }
         v.pump(&mut self.engine);
         self.show_zoom(cx);
         cx.notify();

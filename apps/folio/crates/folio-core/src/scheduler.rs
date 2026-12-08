@@ -109,6 +109,9 @@ pub struct View {
     pub dir: i8,
     /// A fling or a zoom gesture: previews first, no tiles
     pub fast: bool,
+    /// A zoom gesture is under way: the bitmaps on screen stretch, and nothing but a missing
+    /// preview is rendered until it ends (every step would change the sizes wanted)
+    pub zooming: bool,
 }
 
 /// How a visible page is drawn sharp
@@ -240,6 +243,9 @@ impl<'a> Planner<'a> {
                 return out;
             }
         }
+        if self.view.zooming {
+            return out;
+        }
         let sharp_visible = |out: &mut Vec<Key>, push: &mut dyn FnMut(Key, &mut Vec<Key>) -> bool| {
             for &p in &self.order {
                 if push(self.sharp_key(p), out) {
@@ -370,7 +376,7 @@ mod tests {
     /// A 1000 x 900 view whose top is at page `p`'s top (it sees the top of the next page too)
     fn view_at(l: &Layout, p: usize, dir: i8, fast: bool) -> View {
         let (cw, _) = l.content_size(1000.);
-        View { rect: Rect::new(0., l.page_top(p), 1000., 900.), content_w: cw, scale: 2., dir, fast }
+        View { rect: Rect::new(0., l.page_top(p), 1000., 900.), content_w: cw, scale: 2., dir, fast, zooming: false }
     }
 
     fn none(_: &Key) -> bool {
@@ -452,7 +458,7 @@ mod tests {
         let (cw, _) = l.content_size(1000.);
         let r = l.page_rect(3, cw);
         // A 1000 x 800 view on the page's middle
-        let view = View { rect: Rect::new(r.x + 1000., r.y + 2000., 1000., 800.), content_w: cw, scale: 2., dir: 0, fast: false };
+        let view = View { rect: Rect::new(r.x + 1000., r.y + 2000., 1000., 800.), content_w: cw, scale: 2., dir: 0, fast: false, zooming: false };
         let p = Planner::new(&l, view, &cfg);
         let Sharp::Tiled { base, page } = p.sharp(3) else { panic!("not tiled") };
         assert_eq!(page, (7344, 9504));
@@ -506,7 +512,20 @@ mod tests {
     fn an_empty_document_plans_nothing() {
         let l = doc(0);
         let cfg = Config::default();
-        let view = View { rect: Rect::new(0., 0., 100., 100.), content_w: 100., scale: 1., dir: 0, fast: false };
+        let view = View { rect: Rect::new(0., 0., 100., 100.), content_w: 100., scale: 1., dir: 0, fast: false, zooming: false };
         assert!(Planner::new(&l, view, &cfg).plan(10, none, |_| false).is_empty());
+    }
+
+    #[test]
+    fn during_a_zoom_gesture_only_blank_pages_get_anything() {
+        let l = Layout::new(50, LETTER);
+        let cfg = Config::default();
+        let mut view = view_at(&l, 10, 1, true);
+        view.zooming = true;
+        let p = Planner::new(&l, view, &cfg);
+        let none_have = p.plan(16, |_| false, |_| false);
+        assert!(!none_have.is_empty() && none_have.iter().all(|k| k.tier() == Tier::Preview && p.visible().contains(&(k.page() as usize))));
+        // With a picture on every page, nothing at all until the gesture ends
+        assert!(p.plan(16, |_| false, |_| true).is_empty());
     }
 }

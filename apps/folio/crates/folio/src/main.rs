@@ -29,6 +29,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+/// When the window existed, ms after the launch began (for the open benchmark)
+pub static WINDOW_MS: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
 
 /// `FOLIO_TRACE=1`: log a launch milestone, ms since the launch began
 pub fn trace(what: std::fmt::Arguments) {
@@ -131,6 +133,7 @@ fn main() {
             .kind(if dev::requested() { WindowKind::PopUp } else { WindowKind::Normal })
             .open(cx, |window, cx| {
                 trace(format_args!("window open"));
+                let _ = WINDOW_MS.set(t0.elapsed().as_secs_f64() * 1000.);
                 let (engine, ev_rx, ho_rx, first) = parts.take().expect("one window");
                 cx.new(|cx| FolioApp::new(engine, ev_rx, ho_rx, first, window, cx))
             });

@@ -25,9 +25,9 @@ wait_lines() { # wait_lines <n> <timeout s>: until $OUT has n "open" lines
 }
 
 say "cold opens ($RUNS each)"
-declare -A COLD WARM
+declare -A COLD WARM WIN
 for f in "${FILES[@]}"; do
-    vals=()
+    vals=() wins=()
     for _ in $(seq "$RUNS"); do
         : >"$OUT"
         run_folio "$WORK/cold.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPEN="sharp,wait:100,quit" FOLIO_T0="$(now_ns)" -- "$f"
@@ -35,11 +35,14 @@ for f in "${FILES[@]}"; do
         wait_lines 1 30 || say "no measurement for $f"
         wait "$APP_PID" 2>/dev/null || true
         v=$(grep '"kind":"open"' "$OUT" | head -1 | json_field first_sharp_ms || echo nan)
+        win=$(grep '"kind":"open"' "$OUT" | head -1 | json_field window_ms || echo nan)
         vals+=("$v")
+        wins+=("$win")
+        [[ -n ${BENCH_JSON:-} ]] && cat "$OUT" >>"$BENCH_JSON"
         sleep 0.3
     done
     COLD[$f]="$(printf '%s\n' "${vals[@]}" | median) (${vals[*]})"
-    [[ -n ${BENCH_JSON:-} ]] && cat "$OUT" >>"$BENCH_JSON"
+    WIN[$f]="$(printf '%s\n' "${wins[@]}" | median)"
 done
 
 say "warm opens ($RUNS each)"
@@ -65,8 +68,8 @@ done
 [[ -n ${BENCH_JSON:-} ]] && cat "$OUT" >>"$BENCH_JSON"
 kill -TERM "$HOST" 2>/dev/null || true
 
-printf '\n%-12s %-40s %s\n' file "cold ms: median (runs)" "warm ms: median (runs)"
+printf '\n%-12s %-42s %-14s %s\n' file "cold ms: median (runs)" "of it, window" "warm ms: median (runs)"
 for f in "${FILES[@]}"; do
-    printf '%-12s %-40s %s\n' "$(basename "$f")" "${COLD[$f]}" "${WARM[$f]}"
+    printf '%-12s %-42s %-14s %s\n' "$(basename "$f")" "${COLD[$f]}" "${WIN[$f]}" "${WARM[$f]}"
 done
 printf '\nbudgets: cold < 300 ms, warm < 100 ms (scale %s, vk %s, %s)\n' "$SCALE" "$VK" "$SIZE"
