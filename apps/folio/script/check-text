@@ -30,11 +30,13 @@ copy table "$CORPUS/spec.pdf" "sharp,page:104,sharp,seltext:104:Key:Default valu
 copy shift "$CORPUS/paper.pdf" "sharp,page:1,sharp,wait:600,click:300:300,shiftclick:300:460"
 copy scroll "$CORPUS/paper.pdf" "sharp,page:1,sharp,wait:600,where,draghold:300:300:1500,where"
 copy chi "$CORPUS/paper.pdf" "sharp,find:χ2,findwait:60"
+# VERIFY-M4: a ragged-right paragraph runs on (images p. 10)
+copy ragged "$CORPUS/images.pdf" "sharp,page:10,sharp,seltext:10:In 1960:attraction."
 grep '"kind":"copy"' "$OUT"
 python3 -I - "$WORK" <<'PY'
 import sys, pathlib
 w = pathlib.Path(sys.argv[1])
-t = {n: (w / f"{n}.txt").read_text() for n in ["paragraph", "columns", "word", "all", "table", "shift", "scroll"]}
+t = {n: (w / f"{n}.txt").read_text() for n in ["paragraph", "columns", "word", "all", "table", "shift", "scroll", "ragged"]}
 import json
 out = [json.loads(l) for l in open(w / "out.jsonl")]
 ok = True
@@ -64,5 +66,11 @@ pages = [l["page"] for l in out if l["kind"] == "where"]
 check(len(pages) == 2 and pages[1] > pages[0] and len(t["scroll"]) > 5000, f"holding a drag past the bottom scrolls on: page {pages} and {len(t['scroll'])} characters")
 chi = [l for l in out if l["kind"] == "find"]
 check(bool(chi) and chi[-1]["matches"] >= 59, f"find \"χ2\" on paper.pdf: {chi[-1]['matches'] if chi else None} matches (pdftotext: 59)")
+# VERIFY-M4 L-7, L-2, L-4
+ab, kw, stamp = al.find("Compared to the 2015 results, improved measurements"), al.find("Key words. Cosmology"), al.find("arXiv:1807.06209v4")
+check(0 <= ab < kw < stamp, f"the sideways arXiv stamp comes after page 1's text, not in its abstract ({ab}, {kw}, {stamp})")
+check("polarization-sensitive-bolometer-only" in al and "polarizationsensitive" not in al, "a compound broken at one of its hyphens keeps it")
+r = t["ragged"]
+check("\n" not in r and "the surreal to the sublime" in r, f"a ragged-right paragraph is one line ({r.count(chr(10)) + 1})")
 sys.exit(0 if ok else 1)
 PY
