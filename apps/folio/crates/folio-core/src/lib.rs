@@ -1,9 +1,12 @@
 //! Folio's model of a document, with no GPUI: the page column ([`layout`]), what to render and
 //! when ([`scheduler`]), the bounded bitmap caches ([`cache`]), scrolling physics ([`scroll`])
-//! and frame statistics ([`perf`]).
+//! frame statistics ([`perf`]), back and forward ([`history`]) and what is remembered between
+//! runs ([`store`]).
 
 pub mod cache;
+pub mod history;
 pub mod layout;
 pub mod perf;
 pub mod scheduler;
 pub mod scroll;
+pub mod store;
