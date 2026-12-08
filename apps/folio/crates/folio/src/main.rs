@@ -15,6 +15,7 @@
 
 mod app;
 mod ask;
+mod clip;
 mod dev;
 mod engine;
 mod find;

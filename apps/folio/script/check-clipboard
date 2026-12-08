@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Copy Page as Image on Linux/X11 (VERIFY-M5 M-2), against the real X selection on Folio's display:
+#   1. with xclip: the clipboard offers image/png, and what it holds is a PNG of the page;
+#   2. with no tool to hand it to (PATH without xclip or wl-copy): nothing is copied, the reader is
+#      told why, and what was on the clipboard before is still there.
+# The xclip processes left serving the selection are stopped (by PID) at the end.
+#
+#   script/check-clipboard
+source "$(dirname "$0")/common.sh"
+build
+display
+command -v xclip >/dev/null || { echo "check-clipboard needs xclip" >&2; exit 2; }
+OUT=$WORK/out.jsonl
+: >"$OUT"
+X() { DISPLAY=$DISPLAY_NUM xclip "$@"; }
+put_text() { printf '%s' "$1" | X -selection clipboard -i; sleep 0.3; }
+stop_xclips() { # the selection servers on our display, by PID
+    local p
+    for p in $(pgrep -x xclip || true); do
+        if tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qx "DISPLAY=$DISPLAY_NUM"; then kill "$p" 2>/dev/null || true; fi
+    done
+}
+trap 'stop_xclips' EXIT
+
+run() { # run <name> [VAR=value…]
+    local name=$1; shift
+    say "run $name"
+    run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$WORK/$name.jsonl" "$@" FOLIO_OPEN="sharp,page:5,sharp,copyimage,wait:300,quit" -- "$CORPUS/paper.pdf"
+    focus_window "$APP_PID"
+    wait "$APP_PID" 2>/dev/null || true
+    sed "s/^{/{\"run\":\"$name\",/" "$WORK/$name.jsonl" >>"$OUT"
+}
+
+put_text "before-text"
+run xclip
+X -selection clipboard -t TARGETS -o >"$WORK/targets" 2>/dev/null || true
+X -selection clipboard -t image/png -o >"$WORK/clip.png" 2>/dev/null || true
+
+put_text "before-text"
+mkdir -p "$WORK/emptybin"
+run notool PATH="$WORK/emptybin"
+X -selection clipboard -o >"$WORK/after" 2>/dev/null || true
+
+python3 -I - "$WORK" <<'PY'
+import json, pathlib, struct, sys
+w = pathlib.Path(sys.argv[1])
+out = [json.loads(l) for l in open(w / "out.jsonl")]
+said = {l["run"]: l["said"] for l in out if l["kind"] == "copyimage"}
+targets = (w / "targets").read_text(errors="replace").split()
+png = (w / "clip.png").read_bytes()
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+check(said.get("xclip") == "Page copied as an image", f"with xclip, the reader is told the page was copied ({said.get('xclip')!r})")
+check("image/png" in targets, f"and the clipboard offers image/png ({targets})")
+size = struct.unpack(">II", png[16:24]) if png[:8] == b"\x89PNG\r\n\x1a\n" and png[12:16] == b"IHDR" else None
+check(size and size[0] > 300 and size[1] > 300 and len(png) > 20000, f"holding a PNG of the page ({len(png)} bytes, {size[0] if size else 0}×{size[1] if size else 0})")
+n = said.get("notool", "")
+check(n.startswith("Nothing was copied") and "xclip" in n, f"with no tool, nothing is copied and the reader is told why ({n[:60]}…)")
+check((w / "after").read_text() == "before-text", "and the clipboard still holds what it held before")
+sys.exit(0 if ok else 1)
+PY

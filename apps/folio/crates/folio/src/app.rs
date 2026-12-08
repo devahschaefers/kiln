@@ -344,6 +344,8 @@ pub struct FolioApp {
     zoom_pill_until: Option<Instant>,
     /// Shown in the zoom pill instead of the zoom (bookmarked, night mode)
     notice: Option<&'static str>,
+    /// How the last Copy Page as Image went (what the reader was told), for scripts
+    pub(crate) copied_image: Option<String>,
     pub(crate) message: Option<crate::message::Message>,
     hide_timer: Option<Task<()>>,
     /// Pumps the viewer when its plan can change with no input or worker event (a fling or zoom
@@ -565,6 +567,7 @@ impl FolioApp {
             zoom_pill_until: None,
             last_find: (String::new(), false, false),
             notice: None,
+            copied_image: None,
             message: None,
             hide_timer: None,
             wake: None,
@@ -1002,15 +1005,32 @@ impl FolioApp {
         };
         let (img, w, h) = (pic.img.clone(), pic.w, pic.h);
         let Some(bgra) = img.as_bytes(0).map(<[u8]>::to_vec) else { return };
-        let job = cx.background_executor().spawn(async move { page_png(bgra, w, h) });
+        self.copied_image = None;
+        let job = cx.background_executor().spawn(async move {
+            let png = page_png(bgra, w, h)?;
+            // Linux: GPUI's clipboard holds only text, so the desktop's tool takes the PNG
+            #[cfg(target_os = "linux")]
+            return Some((crate::clip::png(&png), png));
+            #[cfg(not(target_os = "linux"))]
+            Some((crate::clip::Copied::Done, png))
+        });
         cx.spawn(async move |this, cx| {
-            let png = job.await;
-            this.update(cx, |this, cx| match png {
-                Some(bytes) => {
-                    cx.write_to_clipboard(ClipboardItem::new_image(&gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes)));
+            let r = job.await;
+            this.update(cx, |this, cx| {
+                let copied = match r {
+                    Some((copied, _png)) => {
+                        #[cfg(not(target_os = "linux"))]
+                        cx.write_to_clipboard(ClipboardItem::new_image(&gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, _png)));
+                        copied
+                    }
+                    None => crate::clip::Copied::Failed("the page couldn't be made into a PNG".into()),
+                };
+                if copied == crate::clip::Copied::Done {
                     this.notice("Page copied as an image", cx);
+                } else {
+                    this.tell(crate::clip::said(&copied), cx);
                 }
-                None => this.notice("Couldn't copy the page", cx),
+                this.copied_image = Some(crate::clip::said(&copied));
             })
             .ok();
         })

@@ -653,6 +653,19 @@ impl FolioApp {
                         };
                         this.ai_sign_in(how, cx)
                     }),
+                    // Copy Page as Image; waits for it, then writes `kind: "copyimage"` with what the
+                    // reader was told
+                    "copyimage" => {
+                        this.update(cx, |this, cx| this.copy_page_image(cx)).ok();
+                        let start = Instant::now();
+                        while start.elapsed() < Duration::from_secs(10) {
+                            if this.update(cx, |this, _| this.copied_image.is_some()).unwrap_or(true) {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(10)).await;
+                        }
+                        this.update(cx, |this, _| bench_line(format!("{{\"kind\":\"copyimage\",\"said\":{:?}}}", this.copied_image.clone().unwrap_or_default())))
+                    }
                     "signincancel" => this.update(cx, |this, cx| {
                         bench_line(format!("{{\"kind\":\"signincancel\",\"t\":{:.3}}}", unix_now()));
                         this.ai_sign_in_cancel(cx)
