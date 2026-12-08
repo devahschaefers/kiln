@@ -10,5 +10,7 @@ pub mod links;
 pub mod perf;
 pub mod scheduler;
 pub mod scroll;
+pub mod search;
+pub mod select;
 pub mod store;
 pub mod store_thread;
