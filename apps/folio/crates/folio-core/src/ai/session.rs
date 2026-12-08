@@ -3,11 +3,19 @@
 //! pages around the selection when the file is over the limit or the upload fails for a reason
 //! other than the account), stream the answer, and upload again once if OpenAI has lost the
 //! copy it had.
+//!
+//! Signed in with ChatGPT ([`Auth::Plan`]), the preview's rules apply
+//! (/siwc/token-sharing-open-source/preview-limitations): no Files API, so the PDF goes inline
+//! (`file_data`) with each question, or the pages' text when it is over the limit; no
+//! `previous_response_id` (the thread is resent anyway); only the account's listed models. The
+//! access token is refreshed when due, and once more when a request is refused with it.
 
+use super::auth::{Account, AuthError};
 use super::net::{Api, End, Failure};
 use super::openai::{self, AskError, Doc, Event, Turn};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// The longest answer kept (characters): far past any real answer, and short enough that the
 /// panel lays it out without a stall (VERIFY-M4 L-6)
@@ -17,7 +25,8 @@ pub const MAX_ANSWER: usize = 60_000;
 pub struct Job {
     /// Where calls go, or why they may not (`net::base`)
     pub base: Result<String, String>,
-    pub key: String,
+    pub auth: Auth,
+    /// Empty: the account's first listed model (ChatGPT plan use)
     pub model: String,
     pub pdf: PathBuf,
     pub title: String,
@@ -28,6 +37,14 @@ pub struct Job {
     pub file_id: Option<String>,
     /// The text of the pages around the selection (1-based), in case the file can't go
     pub pages: Vec<(usize, String)>,
+}
+
+/// Who pays for the question
+pub enum Auth {
+    /// An OpenAI API key
+    Key(String),
+    /// The reader's ChatGPT plan, through their sign-in
+    Plan(Arc<Account>),
 }
 
 /// How the document went
@@ -47,6 +64,8 @@ pub enum Update {
     Uploading,
     /// A new copy: remember it for the next question (id, expiry in Unix seconds)
     Uploaded(String, Option<u64>),
+    /// The ChatGPT account's models, fetched because none was chosen: the first was used
+    Models(Vec<(String, String)>),
     Sending(Sent),
     Delta(String),
     Done,
@@ -56,8 +75,126 @@ pub enum Update {
 
 /// Answer the last turn of `job`, reporting as it goes
 pub fn run(job: Job, cancel: &AtomicBool, mut send: impl FnMut(Update)) {
-    let api = Api::new(job.base.clone(), job.key.clone());
-    run_with(&api, job, cancel, &mut send)
+    match &job.auth {
+        Auth::Key(key) => {
+            let api = Api::new(job.base.clone(), key.clone());
+            run_with(&api, job, cancel, &mut send)
+        }
+        Auth::Plan(account) => {
+            let account = account.clone();
+            run_plan(&account, job, cancel, &mut send)
+        }
+    }
+}
+
+/// What a failed sign-in means for a question
+pub fn ask_error(e: AuthError) -> AskError {
+    match e {
+        AuthError::NotAllowed(why) => AskError::NotAllowed(why),
+        AuthError::Offline => AskError::Offline,
+        AuthError::Busy => AskError::Busy { retry_after: None },
+        AuthError::SignedOut | AuthError::WrongAccount => AskError::SignedOut,
+        AuthError::PlanOff => AskError::PlanOff,
+        AuthError::Locked => AskError::Locked,
+        e => AskError::Other(e.detail()),
+    }
+}
+
+/// Stream the answer to `body`, at most [`MAX_ANSWER`] characters of it
+fn stream(api: &Api, body: &serde_json::Value, cancel: &AtomicBool, send: &mut dyn FnMut(Update)) -> (Result<End, Failure>, bool) {
+    // Characters so far; past MAX_ANSWER the rest is let go
+    let mut chars = 0usize;
+    let mut long = false;
+    let result = api.ask(body, cancel, |e| match e {
+        Event::Delta(d) => {
+            let n = d.chars().count();
+            if chars + n > MAX_ANSWER {
+                let keep: String = d.chars().take(MAX_ANSWER - chars).collect();
+                if !keep.is_empty() {
+                    send(Update::Delta(keep));
+                }
+                long = true;
+                return false;
+            }
+            chars += n;
+            send(Update::Delta(d));
+            true
+        }
+        Event::Done => {
+            send(Update::Done);
+            true
+        }
+        _ => true,
+    });
+    (result, long)
+}
+
+/// A question paid for by the reader's ChatGPT plan (see the module's notes)
+pub fn run_plan(account: &Account, mut job: Job, cancel: &AtomicBool, send: &mut dyn FnMut(Update)) {
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    let mut token = match account.token(None) {
+        Ok(t) => t,
+        Err(e) => return send(Update::Failed(ask_error(e))),
+    };
+    let api = |token: &str| Api::new(job.base.clone(), token.to_string());
+    if job.model.is_empty() {
+        match api(&token).plan_models() {
+            Ok(m) if !m.is_empty() => {
+                job.model = m[0].0.clone();
+                send(Update::Models(m));
+            }
+            Ok(_) => return send(Update::Failed(AskError::PlanUnavailable("ChatGPT lists no models this account may use here.".into()))),
+            Err(e) => return send(Update::Failed(e)),
+        }
+    }
+    let size = std::fs::metadata(&job.pdf).map(|m| m.len()).unwrap_or(0);
+    let text = || Doc::Text { pages: job.pages.clone(), of: job.page_count };
+    let mut doc = if size >= openai::MAX_FILE {
+        send(Update::Sending(Sent::TextTooLarge(size)));
+        text()
+    } else {
+        send(Update::Uploading);
+        match std::fs::read(&job.pdf) {
+            Ok(bytes) => {
+                use base64::Engine;
+                let name = job.pdf.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "document.pdf".into());
+                send(Update::Sending(Sent::File));
+                Doc::Inline { name, b64: base64::engine::general_purpose::STANDARD.encode(bytes) }
+            }
+            Err(e) => {
+                send(Update::Sending(Sent::TextUploadFailed(format!("Folio couldn't read it again ({})", e.kind()))));
+                text()
+            }
+        }
+    };
+    let mut refreshed = false;
+    loop {
+        if cancelled() {
+            return send(Update::Cancelled);
+        }
+        let body = openai::request(&job.model, &doc, &job.title, job.page_count, &job.turns);
+        let (result, long) = stream(&api(&token), &body, cancel, send);
+        match result {
+            Ok(End::Cancelled) if long => return send(Update::Failed(AskError::LongAnswer)),
+            Ok(End::Done) => return,
+            Ok(End::Cancelled) => return send(Update::Cancelled),
+            // Refused with this token: refresh it once (unless another request just did) and ask again
+            Err(Failure::Ask(AskError::BadKey)) if !refreshed => {
+                refreshed = true;
+                token = match account.token(Some(&token)) {
+                    Ok(t) => t,
+                    Err(e) => return send(Update::Failed(ask_error(e))),
+                };
+            }
+            Err(Failure::Ask(AskError::BadKey)) => return send(Update::Failed(AskError::SignedOut)),
+            Err(Failure::Ask(AskError::TooLarge | AskError::ContextTooLong)) if !matches!(doc, Doc::Text { .. }) && !job.pages.is_empty() => {
+                send(Update::Sending(Sent::TextTooLong));
+                doc = text();
+            }
+            Err(Failure::MissingFile) => return send(Update::Failed(AskError::Other("OpenAI said a file was missing, but none was sent.".into()))),
+            Err(Failure::Ask(e)) => return send(Update::Failed(e)),
+        }
+    }
 }
 
 /// [`run`] with a given [`Api`] (tests set its limits)
@@ -122,30 +259,7 @@ pub fn run_with(api: &Api, job: Job, cancel: &AtomicBool, send: &mut dyn FnMut(U
             return send(Update::Cancelled);
         }
         let body = openai::request(&job.model, &doc, &job.title, job.page_count, &job.turns);
-        // Characters so far; past MAX_ANSWER the rest is let go
-        let mut chars = 0usize;
-        let mut long = false;
-        let result = api.ask(&body, cancel, |e| match e {
-            Event::Delta(d) => {
-                let n = d.chars().count();
-                if chars + n > MAX_ANSWER {
-                    let keep: String = d.chars().take(MAX_ANSWER - chars).collect();
-                    if !keep.is_empty() {
-                        send(Update::Delta(keep));
-                    }
-                    long = true;
-                    return false;
-                }
-                chars += n;
-                send(Update::Delta(d));
-                true
-            }
-            Event::Done => {
-                send(Update::Done);
-                true
-            }
-            _ => true,
-        });
+        let (result, long) = stream(api, &body, cancel, send);
         match result {
             Ok(End::Cancelled) if long => return send(Update::Failed(AskError::LongAnswer)),
             Ok(End::Done) => return,
@@ -229,7 +343,7 @@ mod tests {
     fn job(base: &str, file_id: Option<&str>, pdf: &std::path::Path) -> Job {
         Job {
             base: Ok(base.into()),
-            key: "sk-test".into(),
+            auth: Auth::Key("sk-test".into()),
             model: "m".into(),
             pdf: pdf.into(),
             title: "T".into(),

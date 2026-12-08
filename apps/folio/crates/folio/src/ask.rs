@@ -539,7 +539,7 @@ impl FolioApp {
         }
         let job = session::Job {
             base: net::base(),
-            key,
+            auth: session::Auth::Key(key),
             model: self.ai.model.clone(),
             pdf: v.path.clone(),
             title: v.title.to_string(),
@@ -586,6 +586,7 @@ impl FolioApp {
                     self.remember_setting(&format!("{SET_FILE}{d}"), format!("{id}|{exp}|{tag}"));
                 }
             }
+            Update::Models(_) => {}
             Update::Sending(sent) => {
                 t.state = State::Waiting("Thinking…");
                 t.note = match sent {
@@ -686,7 +687,7 @@ impl FolioApp {
                 .background_executor()
                 .spawn(async move {
                     let store = store.unwrap_or_else(|| Arc::new(secrets::open(&dir)));
-                    let r = store.unlock();
+                    let r = store.unlock(secrets::OPENAI_KEY);
                     (store, r)
                 })
                 .await;

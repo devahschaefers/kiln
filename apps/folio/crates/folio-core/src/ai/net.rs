@@ -35,6 +35,15 @@ pub fn base() -> Result<String, String> {
     decide(get("FOLIO_OPENAI_BASE").as_deref(), get("FOLIO_LIVE").as_deref() == Some("1"), testing(&vars))
 }
 
+/// Where Sign in with ChatGPT goes (its issuer), by the same rule as [`base`]: auth.openai.com
+/// from a reader's own launch or with `FOLIO_LIVE=1`, a development server on this machine
+/// (`FOLIO_AUTH_BASE`), or nowhere (why, in words)
+pub fn auth_issuer() -> Result<String, String> {
+    let vars = folio_vars();
+    let get = |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    decide_for("FOLIO_AUTH_BASE", super::auth::ISSUER, get("FOLIO_AUTH_BASE").as_deref(), get("FOLIO_LIVE").as_deref() == Some("1"), testing(&vars))
+}
+
 /// The FOLIO_ variables, read without assuming the environment is UTF-8 (`std::env::vars`
 /// panics on a variable that isn't, VERIFY-M4b N-1): a name or value that isn't is kept lossily
 /// (it still counts as set)
@@ -63,13 +72,18 @@ fn testing(vars: &[(String, String)]) -> bool {
 /// elsewhere), and a rejected one sends nothing rather than falling back to OpenAI; OpenAI
 /// itself only outside tests, or when `live` (FOLIO_LIVE=1) says so
 pub fn decide(dev_base: Option<&str>, live: bool, testing: bool) -> Result<String, String> {
+    decide_for("FOLIO_OPENAI_BASE", OPENAI, dev_base, live, testing)
+}
+
+/// [`decide`] for the setting `var` and the real address `real`
+pub fn decide_for(var: &str, real: &str, dev_base: Option<&str>, live: bool, testing: bool) -> Result<String, String> {
     if let Some(b) = dev_base {
-        return loopback(b).map(|()| b.trim_end_matches('/').to_string()).map_err(|why| format!("FOLIO_OPENAI_BASE isn't allowed ({why}), so nothing was sent."));
+        return loopback(b).map(|()| b.trim_end_matches('/').to_string()).map_err(|why| format!("{var} isn't allowed ({why}), so nothing was sent."));
     }
     if testing && !live {
-        return Err("This is a test or development run (FOLIO_ settings are set). Set FOLIO_LIVE=1 to reach OpenAI, or FOLIO_OPENAI_BASE for a local server.".into());
+        return Err(format!("This is a test or development run (FOLIO_ settings are set). Set FOLIO_LIVE=1 to reach OpenAI, or {var} for a local server."));
     }
-    Ok(OPENAI.to_string())
+    Ok(real.to_string())
 }
 
 /// Ok for `http://` to this machine and nothing else
@@ -283,6 +297,22 @@ impl Api {
         Err(openai::classify(status, &b, retry))
     }
 
+    /// A ChatGPT account's models (`GET /models` with its access token): the listed ones, as
+    /// (slug, display name)
+    pub fn plan_models(&self) -> Result<Vec<(String, String)>, AskError> {
+        let url = self.url("models")?;
+        let res = self.agent().get(&url).header("Authorization", &self.auth()).call().map_err(offline)?;
+        let status = res.status().as_u16();
+        log::info!("ask: the account's models at {} -> {status}{}", kiln_net::redact(&url), request_id(&res));
+        let retry = retry_after(&res);
+        let mut b = Vec::new();
+        let _ = res.into_body().into_reader().take(4 << 20).read_to_end(&mut b);
+        if !(200..300).contains(&status) {
+            return Err(openai::classify(status, &b, retry));
+        }
+        openai::plan_models(&b).ok_or_else(|| AskError::Other("OpenAI's list of models made no sense.".into()))
+    }
+
     /// Upload the PDF at `path` for use as model input, streamed from the file (it is never
     /// held in memory whole): its file id and expiry (Unix seconds). `cancel` stops it.
     pub fn upload(&self, path: &Path, filename: &str, cancel: &AtomicBool) -> Result<(String, Option<u64>), AskError> {
@@ -335,7 +365,7 @@ impl Api {
                 .send(&bytes[..])
                 .map_err(offline)?;
             let status = res.status().as_u16();
-            log::info!("ask: {} bytes to {} -> {status}", bytes.len(), kiln_net::redact(&url));
+            log::info!("ask: {} bytes to {} -> {status}{}", bytes.len(), kiln_net::redact(&url), request_id(&res));
             if !(200..300).contains(&status) {
                 let retry = retry_after(&res);
                 let mut b = Vec::new();
@@ -407,6 +437,11 @@ fn offline(e: ureq::Error) -> AskError {
         kiln_net::ErrorKind::Offline | kiln_net::ErrorKind::Timeout | kiln_net::ErrorKind::Tls => AskError::Offline,
         _ => AskError::Other(openai::tidy(&e.to_string())),
     }
+}
+
+/// The request's id, when OpenAI gave one (kept in the log, for diagnosing a refusal)
+fn request_id(res: &ureq::http::Response<ureq::Body>) -> String {
+    res.headers().get("x-request-id").and_then(|v| v.to_str().ok()).filter(|v| v.len() < 100 && v.chars().all(|c| c.is_ascii_graphic())).map(|v| format!(" (request {v})")).unwrap_or_default()
 }
 
 fn retry_after(res: &ureq::http::Response<ureq::Body>) -> Option<u64> {
@@ -500,6 +535,11 @@ mod tests {
         assert_eq!(decide(None, true, true), Ok(OPENAI.into()));
         assert!(decide(None, false, true).is_err());
         assert!(testing(&[]), "a unit test is always a test");
+        // Sign in with ChatGPT follows the same rule, with its own setting
+        assert_eq!(decide_for("FOLIO_AUTH_BASE", super::super::auth::ISSUER, None, false, false), Ok("https://auth.openai.com".into()));
+        assert!(decide_for("FOLIO_AUTH_BASE", super::super::auth::ISSUER, None, false, true).unwrap_err().contains("FOLIO_AUTH_BASE"));
+        assert!(decide_for("FOLIO_AUTH_BASE", super::super::auth::ISSUER, Some("https://auth.openai.com"), true, false).is_err());
+        assert!(decide_for("FOLIO_AUTH_BASE", super::super::auth::ISSUER, Some("http://127.0.0.1:5/"), false, true) == Ok("http://127.0.0.1:5".into()));
     }
 
     #[test]

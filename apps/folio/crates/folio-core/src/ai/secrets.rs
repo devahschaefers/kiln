@@ -23,13 +23,18 @@ use std::sync::Mutex;
 /// The item's service and account
 pub const SERVICE: &str = "Folio";
 pub const OPENAI_KEY: &str = "openai-api-key";
+/// The ChatGPT sign-in: its registrations and tokens, one JSON record (`auth::Record`)
+pub const CHATGPT: &str = "chatgpt-session";
 
 /// A store and how to describe it to the reader ("the GNOME Keyring", "a sealed file")
 pub struct Store {
     pub store: Box<dyn SecretStore>,
     pub name: String,
-    /// Unlocks the key's item when its keyring is locked (the Secret Service)
-    unlocker: Option<Box<dyn Fn() -> Result<()> + Send + Sync>>,
+    /// A folder of Folio's own beside the store, for the lock held while a ChatGPT sign-in is
+    /// refreshed (none for a store in memory)
+    pub dir: Option<PathBuf>,
+    /// Unlocks an item (by account) when its keyring is locked (the Secret Service)
+    unlocker: Option<Box<dyn Fn(&str) -> Result<()> + Send + Sync>>,
 }
 
 /// What a locked keyring's error says ([`is_locked`])
@@ -46,14 +51,15 @@ pub fn is_locked(e: &Error) -> bool {
 }
 
 impl Store {
-    fn plain(store: Box<dyn SecretStore>, name: impl Into<String>) -> Store {
-        Store { store, name: name.into(), unlocker: None }
+    fn plain(store: Box<dyn SecretStore>, name: impl Into<String>, dir: Option<PathBuf>) -> Store {
+        Store { store, name: name.into(), dir, unlocker: None }
     }
 
-    /// Unlock the keyring holding the key (the desktop asks the reader for its password); Ok
-    /// at once when nothing is locked or the store has no locks. Blocks: off the UI thread.
-    pub fn unlock(&self) -> Result<()> {
-        self.unlocker.as_ref().map_or(Ok(()), |u| u())
+    /// Unlock the keyring holding `account`'s item ([`OPENAI_KEY`], [`CHATGPT`]; the desktop
+    /// asks the reader for its password); Ok at once when nothing is locked or the store has no
+    /// locks. Blocks: off the UI thread.
+    pub fn unlock(&self, account: &str) -> Result<()> {
+        self.unlocker.as_ref().map_or(Ok(()), |u| u(account))
     }
 }
 
@@ -67,12 +73,11 @@ pub fn open(data_dir: &Path) -> Store {
     // A development run (FOLIO_ settings, no FOLIO_LIVE=1) never reads or writes the reader's
     // own keyring or sealed file: it keeps a key in memory for the run (VERIFY-M4b N-2)
     if super::net::dev_run() {
-        return Store::plain(Box::new(MemoryStore::new()), "memory (a development run; FOLIO_LIVE=1 uses the keyring)");
+        return Store::plain(Box::new(MemoryStore::new()), "memory (a development run; FOLIO_LIVE=1 uses the keyring)", None);
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = data_dir;
-        return Store::plain(Box::new(kiln_core::secrets::KeychainStore), "the macOS Keychain");
+        return Store::plain(Box::new(kiln_core::secrets::KeychainStore), "the macOS Keychain", Some(data_dir.to_path_buf()));
     }
     #[cfg(target_os = "linux")]
     {
@@ -81,28 +86,33 @@ pub fn open(data_dir: &Path) -> Store {
                 let name = s.name();
                 let s = std::sync::Arc::new(s);
                 let u = s.clone();
-                return Store { store: Box::new(s), name, unlocker: Some(Box::new(move || u.unlock_item(SERVICE, OPENAI_KEY))) };
+                return Store { store: Box::new(s), name, dir: Some(data_dir.to_path_buf()), unlocker: Some(Box::new(move |account| u.unlock_item(SERVICE, account))) };
             }
             Err(e) => log::info!("secrets: no Secret Service ({e}); using a sealed file"),
         }
     }
     #[allow(unreachable_code)]
-    Store::plain(Box::new(SealedFile::new(data_dir.join("secrets"))), "a sealed file in Folio's data folder")
+    Store::plain(Box::new(SealedFile::new(data_dir.join("secrets"))), "a sealed file in Folio's data folder", Some(data_dir.join("secrets")))
+}
+
+/// A store in memory (tests), with `dir` for its lock files
+pub fn memory(dir: Option<PathBuf>) -> Store {
+    Store::plain(Box::new(MemoryStore::new()), "memory (a test)", dir)
 }
 
 /// The store `FOLIO_SECRETS` names: `memory`, `file:<folder>`, or `slow:<ms>:<store>` (that
 /// store, each call held for `ms`, as a keyring waiting on its own prompt is: script/check-ask)
 fn development(chosen: &str) -> Option<Store> {
     if chosen == "memory" {
-        return Some(Store::plain(Box::new(MemoryStore::new()), "memory (development)"));
+        return Some(Store::plain(Box::new(MemoryStore::new()), "memory (development)", None));
     }
     if let Some(dir) = chosen.strip_prefix("file:") {
-        return Some(Store::plain(Box::new(SealedFile::new(PathBuf::from(dir))), "a sealed file (development)"));
+        return Some(Store::plain(Box::new(SealedFile::new(PathBuf::from(dir))), "a sealed file (development)", Some(PathBuf::from(dir))));
     }
     let (ms, rest) = chosen.strip_prefix("slow:")?.split_once(':')?;
     let inner = development(rest)?;
     let wait = std::time::Duration::from_millis(ms.parse().ok()?);
-    Some(Store::plain(Box::new(Slow { inner: inner.store, wait }), inner.name))
+    Some(Store::plain(Box::new(Slow { inner: inner.store, wait }), inner.name, inner.dir))
 }
 
 /// A store whose every call waits a while first (development: see [`development`])

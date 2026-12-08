@@ -27,6 +27,24 @@ pub fn default_model() -> &'static str {
     MODELS[0].0
 }
 
+/// A ChatGPT account's model catalog (`GET /v1/models` with its access token,
+/// /siwc/token-sharing-open-source/models-and-inference): the models meant for display, in the
+/// server's order, as (slug, display name)
+pub fn plan_models(body: &[u8]) -> Option<Vec<(String, String)>> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let list = v["models"].as_array()?;
+    Some(
+        list.iter()
+            .filter(|m| m["visibility"].as_str() == Some("list"))
+            .filter_map(|m| {
+                let slug = m["slug"].as_str().filter(|s| !s.is_empty())?.to_string();
+                let name = m["display_name"].as_str().filter(|s| !s.is_empty()).map_or_else(|| slug.clone(), str::to_string);
+                Some((slug, name))
+            })
+            .collect(),
+    )
+}
+
 /// A file must be under 50 MB, and so must all the files in a request together
 pub const MAX_FILE: u64 = 50_000_000;
 
@@ -200,6 +218,15 @@ pub enum AskError {
     /// Folio won't call OpenAI from here (a test or script without FOLIO_LIVE=1, or a
     /// development address that isn't this machine)
     NotAllowed(String),
+    /// Signed in with ChatGPT no longer (signed out, disconnected in ChatGPT, or the sign-in ran
+    /// out): sign in again
+    SignedOut,
+    /// Signed in with ChatGPT without allowing Folio to use the plan
+    PlanOff,
+    /// The ChatGPT plan's usage limit (or Folio's own limit in ChatGPT's settings) is reached
+    PlanLimit,
+    /// ChatGPT plan use isn't available for this account, workspace or request (why)
+    PlanUnavailable(String),
     /// Anything else, with OpenAI's message (shortened, keys taken out: [`tidy`])
     Other(String),
 }
@@ -223,6 +250,10 @@ impl AskError {
             AskError::LongAnswer => "The answer was very long",
             AskError::Locked => "The keyring is locked",
             AskError::NotAllowed(_) => "Folio won't call OpenAI from here",
+            AskError::SignedOut => "Sign in to ChatGPT again",
+            AskError::PlanOff => "ChatGPT plan use is off",
+            AskError::PlanLimit => "Your ChatGPT plan\u{2019}s limit is reached",
+            AskError::PlanUnavailable(_) => "ChatGPT plan use isn\u{2019}t available",
             AskError::Other(_) => "Something went wrong",
         }
     }
@@ -255,6 +286,10 @@ impl AskError {
             AskError::LongAnswer => "Folio kept its first part and stopped it there. Ask something narrower for the rest.".into(),
             AskError::Locked => "Folio keeps the OpenAI key in it. Unlock it to ask.".into(),
             AskError::NotAllowed(why) => why.clone(),
+            AskError::SignedOut => "The sign-in has ended (signed out, disconnected in ChatGPT, or unused for 30 days). Your question is still here.".into(),
+            AskError::PlanOff => "You signed in without allowing Folio to use your ChatGPT plan. Allow it in Settings, or use an API key.".into(),
+            AskError::PlanLimit => "Try again later, or use an API key instead. ChatGPT\u{2019}s usage settings show the limit, which may be your plan\u{2019}s or one set for Folio.".into(),
+            AskError::PlanUnavailable(why) => why.clone(),
             AskError::Other(m) if m.is_empty() => "OpenAI gave no reason.".into(),
             AskError::Other(m) => m.clone(),
         }
@@ -262,7 +297,12 @@ impl AskError {
 
     /// Settings is where to fix it
     pub fn wants_settings(&self) -> bool {
-        matches!(self, AskError::NoKey | AskError::BadKey | AskError::Model(_))
+        matches!(self, AskError::NoKey | AskError::BadKey | AskError::Model(_) | AskError::PlanOff)
+    }
+
+    /// ChatGPT's usage settings are where to look (Manage usage)
+    pub fn wants_usage(&self) -> bool {
+        matches!(self, AskError::PlanLimit)
     }
 }
 
@@ -278,6 +318,19 @@ fn from_code(code: &str, message: &str, retry_after: Option<u64>) -> AskError {
         "unsupported_country_region_territory" => AskError::Region,
         "context_length_exceeded" => AskError::ContextTooLong,
         "file_too_large" | "request_too_large" => AskError::TooLarge,
+        // ChatGPT plan usage (/siwc/token-sharing-open-source/errors-and-recovery)
+        "subscription_sharing_usage_limit_exceeded" => AskError::PlanLimit,
+        "subscription_sharing_user_not_eligible" => {
+            AskError::PlanUnavailable("ChatGPT plan use isn\u{2019}t available for this account or workspace. Use an API key instead.".into())
+        }
+        "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => AskError::Busy { retry_after },
+        "subscription_sharing_invalid_user" => AskError::SignedOut,
+        "chatpass_v2_scope_not_authorized" | "chatpass_v2_invalid_authorization_context" => {
+            AskError::PlanUnavailable("ChatGPT didn\u{2019}t allow this request with your plan. Signing out and in again may help; an API key works too.".into())
+        }
+        "subscription_sharing_unsupported_capability" | "subscription_sharing_route_not_supported" => {
+            AskError::Other(format!("ChatGPT plan use doesn\u{2019}t support this request ({}).", tidy(if message.is_empty() { code } else { message })))
+        }
         _ => AskError::Other(tidy(message)),
     }
 }
@@ -296,7 +349,8 @@ pub fn tidy(message: &str) -> String {
         // Keys and tokens: sk-…, sess-…, Bearer …, and any long unbroken run of key characters
         let bare = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
         let keyish = |w: &str| w.len() >= 24 && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && w.chars().any(|c| c.is_ascii_digit());
-        if bare.starts_with("sk-") || bare.starts_with("sess-") || keyish(bare) {
+        // …and tokens: a JWT (eyJ…), long dotted or not
+        if bare.starts_with("sk-") || bare.starts_with("sess-") || bare.starts_with("eyJ") || keyish(bare) || bare.split('.').any(|p| keyish(p)) {
             out.push_str("[key]");
         } else if let Some(at) = word.find("://") {
             // No user part (kiln_net::redact keeps it), no query
@@ -328,8 +382,19 @@ pub fn classify(status: u16, body: &[u8], retry_after: Option<u64>) -> AskError 
     let code = e["code"].as_str().unwrap_or("");
     let message = e["message"].as_str().unwrap_or("");
     let by_code = from_code(code, message, retry_after);
-    if !matches!(by_code, AskError::Other(_)) {
+    if !matches!(by_code, AskError::Other(_)) || code.starts_with("subscription_sharing_") {
         return by_code;
+    }
+    // ChatGPT plan usage can refuse a request before it starts with only {"detail": "…"}: its
+    // words are diagnostic, not a code
+    if let (Some(detail), false) = (v["detail"].as_str(), e.is_object()) {
+        return match status {
+            401 => AskError::BadKey,
+            403 => AskError::PlanUnavailable(format!("ChatGPT refused the request: {}", tidy(detail))),
+            429 => AskError::RateLimit { retry_after },
+            500..=599 => AskError::Busy { retry_after },
+            _ => AskError::Other(tidy(detail)),
+        };
     }
     let lower = message.to_lowercase();
     match status {
@@ -494,6 +559,36 @@ mod tests {
         }
         assert_eq!(AskError::RateLimit { retry_after: Some(120) }.detail(), "OpenAI asked Folio to slow down. Try again in 2 minutes.");
         assert_eq!(AskError::RateLimit { retry_after: Some(7) }.detail(), "OpenAI asked Folio to slow down. Try again in 7 seconds.");
+    }
+
+    #[test]
+    fn chatgpt_plan_errors_are_said_calmly() {
+        let body = |code: &str, status: u16| classify(status, format!(r#"{{"error":{{"message":"m","code":"{code}","param":"tools"}}}}"#).as_bytes(), None);
+        assert_eq!(body("subscription_sharing_usage_limit_exceeded", 429), AskError::PlanLimit);
+        assert!(matches!(body("subscription_sharing_user_not_eligible", 403), AskError::PlanUnavailable(_)));
+        assert_eq!(body("subscription_sharing_usage_unavailable", 503), AskError::Busy { retry_after: None });
+        assert_eq!(body("subscription_sharing_invalid_user", 401), AskError::SignedOut);
+        assert!(matches!(body("subscription_sharing_unsupported_capability", 400), AskError::Other(m) if m.contains("doesn\u{2019}t support")));
+        // Before a stream opens: {"detail": …}, not the usual error object
+        assert_eq!(classify(401, br#"{"detail":"Could not validate credentials"}"#, None), AskError::BadKey);
+        assert!(matches!(classify(403, br#"{"detail":"Region not permitted"}"#, None), AskError::PlanUnavailable(m) if m.contains("Region not permitted")));
+        assert_eq!(classify(503, br#"{"detail":"Direct routing unavailable"}"#, None), AskError::Busy { retry_after: None });
+        // A limit can also arrive after the stream began
+        assert_eq!(
+            decode(r#"{"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"limit"}}}"#),
+            Event::Failed(AskError::PlanLimit)
+        );
+        assert_eq!(AskError::PlanLimit.title(), "Your ChatGPT plan\u{2019}s limit is reached");
+        assert!(AskError::PlanLimit.wants_usage() && AskError::PlanLimit.detail().contains("API key"));
+        // A JWT in a message never reaches the panel
+        assert_eq!(tidy("token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLWJ5dGVz refused"), "token [key] refused");
+    }
+
+    #[test]
+    fn a_chatgpt_accounts_models_are_its_listed_ones_in_order() {
+        let body = br#"{"models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2 Sol","visibility":"list"},{"slug":"hidden","visibility":"hide"},{"slug":"gpt-6-luna","visibility":"list"}]}"#;
+        assert_eq!(plan_models(body), Some(vec![("gpt-6.2-sol".into(), "GPT-6.2 Sol".into()), ("gpt-6-luna".into(), "gpt-6-luna".into())]));
+        assert_eq!(plan_models(br#"{"data":[]}"#), None);
     }
 
     #[test]
