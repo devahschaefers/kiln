@@ -553,18 +553,22 @@ impl FolioApp {
                             this.ai_connect(window, cx);
                         })
                         .ok();
+                        // What Settings says while it works, each message once, in order
+                        let mut said: Vec<&'static str> = Vec::new();
                         let start = Instant::now();
                         while start.elapsed() < Duration::from_secs(15) {
-                            let busy = this.update(cx, |this, _| this.ai.settings.as_ref().is_some_and(|s| s.busy.is_some())).unwrap_or(false);
-                            if !busy {
-                                break;
+                            let busy = this.update(cx, |this, _| this.ai.settings.as_ref().and_then(|s| s.busy)).ok().flatten();
+                            let Some(busy) = busy else { break };
+                            if said.last() != Some(&busy) {
+                                said.push(busy);
                             }
                             cx.background_executor().timer(Duration::from_millis(20)).await;
                         }
                         this.update(cx, |this, _| {
                             let msg = this.ai.settings.as_ref().and_then(|s| s.msg.clone());
+                            let store = this.ai.store.as_ref().map_or(String::new(), |s| s.name.clone());
                             bench_line(format!(
-                                "{{\"kind\":\"aikey\",\"connected\":{},\"message\":{}}}",
+                                "{{\"kind\":\"aikey\",\"connected\":{},\"message\":{},\"busy\":{said:?},\"store\":{store:?}}}",
                                 this.ai.connected,
                                 msg.map_or("null".into(), |(m, bad)| format!("{{\"text\":{m:?},\"problem\":{bad}}}"))
                             ));
@@ -640,7 +644,8 @@ impl FolioApp {
                     }),
                     "pill" => this.update(cx, |this, cx| {
                         let shows = this.ask_pill(cx).is_some();
-                        bench_line(format!("{{\"kind\":\"pill\",\"visible\":{shows}}}"));
+                        let form = this.pill_place().filter(|_| shows).map_or("null".into(), |(_, _, k)| format!("\"{k:?}\""));
+                        bench_line(format!("{{\"kind\":\"pill\",\"visible\":{shows},\"form\":{form}}}"));
                     }),
                     // Real key events: xdotool sends them through the X server (XTEST) to the
                     // focused window, as a keyboard would, so key bindings and text input are

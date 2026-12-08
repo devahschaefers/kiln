@@ -70,8 +70,8 @@ impl FolioApp {
         if key.is_empty() {
             return;
         }
-        if !key.starts_with("sk-") || key.len() < 20 || key.chars().any(char::is_whitespace) {
-            sheet.msg = Some(("That doesn't look like an OpenAI API key: they start with \u{201c}sk-\u{201d}.".into(), true));
+        if let Some(problem) = key_problem(&key) {
+            sheet.msg = Some((problem.into(), true));
             cx.notify();
             return;
         }
@@ -84,10 +84,38 @@ impl FolioApp {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let k = key.clone();
+            let checked = cx.background_executor().spawn(async move { net::Api::new(base, k).check() }).await;
+            // Saving can wait on the keyring's own prompt (its password, or making a first
+            // keyring): after a moment, Settings says so (VERIFY-M4b N-7)
+            let saving = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let refused = matches!(checked, Err(AskError::BadKey | AskError::NotAllowed(_)));
+            if !refused {
+                this.update(cx, |this, cx| {
+                    if let Some(s) = this.ai.settings.as_mut() {
+                        s.busy = Some("Saving the key…");
+                    }
+                    cx.notify();
+                })
+                .ok();
+                let (flag, weak) = (saving.clone(), this.clone());
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                    if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        weak.update(cx, |this, cx| {
+                            if let Some(s) = this.ai.settings.as_mut().filter(|s| s.busy.is_some()) {
+                                s.busy = Some("Waiting for the keyring… It may be asking for its password.");
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
+            }
+            let k = key.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let checked = net::Api::new(base, k.clone()).check();
                     if let Err(e @ (AskError::BadKey | AskError::NotAllowed(_))) = checked {
                         return (store, Err(e));
                     }
@@ -102,6 +130,7 @@ impl FolioApp {
                     (Some(store), saved.and(Ok(checked.err())))
                 })
                 .await;
+            saving.store(false, std::sync::atomic::Ordering::Relaxed);
             this.update_in(cx, |this, window, cx| {
                 let (store, outcome) = result;
                 if store.is_some() {
@@ -113,7 +142,7 @@ impl FolioApp {
                 match outcome {
                     Err(AskError::BadKey) => sheet.msg = Some(("OpenAI didn't accept this key. Check it at platform.openai.com/api-keys.".into(), true)),
                     Err(e @ AskError::NotAllowed(_)) => sheet.msg = Some((e.detail(), true)),
-                    Err(AskError::Locked) => sheet.msg = Some((format!("{name} is locked and stayed locked, so the key wasn't saved. Unlock it and connect again."), true)),
+                    Err(AskError::Locked) => sheet.msg = Some((format!("{} is locked and stayed locked, so the key wasn't saved. Unlock it and connect again.", capital(&name)), true)),
                     Err(e) => sheet.msg = Some((format!("Couldn't keep the key in {name}: {}", e.detail()), true)),
                     Ok(unchecked) => {
                         sheet.key_input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -172,7 +201,7 @@ impl FolioApp {
                     sheet.busy = None;
                     sheet.msg = Some(match result {
                         Ok(()) => (format!("Disconnected. The key was removed from {name}."), false),
-                        Err(None) => (format!("{name} is locked, so the key is still in it. Unlock it and disconnect again."), true),
+                        Err(None) => (format!("{} is locked, so the key is still in it. Unlock it and disconnect again.", capital(&name)), true),
                         Err(Some(e)) => (format!("Couldn't remove the key from {name}, so it is still there: {e}"), true),
                     });
                 }
@@ -407,5 +436,40 @@ impl FolioApp {
                 .child(panel)
                 .into_any_element(),
         )
+    }
+}
+
+/// `s` with its first letter a capital ("the GNOME Keyring is locked" opens a sentence)
+pub fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+/// What is wrong with a pasted key, before asking OpenAI (VERIFY-M4b N-4: one with a space was
+/// told keys start with "sk-")
+pub fn key_problem(key: &str) -> Option<&'static str> {
+    if !key.starts_with("sk-") {
+        Some("That doesn't look like an OpenAI API key: they start with \u{201c}sk-\u{201d}.")
+    } else if key.chars().any(char::is_whitespace) {
+        Some("An OpenAI API key has no spaces in it: check what was pasted.")
+    } else if key.len() < 20 {
+        Some("That key is too short for an OpenAI API key: check that all of it was pasted.")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{capital, key_problem};
+
+    #[test]
+    fn key_messages_say_what_is_wrong_and_store_names_open_sentences() {
+        assert!(key_problem("pk-0123456789abcdefghijkl").unwrap().contains("they start with"));
+        assert!(key_problem("sk-0123456789 abcdefghijkl").unwrap().contains("no spaces"));
+        assert!(key_problem("sk-0123").unwrap().contains("too short"));
+        assert_eq!(key_problem("sk-mock-0123456789abcdefghijklmn"), None);
+        assert_eq!(capital("the GNOME Keyring is locked"), "The GNOME Keyring is locked");
+        assert_eq!(capital(""), "");
     }
 }

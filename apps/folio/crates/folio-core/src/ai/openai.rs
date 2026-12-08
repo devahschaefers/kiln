@@ -248,10 +248,10 @@ impl AskError {
             AskError::Incomplete(r) => format!("OpenAI stopped it ({r})."),
             AskError::ContextTooLong => "The document and this thread are longer than the model takes. Start a new thread, or ask about a shorter passage.".into(),
             AskError::TooSlow { secs, overall: true, .. } => {
-                format!("It was still going after {} minutes, so Folio stopped it. Try again, or ask something narrower.", secs.div_ceil(60))
+                format!("It was still going after {}, so Folio stopped it. Try again, or ask something narrower.", span(*secs))
             }
-            AskError::TooSlow { secs, started: false, .. } => format!("OpenAI sent nothing for {secs} seconds. Try again."),
-            AskError::TooSlow { secs, .. } => format!("OpenAI stopped sending for {secs} seconds. What came is kept; try again for the rest."),
+            AskError::TooSlow { secs, started: false, .. } => format!("OpenAI sent nothing for {}. Try again.", span(*secs)),
+            AskError::TooSlow { secs, .. } => format!("OpenAI stopped sending for {}. What came is kept; try again for the rest.", span(*secs)),
             AskError::LongAnswer => "Folio kept its first part and stopped it there. Ask something narrower for the rest.".into(),
             AskError::Locked => "Folio keeps the OpenAI key in it. Unlock it to ask.".into(),
             AskError::NotAllowed(why) => why.clone(),
@@ -377,9 +377,32 @@ pub fn is_missing_file(status: u16, body: &[u8]) -> bool {
     (status == 400 || status == 404) && text.contains("file") && (text.contains("not found") || text.contains("no such") || text.contains("expired"))
 }
 
+/// A wait, as a reader says it: "1 second", "45 seconds", "1 minute", "2 minutes", "1½ minutes"
+pub fn span(secs: u64) -> String {
+    match secs {
+        1 => "1 second".into(),
+        s if s < 60 => format!("{s} seconds"),
+        s if s < 90 && s % 60 != 0 => format!("{s} seconds"),
+        s if s % 60 == 0 && s / 60 == 1 => "1 minute".into(),
+        s if s % 60 == 0 => format!("{} minutes", s / 60),
+        s if s % 60 == 30 => format!("{}½ minutes", s / 60),
+        s => format!("{} minutes", (s + 30) / 60),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_read_as_a_person_would_say_them() {
+        let said: Vec<String> = [0, 1, 45, 60, 75, 90, 120, 900, 3600].into_iter().map(span).collect();
+        assert_eq!(said, ["0 seconds", "1 second", "45 seconds", "1 minute", "75 seconds", "1½ minutes", "2 minutes", "15 minutes", "60 minutes"]);
+        let overall = AskError::TooSlow { secs: 60, started: true, overall: true }.detail();
+        assert!(overall.starts_with("It was still going after 1 minute,"), "{overall}");
+        let short = AskError::TooSlow { secs: 1, started: false, overall: false }.detail();
+        assert_eq!(short, "OpenAI sent nothing for 1 second. Try again.");
+    }
 
     fn turn(q: &str, a: &str, ctx: bool) -> Turn {
         Turn {
