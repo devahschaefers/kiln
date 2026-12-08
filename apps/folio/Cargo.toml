@@ -8,7 +8,7 @@ default-members = ["crates/folio", "crates/folio-engine", "crates/folio-core"]
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 gpui-kit = "0.9.0"
