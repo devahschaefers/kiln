@@ -3586,6 +3586,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "kiln-ui",
  "libc",
  "log",
 ]
