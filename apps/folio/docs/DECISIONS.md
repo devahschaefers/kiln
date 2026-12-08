@@ -266,8 +266,8 @@ the foot of one column to the head of the next joins too. Ligatures copy as thei
 
 **De-hyphenation where safe.** A soft hyphen always joins. A hyphen at a line's end joins the
 word without a space; it is dropped only when the next letter is lower case and the page
-doesn't write the same pair hyphenated elsewhere ("mis- sion" → "mission", but
-"polarization- sensitive" stays when the page has "polarization-sensitive"). A real compound
+doesn't write the same pair hyphenated elsewhere ("mis- sion" → "mission"; a compound the page
+also writes whole with its hyphen keeps it). A real compound
 split at a line's end and found nowhere else on the page loses its hyphen ("parity-violating"
 → "parityviolating"); that is the price of joining the far more common split words.
 
