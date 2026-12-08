@@ -223,6 +223,9 @@ pub enum AskError {
     /// Signed in with ChatGPT no longer (signed out, disconnected in ChatGPT, or the sign-in ran
     /// out): sign in again
     SignedOut,
+    /// ChatGPT refused the session's tokens even fresh from a refresh, so Folio signed out (and
+    /// `revoked` its access, when ChatGPT confirmed that)
+    Refused { revoked: bool },
     /// Signed in with ChatGPT without allowing Folio to use the plan
     PlanOff,
     /// The ChatGPT plan's usage limit (or Folio's own limit in ChatGPT's settings) is reached
@@ -253,6 +256,7 @@ impl AskError {
             AskError::Locked => "The keyring is locked",
             AskError::NotAllowed(_) => "Folio won't call OpenAI from here",
             AskError::SignedOut => "Sign in to ChatGPT again",
+            AskError::Refused { .. } => "ChatGPT refused this sign-in",
             AskError::PlanOff => "ChatGPT plan use is off",
             AskError::PlanLimit => "Your ChatGPT plan\u{2019}s limit is reached",
             AskError::PlanUnavailable(_) => "ChatGPT plan use isn\u{2019}t available",
@@ -289,6 +293,10 @@ impl AskError {
             AskError::Locked => "Folio keeps the OpenAI key in it. Unlock it to ask.".into(),
             AskError::NotAllowed(why) => why.clone(),
             AskError::SignedOut => "The sign-in ended. Your question is still here.".into(),
+            AskError::Refused { revoked: true } => "Folio signed out and revoked its access. Sign in again to keep asking.".into(),
+            AskError::Refused { revoked: false } => {
+                "Folio signed out, but ChatGPT didn’t confirm the revocation. Sign in again to keep asking, or disconnect Folio in ChatGPT’s settings.".into()
+            }
             AskError::PlanOff => "Allow it in Settings, or use an API key.".into(),
             AskError::PlanLimit => "Try again later, or use an API key.".into(),
             AskError::PlanUnavailable(why) => why.clone(),

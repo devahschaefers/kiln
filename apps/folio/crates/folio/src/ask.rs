@@ -637,13 +637,18 @@ impl FolioApp {
                 self.ai.panel.running = None;
             }
             Update::Failed(e) => {
-                let ended = e == AskError::SignedOut;
+                let ended = matches!(e, AskError::SignedOut | AskError::Refused { .. });
+                let refused = matches!(e, AskError::Refused { .. }).then(|| (e.detail(), e == AskError::Refused { revoked: false }));
                 let off = e == AskError::PlanOff;
                 t.state = State::Failed(e);
                 t.dirty = true;
                 self.ai.panel.running = None;
                 if ended {
                     self.ai_plan_ended(cx);
+                    // Settings says so too, where the reader can act on it
+                    if let Some(said) = refused {
+                        self.ai.chatgpt.msg = Some(said);
+                    }
                 } else if off {
                     self.ai_plan_off(cx);
                 }
@@ -1309,7 +1314,7 @@ impl FolioApp {
         let settings = e.wants_settings();
         let locked = *e == AskError::Locked;
         let usage = e.wants_usage();
-        let signed_out = *e == AskError::SignedOut;
+        let signed_out = matches!(e, AskError::SignedOut | AskError::Refused { .. });
         let key_too = self.ai.connected;
         div()
             .p(zpx(10.))

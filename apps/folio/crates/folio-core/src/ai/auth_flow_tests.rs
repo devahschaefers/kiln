@@ -189,6 +189,46 @@ fn an_unusable_refresh_token_signs_out_but_keeps_the_registration() {
 }
 
 #[test]
+fn a_refusal_folio_cant_read_keeps_the_session() {
+    // 400 without a code Folio knows: not proof the session is over (VERIFY-M5 L-5)
+    let (base, _) = serve(|_, _| (400, r#"{"detail":"x"}"#.into()));
+    let store = Arc::new(secrets::memory(None));
+    signed_in(&store, 10);
+    let a = Account::new(store.clone(), Ok(base));
+    match a.token(None) {
+        Err(AuthError::Other(m)) => assert!(m.contains("wouldn't renew the session (400)"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    let kept = read_record(&store).unwrap().active.expect("still signed in");
+    assert_eq!(kept.refresh_token.as_deref(), Some("rt-1"));
+}
+
+#[test]
+fn a_refresh_lock_that_cant_be_taken_is_an_error_not_a_skipped_lock() {
+    // The lock's path is a directory: Folio retries, then says so, and doesn't refresh
+    // unlocked (VERIFY-M5 L-3)
+    let asked = Arc::new(AtomicUsize::new(0));
+    let n = asked.clone();
+    let (base, _) = serve(move |_, _| {
+        n.fetch_add(1, Ordering::SeqCst);
+        (500, "{}".into())
+    });
+    let dir = tmp("lockdir");
+    std::fs::create_dir_all(dir.join("chatgpt-refresh.lock")).unwrap();
+    let store = Arc::new(secrets::memory(Some(dir)));
+    signed_in(&store, 10);
+    let a = Account::new(store.clone(), Ok(base));
+    let t = std::time::Instant::now();
+    match a.token(None) {
+        Err(AuthError::Other(m)) => assert!(m.starts_with("Folio couldn't take its sign-in lock"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(t.elapsed() >= Duration::from_millis(1000), "retried with backoff ({:?})", t.elapsed());
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "no refresh without the lock");
+    assert!(read_record(&store).unwrap().active.is_some());
+}
+
+#[test]
 fn without_plan_permission_no_token_is_handed_out() {
     let store = Arc::new(secrets::memory(None));
     signed_in(&store, 3000);
@@ -334,17 +374,24 @@ fn a_request_refused_with_the_token_is_retried_once_with_a_fresh_one() {
     assert_eq!(asked.load(Ordering::SeqCst), 2);
     assert_eq!(account.token(None).unwrap(), "at-2");
 
-    // Refused again after the refresh: sign in again (no loop)
-    let (base, _) = serve(move |what, body| match what {
+    // Refused again after the refresh: no loop; Folio signs out properly, revoking the
+    // session and forgetting its tokens, and says so
+    let base_cell: Arc<Mutex<String>> = Arc::default();
+    let b = base_cell.clone();
+    let rotate = rotating(Arc::new(AtomicUsize::new(0)));
+    let (base, seen) = serve(move |what, body| match what {
         "POST /v1/responses" => (401, r#"{"detail":"no"}"#.into()),
-        _ => rotating(Arc::new(AtomicUsize::new(0)))(what, body),
+        "GET /.well-known/openid-configuration" => (200, discovery(&b.lock().unwrap())),
+        "POST /oauth/revoke" => (200, "".into()),
+        _ => rotate(what, body),
     });
+    *base_cell.lock().unwrap() = base.clone();
     let store = Arc::new(secrets::memory(Some(tmp("retry2"))));
     signed_in(&store, 3000);
-    let account = Arc::new(Account::new(store, Ok(base.clone())));
+    let account = Arc::new(Account::new(store.clone(), Ok(base.clone())));
     let job = session::Job {
         base: Ok(format!("{base}/v1")),
-        auth: session::Auth::Plan(account),
+        auth: session::Auth::Plan(account.clone()),
         model: "gpt-plan".into(),
         pdf,
         title: "T".into(),
@@ -355,5 +402,10 @@ fn a_request_refused_with_the_token_is_retried_once_with_a_fresh_one() {
     };
     let mut out = Vec::new();
     session::run(job, &AtomicBool::new(false), |u| out.push(u));
-    assert_eq!(out.last(), Some(&Update::Failed(crate::ai::openai::AskError::SignedOut)));
+    assert_eq!(out.last(), Some(&Update::Failed(crate::ai::openai::AskError::Refused { revoked: true })));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.iter().filter(|(w, _)| w == "POST /v1/responses").count(), 2, "asked twice, no more");
+    assert!(seen.iter().any(|(w, _)| w == "POST /oauth/revoke"), "revoked");
+    assert!(read_record(&store).unwrap().active.is_none(), "the tokens are gone");
+    assert_eq!(account.token(None), Err(AuthError::SignedOut));
 }

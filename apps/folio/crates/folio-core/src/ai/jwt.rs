@@ -43,6 +43,21 @@ pub fn claims_unchecked(token: &str) -> Option<Value> {
 
 /// Check `token` as described above; `now` in Unix seconds. Ok: who it names. Err: why not, in
 /// a few words (never the token).
+/// The token is for this client: `aud` names it, and when `aud` names others too, `azp` says it
+/// was issued to this one (OpenID Connect Core 3.1.3.7, steps 3 to 5); an `azp` present must be it
+fn audience_ok(c: &Value, client: &str) -> bool {
+    let azp = &c["azp"];
+    if !azp.is_null() && azp.as_str() != Some(client) {
+        return false;
+    }
+    match &c["aud"] {
+        Value::String(a) => a == client,
+        Value::Array(a) if a.len() == 1 => a[0].as_str() == Some(client),
+        Value::Array(a) => a.iter().any(|x| x.as_str() == Some(client)) && azp.as_str() == Some(client),
+        _ => false,
+    }
+}
+
 pub fn verify(token: &str, jwks: &Value, issuer: &str, audience: &str, nonce: &str, now: u64) -> Result<Identity, String> {
     let parts: Vec<&str> = token.split('.').collect();
     let [h, p, s] = parts[..] else { return Err("it isn't a signed JWT".into()) };
@@ -76,12 +91,7 @@ pub fn verify(token: &str, jwks: &Value, issuer: &str, audience: &str, nonce: &s
     if c["iss"].as_str() != Some(issuer) {
         return Err("it comes from another issuer".into());
     }
-    let aud_ok = match &c["aud"] {
-        Value::String(a) => a == audience,
-        Value::Array(a) => a.iter().any(|x| x.as_str() == Some(audience)),
-        _ => false,
-    };
-    if !aud_ok {
+    if !audience_ok(&c, audience) {
         return Err("it was issued to another client".into());
     }
     let exp = c["exp"].as_u64().ok_or("it has no expiry")?;
@@ -129,6 +139,19 @@ mod tests {
         // Within the leeway either side
         assert!(verify(GOOD, &jwks(), ISS, "oaiapp_test", "n-123", 1_800_000_000 - 4).is_ok());
         assert!(verify(GOOD, &jwks(), ISS, "oaiapp_test", "n-123", 4_100_000_004).is_ok());
+    }
+
+    #[test]
+    fn the_audience_is_this_client_alone_or_named_by_azp() {
+        use serde_json::json;
+        let ok = |c: Value| audience_ok(&c, "me");
+        assert!(ok(json!({"aud": "me"})));
+        assert!(ok(json!({"aud": ["me"]})));
+        assert!(ok(json!({"aud": ["me", "other"], "azp": "me"})));
+        assert!(!ok(json!({"aud": ["me", "other"]})), "several audiences need azp");
+        assert!(!ok(json!({"aud": ["me", "other"], "azp": "other"})));
+        assert!(!ok(json!({"aud": "me", "azp": "other"})), "an azp present must be this client");
+        assert!(!ok(json!({"aud": "other"})) && !ok(json!({"aud": []})) && !ok(json!({})));
     }
 
     #[test]

@@ -121,6 +121,11 @@ mock revokefail --revoke-status 503
 run revokefail "sharp,settings:ai,signin:another,signinwait,signout:30"
 stop_mock
 
+# Refused even with a fresh token (VERIFY-M5 L-2): Folio signs out properly and says so
+mock refuse
+run refused "sharp,settings:ai,signin:another,signinwait,gotit,closesettings,$SEL,wait:200,ask,$(q '#refuse please'),askwait,signinstate"
+stop_mock
+
 mock guard
 NO_AUTH=1 run nolive "sharp,settings:ai,signin,signinwait:3"
 AUTH_OF() { printf 'http://127.0.0.1@example.com'; }
@@ -257,6 +262,13 @@ aa = auths("another", "authorize")
 check(an[1]["who"] == "second@example.com" and aa[0]["new"] and an[3]["who"] == "second@example.com" and not aa[1]["new"] and aa[1]["login_hint"] == "second@example.com",
       f"another account registers anew; Continue then signs in to it again ({[x['who'] for x in an]})")
 
+rq = lines("refused", "ask")[-1]
+rs = lines("refused", "signin")[-1]
+rr = [r for r in auths("refused", "token") if r.get("grant") == "refresh_token"]
+rk = auths("refused", "revoke")
+check(rq["state"] == "failed: ChatGPT refused this sign-in" and len(asks("refused")) == 2 and len(rr) == 1
+      and rk and rk[0]["ok"] and rs["who"] is None and rs["message"].startswith("Folio signed out and revoked its access"),
+      f"refused again with a fresh token: revoked, signed out, and said ({rs['message']!r})")
 rf = lines("revokefail", "signin")[-1]
 check(rf["who"] is None and rf["problem"] and "didn't confirm" in rf["message"] and len(auths("revokefail", "revoke")) == 4,
       f"a revocation that keeps failing is retried, then said; the session is forgotten anyway ({rf['message'][:70]}…)")

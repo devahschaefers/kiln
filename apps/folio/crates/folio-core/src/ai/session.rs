@@ -10,7 +10,7 @@
 //! `previous_response_id` (the thread is resent anyway); only the account's listed models. The
 //! access token is refreshed when due, and once more when a request is refused with it.
 
-use super::auth::{Account, AuthError};
+use super::auth::{self, Account, AuthError};
 use super::net::{Api, End, Failure};
 use super::openai::{self, AskError, Doc, Event, Turn};
 use std::path::PathBuf;
@@ -187,7 +187,12 @@ pub fn run_plan(account: &Account, mut job: Job, cancel: &AtomicBool, send: &mut
                     Err(e) => return send(Update::Failed(ask_error(e))),
                 };
             }
-            Err(Failure::Ask(AskError::BadKey)) => return send(Update::Failed(AskError::SignedOut)),
+            // Refused again with a fresh token: the session is no good. End it properly (revoke,
+            // forget the tokens) rather than leave tokens that will only be refused
+            Err(Failure::Ask(AskError::BadKey)) => {
+                let revoked = matches!(account.end(&auth::backoff), Ok(auth::SignedOut::Revoked));
+                return send(Update::Failed(AskError::Refused { revoked }));
+            }
             Err(Failure::Ask(AskError::TooLarge | AskError::ContextTooLong)) if !matches!(doc, Doc::Text { .. }) && !job.pages.is_empty() => {
                 send(Update::Sending(Sent::TextTooLong));
                 doc = text();

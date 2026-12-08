@@ -493,8 +493,12 @@ fn refresh(http: &Http, issuer: &str, client_id: &str, refresh_token: &str) -> R
     } else if status >= 500 {
         Err(RefreshFailed::Other(AuthError::Busy))
     } else if status == 400 || status == 401 {
-        // A refusal without a known code still means this refresh token won't do
-        Err(RefreshFailed::Unusable)
+        // A refusal Folio can't read isn't proof the session is over: the tokens stay, and the
+        // next request tries again
+        Err(RefreshFailed::Other(AuthError::Other(format!(
+            "ChatGPT's sign-in wouldn't renew the session ({}). Try again later, or sign out and in again.",
+            if code.is_empty() { status.to_string() } else { code }
+        ))))
     } else {
         Err(RefreshFailed::Other(AuthError::Other(format!("ChatGPT's sign-in answered {status}"))))
     }
@@ -725,7 +729,7 @@ impl Account {
         }
         // A refresh may be due: take the cross-process lock, and read the record again under
         // it (another process may have rotated the tokens already)
-        let _held = self.lock();
+        let _held = self.lock(&backoff_lock)?;
         let mut record = read_record(&self.store)?;
         let Some(mut c) = record.active.clone() else {
             *cur = None;
@@ -758,9 +762,8 @@ impl Account {
                 if let Some(s) = t.scope {
                     c.scopes = s;
                 }
-                if let Some(id) = t.id_token {
-                    c.id_token = id;
-                }
+                // A refresh's ID token isn't checked (no nonce to check it against), so the one
+                // checked at sign-in stays: it is only ever a hint to the next sign-in
                 c.saved_at = now;
                 record.active = Some(c.clone());
                 if let Err(e) = write_record(&self.store, &record) {
@@ -794,14 +797,45 @@ impl Account {
         }
     }
 
-    fn lock(&self) -> Option<std::fs::File> {
-        let path = self.lock_file.as_ref()?;
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    /// End the session: revoke it with ChatGPT and forget its tokens here ([`sign_out`]), under
+    /// the refresh lock so no refresh races it. Blocks: off the UI thread.
+    pub fn end(&self, pause: &dyn Fn(u32)) -> Result<SignedOut, AuthError> {
+        let mut cur = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        let _held = self.lock(&backoff_lock)?;
+        let out = sign_out(&self.store, self.issuer.clone(), pause);
+        if out.is_ok() {
+            *cur = None;
         }
-        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
-        f.lock().ok()?;
-        Some(f)
+        log::info!("sign-in: ended the session after a refusal ({out:?})");
+        out
+    }
+
+    /// The cross-process refresh lock (none for a store kept in memory). Two processes that
+    /// refreshed at once would spend the same rotating refresh token, and the loser would be
+    /// signed out, so a lock that can't be taken is retried and then an error, never skipped.
+    fn lock(&self, pause: &dyn Fn(u32)) -> Result<Option<std::fs::File>, AuthError> {
+        let Some(path) = self.lock_file.as_ref() else { return Ok(None) };
+        let take = || -> std::io::Result<std::fs::File> {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+            f.lock()?;
+            Ok(f)
+        };
+        let mut last = None;
+        for attempt in 0..5 {
+            if attempt > 0 {
+                pause(attempt);
+            }
+            match take() {
+                Ok(f) => return Ok(Some(f)),
+                Err(e) => last = Some(e),
+            }
+        }
+        let why = last.map(|e| e.to_string()).unwrap_or_default();
+        log::warn!("sign-in: the refresh lock {} couldn't be taken: {why}", path.display());
+        Err(AuthError::Other(format!("Folio couldn't take its sign-in lock ({why}), so it didn't renew the session.")))
     }
 }
 
@@ -857,6 +891,11 @@ fn revoke(issuer: &str, client_id: &str, refresh_token: &str, pause: &dyn Fn(u32
         }
     }
     SignedOut::Unconfirmed(last)
+}
+
+/// The pause between tries for the refresh lock: 80 ms, doubling to 640
+fn backoff_lock(attempt: u32) {
+    std::thread::sleep(Duration::from_millis(80 << (attempt.saturating_sub(1)).min(3)));
 }
 
 /// The pause between revocation tries: half a second, then 1 and 2
