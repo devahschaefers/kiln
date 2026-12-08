@@ -188,7 +188,19 @@ pub enum AskError {
     Region,
     /// The answer stopped early (token limit, content filter)
     Incomplete(String),
-    /// Anything else, with OpenAI's own message
+    /// The document and the thread are more than the model can read at once
+    ContextTooLong,
+    /// No words for `secs` (before the first if `!started`), or the answer ran past the
+    /// overall limit (`overall`)
+    TooSlow { secs: u64, started: bool, overall: bool },
+    /// The answer passed the length Folio shows; what came first is kept
+    LongAnswer,
+    /// The keyring holding the key is locked, and wasn't unlocked
+    Locked,
+    /// Folio won't call OpenAI from here (a test or script without FOLIO_LIVE=1, or a
+    /// development address that isn't this machine)
+    NotAllowed(String),
+    /// Anything else, with OpenAI's message (shortened, keys taken out: [`tidy`])
     Other(String),
 }
 
@@ -206,6 +218,11 @@ impl AskError {
             AskError::Busy { .. } => "OpenAI is busy",
             AskError::Region => "OpenAI isn't available here",
             AskError::Incomplete(_) => "The answer stopped early",
+            AskError::ContextTooLong => "Too much for the model to read at once",
+            AskError::TooSlow { .. } => "The answer took too long",
+            AskError::LongAnswer => "The answer was very long",
+            AskError::Locked => "The keyring is locked",
+            AskError::NotAllowed(_) => "Folio won't call OpenAI from here",
             AskError::Other(_) => "Something went wrong",
         }
     }
@@ -229,6 +246,15 @@ impl AskError {
             AskError::Incomplete(r) if r == "max_output_tokens" => "It reached the length limit. Ask a narrower question.".into(),
             AskError::Incomplete(r) if r == "content_filter" => "OpenAI's content filter stopped it.".into(),
             AskError::Incomplete(r) => format!("OpenAI stopped it ({r})."),
+            AskError::ContextTooLong => "The document and this thread are longer than the model takes. Start a new thread, or ask about a shorter passage.".into(),
+            AskError::TooSlow { secs, overall: true, .. } => {
+                format!("It was still going after {} minutes, so Folio stopped it. Try again, or ask something narrower.", secs.div_ceil(60))
+            }
+            AskError::TooSlow { secs, started: false, .. } => format!("OpenAI sent nothing for {secs} seconds. Try again."),
+            AskError::TooSlow { secs, .. } => format!("OpenAI stopped sending for {secs} seconds. What came is kept; try again for the rest."),
+            AskError::LongAnswer => "Folio kept its first part and stopped it there. Ask something narrower for the rest.".into(),
+            AskError::Locked => "Folio keeps the OpenAI key in it. Unlock it to ask.".into(),
+            AskError::NotAllowed(why) => why.clone(),
             AskError::Other(m) if m.is_empty() => "OpenAI gave no reason.".into(),
             AskError::Other(m) => m.clone(),
         }
@@ -248,11 +274,51 @@ fn from_code(code: &str, message: &str, retry_after: Option<u64>) -> AskError {
         c if c.ends_with("spend_limit_exceeded") => AskError::Quota,
         "rate_limit_exceeded" | "slow_down" => AskError::RateLimit { retry_after },
         "server_is_overloaded" | "server_error" => AskError::Busy { retry_after },
-        "model_not_found" => AskError::Model(message.split('`').nth(1).unwrap_or("this model").to_string()),
+        "model_not_found" => AskError::Model(tidy(message.split('`').nth(1).unwrap_or("this model"))),
         "unsupported_country_region_territory" => AskError::Region,
-        "context_length_exceeded" | "file_too_large" | "request_too_large" => AskError::TooLarge,
-        _ => AskError::Other(message.to_string()),
+        "context_length_exceeded" => AskError::ContextTooLong,
+        "file_too_large" | "request_too_large" => AskError::TooLarge,
+        _ => AskError::Other(tidy(message)),
     }
+}
+
+/// OpenAI's own words, fit to show: anything that looks like a key taken out (an error can
+/// quote the key it refused, or a request's contents), URLs redacted, its first sentence or so
+/// only (VERIFY-M4 L-2)
+pub fn tidy(message: &str) -> String {
+    const MAX: usize = 160;
+    let flat = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::with_capacity(flat.len());
+    for word in flat.split(' ') {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        // Keys and tokens: sk-…, sess-…, Bearer …, and any long unbroken run of key characters
+        let bare = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let keyish = |w: &str| w.len() >= 24 && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && w.chars().any(|c| c.is_ascii_digit());
+        if bare.starts_with("sk-") || bare.starts_with("sess-") || keyish(bare) {
+            out.push_str("[key]");
+        } else if let Some(at) = word.find("://") {
+            // No user part (kiln_net::redact keeps it), no query
+            let rest = &word[at + 3..];
+            let host_end = rest.find('/').unwrap_or(rest.len());
+            let url = match rest[..host_end].rfind('@') {
+                Some(u) => format!("{}{}", &word[..at + 3], &rest[u + 1..]),
+                None => word.to_string(),
+            };
+            out.push_str(&kiln_net::redact(&url));
+        } else {
+            out.push_str(word);
+        }
+    }
+    let out = out.replace("Bearer [key]", "[key]");
+    if out.chars().count() <= MAX {
+        return out;
+    }
+    // At a sentence's end when there is one early enough, else at a word
+    let cut: String = out.chars().take(MAX).collect();
+    let end = cut.rfind(". ").map(|i| i + 1).filter(|&i| i > 40).or_else(|| cut.rfind(' ')).unwrap_or(cut.len());
+    format!("{}…", cut[..end].trim_end_matches([',', ';', ':', ' ']))
 }
 
 /// An HTTP error response as an [`AskError`]
@@ -271,19 +337,21 @@ pub fn classify(status: u16, body: &[u8], retry_after: Option<u64>) -> AskError 
         403 if lower.contains("country") || lower.contains("region") => AskError::Region,
         404 if lower.contains("model") => from_code("model_not_found", message, None),
         413 => AskError::TooLarge,
+        400 if lower.contains("context") && (lower.contains("too long") || lower.contains("exceed") || lower.contains("maximum")) => AskError::ContextTooLong,
         400 if lower.contains("too large") || lower.contains("too long") || (lower.contains("exceeds") && lower.contains("file")) => AskError::TooLarge,
         429 => AskError::RateLimit { retry_after },
         500..=599 => AskError::Busy { retry_after },
         _ if message.is_empty() => AskError::Other(format!("OpenAI answered {status}.")),
-        _ => AskError::Other(message.to_string()),
+        _ => AskError::Other(tidy(message)),
     }
 }
 
-/// A `multipart/form-data` body uploading `pdf` for use as model input, expiring after
+/// The parts of a `multipart/form-data` body around a PDF uploaded for use as model input
+/// (what goes before its bytes, what after), expiring after
 /// [`FILE_TTL_SECS`]
-pub fn upload_body(boundary: &str, filename: &str, pdf: &[u8]) -> Vec<u8> {
+pub fn upload_parts(boundary: &str, filename: &str) -> (Vec<u8>, Vec<u8>) {
     let name: String = filename.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
-    let mut b = Vec::with_capacity(pdf.len() + 1024);
+    let mut b = Vec::with_capacity(1024);
     let field = |b: &mut Vec<u8>, k: &str, v: &str| {
         b.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
     };
@@ -293,9 +361,7 @@ pub fn upload_body(boundary: &str, filename: &str, pdf: &[u8]) -> Vec<u8> {
     b.extend_from_slice(
         format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/pdf\r\n\r\n").as_bytes(),
     );
-    b.extend_from_slice(pdf);
-    b.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    b
+    (b, format!("\r\n--{boundary}--\r\n").into_bytes())
 }
 
 /// An uploaded file's id and when it expires (Unix seconds), from the upload's response
@@ -395,7 +461,8 @@ mod tests {
         assert_eq!(classify(404, &body("model_not_found", "The model `gpt-9` does not exist"), None), AskError::Model("gpt-9".into()));
         assert_eq!(classify(403, &body("unsupported_country_region_territory", "Country, region, or territory not supported"), None), AskError::Region);
         assert_eq!(classify(413, b"", None), AskError::TooLarge);
-        assert_eq!(classify(400, &body("context_length_exceeded", "too long"), None), AskError::TooLarge);
+        assert_eq!(classify(400, &body("context_length_exceeded", "too long"), None), AskError::ContextTooLong);
+        assert_eq!(classify(400, &body("", "This model's maximum context length is 400000 tokens."), None), AskError::ContextTooLong);
         assert_eq!(classify(400, &body("invalid_value", "Bad thing"), None), AskError::Other("Bad thing".into()));
         assert_eq!(classify(418, b"", None), AskError::Other("OpenAI answered 418.".into()));
         // Every error says what to do
@@ -408,7 +475,9 @@ mod tests {
 
     #[test]
     fn the_upload_is_multipart_with_its_purpose_expiry_and_a_safe_name() {
-        let b = upload_body("XyZ", "Ann\"ual\r\nreport.pdf", b"%PDF-1.7 bytes");
+        let (mut b, tail) = upload_parts("XyZ", "Ann\"ual\r\nreport.pdf");
+        b.extend_from_slice(b"%PDF-1.7 bytes");
+        b.extend_from_slice(&tail);
         let s = String::from_utf8_lossy(&b);
         assert!(s.starts_with("--XyZ\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\nuser_data\r\n"), "{s}");
         assert!(s.contains("name=\"expires_after[seconds]\"\r\n\r\n2592000\r\n"));
@@ -417,5 +486,23 @@ mod tests {
         assert_eq!(parse_upload(br#"{"error":{}}"#), None);
         assert!(is_missing_file(404, br#"{"error":{"message":"No such File object: file-1"}}"#));
         assert!(!is_missing_file(401, b"file not found"));
+    }
+
+    /// VERIFY-M4 L-2: OpenAI's words never carry a key or a request's contents to the panel
+    #[test]
+    fn openai_messages_are_tidied() {
+        let m = tidy("Bad key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX in message");
+        assert_eq!(m, "Bad key [key] in message");
+        assert_eq!(tidy("Authorization: Bearer abcdefghij0123456789abcdefgh was refused"), "Authorization: [key] was refused");
+        let long = format!("Invalid input. It was: {}", "lorem ipsum dolor ".repeat(40));
+        let t = tidy(&long);
+        assert!(t.chars().count() <= 161 && t.ends_with('…'), "{t}");
+        let quoted = format!("The request was refused because one of its values is not valid here. You sent: {}", "x ".repeat(100));
+        assert_eq!(tidy(&quoted), "The request was refused because one of its values is not valid here.…");
+        let t = tidy("See https://u:pw@example.com/x?key=1 for help");
+        assert!(t.starts_with("See https://example.com/x") && !t.contains("pw") && !t.contains("key=1"), "{t}");
+        let body = |code: &str, msg: &str| format!(r#"{{"error":{{"message":"{msg}","code":"{code}"}}}}"#).into_bytes();
+        assert!(matches!(classify(400, &body("weird", "Bad key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX"), None), AskError::Other(m) if !m.contains("ABCDEFGH")));
+        assert!(matches!(decode(r#"{"type":"error","code":"x","message":"echo sk-live-0123456789abcdefghij"}"#), Event::Failed(AskError::Other(m)) if m == "echo [key]"));
     }
 }

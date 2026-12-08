@@ -2,12 +2,13 @@
 //!
 //! - macOS: the login Keychain (`kiln_core::secrets::KeychainStore`).
 //! - Linux: the Secret Service (`org.freedesktop.secrets` on the session bus: GNOME Keyring,
-//!   KWallet, KeePassXC), in its default collection, unlocking it (the desktop asks for the
-//!   password) when it is locked. When no Secret Service is running, a sealed file under the
-//!   app's data folder: the value encrypted (ChaCha20-Poly1305) with a key kept in a separate
-//!   file, both readable by the user alone (0600 in a 0700 folder). That keeps the key out of
-//!   plain sight (backups of one file, a grep, a screen share) but not from someone who can act
-//!   as the user; Settings says which store holds it.
+//!   KWallet, KeePassXC), in its default collection. A locked keyring is reported as locked
+//!   ([`is_locked`]), never as "no key", and unlocked only when the reader asks ([`Store::unlock`]:
+//!   the desktop asks for the password).
+//! - When no Secret Service is running, a sealed file under the app's data folder: the value
+//!   encrypted (ChaCha20-Poly1305) with a key derived (HKDF-SHA256) from this machine's id and
+//!   the user's id, salted by a random salt kept in the file (0600 in a 0700 folder). See
+//!   [`SealedFile`] for what that does and doesn't protect against.
 //! - `FOLIO_SECRETS=memory` or `FOLIO_SECRETS=file:<folder>`: development and tests, so they never
 //!   touch the reader's own keyring.
 //!
@@ -26,100 +27,209 @@ pub const OPENAI_KEY: &str = "openai-api-key";
 pub struct Store {
     pub store: Box<dyn SecretStore>,
     pub name: String,
+    /// Unlocks the key's item when its keyring is locked (the Secret Service)
+    unlocker: Option<Box<dyn Fn() -> Result<()> + Send + Sync>>,
+}
+
+/// What a locked keyring's error says ([`is_locked`])
+pub const LOCKED: &str = "the keyring is locked";
+
+/// The error for a locked keyring
+pub fn locked() -> Error {
+    Error::new(ErrorKind::Store, LOCKED)
+}
+
+/// Whether `e` says the keyring is locked (the key may well be there)
+pub fn is_locked(e: &Error) -> bool {
+    e.kind() == ErrorKind::Store && e.to_string() == LOCKED
+}
+
+impl Store {
+    fn plain(store: Box<dyn SecretStore>, name: impl Into<String>) -> Store {
+        Store { store, name: name.into(), unlocker: None }
+    }
+
+    /// Unlock the keyring holding the key (the desktop asks the reader for its password); Ok
+    /// at once when nothing is locked or the store has no locks. Blocks: off the UI thread.
+    pub fn unlock(&self) -> Result<()> {
+        self.unlocker.as_ref().map_or(Ok(()), |u| u())
+    }
 }
 
 /// The store to use. `data_dir` holds the sealed file when there is no Secret Service.
 /// It may block for a moment (connecting to the session bus): call it off the UI thread.
 pub fn open(data_dir: &Path) -> Store {
     match std::env::var("FOLIO_SECRETS").ok().as_deref() {
-        Some("memory") => return Store { store: Box::new(MemoryStore::new()), name: "memory (development)".into() },
-        Some(s) if s.starts_with("file:") => {
-            return Store { store: Box::new(SealedFile::new(PathBuf::from(&s[5..]))), name: "a sealed file (development)".into() };
-        }
+        Some("memory") => return Store::plain(Box::new(MemoryStore::new()), "memory (development)"),
+        Some(s) if s.starts_with("file:") => return Store::plain(Box::new(SealedFile::new(PathBuf::from(&s[5..]))), "a sealed file (development)"),
         _ => {}
     }
     #[cfg(target_os = "macos")]
     {
         let _ = data_dir;
-        return Store { store: Box::new(kiln_core::secrets::KeychainStore), name: "the macOS Keychain".into() };
+        return Store::plain(Box::new(kiln_core::secrets::KeychainStore), "the macOS Keychain");
     }
     #[cfg(target_os = "linux")]
     {
         match secret_service::SecretService::connect() {
             Ok(s) => {
                 let name = s.name();
-                return Store { store: Box::new(s), name };
+                let s = std::sync::Arc::new(s);
+                let u = s.clone();
+                return Store { store: Box::new(s), name, unlocker: Some(Box::new(move || u.unlock_item(SERVICE, OPENAI_KEY))) };
             }
             Err(e) => log::info!("secrets: no Secret Service ({e}); using a sealed file"),
         }
     }
     #[allow(unreachable_code)]
-    Store { store: Box::new(SealedFile::new(data_dir.join("secrets"))), name: "a sealed file in Folio's data folder".into() }
+    Store::plain(Box::new(SealedFile::new(data_dir.join("secrets"))), "a sealed file in Folio's data folder")
 }
 
-/// Secrets sealed in a file, with the key in another (see the module notes)
+/// Secrets sealed in one file, `secrets.sealed`, with a key derived from this machine's id
+/// (`/etc/machine-id`) and the user's id, salted by a random salt kept in the file.
+///
+/// What it protects against: the file read anywhere but here, by anyone but this user (a
+/// backup, a synced or copied folder, a stolen disk image read on another machine, a grep or a
+/// screen share) opens nothing; no second file holds a key beside it. What it doesn't: anyone
+/// who can act as this user on this machine (or who has both the file and the machine's id)
+/// can open it, as they could read any file of the user's. That is the case the Secret Service
+/// exists for; this store is only the fallback when there is none, and Settings names it.
+///
+/// Builds before VERIFY-M4 kept a random key in `secrets.key` beside the file; it is read once,
+/// the values sealed again with the derived key, and deleted.
 pub struct SealedFile {
     dir: PathBuf,
+    /// This machine's and user's ids: what the key is derived from
+    machine: Vec<u8>,
     lock: Mutex<()>,
 }
 
 const NONCE: usize = 12;
 
+/// The salt and the sealed values (name → nonce and ciphertext)
+struct Sealed {
+    salt: Vec<u8>,
+    items: BTreeMap<String, Vec<u8>>,
+}
+
+/// This machine's id and the user's, for [`SealedFile`]
+fn machine_secret() -> Vec<u8> {
+    let id = ["/etc/machine-id", "/var/lib/dbus/machine-id"].iter().find_map(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    #[cfg(unix)]
+    let uid = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata("/proc/self").map(|m| m.uid()).ok()
+    };
+    #[cfg(not(unix))]
+    let uid: Option<u32> = None;
+    let home = std::env::var("HOME").unwrap_or_default();
+    format!("folio-sealed\0{}\0{}\0{home}", id.trim(), uid.map(|u| u.to_string()).unwrap_or_default()).into_bytes()
+}
+
+fn open_with(key: &ring::aead::LessSafeKey, name: &str, sealed: &[u8]) -> Result<Vec<u8>> {
+    use ring::aead::{Aad, Nonce};
+    if sealed.len() < NONCE {
+        return Err(Error::new(ErrorKind::Open, "the sealed value is damaged"));
+    }
+    let (n, c) = sealed.split_at(NONCE);
+    let nonce = Nonce::try_assume_unique_for_key(n).map_err(|_| Error::new(ErrorKind::Open, "bad nonce"))?;
+    let mut c = c.to_vec();
+    let plain = key.open_in_place(nonce, Aad::from(name.as_bytes()), &mut c).map_err(|_| Error::new(ErrorKind::Open, "the sealed value can't be opened"))?;
+    Ok(plain.to_vec())
+}
+
+fn seal_with(key: &ring::aead::LessSafeKey, name: &str, plain: &[u8]) -> Result<Vec<u8>> {
+    use ring::aead::{Aad, Nonce};
+    let mut n = [0u8; NONCE];
+    fill(&mut n)?;
+    let mut c = plain.to_vec();
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(n), Aad::from(name.as_bytes()), &mut c)
+        .map_err(|_| Error::new(ErrorKind::Store, "sealing failed"))?;
+    Ok([n.to_vec(), c].concat())
+}
+
+fn fill(b: &mut [u8]) -> Result<()> {
+    use ring::rand::SecureRandom;
+    ring::rand::SystemRandom::new().fill(b).map_err(|_| Error::new(ErrorKind::NoKey, "no randomness"))
+}
+
 impl SealedFile {
     pub fn new(dir: PathBuf) -> SealedFile {
-        SealedFile { dir, lock: Mutex::new(()) }
+        SealedFile::for_machine(dir, machine_secret())
+    }
+
+    /// As on a machine (and user) with these ids (tests)
+    pub fn for_machine(dir: PathBuf, machine: Vec<u8>) -> SealedFile {
+        SealedFile { dir, machine, lock: Mutex::new(()) }
     }
 
     fn values(&self) -> PathBuf {
         self.dir.join("secrets.sealed")
     }
 
-    fn key_path(&self) -> PathBuf {
+    /// Where builds before VERIFY-M4 kept the sealing key
+    fn old_key_path(&self) -> PathBuf {
         self.dir.join("secrets.key")
     }
 
-    fn key(&self, create: bool) -> Result<Option<ring::aead::LessSafeKey>> {
+    fn key(&self, salt: &[u8]) -> Result<ring::aead::LessSafeKey> {
         use ring::aead::{LessSafeKey, UnboundKey, CHACHA20_POLY1305};
-        let bytes = match std::fs::read(self.key_path()) {
-            Ok(b) if b.len() == 32 => b,
-            Ok(_) => return Err(Error::new(ErrorKind::Open, "the sealing key is damaged")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
-                use ring::rand::SecureRandom;
-                let mut b = vec![0u8; 32];
-                ring::rand::SystemRandom::new().fill(&mut b).map_err(|_| Error::new(ErrorKind::NoKey, "no randomness for a key"))?;
-                write_private(&self.key_path(), &b)?;
-                b
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(Error::platform(ErrorKind::Store, None, e)),
-        };
-        let k = UnboundKey::new(&CHACHA20_POLY1305, &bytes).map_err(|_| Error::new(ErrorKind::NoKey, "bad key"))?;
-        Ok(Some(LessSafeKey::new(k)))
+        use ring::hkdf::{Salt, HKDF_SHA256};
+        let prk = Salt::new(HKDF_SHA256, salt).extract(&self.machine);
+        let okm = prk.expand(&[b"folio sealed secrets v2"], &CHACHA20_POLY1305).map_err(|_| Error::new(ErrorKind::NoKey, "no key"))?;
+        Ok(LessSafeKey::new(UnboundKey::from(okm)))
     }
 
-    /// Name → nonce and ciphertext
-    fn read_all(&self) -> Result<BTreeMap<String, Vec<u8>>> {
+    /// The file's contents; a fresh salt and nothing sealed when there is no file. A file from
+    /// an older build is sealed again here (see the type's notes).
+    fn read(&self) -> Result<Sealed> {
         use base64::Engine as _;
+        let b64 = |v: &serde_json::Value| v.as_str().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
         let text = match std::fs::read_to_string(self.values()) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut salt = vec![0u8; 16];
+                fill(&mut salt)?;
+                return Ok(Sealed { salt, items: BTreeMap::new() });
+            }
             Err(e) => return Err(Error::platform(ErrorKind::Store, None, e)),
         };
         let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| Error::new(ErrorKind::Open, "the sealed file is damaged"))?;
-        let mut out = BTreeMap::new();
-        for (k, v) in v.as_object().into_iter().flatten() {
-            if let Some(b) = v.as_str().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok()) {
-                out.insert(k.clone(), b);
-            }
+        let items = |o: &serde_json::Value| -> BTreeMap<String, Vec<u8>> { o.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), b64(v)?))).collect() };
+        if v["version"].as_u64() == Some(2) {
+            let salt = b64(&v["salt"]).filter(|s| s.len() >= 16).ok_or_else(|| Error::new(ErrorKind::Open, "the sealed file is damaged"))?;
+            return Ok(Sealed { salt, items: items(&v["items"]) });
         }
-        Ok(out)
+        self.migrate(items(&v))
     }
 
-    fn write_all(&self, all: &BTreeMap<String, Vec<u8>>) -> Result<()> {
+    /// Seal an older build's values with the derived key, and delete the old key file
+    fn migrate(&self, old: BTreeMap<String, Vec<u8>>) -> Result<Sealed> {
+        use ring::aead::{LessSafeKey, UnboundKey, CHACHA20_POLY1305};
+        let mut salt = vec![0u8; 16];
+        fill(&mut salt)?;
+        let mut new = Sealed { salt, items: BTreeMap::new() };
+        if !old.is_empty() {
+            let bytes = std::fs::read(self.old_key_path()).map_err(|_| Error::new(ErrorKind::NoKey, "the sealing key is missing"))?;
+            let old_key = UnboundKey::new(&CHACHA20_POLY1305, &bytes).map(LessSafeKey::new).map_err(|_| Error::new(ErrorKind::Open, "the sealing key is damaged"))?;
+            let key = self.key(&new.salt)?;
+            for (name, sealed) in old {
+                let plain = open_with(&old_key, &name, &sealed)?;
+                new.items.insert(name.clone(), seal_with(&key, &name, &plain)?);
+            }
+        }
+        self.write(&new)?;
+        let _ = std::fs::remove_file(self.old_key_path());
+        log::info!("secrets: the sealed file now uses a derived key; the old key file is gone");
+        Ok(new)
+    }
+
+    fn write(&self, s: &Sealed) -> Result<()> {
         use base64::Engine as _;
-        let map: serde_json::Map<String, serde_json::Value> =
-            all.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(v)))).collect();
-        write_private(&self.values(), serde_json::to_string_pretty(&map).unwrap_or_default().as_bytes())
+        let e = |b: &[u8]| serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(b));
+        let items: serde_json::Map<String, serde_json::Value> = s.items.iter().map(|(k, v)| (k.clone(), e(v))).collect();
+        let doc = serde_json::json!({ "version": 2, "salt": e(&s.salt), "items": items });
+        write_private(&self.values(), serde_json::to_string_pretty(&doc).unwrap_or_default().as_bytes())
     }
 }
 
@@ -156,44 +266,29 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 
 impl SecretStore for SealedFile {
     fn get(&self, service: &str, account: &str) -> Result<Option<Vec<u8>>> {
-        use ring::aead::{Aad, Nonce};
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(sealed) = self.read_all()?.remove(&name(service, account)) else { return Ok(None) };
-        let Some(key) = self.key(false)? else { return Err(Error::new(ErrorKind::NoKey, "the sealing key is missing")) };
-        if sealed.len() < NONCE {
-            return Err(Error::new(ErrorKind::Open, "the sealed value is damaged"));
-        }
-        let (n, c) = sealed.split_at(NONCE);
-        let nonce = Nonce::try_assume_unique_for_key(n).map_err(|_| Error::new(ErrorKind::Open, "bad nonce"))?;
-        let mut c = c.to_vec();
-        let aad = name(service, account);
-        let plain = key.open_in_place(nonce, Aad::from(aad.as_bytes()), &mut c).map_err(|_| Error::new(ErrorKind::Open, "the sealed value can't be opened"))?;
-        Ok(Some(plain.to_vec()))
+        let all = self.read()?;
+        let n = name(service, account);
+        let Some(sealed) = all.items.get(&n) else { return Ok(None) };
+        open_with(&self.key(&all.salt)?, &n, sealed).map(Some)
     }
 
     fn set(&self, service: &str, account: &str, secret: &[u8]) -> Result<()> {
-        use ring::aead::{Aad, Nonce};
-        use ring::rand::SecureRandom;
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let key = self.key(true)?.ok_or_else(|| Error::new(ErrorKind::NoKey, "no sealing key"))?;
-        let mut n = [0u8; NONCE];
-        ring::rand::SystemRandom::new().fill(&mut n).map_err(|_| Error::new(ErrorKind::NoKey, "no randomness for a nonce"))?;
-        let mut c = secret.to_vec();
-        let aad = name(service, account);
-        key.seal_in_place_append_tag(Nonce::assume_unique_for_key(n), Aad::from(aad.as_bytes()), &mut c)
-            .map_err(|_| Error::new(ErrorKind::Store, "sealing failed"))?;
-        let mut all = self.read_all().unwrap_or_default();
-        all.insert(aad, [n.to_vec(), c].concat());
-        self.write_all(&all)
+        let mut all = self.read()?;
+        let n = name(service, account);
+        let sealed = seal_with(&self.key(&all.salt)?, &n, secret)?;
+        all.items.insert(n, sealed);
+        self.write(&all)
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<()> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut all = self.read_all()?;
-        if all.remove(&name(service, account)).is_none() {
+        let mut all = self.read()?;
+        if all.items.remove(&name(service, account)).is_none() {
             return Err(Error::new(ErrorKind::NotFound, "no such secret"));
         }
-        self.write_all(&all)
+        self.write(&all)
     }
 }
 
@@ -268,7 +363,7 @@ pub mod secret_service {
             let msg = done.next().ok_or_else(|| Error::new(ErrorKind::Store, "the keyring's prompt went away"))?;
             let (dismissed, result): (bool, OwnedValue) = msg.body().deserialize().map_err(err)?;
             if dismissed {
-                return Err(Error::new(ErrorKind::Store, "the keyring stayed locked"));
+                return Err(super::locked());
             }
             Ok(Some(result))
         }
@@ -284,12 +379,44 @@ pub mod secret_service {
             Ok(())
         }
 
-        fn search(&self, service: &str, account: &str) -> Result<Vec<OwnedObjectPath>> {
+        /// Items for this service and account: (unlocked, locked). Searched by service and
+        /// account alone: GNOME Keyring doesn't match `xdg:schema` on a locked item, and the
+        /// item must be found locked to be reported as locked (VERIFY-M4 M-1).
+        fn search(&self, service: &str, account: &str) -> Result<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)> {
             let svc = self.proxy(PATH, SERVICE_IFACE)?;
-            let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
-                svc.call("SearchItems", &(Self::attributes(service, account),)).map_err(err)?;
+            let lookup = HashMap::from([("service", service.to_string()), ("account", account.to_string())]);
+            svc.call("SearchItems", &(lookup,)).map_err(err)
+        }
+
+        /// Unlock the item for this service and account, if it is locked: the desktop asks for
+        /// the keyring's password. A refusal is [`super::locked`].
+        pub fn unlock_item(&self, service: &str, account: &str) -> Result<()> {
+            let (_, locked) = self.search(service, account)?;
             self.unlock(&locked)?;
-            Ok(unlocked.into_iter().chain(locked).collect())
+            match self.search(service, account)? {
+                (_, l) if !l.is_empty() => Err(super::locked()),
+                _ => Ok(()),
+            }
+        }
+
+        /// Lock the default collection (tests: as after a screen lock or a timeout)
+        pub fn lock_default(&self) -> Result<()> {
+            let svc = self.proxy(PATH, SERVICE_IFACE)?;
+            let path: OwnedObjectPath = svc.call("ReadAlias", &("default",)).map_err(err)?;
+            let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) = svc.call("Lock", &(vec![path],)).map_err(err)?;
+            self.prompt(&prompt)?;
+            Ok(())
+        }
+
+        /// Unlock the default collection with its password, as the desktop's prompt would
+        /// (tests only: GNOME Keyring's own interface, no prompt)
+        pub fn unlock_default_with(&self, password: &str) -> Result<()> {
+            let svc = self.proxy(PATH, SERVICE_IFACE)?;
+            let path: OwnedObjectPath = svc.call("ReadAlias", &("default",)).map_err(err)?;
+            let s: Secret = (self.session.clone(), Vec::new(), password.as_bytes().to_vec(), "text/plain".to_string());
+            let gk = self.proxy(PATH, "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface")?;
+            gk.call_method("UnlockWithMasterPassword", &(path, s)).map_err(err)?;
+            Ok(())
         }
 
         /// The default collection (the login keyring), made if there is none, unlocked
@@ -312,8 +439,10 @@ pub mod secret_service {
     }
 
     impl SecretStore for SecretService {
+        /// A locked item is [`super::locked`], not "no key": unlocking is the reader's call
         fn get(&self, service: &str, account: &str) -> Result<Option<Vec<u8>>> {
-            let Some(item) = self.search(service, account)?.into_iter().next() else { return Ok(None) };
+            let (unlocked, locked) = self.search(service, account)?;
+            let Some(item) = unlocked.into_iter().next() else { return if locked.is_empty() { Ok(None) } else { Err(super::locked()) } };
             let p = self.proxy(item.as_str(), "org.freedesktop.Secret.Item")?;
             let (_, _, value, _): Secret = p.call("GetSecret", &(&self.session,)).map_err(err)?;
             Ok(Some(value))
@@ -333,12 +462,16 @@ pub mod secret_service {
             Ok(())
         }
 
+        /// Not found only when there is truly no item; a locked one is [`super::locked`]
         fn delete(&self, service: &str, account: &str) -> Result<()> {
-            let items = self.search(service, account)?;
-            if items.is_empty() {
+            let (unlocked, locked) = self.search(service, account)?;
+            if !locked.is_empty() {
+                return Err(super::locked());
+            }
+            if unlocked.is_empty() {
                 return Err(Error::new(ErrorKind::NotFound, "no such secret"));
             }
-            for item in items {
+            for item in unlocked {
                 let p = self.proxy(item.as_str(), "org.freedesktop.Secret.Item")?;
                 let prompt: OwnedObjectPath = p.call("Delete", &()).map_err(err)?;
                 self.prompt(&prompt)?;
@@ -368,15 +501,14 @@ mod tests {
         assert_eq!(s.get(SERVICE, OPENAI_KEY).unwrap().as_deref(), Some(&b"sk-test-abcdef123456"[..]));
         // A fresh store over the same folder reads it back
         assert_eq!(SealedFile::new(dir.clone()).get(SERVICE, "other").unwrap().as_deref(), Some(&b"second"[..]));
-        // Nothing in plain text on disk, and only the user can read either file
+        // Nothing in plain text on disk, no key beside it, and only the user can read the file
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the sealed file");
         let sealed = std::fs::read(dir.join("secrets.sealed")).unwrap();
         assert!(!String::from_utf8_lossy(&sealed).contains("sk-test"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            for f in ["secrets.sealed", "secrets.key"] {
-                assert_eq!(std::fs::metadata(dir.join(f)).unwrap().permissions().mode() & 0o777, 0o600, "{f}");
-            }
+            assert_eq!(std::fs::metadata(dir.join("secrets.sealed")).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         }
         // Replacing and deleting
@@ -390,19 +522,43 @@ mod tests {
     }
 
     #[test]
-    fn a_sealed_value_moved_to_another_name_or_key_does_not_open() {
+    fn a_sealed_value_moved_to_another_name_or_machine_does_not_open() {
         let dir = tmp("moved");
-        let s = SealedFile::new(dir.clone());
+        let s = SealedFile::for_machine(dir.clone(), b"machine-1/uid-1000".to_vec());
         s.set(SERVICE, "a", b"secret-a").unwrap();
         // Copy a's sealed bytes under b's name: the name is bound in, so it won't open
-        let mut all = s.read_all().unwrap();
-        let a = all["Folio/a"].clone();
-        all.insert("Folio/b".into(), a);
-        s.write_all(&all).unwrap();
+        let mut all = s.read().unwrap();
+        let a = all.items["Folio/a"].clone();
+        all.items.insert("Folio/b".into(), a);
+        s.write(&all).unwrap();
         assert_eq!(s.get(SERVICE, "b").unwrap_err().kind(), ErrorKind::Open);
-        // A different key opens nothing
-        std::fs::write(dir.join("secrets.key"), [7u8; 32]).unwrap();
-        assert_eq!(s.get(SERVICE, "a").unwrap_err().kind(), ErrorKind::Open);
+        // The folder copied to another machine (or read as another user) opens nothing
+        let elsewhere = SealedFile::for_machine(dir.clone(), b"machine-2/uid-1000".to_vec());
+        assert_eq!(elsewhere.get(SERVICE, "a").unwrap_err().kind(), ErrorKind::Open);
+        let other_user = SealedFile::for_machine(dir.clone(), b"machine-1/uid-1001".to_vec());
+        assert_eq!(other_user.get(SERVICE, "a").unwrap_err().kind(), ErrorKind::Open);
+        assert_eq!(s.get(SERVICE, "a").unwrap().as_deref(), Some(&b"secret-a"[..]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_older_builds_key_file_is_sealed_again_and_deleted() {
+        use base64::Engine as _;
+        use ring::aead::{LessSafeKey, UnboundKey, CHACHA20_POLY1305};
+        let dir = tmp("migrate");
+        std::fs::create_dir_all(&dir).unwrap();
+        // As builds before VERIFY-M4 wrote it: a flat map, with the key in secrets.key
+        let old = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &[9u8; 32]).unwrap());
+        let sealed = seal_with(&old, "Folio/openai-api-key", b"sk-test-old").unwrap();
+        let map = serde_json::json!({ "Folio/openai-api-key": base64::engine::general_purpose::STANDARD.encode(sealed) });
+        std::fs::write(dir.join("secrets.sealed"), map.to_string()).unwrap();
+        std::fs::write(dir.join("secrets.key"), [9u8; 32]).unwrap();
+        let s = SealedFile::for_machine(dir.clone(), b"m".to_vec());
+        assert_eq!(s.get(SERVICE, OPENAI_KEY).unwrap().as_deref(), Some(&b"sk-test-old"[..]));
+        assert!(!dir.join("secrets.key").exists(), "the old key file is gone");
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("secrets.sealed")).unwrap()).unwrap();
+        assert_eq!(v["version"], 2);
+        assert_eq!(SealedFile::for_machine(dir.clone(), b"m".to_vec()).get(SERVICE, OPENAI_KEY).unwrap().as_deref(), Some(&b"sk-test-old"[..]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -424,6 +580,19 @@ mod tests {
         // A second connection sees the same item: it is in the keyring, not in this process
         let s2 = secret_service::SecretService::connect().unwrap();
         assert_eq!(s2.get(SERVICE, &account).unwrap().as_deref(), Some(&b"sk-test-two"[..]));
+
+        // Locked (a screen lock, a timeout): the key is reported locked, not missing, and
+        // Disconnect can't pretend it removed it
+        s.lock_default().unwrap();
+        let e = s.get(SERVICE, &account).unwrap_err();
+        assert!(is_locked(&e), "{e}");
+        assert!(is_locked(&s.delete(SERVICE, &account).unwrap_err()));
+        assert!(s.get(SERVICE, "never-stored").unwrap().is_none(), "an item that isn't there is still just absent");
+        // Unlocked (as the desktop's prompt would): there it is again
+        s.unlock_default_with("throwaway").unwrap();
+        assert_eq!(s.get(SERVICE, &account).unwrap().as_deref(), Some(&b"sk-test-two"[..]));
+        s.unlock_item(SERVICE, &account).unwrap();
+
         s.delete(SERVICE, &account).unwrap();
         assert_eq!(s.get(SERVICE, &account).unwrap(), None);
         assert!(s.delete(SERVICE, &account).unwrap_err().is_not_found());

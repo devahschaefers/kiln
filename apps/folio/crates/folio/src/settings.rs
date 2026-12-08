@@ -77,7 +77,7 @@ impl FolioApp {
         }
         sheet.busy = Some("Checking the key with OpenAI…");
         sheet.msg = None;
-        let base = crate::ask::api_base();
+        let base = net::base();
         let store = self.ai.store.clone();
         let dir = crate::DIRS.data_dir();
         let _ = window;
@@ -87,12 +87,18 @@ impl FolioApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let checked = net::Api::new(&base, k.clone()).check();
-                    if matches!(checked, Err(AskError::BadKey)) {
-                        return (store, Err(AskError::BadKey));
+                    let checked = net::Api::new(base, k.clone()).check();
+                    if let Err(e @ (AskError::BadKey | AskError::NotAllowed(_))) = checked {
+                        return (store, Err(e));
                     }
                     let store = store.unwrap_or_else(|| Arc::new(secrets::open(&dir)));
-                    let saved = store.store.set(secrets::SERVICE, secrets::OPENAI_KEY, k.as_bytes()).map_err(|e| AskError::Other(e.to_string()));
+                    let saved = store.store.set(secrets::SERVICE, secrets::OPENAI_KEY, k.as_bytes()).map_err(|e| {
+                        if secrets::is_locked(&e) {
+                            AskError::Locked
+                        } else {
+                            AskError::Other(e.to_string())
+                        }
+                    });
                     (Some(store), saved.and(Ok(checked.err())))
                 })
                 .await;
@@ -106,6 +112,8 @@ impl FolioApp {
                 sheet.busy = None;
                 match outcome {
                     Err(AskError::BadKey) => sheet.msg = Some(("OpenAI didn't accept this key. Check it at platform.openai.com/api-keys.".into(), true)),
+                    Err(e @ AskError::NotAllowed(_)) => sheet.msg = Some((e.detail(), true)),
+                    Err(AskError::Locked) => sheet.msg = Some((format!("{name} is locked and stayed locked, so the key wasn't saved. Unlock it and connect again."), true)),
                     Err(e) => sheet.msg = Some((format!("Couldn't keep the key in {name}: {}", e.detail()), true)),
                     Ok(unchecked) => {
                         sheet.key_input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -143,11 +151,14 @@ impl FolioApp {
                 .spawn(async move {
                     let store = store.unwrap_or_else(|| Arc::new(secrets::open(&dir)));
                     let r = store.store.delete(secrets::SERVICE, secrets::OPENAI_KEY);
+                    // Gone already is as good as removed; a locked keyring is not (the key is
+                    // still there, VERIFY-M4 M-1)
                     let r = match r {
                         Err(e) if e.is_not_found() => Ok(()),
-                        r => r,
+                        Err(e) if secrets::is_locked(&e) => Err(None),
+                        r => r.map_err(|e| Some(e.to_string())),
                     };
-                    (store, r.map_err(|e| e.to_string()))
+                    (store, r)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -161,7 +172,8 @@ impl FolioApp {
                     sheet.busy = None;
                     sheet.msg = Some(match result {
                         Ok(()) => (format!("Disconnected. The key was removed from {name}."), false),
-                        Err(e) => (format!("Couldn't remove the key from {name}: {e}"), true),
+                        Err(None) => (format!("{name} is locked, so the key is still in it. Unlock it and disconnect again."), true),
+                        Err(Some(e)) => (format!("Couldn't remove the key from {name}, so it is still there: {e}"), true),
                     });
                 }
                 cx.notify();
@@ -330,7 +342,8 @@ impl FolioApp {
                 .child(small(
                     "Only when you ask: the PDF (uploaded once and deleted by OpenAI after 30 days; over 50 MB, the text of the pages around your selection instead), \
                      your selection with the text around it and its page numbers, your question, and the thread's earlier questions and answers. \
-                     OpenAI doesn't keep the answers (Folio asks with storage off)."
+                     Folio asks with storage off, so the answers aren't saved to your OpenAI account; OpenAI may still keep requests for up to 30 days to check for abuse, \
+                     under its API data policy."
                         .into(),
                 ));
         }

@@ -7,11 +7,16 @@
 use super::net::{Api, End, Failure};
 use super::openai::{self, AskError, Doc, Event, Turn};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The longest answer kept (characters): far past any real answer, and short enough that the
+/// panel lays it out without a stall (VERIFY-M4 L-6)
+pub const MAX_ANSWER: usize = 60_000;
 
 /// Everything a question needs (built on the UI thread; nothing is sent until [`run`])
 pub struct Job {
-    pub base: String,
+    /// Where calls go, or why they may not (`net::base`)
+    pub base: Result<String, String>,
     pub key: String,
     pub model: String,
     pub pdf: PathBuf,
@@ -29,8 +34,10 @@ pub struct Job {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sent {
     File,
-    /// Its text, because the file is too large (bytes)
+    /// Its text, because the file is over OpenAI's size limit (bytes)
     TextTooLarge(u64),
+    /// Its text, because the whole document was more than the model can read at once
+    TextTooLong,
     /// Its text, because the upload failed (why, in a few words)
     TextUploadFailed(String),
 }
@@ -47,27 +54,39 @@ pub enum Update {
     Failed(AskError),
 }
 
-fn read_pdf(job: &Job) -> Result<Vec<u8>, AskError> {
-    std::fs::read(&job.pdf).map_err(|e| AskError::Other(format!("Folio couldn't read the PDF again ({e}).")))
-}
-
 /// Answer the last turn of `job`, reporting as it goes
 pub fn run(job: Job, cancel: &AtomicBool, mut send: impl FnMut(Update)) {
-    let api = Api::new(&job.base, job.key.clone());
+    let api = Api::new(job.base.clone(), job.key.clone());
+    run_with(&api, job, cancel, &mut send)
+}
+
+/// [`run`] with a given [`Api`] (tests set its limits)
+pub fn run_with(api: &Api, job: Job, cancel: &AtomicBool, send: &mut dyn FnMut(Update)) {
+    let cancelled = || cancel.load(Ordering::Relaxed);
     let size = std::fs::metadata(&job.pdf).map(|m| m.len()).unwrap_or(0);
     let text = || Doc::Text { pages: job.pages.clone(), of: job.page_count };
     let filename = job.pdf.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "document.pdf".into());
     let upload = |send: &mut dyn FnMut(Update)| -> Result<Doc, Failure> {
         send(Update::Uploading);
-        let bytes = read_pdf(&job)?;
-        match api.upload(&filename, &bytes) {
+        match api.upload(&job.pdf, &filename, cancel) {
             Ok((id, expires)) => {
                 send(Update::Uploaded(id.clone(), expires));
                 send(Update::Sending(Sent::File));
                 Ok(Doc::File { id })
             }
+            // Stopped: the loop below says so
+            Err(_) if cancelled() => Ok(text()),
             // These would fail the question too: say so instead of sending less
-            Err(e @ (AskError::BadKey | AskError::Quota | AskError::Region | AskError::Offline | AskError::RateLimit { .. })) => Err(Failure::Ask(e)),
+            Err(
+                e @ (AskError::BadKey
+                | AskError::Quota
+                | AskError::Region
+                | AskError::Offline
+                | AskError::RateLimit { .. }
+                | AskError::TooSlow { .. }
+                | AskError::NotAllowed(_)
+                | AskError::Locked),
+            ) => Err(Failure::Ask(e)),
             Err(e) => {
                 log::info!("ask: the upload failed ({e:?}); sending the pages' text");
                 send(Update::Sending(Sent::TextUploadFailed(
@@ -92,38 +111,59 @@ pub fn run(job: Job, cancel: &AtomicBool, mut send: impl FnMut(Update)) {
         Doc::File { id: id.clone() }
     } else {
         may_reupload = false;
-        match upload(&mut send) {
+        match upload(send) {
             Ok(d) => d,
             Err(Failure::Ask(e)) => return send(Update::Failed(e)),
             Err(Failure::MissingFile) => text(),
         }
     };
     loop {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        if cancelled() {
             return send(Update::Cancelled);
         }
         let body = openai::request(&job.model, &doc, &job.title, job.page_count, &job.turns);
+        // Characters so far; past MAX_ANSWER the rest is let go
+        let mut chars = 0usize;
+        let mut long = false;
         let result = api.ask(&body, cancel, |e| match e {
-            Event::Delta(d) => send(Update::Delta(d)),
-            Event::Done => send(Update::Done),
-            _ => {}
+            Event::Delta(d) => {
+                let n = d.chars().count();
+                if chars + n > MAX_ANSWER {
+                    let keep: String = d.chars().take(MAX_ANSWER - chars).collect();
+                    if !keep.is_empty() {
+                        send(Update::Delta(keep));
+                    }
+                    long = true;
+                    return false;
+                }
+                chars += n;
+                send(Update::Delta(d));
+                true
+            }
+            Event::Done => {
+                send(Update::Done);
+                true
+            }
+            _ => true,
         });
         match result {
+            Ok(End::Cancelled) if long => return send(Update::Failed(AskError::LongAnswer)),
             Ok(End::Done) => return,
             Ok(End::Cancelled) => return send(Update::Cancelled),
             // A cached copy OpenAI no longer has: upload once more
             Err(Failure::MissingFile) if may_reupload && matches!(doc, Doc::File { .. }) => {
                 may_reupload = false;
-                doc = match upload(&mut send) {
+                doc = match upload(send) {
                     Ok(d) => d,
                     Err(Failure::Ask(e)) => return send(Update::Failed(e)),
                     Err(Failure::MissingFile) => text(),
                 };
             }
             Err(Failure::MissingFile) => return send(Update::Failed(AskError::Other("OpenAI lost the uploaded PDF.".into()))),
-            // The document with its pages' images can be too much for the model: try its text
-            Err(Failure::Ask(AskError::TooLarge)) if !matches!(doc, Doc::Text { .. }) && !job.pages.is_empty() => {
-                send(Update::Sending(Sent::TextTooLarge(size)));
+            // The whole document, with its pages' images, can be more than the model reads at
+            // once: try the text of the pages around the selection
+            Err(Failure::Ask(AskError::TooLarge | AskError::ContextTooLong)) if !matches!(doc, Doc::Text { .. }) && !job.pages.is_empty() => {
+                send(Update::Sending(Sent::TextTooLong));
                 doc = text();
             }
             Err(Failure::Ask(e)) => return send(Update::Failed(e)),
@@ -188,7 +228,7 @@ mod tests {
 
     fn job(base: &str, file_id: Option<&str>, pdf: &std::path::Path) -> Job {
         Job {
-            base: base.into(),
+            base: Ok(base.into()),
             key: "sk-test".into(),
             model: "m".into(),
             pdf: pdf.into(),
@@ -274,5 +314,36 @@ mod tests {
         drop(l);
         let out = run_all(job(&base, Some("file-1"), &pdf()));
         assert_eq!(out.last(), Some(&Update::Failed(AskError::Offline)));
+    }
+
+    #[test]
+    fn an_endless_answer_is_cut_at_the_cap() {
+        let long = "a".repeat(MAX_ANSWER + 10_000);
+        let (base, _) = serve(move |_, _| stream(&["Start ", &long]));
+        let out = run_all(job(&base, Some("file-1"), &pdf()));
+        let text: String = out.iter().filter_map(|u| if let Update::Delta(d) = u { Some(d.as_str()) } else { None }).collect();
+        assert_eq!(text.chars().count(), MAX_ANSWER);
+        assert_eq!(out.last(), Some(&Update::Failed(AskError::LongAnswer)));
+    }
+
+    #[test]
+    fn a_document_too_long_for_the_model_goes_as_its_pages_text() {
+        let (base, seen) = serve(|_, body| {
+            if body.contains("file-1") {
+                (400, r#"{"error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model."}}"#.into(), "application/json")
+            } else {
+                stream(&["ok"])
+            }
+        });
+        let out = run_all(job(&base, Some("file-1"), &pdf()));
+        assert_eq!(out, vec![Update::Sending(Sent::File), Update::Sending(Sent::TextTooLong), Update::Delta("ok".into()), Update::Done]);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_base_that_isnt_allowed_sends_nothing() {
+        let mut j = job("http://unused", None, &pdf());
+        j.base = Err("not here".into());
+        assert_eq!(run_all(j), vec![Update::Uploading, Update::Failed(AskError::NotAllowed("not here".into()))]);
     }
 }

@@ -10,6 +10,7 @@
 
 use crate::app::FolioApp;
 use crate::theme;
+use crate::viewer::Viewer;
 use folio_core::ai::openai::{self, AskError, Context as Passage, Turn};
 use folio_core::ai::session::{self, Sent, Update};
 use folio_core::ai::{cite, math, net, secrets};
@@ -37,6 +38,8 @@ const MAX_SELECTION: usize = 12_000;
 const NEARBY: usize = 1_500;
 const FALLBACK_PAGES: usize = 3;
 const FALLBACK_CHARS: usize = 120_000;
+/// How long a question waits for those pages' text to be read
+const FALLBACK_WAIT_MS: u64 = 3000;
 
 /// The settings keys
 pub const SET_CONNECTED: &str = "ai_connected";
@@ -54,6 +57,8 @@ pub struct Ai {
     /// The key's last characters, to recognise it in Settings
     pub hint: String,
     key: Option<String>,
+    /// The keyring holding the key was locked when Folio last looked
+    pub locked: bool,
     pub store: Option<Arc<secrets::Store>>,
     /// Uploaded copies by document: file id, expiry (Unix s), the key's tag
     files: HashMap<i64, (String, u64, String)>,
@@ -122,6 +127,7 @@ impl Ai {
             disclosed: false,
             hint: String::new(),
             key: None,
+            locked: false,
             store: None,
             files: HashMap::new(),
             panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true },
@@ -207,19 +213,6 @@ impl Ai {
 fn motion_ms(cx: &App) -> u64 {
     use kiln_ui::theme::ThemeExt;
     u64::from(cx.kiln_theme().motion.normal_ms.max(1))
-}
-
-/// The API root: OpenAI's, or in development a local server (`FOLIO_OPENAI_BASE`, loopback
-/// only, so no setting can send a key anywhere else)
-pub fn api_base() -> String {
-    if let Some(b) = kiln_core::env::value("FOLIO_OPENAI_BASE") {
-        let host = b.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("");
-        if b.starts_with("http://") && matches!(host, "127.0.0.1" | "localhost") {
-            return b;
-        }
-        log::warn!("FOLIO_OPENAI_BASE ignored: only a local server may stand in for OpenAI");
-    }
-    openai::DEFAULT_BASE.to_string()
 }
 
 /// What the answer view shows: citations as links, math as Unicode
@@ -381,9 +374,11 @@ impl FolioApp {
                 .await;
             this.update(cx, |this, cx| {
                 this.ai.store = Some(store);
+                this.ai.locked = false;
                 match key {
                     Ok(Some(k)) => this.ai.key = Some(String::from_utf8_lossy(&k).trim().to_string()),
                     Ok(None) => {}
+                    Err(e) if secrets::is_locked(&e) => this.ai.locked = true,
                     Err(e) => log::warn!("ask: couldn't read the key: {e}"),
                 }
                 then(this, cx);
@@ -393,11 +388,108 @@ impl FolioApp {
         .detach();
     }
 
+    /// The pages around the passage (1-based) whose text goes when the file can't
+    fn fallback_range(&self) -> Option<std::ops::RangeInclusive<usize>> {
+        let v = self.viewer.as_ref()?;
+        let (pa, pb) = self.ai.panel.turns.iter().rev().find_map(|t| t.turn.context.as_ref().map(|c| c.pages)).unwrap_or_else(|| {
+            let p = v.current_page() + 1;
+            (p, p)
+        });
+        Some(pa.saturating_sub(FALLBACK_PAGES).max(1)..=(pb + FALLBACK_PAGES).min(v.pages))
+    }
+
+    /// A page's text if it's here: read for the view, or by the search index
+    fn page_text(v: &Viewer, p: usize) -> Option<String> {
+        v.text(p - 1).map(|t| t.text.to_string()).or_else(|| v.index.pages.get(p - 1).cloned().flatten().map(|s| s.to_string()))
+    }
+
+    /// Start answering the last turn: first make sure the text of the pages around the passage
+    /// is at hand (asked of the workers, waited for briefly), so that whenever the file can't go
+    /// whole (over 50 MB, or its upload fails) those pages' text goes, not only the ones that
+    /// happened to be loaded (VERIFY-M4 M-4)
     fn ask_start(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.ai.key.clone() else {
-            return self.ask_failed(AskError::NoKey, cx);
+            let e = if self.ai.locked { AskError::Locked } else { AskError::NoKey };
+            return self.ask_failed(e, cx);
         };
-        let (Some(v), Some(i)) = (self.viewer.as_ref(), self.ai.panel.turns.len().checked_sub(1)) else { return };
+        let Some(range) = self.fallback_range() else { return };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.ai.panel.running = Some(cancel.clone());
+        let missing: Vec<usize> = match self.viewer.as_mut() {
+            Some(v) => {
+                let missing: Vec<usize> = range.clone().filter(|&p| Self::page_text(v, p).is_none()).collect();
+                for &p in &missing {
+                    v.want_text(p - 1);
+                }
+                missing
+            }
+            None => return,
+        };
+        if missing.is_empty() {
+            return self.ask_go(key, cancel, cx);
+        }
+        log::info!("ask: reading pages {missing:?} first");
+        let gen = self.ai.panel.gen;
+        let n = self.ai.panel.turns.len();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let deadline = Instant::now() + Duration::from_millis(FALLBACK_WAIT_MS);
+            loop {
+                cx.background_executor().timer(Duration::from_millis(40)).await;
+                let go = this
+                    .update(cx, |this, cx| {
+                        let ready = this.viewer.as_ref().is_some_and(|v| missing.iter().all(|&p| Self::page_text(v, p).is_some()));
+                        if !ready && Instant::now() < deadline {
+                            // Keep the frames coming: the viewer asks its workers on a frame
+                            cx.notify();
+                            return false;
+                        }
+                        let p = &this.ai.panel;
+                        if p.gen == gen && p.turns.len() == n && !cancel.load(Ordering::Relaxed) {
+                            this.ask_go(key.clone(), cancel.clone(), cx);
+                        }
+                        true
+                    })
+                    .unwrap_or(true);
+                if go {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The thread as sent: a failed turn isn't (its passage goes with the next question), and
+    /// a stopped answer says it was cut short (VERIFY-M4 L-5)
+    fn turns_to_send(&self) -> Vec<Turn> {
+        let all = &self.ai.panel.turns;
+        let mut out: Vec<Turn> = Vec::new();
+        let mut carry = None;
+        for (j, t) in all.iter().enumerate() {
+            let mut turn = t.turn.clone();
+            if j + 1 < all.len() {
+                let kept = !turn.answer.trim().is_empty();
+                match &t.state {
+                    State::Done => {}
+                    State::Stopped | State::Failed(_) if kept => turn.answer.push_str("\n\n[This answer was cut short.]"),
+                    _ => {
+                        carry = turn.context.take().or(carry);
+                        continue;
+                    }
+                }
+            }
+            if turn.context.is_none() {
+                turn.context = carry.take();
+            } else {
+                carry = None;
+            }
+            out.push(turn);
+        }
+        out
+    }
+
+    fn ask_go(&mut self, key: String, cancel: Arc<AtomicBool>, cx: &mut Context<Self>) {
+        let (Some(v), Some(i), Some(range)) = (self.viewer.as_ref(), self.ai.panel.turns.len().checked_sub(1), self.fallback_range()) else { return };
         let tag = net::key_tag(&key);
         let now_s = kiln_core::time::now_ms() / 1000;
         let doc = self.doc_key;
@@ -405,16 +497,10 @@ impl FolioApp {
             .and_then(|d| self.ai.files.get(&d))
             .filter(|(_, exp, t)| *t == tag && (*exp == 0 || *exp > now_s as u64 + 3600))
             .map(|(id, _, _)| id.clone());
-        // Pages around the passage, for when the file can't go whole
-        let (pa, pb) = self.ai.panel.turns.iter().rev().find_map(|t| t.turn.context.as_ref().map(|c| c.pages)).unwrap_or_else(|| {
-            let p = v.current_page() + 1;
-            (p, p)
-        });
         let mut pages = Vec::new();
         let mut total = 0;
-        for p in pa.saturating_sub(FALLBACK_PAGES).max(1)..=(pb + FALLBACK_PAGES).min(v.pages) {
-            let text = v.text(p - 1).map(|t| t.text.to_string()).or_else(|| v.index.pages.get(p - 1).cloned().flatten().map(|s| s.to_string()));
-            if let Some(t) = text {
+        for p in range {
+            if let Some(t) = Self::page_text(v, p) {
                 total += t.len();
                 if total > FALLBACK_CHARS {
                     break;
@@ -423,17 +509,20 @@ impl FolioApp {
             }
         }
         let job = session::Job {
-            base: api_base(),
+            base: net::base(),
             key,
             model: self.ai.model.clone(),
             pdf: v.path.clone(),
             title: v.title.to_string(),
             page_count: v.pages,
-            turns: self.ai.panel.turns.iter().map(|t| t.turn.clone()).collect(),
+            turns: self.turns_to_send(),
             file_id,
             pages,
         };
-        let cancel = Arc::new(AtomicBool::new(false));
+        if crate::dev::requested() {
+            let got: Vec<usize> = job.pages.iter().map(|(p, _)| *p).collect();
+            log::info!("ask: the pages' text at hand: {got:?}");
+        }
         self.ai.panel.running = Some(cancel.clone());
         let gen = self.ai.panel.gen;
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Update>();
@@ -477,6 +566,7 @@ impl FolioApp {
                         bytes as f64 / 1e6
                     )),
                     Sent::TextUploadFailed(why) => Some(format!("The PDF couldn't be sent ({why}), so Folio sent the text of the pages around the selection instead.")),
+                    Sent::TextTooLong => Some("The whole PDF was more than the model reads at once, so Folio sent the text of the pages around the selection instead.".into()),
                 };
             }
             Update::Delta(d) => {
@@ -545,9 +635,48 @@ impl FolioApp {
         if self.ai.running() {
             return;
         }
+        self.ask_retry_any(cx);
+    }
+
+    fn ask_retry_any(&mut self, cx: &mut Context<Self>) {
         let Some(t) = self.ai.panel.turns.pop() else { return };
         self.ai.panel.pending = t.turn.context;
         self.ask(t.turn.question, cx);
+    }
+
+    /// Unlock the keyring (the desktop asks for its password), then ask again
+    pub fn ask_unlock(&mut self, cx: &mut Context<Self>) {
+        let store = self.ai.store.clone();
+        let dir = crate::DIRS.data_dir();
+        if let Some(t) = self.ai.panel.turns.last_mut() {
+            t.state = State::Waiting("Waiting for the keyring…");
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (store, r) = cx
+                .background_executor()
+                .spawn(async move {
+                    let store = store.unwrap_or_else(|| Arc::new(secrets::open(&dir)));
+                    let r = store.unlock();
+                    (store, r)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.ai.store = Some(store);
+                match r {
+                    Ok(()) => {
+                        this.ai.locked = false;
+                        this.ask_retry_any(cx);
+                    }
+                    Err(e) => {
+                        log::info!("ask: the keyring stayed locked ({e})");
+                        this.ask_failed(AskError::Locked, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn ask_copy(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -872,6 +1001,7 @@ impl FolioApp {
 
     fn error_card(&self, e: &AskError, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let settings = e.wants_settings();
+        let locked = *e == AskError::Locked;
         div()
             .p(zpx(10.))
             .rounded(zpx(8.))
@@ -902,6 +1032,7 @@ impl FolioApp {
                         .when(settings, |d| {
                             d.child(kiln_ui::Button::new("ask-err-settings", "Open Settings…").on_click(cx.listener(|this, _, window, cx| this.open_settings(true, window, cx))))
                         })
+                        .when(locked, |d| d.child(kiln_ui::Button::new("ask-unlock", "Unlock…").on_click(cx.listener(|this, _, _, cx| this.ask_unlock(cx)))))
                         .when(!settings, |d| d.child(kiln_ui::Button::new("ask-retry", "Try Again").on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))))),
                 )
             })
