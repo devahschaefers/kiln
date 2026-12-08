@@ -475,6 +475,10 @@ pub struct ContextMenuLook {
     pub width: Slot<f32>,
     /// The least room kept between the menu and the window's edge
     pub margin: Slot<f32>,
+    /// `Set(true)`: the margin grows with the zoom, as the panel does.
+    /// Otherwise it is in window points: the gap to the window's edge belongs
+    /// to the window, so a large zoom doesn't push the menu further in.
+    pub margin_zooms: Slot<bool>,
     /// Laid over the panel's own (`PopoverLook::panel`) text size and colour
     pub text: Slot<f32>,
     pub fg: Slot<Hsla>,
@@ -482,7 +486,8 @@ pub struct ContextMenuLook {
 
 impl ContextMenuLook {
     /// Every field `Inherit`
-    pub const INHERIT: ContextMenuLook = ContextMenuLook { width: Slot::Inherit, margin: Slot::Inherit, text: Slot::Inherit, fg: Slot::Inherit };
+    pub const INHERIT: ContextMenuLook =
+        ContextMenuLook { width: Slot::Inherit, margin: Slot::Inherit, margin_zooms: Slot::Inherit, text: Slot::Inherit, fg: Slot::Inherit };
 
     /// The installed look, with every `Token` resolved
     pub fn resolve(theme: &Theme) -> ContextMenuLook {
@@ -491,6 +496,7 @@ impl ContextMenuLook {
         ContextMenuLook {
             width: l.width.or_token(t.width),
             margin: l.margin.or_token(t.margin),
+            margin_zooms: l.margin_zooms.or_token(t.margin_zooms),
             text: l.text.or_token(t.text),
             fg: l.fg.or_token(t.fg),
         }
@@ -506,11 +512,26 @@ impl ContextMenuLook {
         }
         s.0
     }
+
+    /// The margin from the window's edge, zoomed or in window points
+    fn margin_px(&self) -> Option<Pixels> {
+        let m = self.margin.value()?;
+        Some(match self.margin_zooms.value() {
+            Some(true) => px(m),
+            _ => gpui_kit::px(m),
+        })
+    }
 }
 
 impl Look for ContextMenuLook {
     fn from_tokens(t: &Theme) -> Self {
-        ContextMenuLook { width: Slot::Set(t.space.xl * 9.), margin: Slot::Set(t.space.sm), text: Slot::Inherit, fg: Slot::Inherit }
+        ContextMenuLook {
+            width: Slot::Set(t.space.xl * 9.),
+            margin: Slot::Set(t.space.sm),
+            margin_zooms: Slot::Set(false),
+            text: Slot::Inherit,
+            fg: Slot::Inherit,
+        }
     }
 }
 
@@ -554,8 +575,8 @@ impl RenderOnce for ContextMenu {
             panel.width = look.width.value();
             under(look.style(), panel.base.style());
             let mut anchor = anchored().position(position);
-            if let Some(m) = look.margin.value() {
-                anchor = anchor.snap_to_window_with_margin(px(m));
+            if let Some(m) = look.margin_px() {
+                anchor = anchor.snap_to_window_with_margin(m);
             }
             deferred(anchor.child(panel)).with_priority(priority)
         })
@@ -647,6 +668,22 @@ mod tests {
         let mut style = menu.panel.base.style().clone();
         under(look.style(), &mut style);
         assert_eq!(style.text.color, Some(hsla(0., 0., 1., 1.)), "the call site's colour wins");
+    }
+
+    #[test]
+    fn a_context_menus_margin_is_in_window_points_unless_it_zooms() {
+        let _zoom = crate::zoom::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::zoom::set_zoom(1.5);
+        let t = Theme::dark();
+        assert_eq!(ContextMenuLook::resolve(&t).margin_zooms, Slot::Set(false), "the token: window points");
+        let look = ContextMenuLook { margin: Slot::Set(8.), margin_zooms: Slot::Set(false), ..ContextMenuLook::INHERIT };
+        assert_eq!(look.margin_px(), Some(gpui_kit::px(8.)));
+        let inherit = ContextMenuLook { margin: Slot::Set(8.), ..ContextMenuLook::INHERIT };
+        assert_eq!(inherit.margin_px(), Some(gpui_kit::px(8.)));
+        let zooms = ContextMenuLook { margin: Slot::Set(8.), margin_zooms: Slot::Set(true), ..ContextMenuLook::INHERIT };
+        assert_eq!(zooms.margin_px(), Some(gpui_kit::px(12.)));
+        assert_eq!(ContextMenuLook::INHERIT.margin_px(), None);
+        crate::zoom::set_zoom(1.0);
     }
 
     #[test]

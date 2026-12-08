@@ -357,7 +357,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
     // breathing (the loading ghosts): 1.4 s, between 0.55 and full
     t.set_look(BreatheLook { period_ms: Slot::Set(1400), low: Slot::Set(0.55), high: Slot::Set(1.), easing: Slot::Set(Easing::BounceInOut) });
     // context_menu (a row's or a card's right-click menu), today's values exactly
-    t.set_look(ContextMenuLook { width: Slot::Set(220.), margin: Slot::Set(8.), text: Slot::Set(13.5), fg: Slot::Set(h(BODY)) });
+    t.set_look(ContextMenuLook { width: Slot::Set(220.), margin: Slot::Set(8.), margin_zooms: Slot::Set(true), text: Slot::Set(13.5), fg: Slot::Set(h(BODY)) });
     // The command palette (markify views/palette.rs) and the scrim behind it,
     // today's values exactly
     t.set_look(ModalLook {
