@@ -5,6 +5,8 @@
 //! the steps run in order on the window's foreground executor:
 //!
 //! - `wait:<ms>` sleeps; `scrollbench` runs the benchmark; `quit` quits.
+//! - `zoom:<factor>` sets the interface zoom inside an update of the app, then
+//!   pauses as an app step does.
 //! - Every other step runs inside an update of the app, then the runner
 //!   pauses 150 ms and lets anything the step started loading land
 //!   ([`DevApp::dev_loading`], up to 2 s) before the next one.
@@ -161,6 +163,11 @@ fn apply<T: DevApp>(app: &mut T, config: &DevConfig, action: Action<'_>, window:
                     Err(e) => log::warn!(target: target, "{var} keys: {k}: {e}"),
                 }
             }
+        }
+        // The interface zoom, as ⌘ +/− would set it
+        Action::Zoom(z) => {
+            kiln_ui::zoom::set_zoom(z);
+            cx.notify();
         }
         Action::App(step) => {
             if !app.dev_step(step, window, cx) {

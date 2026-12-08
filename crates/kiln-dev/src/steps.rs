@@ -12,6 +12,8 @@
 //! - `pointer:<x>/<y>`: the pointer rests there (in points) and the window redraws.
 //! - `keys:<keystrokes>`: space-separated keystrokes (`cmd-= down enter`)
 //!   through the real key dispatcher.
+//! - `zoom:<factor>`: set the interface zoom (`kiln_ui::zoom::set_zoom`, snapped
+//!   to a ⌘ +/− step; 100% when `<factor>` isn't a number) and redraw.
 //!
 //! Every other step goes to the app ([`crate::DevApp::dev_step`]) as a [`Step`].
 
@@ -58,6 +60,8 @@ pub enum Action<'a> {
     Pointer(f32, f32),
     /// `keys:<keystrokes>`, split on whitespace (each parsed when dispatched)
     Keys(Vec<&'a str>),
+    /// `zoom:<factor>`: the interface zoom, snapped to a step (a bad number is 1)
+    Zoom(f32),
     /// Anything else: the app's
     App(Step<'a>),
 }
@@ -87,6 +91,7 @@ pub fn action(text: &str) -> Action<'_> {
             Action::Pointer(x.parse().unwrap_or(0.), y.parse().unwrap_or(0.))
         }
         "keys" => Action::Keys(step.arg.split_whitespace().collect()),
+        "zoom" => Action::Zoom(step.arg.parse().unwrap_or(1.0)),
         _ => Action::App(step),
     }
 }
@@ -126,6 +131,10 @@ mod tests {
         assert_eq!(action("pointer:10/20.5"), Action::Pointer(10., 20.5));
         assert_eq!(action("pointer:10"), Action::Pointer(0., 0.));
         assert_eq!(action("keys:cmd-= cmd-=  down"), Action::Keys(vec!["cmd-=", "cmd-=", "down"]));
+        assert_eq!(action("zoom:1.5"), Action::Zoom(1.5));
+        assert_eq!(action("zoom:2"), Action::Zoom(2.));
+        assert_eq!(action("zoom:big"), Action::Zoom(1.));
+        assert_eq!(action("zoom"), Action::Zoom(1.), "not an app step");
     }
 
     #[test]

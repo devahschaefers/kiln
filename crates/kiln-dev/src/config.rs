@@ -10,6 +10,9 @@
 //! - `<P>_SHOT_DELAY_MS=<ms>`: the pause before the shot ([`DevConfig::shot_delay_ms`]).
 //! - `<P>_SIZE=<w>x<h>`: the window's size in points ([`DevConfig::size`]).
 //! - `<P>_BLINK=1`: keep the caret blinking in a dev run ([`DevConfig::still_caret`]).
+//! - `<P>_ZOOM=<factor>`: start at that interface zoom, snapped to a ⌘ +/− step,
+//!   0.5–3 ([`DevConfig::zoom`], [`crate::apply_zoom`]); the step `zoom:<factor>`
+//!   sets it mid-run.
 //!
 //! Log lines go to targets the app names ([`DevConfig::log_targets`]), so an
 //! app's `RUST_LOG=<app>=debug` keeps them.
@@ -89,6 +92,11 @@ impl DevConfig {
         std::env::var(self.var("SIZE")).ok().and_then(|s| parse_size(&s)).unwrap_or(self.size)
     }
 
+    /// `<P>_ZOOM`, when it holds a number
+    pub fn zoom(&self) -> Option<f32> {
+        std::env::var(self.var("ZOOM")).ok().and_then(|z| parse_zoom(&z))
+    }
+
     /// A screenshot run's window floats, so a tiling window manager leaves its size alone
     pub fn window_kind(&self) -> WindowKind {
         if self.shot_requested() {
@@ -103,6 +111,11 @@ impl DevConfig {
 pub fn parse_size(s: &str) -> Option<(f32, f32)> {
     let (w, h) = s.split_once('x')?;
     Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+}
+
+/// A zoom factor (spaces allowed around it)
+pub fn parse_zoom(s: &str) -> Option<f32> {
+    s.trim().parse().ok()
 }
 
 /// What the runner keeps between frames; one per app view that runs steps
@@ -132,6 +145,14 @@ impl DevState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zooms() {
+        assert_eq!(parse_zoom(" 1.5 "), Some(1.5));
+        assert_eq!(parse_zoom("3"), Some(3.));
+        assert_eq!(parse_zoom("big"), None);
+        assert_eq!(parse_zoom(""), None);
+    }
 
     #[test]
     fn sizes() {

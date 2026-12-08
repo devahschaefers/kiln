@@ -7,6 +7,8 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 gpui-kit = "0.9.0"
+# The `zoom:` step and `<P>_ZOOM` set the interface zoom (kiln_ui::zoom)
+kiln-ui = { path = "../kiln-ui" }
 log = "0.4"
 # With `screenshots` only: Window::render_to_image needs GPUI's test-support
 # (the same route the apps took for their own screenshots)
