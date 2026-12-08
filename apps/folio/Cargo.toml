@@ -2,8 +2,8 @@
 # Its own Cargo workspace, like apps/flint and apps/markify; Kiln's shared crates come in by path.
 [workspace]
 resolver = "2"
-members = ["crates/folio", "crates/folio-engine", "crates/folio-core"]
-default-members = ["crates/folio", "crates/folio-engine", "crates/folio-core"]
+members = ["crates/folio", "crates/folio-engine", "crates/folio-core", "crates/folio-math"]
+default-members = ["crates/folio", "crates/folio-engine", "crates/folio-core", "crates/folio-math"]
 
 [workspace.package]
 edition = "2021"

@@ -1,0 +1,13 @@
+[package]
+name = "folio-math"
+description = "TeX math as vector pictures for Folio's answers (RaTeX, a Rust port of KaTeX)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-types = "0.1.16"
+ratex-svg = { version = "0.1.16", default-features = false, features = ["standalone", "embed-fonts"] }
