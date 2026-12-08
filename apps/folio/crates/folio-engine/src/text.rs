@@ -796,7 +796,16 @@ impl PageText {
                 // the measure by a little, and a word that fits by a point or two was still
                 // wrapped, as on images p. 10, "surreal to / the sublime", VERIFY-M4 L-4)
                 let wrapped = line.r[2] + 0.25 * line.band + first_word > right - 0.3 * line.band;
-                let full = level && (line.r[2] >= right - 1.5 * line.band || (wrapped && !last_region_line));
+                // Only a region of three lines or more has a measure to wrap at. Two lines alone
+                // run on only as a wrapped paragraph does, the first within a letter or two of
+                // the region's width: a name over a longer title is a signature, broken by the writer ("Lawrence Friedl / NASA
+                // Earth Science", images p. 10, VERIFY-M4b)
+                let full = level
+                    && if region.len() >= 3 || last_region_line {
+                        line.r[2] >= right - 1.5 * line.band || (wrapped && !last_region_line)
+                    } else {
+                        line.r[2] >= right - line.band
+                    };
                 // The same size of type (a footnote or caption, a little smaller, is apart)
                 // Down past a gap into another region (a footnote, or the text going on below a
                 // figure) only the same size runs on: a footnote can be within a point of the body
@@ -1294,6 +1303,24 @@ mod tests {
         ]);
         assert!(p.text.starts_with("words that wrap at the end of a line because the next one is wide extraordinarily long"), "{}", p.text);
         assert!(p.text.contains("Short line\nand more"), "{}", p.text);
+    }
+
+    #[test]
+    fn two_short_lines_alone_keep_their_break() {
+        // A signature set apart from the text above it: the name and the title under it
+        let p = page(&[
+            ("The end of the foreword, which runs across the page and stops here.", 50., 100.),
+            ("Lawrence Friedl", 360., 200.),
+            ("NASA Earth Science", 360., 214.),
+        ]);
+        assert!(p.text.ends_with("Lawrence Friedl\nNASA Earth Science"), "{:?}", p.text);
+        // Two lines that are a wrapped paragraph still run on
+        let p = page(&[
+            ("The end of the foreword, which runs across the page and stops here.", 50., 100.),
+            ("A short paragraph whose first line wraps", 50., 200.),
+            ("onto a second.", 50., 214.),
+        ]);
+        assert!(p.text.ends_with("first line wraps onto a second."), "{:?}", p.text);
     }
 
     #[test]
