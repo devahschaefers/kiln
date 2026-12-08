@@ -9,6 +9,7 @@ pub mod pdfium;
 pub mod pool;
 pub mod protocol;
 pub mod shm;
+pub mod text;
 pub mod worker;
 
 pub use pool::{Bitmap, Event, Pool, PoolConfig, Sink};
