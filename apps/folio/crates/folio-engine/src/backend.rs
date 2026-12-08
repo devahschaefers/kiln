@@ -2,7 +2,7 @@
 //! another engine (hayro, once it has a text API) can replace it without touching the pool,
 //! the protocol or the app.
 
-use crate::protocol::{OpenError, RenderSpec};
+use crate::protocol::{Link, OpenError, OutlineItem, RenderSpec};
 
 /// Where a render goes: BGRA, `stride` bytes per row
 pub struct Target {
@@ -30,4 +30,8 @@ pub trait PdfDocument {
     /// Draw `spec` into `target` (already the region's size), on white. `cancelled` is polled
     /// while drawing; once it says yes the render stops and returns [`Outcome::Cancelled`].
     fn render(&mut self, spec: &RenderSpec, target: &Target, cancelled: &dyn Fn() -> bool) -> Result<Outcome, String>;
+    /// The outline (bookmarks), depth first, at most `budget` bytes of titles
+    fn outline(&mut self, budget: usize) -> Vec<OutlineItem>;
+    /// The links on `page`
+    fn links(&mut self, page: u32) -> Vec<Link>;
 }

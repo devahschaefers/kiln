@@ -9,14 +9,34 @@ use std::time::Duration;
 /// A three-page PDF: letter with a black box, a landscape page, a small card
 fn tiny_pdf() -> Vec<u8> {
     let content = b"0 0 0 rg 100 100 200 300 re f";
-    let objs: Vec<String> = vec![
+    pdf(vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>".into(),
         format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), std::str::from_utf8(content).unwrap()),
-    ];
+    ])
+}
+
+/// Two 600 x 800 pages: on page 1 a link to page 2 halfway down and a web link along the
+/// bottom; an outline of two entries, the first with a child
+fn linked_pdf() -> Vec<u8> {
+    pdf(vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 7 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [5 0 R 6 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [60 700 300 760] /Dest [4 0 R /XYZ 0 400 0] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [0 0 600 100] /A << /S /URI /URI (https://example.com/x) >> >>".into(),
+        "<< /Type /Outlines /First 8 0 R /Last 9 0 R /Count 2 >>".into(),
+        "<< /Title (Intro) /Parent 7 0 R /Next 9 0 R /Dest [3 0 R /XYZ 0 800 0] /First 10 0 R /Last 10 0 R /Count 1 >>".into(),
+        "<< /Title (Second\n  part) /Parent 7 0 R /Prev 8 0 R /Dest [4 0 R /Fit] >>".into(),
+        "<< /Title (Intro detail) /Parent 8 0 R /Dest [4 0 R /XYZ 0 200 0] >>".into(),
+    ])
+}
+
+fn pdf(objs: Vec<String>) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -212,4 +232,39 @@ fn a_file_whose_name_isnt_utf8_opens() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn the_outline_and_links_come_back_with_their_targets() {
+    use folio_engine::protocol::{Dest, LinkTarget};
+    let mut h = harness!(1);
+    let path = h.file("linked.pdf", &linked_pdf());
+    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into() });
+    h.pool.send(0, &ToWorker::Outline { doc: 1 });
+    h.pool.send(0, &ToWorker::Links { doc: 1, page: 0 });
+    let (mut outline, mut links) = (None, None);
+    while outline.is_none() || links.is_none() {
+        match h.next() {
+            Event::Outline { doc: 1, items, .. } => outline = Some(items),
+            Event::Links { doc: 1, page: 0, links: l, .. } => links = Some(l),
+            Event::OpenFailed { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    let outline: Vec<(u16, String, Option<Dest>)> = outline.unwrap().into_iter().map(|i| (i.level, i.title, i.dest)).collect();
+    assert_eq!(
+        outline,
+        vec![
+            (0, "Intro".into(), Some(Dest { page: 0, y: Some(0.) })),
+            (1, "Intro detail".into(), Some(Dest { page: 1, y: Some(0.75) })),
+            (0, "Second part".into(), Some(Dest { page: 1, y: None })),
+        ]
+    );
+    let links = links.unwrap();
+    assert_eq!(links.len(), 2, "{links:?}");
+    let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
+    assert!(close(links[0].rect, [0.1, 0.05, 0.5, 0.125]), "{:?}", links[0].rect);
+    assert_eq!(links[0].target, LinkTarget::Page(Dest { page: 1, y: Some(0.5) }));
+    assert!(close(links[1].rect, [0., 0.875, 1., 1.]), "{:?}", links[1].rect);
+    assert_eq!(links[1].target, LinkTarget::Uri("https://example.com/x".into()));
 }

@@ -3,7 +3,7 @@
 //! and parallelism comes from several workers.
 
 use crate::backend::{Outcome, PdfBackend, PdfDocument, Target};
-use crate::protocol::{OpenError, Region, RenderSpec};
+use crate::protocol::{Dest, Link, LinkTarget, OpenError, OutlineItem, Region, RenderSpec};
 use pdfium_render::prelude::*;
 use std::path::Path;
 
@@ -91,6 +91,81 @@ impl Doc {
     }
 }
 
+/// Device units per page side for FPDF_PageToDevice (it answers in whole units): page
+/// fractions to 1e-5
+const UNIT: i32 = 100_000;
+const OUTLINE_DEPTH: u16 = 32;
+const OUTLINE_ITEMS: usize = 50_000;
+const PDFACTION_GOTO: u64 = 1;
+const PDFACTION_URI: u64 = 3;
+
+impl Doc {
+    /// A point in page space as fractions of the page (top-left origin, rotation applied)
+    fn to_fraction(&self, page: FPDF_PAGE, x: f64, y: f64) -> (f32, f32) {
+        let (mut dx, mut dy) = (0, 0);
+        unsafe { self.b.FPDF_PageToDevice(page, 0, 0, UNIT, UNIT, 0, x, y, &mut dx, &mut dy) };
+        (dx as f32 / UNIT as f32, dy as f32 / UNIT as f32)
+    }
+
+    fn dest(&self, dest: FPDF_DEST) -> Option<Dest> {
+        if dest.is_null() {
+            return None;
+        }
+        let b = self.b;
+        let page = unsafe { b.FPDFDest_GetDestPageIndex(self.doc, dest) };
+        if page < 0 || page as u32 >= self.pages {
+            return None;
+        }
+        let page = page as u32;
+        let (mut hx, mut hy, mut hz) = (0, 0, 0);
+        let (mut x, mut y, mut z) = (0f32, 0f32, 0f32);
+        let ok = unsafe { b.FPDFDest_GetLocationInPage(dest, &mut hx, &mut hy, &mut hz, &mut x, &mut y, &mut z) };
+        let y = (ok != 0 && hy != 0).then(|| {
+            // Exact if the page is loaded; else as if its box started at 0 and it weren't rotated
+            match self.loaded.iter().find(|(p, _)| *p == page) {
+                Some(&(_, p)) => self.to_fraction(p, f64::from(x), f64::from(y)).1,
+                None => self.page_size(page).map_or(0., |(_, h)| 1. - y / h.max(1.)),
+            }
+            .clamp(0., 1.)
+        });
+        Some(Dest { page, y })
+    }
+
+    fn action_target(&self, action: FPDF_ACTION) -> Option<LinkTarget> {
+        if action.is_null() {
+            return None;
+        }
+        let b = self.b;
+        match unsafe { b.FPDFAction_GetType(action) } as u64 {
+            PDFACTION_GOTO => self.dest(unsafe { b.FPDFAction_GetDest(self.doc, action) }).map(LinkTarget::Page),
+            PDFACTION_URI => {
+                let n = unsafe { b.FPDFAction_GetURIPath(self.doc, action, std::ptr::null_mut(), 0) } as usize;
+                if n <= 1 || n > 64 << 10 {
+                    return None;
+                }
+                let mut buf = vec![0u8; n];
+                unsafe { b.FPDFAction_GetURIPath(self.doc, action, buf.as_mut_ptr().cast(), n as _) };
+                let uri = String::from_utf8_lossy(&buf).trim_end_matches('\0').trim().to_string();
+                (!uri.is_empty()).then_some(LinkTarget::Uri(uri))
+            }
+            _ => None,
+        }
+    }
+
+    fn title(&self, bm: FPDF_BOOKMARK) -> String {
+        let b = self.b;
+        let n = unsafe { b.FPDFBookmark_GetTitle(bm, std::ptr::null_mut(), 0) } as usize;
+        if n < 2 || n > 64 << 10 {
+            return String::new();
+        }
+        let mut buf = vec![0u8; n];
+        unsafe { b.FPDFBookmark_GetTitle(bm, buf.as_mut_ptr().cast(), n as _) };
+        let units: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+        // Titles often carry line breaks and runs of spaces from how they were typed
+        String::from_utf16_lossy(&units).split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
 impl Drop for Doc {
     fn drop(&mut self) {
         for (_, p) in self.loaded.drain(..) {
@@ -170,5 +245,71 @@ impl PdfDocument for Doc {
             }
             Ok(outcome)
         }
+    }
+
+    fn outline(&mut self, budget: usize) -> Vec<OutlineItem> {
+        let b = self.b;
+        let mut out = Vec::new();
+        let mut bytes = 0usize;
+        let mut seen = std::collections::HashSet::new();
+        // Depth first with an explicit stack: (bookmark, level)
+        let mut stack = vec![];
+        let first = unsafe { b.FPDFBookmark_GetFirstChild(self.doc, std::ptr::null_mut()) };
+        if !first.is_null() {
+            stack.push((first, 0u16));
+        }
+        while let Some((bm, level)) = stack.pop() {
+            // A malformed outline can loop
+            if !seen.insert(bm as usize) || out.len() >= OUTLINE_ITEMS {
+                continue;
+            }
+            let title = self.title(bm);
+            let mut dest = self.dest(unsafe { b.FPDFBookmark_GetDest(self.doc, bm) });
+            if dest.is_none() {
+                if let Some(LinkTarget::Page(d)) = self.action_target(unsafe { b.FPDFBookmark_GetAction(bm) }) {
+                    dest = Some(d);
+                }
+            }
+            bytes += title.len() + 16;
+            if bytes > budget {
+                break;
+            }
+            out.push(OutlineItem { level, title, dest });
+            let next = unsafe { b.FPDFBookmark_GetNextSibling(self.doc, bm) };
+            if !next.is_null() {
+                stack.push((next, level));
+            }
+            let child = unsafe { b.FPDFBookmark_GetFirstChild(self.doc, bm) };
+            if !child.is_null() && level + 1 < OUTLINE_DEPTH {
+                stack.push((child, level + 1));
+            }
+        }
+        out
+    }
+
+    fn links(&mut self, page_index: u32) -> Vec<Link> {
+        let b = self.b;
+        let Some(page) = self.page(page_index) else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut pos: i32 = 0;
+        let mut link: FPDF_LINK = std::ptr::null_mut();
+        while unsafe { b.FPDFLink_Enumerate(page, &mut pos, &mut link) } != 0 && out.len() < 5000 {
+            let mut r = FS_RECTF { left: 0., top: 0., right: 0., bottom: 0. };
+            if unsafe { b.FPDFLink_GetAnnotRect(link, &mut r) } == 0 {
+                continue;
+            }
+            let target = self
+                .dest(unsafe { b.FPDFLink_GetDest(self.doc, link) })
+                .map(LinkTarget::Page)
+                .or_else(|| self.action_target(unsafe { b.FPDFLink_GetAction(link) }));
+            let Some(target) = target else { continue };
+            let (ax, ay) = self.to_fraction(page, f64::from(r.left), f64::from(r.top));
+            let (bx, by) = self.to_fraction(page, f64::from(r.right), f64::from(r.bottom));
+            let rect = [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)];
+            if rect[2] - rect[0] > 0. && rect[3] - rect[1] > 0. {
+                out.push(Link { rect, target });
+            }
+        }
+        out
     }
 }

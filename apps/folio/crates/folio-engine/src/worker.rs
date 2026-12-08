@@ -167,6 +167,14 @@ impl Worker {
                         }
                     }
                     ToWorker::Trim => self.trim(),
+                    ToWorker::Outline { doc } => {
+                        let items = self.docs.get_mut(&doc).map_or(Vec::new(), |d| d.outline(crate::protocol::OUTLINE_BYTES));
+                        self.send(&FromWorker::Outline { doc, items })?
+                    }
+                    ToWorker::Links { doc, page } => {
+                        let links = self.docs.get_mut(&doc).map_or(Vec::new(), |d| d.links(page));
+                        self.send(&FromWorker::Links { doc, page, links })?
+                    }
                     _ => {}
                 }
             } else if let Some((doc, start, end)) = self.sizes.pop_front() {
@@ -219,9 +227,15 @@ impl Worker {
         Ok(true)
     }
 
-    /// Opens and closes go first (renders depend on them), then renders in order
+    /// Opens and closes go first (renders depend on them), then the quick questions (outline,
+    /// links), then renders in order
     fn next_job(&mut self) -> Option<ToWorker> {
-        let pos = self.queue.iter().position(|m| matches!(m, ToWorker::Open { .. } | ToWorker::Close { .. })).unwrap_or(0);
+        let pos = self
+            .queue
+            .iter()
+            .position(|m| matches!(m, ToWorker::Open { .. } | ToWorker::Close { .. }))
+            .or_else(|| self.queue.iter().position(|m| matches!(m, ToWorker::Outline { .. } | ToWorker::Links { .. })))
+            .unwrap_or(0);
         self.queue.remove(pos)
     }
 

@@ -65,7 +65,44 @@ pub enum ToWorker {
     /// Give back the arena's unused memory
     Trim,
     Shutdown,
+    /// Report the document's outline (bookmarks)
+    Outline { doc: DocId },
+    /// Report the links on a page
+    Links { doc: DocId, page: u32 },
 }
+
+/// A place in the document: a page, and how far down it (a fraction of its height from the
+/// top) if the destination says
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dest {
+    pub page: u32,
+    pub y: Option<f32>,
+}
+
+/// One outline entry, depth first: `level` 0 is the top
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineItem {
+    pub level: u16,
+    pub title: String,
+    pub dest: Option<Dest>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkTarget {
+    Page(Dest),
+    Uri(String),
+}
+
+/// A link on a page: its rectangle as fractions of the page (top-left origin, rotation
+/// applied: x0, y0, x1, y1) and where it goes
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub rect: [f32; 4],
+    pub target: LinkTarget,
+}
+
+/// The most an outline message carries (an outline bigger than a frame is cut short)
+pub const OUTLINE_BYTES: usize = 3 << 20;
 
 /// Zoom limits (logical px per point); the layout uses the same
 pub const MIN_ZOOM: f64 = 0.05;
@@ -127,6 +164,8 @@ pub enum FromWorker {
     Rendered { id: ReqId, slot: u8, w: u32, h: u32, ms: f32 },
     Failed { id: ReqId, message: String },
     Cancelled { id: ReqId },
+    Outline { doc: DocId, items: Vec<OutlineItem> },
+    Links { doc: DocId, page: u32, links: Vec<Link> },
 }
 
 // --- encoding -------------------------------------------------------------------------------
@@ -137,6 +176,10 @@ struct Enc(Vec<u8>);
 impl Enc {
     fn u8(&mut self, v: u8) -> &mut Self {
         self.0.push(v);
+        self
+    }
+    fn u16(&mut self, v: u16) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
         self
     }
     fn u32(&mut self, v: u32) -> &mut Self {
@@ -161,6 +204,13 @@ impl Enc {
         self.u32(b.len() as u32);
         self.0.extend_from_slice(b);
         self
+    }
+    fn dest(&mut self, d: &Option<Dest>) -> &mut Self {
+        match d {
+            None => self.u8(0),
+            Some(Dest { page, y: None }) => self.u8(1).u32(*page),
+            Some(Dest { page, y: Some(y) }) => self.u8(2).u32(*page).f32(*y),
+        }
     }
     fn spec(&mut self, s: &RenderSpec) -> &mut Self {
         self.u32(s.page).u32(s.page_w).u32(s.page_h);
@@ -197,6 +247,9 @@ impl<'a> Dec<'a> {
     fn u8(&mut self) -> io::Result<u8> {
         Ok(self.take(1)?[0])
     }
+    fn u16(&mut self) -> io::Result<u16> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
     fn u32(&mut self) -> io::Result<u32> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
@@ -216,6 +269,22 @@ impl<'a> Dec<'a> {
     fn bytes(&mut self) -> io::Result<&'a [u8]> {
         let n = self.u32()? as usize;
         self.take(n)
+    }
+    fn dest(&mut self) -> io::Result<Option<Dest>> {
+        Ok(match self.u8()? {
+            0 => None,
+            1 => Some(Dest { page: self.u32()?, y: None }),
+            2 => Some(Dest { page: self.u32()?, y: Some(self.f32()?) }),
+            t => return Err(bad_tag(t)),
+        })
+    }
+    /// A count of items each at least `min` bytes long, checked against what's left
+    fn count(&mut self, min: usize) -> io::Result<usize> {
+        let n = self.u32()? as usize;
+        if n.saturating_mul(min) > self.buf.len() {
+            return Err(short());
+        }
+        Ok(n)
     }
     fn spec(&mut self) -> io::Result<RenderSpec> {
         let (page, page_w, page_h) = (self.u32()?, self.u32()?, self.u32()?);
@@ -289,6 +358,8 @@ impl Message for ToWorker {
             ToWorker::RenderFit { id, doc, view_w, pad, scale, max_px } => {
                 e.u8(8).u64(*id).u32(*doc).f32(*view_w).f32(*pad).f32(*scale).u32(*max_px)
             }
+            ToWorker::Outline { doc } => e.u8(9).u32(*doc),
+            ToWorker::Links { doc, page } => e.u8(10).u32(*doc).u32(*page),
         };
         e.0
     }
@@ -311,6 +382,8 @@ impl Message for ToWorker {
                 scale: d.f32()?,
                 max_px: d.u32()?,
             },
+            9 => ToWorker::Outline { doc: d.u32()? },
+            10 => ToWorker::Links { doc: d.u32()?, page: d.u32()? },
             t => return Err(bad_tag(t)),
         };
         d.end()?;
@@ -337,6 +410,26 @@ impl Message for FromWorker {
             FromWorker::Rendered { id, slot, w, h, ms } => e.u8(5).u64(*id).u8(*slot).u32(*w).u32(*h).f32(*ms),
             FromWorker::Failed { id, message } => e.u8(6).u64(*id).str(message),
             FromWorker::Cancelled { id } => e.u8(7).u64(*id),
+            FromWorker::Outline { doc, items } => {
+                e.u8(8).u32(*doc).u32(items.len() as u32);
+                for it in items {
+                    e.u16(it.level).str(&it.title).dest(&it.dest);
+                }
+                &mut e
+            }
+            FromWorker::Links { doc, page, links } => {
+                e.u8(9).u32(*doc).u32(*page).u32(links.len() as u32);
+                for l in links {
+                    for v in l.rect {
+                        e.f32(v);
+                    }
+                    match &l.target {
+                        LinkTarget::Page(d) => e.u8(0).dest(&Some(*d)),
+                        LinkTarget::Uri(u) => e.u8(1).str(u),
+                    };
+                }
+                &mut e
+            }
         };
         e.0
     }
@@ -363,6 +456,31 @@ impl Message for FromWorker {
             5 => FromWorker::Rendered { id: d.u64()?, slot: d.u8()?, w: d.u32()?, h: d.u32()?, ms: d.f32()? },
             6 => FromWorker::Failed { id: d.u64()?, message: d.str()? },
             7 => FromWorker::Cancelled { id: d.u64()? },
+            8 => {
+                let doc = d.u32()?;
+                let n = d.count(7)?;
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    items.push(OutlineItem { level: d.u16()?, title: d.str()?, dest: d.dest()? });
+                }
+                FromWorker::Outline { doc, items }
+            }
+            9 => {
+                let doc = d.u32()?;
+                let page = d.u32()?;
+                let n = d.count(17)?;
+                let mut links = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let rect = [d.f32()?, d.f32()?, d.f32()?, d.f32()?];
+                    let target = match d.u8()? {
+                        0 => LinkTarget::Page(d.dest()?.ok_or_else(short)?),
+                        1 => LinkTarget::Uri(d.str()?),
+                        t => return Err(bad_tag(t)),
+                    };
+                    links.push(Link { rect, target });
+                }
+                FromWorker::Links { doc, page, links }
+            }
             t => return Err(bad_tag(t)),
         };
         d.end()?;
@@ -420,6 +538,8 @@ mod tests {
             ToWorker::Trim,
             ToWorker::Shutdown,
             ToWorker::RenderFit { id: 1, doc: 1, view_w: 960., pad: 20., scale: 2., max_px: 8 << 20 },
+            ToWorker::Outline { doc: 3 },
+            ToWorker::Links { doc: 3, page: 5363 },
         ]
     }
 
@@ -433,6 +553,23 @@ mod tests {
             FromWorker::Rendered { id: 12, slot: 1, w: 512, h: 512, ms: 7.25 },
             FromWorker::Failed { id: 13, message: "page 3 didn't load".into() },
             FromWorker::Cancelled { id: 14 },
+            FromWorker::Outline {
+                doc: 2,
+                items: vec![
+                    OutlineItem { level: 0, title: "1 Introduction".into(), dest: Some(Dest { page: 3, y: Some(0.125) }) },
+                    OutlineItem { level: 1, title: "Ünïcode — “quotes”".into(), dest: Some(Dest { page: 4, y: None }) },
+                    OutlineItem { level: 2, title: String::new(), dest: None },
+                ],
+            },
+            FromWorker::Outline { doc: 2, items: vec![] },
+            FromWorker::Links {
+                doc: 2,
+                page: 9,
+                links: vec![
+                    Link { rect: [0.1, 0.2, 0.3, 0.25], target: LinkTarget::Page(Dest { page: 40, y: Some(0.5) }) },
+                    Link { rect: [0., 0., 1., 1.], target: LinkTarget::Uri("https://example.com/a?b=c".into()) },
+                ],
+            },
         ]
     }
 

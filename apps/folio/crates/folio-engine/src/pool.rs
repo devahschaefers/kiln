@@ -41,6 +41,8 @@ pub enum Event {
     Rendered { worker: usize, id: ReqId, bitmap: Bitmap, render_ms: f32, copy_ms: f32 },
     Failed { worker: usize, id: ReqId, message: String },
     Cancelled { worker: usize, id: ReqId },
+    Outline { worker: usize, doc: DocId, items: Vec<crate::protocol::OutlineItem> },
+    Links { worker: usize, doc: DocId, page: u32, links: Vec<crate::protocol::Link> },
     /// The worker's socket closed: it exited, crashed or was killed
     Died { worker: usize, life: u32 },
 }
@@ -275,6 +277,8 @@ fn read_loop(worker: usize, life: u32, mut rx: UnixStream, control: Arc<Control>
             }
             FromWorker::Failed { id, message } => Event::Failed { worker, id, message },
             FromWorker::Cancelled { id } => Event::Cancelled { worker, id },
+            FromWorker::Outline { doc, items } => Event::Outline { worker, doc, items },
+            FromWorker::Links { doc, page, links } => Event::Links { worker, doc, page, links },
         };
         sink(ev);
     }
