@@ -421,7 +421,7 @@ impl FolioApp {
                 match r {
                     Ok(out) => {
                         c.msg = Some(match out {
-                            SignedOut::Revoked => ("Signed out. Folio's access to your ChatGPT plan was revoked.".into(), false),
+                            SignedOut::Revoked => ("Signed out, and Folio's access was revoked.".into(), false),
                             SignedOut::Already => ("Signed out.".into(), false),
                             SignedOut::Unconfirmed(why) => (
                                 format!(
@@ -601,128 +601,80 @@ impl FolioApp {
     /// Settings → Ask AI: the ChatGPT part (signed in, signing in, or the invitation)
     pub fn plan_settings(&self, cx: &mut Context<Self>) -> Div {
         let c = &self.ai.chatgpt;
-        let small = |t: String| div().text_size(zpx(12.)).line_height(rems(1.45)).text_color(theme::ink_muted()).child(t);
-        let link = |id: &'static str, label: &'static str| {
+        let subtle = |t: String| div().text_size(zpx(12.)).text_color(theme::ink_muted()).child(t);
+        let link = |id: &'static str, label: String| {
             div().id(id).tab_index(0).text_size(zpx(12.)).text_color(theme::accent()).cursor_pointer().hover(|d| d.underline()).focus_visible(|s| s.underline()).child(label)
         };
         let mut out = div().flex().flex_col().gap(zpx(10.));
         if let Some(w) = &c.who {
-            let card = div()
-                .p(zpx(12.))
-                .rounded(zpx(10.))
-                .border_1()
-                .border_color(theme::hairline())
-                .bg(theme::field_bg())
-                .flex()
-                .flex_col()
-                .gap(zpx(10.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(10.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(zpx(34.))
-                                .rounded_full()
-                                .bg(if theme::is_dark() { gpui_kit::white() } else { gpui_kit::black() })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(svg().path("icons/folio/chatgpt.svg").size(zpx(19.)).text_color(if theme::is_dark() { gpui_kit::black() } else { gpui_kit::white() })),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(div().text_size(zpx(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).truncate().child(w.title()))
-                                .when(!w.name.is_empty() && !w.email.is_empty(), |d| {
-                                    d.child(div().text_size(zpx(12.)).text_color(theme::ink_muted()).truncate().child(w.email.clone()))
-                                }),
-                        )
-                        .child(
-                            kiln_ui::Button::new("set-signout", "Sign Out")
-                                .variant(kiln_ui::ButtonVariant::Secondary)
-                                .disabled(c.busy.is_some())
-                                .on_click(cx.listener(|this, _, _, cx| this.ai_sign_out(cx))),
-                        ),
-                );
-            let card = if w.plan_ok {
-                card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.))
-                        .text_size(zpx(12.))
-                        .text_color(theme::ink_muted())
-                        .child(svg().flex_none().path("icons/folio/check.svg").size(zpx(13.)).text_color(theme::accent()))
-                        .child(div().flex_1().child("Questions use your ChatGPT plan."))
-                        .child(link("set-usage", "Manage usage").on_click(cx.listener(|this, _, _, cx| this.open_usage(cx)))),
-                )
-            } else {
-                card.child(small("Folio isn't allowed to use your ChatGPT plan: it was declined when you signed in, or this account can't share it.".into())).child(
-                    div().flex().gap(zpx(8.)).child(
-                        kiln_ui::Button::new("set-allow-plan", "Allow Plan Use…")
-                            .variant(kiln_ui::ButtonVariant::Primary)
-                            .disabled(c.signing_in.is_some())
-                            .on_click(cx.listener(|this, _, _, cx| this.ai_sign_in(How::AllowPlan, cx))),
-                    ),
-                )
-            };
-            out = out.child(card);
-        } else {
-            let mut invite = div()
-                .p(zpx(14.))
-                .rounded(zpx(10.))
-                .border_1()
-                .border_color(theme::hairline())
-                .bg(theme::field_bg())
-                .flex()
-                .flex_col()
-                .gap(zpx(10.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(zpx(3.))
-                        .child(div().text_size(zpx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Use your ChatGPT plan"))
-                        .child(small("Ask about what you read with the usage included in your ChatGPT plan or credits. Folio has no subscription or charges of its own.".into())),
-                )
-                .child(self.chatgpt_button("set-chatgpt", How::Continue, cx));
-            if let Some(last) = &c.last {
-                invite = invite.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(zpx(6.))
-                        .text_size(zpx(12.))
-                        .text_color(theme::ink_subtle())
-                        .child(format!("Continues as {last}."))
-                        .child(link("set-chatgpt-other", "Use a different account").on_click(cx.listener(|this, _, _, cx| this.ai_sign_in(How::Another, cx)))),
-                );
-            }
-            out = out.child(invite);
-        }
-        if let Some((_, since)) = &c.signing_in {
-            let secs = since.elapsed().as_secs();
             out = out.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(zpx(10.))
-                    .child(div().flex_1().text_size(zpx(12.)).text_color(theme::ink_muted()).child(if secs < 2 {
-                        "Opening ChatGPT in your browser…".to_string()
-                    } else {
-                        "Finish signing in in your browser. Folio is waiting for it to come back.".to_string()
-                    }))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(zpx(30.))
+                            .rounded_full()
+                            .bg(if theme::is_dark() { gpui_kit::white() } else { gpui_kit::black() })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(svg().path("icons/folio/chatgpt.svg").size(zpx(17.)).text_color(if theme::is_dark() { gpui_kit::black() } else { gpui_kit::white() })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(zpx(13.)).text_color(theme::ink()).truncate().child(w.title()))
+                            .when(!w.name.is_empty() && !w.email.is_empty(), |d| d.child(div().text_size(zpx(12.)).text_color(theme::ink_muted()).truncate().child(w.email.clone()))),
+                    )
+                    // Required by the guidelines: a Manage usage link where the plan is used
+                    .when(w.plan_ok, |d| d.child(link("set-usage", "Manage usage".into()).on_click(cx.listener(|this, _, _, cx| this.open_usage(cx)))))
+                    .child(
+                        kiln_ui::Button::new("set-signout", "Sign Out")
+                            .variant(kiln_ui::ButtonVariant::Secondary)
+                            .disabled(c.busy.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.ai_sign_out(cx))),
+                    ),
+            );
+            if !w.plan_ok {
+                out = out.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(10.))
+                        .child(div().flex_1().child(subtle("This account\u{2019}s plan isn\u{2019}t shared with Folio.".into())))
+                        .child(
+                            kiln_ui::Button::new("set-allow-plan", "Allow Plan Use…")
+                                .variant(kiln_ui::ButtonVariant::Primary)
+                                .disabled(c.signing_in.is_some())
+                                .on_click(cx.listener(|this, _, _, cx| this.ai_sign_in(How::AllowPlan, cx))),
+                        ),
+                );
+            }
+        } else {
+            // Required by the guidelines: say the plan can be used here, and that Folio charges nothing
+            out = out.child(subtle("Ask with your ChatGPT plan. Folio has no charges of its own.".into())).child(self.chatgpt_button("set-chatgpt", How::Continue, cx));
+            if let Some(last) = &c.last {
+                out = out.child(link("set-chatgpt-other", format!("Not {last}?")).on_click(cx.listener(|this, _, _, cx| this.ai_sign_in(How::Another, cx))));
+            }
+        }
+        if c.signing_in.is_some() {
+            out = out.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(10.))
+                    .child(div().flex_1().child(subtle("Waiting for your browser\u{2026}".into())))
                     .child(kiln_ui::Button::new("set-signin-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| this.ai_sign_in_cancel(cx)))),
             );
         } else if let Some(b) = c.busy {
-            out = out.child(div().text_size(zpx(12.)).text_color(theme::ink_subtle()).child(b));
-        } else if let Some((m, bad)) = &c.msg {
+            out = out.child(subtle(b.into()));
+        } else if let Some((m, bad)) = c.msg.as_ref().filter(|(_, bad)| *bad || c.who.is_none()) {
             out = out.child(div().text_size(zpx(12.)).text_color(if *bad { problem() } else { theme::ink_muted() }).child(m.clone()));
         }
         out
@@ -783,6 +735,8 @@ impl FolioApp {
             kiln_ui::Scrim::new("welcome-scrim")
                 .absolute()
                 .inset_0()
+                // Over Settings, its dimming is enough: one layer, not two
+                .when(self.ai.settings.is_some(), |d| d.bg(gpui::transparent_black()))
                 .flex()
                 .items_center()
                 .justify_center()

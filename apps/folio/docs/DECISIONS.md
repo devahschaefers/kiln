@@ -897,3 +897,37 @@ recorded here.
   - that no token or code handed out appears anywhere in the clear.
 - The real auth.openai.com was never contacted while building this. The first live sign-in is
   the owner's, on their Mac.
+
+## Copy: the clean-up pass
+
+The owner ran Folio on a Mac and struck out "What is sent", "Esc stops" and the "Using ChatGPT
+plan · Manage usage" line under the composer: "make it clean, make it nice". That overrides the
+earlier "say what gets sent" wording in the spec. Every string must earn its place, and the
+default is to delete. The full before and after list is in `docs/COPY.md`.
+
+- **No hint lines.** There are no explanatory paragraphs in Settings, no first-time disclosure
+  card, no "what is sent", and no keyboard hints in sentences. Shortcuts live in tooltips and
+  menus only.
+- **Status shows once.** Settings shows the account or key in its row. It shows no status line
+  repeating it ("Connected.", "Signed in as …"): only problems, and the sign-out outcome.
+- **The model is picked in the composer.** The model name under the input opens a compact menu:
+  the account's own list on the ChatGPT path, the API list on the key path. It is remembered per
+  reader, as before. Settings no longer lists models, which also settles "hide the API model list
+  until a key is connected".
+- **What the guidelines require, and where it went.** /siwc/ui-ux-guidelines says:
+  - "When requests use the user's ChatGPT plan, display **Using ChatGPT plan** near the composer
+    or model selector. Include a **Manage usage** link to ChatGPT usage settings." The owner
+    removed the line by the composer, and the menu doesn't carry it either. The minimum, a
+    **Manage usage** link, sits in the Settings account row beside the signed-in account. This
+    departs from the guideline's "near the composer" at the owner's explicit word. The one-time
+    welcome below still says "You're using your ChatGPT plan".
+  - The welcome modal uses the guideline's own words ("You're using your ChatGPT plan" / "Eligible
+    usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings." / "Got
+    it"). It shows once. Over Settings it no longer adds a second dimming layer.
+  - The Settings card must "Explain that users can use their ChatGPT plan in your app.
+    Distinguish ChatGPT plan usage from your app's own subscription or charges." That is one line
+    above the button: "Ask with your ChatGPT plan. Folio has no charges of its own."
+  - A usage limit keeps **Manage Usage** as its first action.
+- **The send control** is a round button: an arrow while there is text, a filled square while an
+  answer streams. It is accent-coloured when it can send and dimmed when the field is empty. The
+  old stop icon (an outlined square) read as an empty checkbox.

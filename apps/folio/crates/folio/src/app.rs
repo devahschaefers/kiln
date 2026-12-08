@@ -5,7 +5,7 @@ use crate::engine::Engine;
 use crate::hud::FramePerf;
 use crate::panels::{Panel, Sidebar};
 use crate::theme::{self, alpha};
-use crate::view::{keys, tip};
+use crate::view::tip;
 use crate::viewer::{PageDraw, Viewer, ZoomMode};
 use folio_core::store::{Bookmark, DocKey, DocState, Recent, Thumb};
 use folio_core::store_thread::{Cmd, Reply, StoreThread, QUIT_FLUSH};
@@ -1449,12 +1449,10 @@ impl FolioApp {
     fn start_screen(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let error = self.engine.error.clone();
         let hover = self.drop_hover;
-        // The drop card: the app's mark, what to do, and the button; it lights up while a file
-        // is dragged over the window
-        let ring = if hover { theme::accent() } else { alpha(theme::ink(), if theme::is_dark() { 0.22 } else { 0.16 }) };
+        // The app's mark and one button; the whole window takes a dropped file, and says so
         let mark = div()
-            .size(zpx(84.))
-            .rounded(zpx(22.))
+            .size(zpx(76.))
+            .rounded(zpx(20.))
             .flex()
             .items_center()
             .justify_center()
@@ -1462,58 +1460,23 @@ impl FolioApp {
             .child(
                 svg()
                     .path(if hover { "icons/folio/drop.svg" } else { "icons/folio/mark.svg" })
-                    .size(zpx(if hover { 40. } else { 52. }))
+                    .size(zpx(if hover { 36. } else { 46. }))
                     .text_color(theme::accent()),
             );
-        let mut col = div()
-            .id("drop-card")
-            .w(zpx(520.))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(zpx(12.))
-            .px(zpx(32.))
-            .pt(zpx(34.))
-            .pb(zpx(30.))
-            .rounded(zpx(18.))
-            .border_2()
-            .border_dashed()
-            .border_color(ring)
-            .bg(if hover { alpha(theme::accent(), 0.06) } else { alpha(theme::paper(), if theme::is_dark() { 0.03 } else { 0.45 }) })
-            .child(mark)
-            .child(
-                div()
-                    .mt(zpx(6.))
-                    .text_size(zpx(21.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::ink())
-                    .child(if hover { "Drop to open" } else { "Open a PDF" }),
-            )
-            .child(
-                div()
-                    .text_size(zpx(13.))
-                    .text_center()
-                    .text_color(theme::ink_muted())
-                    .child(if hover { "Let go to open it." } else { "Drag a file here, or choose one to read." }),
-            )
-            .child(
-                div()
-                    .mt(zpx(10.))
-                    .flex()
-                    .items_center()
-                    .gap(zpx(10.))
-                    .child(
-                        Button::new("choose", "Choose a File…")
-                            .variant(ButtonVariant::Primary)
-                            .tab_index(0)
-                            .focus_visible(|s| s.shadow(theme::focus_ring().to_vec()))
-                            .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx))),
-                    )
-                    .child(keycap(keys("⌘O", "Ctrl+O"))),
-            );
+        let action = if hover {
+            div().h(zpx(32.)).flex().items_center().text_size(zpx(14.)).font_weight(FontWeight::MEDIUM).text_color(theme::accent()).child("Drop to open").into_any_element()
+        } else {
+            Button::new("choose", "Open a PDF…")
+                .variant(ButtonVariant::Primary)
+                .tab_index(0)
+                .focus_visible(|s| s.shadow(theme::focus_ring().to_vec()))
+                .tooltip(kiln_ui::tooltip(tip("Open", "⌘O", "Ctrl+O")))
+                .on_click(cx.listener(|this, _, window, cx| this.prompt_open(window, cx)))
+                .into_any_element()
+        };
+        let mut col = div().id("drop-card").flex().flex_col().items_center().gap(zpx(20.)).child(mark).child(action);
         if let Some(e) = error {
-            col = col.child(div().mt(zpx(10.)).max_w(zpx(420.)).text_center().text_size(zpx(12.)).text_color(theme::hsl(4., 62., 46.)).child(e));
+            col = col.child(div().max_w(zpx(420.)).text_center().text_size(zpx(12.)).text_color(theme::hsl(4., 62., 46.)).child(e));
         }
         let body = if self.recents.is_empty() {
             div().size_full().flex().items_center().justify_center().px(zpx(16.)).child(col).into_any_element()
@@ -1537,6 +1500,7 @@ impl FolioApp {
             .relative()
             .bg(theme::desk())
             .child(body)
+            .when(hover, |d| d.child(div().absolute().inset(zpx(10.)).rounded(zpx(14.)).border_2().border_dashed().border_color(theme::accent())))
             .into_any_element()
     }
 
@@ -1636,22 +1600,15 @@ impl FolioApp {
                 .on_click(cx.listener(move |this, _, window, cx| this.open_path(path.clone(), Instant::now(), window, cx)));
             grid = grid.child(card);
         }
-        div()
-            .mt(zpx(44.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(zpx(18.))
-            .child(div().text_size(zpx(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink_subtle()).child("RECENT"))
-            .child(grid)
+        div().mt(zpx(48.)).child(grid)
     }
 
     fn failure(&mut self, v: &Viewer, cx: &mut Context<Self>) -> AnyElement {
         let (e, _) = v.error.clone().unwrap_or((OpenError::Other, String::new()));
         let detail = match e {
-            OpenError::NotFound => "The file isn't there any more. It may have been moved or renamed.",
-            OpenError::NotPdf => "It doesn't look like a PDF, or it's damaged beyond reading.",
-            OpenError::Password => "It's protected with a password. Folio can't open protected PDFs yet.",
+            OpenError::NotFound => "The file was moved or deleted.",
+            OpenError::NotPdf => "It isn't a PDF, or it's damaged.",
+            OpenError::Password => "It's protected with a password.",
             OpenError::Security => "It uses a security scheme Folio can't read.",
             OpenError::Other => "Something went wrong reading it.",
         };
@@ -1677,14 +1634,6 @@ impl FolioApp {
                             .child(format!("Folio can't open “{}”", v.title)),
                     )
                     .child(div().text_size(zpx(13.)).text_color(theme::ink_muted()).text_center().child(detail))
-                    .child(
-                        div()
-                            .max_w(zpx(440.))
-                            .truncate()
-                            .text_size(zpx(11.5))
-                            .text_color(theme::ink_subtle())
-                            .child(v.path.display().to_string()),
-                    )
                     .child(
                         Button::new("other", "Open Another…")
                             .variant(ButtonVariant::Secondary)
@@ -2174,24 +2123,6 @@ fn drop_overlay() -> Div {
                 .child(svg().path("icons/folio/drop.svg").size(zpx(16.)).text_color(theme::hsl(0., 0., 100.)))
                 .child("Drop to open"),
         )
-}
-
-pub fn keycap(text: &'static str) -> Div {
-    div()
-        .flex_none()
-        .h(zpx(20.))
-        .px(zpx(6.))
-        .flex()
-        .items_center()
-        .rounded(zpx(5.))
-        .border_1()
-        .border_color(theme::hairline())
-        .border_b_2()
-        .bg(theme::toolbar_bg())
-        .text_size(zpx(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme::ink_muted())
-        .child(text)
 }
 
 /// 5364 -> "5,364"

@@ -1,0 +1,99 @@
+# Copy
+
+Every string Folio shows, and what the clean-up pass (December 2026) did to it. The rule: a
+string stays only if the reader needs it at that moment. No hint lines, no explanations of
+what is sent, no keyboard hints in sentences (shortcuts live in tooltips and menus). The only
+words kept for a guideline are the ones OpenAI's Sign in with ChatGPT UI guidelines ask for
+(DECISIONS.md, "Copy").
+
+Before: e772f93 (what the owner ran on the Mac). After: this commit. Screens before and after:
+`docs/shots/clean/before/`, `docs/shots/clean/after/`.
+
+## Removed
+
+| Where | Before |
+|---|---|
+| Ask composer | "GPT-6.2 Sol" label row with "What is sent" link and "Esc stops" |
+| Ask composer | "⇧↩ new line" / "Shift+Enter: new line" |
+| Ask composer | "Using ChatGPT plan · Manage usage" line under the input |
+| Ask panel | First-time card: "When you ask, Folio sends OpenAI {what}, your selection with the text around it and its page numbers, and your question. Nothing is sent before you ask." and its "Hide" |
+| Ask panel, empty | "Ask anything about the passage below: what it means, how it connects to the rest, what a term or formula is." |
+| Ask panel, empty | "Select text on a page and ask about it, or ask about the whole document." |
+| Ask panel, signed out | "Use your ChatGPT plan to ask" + "Sign in with ChatGPT and questions use the usage in your plan. Nothing about this document is sent until you ask." |
+| Ask panel, signed out (lapsed) | "Sign in again to keep asking with your plan. Your API key is still set up; Folio won't use it unless you say so." |
+| Settings header | "Ctrl+," / "⌘," keycap |
+| Settings → Reading | "Pages, zooms and jumps change at once instead of easing." |
+| Settings → Ask AI | Fold-out row "Ask AI" with its status ("ChatGPT plan", "API key", "Signed out", "Off") |
+| Settings → Ask AI | "Ask OpenAI about what you read: select text, then ask. Folio sends nothing until you do." |
+| Settings → Ask AI | "What is sent" and both of its paragraphs (plan and API key) |
+| Settings → Ask AI | "Model" and the model list with its descriptions ("OpenAI's most capable model: the best answers, a little slower", …), and "Your ChatGPT account's models show here once Folio has asked for them; until then, questions use its first." (the composer's model switcher replaces it) |
+| Settings → Ask AI | "OpenAI API key" label |
+| Settings → Ask AI | "Make one at platform.openai.com/api-keys. Folio checks it with OpenAI, then keeps it in {the system keyring} and nowhere else." |
+| Settings → Ask AI | "Questions are paid for by" with "Usage included in your plan or credits", "Signed out: Continue with ChatGPT above", "Billed to your OpenAI API account" |
+| Settings → Ask AI | "Questions use your ChatGPT plan." (the account row says it) |
+| Settings → Ask AI | Status lines repeating the card: "Connected.", "Signed in as {name}." |
+| Settings → Ask AI | "Opening ChatGPT in your browser…" |
+| Start screen | "Drag a file here, or choose one to read.", "Let go to open it.", the "Ctrl+O" keycap, the dashed card |
+| Start screen | "RECENT" |
+| Bookmarks panel | "No bookmarks yet. Press Ctrl+D to bookmark the page you're on." |
+| Can't-open screen | The file's full path under the reason |
+
+## Changed
+
+| Where | Before | After |
+|---|---|---|
+| Ask composer | (send button) "Ask (Enter)" | tooltip "Ask  ↩" |
+| Ask composer | (stop button) "Stop" | tooltip "Stop  Esc" |
+| Ask composer | model name (a label) | model name with a chevron: opens the model menu |
+| Ask panel, signed out | "Use an API key instead" | "Use an API key" |
+| Ask panel, signed out (lapsed) | "You're signed out of ChatGPT" | "Signed out of ChatGPT" |
+| Ask panel, signed out (lapsed) | "Ask with your API key instead" | "Ask with your API key" |
+| Ask panel, signing in | "Finish signing in in your browser…" | "Waiting for your browser…" |
+| Settings | section "Assistant" | "Ask AI" |
+| Settings → Ask AI | "Use your ChatGPT plan" + "Ask about what you read with the usage included in your ChatGPT plan or credits. Folio has no subscription or charges of its own." | "Ask with your ChatGPT plan. Folio has no charges of its own." (required: DECISIONS.md) |
+| Settings → Ask AI | "Continues as {email}." + "Use a different account" | "Not {email}?" |
+| Settings → Ask AI | "Finish signing in in your browser. Folio is waiting for it to come back." | "Waiting for your browser…" |
+| Settings → Ask AI | "Folio isn't allowed to use your ChatGPT plan: it was declined when you signed in, or this account can't share it." | "This account's plan isn't shared with Folio." |
+| Settings → Ask AI | "Use an API key instead" / "API key" | "API key" |
+| Settings → Ask AI | "Connected with an API key ending in …abcd, kept in the system keyring." | "…abcd" |
+| Settings → Ask AI | "Disconnected. The key was removed from {keyring}." | "Key removed from {keyring}." |
+| Settings → Ask AI | "Signed out. Folio's access to your ChatGPT plan was revoked." | "Signed out, and Folio's access was revoked." |
+| Start screen | "Open a PDF" + "Choose a File…" | button "Open a PDF…" (tooltip "Open  Ctrl+O") |
+| Can't-open screen | "The file isn't there any more. It may have been moved or renamed." | "The file was moved or deleted." |
+| Can't-open screen | "It doesn't look like a PDF, or it's damaged beyond reading." | "It isn't a PDF, or it's damaged." |
+| Can't-open screen | "It's protected with a password. Folio can't open protected PDFs yet." | "It's protected with a password." |
+| Outline panel | "Reading the outline…" / "This document has no outline." | "Reading…" / "No outline" |
+| Bookmarks panel | (see Removed) | "No bookmarks" |
+| Ask notes | "The PDF is 55 MB, over OpenAI's 50 MB limit, so Folio sent the text of the pages around the selection instead." | "The PDF is 55 MB, over the 50 MB limit, so the text of the nearby pages went instead." |
+| Ask notes | "The PDF couldn't be sent (…), so Folio sent the text of the pages around the selection instead." | "The PDF couldn't be sent (…), so the text of the nearby pages went instead." |
+| Ask notes | "The whole PDF was more than the model reads at once, so Folio sent the text of the pages around the selection instead." | "The PDF is too long for the model, so the text of the nearby pages went instead." |
+| Ask | "The selection's text isn't here yet. Try again in a moment, or select less." | "The selection's text isn't ready yet. Try again in a moment." |
+| Copy | "Couldn't copy: some pages' text didn't come in time. Try again, or select less." | "Couldn't copy: the text isn't ready yet. Try again in a moment." |
+| Copy Page as Image | "Nothing was copied: on Linux, copying an image needs wl-copy (Wayland) or xclip (X11), and neither is installed." | "Nothing was copied: install wl-copy or xclip to copy images." |
+| Ask error, no key | "Add an OpenAI API key in Settings. Nothing is sent until you ask." | "Add an OpenAI API key in Settings." |
+| Ask error, too large | "Even the text of the pages around the selection was too much. Try a shorter selection." | "Try a shorter selection." |
+| Ask error, model | "This key can't use {m}. Choose another model in Settings." | "This key can't use {m}. Choose another model." |
+| Ask error, too long | "The document and this thread are longer than the model takes. Start a new thread, or ask about a shorter passage." | "Start a new thread, or ask about a shorter passage." |
+| Ask / sign-in error, signed out | "The sign-in has ended (signed out, disconnected in ChatGPT, or unused for 30 days). Your question is still here." | "The sign-in ended. Your question is still here." |
+| Ask / sign-in error, plan off | "You signed in without allowing Folio to use your ChatGPT plan. Allow it in Settings, or use an API key." | "Allow it in Settings, or use an API key." (the title says the plan is off) |
+| Ask error, plan limit | "Try again later, or use an API key instead. ChatGPT's usage settings show the limit, which may be your plan's or one set for Folio." | "Try again later, or use an API key." |
+| Sign-in error, timed out | "Folio stopped waiting for the browser. Try again when you're ready." | "Folio stopped waiting for the browser." |
+| Sign-in error, declined | "You chose not to let Folio use ChatGPT. You can sign in again at any time, or use an API key instead." | "You chose not to let Folio use ChatGPT." |
+| Sign-in error, other account | "Folio was renewing another account's sign-in, so nothing was changed. Sign out first to switch accounts." | "Sign out first to switch accounts." |
+
+## Kept (required)
+
+| Where | Text | Why |
+|---|---|---|
+| Settings account row | "Manage usage" | OpenAI's guidelines (DECISIONS.md, "Copy"); the line by the composer is gone at the owner's word |
+| Welcome, once after the first sign-in | "You're using your ChatGPT plan" / "Eligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings." / "Manage usage" / "Got it" | The guidelines' own words |
+| Usage limit | "Manage Usage" as the first button | The guidelines |
+| Settings, signed out | "Ask with your ChatGPT plan. Folio has no charges of its own." | The guidelines' Settings card |
+
+## Kept
+
+Menus (File, Edit, View, Go), toolbar tooltips with their shortcuts, the find bar ("Find in
+document", "Match case", "Whole words", "No matches", "Reading… n%"), page labels ("Page n of
+m", "of m"), the HUD (a developer view), the notices ("Bookmarked", "Copied", "Night mode", …),
+and every error's title and reason (folio-core's `AskError`, the sign-in errors, the keyring's).
+Each error is a short title and one line on what to do; the long ones are listed above.

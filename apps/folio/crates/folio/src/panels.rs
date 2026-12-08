@@ -652,10 +652,10 @@ impl FolioApp {
         let Some(v) = self.viewer.as_ref() else { return div().into_any_element() };
         self.sidebar.outline.sync(v.outline.as_ref());
         let Some(items) = v.outline.clone() else {
-            return empty_note(if v.opened { "Reading the outline…" } else { "" });
+            return empty_note(if v.opened { "Reading…" } else { "" });
         };
         if items.is_empty() {
-            return empty_note("This document has no outline.");
+            return empty_note("No outline");
         }
         if !self.sidebar.outline.shown {
             // Its first layout would cost a frame mid-fling: show it once the view is still
@@ -679,7 +679,7 @@ impl FolioApp {
                     })
                     .detach();
                 }
-                return empty_note("Reading the outline…");
+                return empty_note("Reading…");
             }
             self.sidebar.outline.shown = true;
         }
@@ -808,8 +808,7 @@ impl FolioApp {
 
     fn bookmarks_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.bookmarks.is_empty() {
-            let key = if cfg!(target_os = "macos") { "⌘D" } else { "Ctrl+D" };
-            return empty_note(Box::leak(format!("No bookmarks yet. Press {key} to bookmark the page you're on.").into_boxed_str()));
+            return empty_note("No bookmarks");
         }
         let current = self.viewer.as_ref().map_or(usize::MAX, |v| v.current_page());
         let mut list = div().id("bookmarks").size_full().overflow_y_scroll().py(zpx(6.)).flex().flex_col();

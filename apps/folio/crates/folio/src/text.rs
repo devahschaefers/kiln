@@ -215,7 +215,7 @@ impl FolioApp {
                     this.update(cx, |this, cx| {
                         if this.text.pending_copy.is_some_and(|(_, t)| t.elapsed() >= COPY_WAIT) {
                             this.text.pending_copy = None;
-                            this.tell("Couldn't copy: some pages' text didn't come in time. Try again, or select less.", cx);
+                            this.tell("Couldn't copy: the text isn't ready yet. Try again in a moment.", cx);
                         }
                     })
                     .ok();

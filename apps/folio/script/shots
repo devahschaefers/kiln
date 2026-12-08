@@ -3,7 +3,7 @@
 # the repo small. Each render starts with a fresh home (and so an empty store). Stops the
 # display at the end.
 #
-#   script/shots [m1|m2|m3|m4|signin] [out dir]       default m1, docs/shots/<set>
+#   script/shots [m1|m2|m3|m4|signin|clean] [out dir]       default m1, docs/shots/<set>
 #   ONLY=scan,zoomed-tiles script/shots m1  just those
 #   PNG8=1 script/shots looks docs/shots/m5   256-colour PNGs (M5's sets: looks, then modes)
 set -euo pipefail
@@ -181,6 +181,47 @@ case $SET in
             shot "$look-ask-connect" "$p5,$sel,ask,wait:800" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
             shot "$look-ask-plan" "$p5,$in,gotit,closesettings,$sel,ask,$q,askwait,wait:1500" "$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$look
             shot "$look-ask-limit" "$p5,$in,gotit,closesettings,$sel,ask,$q,askwait,wait:800" "$BASE_limit" "$AUTH_limit" "$browser" FOLIO_APPEARANCE=$look
+        done ;;
+    clean)
+        # Every screen in each look (the clean-up pass): RENDER_BIN=<an older build> for "before"
+        MOCKS=()
+        trap 'kill "${MOCKS[@]}" 2>/dev/null || true; rm -f "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        mock() {
+            python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-$1" "${@:2}" 2>/dev/null &
+            MOCKS+=($!)
+            for _ in $(seq 100); do [[ -s $OUT/.mock-$1 ]] && break; sleep 0.05; done
+            printf -v "BASE_$1" 'FOLIO_OPENAI_BASE=http://127.0.0.1:%s/v1' "$(cat "$OUT/.mock-$1")"
+            printf -v "AUTH_$1" 'FOLIO_AUTH_BASE=http://127.0.0.1:%s' "$(cat "$OUT/.mock-$1")"
+        }
+        mock plain; mock limit --scenario planlimit
+        browser="FOLIO_BROWSER=python3 -I $HERE/fake-browser"
+        key="aikey:sk-mock-shots-000000000000000000"
+        many=""
+        for f in spec paper images scan huge map; do many+="open:$CORPUS/$f.pdf,sharp,"; done
+        sel="seltext:5:Before summarizing:compared to 2015."
+        q="askq:What does this passage say about the 2018 maps?"
+        in="settings:ai,signin,signinwait"
+        for look in light dark night; do
+            app=light; n=""
+            [[ $look == dark ]] && app=dark
+            [[ $look == night ]] && n="night,"
+            p5="open:$CORPUS/paper.pdf,sharp,${n}page:5,sharp"
+            A=(FOLIO_APPEARANCE=$app)
+            P=("$BASE_plain" "$AUTH_plain" "$browser" FOLIO_APPEARANCE=$app)
+            shot "$look-start-empty" "-" "${A[@]}"
+            RENDER_SETTLE_MS=3000 shot "$look-start" "${many}close,wait:500" "${A[@]}"
+            shot "$look-paper" "$p5,wait:600" "${A[@]}"
+            shot "$look-thumbs" "open:$CORPUS/paper.pdf,sharp,${n}panel:thumbs!,page:3,sharp,wait:600" "${A[@]}"
+            shot "$look-outline" "open:$CORPUS/spec.pdf,sharp,${n}panel:outline!,page:40,sharp,wait:600" "${A[@]}"
+            shot "$look-find" "open:$CORPUS/spec.pdf,sharp,${n}page:40,sharp,find:JBIG2,findwait,wait:600" "${A[@]}"
+            shot "$look-error" "open:$CORPUS/tricky-truncated.pdf,wait:1200" "${A[@]}"
+            shot "$look-ask-connect" "$p5,$sel,ask,wait:800" "${P[@]}"
+            RENDER_SETTLE_MS=6000 shot "$look-ask-plan" "$p5,$in,gotit,closesettings,$sel,ask,$q,askwait,wait:1500" "${P[@]}"
+            RENDER_SETTLE_MS=6000 shot "$look-ask-limit" "$p5,$in,gotit,closesettings,$sel,ask,$q,askwait,wait:800" "$BASE_limit" "$AUTH_limit" "$browser" FOLIO_APPEARANCE=$app
+            shot "$look-settings" "$p5,settings:ai,wait:600" "${P[@]}"
+            RENDER_SETTLE_MS=6000 shot "$look-welcome" "$p5,$in,wait:800" "${P[@]}"
+            RENDER_SETTLE_MS=6000 shot "$look-settings-plan" "$p5,$in,gotit,wait:800" "${P[@]}"
+            RENDER_SETTLE_MS=6000 shot "$look-settings-both" "$p5,$key,$in,gotit,wait:800" "${P[@]}"
         done ;;
     *) echo "unknown set $SET" >&2; exit 2 ;;
 esac

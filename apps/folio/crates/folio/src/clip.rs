@@ -76,7 +76,7 @@ fn on_path(name: &str) -> Option<std::path::PathBuf> {
 pub fn said(c: &Copied) -> String {
     match c {
         Copied::Done => "Page copied as an image".into(),
-        Copied::NoTool => "Nothing was copied: on Linux, copying an image needs wl-copy (Wayland) or xclip (X11), and neither is installed.".into(),
+        Copied::NoTool => "Nothing was copied: install wl-copy or xclip to copy images.".into(),
         Copied::Failed(why) => format!("Nothing was copied: {why}."),
     }
 }

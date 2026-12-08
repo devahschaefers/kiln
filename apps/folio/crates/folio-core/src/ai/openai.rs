@@ -265,19 +265,19 @@ impl AskError {
             _ => "Try again in a moment.".to_string(),
         };
         match self {
-            AskError::NoKey => "Add an OpenAI API key in Settings. Nothing is sent until you ask.".into(),
+            AskError::NoKey => "Add an OpenAI API key in Settings.".into(),
             AskError::BadKey => "It may have been revoked or mistyped. Check it in Settings.".into(),
             AskError::Quota => "Add credit or raise the spending limit on platform.openai.com, then ask again.".into(),
             AskError::RateLimit { retry_after } => format!("OpenAI asked Folio to slow down. {}", wait(retry_after)),
             AskError::Offline => "Check the connection. Your question is still here.".into(),
-            AskError::TooLarge => "Even the text of the pages around the selection was too much. Try a shorter selection.".into(),
-            AskError::Model(m) => format!("This key can't use {m}. Choose another model in Settings."),
+            AskError::TooLarge => "Try a shorter selection.".into(),
+            AskError::Model(m) => format!("This key can't use {m}. Choose another model."),
             AskError::Busy { retry_after } => wait(retry_after),
             AskError::Region => "OpenAI doesn't offer its API in this country or region.".into(),
             AskError::Incomplete(r) if r == "max_output_tokens" => "It reached the length limit. Ask a narrower question.".into(),
             AskError::Incomplete(r) if r == "content_filter" => "OpenAI's content filter stopped it.".into(),
             AskError::Incomplete(r) => format!("OpenAI stopped it ({r})."),
-            AskError::ContextTooLong => "The document and this thread are longer than the model takes. Start a new thread, or ask about a shorter passage.".into(),
+            AskError::ContextTooLong => "Start a new thread, or ask about a shorter passage.".into(),
             AskError::TooSlow { secs, overall: true, .. } => {
                 format!("It was still going after {}, so Folio stopped it. Try again, or ask something narrower.", span(*secs))
             }
@@ -286,9 +286,9 @@ impl AskError {
             AskError::LongAnswer => "Folio kept its first part and stopped it there. Ask something narrower for the rest.".into(),
             AskError::Locked => "Folio keeps the OpenAI key in it. Unlock it to ask.".into(),
             AskError::NotAllowed(why) => why.clone(),
-            AskError::SignedOut => "The sign-in has ended (signed out, disconnected in ChatGPT, or unused for 30 days). Your question is still here.".into(),
-            AskError::PlanOff => "You signed in without allowing Folio to use your ChatGPT plan. Allow it in Settings, or use an API key.".into(),
-            AskError::PlanLimit => "Try again later, or use an API key instead. ChatGPT\u{2019}s usage settings show the limit, which may be your plan\u{2019}s or one set for Folio.".into(),
+            AskError::SignedOut => "The sign-in ended. Your question is still here.".into(),
+            AskError::PlanOff => "Allow it in Settings, or use an API key.".into(),
+            AskError::PlanLimit => "Try again later, or use an API key.".into(),
             AskError::PlanUnavailable(why) => why.clone(),
             AskError::Other(m) if m.is_empty() => "OpenAI gave no reason.".into(),
             AskError::Other(m) => m.clone(),

@@ -301,7 +301,7 @@ impl FolioApp {
         }
         let passage = self.passage();
         if passage.is_none() && self.text.sel.is_some_and(|s| !s.is_empty()) {
-            self.tell("The selection's text isn't here yet. Try again in a moment, or select less.", cx);
+            self.tell("The selection's text isn't ready yet. Try again in a moment.", cx);
         }
         if passage.is_some() {
             self.ai.panel.pending = passage;
@@ -609,11 +609,11 @@ impl FolioApp {
                 t.note = match sent {
                     Sent::File => None,
                     Sent::TextTooLarge(bytes) => Some(format!(
-                        "The PDF is {:.0} MB, over OpenAI's 50 MB limit, so Folio sent the text of the pages around the selection instead.",
+                        "The PDF is {:.0} MB, over the 50 MB limit, so the text of the nearby pages went instead.",
                         bytes as f64 / 1e6
                     )),
-                    Sent::TextUploadFailed(why) => Some(format!("The PDF couldn't be sent ({why}), so Folio sent the text of the pages around the selection instead.")),
-                    Sent::TextTooLong => Some("The whole PDF was more than the model reads at once, so Folio sent the text of the pages around the selection instead.".into()),
+                    Sent::TextUploadFailed(why) => Some(format!("The PDF couldn't be sent ({why}), so the text of the nearby pages went instead.")),
+                    Sent::TextTooLong => Some("The PDF is too long for the model, so the text of the nearby pages went instead.".into()),
                 };
             }
             Update::Delta(d) => {
@@ -1250,48 +1250,29 @@ impl FolioApp {
         }
     }
 
-    fn ask_intro(&self, _cx: &mut Context<Self>) -> AnyElement {
-        let text = if self.ai.panel.pending.is_some() {
-            "Ask anything about the passage below: what it means, how it connects to the rest, what a term or formula is."
-        } else {
-            "Select text on a page and ask about it, or ask about the whole document."
-        };
-        div().text_size(zpx(12.5)).text_color(theme::ink_muted()).child(text).into_any_element()
-    }
-
     fn connect_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = &self.ai.chatgpt;
         // Signed out of the plan without choosing to, with a key that could pay instead
         let lapsed = self.ai_plan_lapsed() && self.ai.connected;
         let status = if c.signing_in.is_some() {
-            Some(("Finish signing in in your browser\u{2026}".to_string(), false))
+            Some(("Waiting for your browser\u{2026}".to_string(), false))
         } else {
             c.msg.clone().filter(|(_, bad)| *bad)
         };
         div()
             .flex_none()
-            .m(zpx(12.))
-            .p(zpx(14.))
-            .rounded(zpx(10.))
-            .border_1()
-            .border_color(theme::hairline())
-            .bg(theme::field_bg())
+            .px(zpx(16.))
+            .pt(zpx(8.))
+            .pb(zpx(16.))
             .flex()
             .flex_col()
-            .gap(zpx(10.))
-            .child(div().text_size(zpx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child(if lapsed {
-                "You\u{2019}re signed out of ChatGPT"
-            } else {
-                "Use your ChatGPT plan to ask"
-            }))
-            .child(div().text_size(zpx(12.)).line_height(rems(1.45)).text_color(theme::ink_muted()).child(if lapsed {
-                "Sign in again to keep asking with your plan. Your API key is still set up; Folio won\u{2019}t use it unless you say so."
-            } else {
-                "Sign in with ChatGPT and questions use the usage in your plan. Nothing about this document is sent until you ask."
-            }))
+            .items_center()
+            .gap(zpx(12.))
+            .when(lapsed, |d| d.child(div().text_size(zpx(13.)).text_color(theme::ink_muted()).child("Signed out of ChatGPT")))
             .child(self.chatgpt_button("ask-chatgpt", crate::signin::How::Continue, cx))
             .children(status.map(|(m, bad)| {
                 div()
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap(zpx(8.))
@@ -1305,9 +1286,10 @@ impl FolioApp {
                     .id("ask-use-key")
                     .tab_index(0)
                     .text_size(zpx(12.))
-                    .text_color(theme::accent())
+                    .text_color(theme::ink_muted())
                     .cursor_pointer()
-                    .hover(|d| d.underline())
+                    .hover(|d| d.text_color(theme::ink()))
+                    .focus_visible(|s| s.underline())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if lapsed {
                             this.ai_set_provider(crate::signin::Provider::Key, cx);
@@ -1315,7 +1297,7 @@ impl FolioApp {
                             this.open_settings_key(window, cx);
                         }
                     }))
-                    .child(if lapsed { "Ask with your API key instead" } else { "Use an API key instead" }),
+                    .child(if lapsed { "Ask with your API key" } else { "Use an API key" }),
             )
             .into_any_element()
     }
@@ -1448,9 +1430,6 @@ impl FolioApp {
     fn ask_thread(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
         let mut body = div().flex().flex_col().gap(zpx(18.)).px(zpx(16.)).pt(zpx(14.)).pb(zpx(18.));
-        if self.ai.panel.turns.is_empty() {
-            body = body.child(self.ask_intro(cx));
-        }
         for (i, t) in self.ai.panel.turns.iter().enumerate() {
             let mut turn = div().flex().flex_col().gap(zpx(8.));
             if let Some(c) = &t.turn.context {

@@ -226,7 +226,7 @@ check(ag[1]["state"] == "done" and len(gu) == 1 and gr[-1]["file_id"] != resp[0]
 
 tb = lines("toobig", "ask")[-1]
 b = sent("toobig")
-check(tb["state"] == "done" and tb["note"] and "text of the pages" in tb["note"], f"an upload refused: the pages' text goes instead ({tb['note']})")
+check(tb["state"] == "done" and tb["note"] and "nearby pages" in tb["note"], f"an upload refused: the pages' text goes instead ({tb['note']})")
 check([r.get("doc") for r in b if r.get("path") == "/v1/responses"] == ["text_pages"], "and the request holds that text")
 
 sl = lines("slow", "ask")
