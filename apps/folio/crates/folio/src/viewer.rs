@@ -6,7 +6,7 @@ use crate::engine::Engine;
 use folio_core::cache::Cache;
 use folio_core::history::History;
 use folio_core::index::TextIndex;
-use folio_core::layout::{Anchor, Layout, Rect, MAX_ZOOM, MIN_ZOOM};
+use folio_core::layout::{Anchor, Layout, Rect, Spread, MAX_ZOOM, MIN_ZOOM};
 use folio_core::scheduler::{sharp_for, Config, Key, Planner, Sharp, Tier, View};
 use folio_core::scroll::{Coast, Glide, Velocity};
 use folio_core::store::DocState;
@@ -69,14 +69,32 @@ pub struct Pic {
     pub h: u32,
     /// In night mode's look: drawn until a picture in the current look replaces it
     pub night: bool,
+    /// When it arrived, and whether it fades in over what was there (a first sharp picture over
+    /// the preview, a tile over the stretched page)
+    pub born: Instant,
+    pub fade: bool,
 }
+
+/// How long a sharp picture takes to fade in over the preview (M5: not a pop)
+pub const FADE: Duration = Duration::from_millis(140);
 
 impl Pic {
     pub fn new(b: Bitmap, night: bool) -> Option<Pic> {
         let (w, h) = (b.w, b.h);
         let buf = image::RgbaImage::from_raw(w, h, b.data)?;
         let img = Arc::new(RenderImage::new([image::Frame::new(buf)]));
-        Some(Pic { img, w, h, night })
+        Some(Pic { img, w, h, night, born: Instant::now(), fade: false })
+    }
+
+    /// How far it has faded in, 0–1
+    pub fn shown(&self, now: Instant) -> f32 {
+        let fade = crate::theme::motion(FADE);
+        if !self.fade || fade.is_zero() {
+            return 1.;
+        }
+        let k = (now.saturating_duration_since(self.born).as_secs_f32() / fade.as_secs_f32()).min(1.);
+        // Ease out: most of the change early
+        1. - (1. - k) * (1. - k)
     }
 
     fn bytes(&self) -> usize {
@@ -88,6 +106,8 @@ struct Flight {
     key: Key,
     /// Asked for in night mode's look
     night: bool,
+    /// Asked for turned this many quarter turns (a picture of another turn is thrown away)
+    rot: u8,
     worker: usize,
     sent: Instant,
     cancelled: Option<Instant>,
@@ -125,7 +145,10 @@ pub struct PageDraw {
     pub rect: Bounds<Pixels>,
     /// The whole page: a sharp render if there is one (of any size), else the preview
     pub base: Option<Arc<RenderImage>>,
-    pub tiles: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
+    /// A sharp picture fading in over `base` (the preview), and how far (0–1)
+    pub fade: Option<(Arc<RenderImage>, f32)>,
+    /// Tiles, each with how far it has faded in
+    pub tiles: Vec<(Bounds<Pixels>, Arc<RenderImage>, f32)>,
     pub broken: bool,
 }
 
@@ -146,7 +169,10 @@ const TEXTS_KEPT: usize = 48;
 pub struct Viewer {
     pub doc: DocId,
     pub path: PathBuf,
+    /// The file's name
     pub title: SharedString,
+    /// The title the document gives itself, when it has a real one
+    pub doc_title: Option<SharedString>,
     pub opened: bool,
     pub error: Option<(OpenError, String)>,
     pub pages: usize,
@@ -219,7 +245,38 @@ pub struct Viewer {
     pub restore: Option<DocState>,
     /// Pages are asked for in night mode's look
     pub night: bool,
+    /// One page (or spread) at a time: the row shown, and how far the reader has pushed past
+    /// its end (a page turns past a threshold)
+    pub paged: bool,
+    row: usize,
+    push: f64,
+    /// When the last page turn happened and which way (pages slide in from that side)
+    pub turned: Option<(Instant, i8)>,
+    /// A zoom under way (fit, steps, actual size): eased instead of a jump
+    zooming: Option<ZoomAnim>,
 }
+
+/// An animated zoom: from `z0` to `z1` around a point of the view, the scroll offsets corrected
+/// on the way so it ends exactly where the jump would have (`to`)
+#[derive(Clone, Copy, Debug)]
+struct ZoomAnim {
+    start: Instant,
+    z0: f64,
+    z1: f64,
+    fx: f64,
+    fy: f64,
+    to: (f64, f64),
+    /// How far along the last frame was (0–1)
+    k: f64,
+}
+
+/// An animated zoom's length
+pub const ZOOM_ANIM: Duration = Duration::from_millis(190);
+
+/// How far past a page's end a wheel or trackpad must push to turn to the next
+const TURN_PUSH: f64 = 140.;
+/// A page turn's slide
+pub const TURN: Duration = Duration::from_millis(170);
 
 fn mb_env(name: &str, default: usize) -> usize {
     kiln_core::env::parse::<usize>(name).unwrap_or(default) << 20
@@ -233,6 +290,7 @@ impl Viewer {
             doc,
             path,
             title: title.into(),
+            doc_title: None,
             opened: false,
             error: None,
             pages: 0,
@@ -286,6 +344,11 @@ impl Viewer {
             history: History::default(),
             restore: None,
             night: false,
+            paged: false,
+            row: 0,
+            push: 0.,
+            turned: None,
+            zooming: None,
         }
     }
 
@@ -306,7 +369,92 @@ impl Viewer {
     fn clamp(&mut self) {
         let (cw, ch) = self.content_size();
         self.sx = self.sx.clamp(0., (cw - self.view_w).max(0.));
-        self.sy = self.sy.clamp(0., (ch - self.view_h).max(0.));
+        if self.paged && !self.layout.is_empty() {
+            let (lo, hi) = self.row_span();
+            self.sy = self.sy.clamp(lo, hi);
+        } else {
+            self.sy = self.sy.clamp(0., (ch - self.view_h).max(0.));
+        }
+    }
+
+    /// One page at a time: where the view's top may go while showing the current row (the row
+    /// centred when it fits, else from a gap above it to a gap below)
+    fn row_span(&self) -> (f64, f64) {
+        let r = self.row.min(self.layout.rows().saturating_sub(1));
+        let (top, h) = (self.layout.row_top(r), self.layout.row_h(r));
+        let gap = self.layout.gap;
+        if h + 2. * gap <= self.view_h {
+            let y = top - (self.view_h - h) / 2.;
+            (y, y)
+        } else {
+            (top - gap, top + h + gap - self.view_h)
+        }
+    }
+
+    /// The row whose middle is nearest a view whose top is at `y` (a jump lands on it)
+    fn row_for(&self, y: f64) -> usize {
+        self.layout.row_at(y + (self.view_h / 2.).min(self.layout.row_h(self.row.min(self.layout.rows().saturating_sub(1))) / 2. + self.layout.gap))
+    }
+
+    /// One page (or spread) at a time, or the continuous column
+    pub fn set_paged(&mut self, on: bool) {
+        if on == self.paged {
+            return;
+        }
+        let page = self.current_page();
+        self.paged = on;
+        self.push = 0.;
+        self.turned = None;
+        if on {
+            self.row = self.layout.row_of(page);
+            self.sy = self.row_span().0;
+        }
+        self.clamp();
+        self.moved();
+    }
+
+    /// Turn `by` pages (rows) in one-page-at-a-time reading; false at either end
+    pub fn turn_page(&mut self, by: i32) -> bool {
+        let rows = self.layout.rows();
+        if !self.paged || rows == 0 {
+            return false;
+        }
+        let to = (self.row as i64 + i64::from(by)).clamp(0, rows as i64 - 1) as usize;
+        self.push = 0.;
+        if to == self.row {
+            return false;
+        }
+        self.row = to;
+        self.glide = None;
+        self.coast = None;
+        let (lo, hi) = self.row_span();
+        // Forward lands on the page's top; back on its end, as if read backwards
+        self.sy = if by > 0 { lo } else { hi };
+        self.turned = Some((Instant::now(), by.signum() as i8));
+        self.dir = by.signum() as i8;
+        self.moved();
+        true
+    }
+
+    /// A push past the row's end (wheel or trackpad), in one-page-at-a-time reading: turns the
+    /// page once it has gone far enough. Returns what wasn't used.
+    fn push_past(&mut self, dy: f64) -> f64 {
+        let (lo, hi) = self.row_span();
+        let y = self.sy + dy;
+        let over = if y > hi { y - hi } else if y < lo { y - lo } else { 0. };
+        if over == 0. {
+            self.push = 0.;
+            return dy;
+        }
+        if self.push.signum() != over.signum() {
+            self.push = 0.;
+        }
+        self.push += over;
+        if self.push.abs() >= TURN_PUSH && self.turned.is_none_or(|(t, _)| t.elapsed() > TURN * 2) {
+            self.turn_page(if self.push > 0. { 1 } else { -1 });
+            return 0.;
+        }
+        dy - over
     }
 
     pub fn max_y(&self) -> f64 {
@@ -357,6 +505,9 @@ impl Viewer {
         if self.layout.is_empty() {
             return 0;
         }
+        if self.paged {
+            return self.layout.row_pages(self.row).start;
+        }
         // At the very top or bottom, the first or last page
         if self.sy <= 0.5 {
             return 0;
@@ -395,14 +546,75 @@ impl Viewer {
     }
 
     pub fn zoom_step(&mut self, up: bool) {
-        let cur = self.zoom_percent();
+        // From where a zoom under way is going
+        let cur = self.zooming.map_or(self.layout.zoom, |a| a.z1) / BASE_ZOOM * 100.;
         let next = if up {
             STOPS.iter().copied().find(|s| *s > cur + 0.5).unwrap_or(*STOPS.last().unwrap())
         } else {
             STOPS.iter().rev().copied().find(|s| *s < cur - 0.5).unwrap_or(STOPS[0])
         };
-        self.zoom_to(next / 100. * BASE_ZOOM, self.view_w / 2., self.view_h / 2., ZoomMode::Free);
-        self.zoom_at = None;
+        self.animate_zoom(next / 100. * BASE_ZOOM, self.view_w / 2., self.view_h / 2., ZoomMode::Free, |_| {});
+    }
+
+    /// Zoom to `zoom` around (`fx`, `fy`) of the view, then `then` (a fit mode's own placing),
+    /// eased over [`ZOOM_ANIM`] (at once when motion is reduced)
+    pub fn animate_zoom(&mut self, zoom: f64, fx: f64, fy: f64, mode: ZoomMode, then: impl FnOnce(&mut Viewer)) {
+        if !self.opened {
+            return;
+        }
+        // Finish one under way first
+        if let Some(a) = self.zooming.take() {
+            self.layout.zoom = a.z1;
+            (self.sx, self.sy) = a.to;
+            self.clamp();
+        }
+        let (z0, sx0, sy0) = (self.layout.zoom, self.sx, self.sy);
+        self.zoom_to(zoom, fx, fy, mode);
+        then(self);
+        let to = (self.sx, self.sy);
+        let z1 = self.layout.zoom;
+        if crate::theme::reduce_motion() || (z1 / z0 - 1.).abs() < 1e-3 && (to.1 - sy0).abs() < 1. {
+            self.zoom_at = None;
+            return;
+        }
+        // Back to the start; `step` takes it from there
+        self.layout.zoom = z0;
+        (self.sx, self.sy) = (sx0, sy0);
+        self.zooming = Some(ZoomAnim { start: Instant::now(), z0, z1, fx, fy, to, k: 0. });
+        self.last_step = Some(Instant::now());
+    }
+
+    /// Advance a zoom under way; true while it goes on
+    fn step_zoom(&mut self, now: Instant) -> bool {
+        let Some(mut a) = self.zooming else { return false };
+        let t = (now.saturating_duration_since(a.start).as_secs_f64() / ZOOM_ANIM.as_secs_f64()).min(1.);
+        if t >= 1. {
+            self.zooming = None;
+            self.layout.zoom = a.z1;
+            (self.sx, self.sy) = a.to;
+            self.clamp();
+            self.zoom_at = None;
+            self.moved();
+            return false;
+        }
+        // Ease out (cubic), the zoom moving evenly in its logarithm
+        let k = 1. - (1. - t).powi(3);
+        let z = (a.z0.ln() + (a.z1.ln() - a.z0.ln()) * k).exp();
+        let mode = self.mode;
+        self.zoom_to(z, a.fx, a.fy, mode);
+        // Where the plain zoom would leave the view at the end, against where the jump would:
+        // close that gap in step with the zoom
+        let left = 1. - k;
+        if left > 1e-6 {
+            let ex = (a.to.0 - self.sx) * (k - a.k) / (1. - a.k).max(1e-6);
+            let ey = (a.to.1 - self.sy) * (k - a.k) / (1. - a.k).max(1e-6);
+            self.sx += ex;
+            self.sy += ey;
+            self.clamp();
+        }
+        a.k = k;
+        self.zooming = Some(a);
+        true
     }
 
     /// A pinch or ctrl-scroll step: multiply the zoom by `factor` around a point
@@ -427,11 +639,11 @@ impl Viewer {
             ZoomMode::Free => BASE_ZOOM,
         };
         let page = self.current_page();
-        self.zoom_to(z, self.view_w / 2., self.view_h / 2., mode);
-        self.zoom_at = None;
-        if mode == ZoomMode::FitPage {
-            self.go_to_page(page, false);
-        }
+        self.animate_zoom(z, self.view_w / 2., self.view_h / 2., mode, move |v| {
+            if mode == ZoomMode::FitPage {
+                v.go_to_page(page, false);
+            }
+        });
     }
 
     // --- scrolling ------------------------------------------------------------------------------
@@ -448,6 +660,7 @@ impl Viewer {
     pub fn scroll_by(&mut self, dx: f64, dy: f64) {
         self.glide = None;
         self.coast = None;
+        let dy = if self.paged { self.push_past(dy) } else { dy };
         let y0 = self.sy;
         self.sx += dx;
         self.sy += dy;
@@ -461,6 +674,18 @@ impl Viewer {
     /// Glide to `y` (wheels, keys)
     pub fn glide_to(&mut self, y: f64) {
         self.coast = None;
+        if self.paged {
+            let row = self.row_for(y);
+            if row != self.row {
+                self.row = row;
+                self.turned = Some((Instant::now(), if y > self.sy { 1 } else { -1 }));
+                self.sy = y;
+                self.glide = None;
+                self.clamp();
+                self.moved();
+                return;
+            }
+        }
         let y = y.clamp(0., self.max_y());
         if (y - self.sy).abs() > 0.5 {
             self.dir = if y > self.sy { 1 } else { -1 };
@@ -472,12 +697,45 @@ impl Viewer {
     /// Glide by `dy` from wherever the current glide is heading
     pub fn glide_by(&mut self, dy: f64) {
         let from = self.glide.map_or(self.sy, |g| g.target);
+        if self.paged {
+            let (lo, hi) = self.row_span();
+            let to = from + dy;
+            if to > hi + 0.5 || to < lo - 0.5 {
+                if (from - hi).abs() < 1. && dy > 0. || (from - lo).abs() < 1. && dy < 0. {
+                    // At the end of the page already: a step past it turns the page
+                    self.push = 0.;
+                    self.turn_page(if dy > 0. { 1 } else { -1 });
+                } else {
+                    self.glide = Some(Glide::new(to.clamp(lo, hi)));
+                    self.last_step = Some(Instant::now());
+                }
+                return;
+            }
+        }
         self.glide_to(from + dy);
+    }
+
+    /// Go to `y` so the eye can follow: a glide when it's near; from afar, a cut to just short
+    /// of it and a glide the rest of the way (a long glide would crawl); at once when motion is
+    /// reduced
+    pub fn travel_to(&mut self, y: f64) {
+        if crate::theme::reduce_motion() || self.paged {
+            self.jump_to(y);
+            return;
+        }
+        let d = y - self.sy;
+        if d.abs() > self.view_h * 3. {
+            self.jump_to(y - d.signum() * self.view_h * 0.75);
+        }
+        self.glide_to(y);
     }
 
     pub fn jump_to(&mut self, y: f64) {
         self.glide = None;
         self.coast = None;
+        if self.paged {
+            self.row = self.row_for(y);
+        }
         let y0 = self.sy;
         self.sy = y;
         self.clamp();
@@ -505,7 +763,7 @@ impl Viewer {
     pub fn step(&mut self, now: Instant) -> bool {
         let dt = self.last_step.map_or(1. / 60., |t| (now - t).as_secs_f64().min(0.1));
         self.last_step = Some(now);
-        let mut moving = false;
+        let mut moving = self.step_zoom(now);
         if let Some(g) = self.glide {
             match g.step(self.sy, dt) {
                 Some(y) => {
@@ -536,7 +794,7 @@ impl Viewer {
     }
 
     pub fn animating(&self) -> bool {
-        self.glide.is_some() || self.coast.is_some()
+        self.glide.is_some() || self.coast.is_some() || self.zooming.is_some() || self.turned.is_some_and(|(t, _)| t.elapsed() < TURN)
     }
 
     /// Where the view's top goes to show `page`: a gap of desk above it and nothing of the page
@@ -544,8 +802,9 @@ impl Viewer {
     pub fn page_y(&self, page: usize) -> f64 {
         let top = self.layout.page_top(page);
         if self.mode == ZoomMode::FitPage {
-            let (_, h) = self.layout.size_pt(page);
-            top - ((self.view_h - h * self.layout.zoom) / 2.).max(0.)
+            let r = self.layout.row_of(page);
+            let (top, h) = (self.layout.row_top(r), self.layout.row_h(r));
+            top - ((self.view_h - h) / 2.).max(0.)
         } else {
             top - self.layout.pad_y.min(self.layout.gap)
         }
@@ -556,9 +815,17 @@ impl Viewer {
             return;
         }
         let page = page.min(self.layout.len() - 1);
+        if self.paged {
+            let row = self.layout.row_of(page);
+            let by = row as i32 - self.row as i32;
+            if by != 0 {
+                self.turn_page(by);
+            }
+            return;
+        }
         let y = self.page_y(page);
-        if glide && (y - self.sy).abs() < self.view_h * 3. {
-            self.glide_to(y);
+        if glide {
+            self.travel_to(y);
         } else {
             self.jump_to(y);
         }
@@ -667,8 +934,11 @@ impl Viewer {
 
     pub fn on_event(&mut self, ev: Event, engine: &mut Engine) {
         match ev {
-            Event::Opened { worker, doc, pages, first, open_ms } if doc == self.doc => {
+            Event::Opened { worker, doc, pages, first, open_ms, title } if doc == self.doc => {
                 crate::trace(format_args!("worker {worker} opened ({open_ms:.1} ms in pdfium)"));
+                if !title.is_empty() {
+                    self.doc_title = Some(title.into());
+                }
                 if !self.opened {
                     self.open_with(pages as usize, first, engine);
                 } else if self.sizes_sent && self.layout.known() < self.pages {
@@ -701,6 +971,9 @@ impl Viewer {
                 self.flying.remove(&f.key);
                 let total = f.sent.elapsed().as_secs_f32() * 1000.;
                 keep(&mut self.latency.copy, copy_ms);
+                if f.rot != self.layout.rotation() {
+                    return;
+                }
                 match Pic::new(bitmap, f.night) {
                     Some(pic) => {
                         self.failures.remove(&f.key);
@@ -785,7 +1058,7 @@ impl Viewer {
             let (w, h) = folio_engine::protocol::fit_first(first, g.view_w, self.layout.pad_x, g.scale);
             let key = Key::Sharp { page: 0, w, h };
             if (w as u64) * (h as u64) <= self.cfg.sharp_max_px && self.mode == ZoomMode::FitWidth {
-                self.flights.insert(g.id, Flight { key, night: false, worker: g.worker, sent: Instant::now(), cancelled: None });
+                self.flights.insert(g.id, Flight { key, night: false, rot: 0, worker: g.worker, sent: Instant::now(), cancelled: None });
                 self.flying.insert(key, g.id);
             } else {
                 engine.cancel(g.worker, g.id);
@@ -836,6 +1109,9 @@ impl Viewer {
             Key::Sharp { page, .. } => {
                 crate::trace(format_args!("sharp page {} arrived ({ms:.1} ms after asking)", page + 1));
                 keep(&mut self.latency.sharp, ms);
+                let mut pic = pic;
+                // Over a preview on screen: fade in; over an older sharp picture: at once
+                pic.fade = self.sharp.peek(&page).is_none() && self.previews.peek(&page).is_some();
                 if let Some(old) = self.sharp.insert(page, pic, bytes) {
                     self.drops.push(old.img);
                 }
@@ -844,6 +1120,8 @@ impl Viewer {
             }
             Key::Tile { page, page_w, .. } => {
                 keep(&mut self.latency.tile, ms);
+                let mut pic = pic;
+                pic.fade = true;
                 self.tiles.insert(key, pic, bytes);
                 let current = match sharp_for(&self.layout, page as usize, self.scale, &self.cfg) {
                     Sharp::Tiled { page: (w, _), .. } => w,
@@ -921,8 +1199,9 @@ impl Viewer {
         }
         let now = Instant::now();
         let planner = Planner::new(&self.layout, self.view_desc(now), &self.cfg);
+        let rot = self.layout.rotation();
         for (id, f) in self.flights.iter_mut() {
-            if f.cancelled.is_none() && !planner.wants(&f.key) {
+            if f.cancelled.is_none() && (!planner.wants(&f.key) || f.rot != rot) {
                 engine.cancel(f.worker, *id);
                 f.cancelled = Some(now);
                 self.cancels += 1;
@@ -944,12 +1223,13 @@ impl Viewer {
             let Some(&w) = engine.free_workers().first() else { break };
             let mut spec = key.spec(self.cfg.tile);
             spec.night = self.night;
+            spec.rotation = self.layout.rotation();
             if let Some(id) = engine.render(w, spec) {
                 if self.requests < 6 {
                     crate::trace(format_args!("asked worker {w} for {key:?}"));
                 }
                 self.requests += 1;
-                self.flights.insert(id, Flight { key, night: self.night, worker: w, sent: now, cancelled: None });
+                self.flights.insert(id, Flight { key, night: self.night, rot: self.layout.rotation(), worker: w, sent: now, cancelled: None });
                 self.flying.insert(key, id);
             }
         }
@@ -1039,12 +1319,35 @@ impl Viewer {
         }
         let (cw, _) = self.content_size();
         let (cx, cy) = (x + self.sx, y + self.sy);
-        let page = self.layout.page_at(cy);
+        let page = self.page_under(cx, cy);
         let r = self.layout.page_rect(page, cw);
         let (fx, fy) = (((cx - r.x) / r.w).clamp(0., 1.), ((cy - r.y) / r.h).clamp(-0.02, 1.02));
+        let (fx, fy) = folio_core::layout::unturn(fx, fy, self.layout.rotation());
         let t = self.texts.get(&(page as u32));
         let (pw, ph) = t.map_or((1., 1.), |t| (t.w, t.h));
         Some((page, fx as f32 * pw, fy as f32 * ph))
+    }
+
+    /// The page under a point of the content (or nearest it, in the row holding it)
+    fn page_under(&self, cx: f64, cy: f64) -> usize {
+        let (cw, _) = self.content_size();
+        let row = self.layout.row_pages(self.layout.row_of(self.layout.page_at(cy)));
+        row.min_by(|&a, &b| {
+            let d = |p: usize| {
+                let r = self.layout.page_rect(p, cw);
+                (r.x - cx).max(cx - r.right()).max(0.)
+            };
+            d(a).total_cmp(&d(b))
+        })
+        .unwrap_or(0)
+    }
+
+    /// A rect given as fractions of the page as the PDF has it, on the canvas (turned with the
+    /// view)
+    pub fn frac_on_canvas(&self, page: usize, f: [f32; 4]) -> Rect {
+        let r = self.page_on_canvas(page);
+        let t = folio_core::layout::turn(f, self.layout.rotation());
+        Rect::new(r.x + f64::from(t[0]) * r.w, r.y + f64::from(t[1]) * r.h, f64::from(t[2] - t[0]) * r.w, f64::from(t[3] - t[1]) * r.h)
     }
 
     /// A page's rect on the canvas
@@ -1056,6 +1359,9 @@ impl Viewer {
 
     /// The pages in view
     pub fn visible_pages(&self) -> std::ops::Range<usize> {
+        if self.paged {
+            return self.layout.row_pages(self.row);
+        }
         self.layout.visible(self.sy, self.sy + self.view_h)
     }
 
@@ -1081,7 +1387,26 @@ impl Viewer {
             ZoomMode::FitPage => "page",
             ZoomMode::Free => "free",
         };
-        DocState { page: a.page as u32, frac: a.frac, sx: self.sx, mode: mode.into(), zoom: self.layout.zoom, panel }
+        DocState { page: a.page as u32, frac: a.frac, sx: self.sx, mode: mode.into(), zoom: self.layout.zoom, panel, view: self.view_name() }
+    }
+
+    /// The reading mode, as remembered (`DocState::view`)
+    pub fn view_name(&self) -> String {
+        if !self.paged && self.layout.spread() == Spread::Single && self.layout.rotation() == 0 {
+            return String::new();
+        }
+        format!("{} {} {}", if self.paged { "paged" } else { "continuous" }, self.layout.spread().name(), self.layout.rotation())
+    }
+
+    /// Take up a remembered reading mode (before the place is put back)
+    fn take_view(&mut self, view: &str) {
+        let mut parts = view.split_whitespace();
+        let paged = parts.next() == Some("paged");
+        let spread = parts.next().and_then(Spread::parse).unwrap_or_default();
+        let rotation = parts.next().and_then(|r| r.parse::<u8>().ok()).unwrap_or(0) % 4;
+        self.layout.arrange(spread, rotation);
+        self.thumb_layout.arrange(Spread::Single, rotation);
+        self.paged = paged;
     }
 
     /// Back to a remembered place (the document has just opened)
@@ -1094,6 +1419,43 @@ impl Viewer {
             self.night = on;
             self.pump(engine);
         }
+    }
+
+    /// Lay the pages out as `spread`, turned `rotation` quarter turns, keeping the reader's
+    /// place. A new turn throws the pictures away (they are the wrong shape): previews of the
+    /// pages in view come back within a frame or two.
+    pub fn arrange(&mut self, spread: Spread, rotation: u8, engine: &mut Engine) {
+        let rotation = rotation % 4;
+        if spread == self.layout.spread() && rotation == self.layout.rotation() {
+            return;
+        }
+        let turned = rotation != self.layout.rotation();
+        let page = self.current_page();
+        let a = self.layout.anchor(self.sy);
+        self.layout.arrange(spread, rotation);
+        self.thumb_layout.arrange(Spread::Single, rotation);
+        if turned {
+            let mut gone: Vec<Pic> = Vec::new();
+            gone.extend(self.previews.retain(|_| false));
+            gone.extend(self.sharp.retain(|_| false));
+            gone.extend(self.tiles.retain(|_| false));
+            self.drops.extend(gone.into_iter().map(|p| p.img));
+            self.last_center = usize::MAX / 2;
+        }
+        if let Some(z) = self.fit_zoom() {
+            self.layout.zoom = z;
+        }
+        self.row = self.layout.row_of(page);
+        self.sy = if self.paged {
+            self.row_span().0
+        } else if self.mode == ZoomMode::FitPage {
+            self.page_y(page)
+        } else {
+            self.layout.resolve(a)
+        };
+        self.clamp();
+        self.moved();
+        self.pump(engine);
     }
 
     pub fn restore_place(&mut self, r: DocState) -> bool {
@@ -1110,6 +1472,7 @@ impl Viewer {
     }
 
     pub(crate) fn put_back(&mut self, r: &DocState) {
+        self.take_view(&r.view);
         let page = (r.page as usize).min(self.pages.saturating_sub(1));
         self.mode = match r.mode.as_str() {
             "page" => ZoomMode::FitPage,
@@ -1121,6 +1484,7 @@ impl Viewer {
             ZoomMode::FitPage => self.layout.fit_page(page, self.view_w, self.view_h),
             ZoomMode::Free => r.zoom.clamp(MIN_ZOOM, MAX_ZOOM),
         };
+        self.row = self.layout.row_of(page);
         if self.mode == ZoomMode::FitPage {
             self.sy = self.page_y(page);
         } else {
@@ -1149,11 +1513,7 @@ impl Viewer {
         }
         let to = self.layout.anchor(y.clamp(0., self.max_y()));
         self.history.jump(self.anchor(), to);
-        if (y - self.sy).abs() < self.view_h * 3. {
-            self.glide_to(y);
-        } else {
-            self.jump_to(y);
-        }
+        self.travel_to(y);
     }
 
     pub fn go_to_dest(&mut self, d: Dest) {
@@ -1175,11 +1535,7 @@ impl Viewer {
         let to = if back { self.history.back(here) } else { self.history.forward(here) };
         let Some(to) = to else { return false };
         let y = self.layout.resolve(to);
-        if (y - self.sy).abs() < self.view_h * 3. {
-            self.glide_to(y);
-        } else {
-            self.jump_to(y);
-        }
+        self.travel_to(y);
         true
     }
 
@@ -1190,12 +1546,13 @@ impl Viewer {
         }
         let (cw, _) = self.content_size();
         let (cx, cy) = (x + self.sx, y + self.sy);
-        let page = self.layout.page_at(cy);
+        let page = self.page_under(cx, cy);
         let r = self.layout.page_rect(page, cw);
         if cx < r.x || cx > r.x + r.w || cy < r.y || cy > r.y + r.h {
             return None;
         }
-        let (fx, fy) = (((cx - r.x) / r.w) as f32, ((cy - r.y) / r.h) as f32);
+        let (fx, fy) = folio_core::layout::unturn((cx - r.x) / r.w, (cy - r.y) / r.h, self.layout.rotation());
+        let (fx, fy) = (fx as f32, fy as f32);
         let links = self.links.get(&(page as u32))?;
         // The smallest link containing the point (links can nest)
         links
@@ -1210,13 +1567,11 @@ impl Viewer {
 
     /// The `n`th link among the pages in view and where its middle is on the canvas (dev steps)
     pub fn nth_visible_link(&self, n: usize) -> Option<(usize, Link, (f64, f64))> {
-        let (cw, _) = self.content_size();
         let mut i = 0;
         for p in self.layout.visible(self.sy, self.sy + self.view_h) {
-            let r = self.layout.page_rect(p, cw);
             for l in self.links.get(&(p as u32)).map(|l| l.as_slice()).unwrap_or(&[]) {
-                let x = r.x + f64::from(l.rect[0] + l.rect[2]) / 2. * r.w - self.sx;
-                let y = r.y + f64::from(l.rect[1] + l.rect[3]) / 2. * r.h - self.sy;
+                let r = self.frac_on_canvas(p, l.rect);
+                let (x, y) = (r.x + r.w / 2., r.y + r.h / 2.);
                 if (0. ..self.view_h).contains(&y) {
                     if i == n {
                         return Some((p, l.clone(), (x, y)));
@@ -1303,17 +1658,29 @@ impl Viewer {
         let s = self.scale;
         let (cw, _) = self.content_size();
         let mut out = Vec::new();
-        for p in self.layout.visible(self.sy, self.sy + self.view_h) {
+        // A page turn slides the new page in from the side it came from
+        let slide = self.turned.map_or(0., |(t, dir)| {
+            let k = (t.elapsed().as_secs_f64() / TURN.as_secs_f64()).min(1.);
+            (1. - k).powi(3) * 48. * f64::from(dir)
+        });
+        for p in self.visible_pages() {
             let r = self.layout.page_rect(p, cw);
             let (pw, ph) = self.layout.page_px(p, s);
             // Device-aligned origin, device-exact size: a sharp render maps 1:1 onto pixels
-            let x = ((r.x - self.sx) * s).round();
+            let x = ((r.x - self.sx + slide) * s).round();
             let y = ((r.y - self.sy) * s).round();
             let dev = |x: f64, y: f64, w: f64, h: f64| -> Bounds<Pixels> {
                 Bounds { origin: point(px((x / s) as f32), px((y / s) as f32)), size: size(px((w / s) as f32), px((h / s) as f32)) }
             };
             let rect = dev(x, y, pw as f64, ph as f64);
-            let base = self.sharp.peek(&(p as u32)).or_else(|| self.previews.peek(&(p as u32))).map(|pic| pic.img.clone());
+            let now = Instant::now();
+            let sharp = self.sharp.peek(&(p as u32));
+            let preview = self.previews.peek(&(p as u32));
+            let (base, fade) = match (sharp, preview) {
+                (Some(sp), Some(pv)) if sp.shown(now) < 1. => (Some(pv.img.clone()), Some((sp.img.clone(), sp.shown(now)))),
+                (Some(sp), _) => (Some(sp.img.clone()), None),
+                (None, pv) => (pv.map(|pic| pic.img.clone()), None),
+            };
             let mut tiles = Vec::new();
             if let Sharp::Tiled { page: (tw, _), .. } = sharp_for(&self.layout, p, s, &self.cfg) {
                 let t = self.cfg.tile as f64;
@@ -1329,12 +1696,12 @@ impl Viewer {
                     } else {
                         dev(tx, ty, pic.w as f64 * k, pic.h as f64 * k)
                     };
-                    tiles.push((b, pic.img.clone()));
+                    tiles.push((b, pic.img.clone(), pic.shown(now)));
                 }
             }
             let broken = base.is_none()
                 && self.failures.iter().any(|(k, f)| f.given_up() && k.page() == p as u32 && k.tier() == Tier::Preview);
-            out.push(PageDraw { page: p, rect, base, tiles, broken });
+            out.push(PageDraw { page: p, rect, base, fade, tiles, broken });
         }
         out
     }
@@ -1351,6 +1718,19 @@ mod tests {
         v.layout = Layout::new(50, (612., 792.));
         v.set_viewport(960., 1000., 1.);
         v
+    }
+
+    /// Let zooms and glides run to their end
+    fn settle(v: &mut Viewer) {
+        let mut now = Instant::now();
+        for _ in 0..2000 {
+            if !v.animating() {
+                return;
+            }
+            now += Duration::from_millis(16);
+            v.step(now);
+        }
+        panic!("still moving");
     }
 
     #[test]
@@ -1385,7 +1765,7 @@ mod tests {
         let mut v = open_viewer();
         let now = Instant::now();
         let key = Key::Preview { page: 3, w: 192, h: 248 };
-        v.flights.insert(7, Flight { key, night: false, worker: 0, sent: now, cancelled: None });
+        v.flights.insert(7, Flight { key, night: false, rot: 0, worker: 0, sent: now, cancelled: None });
         let wake = v.next_wake(now).unwrap();
         assert!(wake >= now + RENDER_LIMIT, "a running render gets the render limit");
         // Cancelled and not back: due after the grace
@@ -1433,6 +1813,7 @@ mod tests {
     fn fit_page_centres_the_page_and_hides_its_neighbours() {
         let mut v = open_viewer();
         v.set_mode(ZoomMode::FitPage);
+        settle(&mut v);
         v.go_to_page(10, false);
         let top = v.layout.page_top(10) - v.sy;
         let h = v.layout.size_pt(10).1 * v.layout.zoom;
@@ -1456,7 +1837,7 @@ mod tests {
         assert!((w.layout.zoom - 2.0).abs() < 1e-9);
         assert!((w.sy - v.sy).abs() < 0.5 && (w.sx - 40.).abs() < 0.5);
         // A fit mode is refitted to this window, and a page past the end is the last page
-        let st = DocState { page: 400, frac: 0., sx: 0., mode: "page".into(), zoom: 9., panel: None };
+        let st = DocState { page: 400, frac: 0., sx: 0., mode: "page".into(), zoom: 9., panel: None, view: String::new() };
         let mut w = open_viewer();
         w.put_back(&st);
         assert_eq!(w.mode, ZoomMode::FitPage);
@@ -1469,18 +1850,23 @@ mod tests {
         v.go_to_page(2, false);
         let start = v.anchor().page;
         v.go_to_page_remembering(40);
+        settle(&mut v);
         assert_eq!(v.current_page(), 40);
         v.go_to_dest(Dest { page: 20, y: Some(0.5) });
+        settle(&mut v);
         let at = v.anchor();
         assert_eq!(at.page, 20);
         // The destination's point is a gap below the view's top
         assert!((v.sy - (v.layout.page_top(20) + 0.5 * 792. * v.layout.zoom - v.layout.gap)).abs() < 0.5);
         assert!(v.go_back(true));
+        settle(&mut v);
         assert_eq!(v.current_page(), 40);
         assert!(v.go_back(true));
+        settle(&mut v);
         assert_eq!(v.anchor().page, start);
         assert!(!v.go_back(true));
         assert!(v.go_back(false));
+        settle(&mut v);
         assert_eq!(v.current_page(), 40);
     }
 

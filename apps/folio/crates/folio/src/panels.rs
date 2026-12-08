@@ -215,6 +215,9 @@ impl Default for Sidebar {
 
 fn motion_ms(cx: &App) -> u64 {
     use kiln_ui::theme::ThemeExt;
+    if crate::theme::reduce_motion() {
+        return 1;
+    }
     u64::from(cx.kiln_theme().motion.normal_ms.max(1))
 }
 

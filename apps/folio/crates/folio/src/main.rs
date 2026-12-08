@@ -25,6 +25,7 @@ mod panels;
 mod settings;
 mod text;
 mod theme;
+mod view;
 mod viewer;
 
 use app::{FolioApp, OpenRequest};
@@ -147,6 +148,7 @@ fn main() {
         theme::register_fonts(cx);
         trace(format_args!("fonts"));
         theme::install(cx);
+        theme::set_reduce_motion(std::env::var_os("FOLIO_REDUCE_MOTION").is_some_and(|v| v == "1"));
         trace(format_args!("theme installed"));
         if first_copy {
             let dir = dir.clone();

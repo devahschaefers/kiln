@@ -30,6 +30,27 @@ pub fn is_dark() -> bool {
     DARK.load(Ordering::Relaxed)
 }
 
+/// Reduce motion (Settings, or `FOLIO_REDUCE_MOTION=1`): fades, zooms, glides and slides happen
+/// at once
+static STILL: AtomicBool = AtomicBool::new(false);
+
+pub fn set_reduce_motion(on: bool) {
+    STILL.store(on, Ordering::Relaxed);
+}
+
+pub fn reduce_motion() -> bool {
+    STILL.load(Ordering::Relaxed)
+}
+
+/// `d`, or nothing when motion is reduced
+pub fn motion(d: std::time::Duration) -> std::time::Duration {
+    if reduce_motion() {
+        std::time::Duration::ZERO
+    } else {
+        d
+    }
+}
+
 fn pick(light: Hsla, dark: Hsla) -> Hsla {
     if is_dark() {
         dark
@@ -229,6 +250,20 @@ const OWN: &[(&str, &[u8])] = &[
     ("icons/folio/square-pen.svg", include_bytes!("../assets/icons/square-pen.svg")),
     ("icons/folio/shield-check.svg", include_bytes!("../assets/icons/shield-check.svg")),
     ("icons/folio/key-round.svg", include_bytes!("../assets/icons/key-round.svg")),
+    ("icons/folio/spread.svg", include_bytes!("../assets/icons/spread.svg")),
+    ("icons/folio/page.svg", include_bytes!("../assets/icons/page.svg")),
+    ("icons/folio/rotate-cw.svg", include_bytes!("../assets/icons/rotate-cw.svg")),
+    ("icons/folio/rotate-ccw.svg", include_bytes!("../assets/icons/rotate-ccw.svg")),
+    ("icons/folio/present.svg", include_bytes!("../assets/icons/present.svg")),
+    ("icons/folio/view.svg", include_bytes!("../assets/icons/view.svg")),
+    ("icons/folio/check.svg", include_bytes!("../assets/icons/check.svg")),
+    ("icons/folio/chevron-left.svg", include_bytes!("../assets/icons/chevron-left.svg")),
+    ("icons/folio/chevron-right.svg", include_bytes!("../assets/icons/chevron-right.svg")),
+    ("icons/folio/fullscreen.svg", include_bytes!("../assets/icons/fullscreen.svg")),
+    ("icons/folio/exit-fullscreen.svg", include_bytes!("../assets/icons/exit-fullscreen.svg")),
+    ("icons/folio/image.svg", include_bytes!("../assets/icons/image.svg")),
+    ("icons/folio/download.svg", include_bytes!("../assets/icons/download.svg")),
+    ("icons/folio/printer.svg", include_bytes!("../assets/icons/printer.svg")),
     ("fonts/Inter-Regular.ttf", include_bytes!("../assets/fonts/Inter-Regular.ttf")),
     ("fonts/Inter-Medium.ttf", include_bytes!("../assets/fonts/Inter-Medium.ttf")),
     ("fonts/Inter-SemiBold.ttf", include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),

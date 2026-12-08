@@ -229,6 +229,9 @@ impl Ai {
 
 fn motion_ms(cx: &App) -> u64 {
     use kiln_ui::theme::ThemeExt;
+    if crate::theme::reduce_motion() {
+        return 1;
+    }
     u64::from(cx.kiln_theme().motion.normal_ms.max(1))
 }
 
@@ -827,12 +830,8 @@ impl FolioApp {
         let rects = t.rects(s, e);
         let pr = v.page_on_canvas(page);
         let canvas = |r: [f32; 4]| -> [f64; 4] {
-            [
-                pr.x + f64::from(r[0] / t.w) * pr.w,
-                pr.y + f64::from(r[1] / t.h) * pr.h,
-                pr.x + f64::from(r[2] / t.w) * pr.w,
-                pr.y + f64::from(r[3] / t.h) * pr.h,
-            ]
+            let c = v.frac_on_canvas(page, [r[0] / t.w, r[1] / t.h, r[2] / t.w, r[3] / t.h]);
+            [c.x, c.y, c.x + c.w, c.y + c.h]
         };
         let (first, last) = (canvas(*rects.first()?), canvas(*rects.last()?));
         let wide = f64::from(f32::from(zpx(64.)));

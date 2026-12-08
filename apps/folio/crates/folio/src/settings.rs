@@ -236,6 +236,19 @@ impl FolioApp {
         let night = row()
             .child(div().flex_1().text_size(zpx(13.)).text_color(theme::ink()).child("Dim pages at night"))
             .child(kiln_ui::Toggle::new("set-night", self.night).on_click(cx.listener(|this, _, _, cx| this.toggle_night(cx))));
+        let calm = row()
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_size(zpx(13.)).text_color(theme::ink()).child("Reduce motion"))
+                    .child(small("Pages, zooms and jumps change at once instead of easing.".into())),
+            )
+            .child(
+                kiln_ui::Toggle::new("set-motion", theme::reduce_motion())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_reduce_motion(cx))),
+            );
 
         let status = if self.ai.connected { "On" } else { "Off" };
         let ai_header = div()
@@ -419,6 +432,7 @@ impl FolioApp {
                     .pb(zpx(16.))
                     .child(section("Reading"))
                     .child(night)
+                    .child(calm)
                     .child(section("Assistant"))
                     .child(ai_header)
                     .child(ai),

@@ -66,6 +66,9 @@
 //!   `ctrl+f`, `Return`, `space`)
 //! - `fields`               write each text field's contents and where the reader is
 //!   (`kind: "fields"`: ask, find, goto, key length, page)
+//! - `paged[:off]`          one page at a time (or the continuous column); `spread:single|two|cover`;
+//!   `rotate[:left]` a quarter turn; `turn[:<n>]` n pages (or spreads) on; `present` presentation
+//!   on or off; `viewmenu` open the View menu
 //! - `quit`                 quit
 //!
 //! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp
@@ -252,13 +255,24 @@ impl FolioApp {
                             cx.notify();
                         })
                     }
-                    "fit" => this.update(cx, |this, cx| {
-                        if let Some(v) = this.viewer.as_mut() {
-                            v.set_mode(if arg == "page" { ZoomMode::FitPage } else { ZoomMode::FitWidth });
-                            v.pump(&mut this.engine);
+                    "fit" => {
+                        this.update(cx, |this, cx| {
+                            if let Some(v) = this.viewer.as_mut() {
+                                v.set_mode(if arg == "page" { ZoomMode::FitPage } else { ZoomMode::FitWidth });
+                                v.pump(&mut this.engine);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                        // The zoom eases there: on once it has
+                        for _ in 0..60 {
+                            cx.background_executor().timer(Duration::from_millis(16)).await;
+                            if !this.update(cx, |this, _| this.viewer.as_ref().is_some_and(|v| v.animating())).unwrap_or(false) {
+                                break;
+                            }
                         }
-                        cx.notify();
-                    }),
+                        Ok(())
+                    }
                     "hud" => this.update(cx, |this, cx| {
                         this.hud = !this.hud;
                         cx.notify();
@@ -366,7 +380,7 @@ impl FolioApp {
                     "where" => this.update(cx, |this, _| {
                         let v = this.viewer.as_ref();
                         bench_line(format!(
-                            "{{\"kind\":\"where\",\"file\":{:?},\"page\":{},\"zoom_pct\":{:.0},\"panel\":{:?},\"bookmarks\":{},\"night\":{},\"links_in_view\":{},\"outline\":{},\"panel_w\":{}}}",
+                            "{{\"kind\":\"where\",\"file\":{:?},\"page\":{},\"zoom_pct\":{:.0},\"panel\":{:?},\"bookmarks\":{},\"night\":{},\"links_in_view\":{},\"outline\":{},\"panel_w\":{},\"view\":{:?},\"visible\":[{},{}]}}",
                             v.map_or(String::new(), |v| v.title.to_string()),
                             v.map_or(0, |v| v.current_page() + 1),
                             v.map_or(0., |v| v.zoom_percent()),
@@ -375,7 +389,10 @@ impl FolioApp {
                             this.night,
                             v.map_or(0, |v| v.visible_links().1),
                             v.and_then(|v| v.outline.as_ref()).map_or(0, |o| o.len()),
-                            this.sidebar.panel_w
+                            this.sidebar.panel_w,
+                            v.map_or(String::new(), |v| v.view_name()),
+                            v.map_or(0, |v| v.visible_pages().start + 1),
+                            v.map_or(0, |v| v.visible_pages().end),
                         ));
                     }),
                     "find" => this.update_in(cx, |this, window, cx| {
@@ -543,6 +560,25 @@ impl FolioApp {
                             Ok(())
                         }
                     }
+                    "paged" => this.update(cx, |this, cx| this.set_paged(arg != "off", cx)),
+                    "spread" => this.update(cx, |this, cx| this.set_spread(folio_core::layout::Spread::parse(arg).unwrap_or_default(), cx)),
+                    "rotate" => this.update(cx, |this, cx| this.rotate(if arg == "left" { -1 } else { 1 }, cx)),
+                    "turn" => this.update(cx, |this, cx| this.step_page(arg.parse().unwrap_or(1), cx)),
+                    "present" => this.update_in(cx, |this, window, cx| {
+                        if arg == "chrome" {
+                            // Its controls stay (a picture of them)
+                            if let Some(p) = this.present.as_mut() {
+                                p.chrome_until = Instant::now() + Duration::from_secs(120);
+                            }
+                            cx.notify();
+                        } else {
+                            this.toggle_present(window, cx)
+                        }
+                    }),
+                    "viewmenu" => this.update(cx, |this, cx| {
+                        this.view_menu = Some(point(px(640.), kiln_ui::px(crate::app::TOOLBAR_H + 4.)));
+                        cx.notify();
+                    }),
                     "settings" => this.update_in(cx, |this, window, cx| this.open_settings(arg == "ai", window, cx)),
                     "closesettings" => this.update_in(cx, |this, window, cx| this.close_settings(window, cx)),
                     "aikey" => {
@@ -917,10 +953,10 @@ fn text_point(this: &FolioApp, page: usize, needle: &str, end: bool) -> Option<(
     let s = t.text.find(needle)?;
     let (a, b) = t.chars_of(s, s + needle.len());
     let c = t.chars.get(if end { b.checked_sub(1)? } else { a })?;
-    let r = v.page_on_canvas(page);
     let x = if end { c.r[2] - 0.5 } else { c.r[0] + 0.5 };
     let y = (c.r[1] + c.r[3]) / 2.;
-    Some((r.x + f64::from(x / t.w) * r.w, r.y + f64::from(y / t.h) * r.h))
+    let r = v.frac_on_canvas(page, [x / t.w, y / t.h, x / t.w, y / t.h]);
+    Some((r.x, r.y))
 }
 
 /// Find's state as a bench line

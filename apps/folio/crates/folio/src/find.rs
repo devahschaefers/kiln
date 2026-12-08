@@ -335,7 +335,12 @@ impl FolioApp {
                 let (a, b) = t.chars_of(s as usize, e as usize);
                 let r = t.rects(a, b);
                 match (r.first(), r.last()) {
-                    (Some(r0), Some(r1)) => ((r0[1] / t.h) as f64, (r1[3] / t.h) as f64, true),
+                    (Some(r0), Some(r1)) => {
+                        // Where it shows, turned with the view
+                        let c = v.frac_on_canvas(page, [r0[0] / t.w, r0[1] / t.h, r1[2] / t.w, r1[3] / t.h]);
+                        let pr = v.page_on_canvas(page);
+                        ((c.y - pr.y) / pr.h.max(1.), (c.y + c.h - pr.y) / pr.h.max(1.), true)
+                    }
                     _ => (0., 0.05, true),
                 }
             }
@@ -352,11 +357,7 @@ impl FolioApp {
         let margin = 24.;
         if y0 < margin + 40. || y1 > v.view_h - margin {
             let target = v.sy + y0 - v.view_h / 3.;
-            if (target - v.sy).abs() < v.view_h * 3. {
-                v.glide_to(target);
-            } else {
-                v.jump_to(target);
-            }
+            v.travel_to(target);
         }
         v.pump(&mut self.engine);
         cx.notify();

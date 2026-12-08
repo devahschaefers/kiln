@@ -76,6 +76,13 @@ actions!(
         ExtendDown,
         OpenSettings,
         AskAI,
+        ContinuousScroll,
+        SinglePage,
+        TwoPages,
+        TwoPagesCover,
+        RotateLeft,
+        RotateRight,
+        Presentation,
     ]
 );
 
@@ -151,6 +158,13 @@ fn bindings() -> Vec<KeyBinding> {
         binding("escape", Dismiss, None),
         binding("secondary-,", OpenSettings, None),
         binding("secondary-enter", AskAI, d),
+        binding("secondary-1", ContinuousScroll, k),
+        binding("secondary-2", SinglePage, k),
+        binding("secondary-3", TwoPages, k),
+        binding("secondary-4", TwoPagesCover, k),
+        binding("secondary-l", RotateLeft, k),
+        binding("secondary-r", RotateRight, k),
+        binding("secondary-shift-f", Presentation, k),
     ]
 }
 
@@ -235,6 +249,16 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Fit Width", FitWidth),
             MenuItem::action("Fit Page", FitPage),
             MenuItem::separator(),
+            MenuItem::action("Continuous Scroll", ContinuousScroll),
+            MenuItem::action("Single Page", SinglePage),
+            MenuItem::action("Two Pages", TwoPages),
+            MenuItem::action("Two Pages with Cover", TwoPagesCover),
+            MenuItem::separator(),
+            MenuItem::action("Rotate Left", RotateLeft),
+            MenuItem::action("Rotate Right", RotateRight),
+            MenuItem::separator(),
+            MenuItem::action("Presentation", Presentation),
+            MenuItem::separator(),
             MenuItem::action("Thumbnails", ShowThumbnails),
             MenuItem::action("Outline", ShowOutline),
             MenuItem::action("Bookmarks", ShowBookmarks),
@@ -282,6 +306,8 @@ pub struct FolioApp {
     /// Dragging the scrollbar's thumb: where in the thumb it was grabbed
     thumb_drag: Option<f64>,
     hover_bar: bool,
+    /// The pointer's height over the scrollbar (the scrubber shows the page it would go to)
+    scrub_y: Option<f64>,
     drop_hover: bool,
     /// The scrollbar and zoom pill show until these
     bar_until: Option<Instant>,
@@ -317,6 +343,12 @@ pub struct FolioApp {
     pages_origin: Rc<Cell<(f32, f32)>>,
     /// The start screen's recent documents
     recents: Vec<RecentCard>,
+    /// Presentation, while it's on: what it changed
+    pub present: Option<crate::view::Present>,
+    /// The View menu, open at this point of the window
+    pub view_menu: Option<Point<Pixels>>,
+    /// What the window's title was last set to
+    win_title: SharedString,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -486,6 +518,7 @@ impl FolioApp {
             goto: None,
             thumb_drag: None,
             hover_bar: false,
+            scrub_y: None,
             drop_hover: false,
             bar_until: None,
             zoom_pill_until: None,
@@ -511,6 +544,9 @@ impl FolioApp {
             pages_origin: Rc::new(Cell::new((0., 0.))),
             recents: Vec::new(),
             _tasks: tasks,
+            present: None,
+            view_menu: None,
+            win_title: SharedString::default(),
             _subs: subs,
         };
         if app.viewer.is_none() {
@@ -565,6 +601,10 @@ impl FolioApp {
         match r {
             Reply::Ready { settings, set_aside, failed } => {
                 self.set_night(settings.get("night").map(String::as_str) == Some("1"), cx);
+                // The environment (scripted runs) wins over what was remembered
+                if std::env::var_os("FOLIO_REDUCE_MOTION").is_none() {
+                    crate::theme::set_reduce_motion(settings.get("reduce_motion").map(String::as_str) == Some("1"));
+                }
                 self.ai.load(&settings);
                 if let Some(w) = settings.get("sidebar_w").and_then(|w| w.parse::<f32>().ok()) {
                     self.sidebar.panel_w = w.clamp(crate::panels::PANEL_MIN, crate::panels::PANEL_MAX);
@@ -744,6 +784,14 @@ impl FolioApp {
         cx.notify();
     }
 
+    pub fn toggle_reduce_motion(&mut self, cx: &mut Context<Self>) {
+        let on = !crate::theme::reduce_motion();
+        crate::theme::set_reduce_motion(on);
+        self.remember_setting("reduce_motion", if on { "1" } else { "0" }.into());
+        self.notice(if on { "Reduce motion" } else { "Motion on" }, cx);
+        cx.notify();
+    }
+
     pub(crate) fn remember_setting(&mut self, name: &str, value: String) {
         self.store.send(Cmd::Setting { name: name.into(), value });
     }
@@ -888,9 +936,13 @@ impl FolioApp {
     pub(crate) fn schedule_hide(&mut self, cx: &mut Context<Self>) {
         let until = [self.bar_until, self.zoom_pill_until, self.sidebar.bar_until].into_iter().flatten().max();
         let Some(until) = until else { return };
-        let wait = until.saturating_duration_since(Instant::now()) + Duration::from_millis(20);
+        // Wake as the fade-out begins (`fade_out` asks for its frames from there), and when it's due
+        let total = until.saturating_duration_since(Instant::now()) + Duration::from_millis(20);
+        let first = total.saturating_sub(theme::motion(Duration::from_millis(260)) + Duration::from_millis(20));
         self.hide_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
+            cx.background_executor().timer(first).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+            cx.background_executor().timer(total - first).await;
             this.update(cx, |_, cx| cx.notify()).ok();
         }));
     }
@@ -1039,6 +1091,7 @@ impl FolioApp {
     // --- render ---------------------------------------------------------------------------------
 
     fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        const TITLE_W: f32 = 420.;
         let traffic = if cfg!(target_os = "macos") { 78. } else { 12. };
         let icon_button = |id: &'static str, icon: &'static str| {
             Button::bare(id).variant(ButtonVariant::Ghost).icon(icon).icon_size(16.).w(zpx(30.)).h(zpx(28.)).p_0().justify_center().rounded(zpx(7.))
@@ -1085,12 +1138,15 @@ impl FolioApp {
                 .justify_center()
                 .child(
                     div()
-                        .max_w(zpx(420.))
+                        .id("doc-title")
+                        .max_w(zpx(TITLE_W))
                         .truncate()
                         .text_size(zpx(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::ink())
-                        .child(v.title.clone()),
+                        .child(v.doc_title.clone().unwrap_or_else(|| v.title.clone()))
+                        // The name on disk, under the document's own title
+                        .when(v.doc_title.is_some(), |d| d.tooltip(kiln_ui::tooltip(v.title.clone()))),
                 ),
         );
         if !v.opened {
@@ -1197,6 +1253,19 @@ impl FolioApp {
                     toggle("fit-page", "icons/folio/fit-page.svg", mode == ZoomMode::FitPage)
                         .tooltip(kiln_ui::tooltip("Fit page  Ctrl 9"))
                         .on_click(cx.listener(|this, _, _, cx| this.with_viewer(cx, |v| v.set_mode(ZoomMode::FitPage)))),
+                )
+                .child(
+                    toggle("view-menu", "icons/folio/view.svg", self.view_menu.is_some() || v.paged || v.layout.spread() != folio_core::layout::Spread::Single)
+                        .tooltip(kiln_ui::tooltip("Reading mode: single page, two pages, rotate, presentation"))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                            if this.view_menu.take().is_none() {
+                                let w = f32::from(window.viewport_size().width);
+                                let x = f32::from(ev.position().x).min(w - 280.).max(8.);
+                                this.view_menu = Some(point(px(x - 20.), zpx(TOOLBAR_H + 4.)));
+                            }
+                            cx.notify();
+                        })),
                 )
                 // Ask AI shows here only once it's connected (hidden unless wanted)
                 .when(self.ai.connected, |d| {
@@ -1463,7 +1532,8 @@ impl FolioApp {
         }
         let vs = window.viewport_size();
         let scale = window.scale_factor() as f64;
-        let toolbar = f64::from(f32::from(zpx(TOOLBAR_H)));
+        let presenting = self.presenting();
+        let toolbar = if presenting { 0. } else { f64::from(f32::from(zpx(TOOLBAR_H))) };
         let entity = cx.entity().downgrade();
         let perf = self.perf.clone();
         let hud = self.hud;
@@ -1522,16 +1592,25 @@ impl FolioApp {
         let origin = self.pages_origin.clone();
         let marks = Marks {
             night: self.night,
+            rot: self.viewer.as_ref().map_or(0, |v| v.layout.rotation()),
             bookmarked: self.bookmarks.iter().map(|b| b.page as usize).collect(),
             link: self.hover_link.as_ref().filter(|(_, l)| link_opens(l)).map(|(p, l)| (*p, l.rect)),
             hl: self.highlights(),
         };
         let pill = self.ask_pill(cx);
+        let fades = fade_layers(&draws);
+        if !fades.is_empty() {
+            window.request_animation_frame();
+        }
+        let night = marks.night;
+        let draws = Arc::new(draws);
+        let marks_draws = draws.clone();
+        let marks_canvas = canvas(|_, _, _| {}, move |bounds, _, window, _| paint_marks(bounds, &marks_draws, &marks, window)).absolute().inset_0();
         let canvas = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
-                paint_pages(bounds, &draws, &marks, window);
+                paint_pages(bounds, &draws, night, window);
                 let mut p = perf.borrow_mut();
                 let drops = std::mem::take(&mut p.drops);
                 p.released += drops.len() as u64;
@@ -1556,10 +1635,13 @@ impl FolioApp {
             .flex_1()
             .relative()
             .overflow_hidden()
-            .bg(theme::desk())
+            .bg(if presenting { theme::hsl(0., 0., 4.) } else { theme::desk() })
             .on_scroll(cx.listener(Self::on_scroll))
             .on_pinch(cx.listener(Self::on_pinch))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.on_pages_move(ev, cx)))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                this.wake_present_chrome(cx);
+                this.on_pages_move(ev, cx)
+            }))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 if !*h && this.hover_link.take().is_some() {
                     cx.notify();
@@ -1569,6 +1651,15 @@ impl FolioApp {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.press_link = this.hover_link.as_ref().map(|l| l.1.clone());
+                    if this.view_menu.take().is_some() {
+                        cx.notify();
+                        return;
+                    }
+                    // Presentation: a click turns the page (with Shift, back)
+                    if this.presenting() && this.press_link.is_none() {
+                        this.step_page(if ev.modifiers.shift { -1 } else { 1 }, cx);
+                        return;
+                    }
                     if this.press_link.is_none() {
                         let (x, y) = this.in_pages(ev.position);
                         this.text_press(x, y, ev.click_count, ev.modifiers.shift, cx);
@@ -1599,6 +1690,8 @@ impl FolioApp {
             .when(self.text.over_text || self.text.drag.is_some(), |d| d.cursor(CursorStyle::IBeam))
             .when(self.hover_link.as_ref().is_some_and(|(_, l)| link_opens(l)) && self.text.drag.is_none(), |d| d.cursor_pointer())
             .child(canvas)
+            .children(fades)
+            .child(marks_canvas)
             .children(pill);
         // Where the link under the pointer goes
         if let Some((_, link)) = &self.hover_link {
@@ -1628,14 +1721,13 @@ impl FolioApp {
             );
         }
 
-        // The scrollbar: shows while scrolling, on hover, while dragged
-        let show_bar = opened
-            && max_y > 0.
-            && (self.thumb_drag.is_some() || self.hover_bar || self.bar_until.is_some_and(|t| t > now));
-        if opened && max_y > 0. {
+        // The scrollbar: shows while scrolling, on hover, while dragged; fades out
+        let bar_fade = if self.thumb_drag.is_some() || self.hover_bar { 1. } else { fade_out(self.bar_until, now, window) };
+        let show_bar = opened && !presenting && max_y > 0. && bar_fade > 0.;
+        if opened && max_y > 0. && !presenting {
             let track = view_h - 8.;
             let thumb = (track * view_h / ch).clamp(36., track);
-            let top = 4. + (sy / max_y) * (track - thumb);
+            let top = 4. + (sy / max_y).clamp(0., 1.) * (track - thumb);
             let wide = self.hover_bar || self.thumb_drag.is_some();
             area = area.child(
                 div()
@@ -1647,6 +1739,13 @@ impl FolioApp {
                     .w(zpx(14.))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.hover_bar = *h;
+                        if !*h {
+                            this.scrub_y = None;
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                        this.scrub_y = Some(f64::from(f32::from(ev.position.y)) - toolbar);
                         cx.notify();
                     }))
                     .on_mouse_down(
@@ -1668,34 +1767,84 @@ impl FolioApp {
                                 .h(px(thumb as f32))
                                 .w(zpx(if wide { 8. } else { 6. }))
                                 .rounded_full()
+                                .opacity(bar_fade)
                                 .bg(alpha(theme::ink(), if wide { 0.42 } else { 0.28 })),
                         )
                     }),
             );
-            if self.thumb_drag.is_some() {
+            // The scrubber: hovering the bar shows the page a click would go to, with its
+            // picture; dragging the thumb, the page it's on
+            let scrub = match (self.thumb_drag, self.scrub_y) {
+                (Some(_), _) => Some((top + thumb / 2., current)),
+                (None, Some(y)) => {
+                    let frac = ((y - 4. - thumb / 2.) / (track - thumb).max(1.)).clamp(0., 1.);
+                    let v = self.viewer.as_ref().unwrap();
+                    Some((y, v.layout.page_at(frac * max_y + view_h / 2.)))
+                }
+                _ => None,
+            };
+            if let Some((y, page)) = scrub {
+                let pic = self.viewer.as_ref().and_then(|v| v.preview(page).map(|p| (p.img.clone(), p.w, p.h)));
+                let (pw, ph) = pic.as_ref().map_or((0., 0.), |(_, w, h)| {
+                    let k = 120. / (*w).max(*h).max(1) as f32;
+                    (*w as f32 * k, *h as f32 * k)
+                });
+                let box_h = if pic.is_some() { ph + 40. } else { 30. };
+                let top_y = (y as f32 - box_h / 2.).clamp(6., (view_h as f32 - box_h - 6.).max(6.));
                 area = area.child(
                     div()
                         .absolute()
                         .right(zpx(22.))
-                        .top(px((top + thumb / 2. - 13.) as f32))
-                        .h(zpx(26.))
-                        .px(zpx(10.))
+                        .top(px(top_y))
+                        .p(zpx(6.))
                         .flex()
+                        .flex_col()
                         .items_center()
-                        .rounded(zpx(13.))
+                        .gap(zpx(5.))
+                        .rounded(zpx(10.))
                         .bg(theme::pill_bg())
-                        .text_color(theme::pill_fg())
-                        .text_size(zpx(12.))
-                        .child(format!("Page {} of {}", fmt_n(current + 1), fmt_n(pages))),
+                        .shadow(theme::popover_shadows().to_vec())
+                        .when_some(pic, |d, (img, _, _)| {
+                            d.child(div().w(px(pw)).h(px(ph)).rounded(zpx(2.)).overflow_hidden().bg(theme::page_paper(self.night)).child(gpui_kit::img(img).size_full()))
+                        })
+                        .child(
+                            div()
+                                .px(zpx(6.))
+                                .text_size(zpx(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::pill_fg())
+                                .child(format!("Page {} of {}", fmt_n(page + 1), fmt_n(pages))),
+                        ),
                 );
             }
         }
-        // The zoom (or a notice) for a moment after it changes
-        if let Some(until) = self.zoom_pill_until.filter(|t| *t > now) {
-            let text = self.notice.map_or_else(|| format!("{zoom_pct:.0}%"), |n| n.to_string());
-            let _ = until;
+        // While scrolling, the page the reader is on, by the top right of the pages
+        let indicator = if self.thumb_drag.is_none() && !self.hover_bar { bar_fade } else { 0. };
+        if opened && indicator > 0. && !presenting && pages > 1 {
             area = area.child(
-                div().absolute().bottom(zpx(22.)).left_0().right_0().flex().justify_center().child(
+                div()
+                    .absolute()
+                    .top(zpx(12.))
+                    .right(zpx(22.))
+                    .opacity(indicator)
+                    .h(zpx(26.))
+                    .px(zpx(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(zpx(13.))
+                    .bg(theme::pill_bg())
+                    .text_color(theme::pill_fg())
+                    .text_size(zpx(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("{} of {}", fmt_n(current + 1), fmt_n(pages))),
+            );
+        }
+        // The zoom (or a notice) for a moment after it changes
+        let pill_fade = fade_out(self.zoom_pill_until, now, window);
+        if pill_fade > 0. {
+            let text = self.notice.map_or_else(|| format!("{zoom_pct:.0}%"), |n| n.to_string());
+            area = area.child(
+                div().absolute().bottom(zpx(22.)).left_0().right_0().flex().justify_center().opacity(pill_fade).child(
                     div()
                         .h(zpx(30.))
                         .px(zpx(14.))
@@ -1746,6 +1895,9 @@ impl FolioApp {
         if let Some(menu) = self.context_menu(px(f32::from(vs.height) - 16.), cx) {
             area = area.child(menu);
         }
+        if let Some(chrome) = self.present_chrome(cx) {
+            area = area.child(chrome);
+        }
         area.into_any_element()
     }
 
@@ -1779,6 +1931,22 @@ impl FolioApp {
             self.dev.on_first_sharp(v);
         }
     }
+}
+
+/// How much of a transient thing (scrollbar, a pill) still shows: 1 until the last quarter
+/// second before `until`, then fading to 0; asks for the frames the fade needs
+fn fade_out(until: Option<Instant>, now: Instant, window: &mut Window) -> f32 {
+    let Some(until) = until else { return 0. };
+    let left = until.saturating_duration_since(now).as_secs_f32();
+    let fade = theme::motion(Duration::from_millis(260)).as_secs_f32();
+    if left <= 0. {
+        return 0.;
+    }
+    if fade <= 0. || left >= fade {
+        return 1.;
+    }
+    window.request_animation_frame();
+    left / fade
 }
 
 /// A key, drawn as a keycap
@@ -1816,6 +1984,8 @@ pub fn fmt_n(n: usize) -> String {
 /// What is drawn over the pages besides their pictures
 pub struct Marks {
     pub night: bool,
+    /// The view's quarter turns: marks given as fractions of the page as the PDF has it turn too
+    pub rot: u8,
     pub bookmarked: Vec<usize>,
     /// The link under the pointer: its page, and its rect as fractions of the page
     pub link: Option<(usize, [f32; 4])>,
@@ -1832,7 +2002,8 @@ fn link_opens(l: &Link) -> bool {
 }
 
 /// A rect given as fractions of the page `r`, in window pixels
-fn on_page(r: Bounds<Pixels>, f: [f32; 4]) -> Bounds<Pixels> {
+fn on_page(r: Bounds<Pixels>, f: [f32; 4], rot: u8) -> Bounds<Pixels> {
+    let f = folio_core::layout::turn(f, rot);
     let (w, h) = (r.size.width, r.size.height);
     Bounds {
         origin: point(r.origin.x + w * f[0], r.origin.y + h * f[1]),
@@ -1840,7 +2011,9 @@ fn on_page(r: Bounds<Pixels>, f: [f32; 4]) -> Bounds<Pixels> {
     }
 }
 
-fn paint_pages(bounds: Bounds<Pixels>, draws: &[PageDraw], marks: &Marks, window: &mut Window) {
+/// The pages: shadow, paper, picture and the tiles that have faded in (`fade_layers` draws
+/// those fading in, over this)
+fn paint_pages(bounds: Bounds<Pixels>, draws: &[PageDraw], night: bool, window: &mut Window) {
     let shadows = theme::page_shadows();
     let o = bounds.origin;
     let at = |b: Bounds<Pixels>| Bounds { origin: point(b.origin.x + o.x, b.origin.y + o.y), size: b.size };
@@ -1848,20 +2021,75 @@ fn paint_pages(bounds: Bounds<Pixels>, draws: &[PageDraw], marks: &Marks, window
         for d in draws {
             let r = at(d.rect);
             window.paint_drop_shadows(r, Corners::default(), &shadows);
-            window.paint_quad(fill(r, theme::page_paper(marks.night)));
+            window.paint_quad(fill(r, theme::page_paper(night)));
+            if theme::is_dark() && !night {
+                // On a dark desk a shadow doesn't show: a hairline edge keeps the page apart
+                window.paint_quad(fill(r, gpui_kit::transparent_black()).border_widths(px(0.5)).border_color(alpha(hsla(0., 0., 1., 1.), 0.08)));
+            }
             if let Some(img) = &d.base {
                 let _ = window.paint_image(r, r, Corners::default(), img.clone(), 0, false);
             }
-            for (b, img) in &d.tiles {
-                let b = at(*b);
-                let _ = window.paint_image(r, b, Corners::default(), img.clone(), 0, false);
+            for (b, img, shown) in &d.tiles {
+                if *shown >= 1. {
+                    let b = at(*b);
+                    let _ = window.paint_image(r, b, Corners::default(), img.clone(), 0, false);
+                }
             }
             if d.broken {
                 let c = Bounds { origin: point(r.origin.x + r.size.width / 2. - px(12.), r.origin.y + r.size.height / 2. - px(1.)), size: size(px(24.), px(2.)) };
                 window.paint_quad(fill(c, alpha(theme::ink(), 0.2)));
             }
+        }
+    });
+}
+
+/// Pictures fading in (a sharp page over its preview, a tile over the stretched page): each its
+/// own layer at its opacity, over the pages and under the marks
+fn fade_layers(draws: &[PageDraw]) -> Vec<AnyElement> {
+    let mut out = Vec::new();
+    let layer = |r: Bounds<Pixels>, b: Bounds<Pixels>, img: Arc<RenderImage>, shown: f32| {
+        div()
+            .absolute()
+            .left(r.origin.x)
+            .top(r.origin.y)
+            .w(r.size.width)
+            .h(r.size.height)
+            .opacity(shown)
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let o = bounds.origin;
+                        let img_b = Bounds { origin: point(o.x + (b.origin.x - r.origin.x), o.y + (b.origin.y - r.origin.y)), size: b.size };
+                        let _ = window.paint_image(bounds, img_b, Corners::default(), img.clone(), 0, false);
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element()
+    };
+    for d in draws {
+        if let Some((img, shown)) = &d.fade {
+            out.push(layer(d.rect, d.rect, img.clone(), *shown));
+        }
+        for (b, img, shown) in &d.tiles {
+            if *shown < 1. {
+                out.push(layer(d.rect, *b, img.clone(), *shown));
+            }
+        }
+    }
+    out
+}
+
+/// What's drawn over the pages: highlights, the link under the pointer, bookmark ribbons
+fn paint_marks(bounds: Bounds<Pixels>, draws: &[PageDraw], marks: &Marks, window: &mut Window) {
+    let o = bounds.origin;
+    let at = |b: Bounds<Pixels>| Bounds { origin: point(b.origin.x + o.x, b.origin.y + o.y), size: b.size };
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        for d in draws {
+            let r = at(d.rect);
             for (_, f, kind) in marks.hl.iter().filter(|h| h.0 == d.page) {
-                let b = on_page(r, *f);
+                let b = on_page(r, *f, marks.rot);
                 let (fill_c, edge) = crate::text::hl_colors(*kind, marks.night);
                 let mut q = fill(b, fill_c).corner_radii(px(1.5));
                 if let Some(e) = edge {
@@ -1871,7 +2099,7 @@ fn paint_pages(bounds: Bounds<Pixels>, draws: &[PageDraw], marks: &Marks, window
             }
             if let Some((_, f)) = marks.link.filter(|(p, _)| *p == d.page) {
                 // A soft wash over the link and a line under it, a little larger than its box
-                let b = on_page(r, f);
+                let b = on_page(r, f, marks.rot);
                 let b = Bounds { origin: point(b.origin.x - px(2.), b.origin.y - px(1.)), size: size(b.size.width + px(4.), b.size.height + px(2.)) };
                 window.paint_quad(fill(b, alpha(theme::accent(), 0.12)).corner_radii(px(3.)));
                 let line = Bounds { origin: point(b.origin.x + px(1.), b.origin.y + b.size.height - px(1.5)), size: size(b.size.width - px(2.), px(1.5)) };
@@ -1891,6 +2119,12 @@ impl Render for FolioApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.perf.borrow_mut().render_started();
         let now = Instant::now();
+        // The window's title (task bars, window switchers): the document's, else its file's
+        let title: SharedString = self.viewer.as_ref().map_or("Folio".into(), |v| v.doc_title.clone().unwrap_or_else(|| v.title.clone()));
+        if title != self.win_title {
+            window.set_window_title(&title);
+            self.win_title = title;
+        }
         let failed = self.viewer.as_ref().is_some_and(|v| v.error.is_some() && !v.opened);
         let sliding = self.sidebar.animating() || self.ai.sliding();
         let side_w = if self.viewer.is_some() && !failed { self.sidebar.width(now, cx) } else { 0. };
@@ -1905,13 +2139,16 @@ impl Render for FolioApp {
             window.request_animation_frame();
         }
         self.ask_frame(cx);
+        // Presentation: the page alone (the panels keep their state for when it ends)
+        let presenting = self.presenting();
+        let (side_w, ask_w) = if presenting { (0., 0.) } else { (side_w, ask_w) };
         let content = match &self.viewer {
             None => self.start_screen(cx),
             Some(_) => self.document(side_w + ask_w, window, cx),
         };
         let side = (side_w > 0.5).then(|| self.sidebar(side_w, cx));
         let ask = (ask_w > 0.5).then(|| self.ask_panel(ask_w, window, cx));
-        let toolbar = self.toolbar(cx);
+        let toolbar = (!presenting).then(|| self.toolbar(cx));
         let root = kiln_ui::shell::root_frame(div(), cx)
             .relative()
             .key_context(KEY_CONTEXT)
@@ -1937,9 +2174,22 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &FitPage, _, cx| this.with_viewer(cx, |v| v.set_mode(ZoomMode::FitPage))))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.page_down(true, cx)))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.page_down(false, cx)))
-            .on_action(cx.listener(|this, _: &LineDown, _, cx| this.with_viewer(cx, |v| v.glide_by(ARROW))))
-            .on_action(cx.listener(|this, _: &LineUp, _, cx| this.with_viewer(cx, |v| v.glide_by(-ARROW))))
+            .on_action(cx.listener(|this, _: &LineDown, _, cx| {
+                if this.presenting() {
+                    return this.step_page(1, cx);
+                }
+                this.with_viewer(cx, |v| v.glide_by(ARROW))
+            }))
+            .on_action(cx.listener(|this, _: &LineUp, _, cx| {
+                if this.presenting() {
+                    return this.step_page(-1, cx);
+                }
+                this.with_viewer(cx, |v| v.glide_by(-ARROW))
+            }))
             .on_action(cx.listener(|this, _: &ScrollLeft, _, cx| {
+                if this.viewer.as_ref().is_some_and(|v| v.paged && v.content_size().0 <= v.view_w + 1.) {
+                    return this.step_page(-1, cx);
+                }
                 this.with_viewer(cx, |v| {
                     if v.content_size().0 > v.view_w + 1. {
                         v.scroll_by(-ARROW, 0.)
@@ -1950,6 +2200,9 @@ impl Render for FolioApp {
                 })
             }))
             .on_action(cx.listener(|this, _: &ScrollRight, _, cx| {
+                if this.viewer.as_ref().is_some_and(|v| v.paged && v.content_size().0 <= v.view_w + 1.) {
+                    return this.step_page(1, cx);
+                }
                 this.with_viewer(cx, |v| {
                     if v.content_size().0 > v.view_w + 1. {
                         v.scroll_by(ARROW, 0.)
@@ -1959,18 +2212,8 @@ impl Render for FolioApp {
                     }
                 })
             }))
-            .on_action(cx.listener(|this, _: &NextPage, _, cx| {
-                this.with_viewer(cx, |v| {
-                    let p = v.current_page();
-                    v.go_to_page(p + 1, true)
-                })
-            }))
-            .on_action(cx.listener(|this, _: &PrevPage, _, cx| {
-                this.with_viewer(cx, |v| {
-                    let p = v.current_page();
-                    v.go_to_page(p.saturating_sub(1), true)
-                })
-            }))
+            .on_action(cx.listener(|this, _: &NextPage, _, cx| this.step_page(1, cx)))
+            .on_action(cx.listener(|this, _: &PrevPage, _, cx| this.step_page(-1, cx)))
             .on_action(cx.listener(|this, _: &FirstPage, _, cx| this.with_viewer(cx, |v| v.go_to_page_remembering(0))))
             .on_action(cx.listener(|this, _: &LastPage, _, cx| this.with_viewer(cx, |v| v.go_to_page_remembering(usize::MAX))))
             .on_action(cx.listener(|this, _: &GoToPage, window, cx| this.open_goto(window, cx)))
@@ -1984,6 +2227,19 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &ToggleNight, _, cx| this.toggle_night(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(false, window, cx)))
             .on_action(cx.listener(|this, _: &AskAI, window, cx| this.ask_about_selection(window, cx)))
+            .on_action(cx.listener(|this, _: &ContinuousScroll, _, cx| this.set_paged(false, cx)))
+            .on_action(cx.listener(|this, _: &SinglePage, _, cx| this.set_paged(true, cx)))
+            .on_action(cx.listener(|this, _: &TwoPages, _, cx| {
+                let two = this.viewer.as_ref().is_some_and(|v| v.layout.spread() == folio_core::layout::Spread::Two);
+                this.set_spread(if two { folio_core::layout::Spread::Single } else { folio_core::layout::Spread::Two }, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TwoPagesCover, _, cx| {
+                let cover = this.viewer.as_ref().is_some_and(|v| v.layout.spread() == folio_core::layout::Spread::Cover);
+                this.set_spread(if cover { folio_core::layout::Spread::Single } else { folio_core::layout::Spread::Cover }, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
+            .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
+            .on_action(cx.listener(|this, _: &Presentation, window, cx| this.toggle_present(window, cx)))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, _: &MouseDownEvent, _, cx| this.go_back(true, cx)),
@@ -1999,7 +2255,9 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 // The nearest thing first: the menu, Settings, Go to Page, the find bar, an
                 // answer coming in, the Ask panel when it has the keyboard, the selection
-                if this.text.menu.take().is_some() {
+                if this.text.menu.take().is_some() || this.view_menu.take().is_some() {
+                } else if this.presenting() {
+                    this.toggle_present(window, cx);
                 } else if this.ai.settings.is_some() {
                     this.close_settings(window, cx);
                 } else if this.goto.take().is_some() {
@@ -2084,7 +2342,7 @@ impl Render for FolioApp {
                     this.open_path(p, Instant::now(), window, cx);
                 }
             }))
-            .child(toolbar)
+            .children(toolbar)
             .child(
                 div()
                     .flex_1()
@@ -2096,6 +2354,7 @@ impl Render for FolioApp {
                     .children(ask),
             )
             .children(self.message_card(cx))
+            .children(self.view_menu_el(px(f32::from(window.viewport_size().height) - 16.), cx))
             .children(self.settings_sheet(cx));
         root
     }
