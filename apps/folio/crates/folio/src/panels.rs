@@ -279,7 +279,8 @@ fn tab(id: &'static str, icon: &'static str, tip: &'static str, on: bool) -> But
         .p_0()
         .justify_center()
         .rounded(zpx(6.))
-        .when(on, |b| b.bg(alpha(theme::accent(), 0.13)).icon_color(theme::accent()))
+        .icon_color(if on { theme::accent() } else { theme::ink_muted() })
+        .when(on, |b| b.bg(alpha(theme::accent(), 0.13)))
         .tooltip(kiln_ui::tooltip(tip))
 }
 
@@ -302,13 +303,13 @@ impl FolioApp {
             .gap(zpx(4.))
             .border_b_1()
             .border_color(theme::hairline())
-            .child(tab("tab-thumbs", "icons/gallery-vertical-end.svg", tips[0], panel == Panel::Thumbs).on_click(cx.listener(|this, _, _, cx| {
+            .child(tab("tab-thumbs", "icons/folio/thumbnails.svg", tips[0], panel == Panel::Thumbs).on_click(cx.listener(|this, _, _, cx| {
                 this.show_panel(Some(Panel::Thumbs), true, cx)
             })))
-            .child(tab("tab-outline", "icons/list-tree.svg", tips[1], panel == Panel::Outline).on_click(cx.listener(|this, _, _, cx| {
+            .child(tab("tab-outline", "icons/folio/outline.svg", tips[1], panel == Panel::Outline).on_click(cx.listener(|this, _, _, cx| {
                 this.show_panel(Some(Panel::Outline), true, cx)
             })))
-            .child(tab("tab-bookmarks", "icons/bookmark.svg", tips[2], panel == Panel::Bookmarks).on_click(cx.listener(|this, _, _, cx| {
+            .child(tab("tab-bookmarks", "icons/folio/bookmark.svg", tips[2], panel == Panel::Bookmarks).on_click(cx.listener(|this, _, _, cx| {
                 this.show_panel(Some(Panel::Bookmarks), true, cx)
             })));
         let body = match panel {
@@ -548,7 +549,7 @@ impl FolioApp {
                 div()
                     .id(("bm", page))
                     .group("bm")
-                    .h(zpx(34.))
+                    .h(zpx(42.))
                     .mx(zpx(6.))
                     .px(zpx(10.))
                     .flex()
@@ -558,7 +559,7 @@ impl FolioApp {
                     .cursor_pointer()
                     .when(on, |d| d.bg(theme::selected_bg()))
                     .when(!on, |d| d.hover(|s| s.bg(theme::hover_bg())))
-                    .child(svg().path("icons/bookmark.svg").size(zpx(13.)).flex_none().text_color(theme::accent()))
+                    .child(svg().path("icons/folio/bookmark.svg").size(zpx(13.)).flex_none().text_color(theme::accent()))
                     .child(
                         div()
                             .flex_1()

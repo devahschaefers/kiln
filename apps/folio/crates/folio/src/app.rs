@@ -734,7 +734,7 @@ impl FolioApp {
         }
     }
 
-    fn follow_link(&mut self, link: Link, cx: &mut Context<Self>) {
+    pub fn follow_link(&mut self, link: Link, cx: &mut Context<Self>) {
         match link.target {
             LinkTarget::Page(d) => self.with_viewer(cx, |v| v.go_to_dest(d)),
             LinkTarget::Uri(uri) => {
@@ -1334,7 +1334,7 @@ impl FolioApp {
                         .bg(theme::pill_bg())
                         .text_color(theme::pill_fg())
                         .text_size(zpx(12.))
-                        .when(external, |d| d.child(svg().path("icons/external-link.svg").size(zpx(12.)).flex_none().text_color(theme::pill_fg())))
+                        .when(external, |d| d.child(svg().path("icons/folio/external.svg").size(zpx(12.)).flex_none().text_color(theme::pill_fg())))
                         .child(div().truncate().child(text)),
                 ),
             );

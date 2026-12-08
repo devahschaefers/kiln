@@ -313,6 +313,13 @@ impl<'a> Planner<'a> {
                 }
             }
         }
+        // The visible pages' own previews (a page that went straight to sharp has none: it's
+        // what shows when the zoom changes, and the thumbnail of it)
+        for &p in &self.order {
+            if push(self.preview_key(p), &mut out) {
+                return out;
+            }
+        }
         // 4. Previews out through the window, two ahead for each one behind
         let (mut a, mut b) = (1i64, 1i64);
         let reach = self.cfg.window as i64;
@@ -470,8 +477,8 @@ mod tests {
         let previews: Vec<u32> =
             plan.iter().filter_map(|k| if let Key::Preview { page, .. } = k { Some(*page) } else { None }).collect();
         assert!(previews.iter().all(|&pg| (480..=521).contains(&pg)), "{previews:?}");
-        // Every page in the window but the visible ones (they're sharp)
-        assert_eq!(previews.len(), 41 - 2);
+        // Every page in the window, the visible ones too (after their sharp renders)
+        assert_eq!(previews.len(), 41);
         assert!(p.wants(&p.preview_key(480)));
         assert!(!p.wants(&p.preview_key(479)));
     }

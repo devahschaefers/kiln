@@ -23,6 +23,8 @@
 //! - `night`                toggle night mode
 //! - `bookmark`             bookmark the current page (or remove its bookmark)
 //! - `jump:<n>`             go to page n remembering where the reader was (as a link does)
+//! - `follow`               follow the first link to a page among the pages in view (waits up
+//!   to 3 s for their links)
 //! - `back` / `forward`     through the places jumped from
 //! - `where`                write where the reader is (`kind: "where"`: page, zoom, panel)
 //! - `quit`                 quit
@@ -264,6 +266,28 @@ impl FolioApp {
                         let n: usize = arg.parse().unwrap_or(1);
                         this.update(cx, |this, cx| this.with_viewer(cx, |v| v.go_to_page_remembering(n.saturating_sub(1))))
                     }
+                    "follow" => {
+                        let start = Instant::now();
+                        loop {
+                            let done = this
+                                .update(cx, |this, cx| {
+                                    let link = this.viewer.as_ref().and_then(|v| v.visible_links().0);
+                                    match link {
+                                        Some(l) => {
+                                            this.follow_link(l, cx);
+                                            true
+                                        }
+                                        None => false,
+                                    }
+                                })
+                                .unwrap_or(true);
+                            if done || start.elapsed() > Duration::from_secs(3) {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        Ok(())
+                    }
                     "back" | "forward" => this.update(cx, |this, cx| {
                         this.with_viewer(cx, |v| {
                             v.go_back(name == "back");
@@ -272,13 +296,15 @@ impl FolioApp {
                     "where" => this.update(cx, |this, _| {
                         let v = this.viewer.as_ref();
                         bench_line(format!(
-                            "{{\"kind\":\"where\",\"file\":{:?},\"page\":{},\"zoom_pct\":{:.0},\"panel\":{:?},\"bookmarks\":{},\"night\":{}}}",
+                            "{{\"kind\":\"where\",\"file\":{:?},\"page\":{},\"zoom_pct\":{:.0},\"panel\":{:?},\"bookmarks\":{},\"night\":{},\"links_in_view\":{},\"outline\":{}}}",
                             v.map_or(String::new(), |v| v.title.to_string()),
                             v.map_or(0, |v| v.current_page() + 1),
                             v.map_or(0., |v| v.zoom_percent()),
                             this.sidebar.remembered().unwrap_or_default(),
                             this.bookmarks.len(),
-                            this.night
+                            this.night,
+                            v.map_or(0, |v| v.visible_links().1),
+                            v.and_then(|v| v.outline.as_ref()).map_or(0, |o| o.len())
                         ));
                     }),
                     "quit" => {

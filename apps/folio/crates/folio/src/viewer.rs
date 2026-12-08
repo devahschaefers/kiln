@@ -1043,6 +1043,22 @@ impl Viewer {
             .map(|l| (page, l.clone()))
     }
 
+    /// The first link to a page among the pages in view (dev steps), and how many links they
+    /// have in all
+    pub fn visible_links(&self) -> (Option<Link>, usize) {
+        let mut n = 0;
+        let mut first = None;
+        for p in self.layout.visible(self.sy, self.sy + self.view_h) {
+            if let Some(ls) = self.links.get(&(p as u32)) {
+                n += ls.len();
+                if first.is_none() {
+                    first = ls.iter().find(|l| matches!(l.target, folio_engine::LinkTarget::Page(_))).cloned();
+                }
+            }
+        }
+        (first, n)
+    }
+
     /// The outline entry the reader is in: the one starting nearest above a third of the way down
     /// the view
     pub fn current_section(&self) -> Option<usize> {
