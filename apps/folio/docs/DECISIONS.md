@@ -174,8 +174,7 @@ come when it stops. With the sidebar open, flings drop no frames (PERF.md).
 **Icons.** gpui-kit's icon set has no outline, bookmark or sidebar icons; Folio draws its own
 five (`assets/icons/`) rather than adding Folio-specific ones to the shared kit.
 
-**Night mode** (⌘⇧N) lays a 30 % warm-dark veil over the pages only (white paper reads as soft grey); the chrome follows the
-system. Real colour inversion would need a second render of every page.
+**Night mode** (⌘⇧N): see "After the M2 verification" (the veil was replaced).
 
 **Links** open http, https and mailto in the browser (other schemes are ignored); hovering
 one shows its address, or "Go to page N" for an internal one.
@@ -187,3 +186,57 @@ the next (the sidebar bench once inherited the pinch scenario's 109 %).
 only, and page labels (roman numerals) aren't read. There is no Open Recent menu yet. At
 150,000 px/s with the sidebar open, 0–2 frames per run show a blank page. Restoring a Fit Page view
 uses the saved page and offset rather than refitting first.
+
+## After the M2 verification
+
+**Arguments are `OsString` end to end** (`args_os`, the worker's command line, the hand-off
+message), so a file name that isn't UTF-8 opens instead of panicking. `script/check-names`
+proves it for a first launch and a hand-off.
+
+**The store lives on its own thread** (`folio_core::store_thread`). The UI sends commands and
+never waits for SQLite: answers (the place to restore, recents, settings) come back as
+messages. Saves of the reading place are coalesced (only the latest per document is written).
+A write that meets a locked database (busy timeout 200 ms) is put aside and retried each
+second, with everything sent after it, so the order holds. On quit Folio waits at most 50 ms
+for the queue and then gives up with a log line; `script/check-store-lock` holds an exclusive
+lock from outside and shows bookmarks and flings unaffected (0 dropped) and quit taking ~50 ms.
+
+**One row per path** (schema 3, `UNIQUE` path). Opening a file looks it up in this order:
+same bytes at the same path; same bytes whose old path is gone (a move, which also drops any
+row the new path had); same path with new bytes (edited or overwritten with another known
+file: the row is kept, its fingerprint and thumbnail replaced); same bytes elsewhere still
+present (a copy, which starts from the original's place); new. Migration 3 keeps the most
+recently opened row of each path.
+
+**An unreadable store** (not a database, or a failed migration) is renamed aside as
+`folio-unreadable-<ms>.sqlite` (with its -wal/-shm) and a fresh one made; the reader is told
+once, calmly. A store from a newer Folio, or one locked by another process, is left alone and
+Folio runs without memory that session.
+
+**Links** pass `folio_core::links::check` before `xdg-open`: http, https and mailto only; no
+control or bidirectional-override characters, no user:password@, at most 8 KB; mailto keeps
+only to, cc, bcc, subject and body (no `attach=` and the like). A refused link says so on
+hover and on click. Openable links show a light accent wash and underline on hover, and the
+pointer cursor.
+
+**Night mode** turns each page over in the worker: lightness is inverted along a curve
+(exponent 1.5) between warm off-white ink `#e6ded0` and warm dark paper `#23201c`, and three
+quarters of each colour's chroma is kept, so links stay blue and figures keep their hues. Greys
+keep or gain contrast (#777 text: 4.5:1 by day, 6.3:1 at night; ink on paper 12.1:1). It costs
+~1 ms per megapixel in the worker, none on the main thread; a picture carries its look, and old
+pictures are drawn until the new ones come, so switching never shows a blank page. The chrome
+goes dark with it; the desk and page edges are tuned to the night paper. Thumbnails aren't
+saved from a night view.
+
+**Sidebar** width is dragged at its right edge (180–480 pt) and remembered. The outline and
+thumbnail lists get slim overlay scrollbars that show while scrolling or hovering. Outline
+titles end in an ellipsis with the full title in a tooltip.
+
+**The outline list waits for a still view** before its first layout: shaping ~35 rows of text
+costs ~10 ms inside GPUI, which dropped one frame when it landed mid-fling (PERF.md, early).
+
+**The hand-off socket is removed on quit** by the copy that made it, so a stale socket never
+makes the next launch wait for a dead listener.
+
+**Benches** report each fling's landing as fresh (a page in view never drawn sharp in this
+look) or cached, since a cached landing's 0 ms flattered the averages.
