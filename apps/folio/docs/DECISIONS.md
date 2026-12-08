@@ -48,3 +48,40 @@ interactive form layer (`FPDF_FFLDraw`) isn't used yet.
 
 **Leftover file.** `crates/folio-core/src/document.rs` was written by an earlier, stopped run. It
 isn't part of the build (not in `lib.rs`); this run couldn't delete it. Remove it.
+
+**Speculative first page.** Before GPUI starts, worker 0 is asked to render page 1 at the size a
+fit-width window would want (`ToWorker::RenderFit`, sized by the shared `protocol::fit_first`).
+The worker knows the page size as soon as it has parsed the file, so the first sharp bitmap is
+usually waiting by the time the window exists. A wrong guess (another scale, a resized window)
+costs one wasted render.
+
+**Cold open is GPUI's window.** On Xvfb, creating GPUI's first window (fonts, Vulkan/EGL) takes
+280–320 ms on its own, so "first page sharp < 300 ms from a cold launch" can't be met there: Folio's
+own share (process start to first sharp, minus the window) is ~10 ms for every corpus file but
+map.pdf. The bench reports both numbers. On macOS with Metal, window creation is far cheaper;
+that needs measuring on a Mac.
+
+**Warm opens of heavy files.** The handoff path is <100 ms for ordinary files. Three corpus
+files can't meet it, because pdfium alone takes longer: huge.pdf (~150 ms: ~120 ms is
+`FPDF_LoadDocument` walking 8 500 object streams; linearized loading and `FPDFAvail` didn't help),
+scan.pdf (~280 ms: the page is one big JPEG 2000 image) and map.pdf (~740 ms: ~600 ms of page
+content parsing at any output size). For those the window shows the page frame at once, then the
+preview, then the sharp page, never a blank window.
+
+**Zoom gestures.** While a pinch or ctrl/⌘-scroll is running the planner asks only for missing
+previews; bitmaps stretch on the GPU. Sharp pages and tiles are asked for when the gesture ends
+(the pinch's end phase, or 160 ms after the last step), so a long gesture doesn't queue renders
+for zoom levels it passed through.
+
+**Benchmarks focus the window.** GPUI throttles an unfocused X11 window to ~30 fps. Xvfb has no
+window manager, so the scroll and open benchmarks focus Folio's window with xdotool, as a
+desktop would.
+
+**Scale 2 on Xvfb.** At 2x, Xvfb's software present of a ~4 MP frame takes longer than 16 ms, so
+flings drop frames there (CPU per frame stays 0.5–4 ms). A small window at 2x doesn't drop
+frames, so this is the X server, not Folio. Budgets are measured at scale 1; scale-2 numbers are
+in PERF.md for reference.
+
+**HUD frame numbers.** The app paints only when something changes, so only gaps between frames
+of an animation (scrolling, a fling, a zoom) count as dropped frames or appear in the HUD's frame
+gap row; idle gaps are grey in the sparkline.
