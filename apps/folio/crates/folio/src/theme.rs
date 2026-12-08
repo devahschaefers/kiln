@@ -76,12 +76,14 @@ pub fn ink() -> Hsla {
     pick(hsl(30., 6., 13.), hsl(36., 12., 90.))
 }
 
+/// Secondary text. It and `ink_subtle` are as light as WCAG AA (4.5:1) allows on the desk, the
+/// toolbar and a field (`contrast` test), the subtle one the lightest
 pub fn ink_muted() -> Hsla {
-    pick(hsl(32., 4., 40.), hsl(34., 6., 68.))
+    pick(hsl(32., 4., 32.), hsl(34., 6., 72.))
 }
 
 pub fn ink_subtle() -> Hsla {
-    pick(hsl(32., 4., 56.), hsl(32., 4., 50.))
+    pick(hsl(32., 4., 40.), hsl(32., 4., 61.))
 }
 
 /// Install Folio's look (startup, and when the appearance changes). Links in text views (an
@@ -145,7 +147,6 @@ pub fn page_shadows() -> [BoxShadow; 3] {
     ]
 }
 
-/// A floating bar's shadow (find)
 /// The ring round a control the keyboard is on (Tab)
 pub fn focus_ring() -> [BoxShadow; 1] {
     use gpui_kit::{point, px};
@@ -157,6 +158,7 @@ pub fn pressed_bg() -> Hsla {
     alpha(ink(), if is_dark() { 0.16 } else { 0.10 })
 }
 
+/// A floating bar's shadow (find)
 pub fn popover_shadows() -> [BoxShadow; 2] {
     use gpui_kit::{point, px};
     let (a, b) = if is_dark() { (0.45, 0.35) } else { (0.10, 0.12) };
@@ -318,5 +320,84 @@ mod tests {
         assert!(named.len() > 10, "{named:?}");
         let missing: Vec<&String> = named.iter().filter(|p| !matches!(ASSETS.load(p), Ok(Some(_)))).collect();
         assert!(missing.is_empty(), "missing icons: {missing:?}");
+    }
+}
+
+#[cfg(test)]
+mod contrast {
+    //! WCAG 2 contrast of the chrome's text and controls, in all three looks (light, dark, and
+    //! night, whose chrome is the dark one): text at least 4.5:1 (AA), controls and the focus
+    //! ring at least 3:1
+    use super::*;
+    use std::sync::Mutex;
+
+    /// The looks are a global: one test at a time switches them
+    static LOOK: Mutex<()> = Mutex::new(());
+
+    fn lin(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    /// `fg` laid over `bg` (opaque)
+    fn over(fg: Hsla, bg: Hsla) -> (f32, f32, f32) {
+        let (f, b) = (fg.to_rgb(), bg.to_rgb());
+        let a = fg.a;
+        (f.r * a + b.r * (1. - a), f.g * a + b.g * (1. - a), f.b * a + b.b * (1. - a))
+    }
+
+    fn lum((r, g, b): (f32, f32, f32)) -> f32 {
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+
+    pub fn ratio(fg: Hsla, bg: Hsla) -> f32 {
+        let bg_rgb = over(bg, hsla(0., 0., 1., 1.));
+        let bg = gpui_kit::Rgba { r: bg_rgb.0, g: bg_rgb.1, b: bg_rgb.2, a: 1. }.into();
+        let (a, b) = (lum(over(fg, bg)), lum(bg_rgb));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn text_and_controls_can_be_read_in_every_look() {
+        let _one = LOOK.lock().unwrap();
+        let mut low = Vec::new();
+        for dark in [false, true] {
+            set_dark(dark);
+            let look = if dark { "dark/night" } else { "light" };
+            let grounds = [("desk", desk()), ("toolbar", toolbar_bg()), ("field", field_bg())];
+            for (name, fg, need) in [("ink", ink(), 4.5), ("ink_muted", ink_muted(), 4.5), ("ink_subtle", ink_subtle(), 4.5), ("accent", accent(), 3.)] {
+                for (g, bg) in grounds {
+                    let r = ratio(fg, bg);
+                    if r < need {
+                        low.push(format!("{look}: {name} on {g} {r:.2} < {need}"));
+                    }
+                }
+            }
+            // Pills over the pages (paper) and the desk
+            for (g, bg) in [("paper", paper()), ("desk", desk())] {
+                let pill = over(pill_bg(), bg);
+                let pill = gpui_kit::Rgba { r: pill.0, g: pill.1, b: pill.2, a: 1. }.into();
+                let r = ratio(pill_fg(), pill);
+                if r < 4.5 {
+                    low.push(format!("{look}: pill text over {g} {r:.2}"));
+                }
+            }
+            // The focus ring against the toolbar, and a selected row's text
+            let ring = focus_ring()[0].color;
+            let r = ratio(ring, toolbar_bg());
+            if r < 3. {
+                low.push(format!("{look}: focus ring {r:.2}"));
+            }
+            let sel = over(selected_bg(), toolbar_bg());
+            let sel = gpui_kit::Rgba { r: sel.0, g: sel.1, b: sel.2, a: 1. }.into();
+            if ratio(ink(), sel) < 4.5 {
+                low.push(format!("{look}: ink on a selected row"));
+            }
+        }
+        set_dark(false);
+        assert!(low.is_empty(), "{low:#?}");
     }
 }
