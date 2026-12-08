@@ -129,6 +129,14 @@ impl Engine {
     }
 
     /// Room for this many more requests right now
+    /// The workers with the document open, least busy first
+    pub fn open_workers(&self) -> Vec<usize> {
+        let Some((doc, _)) = self.doc else { return Vec::new() };
+        let mut v: Vec<usize> = (0..self.workers.len()).filter(|&i| self.workers[i].opened == Some(doc)).collect();
+        v.sort_by_key(|&i| self.held(i));
+        v
+    }
+
     pub fn capacity(&self) -> usize {
         self.free_workers().iter().map(|&i| DEPTH - self.held(i)).sum()
     }

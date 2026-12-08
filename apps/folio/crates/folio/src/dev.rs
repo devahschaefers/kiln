@@ -31,6 +31,19 @@
 //! - `hoverlink[:<n>]`      as if the pointer rested on the nth link in view (its hint shows)
 //! - `back` / `forward`     through the places jumped from
 //! - `where`                write where the reader is (`kind: "where"`: page, zoom, panel)
+//! - `find[:<text>]`        open the find bar (and type that)
+//! - `findnext` / `findprev` / `findcase` / `findword` / `closefind`   as the bar's keys and toggles
+//! - `findstat`             write find's state now (`kind: "find"`: matches so far, how much of
+//!   the document the index has read)
+//! - `findwait[:<s>]`       wait until every page has been searched, then write it
+//! - `seltext:<page>:<from>[:<to>]`  drag from the start of the text `from` on that page to the
+//!   end of `to` (or of `from`), through the same code as a real drag
+//! - `drag:<x0>:<y0>:<x1>:<y1>`  a drag on the pages (canvas px)
+//! - `click:<x>:<y>[:<n>]`  n clicks in a row there (2: a word, 3: a line)
+//! - `extend:<left|right|up|down>[:<n>]`   shift-arrows
+//! - `selectall` / `copy`   as ⌘A / ⌘C; `copy` waits for the text and writes `kind: "copy"`
+//!   (and the text to `FOLIO_COPY_OUT` if set)
+//! - `menu:<page>:<text>`   right-click on that text (the context menu)
 //! - `quit`                 quit
 //!
 //! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp
@@ -341,6 +354,137 @@ impl FolioApp {
                             this.sidebar.panel_w
                         ));
                     }),
+                    "find" => this.update_in(cx, |this, window, cx| {
+                        this.open_find(window, cx);
+                        if !arg.is_empty() {
+                            this.set_find_text(arg, window, cx);
+                        }
+                    }),
+                    "findnext" | "findprev" => this.update(cx, |this, cx| this.find_step(name == "findnext", cx)),
+                    "findcase" => this.update(cx, |this, cx| {
+                        let on = this.find.as_ref().is_some_and(|f| !f.case);
+                        this.set_find_option(Some(on), None, cx)
+                    }),
+                    "findword" => this.update(cx, |this, cx| {
+                        let on = this.find.as_ref().is_some_and(|f| !f.word);
+                        this.set_find_option(None, Some(on), cx)
+                    }),
+                    "closefind" => this.update_in(cx, |this, window, cx| this.close_find(window, cx)),
+                    "findstat" => this.update(cx, |this, _| find_line(this)),
+                    "findwait" => {
+                        let limit = Duration::from_secs(arg.parse().unwrap_or(30));
+                        let start = Instant::now();
+                        while start.elapsed() < limit {
+                            let done = this.update(cx, |this, _| this.find.as_ref().is_none_or(|f| f.done_ms.is_some())).unwrap_or(true);
+                            if done {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(10)).await;
+                        }
+                        this.update(cx, |this, _| find_line(this))
+                    }
+                    "seltext" => {
+                        let mut parts = arg.splitn(3, ':');
+                        let page = parts.next().and_then(|p| p.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1);
+                        let from = parts.next().unwrap_or("").to_string();
+                        let to = parts.next().map(str::to_string);
+                        if wait_text(&this, cx, page).await {
+                            this.update(cx, |this, cx| {
+                                let a = text_point(this, page, &from, false);
+                                let b = text_point(this, page, to.as_deref().unwrap_or(&from), true);
+                                match (a, b) {
+                                    (Some(a), Some(b)) => {
+                                        this.text_press(a.0, a.1, 1, false, cx);
+                                        this.text_drag((a.0 + b.0) / 2., (a.1 + b.1) / 2., cx);
+                                        this.text_drag(b.0, b.1, cx);
+                                        this.text_release(cx);
+                                    }
+                                    _ => log::warn!("dev: {from:?} / {to:?} not on page {}", page + 1),
+                                }
+                            })
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    "drag" => {
+                        let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        if n.len() == 4 {
+                            this.update(cx, |this, cx| {
+                                this.text_press(n[0], n[1], 1, false, cx);
+                                this.text_drag((n[0] + n[2]) / 2., (n[1] + n[3]) / 2., cx);
+                                this.text_drag(n[2], n[3], cx);
+                                this.text_release(cx);
+                            })
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    "click" => {
+                        let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        let clicks = n.get(2).map_or(1, |c| *c as usize);
+                        this.update(cx, |this, cx| {
+                            this.text_press(n[0], n[1], clicks, false, cx);
+                            this.text_release(cx);
+                        })
+                    }
+                    "extend" => {
+                        let (dir, n) = arg.split_once(':').map_or((arg, 1), |(d, n)| (d, n.parse().unwrap_or(1)));
+                        let dir = match dir {
+                            "left" => folio_core::select::Step::Left,
+                            "up" => folio_core::select::Step::Up,
+                            "down" => folio_core::select::Step::Down,
+                            _ => folio_core::select::Step::Right,
+                        };
+                        this.update(cx, |this, cx| {
+                            for _ in 0..n {
+                                this.extend_selection(dir, cx);
+                            }
+                        })
+                    }
+                    "selectall" => this.update(cx, |this, cx| this.select_all(cx)),
+                    "copy" => {
+                        let start = Instant::now();
+                        this.update(cx, |this, cx| {
+                            this.text.copied = None;
+                            this.copy_selection(cx)
+                        })
+                        .ok();
+                        while start.elapsed() < Duration::from_secs(30) {
+                            let done = this.update(cx, |this, _| !this.copy_pending()).unwrap_or(true);
+                            if done {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(10)).await;
+                        }
+                        this.update(cx, |this, _| {
+                            let text = this.text.copied.clone().unwrap_or_default();
+                            bench_line(format!(
+                                "{{\"kind\":\"copy\",\"chars\":{},\"lines\":{},\"ms\":{:.1}}}",
+                                text.chars().count(),
+                                text.lines().count(),
+                                start.elapsed().as_secs_f64() * 1000.
+                            ));
+                            if let Some(out) = kiln_core::env::path("FOLIO_COPY_OUT") {
+                                let _ = std::fs::write(out, text);
+                            }
+                        })
+                    }
+                    "menu" => {
+                        let (page, word) = arg.split_once(':').unwrap_or(("1", arg));
+                        let page = page.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                        if wait_text(&this, cx, page).await {
+                            let word = word.to_string();
+                            this.update(cx, |this, cx| {
+                                if let (Some(a), Some(b)) = (text_point(this, page, &word, false), text_point(this, page, &word, true)) {
+                                    let (x, y) = ((a.0 + b.0) / 2., (a.1 + b.1) / 2.);
+                                    let (ox, oy) = this.pages_origin();
+                                    this.open_menu(point(px(x as f32 + ox), px(y as f32 + oy)), x, y, cx);
+                                }
+                            })
+                        } else {
+                            Ok(())
+                        }
+                    }
                     "quit" => {
                         this.update(cx, |this, _| this.save_place()).ok();
                         cx.update(|_, cx| cx.quit()).ok();
@@ -557,4 +701,60 @@ async fn slide(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
             settle.unwrap_or(-1.)
         ));
     });
+}
+
+/// Wait (up to 5 s) for a page's text, asking for it
+async fn wait_text(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, page: usize) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        let here = this
+            .update(cx, |this, _| {
+                let Some(v) = this.viewer.as_mut() else { return true };
+                if v.text(page).is_some() {
+                    return true;
+                }
+                v.want_text(page);
+                v.pump(&mut this.engine);
+                false
+            })
+            .unwrap_or(true);
+        if here {
+            return true;
+        }
+        cx.background_executor().timer(Duration::from_millis(10)).await;
+    }
+    log::warn!("dev: no text for page {} after 5 s", page + 1);
+    false
+}
+
+/// Where on the canvas the text `needle` on `page` starts (or ends): the middle of its first
+/// (or last) character's left (or right) edge
+fn text_point(this: &FolioApp, page: usize, needle: &str, end: bool) -> Option<(f64, f64)> {
+    let v = this.viewer.as_ref()?;
+    let t = v.text(page)?;
+    let s = t.text.find(needle)?;
+    let (a, b) = t.chars_of(s, s + needle.len());
+    let c = t.chars.get(if end { b.checked_sub(1)? } else { a })?;
+    let r = v.page_on_canvas(page);
+    let x = if end { c.r[2] - 0.5 } else { c.r[0] + 0.5 };
+    let y = (c.r[1] + c.r[3]) / 2.;
+    Some((r.x + f64::from(x / t.w) * r.w, r.y + f64::from(y / t.h) * r.h))
+}
+
+/// Find's state as a bench line
+fn find_line(this: &FolioApp) {
+    let (Some(f), Some(v)) = (this.find.as_ref(), this.viewer.as_ref()) else { return };
+    bench_line(format!(
+        "{{\"kind\":\"find\",\"file\":{:?},\"query\":{:?},\"matches\":{},\"current\":{},\"pages\":{},\"pages_searched\":{},\"indexed\":{},\"index_ms\":{},\"first_match_ms\":{},\"all_searched_ms\":{}}}",
+        v.title.to_string(),
+        f.input_text.clone(),
+        f.total,
+        f.ordinal().unwrap_or(0),
+        v.pages,
+        f.searched,
+        v.index.done,
+        v.index.finished_ms.map_or("null".into(), |m| format!("{m:.0}")),
+        f.first_ms.map_or("null".into(), |m| format!("{m:.1}")),
+        f.done_ms.map_or("null".into(), |m| format!("{m:.0}")),
+    ));
 }

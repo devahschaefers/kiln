@@ -16,9 +16,11 @@
 mod app;
 mod dev;
 mod engine;
+mod find;
 mod handoff;
 mod hud;
 mod panels;
+mod text;
 mod theme;
 mod viewer;
 

@@ -5,10 +5,12 @@
 use crate::engine::Engine;
 use folio_core::cache::Cache;
 use folio_core::history::History;
+use folio_core::index::TextIndex;
 use folio_core::layout::{Anchor, Layout, Rect, MAX_ZOOM, MIN_ZOOM};
 use folio_core::scheduler::{sharp_for, Config, Key, Planner, Sharp, Tier, View};
 use folio_core::scroll::{Coast, Glide, Velocity};
 use folio_core::store::DocState;
+use folio_engine::text::PageText;
 use folio_engine::{Bitmap, Dest, DocId, Event, Link, OpenError, OutlineItem, ReqId, ToWorker};
 use gpui_kit::{point, px, size, Bounds, Pixels, RenderImage, SharedString};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -138,6 +140,8 @@ pub struct FirstGuess {
 
 /// The outline and links are asked for once the first page is sharp, or after this
 const ASK_AFTER: Duration = Duration::from_millis(500);
+/// Pages whose text (with every character's box) is kept: those in view and a few more
+const TEXTS_KEPT: usize = 48;
 
 pub struct Viewer {
     pub doc: DocId,
@@ -192,6 +196,16 @@ pub struct Viewer {
     /// Each page's links, once a worker has read them (asked for as pages come into view)
     links: HashMap<u32, Arc<Vec<Link>>>,
     links_asked: HashSet<u32>,
+    /// Pages' text with their characters' boxes (for selecting, and for drawing find's matches),
+    /// asked for as pages come into view; oldest first
+    texts: HashMap<u32, Arc<PageText>>,
+    text_order: VecDeque<u32>,
+    text_asked: HashSet<u32>,
+    /// Pages whose text is needed though they may not be in view (a selection's ends, find's
+    /// current match)
+    pub text_wanted: Vec<u32>,
+    /// Every page's text as a string, read in the background once find needs it
+    pub index: TextIndex,
     /// The pages the thumbnail sidebar shows, while it's open
     pub thumbs: Option<(usize, usize)>,
     /// The thumbnail sidebar's column: the same pages, small (the sidebar sets its zoom and gaps)
@@ -256,6 +270,11 @@ impl Viewer {
             outline_asked: false,
             links: HashMap::new(),
             links_asked: HashSet::new(),
+            texts: HashMap::new(),
+            text_order: VecDeque::new(),
+            text_asked: HashSet::new(),
+            text_wanted: Vec::new(),
+            index: TextIndex::default(),
             thumbs: None,
             thumb_layout: Layout::new(0, (612., 792.)),
             history: History::default(),
@@ -702,11 +721,21 @@ impl Viewer {
             Event::Links { doc, page, links, .. } if doc == self.doc => {
                 self.links.insert(page, Arc::new(links));
             }
+            Event::Text { doc, page, text, .. } if doc == self.doc => {
+                self.index.put(page, Arc::from(text.text.as_str()));
+                self.keep_text(page, text);
+            }
+            Event::PageString { doc, page, text, .. } if doc == self.doc => {
+                self.index.put(page, text);
+            }
             Event::Died { worker, .. } => {
                 // Questions it hadn't answered are asked again
                 self.outline_asked &= self.outline.is_some();
                 let links = &self.links;
                 self.links_asked.retain(|p| links.contains_key(p));
+                let texts = &self.texts;
+                self.text_asked.retain(|p| texts.contains_key(p));
+                self.index.died(worker);
                 // The request it was working on (the oldest still wanted) may be what killed it
                 let mut mine: Vec<(ReqId, Instant, bool)> =
                     self.flights.iter().filter(|(_, f)| f.worker == worker).map(|(id, f)| (*id, f.sent, f.cancelled.is_some())).collect();
@@ -932,6 +961,16 @@ impl Viewer {
         if !self.outline_asked && engine.send(w, &ToWorker::Outline { doc: self.doc }) {
             self.outline_asked = true;
         }
+        // The index keeps reading during a fling: a worker reads a page only when it has
+        // nothing to render
+        if self.index.is_started() && !self.index.is_complete() {
+            for (wk, start, end) in self.index.next(&engine.open_workers()) {
+                engine.send(wk, &ToWorker::Index { doc: self.doc, start, end });
+            }
+        }
+        for p in std::mem::take(&mut self.text_wanted) {
+            self.ask_text(p, engine);
+        }
         if self.fast(now) {
             return;
         }
@@ -940,6 +979,80 @@ impl Viewer {
             if !self.links_asked.contains(&p) && engine.send(w, &ToWorker::Links { doc: self.doc, page: p }) {
                 self.links_asked.insert(p);
             }
+            self.ask_text(p, engine);
+        }
+    }
+
+    fn ask_text(&mut self, p: u32, engine: &mut Engine) {
+        if (p as usize) < self.pages && !self.text_asked.contains(&p) {
+            if let Some(w) = engine.any_open_worker() {
+                if engine.send(w, &ToWorker::Text { doc: self.doc, page: p }) {
+                    self.text_asked.insert(p);
+                }
+            }
+        }
+    }
+
+    /// Keep a page's text, letting go of the oldest not in view
+    fn keep_text(&mut self, page: u32, text: Arc<PageText>) {
+        if self.texts.insert(page, text).is_none() {
+            self.text_order.push_back(page);
+        }
+        if self.texts.len() > TEXTS_KEPT {
+            let visible = self.layout.visible(self.sy, self.sy + self.view_h);
+            if let Some(pos) = self.text_order.iter().position(|p| !visible.contains(&(*p as usize))) {
+                let old = self.text_order.remove(pos).unwrap();
+                self.texts.remove(&old);
+                self.text_asked.remove(&old);
+            }
+        }
+    }
+
+    /// A page's text with its characters' boxes, if it's here
+    pub fn text(&self, page: usize) -> Option<&Arc<PageText>> {
+        self.texts.get(&(page as u32))
+    }
+
+    /// Ask for a page's text (it may not be in view)
+    pub fn want_text(&mut self, page: usize) {
+        let p = page as u32;
+        if !self.texts.contains_key(&p) && !self.text_asked.contains(&p) && !self.text_wanted.contains(&p) {
+            self.text_wanted.push(p);
+        }
+    }
+
+    /// Where a point of the canvas falls: the page under it (or nearest), and the point in that
+    /// page's own points, clamped to the page
+    pub fn point_on_page(&self, x: f64, y: f64) -> Option<(usize, f32, f32)> {
+        if !self.opened || self.layout.is_empty() {
+            return None;
+        }
+        let (cw, _) = self.content_size();
+        let (cx, cy) = (x + self.sx, y + self.sy);
+        let page = self.layout.page_at(cy);
+        let r = self.layout.page_rect(page, cw);
+        let (fx, fy) = (((cx - r.x) / r.w).clamp(0., 1.), ((cy - r.y) / r.h).clamp(-0.02, 1.02));
+        let t = self.texts.get(&(page as u32));
+        let (pw, ph) = t.map_or((1., 1.), |t| (t.w, t.h));
+        Some((page, fx as f32 * pw, fy as f32 * ph))
+    }
+
+    /// A page's rect on the canvas
+    pub fn page_on_canvas(&self, page: usize) -> Rect {
+        let (cw, _) = self.content_size();
+        let r = self.layout.page_rect(page, cw);
+        Rect { x: r.x - self.sx, y: r.y - self.sy, w: r.w, h: r.h }
+    }
+
+    /// The pages in view
+    pub fn visible_pages(&self) -> std::ops::Range<usize> {
+        self.layout.visible(self.sy, self.sy + self.view_h)
+    }
+
+    /// Start reading every page's text for find
+    pub fn start_index(&mut self) {
+        if self.opened {
+            self.index.start(self.pages, self.current_page());
         }
     }
 

@@ -112,6 +112,17 @@ pub fn page_shadows() -> [BoxShadow; 3] {
     ]
 }
 
+/// A floating bar's shadow (find)
+pub fn popover_shadows() -> [BoxShadow; 2] {
+    use gpui_kit::{point, px};
+    let (a, b) = if is_dark() { (0.45, 0.35) } else { (0.10, 0.12) };
+    let ink = |a: f32| hsla(30. / 360., 0.25, 0.08, a);
+    [
+        BoxShadow { color: ink(a), offset: point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false },
+        BoxShadow { color: ink(b), offset: point(px(0.), px(6.)), blur_radius: px(18.), spread_radius: px(-2.), inset: false },
+    ]
+}
+
 /// A thumbnail's shadow: the page's, smaller
 pub fn thumb_shadows() -> [BoxShadow; 2] {
     use gpui_kit::{point, px};

@@ -60,6 +60,15 @@ actions!(
         ToggleHud,
         Dismiss,
         QuitFolio,
+        Copy,
+        SelectAll,
+        Find,
+        FindNext,
+        FindPrevious,
+        ExtendLeft,
+        ExtendRight,
+        ExtendUp,
+        ExtendDown,
     ]
 );
 
@@ -99,8 +108,17 @@ pub fn bind_keys(cx: &mut App) {
         binding("end", LastPage, k),
         binding("secondary-up", FirstPage, k),
         binding("secondary-down", LastPage, k),
-        binding("secondary-g", GoToPage, k),
+        // ⌘G is find's next match (or Go to Page when nothing is being found)
+        binding("secondary-g", FindNext, k),
+        binding("secondary-shift-g", FindPrevious, k),
         binding("secondary-alt-g", GoToPage, k),
+        binding("secondary-c", Copy, k),
+        binding("secondary-a", SelectAll, k),
+        binding("secondary-f", Find, k),
+        binding("shift-left", ExtendLeft, k),
+        binding("shift-right", ExtendRight, k),
+        binding("shift-up", ExtendUp, k),
+        binding("shift-down", ExtendDown, k),
         binding("secondary-[", Back, k),
         binding("secondary-]", Forward, k),
         binding("alt-left", Back, k),
@@ -122,6 +140,14 @@ pub fn menus() -> Vec<Menu> {
     vec![
         kiln_ui::shell::app_menu("Folio", vec![]),
         Menu::new("File").items(vec![MenuItem::action("Open…", Open), MenuItem::separator(), MenuItem::action("Close", CloseDocument)]),
+        Menu::new("Edit").items(vec![
+            MenuItem::action("Copy", Copy),
+            MenuItem::action("Select All", SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Find…", Find),
+            MenuItem::action("Find Next", FindNext),
+            MenuItem::action("Find Previous", FindPrevious),
+        ]),
         Menu::new("View").items(vec![
             MenuItem::action("Actual Size", ActualSize),
             MenuItem::action("Zoom In", ZoomIn),
@@ -161,7 +187,11 @@ pub struct OpenRequest {
 }
 
 pub struct FolioApp {
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
+    /// The text selection and the pages' right-click menu
+    pub text: crate::text::TextUi,
+    /// The find bar, while it's open
+    pub find: Option<crate::find::Find>,
     pub engine: Engine,
     pub viewer: Option<Viewer>,
     pub perf: Rc<RefCell<FramePerf>>,
@@ -388,6 +418,8 @@ impl FolioApp {
             night: false,
             hover_link: None,
             press_link: None,
+            text: Default::default(),
+            find: None,
             pages_origin: Rc::new(Cell::new((0., 0.))),
             recents: Vec::new(),
             _tasks: tasks,
@@ -417,6 +449,10 @@ impl FolioApp {
         }
         if let Some(v) = self.viewer.as_mut() {
             v.pump(&mut self.engine);
+        }
+        self.find_fresh(cx);
+        if self.copy_pending() {
+            self.retry_copy(cx);
         }
         self.save_thumb(false);
         self.arm(cx);
@@ -628,7 +664,7 @@ impl FolioApp {
     }
 
     /// A short notice in the pill at the bottom of the pages
-    fn notice(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn notice(&mut self, text: &'static str, cx: &mut Context<Self>) {
         self.notice = Some(text);
         self.zoom_pill_until = Some(Instant::now() + Duration::from_millis(1100));
         self.schedule_hide(cx);
@@ -684,6 +720,8 @@ impl FolioApp {
             old.release_all();
             self.perf.borrow_mut().drops.append(&mut old.drops);
         }
+        self.text = Default::default();
+        self.find = None;
         let doc = self.engine.open(&path);
         let mut v = Viewer::new(doc, path, t0);
         v.night = self.night;
@@ -698,6 +736,8 @@ impl FolioApp {
         self.save_thumb(true);
         self.doc_key = None;
         self.hover_link = None;
+        self.text = Default::default();
+        self.find = None;
         if let Some(mut old) = self.viewer.take() {
             old.release_all();
             self.perf.borrow_mut().drops.append(&mut old.drops);
@@ -814,7 +854,12 @@ impl FolioApp {
     }
 
     /// A window point in the pages' canvas
-    fn in_pages(&self, p: Point<Pixels>) -> (f64, f64) {
+    /// Where the pages' canvas is in the window
+    pub(crate) fn pages_origin(&self) -> (f32, f32) {
+        self.pages_origin.get()
+    }
+
+    pub(crate) fn in_pages(&self, p: Point<Pixels>) -> (f64, f64) {
         let (ox, oy) = self.pages_origin.get();
         (f64::from(f32::from(p.x) - ox), f64::from(f32::from(p.y) - oy))
     }
@@ -827,6 +872,11 @@ impl FolioApp {
         let link = self.viewer.as_ref().and_then(|v| v.link_at(x, y));
         if link != self.hover_link {
             self.hover_link = link;
+            cx.notify();
+        }
+        let over = self.text_hover(x, y);
+        if over != self.text.over_text {
+            self.text.over_text = over;
             cx.notify();
         }
     }
@@ -1305,6 +1355,10 @@ impl FolioApp {
         let entity = cx.entity().downgrade();
         let perf = self.perf.clone();
         let hud = self.hud;
+        if self.drag_scroll() {
+            window.request_animation_frame();
+        }
+        self.find_frame(now, window);
         let Some(v) = self.viewer.as_mut() else { return div().into_any_element() };
         v.set_viewport(f64::from(f32::from(vs.width) - side_w), f64::from(f32::from(vs.height)) - toolbar, scale);
         let moving = v.step(now);
@@ -1358,6 +1412,7 @@ impl FolioApp {
             night: self.night,
             bookmarked: self.bookmarks.iter().map(|b| b.page as usize).collect(),
             link: self.hover_link.as_ref().filter(|(_, l)| link_opens(l)).map(|(p, l)| (*p, l.rect)),
+            hl: self.highlights(),
         };
         let canvas = canvas(
             |_, _, _| {},
@@ -1399,7 +1454,22 @@ impl FolioApp {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, _| this.press_link = this.hover_link.as_ref().map(|l| l.1.clone())),
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.press_link = this.hover_link.as_ref().map(|l| l.1.clone());
+                    if this.press_link.is_none() {
+                        let (x, y) = this.in_pages(ev.position);
+                        this.text_press(x, y, ev.click_count, ev.modifiers.shift, cx);
+                        // The pages take the keyboard (⌘C, shift-arrows) from the find bar
+                        this.focus.focus(window, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    let (x, y) = this.in_pages(ev.position);
+                    this.open_menu(ev.position, x, y, cx);
+                }),
             )
             .on_mouse_up(
                 MouseButton::Left,
@@ -1413,7 +1483,8 @@ impl FolioApp {
                     }
                 }),
             )
-            .when(self.hover_link.as_ref().is_some_and(|(_, l)| link_opens(l)), |d| d.cursor_pointer())
+            .when(self.text.over_text || self.text.drag.is_some(), |d| d.cursor(CursorStyle::IBeam))
+            .when(self.hover_link.as_ref().is_some_and(|(_, l)| link_opens(l)) && self.text.drag.is_none(), |d| d.cursor_pointer())
             .child(canvas);
         // Where the link under the pointer goes
         if let Some((_, link)) = &self.hover_link {
@@ -1555,6 +1626,12 @@ impl FolioApp {
             }
         }
         let _ = sx;
+        if let Some(bar) = self.find_bar(cx) {
+            area = area.child(bar);
+        }
+        if let Some(menu) = self.context_menu(px(f32::from(vs.height) - 16.), cx) {
+            area = area.child(menu);
+        }
         area.into_any_element()
     }
 
@@ -1628,6 +1705,8 @@ pub struct Marks {
     pub bookmarked: Vec<usize>,
     /// The link under the pointer: its page, and its rect as fractions of the page
     pub link: Option<(usize, [f32; 4])>,
+    /// Selected text and find's matches: page, rect as fractions of the page, what it is
+    pub hl: Vec<(usize, [f32; 4], crate::text::Hl)>,
 }
 
 /// Whether a link does anything when clicked (a web or mail link Folio will hand on, or a page)
@@ -1666,6 +1745,15 @@ fn paint_pages(bounds: Bounds<Pixels>, draws: &[PageDraw], marks: &Marks, window
             if d.broken {
                 let c = Bounds { origin: point(r.origin.x + r.size.width / 2. - px(12.), r.origin.y + r.size.height / 2. - px(1.)), size: size(px(24.), px(2.)) };
                 window.paint_quad(fill(c, alpha(theme::ink(), 0.2)));
+            }
+            for (_, f, kind) in marks.hl.iter().filter(|h| h.0 == d.page) {
+                let b = on_page(r, *f);
+                let (fill_c, edge) = crate::text::hl_colors(*kind, marks.night);
+                let mut q = fill(b, fill_c).corner_radii(px(1.5));
+                if let Some(e) = edge {
+                    q = q.border_widths(px(1.)).border_color(e);
+                }
+                window.paint_quad(q);
             }
             if let Some((_, f)) = marks.link.filter(|(p, _)| *p == d.page) {
                 // A soft wash over the link and a line under it, a little larger than its box
@@ -1790,12 +1878,42 @@ impl Render for FolioApp {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if this.goto.take().is_some() {
+                // The nearest thing first: the menu, Go to Page, the find bar, the selection
+                if this.text.menu.take().is_some() {
+                } else if this.goto.take().is_some() {
                     this.focus.focus(window, cx);
+                } else if this.find.as_ref().is_some_and(|f| f.closing.is_none()) {
+                    this.close_find(window, cx);
+                } else {
+                    this.text.sel = None;
                 }
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, window, cx| {
+                if this.find.as_ref().is_some_and(|f| f.query.is_some()) {
+                    this.find_step(true, cx);
+                } else {
+                    this.open_goto(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_step(false, cx)))
+            .on_action(cx.listener(|this, _: &ExtendLeft, _, cx| this.extend_selection(folio_core::select::Step::Left, cx)))
+            .on_action(cx.listener(|this, _: &ExtendRight, _, cx| this.extend_selection(folio_core::select::Step::Right, cx)))
+            .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.extend_selection(folio_core::select::Step::Up, cx)))
+            .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.extend_selection(folio_core::select::Step::Down, cx)))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.text.drag.is_some() {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.text_release(cx);
+                    } else {
+                        let (x, y) = this.in_pages(ev.position);
+                        this.text_drag(x, y, cx);
+                    }
+                    return;
+                }
                 if this.sidebar.drag.is_some() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.end_panel_drag(cx);
@@ -1817,6 +1935,7 @@ impl Render for FolioApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.text_release(cx);
                     if this.sidebar.drag.is_some() {
                         this.end_panel_drag(cx);
                     }

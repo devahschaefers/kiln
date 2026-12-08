@@ -393,7 +393,8 @@ impl PageText {
                 let last = &gs[*line.glyphs.last().unwrap()];
                 let first = &gs[next.glyphs[0]];
                 let full = !line.vertical && !next.vertical && many && line.r[2] >= right - 1.5 * line.band;
-                let similar = (next.band / line.band - 1.).abs() < 0.25;
+                // The same size of type (a footnote or caption, a little smaller, is apart)
+                let similar = (next.band / line.band - 1.).abs() < 0.12;
                 let ends_sentence = matches!(last.c, '.' | ':' | '!' | '?' | ';');
                 // A table of contents' line: dot leaders, or a number set far off at the end
                 let leaders = line.glyphs.windows(3).any(|w| w.iter().all(|&i| gs[i].c == '.'));
@@ -699,6 +700,21 @@ mod tests {
     fn a_paragraph_continues_into_the_next_column() {
         let p = page(&[("the paragraph goes", 50., 200.), ("on and on until the", 50., 214.), ("and ends here.", 320., 200.), ("New one.", 335., 214.)]);
         assert_eq!(p.text, "the paragraph goes on and on until the and ends here.\nNew one.");
+    }
+
+    #[test]
+    fn a_footnote_in_smaller_type_is_not_run_into_the_text() {
+        let mut g = set("body text that fills the", 50., 100.);
+        g.extend(set("line all the way across", 50., 114.));
+        // 10 pt type, 0.83 of the body's
+        for (i, c) in "1A footnote here.".chars().enumerate() {
+            if c != ' ' {
+                let x = 50. + i as f32 * 5.;
+                g.push(Glyph { c, r: [x, 140., x + 4.5, 150.], flags: 0 });
+            }
+        }
+        let p = PageText::build(600., 800., &g);
+        assert!(p.text.starts_with("body text that fills the line all the way across\n1A"), "{}", p.text);
     }
 
     #[test]

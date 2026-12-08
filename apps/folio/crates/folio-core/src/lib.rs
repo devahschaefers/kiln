@@ -5,6 +5,7 @@
 
 pub mod cache;
 pub mod history;
+pub mod index;
 pub mod layout;
 pub mod links;
 pub mod perf;
