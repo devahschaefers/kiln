@@ -598,7 +598,7 @@ check-ask does the same against the mock, which watches its socket.
 
 **The thread as sent** (L-5): a failed question isn't resent in follow-ups (its passage goes
 with the next question), and an answer stopped part way is resent marked "[This answer was cut
-short.]". `script/check-ask` drives fourteen launches end to end on :96 (33 checks). Unit tests cover SSE parsing, request building, error
+short.]". `script/check-ask` drives twelve launches end to end on :96 (31 checks). Unit tests cover SSE parsing, request building, error
 classification, the upload body, citations, math, the sealed file and the session's
 upload/reuse/re-upload/fallback logic against an in-process fake server. The real API was not
 called; the owner's live check is still to come.
