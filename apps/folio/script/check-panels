@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The side panel by real input (VERIFY-M2 UX): its edge is dragged with the pointer (xdotool on
 # the bench display) from 232 to ~352 points wide, and a second launch opens it that wide. Then
-# the Ask panel's left edge the same way, from 384 to ~504 (the owner's ask), remembered too.
+# the Ask panel's left edge the same way, from 384 to ~504 (the owner's ask), remembered too;
+# with the side panel shut, since beside it at 352 the pages would be squeezed (VERIFY-CLEAN B-2).
 #
 #   script/check-panels
 source "$(dirname "$0")/common.sh"
@@ -30,7 +31,7 @@ wait "$APP_PID" 2>/dev/null || true
 
 # The Ask panel's left edge, dragged left
 : >"$WORK/ask.jsonl"
-run_folio "$WORK/three.log" FOLIO_BENCH_OUT="$WORK/ask.jsonl" FOLIO_OPEN="sharp,ask,wait:800,where,wait:2500,where,quit" -- "$CORPUS/spec.pdf"
+run_folio "$WORK/three.log" FOLIO_BENCH_OUT="$WORK/ask.jsonl" FOLIO_OPEN="sharp,panel:none!,ask,wait:800,where,wait:2500,where,quit" -- "$CORPUS/spec.pdf"
 APP=$APP_PID
 focus_window "$APP"
 for _ in $(seq 200); do grep -q '"kind":"where"' "$WORK/ask.jsonl" && break; sleep 0.02; done
