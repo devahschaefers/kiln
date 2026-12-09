@@ -85,15 +85,15 @@ Before: e772f93 (what the owner ran on the Mac). After: this commit. Screens bef
 
 | Where | Text | Why |
 |---|---|---|
-| Settings account row | "Manage usage" | OpenAI's guidelines (DECISIONS.md, "Copy"); the line by the composer is gone at the owner's word |
-| Welcome, once after the first sign-in | "You're using your ChatGPT plan" / "Eligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings." / "Manage usage" / "Got it" | The guidelines' own words |
-| Usage limit | "Manage usage" as the first button | The guidelines |
+| Settings account row | "Manage Usage" | OpenAI's guidelines (DECISIONS.md, "Copy"); the line by the composer is gone at the owner's word |
+| Welcome, once after the first sign-in | "You're using your ChatGPT plan" / "Eligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings." / "Got It" | The guidelines' own words (round 4 dropped the Manage Usage link beside them) |
+| Usage limit | "Manage Usage" as the first button | The guidelines |
 | Settings, signed out | "Ask with your ChatGPT plan. Folio has no charges of its own." | The guidelines' Settings card |
 
 ## Kept
 
 Menus (File, Edit, View, Go), toolbar tooltips with their shortcuts, the find bar ("Find in
-document", "Match case", "Whole words", "No matches", "Reading… n%"), page labels ("Page n of
+document", "Match Case", "Whole Words", "No matches", "Reading… n%"), page labels ("Page n of
 m", "of m"), the HUD (a developer view), the notices ("Bookmarked", "Copied", "Night mode", …),
 and every error's title and reason (folio-core's `AskError`, the sign-in errors, the keyring's).
 Each error is a short title and one line on what to do; the long ones are listed above.
@@ -168,3 +168,21 @@ in the toolbar tooltip.
 
 Screens before and after: `docs/shots/clean3/before/`, `docs/shots/clean3/after/`
 (`script/shots clean3`).
+
+## Clean-up round 4 (VERIFY-CLEAN3)
+
+| Where | Before | After |
+|---|---|---|
+| Ask error, rate limit | "Try again in 12 seconds." above a greyed Try Again (the line went when the wait was over) | no line; the button says it: "Try Again in 0:12", counting down, then "Try Again" |
+| Find bar options | "Match case", "Whole words" | "Match Case", "Whole Words" |
+| Presentation's exit button, tooltip | "Leave presentation" | "Leave Presentation" |
+| Menu bar (View) | Single Page, Two Pages, Two Pages with Cover (One Page Wide only in the toolbar's menu) | Single Page, One Page Wide, Two Pages, Two Pages with Cover |
+| Welcome, once after the first sign-in | the guideline's sentence and a Manage Usage link | the sentence alone (it already says where usage is managed) |
+| Ask panel, nothing to ask with yet | the connect card, the passage's quote inside it | the passage's quote at the top, the connect card centred below |
+| Ask panel, ready, nothing asked | an empty thread | a faint sparkle, centred (no words) |
+| Settings → Ask AI, a key connected (no account) | "Use your ChatGPT plan" and Continue with ChatGPT first | the key first; the plan below a hairline |
+| Ask answer, prose between stray `$$`s, `\[1\]` | a formula or code | the text as written, its citations linked |
+| Ask answer, a display never closed | the TeX, its stars eaten by Markdown | the TeX as written, in a code span |
+
+Screens before and after: `docs/shots/clean4/before/`, `docs/shots/clean4/after/`
+(`script/shots clean4`); the icon: `docs/shots/clean4/n3-icon-before-after.png`.

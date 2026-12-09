@@ -4,14 +4,15 @@
 //! - Settings → Ask AI leads with "Use your ChatGPT plan" and the approved **Continue with
 //!   ChatGPT** button (/siwc/ui-ux-guidelines: black, the ChatGPT mark, Inter Medium 15, 45 high,
 //!   12 round; white in the dark looks). The API key is the fallback, folded under "Use an API key
-//!   instead". When both are set up, the reader picks which pays.
+//!   instead"; once a key is connected (and no account), the key leads and the plan follows.
+//!   When both are set up, the reader picks which pays.
 //! - Signing in opens the system browser at ChatGPT's sign-in and listens on 127.0.0.1 for its
 //!   return; Settings (or the Ask panel) says it is waiting, with Cancel; it gives up after 5
 //!   minutes. A saved account signs in again with its own registration ("Continue as …"); "Use a
 //!   different account" registers another.
-//! - The first time plan use is on, "You're using your ChatGPT plan" says so once (Got it).
-//!   The Ask panel shows "Using ChatGPT plan · Manage usage" by its field; a usage limit offers
-//!   Manage usage first and an API key second.
+//! - The first time plan use is on, "You're using your ChatGPT plan" says so once (Got It).
+//!   Settings' account row has Manage Usage; a usage limit offers Manage Usage first and an API
+//!   key second.
 //! - Signing out stops a question under way, revokes the sign-in with ChatGPT and forgets the
 //!   tokens; when ChatGPT can't confirm the revocation, Settings says so and where to disconnect.
 //!

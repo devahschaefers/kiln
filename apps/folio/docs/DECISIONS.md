@@ -1100,3 +1100,60 @@ Ask panel's width is dragged at its left edge (300–760 pt) and remembered, lik
   inserts (N-2); after "Got It", Settings opens again if the sign-in began there (N-3); the key
   row says "API key …0000" (N-4); with no way to ask yet, the passage's quote shows above the
   connect card (N-5).
+
+## VERIFY-CLEAN3 fixes
+
+- **The rate limit's wait lives on the button (M-1).** "Try Again in 0:12" counts down in the
+  button's own label, greyed, and reads "Try Again" once the wait is over; no line above it
+  comes and goes, so the card keeps its height and the button never moves under the pointer
+  (the first click had landed on the stale, disabled hitbox of a button that then jumped). The
+  countdown's tick notifies the cached thread view itself, not only the app, so it redraws each
+  second without the pointer's help. Retrying on its own is still rejected (round 3).
+- **"Connect OpenAI to ask" with a key connected (M-1).** The store's thread waits out another
+  process's lock as long as it takes, so its settings can arrive after the reader has connected
+  a key; loading them reset the connection. Settings changed before the store answers now win
+  over what it remembered. `script/check-retry` covers both: the label read each second, the
+  button's box steady, one real click asking again, and a key connected while another process
+  holds the store (it fails without the fix).
+- **A sidebar remembered too wide for the window narrows to fit (M-2)**, down to the panel's
+  minimum, leaving the pages their 240 pt; below that it steps aside as before. Its remembered
+  width is kept, so a wider window gets it back. The button shows and hides what it shows, so
+  it always does something. `script/check-panels` clicks it in a 660 pt window.
+- **What isn't a formula stays as written (L-1..L-3).** A run between `$$`s that reads as prose
+  (two or more words of four letters outside commands, or one with no TeX in it) is text, as is
+  `\[1\]` and other bracketed numbers. A display never closed shows as its source in a code span,
+  so Markdown can't eat its stars. Citations inside `$…$`, `$$` blocks and after a backslash are
+  never made into links.
+- **Title Case (L-4):** "Match Case", "Whole Words", "Leave Presentation" (COPY.md, round 4).
+- **Wide tables (L-5).** The view gives a table's scroller no hook, so each row's last cell ends
+  with an invisible one-pixel marker and the header starts with one; painting, they note where
+  the table's text starts and how far its rows reach, and the row the view draws under each
+  table lays a 28 pt fade over the frame's right edge when a row runs past it (`tables.rs`). A
+  table whose values are all short (32 characters; headers 48) keeps each cell on one line, so
+  a long header over short values widens its column instead of doubling the row; a table of
+  sentences still wraps. The answer is drawn by the kit's base text view, which takes Folio's
+  own style per answer (the component view would swap Folio's colours for the kit theme's).
+- **White on the accent reaches AA in the dark (L-6).** Fills under white text (the model menu's
+  lit row, the thumbnail badge, the drop pill) use `accent_fill`: the accent in light, a deeper
+  blue in dark (5.6:1; the dark accent itself gave 2.5:1). The accent stays as it was for links
+  and outlines.
+- **Each reading layout has its own icon, and every one is in the menu bar (L-7):** Continuous
+  (two half pages, stacked), Single Page (a page), One Page Wide (a narrower page in its column),
+  Two Pages, Two Pages with Cover (a dashed page beside it).
+- **Nits.** A display in a blockquote is drawn in the quote: the quote's lines are made ready on
+  their own and quoted again (N-1). Prose after a stray `$$` shows while the answer streams; a
+  test holds it (N-2). The icon's dark tile has a lit rim and a slightly lighter ground, so its
+  edge holds on a dark Dock (N-3; `docs/shots/clean4/n3-icon-before-after.png`).
+- **Design pass.**
+  - With no way to ask yet and nothing asked, the Ask panel is the passage's quote, then the
+    connect card centred in the space below; with a way to ask and nothing asked, the thread is
+    a faint sparkle, centred. No prose in either.
+  - When a key is connected and no ChatGPT account is, Settings leads with the key; the
+    ChatGPT plan, and its big button, follow under a hairline.
+  - The welcome keeps exactly one mention of managing usage: the guideline's own sentence
+    ("Eligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT
+    settings."), which /siwc/ui-ux-guidelines requires word for word. The Manage Usage link
+    beside it said it twice and is gone; Settings' account row keeps the link the guidelines
+    require.
+- **Checks no longer leave Xvfb behind.** check-math and check-clipboard set their own exit
+  trap, which replaced common.sh's cleanup; now they add to it.
