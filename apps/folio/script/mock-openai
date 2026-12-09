@@ -9,7 +9,7 @@
                        output_text.delta, ..., response.completed)
 
 What the question contains picks the scenario:
-  #401 refused key · #quota out of credit · #rate 429 with Retry-After · #500 server error ·
+  #401 refused key · #quota out of credit · #rate 429 with Retry-After (12 s; #rate<n>: n s) · #500 server error ·
   #missing the uploaded file is gone (once per question) · #fail the stream fails part way ·
   #slow a long answer, slowly (~20 words a second) · #long the same at once ·
   #stall half an answer, then silence for two minutes (a model thinking) ·
@@ -606,8 +606,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(401, error("invalid_api_key", "Incorrect API key provided."))
         if "#quota" in question:
             return self.send(429, error("insufficient_quota", "You exceeded your current quota, please check your plan and billing details.", "insufficient_quota"))
-        if "#rate" in question:
-            return self.send(429, error("rate_limit_exceeded", "Rate limit reached for requests.", "requests"), headers=[("Retry-After", "12")])
+        rate = re.search(r"#rate(\d*)", question)
+        if rate:
+            return self.send(429, error("rate_limit_exceeded", "Rate limit reached for requests.", "requests"), headers=[("Retry-After", rate.group(1) or "12")])
         if "#500" in question:
             return self.send(500, error("server_error", "The server had an error while processing your request."))
         if file_id and file_id not in FILES:

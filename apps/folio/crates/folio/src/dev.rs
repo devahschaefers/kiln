@@ -66,7 +66,8 @@
 //!   Ask field (as a click; then `xtype` a question and `xkey:Return`, as a reader does);
 //!   `askstop` (writes when, `kind: "askstop"`), `asknew`, `askclose`
 //! - `askwait[:<s>]`        wait for the answer to finish, then write the thread's state
-//!   (`kind: "ask"`); `askstream[:<s>]` wait for its first words; `askstate` write it now
+//!   (`kind: "ask"`); `askstream[:<s>]` wait for its first words; `askstate` write it now;
+//!   `retrystate` write Try Again as last painted (`kind: "retry"`: label, window px)
 //! - `askcopy`              copy the last answer (as its Copy button; to `FOLIO_COPY_OUT`)
 //! - `cite[:<n>]`           follow the nth citation in the last answer
 //! - `pill`                 write whether the Ask pill shows (`kind: "pill"`)
@@ -739,6 +740,20 @@ impl FolioApp {
                     "asknew" => this.update_in(cx, |this, window, cx| this.ask_new_thread(window, cx)),
                     "askclose" => this.update_in(cx, |this, window, cx| this.close_ask(window, cx)),
                     "askstate" => this.update(cx, |this, _| bench_line(this.ask_state_line())),
+                    "retrystate" => this.update(cx, |this, _| {
+                        let seen = this.ai.retry_painted.borrow().clone();
+                        bench_line(match seen {
+                            Some((b, label)) => format!(
+                                "{{\"kind\":\"retry\",\"label\":{:?},\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1}}}",
+                                label.as_ref(),
+                                f32::from(b.origin.x),
+                                f32::from(b.origin.y),
+                                f32::from(b.size.width),
+                                f32::from(b.size.height)
+                            ),
+                            None => "{\"kind\":\"retry\",\"label\":null}".into(),
+                        })
+                    }),
                     "mathstat" => {
                         let m = crate::texmath::stats();
                         bench_line(format!(

@@ -46,7 +46,8 @@ pub const ASK_FLOOR: f32 = 260.;
 ///
 /// `side_first`: the reader asked for the side panel last, so when the window can't hold both
 /// it is the Ask panel that steps aside (VERIFY-CLEAN2 M-3: the sidebar button lit up and
-/// showed nothing).
+/// showed nothing). A side panel shown alone narrows to fit, down to its least width, rather
+/// than hiding (VERIFY-CLEAN3 M-2: one dragged wide never came back in a narrower window).
 pub fn fit_columns(win: f32, side: f32, ask: f32, side_first: bool) -> (f32, f32) {
     let ask_beside = |side: f32| {
         if ask <= 0. {
@@ -54,10 +55,18 @@ pub fn fit_columns(win: f32, side: f32, ask: f32, side_first: bool) -> (f32, f32
         }
         ask.min((win - side - DOC_MIN).max(PANEL_MIN)).min((win - side - DOC_FLOOR).max(ASK_FLOOR)).max(0.)
     };
+    // Alone: as wide as chosen, or as the pages leave room for
+    let side_alone = || {
+        let s = side.min(win - DOC_FLOOR);
+        if s >= crate::panels::PANEL_MIN { s } else { 0. }
+    };
     let a = ask_beside(side);
     if side > 0. && win - side - a < DOC_FLOOR {
-        if side_first && ask > 0. && win - side >= DOC_FLOOR {
-            return (side, 0.);
+        if ask <= 0. || side_first {
+            let s = side_alone();
+            if s > 0. {
+                return (s, 0.);
+            }
         }
         return (0., ask_beside(0.));
     }
@@ -126,6 +135,8 @@ pub struct Ai {
     thread_sig: u64,
     /// Sign in with ChatGPT (`signin.rs`)
     pub chatgpt: crate::signin::ChatGpt,
+    /// Try Again as last painted: its bounds and label (dev steps: a frozen card shows here)
+    pub retry_painted: std::rc::Rc<std::cell::RefCell<Option<(Bounds<Pixels>, SharedString)>>>,
 }
 
 pub struct Panel {
@@ -211,6 +222,7 @@ impl Ai {
             thread: None,
             thread_sig: 0,
             chatgpt: crate::signin::ChatGpt::new(),
+            retry_painted: Default::default(),
         }
     }
 
@@ -729,8 +741,8 @@ impl FolioApp {
         cx.notify();
     }
 
-    /// A wait OpenAI asked for (VERIFY-CLEAN2 L-3): the card counts it down, a second at a time,
-    /// and Try Again is pressable once it's over
+    /// A wait OpenAI asked for (VERIFY-CLEAN2 L-3): Try Again counts it down, a second at a
+    /// time, and is pressable once it's over
     fn ask_countdown(&mut self, i: usize, secs: u64, cx: &mut Context<Self>) {
         let Some(t) = self.ai.panel.turns.get_mut(i) else { return };
         let until = Instant::now() + Duration::from_secs(secs);
@@ -741,7 +753,15 @@ impl FolioApp {
                 // Wake as the shown number changes
                 let step = Duration::from_millis((left.as_millis() % 1000) as u64).max(Duration::from_millis(20));
                 cx.background_executor().timer(step).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                // The thread is a cached view: it's told itself, or the card keeps the frame
+                // it was first drawn with (VERIFY-CLEAN3 M-1)
+                let told = this.update(cx, |this, cx| {
+                    if let Some(t) = &this.ai.thread {
+                        t.update(cx, |_, cx| cx.notify());
+                    }
+                    cx.notify();
+                });
+                if told.is_err() {
                     return;
                 }
             }
@@ -1534,14 +1554,13 @@ impl FolioApp {
 
     fn error_card(&self, e: &AskError, until: Option<Instant>, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let settings = e.wants_settings();
-        // A wait asked for: counted down live, then gone, with Try Again pressable only after it
-        let left = until.map(|u| u.saturating_duration_since(Instant::now()));
-        let waiting = left.is_some_and(|l| !l.is_zero());
-        let detail = match left {
-            Some(l) if waiting => wait_line(l),
-            Some(_) => String::new(),
-            None => e.detail(),
-        };
+        // A wait asked for: Try Again counts it down in its own label, and is pressable once
+        // it's over. Nothing else on the card changes, so nothing moves under the pointer
+        // (VERIFY-CLEAN3 M-1: a line above it went, and the button jumped up)
+        let left = until.map(|u| u.saturating_duration_since(Instant::now())).filter(|l| !l.is_zero());
+        let waiting = left.is_some();
+        let detail = if until.is_some() { String::new() } else { e.detail() };
+        let retry_label: SharedString = left.map_or("Try Again".into(), |l| retry_in(l).into());
         let locked = *e == AskError::Locked;
         let usage = e.wants_usage();
         let signed_out = matches!(e, AskError::SignedOut | AskError::Refused { .. });
@@ -1609,7 +1628,16 @@ impl FolioApp {
                             d.child(kiln_ui::Button::new("ask-err-settings", "Open Settings…").on_click(cx.listener(|this, _, window, cx| this.open_settings(true, window, cx))))
                         })
                         .when(locked, |d| d.child(kiln_ui::Button::new("ask-unlock", "Unlock…").on_click(cx.listener(|this, _, _, cx| this.ask_unlock(cx)))))
-                        .when(!settings && !usage && !signed_out, |d| d.child(kiln_ui::Button::new("ask-retry", "Try Again").disabled(waiting).on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))))),
+                        .when(!settings && !usage && !signed_out, |d| {
+                            let seen = self.ai.retry_painted.clone();
+                            let label = retry_label.clone();
+                            d.child(
+                                div()
+                                    .relative()
+                                    .child(kiln_ui::Button::new("ask-retry", retry_label.clone()).disabled(waiting).on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))))
+                                    .child(canvas(move |b, _, _| *seen.borrow_mut() = Some((b, label)), |_, _, _, _| {}).absolute().top_0().left_0().size_full()),
+                            )
+                        }),
                 )
             })
             .into_any_element()
@@ -1761,7 +1789,7 @@ impl FolioApp {
                 State::Stopped => "x".into(),
                 State::Failed(e) => format!("f{}", e.title()),
             };
-            (state, t.turn.answer.is_empty(), t.note.is_some(), t.turn.context.is_some()).hash(&mut h);
+            (state, t.turn.answer.is_empty(), t.note.is_some(), t.turn.context.is_some(), shown_secs(t.until)).hash(&mut h);
         }
         h.finish()
     }
@@ -1826,27 +1854,32 @@ impl Render for AskThread {
     }
 }
 
-/// A wait still to run, as the rate limit's card says it (whole seconds, rounded up)
-fn wait_line(left: Duration) -> String {
+/// Try Again while a wait still runs: whole seconds, rounded up, as a clock ("Try Again in
+/// 0:12"), so the label keeps one form whatever the wait
+fn retry_in(left: Duration) -> String {
     let s = left.as_secs() + u64::from(left.subsec_nanos() > 0);
-    if s < 90 {
-        format!("Try again in {s} second{}.", if s == 1 { "" } else { "s" })
-    } else {
-        format!("Try again in {} minutes.", s.div_ceil(60))
-    }
+    format!("Try Again in {}:{:02}", s / 60, s % 60)
+}
+
+/// The seconds a wait still shows (the thread is drawn again when it changes)
+fn shown_secs(until: Option<Instant>) -> u64 {
+    until.map_or(u64::MAX, |u| {
+        let l = u.saturating_duration_since(Instant::now());
+        l.as_secs() + u64::from(l.subsec_nanos() > 0)
+    })
 }
 
 #[cfg(test)]
 mod fit_tests {
-    use super::{fit_columns, wait_line, ASK_FLOOR, DOC_FLOOR, DOC_MIN, PANEL_MAX, PANEL_MIN};
+    use super::{fit_columns, retry_in, ASK_FLOOR, DOC_FLOOR, DOC_MIN, PANEL_MAX, PANEL_MIN};
     use std::time::Duration;
 
     #[test]
     fn a_wait_counts_down_in_whole_seconds() {
-        assert_eq!(wait_line(Duration::from_millis(11_200)), "Try again in 12 seconds.");
-        assert_eq!(wait_line(Duration::from_millis(1_000)), "Try again in 1 second.");
-        assert_eq!(wait_line(Duration::from_millis(300)), "Try again in 1 second.");
-        assert_eq!(wait_line(Duration::from_secs(150)), "Try again in 3 minutes.");
+        assert_eq!(retry_in(Duration::from_millis(11_200)), "Try Again in 0:12");
+        assert_eq!(retry_in(Duration::from_millis(1_000)), "Try Again in 0:01");
+        assert_eq!(retry_in(Duration::from_millis(300)), "Try Again in 0:01");
+        assert_eq!(retry_in(Duration::from_secs(150)), "Try Again in 2:30");
     }
 
     #[test]
@@ -1879,8 +1912,10 @@ mod fit_tests {
                 for ask in [0., PANEL_MIN, 384., PANEL_MAX] {
                     let (s, a) = fit_columns(w, side, ask, false);
                     assert!(w - s - a >= DOC_FLOOR - 0.5, "{w} {side} {ask}: {s} {a}");
-                    assert!(s == 0. || s == side);
+                    assert!(s == 0. || s == side || (ask == 0. && s >= crate::panels::PANEL_MIN && s < side));
                     assert!(a <= ask);
+                    // With Ask closed the side panel always shows, narrowed if it must
+                    assert!(ask > 0. || side == 0. || s > 0., "{w} {side}: hidden");
                 }
             }
             w += 7.;
@@ -1896,13 +1931,17 @@ mod fit_tests {
         // Room for both: both, whichever came last
         assert_eq!(fit_columns(1900., 232., 384., true), (232., 384.));
         assert_eq!(fit_columns(850., 232., 384., true), (232., PANEL_MIN));
+        // VERIFY-CLEAN3 M-2: a 480 pt side panel in a 660 pt window, Ask closed or not
+        assert_eq!(fit_columns(660., 480., 0., false), (420., 0.));
+        assert_eq!(fit_columns(660., 480., 384., true), (420., 0.));
+        assert_eq!(fit_columns(520., 480., 0., false), (280., 0.));
         let mut w = 520.;
         while w < 2600. {
             for side in [180., 232., 480.] {
                 for ask in [PANEL_MIN, 384., PANEL_MAX] {
                     let (s, a) = fit_columns(w, side, ask, true);
-                    // It shows wherever it fits beside the pages at all
-                    assert!(s > 0. || w - side < DOC_FLOOR, "{w} {side} {ask}: the side panel shows");
+                    // It always shows: narrowed when the window can't hold its width (VERIFY-CLEAN3 M-2)
+                    assert!(s >= crate::panels::PANEL_MIN && s <= side, "{w} {side} {ask}: the side panel shows ({s})");
                     assert!(w - s - a >= DOC_FLOOR - 0.5, "{w} {side} {ask}: {s} {a}");
                 }
             }
