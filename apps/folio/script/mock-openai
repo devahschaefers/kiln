@@ -1,0 +1,652 @@
+#!/usr/bin/env python3
+"""A local stand-in for the parts of the OpenAI API Folio uses, for development and tests
+(Folio talks to it with FOLIO_OPENAI_BASE=http://127.0.0.1:<port>/v1; it never calls OpenAI).
+
+  GET  /v1/models      200 for a key starting "sk-mock", 401 otherwise
+  POST /v1/files       multipart upload (purpose, expiry, the PDF): a file id
+  POST /v1/responses   checks the request's shape as Folio sends it, then streams an answer as
+                       server-sent events in the Responses API's format (response.created,
+                       output_text.delta, ..., response.completed)
+
+What the question contains picks the scenario:
+  #401 refused key · #quota out of credit · #rate 429 with Retry-After · #500 server error ·
+  #missing the uploaded file is gone (once per question) · #fail the stream fails part way ·
+  #slow a long answer, slowly (~20 words a second) · #long the same at once ·
+  #stall half an answer, then silence for two minutes (a model thinking) ·
+  #keepalive half an answer, then only keep-alive comments, one a second ·
+  #think no words at all, only keep-alives · anything else: an answer citing the selection's page
+
+It is also a stand-in for ChatGPT's sign-in (Sign in with ChatGPT for open-source apps, as
+documented at developers.openai.com/siwc/token-sharing-open-source), so Folio can sign in
+against it with FOLIO_AUTH_BASE=http://127.0.0.1:<port>:
+
+  GET  /.well-known/openid-configuration   issuer (this server), endpoints, jwks_uri, revocation
+  GET  /.well-known/jwks.json              its RSA key (made at first use, in pure Python)
+  GET  /api/accounts/authorize             checks every parameter as the docs require (dynamic
+                                           registration or an issued client id, the host id, the
+                                           loopback redirect, scopes, resource, state, nonce,
+                                           PKCE S256), then redirects to the callback with a code
+                                           (and the issued client id for a new registration)
+  POST /api/accounts/oauth/token           authorization_code (PKCE checked, one use) and
+                                           refresh_token (rotating: a replaced one is refused as
+                                           refresh_token_reused); an RS256 ID token with the nonce
+  POST /oauth/revoke                       revokes a refresh token (empty 200)
+
+The browser's side is script/fake-browser, which may add mock=<word> to the authorize URL:
+  deny (the reader declines) · noplan (plan use not granted) · account2 (another account) ·
+  badsig (an ID token signed by another key) · badnonce · noclient (no issued client id) ·
+  wrongstate (a callback with another state)
+Signed in, /v1 takes the access token ("at-mock-…") and applies the preview's limits
+(store false, stream true, no Files API, no previous_response_id, only listed models, none of the
+refused fields), and the question may ask for: #planlimit (429 usage limit) · #planlimitlate (the
+limit after the stream began) · #ineligible (403) · #expire (the access token is revoked first,
+so the request is refused with it once).
+
+While a stream is held open the mock watches its socket, and logs {"event": "client closed", "t"}
+the moment Folio closes the connection (so a check can see Stop let it go at once).
+
+Every request is logged as one JSON line (--log): method, path, whether a key came, and what
+the body held (never the key itself).
+
+  script/mock-openai --port-file FILE --log FILE [--delay MS] [--upload-status N] [--scenario WORD]…
+      [--access-ttl S] [--revoke-status N] [--refresh-status N] [--tokens-log FILE]
+
+--tokens-log lists every token and code it hands out, one a line, so a check can make sure none of
+them reaches Folio's logs.
+"""
+import argparse
+import base64
+import hashlib
+import random as _random
+import secrets
+import urllib.parse
+import json
+import re
+import select
+import socket
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ARGS = None
+LOCK = threading.Lock()
+FILES = {}
+GONE = set()
+COUNT = [0]
+
+
+def log(entry):
+    if not ARGS.log:
+        return
+    entry["t"] = round(time.time(), 3)
+    with LOCK, open(ARGS.log, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def error(code, message, etype="invalid_request_error"):
+    return json.dumps({"error": {"message": message, "type": etype, "param": None, "code": code}})
+
+
+ANSWER = """This passage is about **{topic}**.
+
+In short:
+
+- It states the result the section builds on [p. {page}: "{quote}"].
+- The method is set out earlier, in the introduction [p. 1].
+- The uncertainty is quoted at 68 % confidence, so $\\chi^2$ and $\\sigma$ follow the usual conventions.
+
+A worked line, as code:
+
+```python
+ratio = measured / expected  # close to 1 means agreement
+```
+
+So the selection says the measurement agrees with the model within its errors [p. {page}]."""
+
+SLOW = "\n\n".join(
+    " ".join(f"Sentence {i} of a long answer, streamed slowly so the panel can be measured while it grows [p. {{page}}]." for i in range(j, j + 4))
+    for j in range(1, 400, 4))
+
+
+# ---- the sign-in stand-in --------------------------------------------------------------------
+
+SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+RESOURCE = "https://api.openai.com/v1"
+ACCOUNTS = {
+    "account1": {"sub": "user-mock-1", "email": "reader@example.com", "name": "Rea Der"},
+    "account2": {"sub": "user-mock-2", "email": "second@example.com", "name": "Sec Ond"},
+}
+PLAN_MODELS = [
+    {"slug": "gpt-6.2-sol", "display_name": "GPT-6.2 Sol", "visibility": "list"},
+    {"slug": "gpt-6.2-astra", "display_name": "GPT-6.2 Astra", "visibility": "list"},
+    {"slug": "gpt-internal", "display_name": "Internal", "visibility": "hide"},
+]
+REFUSED_FIELDS = ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent",
+                  "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation",
+                  "user", "previous_response_id"]
+AUTH = {"clients": {}, "codes": {}, "refresh": {}, "access": {}, "id_tokens": set()}
+KEYS = {}
+
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def _probable_prime(n, rounds=24):
+    small = (3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47)
+    if any(n % p == 0 for p in small):
+        return False
+    d, r = n - 1, 0
+    while d % 2 == 0:
+        d //= 2
+        r += 1
+    rng = _random.SystemRandom()
+    for _ in range(rounds):
+        a = rng.randrange(2, n - 2)
+        x = pow(a, d, n)
+        if x in (1, n - 1):
+            continue
+        for _ in range(r - 1):
+            x = pow(x, 2, n)
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def _prime(bits):
+    while True:
+        c = secrets.randbits(bits) | (3 << (bits - 2)) | 1
+        if _probable_prime(c):
+            return c
+
+
+def rsa_key(name):
+    """A 2048-bit RSA key, made once per run (mock signing only)"""
+    with LOCK:
+        if name not in KEYS:
+            e = 65537
+            while True:
+                p, q = _prime(1024), _prime(1024)
+                phi = (p - 1) * (q - 1)
+                if p != q and phi % e:
+                    break
+            KEYS[name] = {"n": p * q, "e": e, "d": pow(e, -1, phi), "kid": f"mock-{name}-{secrets.token_hex(4)}"}
+        return KEYS[name]
+
+
+def jwt_rs256(claims, key, kid=None):
+    """Signed with `key`; `kid` names another (a forgery naming the published key)"""
+    head = b64u(json.dumps({"alg": "RS256", "kid": kid or key["kid"], "typ": "JWT"}).encode())
+    body = b64u(json.dumps(claims).encode())
+    signing = f"{head}.{body}".encode()
+    digest_info = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(signing).digest()
+    k = (key["n"].bit_length() + 7) // 8
+    em = b"\x00\x01" + b"\xff" * (k - len(digest_info) - 3) + b"\x00" + digest_info
+    sig = pow(int.from_bytes(em, "big"), key["d"], key["n"]).to_bytes(k, "big")
+    return f"{head}.{body}.{b64u(sig)}"
+
+
+def handed_out(*tokens):
+    if ARGS.tokens_log:
+        with LOCK, open(ARGS.tokens_log, "a") as f:
+            for t in tokens:
+                f.write(t + "\n")
+
+
+def issuer(handler):
+    return f"http://127.0.0.1:{handler.server.server_address[1]}"
+
+
+HOST_ID = re.compile(r"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+CALLBACK = re.compile(r"^http://127\.0\.0\.1:[0-9]{2,5}/auth/callback$")
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, fmt, *args):  # quiet
+        pass
+
+    def auth(self):
+        a = self.headers.get("Authorization", "")
+        return a.startswith("Bearer sk-mock"), a.startswith("Bearer ")
+
+    def send(self, status, body, ctype="application/json", headers=()):
+        b = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(b)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        return self.rfile.read(n) if n else b""
+
+    def plan(self):
+        """The access token's grant when the request carries a live one, "expired" for one that
+        isn't (any more), None for no access token"""
+        a = self.headers.get("Authorization", "")
+        if not a.startswith("Bearer at-mock-"):
+            return None
+        g = AUTH["access"].get(a[len("Bearer "):])
+        if not g or g["revoked"] or g["exp"] < time.time():
+            return "expired"
+        return g
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/.well-known/") or path == "/api/accounts/authorize":
+            return self.auth_get(path)
+        ok, sent = self.auth()
+        plan = self.plan()
+        log({"method": "GET", "path": self.path, "key_sent": sent, "auth": "plan" if plan else "key"})
+        if self.path == "/v1/models":
+            if plan == "expired":
+                return self.send(401, json.dumps({"detail": "Could not validate the access token."}))
+            if plan:
+                return self.send(200, json.dumps({"models": PLAN_MODELS}))
+            if not ok:
+                return self.send(401, error("invalid_api_key", "Incorrect API key provided: sk-bad****. You can find your API key at https://platform.openai.com/account/api-keys."))
+            return self.send(200, json.dumps({"object": "list", "data": [{"id": "gpt-6.2-astra", "object": "model"}]}))
+        self.send(404, error("not_found", "Unknown path"))
+
+    def do_POST(self):
+        ok, sent = self.auth()
+        raw = self.body()
+        if self.path in ("/api/accounts/oauth/token", "/oauth/revoke"):
+            return self.auth_post(self.path, raw)
+        plan = self.plan()
+        if plan and self.path != "/v1/responses":
+            log({"method": "POST", "path": self.path, "key_sent": sent, "auth": "plan"})
+            return self.send(403, error("subscription_sharing_route_not_supported", "This route isn't supported with ChatGPT plan usage."))
+        if self.path == "/v1/files":
+            return self.upload(ok, sent, raw)
+        if self.path == "/v1/responses":
+            return self.respond(ok, sent, raw, plan)
+        log({"method": "POST", "path": self.path, "key_sent": sent})
+        self.send(404, error("not_found", "Unknown path"))
+
+    # ---- sign-in ----
+
+    def auth_get(self, path):
+        iss = issuer(self)
+        if path == "/.well-known/openid-configuration":
+            log({"auth": "discovery"})
+            return self.send(200, json.dumps({
+                "issuer": iss, "authorization_endpoint": f"{iss}/api/accounts/authorize",
+                "token_endpoint": f"{iss}/api/accounts/oauth/token", "jwks_uri": f"{iss}/.well-known/jwks.json",
+                "revocation_endpoint": f"{iss}/oauth/revoke", "response_types_supported": ["code"],
+                "code_challenge_methods_supported": ["S256"], "id_token_signing_alg_values_supported": ["RS256"]}))
+        if path == "/.well-known/jwks.json":
+            k = rsa_key("main")
+            n = k["n"].to_bytes((k["n"].bit_length() + 7) // 8, "big")
+            log({"auth": "jwks"})
+            return self.send(200, json.dumps({"keys": [{"kty": "RSA", "kid": k["kid"], "use": "sig", "alg": "RS256", "n": b64u(n), "e": b64u(k["e"].to_bytes(3, "big"))}]}))
+        if path == "/api/accounts/authorize":
+            return self.authorize()
+        self.send(404, error("not_found", "Unknown path"))
+
+    def authorize(self):
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query, keep_blank_values=True))
+        mock = set(q.pop("mock", "").split(",")) - {""}
+        problems = []
+        new = q.get("client_id") == "dynamic_agent_client"
+        known = AUTH["clients"].get(q.get("client_id", ""))
+        if q.get("response_type") != "code":
+            problems.append("response_type")
+        if not new and not known:
+            problems.append("client_id unknown")
+        if new and q.get("agent_name_hint") != "Folio":
+            problems.append("agent_name_hint must be Folio on a new registration")
+        if not new and "agent_name_hint" in q:
+            problems.append("agent_name_hint on reauthorization")
+        if not HOST_ID.match(q.get("ext_agent_host_id", "")):
+            problems.append("ext_agent_host_id")
+        if not CALLBACK.match(q.get("redirect_uri", "")):
+            problems.append("redirect_uri")
+        if q.get("scope") != SCOPES:
+            problems.append("scope")
+        if q.get("resource") != RESOURCE:
+            problems.append("resource")
+        for k in ("state", "nonce"):
+            if len(q.get(k, "")) < 32:
+                problems.append(k)
+        if q.get("code_challenge_method") != "S256" or not re.match(r"^[A-Za-z0-9_-]{43}$", q.get("code_challenge", "")):
+            problems.append("pkce")
+        hint = q.get("id_token_hint")
+        if hint is not None and (new or hint not in AUTH["id_tokens"]):
+            problems.append("id_token_hint")
+        if new and "login_hint" in q:
+            problems.append("login_hint on a new registration")
+        entry = {"auth": "authorize", "new": new, "params": sorted(q), "mock": sorted(mock), "problems": problems,
+                 "login_hint": q.get("login_hint"), "id_token_hint": hint is not None, "prompt": q.get("prompt"),
+                 "host_id": q.get("ext_agent_host_id"), "redirect_port": q.get("redirect_uri", "").split(":")[-1].split("/")[0]}
+        if problems:
+            log(entry)
+            return self.send(400, "<p>Bad authorization request: " + ", ".join(problems) + "</p>", "text/html")
+        account = ACCOUNTS["account2" if "account2" in mock else "account1"]
+        if known:
+            # Signing in again: the account bound to the client, unless the reader picks another
+            account = dict(known["account"]) if "account2" not in mock else account
+        back = {"state": q["state"] if "wrongstate" not in mock else "not-" + q["state"]}
+        if "deny" in mock:
+            back.update(error="access_denied", error_description="The user declined.")
+        else:
+            scope = SCOPES if "noplan" not in mock else "openid profile email offline_access"
+            code = "code-" + secrets.token_urlsafe(24)
+            client_id = known["id"] if known else "oaiapp_mock" + secrets.token_hex(6)
+            if new:
+                AUTH["clients"][client_id] = {"id": client_id, "account": account, "host_ids": {q["ext_agent_host_id"]}}
+            AUTH["codes"][code] = {"client_id": client_id, "challenge": q["code_challenge"], "redirect_uri": q["redirect_uri"],
+                                   "nonce": q["nonce"] if "badnonce" not in mock else "another-nonce", "scope": scope, "account": account,
+                                   "used": False, "badsig": "badsig" in mock}
+            handed_out(code)
+            back.update(code=code, scope=scope)
+            if new and "noclient" not in mock:
+                back["client_id"] = client_id
+            entry["client_id"] = client_id
+        log(entry)
+        self.send_response(302)
+        self.send_header("Location", q["redirect_uri"] + "?" + urllib.parse.urlencode(back))
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def grant(self, client_id, account, scope, nonce=None, badsig=False):
+        now = int(time.time())
+        at, rt = "at-mock-" + secrets.token_hex(16), "rt-mock-" + secrets.token_hex(16)
+        AUTH["access"][at] = {"client_id": client_id, "exp": now + ARGS.access_ttl, "scope": scope, "revoked": False}
+        AUTH["refresh"][rt] = {"client_id": client_id, "account": account, "scope": scope, "state": "current"}
+        out = {"access_token": at, "refresh_token": rt, "token_type": "Bearer", "expires_in": ARGS.access_ttl, "scope": scope}
+        if nonce is not None:
+            claims = {"iss": f"http://127.0.0.1:{self.server.server_address[1]}", "aud": client_id, "sub": account["sub"],
+                      "email": account["email"], "name": account["name"], "nonce": nonce, "iat": now, "exp": now + 3600,
+                      "sid": "sess-" + secrets.token_hex(4)}
+            out["id_token"] = jwt_rs256(claims, rsa_key("other"), rsa_key("main")["kid"]) if badsig else jwt_rs256(claims, rsa_key("main"))
+            AUTH["id_tokens"].add(out["id_token"])
+            handed_out(out["id_token"])
+        handed_out(at, rt)
+        return out
+
+    def auth_post(self, path, raw):
+        f = dict(urllib.parse.parse_qsl(raw.decode(errors="replace"), keep_blank_values=True))
+        oauth = lambda status, code: self.send(status, json.dumps({"error": code, "error_description": code.replace("_", " ")}))
+        if path == "/oauth/revoke":
+            g = AUTH["refresh"].get(f.get("token", ""))
+            ok = f.get("token_type_hint") == "refresh_token" and f.get("client_id") and (not g or g["client_id"] == f["client_id"])
+            log({"auth": "revoke", "known": bool(g), "ok": bool(ok), "status": ARGS.revoke_status})
+            if ARGS.revoke_status != 200:
+                return self.send(ARGS.revoke_status, "", "text/plain")
+            if not ok:
+                return oauth(400, "invalid_request")
+            if g:
+                g["state"] = "revoked"
+            return self.send(200, "", "text/plain")
+        grant = f.get("grant_type")
+        if grant == "authorization_code":
+            c = AUTH["codes"].get(f.get("code", ""))
+            problems = []
+            if not c or c["used"]:
+                problems.append("code")
+            else:
+                c["used"] = True
+                if f.get("client_id") != c["client_id"]:
+                    problems.append("client_id")
+                if f.get("redirect_uri") != c["redirect_uri"]:
+                    problems.append("redirect_uri")
+                if f.get("resource") != RESOURCE:
+                    problems.append("resource")
+                if b64u(hashlib.sha256(f.get("code_verifier", "").encode()).digest()) != c["challenge"]:
+                    problems.append("code_verifier")
+            if "client_secret" in f:
+                problems.append("client_secret sent")
+            log({"auth": "token", "grant": grant, "problems": problems, "fields": sorted(f)})
+            if problems:
+                return oauth(400, "invalid_grant")
+            return self.send(200, json.dumps(self.grant(c["client_id"], c["account"], c["scope"], c["nonce"], c["badsig"])))
+        if grant == "refresh_token":
+            g = AUTH["refresh"].get(f.get("refresh_token", ""))
+            problems = []
+            if "scope" in f:
+                problems.append("scope sent")
+            if f.get("resource") != RESOURCE:
+                problems.append("resource")
+            state = g["state"] if g else "unknown"
+            entry = {"auth": "token", "grant": grant, "state": state, "problems": problems, "fields": sorted(f)}
+            if ARGS.refresh_status != 200:
+                log(entry)
+                return oauth(ARGS.refresh_status, "server_error" if ARGS.refresh_status >= 500 else "invalid_grant")
+            if not g or f.get("client_id") != g["client_id"]:
+                log(entry)
+                return oauth(401 if g else 400, "invalid_client" if g else "invalid_grant")
+            if state == "replaced":
+                log(entry)
+                return oauth(400, "refresh_token_reused")
+            if state == "revoked" or problems:
+                log(entry)
+                return oauth(400, "invalid_grant")
+            g["state"] = "replaced"
+            log(entry)
+            return self.send(200, json.dumps(self.grant(g["client_id"], g["account"], g["scope"])))
+        log({"auth": "token", "grant": grant, "problems": ["grant_type"]})
+        return oauth(400, "unsupported_grant_type")
+
+    def upload(self, ok, sent, raw):
+        ctype = self.headers.get("Content-Type", "")
+        m = re.search(r"boundary=(\S+)", ctype)
+        fields, file_len, filename = {}, 0, None
+        if m:
+            for part in raw.split(b"--" + m.group(1).encode()):
+                head, _, data = part.partition(b"\r\n\r\n")
+                name = re.search(rb'name="([^"]+)"', head)
+                if not name:
+                    continue
+                data = data[:-2] if data.endswith(b"\r\n") else data
+                if name.group(1) == b"file":
+                    fn = re.search(rb'filename="([^"]*)"', head)
+                    filename = fn.group(1).decode(errors="replace") if fn else None
+                    file_len = len(data)
+                    fields["pdf"] = data.startswith(b"%PDF")
+                else:
+                    fields[name.group(1).decode()] = data.decode(errors="replace")
+        log({"method": "POST", "path": "/v1/files", "key_sent": sent, "bytes": file_len, "filename": filename, "fields": fields})
+        if not ok:
+            return self.send(401, error("invalid_api_key", "Incorrect API key provided."))
+        if ARGS.upload_status != 200:
+            return self.send(ARGS.upload_status, error("file_too_large", "File is too large."))
+        if fields.get("purpose") != "user_data" or not fields.get("pdf"):
+            return self.send(400, error("invalid_value", "purpose must be user_data and the file a PDF"))
+        with LOCK:
+            COUNT[0] += 1
+            fid = f"file-mock{COUNT[0]}"
+            FILES[fid] = file_len
+        exp = int(time.time()) + int(fields.get("expires_after[seconds]", "0") or 0)
+        self.send(200, json.dumps({"id": fid, "object": "file", "bytes": file_len, "created_at": int(time.time()), "expires_at": exp, "filename": filename, "purpose": "user_data"}))
+
+    def respond(self, ok, sent, raw, plan=None):
+        try:
+            req = json.loads(raw)
+        except ValueError:
+            log({"method": "POST", "path": "/v1/responses", "key_sent": sent, "bad": "not json"})
+            return self.send(400, error("invalid_json", "We could not parse the JSON body of your request."))
+        inp = req.get("input") or []
+        doc = (inp[1].get("content") if len(inp) > 1 else None) or []
+        doc_kind, file_id = "none", None
+        refused = [k for k in REFUSED_FIELDS if k in req]
+        for part in doc if isinstance(doc, list) else []:
+            if part.get("type") == "input_file" and part.get("file_id"):
+                doc_kind, file_id = "file_id", part["file_id"]
+            elif part.get("type") == "input_file" and part.get("file_data"):
+                doc_kind = "file_data"
+            elif part.get("type") == "input_text" and "--- Page" in part.get("text", ""):
+                doc_kind = "text_pages"
+        question = inp[-1].get("content", "") if inp else ""
+        asked = question  # as typed (a passage's question carries it after "My question: ")
+        question += "".join(f" #{w}" for w in ARGS.scenario)  # as if every question asked for it
+        roles = [i.get("role") for i in inp]
+        entry = {
+            "method": "POST", "path": "/v1/responses", "key_sent": sent, "model": req.get("model"),
+            "stream": req.get("stream"), "store": req.get("store"), "roles": roles, "doc": doc_kind,
+            "file_id": file_id, "question": question[-200:], "has_selection": "I selected this on" in question,
+            "has_nearby": "The text around it" in question, "bytes": len(raw),
+            "selected_on": (re.findall(r"I selected this on (pages? [0-9]+(?:[–-][0-9]+)?)", question) or [None])[0],
+            "text_pages": [int(n) for n in re.findall(r"--- Page (\d+) ---", json.dumps(doc))],
+            "question_raw": asked.split("My question: ")[-1],
+            "earlier": {w: json.dumps(inp[:-1]).count("#" + w) for w in ("rate", "quota", "fail", "slow", "stall")},
+            "cut_short": json.dumps(inp).count("[This answer was cut short.]"),
+            "auth": "plan" if plan else "key", "refused_fields": refused,
+            "file_data_bytes": len(json.dumps(doc)) if doc_kind == "file_data" else 0,
+        }
+        log(entry)
+        problems = []
+        if not req.get("model"):
+            problems.append("no model")
+        if req.get("stream") is not True or req.get("store") is not False:
+            problems.append("stream must be true and store false")
+        if not roles or roles[0] != "developer" or (len(roles) > 1 and roles[1] != "user"):
+            problems.append("developer then user first")
+        if doc_kind == "none":
+            problems.append("no document")
+        if plan is not None:
+            if "#expire" in question and plan != "expired" and question not in GONE:
+                GONE.add(question)
+                plan["revoked"] = True
+                plan = "expired"
+            if plan == "expired":
+                return self.send(401, json.dumps({"detail": "Could not validate the access token."}))
+            if refused:
+                problems.append("refused fields: " + ", ".join(refused))
+            if doc_kind == "file_id":
+                problems.append("the Files API isn't supported")
+            if "system" in roles:
+                problems.append("system messages are refused")
+            if req.get("model") not in [m["slug"] for m in PLAN_MODELS if m["visibility"] == "list"]:
+                return self.send(400, error("subscription_sharing_unsupported_capability", f"Model {req.get('model')} isn't available.", "invalid_request_error").replace('"param": null', '"param": "model"'))
+        if problems:
+            return self.send(400, error("invalid_request", "; ".join(problems)))
+        if plan is not None:
+            if "#planlimit" in question and "#planlimitlate" not in question:
+                return self.send(429, error("subscription_sharing_usage_limit_exceeded", "You've reached your ChatGPT plan's usage limit for this app."))
+            if "#ineligible" in question:
+                return self.send(403, error("subscription_sharing_user_not_eligible", "ChatGPT plan usage isn't available for this account."))
+        elif not ok or "#401" in question:
+            return self.send(401, error("invalid_api_key", "Incorrect API key provided."))
+        if "#quota" in question:
+            return self.send(429, error("insufficient_quota", "You exceeded your current quota, please check your plan and billing details.", "insufficient_quota"))
+        if "#rate" in question:
+            return self.send(429, error("rate_limit_exceeded", "Rate limit reached for requests.", "requests"), headers=[("Retry-After", "12")])
+        if "#500" in question:
+            return self.send(500, error("server_error", "The server had an error while processing your request."))
+        if file_id and file_id not in FILES:
+            return self.send(404, error(None, f"No such File object: {file_id}"))
+        if "#missing" in question and file_id and question not in GONE:  # once per question
+            GONE.add(question)
+            FILES.pop(file_id, None)
+            return self.send(404, error(None, f"No such File object: {file_id}"))
+        m = re.search(r"I selected this on pages? (\d+)", " ".join(str(i.get("content", "")) for i in inp if i.get("role") == "user"))
+        page = int(m.group(1)) if m else 1
+        sel = re.search(r'"""\n(.*?)\n"""', question, re.S)
+        words = (sel.group(1).split() if sel else ["the", "selected", "text"])[:5]
+        quote = " ".join(words).replace('"', "")
+        topic = " ".join(words[:3]) or "the selection"
+        long = "#slow" in question or "#long" in question
+        text = (SLOW if long else ANSWER).format(page=page, quote=quote, topic=topic)
+        delay = 60 if "#slow" in question else 0.5 if "#long" in question else ARGS.delay
+        hold = next((w for w in ("stall", "keepalive", "think") if f"#{w}" in question), None)
+        fail = "#fail" in question
+        if plan is not None and "#planlimitlate" in question:
+            fail = "subscription_sharing_usage_limit_exceeded"
+        self.stream(text, fail=fail, delay=delay / 1000, hold=hold)
+
+    def hold_open(self, secs, keepalive):
+        """Keep the stream open (silent, or with a keep-alive a second), logging when the client goes"""
+        sock = self.connection
+        end = time.time() + secs
+        last = 0
+        while time.time() < end:
+            if keepalive and time.time() - last >= 1:
+                self.wfile.write(b": keep-alive\n\n")
+                self.wfile.flush()
+                last = time.time()
+            r, _, _ = select.select([sock], [], [], 0.02)
+            if r:
+                try:
+                    gone = sock.recv(1, socket.MSG_PEEK) == b""
+                except OSError:
+                    gone = True
+                if gone:
+                    raise ConnectionResetError
+        return
+
+    def stream(self, text, fail, delay, hold=None):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        rid = f"resp_mock{int(time.time() * 1000)}"
+
+        def ev(kind, **data):
+            data["type"] = kind
+            self.wfile.write(f"event: {kind}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+
+        try:
+            ev("response.created", response={"id": rid, "status": "in_progress"})
+            ev("response.in_progress", response={"id": rid, "status": "in_progress"})
+            ev("response.output_item.added", output_index=0, item={"id": "msg_1", "type": "message", "role": "assistant", "content": []})
+            ev("response.content_part.added", item_id="msg_1", output_index=0, content_index=0, part={"type": "output_text", "text": ""})
+            self.wfile.write(b": keep-alive\n\n")
+            pieces = re.findall(r"\S+\s*|\s+", text)
+            if hold == "think":
+                self.hold_open(120, keepalive=True)
+            for i in range(0, len(pieces), 4):
+                if hold and i > len(pieces) // 2:  # hold the stream open, as a slow model would
+                    self.hold_open(120, keepalive=hold == "keepalive")
+                if fail and i > len(pieces) // 3:
+                    code = fail if isinstance(fail, str) else "server_error"
+                    ev("response.failed", response={"id": rid, "status": "failed", "error": {"code": code, "message": "The model stopped unexpectedly."}})
+                    return
+                ev("response.output_text.delta", item_id="msg_1", output_index=0, content_index=0, delta="".join(pieces[i:i + 4]))
+                time.sleep(delay)
+            ev("response.output_text.done", item_id="msg_1", output_index=0, content_index=0, text=text)
+            ev("response.content_part.done", item_id="msg_1", output_index=0, content_index=0, part={"type": "output_text", "text": text})
+            ev("response.output_item.done", output_index=0, item={"id": "msg_1", "type": "message", "status": "completed"})
+            ev("response.completed", response={"id": rid, "status": "completed"})
+        except (BrokenPipeError, ConnectionResetError):
+            log({"event": "client closed"})
+
+
+def main():
+    global ARGS
+    p = argparse.ArgumentParser()
+    p.add_argument("--port", type=int, default=0)
+    p.add_argument("--port-file")
+    p.add_argument("--log")
+    p.add_argument("--delay", type=int, default=30, help="ms between streamed chunks")
+    p.add_argument("--upload-status", type=int, default=200, help="answer uploads with this status")
+    p.add_argument("--scenario", action="append", default=[], help="a scenario word for every question (e.g. stall, rate)")
+    p.add_argument("--access-ttl", type=int, default=3600, help="seconds an access token lasts")
+    p.add_argument("--revoke-status", type=int, default=200, help="answer revocations with this status")
+    p.add_argument("--refresh-status", type=int, default=200, help="answer refreshes with this status")
+    p.add_argument("--tokens-log", help="write every token and code handed out here")
+    ARGS = p.parse_args()
+    srv = ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler)
+    srv.daemon_threads = True
+    port = srv.server_address[1]
+    if ARGS.port_file:
+        with open(ARGS.port_file, "w") as f:
+            f.write(str(port))
+    print(f"mock-openai on http://127.0.0.1:{port}/v1", file=sys.stderr)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

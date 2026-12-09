@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Headless Flint / Markify screenshots on lemonstuff (Linux, Xvfb, software Vulkan),
+# Headless Flint / Markify / Folio screenshots on lemonstuff (Linux, Xvfb, software Vulkan),
 # rendered from a local Kiln worktree. Adapted from apps/markify/script/linux-render.
 #
-#   render.sh <flint|markify> <worktree> <steps> <out.png> [VAR=value…]
-#   render.sh --build <flint|markify> <worktree>   build only (debug, --features screenshots)
+#   render.sh <flint|markify|folio> <worktree> <steps> <out.png> [VAR=value…]
+#   render.sh --build <flint|markify|folio> <worktree>   build only (debug, --features screenshots)
 #   render.sh --selftest <out.png>                 render Markify's probe window (Xvfb + Vulkan + fonts)
 #   render.sh --stop                               stop our Xvfb on RENDER_DISPLAY (default :97)
 #
@@ -14,6 +14,8 @@
 #   flint    FLINT_OPEN=<step> (one step, crates/flint/src/dev.rs; debug builds only);
 #            `list` or `-` opens nothing. A fresh demo mailbox is seeded for every run
 #            (crates/flint/dev/seed_demo.py) and passed as FLINT_DB.
+#   folio    FOLIO_OPEN=<steps> (comma-separated, apps/folio/crates/folio/src/dev.rs), with a
+#            private single-instance folder; `-` opens nothing (the start screen).
 # Both apps run with a private, empty HOME, no session D-Bus (so the desktop's light/dark
 # setting and a11y bus can't leak in), TZ=UTC and the wall clock pinned to
 # KILN_FAKE_EPOCH (default 2026-11-04 10:30 UTC, a Wednesday) through an LD_PRELOAD shim
@@ -237,6 +239,9 @@ app_env() { # fills APP_ENV for $APP
                 || { cat "$WORK/seed.log" >&2; die 6 "seeding the demo mailbox failed"; }
             APP_ENV=(FLINT_DB="$db")
             if [[ $STEPS != list && $STEPS != - && -n $STEPS ]]; then APP_ENV+=(FLINT_OPEN="$STEPS"); fi ;;
+        folio)
+            APP_ENV=(FOLIO_INSTANCE_DIR="$WORK/instance")
+            if [[ $STEPS != - && -n $STEPS ]]; then APP_ENV+=(FOLIO_OPEN="$STEPS"); fi ;;
         probe) APP_ENV=() ;;
     esac
 }
@@ -359,6 +364,10 @@ take_lock() { # one render or build at a time: other callers queue on the lock
 }
 
 check_wt() {
+    if [[ $APP == folio ]]; then
+        [[ -d $1/apps/folio ]] || die 3 "$1 isn't a Kiln checkout with Folio (no apps/folio)"
+        return
+    fi
     [[ -d $1/apps/flint && -d $1/apps/markify ]] || die 3 "$1 isn't a Kiln checkout (no apps/flint, apps/markify)"
 }
 
@@ -367,7 +376,7 @@ case $1 in
     --build)
         [[ $# -eq 3 ]] || usage
         APP=$2; WT=$(cd "$3" 2>/dev/null && pwd) || die 3 "no such worktree $3"
-        [[ $APP =~ ^(flint|markify)$ ]] || die 2 "app must be flint or markify"
+        [[ $APP =~ ^(flint|markify|folio)$ ]] || die 2 "app must be flint, markify or folio"
         check_wt "$WT"; take_lock; build_app "$APP" "$WT"; exit 0 ;;
     --selftest)
         [[ $# -eq 2 ]] || usage
@@ -382,7 +391,7 @@ esac
 [[ $# -ge 4 ]] || usage
 APP=$1; WT=$(cd "$2" 2>/dev/null && pwd) || die 3 "no such worktree $2"; STEPS=$3; OUT=$4; shift 4
 EXTRA_ENV=("$@")
-[[ $APP =~ ^(flint|markify)$ ]] || die 2 "app must be flint or markify"
+[[ $APP =~ ^(flint|markify|folio)$ ]] || die 2 "app must be flint, markify or folio"
 check_wt "$WT"
 for kv in "${EXTRA_ENV[@]}"; do
     [[ $kv =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || die 2 "extra arguments must be VAR=value, got '$kv'"

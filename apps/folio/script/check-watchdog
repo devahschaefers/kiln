@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# The hung-worker watchdog runs with nothing else happening: every worker is stopped (SIGSTOP)
+# while requests are in flight, the view jumps far away so they are cancelled, and the app is left
+# alone. The watchdog must kill and restart the stuck workers on its own, and the page must
+# then go sharp.
+#
+#   script/check-watchdog [file]      default spec.pdf
+source "$(dirname "$0")/common.sh"
+FILE=${1:-$CORPUS/spec.pdf}
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+STEPS="sharp,freeze,at:0.9,wait:2500,stats,thaw,sharp,stats,quit"
+run_folio "$WORK/app.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPEN="$STEPS" -- "$FILE"
+wait "$APP_PID" 2>/dev/null || true
+cat "$OUT"
+grep -a "WARN\|ERROR" "$WORK/app.log" | grep -v "gpui\|wgpu\|zbus" | tail -12
+stuck=$(grep -c "is stuck; restarting" "$WORK/app.log" || true)
+first=$(grep '"kind":"stats"' "$OUT" | head -1)
+last=$(grep '"kind":"stats"' "$OUT" | tail -1)
+echo "stuck workers killed: $stuck"
+if [[ $(json_field respawns <<<"$first") -ge 1 && $(json_field sharp <<<"$last") == True ]]; then
+    echo "pass: the stuck workers were restarted while idle and the page went sharp"
+else
+    echo "FAIL" >&2
+    tail -20 "$WORK/app.log" >&2
+    exit 1
+fi

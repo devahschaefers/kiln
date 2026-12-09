@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Open times (SPEC §2), first page sharp on screen, measured by the app from FOLIO_T0, which
+# this script sets just before it starts the process:
+#   cold: a fresh Folio started with the file (process start, GPUI, window, workers, pdfium)
+#   warm: a second launch handing the file to a running Folio (single-instance hand-off)
+#
+#   script/bench-open [files…]      default: every corpus file; RUNS=5 each
+# Prints a table and, with BENCH_JSON=<file>, writes every measurement as JSON lines.
+source "$(dirname "$0")/common.sh"
+RUNS=${RUNS:-5}
+if [[ $# -gt 0 ]]; then FILES=("$@"); else
+    FILES=("$CORPUS"/spec.pdf "$CORPUS"/paper.pdf "$CORPUS"/images.pdf "$CORPUS"/map.pdf "$CORPUS"/huge.pdf "$CORPUS"/scan.pdf)
+fi
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+
+wait_lines() { # wait_lines <n> <timeout s>: until $OUT has n "open" lines
+    local n=$1 deadline=$((SECONDS + $2))
+    while (( $(grep -c '"kind":"open"' "$OUT" || true) < n )); do
+        ((SECONDS < deadline)) || return 1
+        sleep 0.02
+    done
+}
+
+say "cold opens ($RUNS each)"
+declare -A COLD WARM WIN
+for f in "${FILES[@]}"; do
+    vals=() wins=()
+    for _ in $(seq "$RUNS"); do
+        : >"$OUT"
+        run_folio "$WORK/cold.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPEN="sharp,wait:100,quit" FOLIO_T0="$(now_ns)" -- "$f"
+        focus_window "$APP_PID" &   # what a window manager does when the window maps
+        wait_lines 1 30 || say "no measurement for $f"
+        wait "$APP_PID" 2>/dev/null || true
+        v=$(grep '"kind":"open"' "$OUT" | head -1 | json_field first_sharp_ms || echo nan)
+        win=$(grep '"kind":"open"' "$OUT" | head -1 | json_field window_ms || echo nan)
+        vals+=("$v")
+        wins+=("$win")
+        [[ -n ${BENCH_JSON:-} ]] && cat "$OUT" >>"$BENCH_JSON"
+        sleep 0.3
+    done
+    COLD[$f]="$(printf '%s\n' "${vals[@]}" | median) (${vals[*]})"
+    WIN[$f]="$(printf '%s\n' "${wins[@]}" | median)"
+done
+
+say "warm opens ($RUNS each)"
+: >"$OUT"
+run_folio "$WORK/warm.log" FOLIO_BENCH_OUT="$OUT" --
+HOST=$APP_PID
+focus_window "$HOST"
+sleep 2
+n=0
+for f in "${FILES[@]}"; do
+    vals=()
+    for _ in $(seq "$RUNS"); do
+        n=$((n + 1))
+        run_folio "$WORK/hand.log" FOLIO_T0="$(now_ns)" -- "$f"
+        wait "$APP_PID" 2>/dev/null || true
+        wait_lines "$n" 30 || say "no measurement for $f"
+        v=$(grep '"kind":"open"' "$OUT" | sed -n "${n}p" | json_field first_sharp_ms || echo nan)
+        vals+=("$v")
+        sleep 0.6
+    done
+    WARM[$f]="$(printf '%s\n' "${vals[@]}" | median) (${vals[*]})"
+done
+[[ -n ${BENCH_JSON:-} ]] && cat "$OUT" >>"$BENCH_JSON"
+kill -TERM "$HOST" 2>/dev/null || true
+
+printf '\n%-12s %-42s %-14s %s\n' file "cold ms: median (runs)" "of it, window" "warm ms: median (runs)"
+for f in "${FILES[@]}"; do
+    printf '%-12s %-42s %-14s %s\n' "$(basename "$f")" "${COLD[$f]}" "${WIN[$f]}" "${WARM[$f]}"
+done
+printf '\nbudgets: cold < 300 ms, warm < 100 ms (scale %s, vk %s, %s)\n' "$SCALE" "$VK" "$SIZE"

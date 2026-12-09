@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# Sign in with ChatGPT end to end, against script/mock-openai's stand-in for ChatGPT's sign-in and
+# for the API on this machine: Folio never reaches auth.openai.com or OpenAI here. The browser is
+# script/fake-browser (FOLIO_BROWSER), which follows the authorization URL as a reader's browser
+# would after they signed in, then the redirect to Folio's callback. Tokens live in a sealed file
+# in the run's folder, never the reader's keyring. Several launches share one store, as a
+# reader's would.
+#
+#   1. Nothing is sent before the reader signs in or asks.
+#   2. The reader declines; a forged ID token signature; a wrong nonce; a registration without
+#      its client id: nothing is kept, and each is said plainly (Settings and the browser page).
+#   3. Signed in without plan use: kept, but questions say so; "Allow plan use" signs in again
+#      with the saved client id, the ID token as a hint and prompt=consent.
+#   4. Signed in (dynamic registration, PKCE, the host id, a loopback port): who it is, "You're
+#      using your ChatGPT plan" once, the account's models; a question uses the plan: the PDF
+#      inline, store false, stream true, none of the refused fields, no Files API; a follow-up
+#      resends the PDF and the thread.
+#   5. A later launch is still signed in; a request refused with the token refreshes it (rotating)
+#      and asks again; the plan's limits and refusals are said calmly.
+#   6. Short-lived tokens are refreshed before they expire, each refresh rotating the token.
+#   7. ChatGPT forgot the session (a refresh refused): "Sign in to ChatGPT again".
+#   8. A callback with another state is refused and the sign-in waits on (then times out);
+#      Cancel ends a sign-in at once.
+#   9. Sign out revokes (the refresh token, at the discovery document's endpoint) and forgets;
+#      Continue then signs in again with the saved registration (login_hint, no id_token_hint,
+#      no agent_name_hint); another account registers anew; a revocation that fails is said.
+#  10. An API key too: the reader picks who pays.
+#  11. A script without FOLIO_AUTH_BASE or FOLIO_LIVE=1 signs in nowhere; nor may the stand-in
+#      be off this machine.
+#  And no token or code the stand-in handed out appears in any log, output or file in the clear.
+#
+#   script/check-signin
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+: >"$WORK/browser.jsonl"
+: >"$WORK/tokens"
+export FOLIO_STORE=$WORK/store.sqlite
+KEY=sk-mock-0123456789abcdefghijklmn
+SEL="sharp,page:5,sharp,seltext:5:Before summarizing:compared to 2015."
+
+mock() { # mock <name> [args]: start the stand-in (port in MOCK_PORT, log in MOCK_LOG)
+    local name=$1; shift
+    rm -f "$WORK/$name.port"
+    MOCK_LOG=$WORK/$name.mock.jsonl
+    : >"$MOCK_LOG"
+    python3 -I "$HERE/mock-openai" --port-file "$WORK/$name.port" --log "$MOCK_LOG" --tokens-log "$WORK/tokens" "$@" 2>>"$WORK/mock.log" &
+    MOCK_PID=$!
+    PIDS+=("$MOCK_PID")
+    for _ in $(seq 100); do [[ -s $WORK/$name.port ]] && break; sleep 0.05; done
+    MOCK_PORT=$(cat "$WORK/$name.port")
+}
+stop_mock() { kill "$MOCK_PID" 2>/dev/null || true; wait "$MOCK_PID" 2>/dev/null || true; }
+
+q() { printf 'askfocus,xtype:%s,xkey:Return' "$1"; }
+
+BROWSER=() # fake-browser options for the next run
+AUTH_OF() { printf 'http://127.0.0.1:%s' "$MOCK_PORT"; }
+EXTRA=()
+run() { # run <name> <steps>: one launch on paper.pdf; its lines tagged with the run
+    local name=$1 steps=$2
+    local part=$WORK/$name.jsonl before
+    : >"$part"
+    before=$(wc -l <"$MOCK_LOG")
+    say "run $name"
+    local -a env=(FOLIO_OPENAI_BASE="http://127.0.0.1:$MOCK_PORT/v1" FOLIO_AUTH_BASE="$(AUTH_OF)")
+    [[ ${NO_AUTH:-} ]] && env=(FOLIO_OPENAI_BASE="http://127.0.0.1:$MOCK_PORT/v1")
+    run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$part" FOLIO_SIGNIN_TIMEOUT="${TIMEOUT:-20}" \
+        FOLIO_BROWSER="python3 -I $HERE/fake-browser --log $WORK/browser.jsonl ${BROWSER[*]}" \
+        "${env[@]}" "${EXTRA[@]}" FOLIO_OPEN="$steps,quit" -- "$CORPUS/paper.pdf"
+    focus_window "$APP_PID"
+    local status=0
+    wait "$APP_PID" 2>/dev/null || status=$?
+    sleep 0.3
+    sed "s/^{/{\"run\":\"$name\",/" "$part" >>"$OUT"
+    printf '{"run":"%s","log":"%s","from":%d,"to":%d,"status":%d,"browser":%d}\n' "$name" "$MOCK_LOG" "$before" "$(wc -l <"$MOCK_LOG")" "$status" "$(wc -l <"$WORK/browser.jsonl")" >>"$WORK/slices.jsonl"
+}
+
+mock main
+run nothing "sharp,settings:ai,wait:300,signinstate,$SEL,wait:300,ask,wait:300,askstate"
+BROWSER=(--mock deny);     run deny "sharp,settings:ai,signin,signinwait"
+BROWSER=(--mock badsig);   run badsig "sharp,settings:ai,signin,signinwait"
+BROWSER=(--mock badnonce); run badnonce "sharp,settings:ai,signin,signinwait"
+BROWSER=(--mock noclient); run noclient "sharp,settings:ai,signin,signinwait"
+BROWSER=(--mock noplan);   run noplan "sharp,settings:ai,signin,signinwait,closesettings,$SEL,wait:200,ask,$(q 'Can I ask?'),askwait"
+BROWSER=()
+run allow "sharp,settings:ai,signin:allow,signinwait,wait:600,signinstate,gotit,signinstate,closesettings,$SEL,wait:200,ask,$(q 'What does this mean?'),askwait,$(q 'And the 2015 results?'),askwait"
+run later "sharp,signinstate,$SEL,wait:200,ask,$(q '#expire then answer'),askwait,$(q '#planlimit please'),askwait,$(q '#planlimitlate please'),askwait,$(q '#ineligible please'),askwait,signinstate"
+BROWSER=(--mock wrongstate)
+TIMEOUT=3 run wrongstate "sharp,settings:ai,signin,signinwait:10"
+BROWSER=(--stay --wait 0.2)
+run cancel "sharp,settings:ai,signin,wait:1200,signincancel,signinwait:5"
+BROWSER=()
+run both "sharp,aikey:$KEY,signinstate,closesettings,$SEL,wait:200,ask,$(q 'With the key?'),askwait,provider:plan,$(q 'With the plan?'),askwait,signinstate"
+run signout "sharp,settings:ai,signout,closesettings,$SEL,wait:200,ask,wait:200,askstate,settings:ai,signin,signinwait"
+BROWSER=(--mock account2)
+run another "sharp,settings:ai,signout,signin:another,signinwait,signout,signin,signinwait"
+stop_mock
+
+# Short-lived tokens: refreshed before they expire, rotating each time; then the stand-in forgets
+# every session (as a disconnection in ChatGPT does)
+mock short --access-ttl 60
+BROWSER=()
+run short "sharp,settings:ai,signin:another,signinwait,gotit,closesettings,$SEL,wait:200,ask,$(q 'First?'),askwait,$(q 'Second?'),askwait"
+stop_mock
+mock forgot
+run forgot "sharp,$SEL,wait:200,ask,$(q 'Still there?'),askwait,signinstate,provider:key,wait:200,$(q 'With the key then?'),askwait"
+stop_mock
+
+mock revokefail --revoke-status 503
+run revokefail "sharp,settings:ai,signin:another,signinwait,signout:30"
+stop_mock
+
+mock guard
+NO_AUTH=1 run nolive "sharp,settings:ai,signin,signinwait:3"
+AUTH_OF() { printf 'http://127.0.0.1@example.com'; }
+run elsewhere "sharp,settings:ai,signin,signinwait:3"
+AUTH_OF() { printf 'http://127.0.0.1:%s' "$MOCK_PORT"; }
+stop_mock
+if [[ -n ${FOLIO_SIGNIN_KEEP:-} ]]; then mkdir -p "$FOLIO_SIGNIN_KEEP"; cp "$WORK"/*.jsonl "$WORK"/*.log "$WORK/tokens" "$FOLIO_SIGNIN_KEEP"/; fi
+
+python3 -I - "$WORK" <<'PY'
+import json, pathlib, sys
+w = pathlib.Path(sys.argv[1])
+out = [json.loads(l) for l in open(w / "out.jsonl")]
+slices = {s["run"]: s for s in map(json.loads, open(w / "slices.jsonl"))}
+browser = [json.loads(l) for l in open(w / "browser.jsonl")]
+order = list(slices)
+def sent(run):
+    s = slices[run]
+    return [json.loads(l) for l in open(s["log"]).read().splitlines()[s["from"]:s["to"]] if l.strip()]
+def pages(run):  # what the browser saw during a run
+    i = order.index(run)
+    lo = slices[order[i - 1]]["browser"] if i else 0
+    return browser[lo:slices[run]["browser"]]
+lines = lambda run, kind: [l for l in out if l["run"] == run and l["kind"] == kind]
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+auths = lambda run, what: [r for r in sent(run) if r.get("auth") == what]
+asks = lambda run: [r for r in sent(run) if r.get("path") == "/v1/responses"]
+
+n = lines("nothing", "signin")[0]
+check(not sent("nothing") and n["provider"] is None and not n["ready"] and lines("nothing", "ask")[0]["turns"] == 0,
+      f"nothing is sent before the reader signs in or asks ({len(sent('nothing'))} requests; Ask shows the invitation)")
+
+d = lines("deny", "signin")[-1]
+a = auths("deny", "authorize")
+check(d["who"] is None and d["problem"] and "chose not" in d["message"] and not auths("deny", "token") and a and not a[0]["problems"],
+      f"the reader declines: nothing kept, no code exchanged ({d['message']!r})")
+check(pages("deny") and pages("deny")[0].get("page", [""])[0].startswith("Sign-in didn"), f"and the browser page says it didn't finish ({pages('deny')[0].get('page')})")
+for run, words in [("badsig", "signature"), ("badnonce", "nonce"), ("noclient", "registering")]:
+    s = lines(run, "signin")[-1]
+    check(s["who"] is None and s["problem"] and words in s["message"], f"{run}: refused and said ({s['message']!r})")
+
+first = auths("badsig", "authorize")[0]
+check(first["new"] and set(first["params"]) == {"response_type", "client_id", "agent_name_hint", "ext_agent_host_id", "redirect_uri", "scope", "resource", "state", "nonce", "code_challenge", "code_challenge_method"}
+      and not first["problems"], f"a first sign-in registers dynamically with every parameter the docs ask for ({len(first['params'])} parameters)")
+ports = {r["redirect_port"] for run in order for r in auths(run, "authorize")}
+hosts = {r["host_id"] for run in order for r in auths(run, "authorize")}
+check(len(ports) > 3, f"each attempt listens on its own free port ({len(ports)} ports)")
+check(len(hosts) == 1, f"one host id for this install, the same every time ({len(hosts)})")
+tok = [r for run in order for r in auths(run, "token") if r.get("grant") == "authorization_code"]
+check(tok and all(not r["problems"] for r in tok) and all("client_secret" not in r["fields"] for r in tok),
+      f"each code is exchanged with PKCE, the same redirect, the resource and no secret ({len(tok)} exchanges)")
+
+np_ = lines("noplan", "signin")[-1]
+npa = lines("noplan", "ask")[-1]
+check(np_["who"] == "reader@example.com" and not np_["plan_ok"] and np_["problem"] and npa["state"] == "failed: ChatGPT plan use is off" and not asks("noplan"),
+      f"signed in without plan use: kept, and questions say so without sending ({npa['state']})")
+al = auths("allow", "authorize")[0]
+check(not al["new"] and al["prompt"] == "consent" and al["id_token_hint"] and al["login_hint"] == "reader@example.com" and "agent_name_hint" not in al["params"],
+      "Allow plan use signs in again: the saved client id, the ID token as a hint, prompt=consent, no agent_name_hint")
+s1, s2 = lines("allow", "signin")[1:3]  # before and after Got it
+check(s1["plan_ok"] and s1["welcome"] and not s2["welcome"] and s1["provider"] == "plan" and s1["host_id_ok"],
+      "then plan use is on, and “You’re using your ChatGPT plan” shows once (Got it)")
+check(s1["models"] == ["gpt-6.2-sol", "gpt-6.2-astra"] and s1["model"] == "gpt-6.2-sol", f"the account's listed models, in its order ({s1['models']})")
+check(pages("allow") and pages("allow")[-1]["page"][0] == "You’re signed in" and "Rea Der" in pages("allow")[-1]["page"][1],
+      f"the browser says who is signed in ({pages('allow')[-1]['page'][1][:60]}…)")
+qa = lines("allow", "ask")
+ra = asks("allow")
+check(len(qa) == 2 and all(x["state"] == "done" and x["provider"] == "plan" for x in qa), f"questions are answered with the plan ({[x['state'] for x in qa]})")
+check(all(r["auth"] == "plan" and r["doc"] == "file_data" and r["store"] is False and r["stream"] is True and not r["refused_fields"] and r["model"] == "gpt-6.2-sol" for r in ra)
+      and not [r for r in sent("allow") if r.get("path") == "/v1/files"],
+      f"the PDF goes inline with each question ({[r['file_data_bytes'] for r in ra]} bytes), store false, stream true, no refused fields, no Files API")
+check(len(ra) == 2 and ra[1]["roles"] == ["developer", "user", "user", "assistant", "user"], f"a follow-up resends the thread ({ra[1]['roles'] if len(ra) > 1 else None})")
+
+lt = lines("later", "ask")
+lr = asks("later")
+ref = [r for r in auths("later", "token") if r.get("grant") == "refresh_token"]
+st = [x["state"] for x in lt]
+check(lines("later", "signin")[0]["who"] == "reader@example.com" and st[0] == "done" and len(ref) == 1 and ref[0]["state"] == "current" and not ref[0]["problems"],
+      f"a later launch is still signed in; refused with its token, it refreshes once and asks again ({len([r for r in lr if '#expire' in r['question_raw']])} requests)")
+check(st[1:] == ["failed: Your ChatGPT plan’s limit is reached", "failed: Your ChatGPT plan’s limit is reached", "failed: ChatGPT plan use isn’t available"] and lt[2]["answer_chars"] > 0,
+      f"limits and refusals are said calmly, even after words came ({st[1:]})")
+check(lines("later", "signin")[-1]["who"] == "reader@example.com", "and none of them signs the reader out")
+
+sh = [r for r in auths("short", "token") if r.get("grant") == "refresh_token"]
+check(lines("short", "ask")[-1]["state"] == "done" and len(sh) >= 2 and all(r["state"] == "current" for r in sh),
+      f"tokens about to expire are refreshed before use, each refresh with the newest token ({len(sh)} refreshes, none reused)")
+fs = lines("forgot", "signin")[-1]
+fg, fk = lines("forgot", "ask")
+check(fg["state"] == "failed: Sign in to ChatGPT again" and fs["who"] is None and fs["provider"] is None and fs["key"],
+      f"when ChatGPT has forgotten the session: “{fg['state'][8:]}”; signed out, and the key doesn't quietly take over")
+check(asks("forgot") and {r["auth"] for r in asks("forgot")} == {"key"} and fk["state"] == "done" and fk["provider"] == "key",
+      "until the reader picks it (Ask with your API key)")
+
+ws = lines("wrongstate", "signin")[-1]
+wp = pages("wrongstate")
+check(wp and wp[0].get("page_status") == 400 and "out of date" in wp[0]["page"][0] and "timed out" in ws["message"].lower() and ws["who"] == lines("later", "signin")[-1]["who"],
+      f"a callback with another state is refused ({wp[0].get('page', [''])[0] if wp else None}); the sign-in waits on, then times out, keeping who was signed in")
+cn = lines("cancel", "signin")[-1]
+check(cn["message"] == "Sign-in cancelled." and not cn["signing_in"] and not cn["problem"], f"Cancel ends a sign-in ({cn['message']!r})")
+
+bo = lines("both", "signin")
+ba = lines("both", "ask")
+br = asks("both")
+check(bo[0]["provider"] == "key" and bo[-1]["provider"] == "plan" and [x["provider"] for x in ba] == ["key", "plan"]
+      and [r["auth"] for r in br] == ["key", "plan"] and [r["doc"] for r in br] == ["file_id", "file_data"],
+      f"with a key too, the reader picks who pays ({[r['auth'] + ':' + r['doc'] for r in br]})")
+
+so = lines("signout", "signin")
+rv = auths("signout", "revoke")
+check(rv and rv[0]["known"] and rv[0]["ok"] and so[0]["who"] is None and "revoked" in so[0]["message"] and so[0]["message"].endswith("Questions now use your API key."),
+      f"Sign out revokes the refresh token and forgets the session ({so[0]['message']!r})")
+check(so[0]["provider"] == so[0]["chosen"] == "key" and lines("signout", "ask")[-1]["provider"] == "key", "the reader signed out, so their API key pays now, as Settings says")
+ag = auths("signout", "authorize")[0]
+check(not ag["new"] and ag["login_hint"] == "reader@example.com" and not ag["id_token_hint"] and "agent_name_hint" not in ag["params"] and so[-1]["who"] == "reader@example.com",
+      "Continue after signing out reuses the registration: login_hint, no ID token hint, no agent_name_hint")
+an = lines("another", "signin")
+aa = auths("another", "authorize")
+check(an[1]["who"] == "second@example.com" and aa[0]["new"] and an[3]["who"] == "second@example.com" and not aa[1]["new"] and aa[1]["login_hint"] == "second@example.com",
+      f"another account registers anew; Continue then signs in to it again ({[x['who'] for x in an]})")
+
+rf = lines("revokefail", "signin")[-1]
+check(rf["who"] is None and rf["problem"] and "didn't confirm" in rf["message"] and len(auths("revokefail", "revoke")) == 4,
+      f"a revocation that keeps failing is retried, then said; the session is forgotten anyway ({rf['message'][:70]}…)")
+
+nl, el = lines("nolive", "signin")[-1], lines("elsewhere", "signin")[-1]
+check(nl["problem"] and "FOLIO_AUTH_BASE" in nl["message"] and el["problem"] and "isn't allowed" in el["message"] and not sent("nolive") and not sent("elsewhere"),
+      "a script signs in nowhere without FOLIO_AUTH_BASE or FOLIO_LIVE=1, nor at a stand-in off this machine")
+check(all(s["status"] == 0 for s in slices.values()), f"every launch quit cleanly ({[k for k, s in slices.items() if s['status']]})")
+
+handed = [t for t in open(w / "tokens").read().split() if t]
+files = [p for p in w.rglob("*") if p.is_file() and p.name != "tokens" and not p.name.endswith(".mock.jsonl")]
+leaks = sorted({p.name for p in files for t in handed if t in p.read_text(errors="replace")})
+check(handed and not leaks, f"none of the {len(handed)} tokens and codes handed out is in any log, output or file in the clear ({leaks})")
+sys.exit(0 if ok else 1)
+PY

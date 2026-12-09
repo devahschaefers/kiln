@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Downloads the pinned pdfium build (bblanchon/pdfium-binaries chromium/8179), checks its
+# sha256, and installs it under apps/folio/vendor/pdfium (gitignored). Folio finds the library
+# there in dev builds; FOLIO_PDFIUM=<path to libpdfium.so|dylib> overrides; a bundled app looks
+# next to its binary (Linux) or in Contents/Frameworks (macOS).
+#
+#   script/fetch-pdfium            fetch for this machine
+#   script/fetch-pdfium <platform> linux-x64 | linux-arm64 | mac-arm64 | mac-x64
+set -euo pipefail
+RELEASE="chromium/8179"
+# A function, not an associative array: macOS ships bash 3.2, which has none
+sha_of() {
+    case $1 in
+        linux-x64) echo b4766a6bf2856efbcc6c3cc7d6ae9022bdc6bb36ddc1acdd92d1f1873f773f4b ;;
+        linux-arm64) echo 18bb6d568257b28d14f6c3b8bfb48caf73d4615b319ca4d43b424c2a03431d9f ;;
+        mac-arm64) echo 44b7c6f55dd33454d0909728bd0adf6c86a8e141b36f07a6b6f50e228e1dfb46 ;;
+        mac-x64) echo b29bbfe37efcad5b443fa3556c0485ec96fc1992d5b19d84df49d48fbed1d0d2 ;;
+    esac
+}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+dest="$here/vendor/pdfium"
+
+platform=${1:-}
+if [[ -z $platform ]]; then
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64) platform=linux-x64 ;;
+        Linux-aarch64) platform=linux-arm64 ;;
+        Darwin-arm64) platform=mac-arm64 ;;
+        Darwin-x86_64) platform=mac-x64 ;;
+        *) echo "fetch-pdfium: unsupported machine $(uname -s)-$(uname -m)" >&2; exit 2 ;;
+    esac
+fi
+want=$(sha_of "$platform")
+[[ -n $want ]] || { echo "fetch-pdfium: unknown platform $platform" >&2; exit 2; }
+
+if [[ -f $dest/.installed ]] && [[ $(cat "$dest/.installed") == "$RELEASE $platform $want" ]]; then
+    echo "pdfium $RELEASE ($platform) already installed in $dest"
+    exit 0
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+url="https://github.com/bblanchon/pdfium-binaries/releases/download/${RELEASE/\//%2F}/pdfium-$platform.tgz"
+echo "fetching $url"
+curl -sSfL --retry 3 -o "$work/pdfium.tgz" "$url"
+if command -v sha256sum >/dev/null; then got=$(sha256sum "$work/pdfium.tgz" | cut -d' ' -f1)
+else got=$(shasum -a 256 "$work/pdfium.tgz" | cut -d' ' -f1); fi
+if [[ $got != "$want" ]]; then
+    echo "fetch-pdfium: checksum mismatch for $platform: got $got, want $want" >&2
+    exit 1
+fi
+mkdir -p "$work/x"
+tar -xzf "$work/pdfium.tgz" -C "$work/x"
+rm -rf "$dest"
+mkdir -p "$dest"
+cp -R "$work/x/." "$dest/"
+echo "$RELEASE $platform $want" >"$dest/.installed"
+lib=$(ls "$dest"/lib/libpdfium.* 2>/dev/null | head -1)
+echo "installed pdfium $RELEASE ($platform): $lib"

@@ -1,0 +1,31 @@
+# Folio: a PDF viewer on GPUI and the Kiln crates (spec: docs/SPEC.md).
+# Its own Cargo workspace, like apps/flint and apps/markify; Kiln's shared crates come in by path.
+[workspace]
+resolver = "2"
+members = ["crates/folio", "crates/folio-engine", "crates/folio-core"]
+default-members = ["crates/folio", "crates/folio-engine", "crates/folio-core"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+gpui-kit = "0.9.0"
+anyhow = "1"
+log = "0.4"
+libc = "0.2"
+
+# Dependencies stay optimized in debug builds: pdfium is prebuilt, but GPUI and
+# the image copies are hot paths
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.folio-core]
+opt-level = 2
+
+[profile.dev.package.folio-engine]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"

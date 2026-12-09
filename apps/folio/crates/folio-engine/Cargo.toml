@@ -1,0 +1,12 @@
+[package]
+name = "folio-engine"
+description = "Folio's PDF engine: the PdfBackend trait, the pdfium worker process, its IPC protocol and the worker pool"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc.workspace = true
+log.workspace = true
+# Raw C bindings only (dlopen of the pinned libpdfium); no image or thread-safe wrappers
+pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_latest"] }

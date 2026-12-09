@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# An unreadable store (VERIFY-M3 L-5): Folio's memory is replaced by random bytes, then Folio
+# starts with no document. The bad file is set aside, a fresh store made, and the reader told on
+# the start screen, in a message that's still there 5 s later (and gone after its time).
+#
+#   script/check-store-corrupt
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+export FOLIO_STORE=$WORK/store.sqlite
+head -c 8192 /dev/urandom >"$FOLIO_STORE"
+run_folio "$WORK/app.log" FOLIO_BENCH_OUT="$OUT" RUST_LOG=info FOLIO_OPEN="wait:800,message,wait:5000,message,wait:9000,message,quit"
+wait "$APP_PID" 2>/dev/null || true
+cat "$OUT"
+python3 -I - "$OUT" "$WORK" <<'PY'
+import json, sys, os, sqlite3
+m = [json.loads(l) for l in open(sys.argv[1]) if '"kind":"message"' in l]
+work = sys.argv[2]
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= cond
+check(len(m) == 3, f"3 reports ({len(m)})")
+first, later, gone = (m + [{}] * 3)[:3]
+check(first.get("document") is False and "set that aside" in (first.get("text") or ""), f"on the start screen: {first.get('text')!r}")
+check(later.get("text") == first.get("text"), "still shown 5 s later")
+check(gone.get("text") is None, "gone after its time")
+aside = [f for f in os.listdir(work) if "unreadable" in f]
+check(len(aside) >= 1, f"the bad file set aside: {aside}")
+try:
+    sqlite3.connect(os.path.join(work, "store.sqlite")).execute("select count(*) from sqlite_master").fetchone()
+    check(True, "a fresh store in its place")
+except Exception as e:
+    check(False, f"a fresh store in its place ({e})")
+sys.exit(0 if ok else 1)
+PY

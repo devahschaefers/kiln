@@ -1,0 +1,3 @@
+# The pdfium library fetched by script/fetch-pdfium (never committed)
+/vendor/
+/target/

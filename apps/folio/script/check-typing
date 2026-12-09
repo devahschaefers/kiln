@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Every text field gets every key typed into it (VERIFY-M4 H-1: Space in the Ask field paged the
+# document). Real key events (xdotool, XTEST, on the render display) go to the window as a
+# keyboard's would, into: the key field in Settings, the Ask field, the find bar and Go to Page.
+# In each, the reading keys (Space, Page Up/Down, Home/End, arrows, ⌘A, Escape where the field
+# uses it, digits) must edit the field or move in it, never the pages; outside the fields they
+# still read.
+#
+#   script/check-typing
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+export FOLIO_STORE=$WORK/store.sqlite
+KEY=sk-mock-0123456789abcdefghijklmn
+rm -f "$WORK/port"
+python3 -I "$HERE/mock-openai" --port-file "$WORK/port" --log "$WORK/mock.jsonl" 2>>"$WORK/mock.log" &
+PIDS+=("$!")
+for _ in $(seq 100); do [[ -s $WORK/port ]] && break; sleep 0.05; done
+
+# The keys a reader might press in a field, that the pages also use
+READING="space shift+space Next Prior Home End Up Down Left Right ctrl+a"
+SEL="sharp,page:5,sharp,seltext:5:Before summarizing:compared to 2015."
+STEPS="sharp,page:5,sharp,wait:300,\
+settings:ai,wait:300,xtype:$KEY,xkey:$READING,fields,xkey:End BackSpace BackSpace,fields,xkey:Return,wait:1500,fields,xkey:Escape,wait:300,fields,\
+$SEL,wait:300,xkey:ctrl+Return,wait:500,xtype:What does this mean?,xkey:$READING,fields,xkey:End,xtype: 1 2 3,fields,xkey:ctrl+a BackSpace,\
+xtype:What does this mean?,xkey:Return,askwait,fields,\
+xkey:Escape,wait:400,askstate,xkey:ctrl+f,wait:300,xtype:qqzx polarization 12,fields,xkey:$READING,fields,xkey:Escape,wait:300,\
+xkey:ctrl+alt+g,wait:300,xtype:12,fields,xkey:space BackSpace Home End,fields,xkey:Return,wait:600,fields,\
+xkey:space,wait:500,fields,xkey:Next,wait:500,fields,xkey:Home,wait:500,fields,quit"
+run_folio "$WORK/app.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/port")/v1" FOLIO_OPEN="$STEPS" -- "$CORPUS/paper.pdf"
+focus_window "$APP_PID"
+wait "$APP_PID" 2>/dev/null || true
+[[ -n ${FOLIO_TYPING_KEEP:-} ]] && { mkdir -p "$FOLIO_TYPING_KEEP"; cp "$WORK"/*.jsonl "$WORK"/*.log "$FOLIO_TYPING_KEEP"/; }
+
+python3 -I - "$WORK" "$KEY" <<'PY'
+import json, pathlib, sys
+w, key = pathlib.Path(sys.argv[1]), sys.argv[2]
+f = [json.loads(l) for l in open(w / "out.jsonl") if '"fields"' in l]
+asks = [json.loads(l) for l in open(w / "mock.jsonl") if '"/v1/responses"' in l]
+st = [json.loads(l) for l in open(w / "out.jsonl") if '"kind":"ask"' in l]
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+if len(f) != 15:
+    print(f"FAIL expected 15 field reports, got {len(f)}")
+    sys.exit(1)
+k1, k2, k3, k4 = f[0:4]
+check(k1["key_chars"] == len(key) + 2 and k1["page"] == 5,
+      f"Settings' key field takes the key and Space (twice), and the reading keys move only in it ({k1['key_chars']} characters, page {k1['page']})")
+check(k2["key_chars"] == len(key), f"BackSpace edits it ({k2['key_chars']} characters)")
+check(k3["key_chars"] is not None and k4["key_chars"] is None and k4["page"] == 5,
+      "Return connects (the sheet stays), Escape closes it")
+a1, a2, a3 = f[4:7]
+check(a1["ask"] == "What does this mean?  " and a1["page"] == 5 and a1["selection"],
+      f"the Ask field takes every key: {a1['ask']!r}, page still {a1['page']}, the selection kept")
+check(a2["ask"] == "What does this mean?   1 2 3" and a2["page"] == 5, f"digits and spaces go in too ({a2['ask']!r})")
+check(asks and asks[-1]["question_raw"] == "What does this mean?" and a3["ask"] == "",
+      f"Return sends it, byte for byte ({asks[-1]['question_raw'] if asks else None!r})")
+check(len(st) == 2 and st[0]["state"] == "done" and not st[1]["open"], f"Esc in the idle Ask field closes the panel ({[x.get('open') for x in st]})")
+f1, f2 = f[7:9]
+check(f1["find"] == "qqzx polarization 12", f"the find bar takes words and digits ({f1['find']!r})")
+check(f2["find"] == "qqzx polarization 12  " and f2["page"] == f1["page"] and f2["y"] == f1["y"],
+      f"and the reading keys stay in it (only Space and ⇧Space add to it, ⌘A then selects): {f2['find']!r}, page {f1['page']} → {f2['page']}, y {f1['y']} → {f2['y']}")
+g1, g2, g3 = f[9:12]
+check(g1["goto"] == "12" and g2["goto"] == "12" and g2["page"] == g1["page"], f"Go to Page takes digits, Space and BackSpace stay in it ({g1['goto']!r}, {g2['goto']!r})")
+check(g3["goto"] is None and g3["page"] == 12, f"Return goes there (page {g3['page']})")
+p1, p2, p3 = f[12:15]
+check(p1["y"] > g3["y"] and p2["y"] > p1["y"] and p3["page"] == 1 and p3["y"] < p1["y"],
+      f"on the pages the keys read again: Space → page {p1['page']} (y {g3['y']} → {p1['y']}), Page Down → y {p2['y']}, Home → page {p3['page']}")
+leaks = [p.name for p in w.iterdir() if p.is_file() and key in p.read_text(errors="replace")]
+check(not leaks, f"the typed key appears in no log ({leaks})")
+sys.exit(0 if ok else 1)
+PY

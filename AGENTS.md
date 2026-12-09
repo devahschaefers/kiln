@@ -1,10 +1,10 @@
 # Working on Kiln
 
-Kiln holds Flint (`apps/flint`), Markify (`apps/markify`) and Folio (`apps/folio`, on the `folio`
-branch until it merges) plus shared crates (`crates/`). It is public at
-github.com/devahschaefers/kiln (remote `origin`). The GitHub repos devahschaefers/flint and
-devahschaefers/markify are still where those two apps are developed; `script/sync` brings their
-commits in (SYNC.md).
+Kiln holds Flint (`apps/flint`), Markify (`apps/markify`) and Folio (`apps/folio`) plus shared
+crates (`crates/`). It is public at github.com/devahschaefers/kiln (remote `origin`). The GitHub
+repos devahschaefers/flint and devahschaefers/markify are still where those two apps are
+developed; `script/sync` brings their commits in (SYNC.md). Kiln is Folio's home (spec:
+`apps/folio/docs/SPEC.md`; target dir `~/Dev/.kiln-target/folio`; render display `:96`).
 
 ## Hard rules
 - Never push anywhere (including `origin`), and never create a GitHub repo, without the owner saying so. The
