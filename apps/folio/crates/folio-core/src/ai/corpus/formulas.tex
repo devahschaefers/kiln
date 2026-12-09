@@ -1,0 +1,57 @@
+% Displays as models write them about papers (VERIFY-CLEAN4 M-1): one per line, typeset whatever
+% their words. Read by folio-core's and folio's tests and by script/mock-openai's "#formulas".
+% Machine learning
+Attention(Q, K, V) = softmax\left(\frac{QK^T}{\sqrt{d_k}}\right) V
+Attention(Q,K,V) = softmax(QK^T/√d_k)V
+\mathrm{Attention}(Q, K, V) = \mathrm{softmax}\left(\frac{QK^\top}{\sqrt{d_k}}\right) V
+MultiHead(Q, K, V) = Concat(head_1, \dots, head_h) W^O
+head_i = Attention(QW_i^Q, KW_i^K, VW_i^V)
+Precision = \frac{TP}{TP + FP}, \quad Recall = \frac{TP}{TP + FN}
+Precision = TP/(TP+FP)
+F_1 = 2 \cdot \frac{Precision \cdot Recall}{Precision + Recall}
+Accuracy = \frac{TP + TN}{TP + TN + FP + FN}
+Loss = CrossEntropy(y, \hat{y})
+Loss = -\frac{1}{N} \sum_{i=1}^{N} \left[ y_i \log \hat{y}_i + (1 - y_i) \log (1 - \hat{y}_i) \right]
+\mathcal{L}_{CE} = -\sum_{i=1}^{N} y_i \log \hat{y}_i
+LayerNorm(x) = \gamma \odot \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}} + \beta
+FFN(x) = \max(0, xW_1 + b_1) W_2 + b_2
+PE_{(pos, 2i)} = \sin\left(pos / 10000^{2i/d_{model}}\right)
+\theta_{t+1} = \theta_t - \eta \nabla_\theta \mathcal{L}(\theta_t)
+m_t = \beta_1 m_{t-1} + (1 - \beta_1) g_t, \quad v_t = \beta_2 v_{t-1} + (1 - \beta_2) g_t^2
+ReLU(x) = \max(0, x)
+softmax(z)_i = \frac{e^{z_i}}{\sum_{j=1}^{K} e^{z_j}}
+D_{KL}(P \| Q) = \sum_x P(x) \log \frac{P(x)}{Q(x)}
+ELBO = \mathbb{E}_{q_\phi(z|x)}[\log p_\theta(x|z)] - D_{KL}(q_\phi(z|x) \| p(z))
+GELU(x) = x \Phi(x)
+Perplexity = \exp\left(-\frac{1}{N}\sum_{i=1}^{N} \log p(w_i)\right)
+IoU = \frac{|A \cap B|}{|A \cup B|}
+Total = Price \times Quantity
+% Physics
+E = mc^2
+\nabla \times \mathbf{B} = \mu_0 \mathbf{J} + \mu_0 \varepsilon_0 \frac{\partial \mathbf{E}}{\partial t}
+i\hbar \frac{\partial}{\partial t} \Psi(\mathbf{r}, t) = \hat{H} \Psi(\mathbf{r}, t)
+G_{\mu\nu} + \Lambda g_{\mu\nu} = \frac{8\pi G}{c^4} T_{\mu\nu}
+H(z)^2 = H_0^2 \left[\Omega_m (1+z)^3 + \Omega_\Lambda\right]
+S = k_B \ln \Omega
+F = G \frac{m_1 m_2}{r^2}
+\Delta x \, \Delta p \geq \frac{\hbar}{2}
+Z = \sum_i e^{-E_i / k_B T}
+KE = \frac{1}{2} m v^2
+Power = Work / Time
+H_0 = 67.4 \pm 0.5 \text{ km s}^{-1} \text{ Mpc}^{-1}
+% Statistics
+P(A \mid B) = \frac{P(B \mid A)\, P(A)}{P(B)}
+Posterior \propto Likelihood \times Prior
+Var(X) = E[X^2] - (E[X])^2
+Cov(X, Y) = E[(X - \mu_X)(Y - \mu_Y)]
+\bar{x} = \frac{1}{n} \sum_{i=1}^{n} x_i
+s^2 = \frac{1}{n-1} \sum_{i=1}^{n} (x_i - \bar{x})^2
+z = \frac{\bar{x} - \mu}{\sigma / \sqrt{n}}
+f(x) = \frac{1}{\sigma\sqrt{2\pi}} e^{-\frac{(x-\mu)^2}{2\sigma^2}}
+\hat{\beta} = (X^\top X)^{-1} X^\top y
+R^2 = 1 - \frac{SS_{res}}{SS_{tot}}
+\chi^2 = \sum_i \frac{(O_i - E_i)^2}{E_i}
+SE = \frac{s}{\sqrt{n}}
+BIC = k \ln(n) - 2 \ln(\hat{L})
+AIC = 2k - 2 \ln(\hat{L})
+\begin{aligned} Precision &= \frac{TP}{TP + FP} \\ Recall &= \frac{TP}{TP + FN} \end{aligned}

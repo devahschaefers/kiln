@@ -456,6 +456,25 @@ mod tests {
         }
     }
 
+    /// VERIFY-CLEAN4 M-1: every formula in the corpus (ML, physics, statistics; words for
+    /// variables) typesets with RaTeX and comes out of an answer as a display, never as its source
+    #[test]
+    fn the_formula_corpus_typesets() {
+        use folio_core::ai::math;
+        let corpus = include_str!("../../folio-core/src/ai/corpus/formulas.tex");
+        let mut n = 0;
+        for f in corpus.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('%')) {
+            assert!(folio_math::readable(f, true), "RaTeX can't read {f:?}");
+            assert!(folio_math::render(f, true).is_ok_and(|d| d.svg.contains("<path")), "{f:?} isn't drawn");
+            for md in [format!("$$\n{f}\n$$"), format!("The loss \\[ {f} \\] is minimised."), format!("$$ {f} $$")] {
+                let out = math::render_checked(&md, false, &folio_math::readable);
+                assert!(out.contains(&format!("$$\n{f}\n$$")) && !out.contains('`'), "{md:?} became {out:?}");
+            }
+            n += 1;
+        }
+        assert!(n >= 30, "{n} formulas");
+    }
+
     #[test]
     fn device_rounding_matches_gpui() {
         assert_eq!(super::device_round(2.5), 2.);

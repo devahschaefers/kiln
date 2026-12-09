@@ -1,0 +1,13 @@
+# What a stray pair of $$ can hold that is prose, not a formula: one per line, shown as written
+ twice 
+starts this line in prose, then a second line with a cite [p. 5], and a price of 
+not math
+Area = width times height
+ is what the second one costs, more or less, 
+The model is trained on a large corpus. It is then fine-tuned 
+x is a variable and y is another one
+where the loss is minimised over all parameters
+approximately, though not exactly, 
+what follows in the next section
+this works because the gradient vanishes at the optimum
+ apiece, or 

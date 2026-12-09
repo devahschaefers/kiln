@@ -91,8 +91,9 @@ pub fn render_checked(md: &str, streaming: bool, readable: Readable<'_>) -> Stri
                     body.push_str(&lines[j][..e]);
                     let rest = &lines[j][e + close.len()..];
                     if readable(body.trim(), true) {
-                        block(&body, &mut out);
-                        inline_line(&rest[after_block(rest.as_bytes(), 0)..], &mut out, readable);
+                        let (p, n) = closing_punct(rest);
+                        block(&format!("{}{p}", body.trim_end()), &mut out);
+                        inline_line(&rest[after_block(rest.as_bytes(), n)..], &mut out, readable);
                     } else {
                         source(&format!("{open}{body}{close}"), &mut out);
                         inline_line(rest, &mut out, readable);
@@ -238,14 +239,13 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
                         i += 2 + e + 2;
                         continue;
                     }
-                    if display {
-                        block(body, out);
-                    } else {
-                        inline(body, out);
-                    }
                     i += 2 + e + 2;
                     if display {
-                        i = after_block(b, i);
+                        let (p, n) = closing_punct(&line[i..]);
+                        block(&format!("{body}{p}"), out);
+                        i = after_block(b, i + n);
+                    } else {
+                        inline(body, out);
                     }
                     continue;
                 }
@@ -273,14 +273,13 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
                     continue;
                 }
                 if ok {
-                    if display {
-                        block(body, out);
-                    } else {
-                        inline(body, out);
-                    }
                     i += open + e + open;
                     if display {
-                        i = after_block(b, i);
+                        let (p, n) = closing_punct(&line[i..]);
+                        block(&format!("{}{p}", body.trim_end()), out);
+                        i = after_block(b, i + n);
+                    } else {
+                        inline(body, out);
                     }
                     continue;
                 }
@@ -296,20 +295,32 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
     }
 }
 
-/// Whether what sits between a pair of `$$` is prose, not a formula: words of four or more
-/// letters outside any command, its arguments and scripts, two of them, or one with no TeX
-/// at all ("$$ twice $$", a sentence that happens to start with `$$`). TeX in a model's
-/// display is nearly all commands, symbols and single letters.
+/// Whether what sits between a pair of `$$` (or `\[ \]`) reads as sentences, not a formula
+/// (VERIFY-CLEAN3 L-1, VERIFY-CLEAN4 M-1). Words are no sign of prose on their own: models name
+/// variables with them ("Attention(Q, K, V) = softmax(…)", "Precision = TP / (TP + FP)"). What
+/// gives prose away is words set apart by blanks, as a writer separates them: TeX ignores those
+/// blanks, so "width times height" would set as one run of italic letters, and no formula is
+/// written that way. Two such pairs of words (two letters or more, one of them three) are
+/// prose; so is one, or a lone word of three letters, with no TeX in sight ("$$ twice $$").
+/// Commands, their arguments and scripts are skipped (`\text{for all } x`). Whether a formula
+/// can be typeset at all is `readable`'s to say; this only keeps sentences out of it.
 fn prose(body: &str) -> bool {
     let c: Vec<char> = body.chars().collect();
-    let tex = body.contains(['\\', '^', '_', '=', '{']);
-    let mut words = 0;
+    let tex = body.contains(['\\', '^', '_', '=', '{', '}', '+', '*', '/', '<', '>', '|', '(', ')', '[', ']']);
+    let mut pairs = 0;
+    let mut longest = 0;
     let mut run = 0;
-    let mut i = 0;
-    let mut end_word = |run: &mut usize| {
-        if *run >= 4 {
-            words += 1;
+    // The word before, while only blanks and a comma or stop follow it
+    let mut last: Option<usize> = None;
+    let mut end_word = |run: &mut usize, last: &mut Option<usize>| {
+        if *run == 0 {
+            return;
         }
+        if last.is_some_and(|p| p >= 2 && *run >= 2 && p.max(*run) >= 3) {
+            pairs += 1;
+        }
+        longest = longest.max(*run);
+        *last = Some(*run);
         *run = 0;
     };
     // Past a brace group starting at `i` (balanced), or just `i`'s character
@@ -334,10 +345,12 @@ fn prose(body: &str) -> bool {
         }
         k
     };
+    let mut i = 0;
     while i < c.len() {
         match c[i] {
             '\\' => {
-                end_word(&mut run);
+                end_word(&mut run, &mut last);
+                last = None;
                 i += 1;
                 while i < c.len() && c[i].is_ascii_alphabetic() {
                     i += 1;
@@ -348,7 +361,8 @@ fn prose(body: &str) -> bool {
                 }
             }
             '^' | '_' => {
-                end_word(&mut run);
+                end_word(&mut run, &mut last);
+                last = None;
                 i += 1;
                 // A command as the script is skipped as a command
                 if c.get(i) != Some(&'\\') {
@@ -359,14 +373,29 @@ fn prose(body: &str) -> bool {
                 run += 1;
                 i += 1;
             }
-            _ => {
-                end_word(&mut run);
+            ch => {
+                end_word(&mut run, &mut last);
+                if !(ch.is_whitespace() || matches!(ch, ',' | '.' | ';' | ':' | '!' | '?' | '\'')) {
+                    last = None;
+                }
                 i += 1;
             }
         }
     }
-    end_word(&mut run);
-    words >= 2 || (words == 1 && !tex)
+    end_word(&mut run, &mut last);
+    pairs >= 2 || (!tex && (pairs == 1 || longest >= 3))
+}
+
+/// The stop or comma that ends the sentence a display closes ("…\] ." and nothing after it on
+/// the line), and the bytes it takes: drawn with the formula, as TeX writers set it, rather than
+/// left alone on a line of its own (VERIFY-CLEAN4 N-4)
+fn closing_punct(rest: &str) -> (&str, usize) {
+    let t = rest.trim_start_matches([' ', '\t']);
+    let skipped = rest.len() - t.len();
+    match t.chars().next() {
+        Some('.' | ',' | ';' | ':') if t[1..].trim().is_empty() => (&t[..1], skipped + 1),
+        _ => ("", 0),
+    }
 }
 
 /// Past the blanks and the line end after a display (the block ends its own line)
@@ -687,14 +716,67 @@ mod tests {
         assert_eq!(render("$$y = \\operatorname{softmax}(z)_i = e^{z_i}$$", false), "$$\ny = \\operatorname{softmax}(z)_i = e^{z_i}\n$$\n\n");
     }
 
+    /// Real displays from ML, physics and statistics papers, many with words for variables
+    pub const FORMULAS: &str = include_str!("corpus/formulas.tex");
+    /// Prose a stray pair of `$$` can hold
+    pub const PROSE: &str = include_str!("corpus/prose.txt");
+
+    pub fn formulas() -> impl Iterator<Item = &'static str> {
+        FORMULAS.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('%'))
+    }
+
+    pub fn prose_lines() -> impl Iterator<Item = &'static str> {
+        PROSE.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+    }
+
     #[test]
     fn prose_and_formulas_are_told_apart() {
-        for p in [" twice ", "starts this line in prose, then", "not math", "Area = width times height"] {
+        for p in prose_lines() {
             assert!(prose(p), "{p:?} is prose");
         }
-        for f in ["E = mc^2", "x", "\\int_0^\\infty e^{-x^2}\\,dx", "N_{eff} = 3.04", "x_{train} + y^{test}", "Loss = -\\sum_i y_i", "\\mathrm{softmax}(z)", "\\begin{pmatrix} a & b \\end{pmatrix}", "a b c d"] {
+        for f in ["E = mc^2", "x", "\\int_0^\\infty e^{-x^2}\\,dx", "N_{eff} = 3.04", "x_{train} + y^{test}", "Loss = -\\sum_i y_i", "\\mathrm{softmax}(z)", "\\begin{pmatrix} a & b \\end{pmatrix}", "a b c d", "softmax(z)"] {
             assert!(!prose(f), "{f:?} is a formula");
         }
+        let n = formulas().count();
+        assert!(n >= 30, "the corpus has {n} formulas");
+        for f in formulas() {
+            assert!(!prose(f), "{f:?} is a formula");
+        }
+    }
+
+    /// VERIFY-CLEAN4 M-1: every formula in the corpus is a display in each way models write one,
+    /// and the prose stays text
+    #[test]
+    fn real_formulas_are_displays_whatever_their_words() {
+        for f in formulas() {
+            let want = format!("$$\n{f}\n$$\n\n");
+            for md in [format!("$${f}$$"), format!("$$ {f} $$"), format!("$$\n{f}\n$$"), format!("\\[\n{f}\n\\]"), format!("\\[ {f} \\]")] {
+                assert!(render(&md, false).contains(&want), "{md:?} became {:?}", render(&md, false));
+            }
+            let md = format!("The loss \\[ {f} \\] is minimised.");
+            assert!(render(&md, false).contains(&want), "{md:?} became {:?}", render(&md, false));
+        }
+        for p in prose_lines() {
+            for md in [format!("Before $${p}$$ after."), format!("$${p}\nand more.\n$$")] {
+                let out = render(&md, false);
+                assert!(!out.contains("$$\n"), "{md:?} became {out:?}");
+            }
+        }
+        // The verifier's three, exactly
+        let md = "$$ Attention(Q, K, V) = softmax\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right) V $$\n\n$$\nPrecision = \\frac{TP}{TP + FP}, \\quad Recall = \\frac{TP}{TP + FN}\n$$\n\nThe loss \\[ Loss = CrossEntropy(y, \\hat{y}) \\] is minimised.";
+        assert_eq!(
+            render(md, false),
+            "$$\nAttention(Q, K, V) = softmax\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right) V\n$$\n\n\n$$\nPrecision = \\frac{TP}{TP + FP}, \\quad Recall = \\frac{TP}{TP + FN}\n$$\n\n\nThe loss \n\n$$\nLoss = CrossEntropy(y, \\hat{y})\n$$\n\nis minimised."
+        );
+    }
+
+    /// VERIFY-CLEAN4 N-4: the stop after a display is drawn with it, not left on its own line
+    #[test]
+    fn a_stop_after_a_display_joins_it() {
+        assert_eq!(render("The value \\[ x^2 \\].", false), "The value \n\n$$\nx^2.\n$$\n\n");
+        assert_eq!(render("So $$x^2$$ , then", false), "So \n\n$$\nx^2\n$$\n\n, then");
+        assert_eq!(render("So\n$$\nx^2\n$$.\nNext", false), "So\n\n$$\nx^2.\n$$\n\nNext");
+        assert_eq!(render("So $$x^2$$, and more.", false), "So \n\n$$\nx^2\n$$\n\n, and more.");
     }
 
     #[test]
@@ -706,7 +788,7 @@ mod tests {
         assert_eq!(r("A \\(bad\\) one."), "A `\\(bad\\)` one.");
         // A display that can't be read stays inline, as written, not rewritten into a block
         assert_eq!(r("So $$\\begin{pmatrix} bad$$ ends"), "So `$$\\begin{pmatrix} bad$$` ends");
-        assert_eq!(r("Over\n$$\nbad\n$$\nlines"), "Over\n`$$ bad $$`\nlines");
+        assert_eq!(r("Over\n$$\nbad^2\n$$\nlines"), "Over\n`$$ bad^2 $$`\nlines");
         // Backticks inside take a longer fence
         assert_eq!(r("$bad`x$"), "``$bad`x$``");
         assert_eq!(r("$x$ fine"), "$x$ fine");
