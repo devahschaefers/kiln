@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# A rate-limited question (VERIFY-CLEAN3 M-1), against script/mock-openai (never OpenAI):
+#
+#   1. The wait counts down live on the button ("Try Again in 0:04", 0:03, …), and the button
+#      neither moves nor changes size while it does, nor when the wait is over.
+#   2. When the wait is over the button reads "Try Again", and one real click (XTEST, on the
+#      bench display) asks again: the mock sees the question a second time.
+#   3. A key connected while the store is still held by another process: the store's settings,
+#      arriving late, don't undo the connection ("Connect OpenAI to ask" was shown with a key
+#      connected).
+#
+#   script/check-retry
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+export FOLIO_STORE=$WORK/store.sqlite
+KEY=sk-mock-0123456789abcdefghijklmn
+SEL="sharp,page:5,sharp,seltext:5:Before summarizing:compared to 2015."
+q() { printf 'askfocus,xtype:%s,xkey:Return' "$1"; }
+xd() { DISPLAY=$DISPLAY_NUM xdotool "$@"; }
+
+MOCK_LOG=$WORK/mock.jsonl
+: >"$MOCK_LOG"
+python3 -I "$HERE/mock-openai" --port-file "$WORK/mock.port" --log "$MOCK_LOG" 2>>"$WORK/mock.log" &
+PIDS+=("$!")
+for _ in $(seq 100); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
+BASE=FOLIO_OPENAI_BASE=http://127.0.0.1:$(cat "$WORK/mock.port")/v1
+
+# 1 and 2: a 4 s wait, read each second, then a real click on the button
+say "run countdown"
+run_folio "$WORK/countdown.log" FOLIO_BENCH_OUT="$OUT" "$BASE" FOLIO_OPEN="aikey:$KEY,closesettings,$SEL,wait:200,ask,\
+$(q '#rate4 please'),askwait,wait:300,retrystate,wait:1000,retrystate,wait:1000,retrystate,wait:2500,retrystate,wait:3000,askstate,quit" \
+    -- "$CORPUS/paper.pdf"
+APP=$APP_PID
+focus_window "$APP"
+for _ in $(seq 1500); do [[ $(grep -c '"kind":"retry"' "$OUT") -ge 4 ]] && break; sleep 0.01; done
+WIN=$(xd search --onlyvisible --pid "$APP" | head -1)
+eval "$(xd getwindowgeometry --shell "$WIN")"   # X, Y, WIDTH, HEIGHT
+read -r cx cy < <(grep '"kind":"retry"' "$OUT" | tail -1 | python3 -I -c '
+import json, sys
+r = json.loads(sys.stdin.readline())
+print(round(r["x"] + r["w"] / 2), round(r["y"] + r["h"] / 2)) if r["label"] else print(-1, -1)')
+say "clicking Try Again at $cx,$cy in the window"
+if [[ $cx -ge 0 ]]; then
+    xd mousemove $((X + cx)) $((Y + cy)); sleep 0.15
+    xd click 1
+fi
+wait "$APP" 2>/dev/null || true
+
+# 3: another process holds the store while the key is connected and the first question asked
+say "run late store"
+python3 -I -c '
+import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1], timeout=10, isolation_level=None)
+c.execute("BEGIN EXCLUSIVE")
+c.execute("CREATE TABLE IF NOT EXISTS another_process (a)")
+open(sys.argv[2], "w").write("held")
+time.sleep(6)
+c.execute("ROLLBACK")
+' "$WORK/late.sqlite" "$WORK/late.held" &
+PIDS+=("$!")
+for _ in $(seq 200); do [[ -s $WORK/late.held ]] && break; sleep 0.02; done
+: >"$WORK/late.jsonl"
+FOLIO_STORE=$WORK/late.sqlite run_folio "$WORK/late.log" FOLIO_BENCH_OUT="$WORK/late.jsonl" "$BASE" FOLIO_OPEN="aikey:$KEY,closesettings,$SEL,wait:200,ask,\
+$(q 'What does this mean?'),askwait,askstate,wait:6500,$(q 'And then?'),askwait,askstate,quit" -- "$CORPUS/paper.pdf"
+focus_window "$APP_PID"
+wait "$APP_PID" 2>/dev/null || true
+cat "$OUT" "$WORK/late.jsonl"
+
+python3 -I - "$OUT" "$WORK/late.jsonl" "$MOCK_LOG" <<'PY'
+import json, re, sys
+out = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+late = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+mock = [json.loads(l) for l in open(sys.argv[3]) if l.strip()]
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+
+r = [x for x in out if x["kind"] == "retry"]
+labels = [x["label"] for x in r]
+secs = [int(m.group(1)) * 60 + int(m.group(2)) for l in labels[:3] if l and (m := re.fullmatch(r"Try Again in (\d+):(\d\d)", l))]
+check(len(secs) == 3 and secs == sorted(secs, reverse=True) and secs[0] - secs[2] >= 2 and secs[2] >= 1,
+      f"the wait counts down live on the button ({labels[:3]})")
+check(len(labels) == 4 and labels[3] == "Try Again", f"when it's over the button reads Try Again ({labels[3:]})")
+boxes = {(x["x"], x["y"], x["h"]) for x in r if x["label"]}
+check(len(r) == 4 and len({(b[1], b[2]) for b in boxes}) == 1, f"the button doesn't move or change height ({sorted(boxes)})")
+asked = [m for m in mock if m.get("path") == "/v1/responses" and "#rate4" in (m.get("question_raw") or "")]
+check(len(asked) == 2, f"one real click on Try Again asks again ({len(asked)} requests)")
+
+st = [x for x in late if x["kind"] == "ask"]
+states = [x["state"] for x in st]
+check(st and all(s == "done" for s in states) and st[-1]["turns"] == 2 and st[-1]["connected"],
+      f"a key connected while the store was held stays connected when it frees ({states[-1] if states else None}, {st[-1]['turns'] if st else 0} turns)")
+sys.exit(0 if ok else 1)
+PY
