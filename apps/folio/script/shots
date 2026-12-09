@@ -3,7 +3,7 @@
 # the repo small. Each render starts with a fresh home (and so an empty store). Stops the
 # display at the end.
 #
-#   script/shots [m1|m2|m3|m4|signin|clean] [out dir]       default m1, docs/shots/<set>
+#   script/shots [m1|m2|m3|m4|signin|clean|clean2|clean3|clean4] [out dir]       default m1, docs/shots/<set>
 #   ONLY=scan,zoomed-tiles script/shots m1  just those
 #   PNG8=1 script/shots looks docs/shots/m5   256-colour PNGs (M5's sets: looks, then modes)
 set -euo pipefail
@@ -327,6 +327,53 @@ case $SET in
         shot n4-key-row "$p5,$key,wait:800" "${P[@]}"
         # N-5: asking about a selection with nothing set up
         shot n5-connect-with-selection "$p5,$sel,ask,wait:800" "${P[@]}" ;;
+    clean4)
+        # VERIFY-CLEAN3's findings and design pass, one screen each: run with RENDER_BIN=<the
+        # build before> into docs/shots/clean4/before, and without into docs/shots/clean4/after
+        MOCKS=()
+        trap 'kill "${MOCKS[@]}" 2>/dev/null || true; rm -rf "$OUT"/.mock-* "$OUT"/.state-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        mock() { # mock <name> [args]: sets BASE_<name> and AUTH_<name>
+            python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-$1" "${@:2}" 2>/dev/null &
+            MOCKS+=($!)
+            for _ in $(seq 100); do [[ -s $OUT/.mock-$1 ]] && break; sleep 0.05; done
+            printf -v "BASE_$1" 'FOLIO_OPENAI_BASE=http://127.0.0.1:%s/v1' "$(cat "$OUT/.mock-$1")"
+            printf -v "AUTH_$1" 'FOLIO_AUTH_BASE=http://127.0.0.1:%s' "$(cat "$OUT/.mock-$1")"
+        }
+        mock plain
+        browser="FOLIO_BROWSER=python3 -I $HERE/fake-browser"
+        key="aikey:sk-mock-shots-000000000000000000"
+        sel="seltext:5:Before summarizing:compared to 2015."
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        ask="$p5,$key,closesettings,$sel,ask"
+        P=("$BASE_plain" "$AUTH_plain" "$browser")
+        in="settings:ai,signin,signinwait"
+        # M-1: the rate limit's card while it waits, and once the wait is over (no pointer)
+        # (it ticks each second: a frame need only hold between ticks)
+        RENDER_SETTLE_MS=1500 RENDER_HOLD_MS=500 shot m1-rate-waiting "$ask,askq:Why #rate9,askwait,wait:2500" "${P[@]}"
+        RENDER_SETTLE_MS=3000 shot m1-rate-over "$ask,askq:Why #rate3,askwait,wait:4000" "${P[@]}"
+        # M-2: a 480 pt sidebar in a 660 pt window, Ask closed
+        st="$OUT/.state-side"; mkdir -p "$st"
+        ONLY= shot .seed "wait:200" FOLIO_STORE="$st/store.sqlite" >/dev/null 2>&1 || true
+        rm -f "$OUT/.seed.png"
+        sqlite3 "$st/store.sqlite" "INSERT OR REPLACE INTO settings VALUES ('sidebar_w', '480')"
+        shot m2-wide-sidebar-660 "$p5,panel:thumbs!,wait:800" FOLIO_SIZE=660x800 FOLIO_STORE="$st/store.sqlite"
+        # L-1, L-3: prose between $$s, an escaped bracket; L-2: a display never closed
+        RENDER_SETTLE_MS=4000 shot l1-l3-hostile "$ask,askq:Odd TeX #hostile,askwait,wait:1500" "${P[@]}"
+        RENDER_SETTLE_MS=4000 shot l2-unclosed "$ask,askq:Unclosed #unclosed,askwait,wait:1500" "${P[@]}"
+        # L-5: a table wider than the panel, light and dark
+        RENDER_SETTLE_MS=4000 shot l5-wide-table "$ask,askq:The values #widetable,askwait,wait:1500" "${P[@]}"
+        RENDER_SETTLE_MS=4000 shot l5-wide-table-dark "$ask,askq:The values #widetable,askwait,wait:1500" "${P[@]}" FOLIO_APPEARANCE=dark
+        # L-6: the model menu's lit row in dark
+        FULL=1 shot l6-model-menu-dark "$ask,asktext:What does this mean,modelmenu,wait:300,key:down,wait:400" "${P[@]}" FOLIO_APPEARANCE=dark
+        # L-7: the View menu
+        shot l7-view-menu "$p5,viewmenu,wait:400"
+        # Design pass: the Ask panel before anything is set up, and before the first question
+        shot d-ask-connect "$p5,$sel,ask,wait:800" "${P[@]}"
+        shot d-ask-connect-dark "$p5,$sel,ask,wait:800" "${P[@]}" FOLIO_APPEARANCE=dark
+        shot d-ask-empty "$ask,wait:800" "${P[@]}"
+        # Settings with a key and no ChatGPT sign-in; the welcome
+        shot d-settings-key "$p5,$key,wait:800" "${P[@]}"
+        RENDER_SETTLE_MS=6000 shot d-welcome "$p5,$in,wait:800" "${P[@]}" ;;
     *) echo "unknown set $SET" >&2; exit 2 ;;
 esac
 ls -la "$OUT"
