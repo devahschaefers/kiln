@@ -171,7 +171,8 @@ pub fn link_within(md: &str, pages: usize) -> String {
     let mut out = String::with_capacity(md.len() + 64);
     let mut fence: Option<&str> = None;
     for line in md.split_inclusive('\n') {
-        let t = line.trim_start();
+        // Fences and displays in a quote count too
+        let t = line.trim_start_matches([' ', '>']);
         if let Some(f) = fence {
             out.push_str(line);
             if t.trim_end() == f || (f != "$$" && t.starts_with(f)) {
@@ -253,6 +254,7 @@ mod tests {
         assert_eq!(link("$$\nx [p. 5]\n$$\n\nthen [p. 5]"), "$$\nx [p. 5]\n$$\n\nthen [p.\u{a0}5](folio://page/5)");
         assert_eq!(link("costs \\$5 [p. 5] and \\$6"), "costs \\$5 [p.\u{a0}5](folio://page/5) and \\$6");
         assert_eq!(link("\\[p. 5\\]"), "\\[p. 5\\]");
+        assert_eq!(link("> $$\n> x [p. 5]\n> $$\n"), "> $$\n> x [p. 5]\n> $$\n");
     }
 
     #[test]

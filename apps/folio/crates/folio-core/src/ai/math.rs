@@ -49,6 +49,27 @@ pub fn render_checked(md: &str, streaming: bool, readable: Readable<'_>) -> Stri
             i += 1;
             continue;
         }
+        // A blockquote: its lines without their markers, made ready as an answer of their own and
+        // quoted again, so a display in a quote is drawn (VERIFY-CLEAN3 N-1)
+        if quoted(line).is_some() {
+            let mut inner = String::new();
+            let mut j = i;
+            while let Some(rest) = lines.get(j).and_then(|l| quoted(l)) {
+                inner.push_str(rest);
+                j += 1;
+            }
+            for l in render_checked(&inner, streaming && j == lines.len(), readable).split_inclusive('\n') {
+                if l.trim().is_empty() {
+                    out.push('>');
+                    out.push_str(&l[l.trim_end_matches(['\n', '\r']).len()..]);
+                } else {
+                    out.push_str("> ");
+                    out.push_str(l);
+                }
+            }
+            i = j;
+            continue;
+        }
         // A display opening at the start of this line and closing on a later one
         let opens = [("$$", "$$"), ("\\[", "\\]")].into_iter().find(|(o, c)| t.starts_with(o) && !t[2..].contains(c));
         if let (Some((open, close)), true) = (opens, i != not_open) {
@@ -101,6 +122,16 @@ pub fn render_checked(md: &str, streaming: bool, readable: Readable<'_>) -> Stri
         i += 1;
     }
     out
+}
+
+/// A blockquote's line without its marker (`> `, after at most three spaces)
+fn quoted(line: &str) -> Option<&str> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return None;
+    }
+    let rest = t.strip_prefix('>')?;
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
 }
 
 /// The part of a line still arriving that can be shown now: up to a `$$`, `\[` or `\(` (outside
@@ -609,6 +640,16 @@ mod tests {
         assert_eq!(render("$x$$y$\n$$\nE\n$$\n", false), "$x y$\n\n$$\nE\n$$\n\n");
         // Adjacent only: a space between keeps them two
         assert_eq!(render("$x$ $y$", false), "$x$ $y$");
+    }
+
+    /// VERIFY-CLEAN3 N-1: a display in a quote is drawn in the quote
+    #[test]
+    fn a_display_in_a_quote_is_drawn_there() {
+        assert_eq!(render("> Einstein:\n> $$\n> E = mc^2\n> $$\nAfter.\n", false), "> Einstein:\n>\n> $$\n> E = mc^2\n> $$\n>\nAfter.\n");
+        assert_eq!(render("> As \\(x^2\\) grows\n", false), "> As $x^2$ grows\n");
+        // A quote in a quote, and a quote while it streams
+        assert_eq!(render(">> $$x$$\n", false), "> > $$\n> > x\n> > $$\n> >\n");
+        assert_eq!(render("> $$\n> E = m", true), "");
     }
 
     /// VERIFY-CLEAN3 L-1..L-3: prose between `$$`s, unclosed displays and escaped brackets
