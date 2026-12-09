@@ -17,7 +17,7 @@
 //! for run in runs.runs() {
 //!     match run {
 //!         Run::Row(i) => children.push(build(*i)),
-//!         Run::Gap { len, .. } => children.push(div().h(px(row_h * *len as f32)).into_any_element()),
+//!         Run::Gap { len, .. } => children.push(div().h(window.gap(*len)).into_any_element()),
 //!     }
 //! }
 //! // `runs.piece_of(i)` is the child a row (or its spacer) became, for `scroll_to_item`;
@@ -25,9 +25,22 @@
 //! // moved the view past the rows built
 //! ```
 
-use crate::zoom::px;
+use crate::zoom::{self, px};
 use gpui_kit::{canvas, IntoElement, Pixels, ScrollHandle, Styled};
 use std::ops::Range;
+
+/// `n` rows `h` points tall (unzoomed) at `zoom`, built one by one, take
+/// this many window points: each row's height is rounded to device pixels
+/// (`scale` of them to a point) on its own, so a spacer standing in for
+/// them is too
+pub fn rows_height(h: f32, n: usize, zoom: f32, scale: f32) -> f32 {
+    n as f32 * (h * zoom * scale).round() / scale
+}
+
+/// One row's height as drawn, at the current zoom and the window's scale
+fn row_px(row_h: f32) -> f32 {
+    rows_height(row_h, 1, zoom::zoom(), zoom::scale())
+}
 
 /// A row to bring into view, and where it lands: `lead` rows below the top
 /// of the view, or the page at its very top when the row is one of the first
@@ -121,8 +134,14 @@ impl RowWindow {
         let (y, view_h) = scroll_view(scroll, fallback_h);
         let view = scroll.bounds();
         let top = first.and_then(|i| scroll.bounds_for_item(i)).map(|b| f32::from(b.top() - view.top()));
-        let (h, over) = (f32::from(px(row_h)), f32::from(px(overscan)));
+        let (h, over) = (row_px(row_h), f32::from(px(overscan)));
         RowWindow { rows: row_range(n, h, over, y, view_h, top, reveal, near), row_h, n }
+    }
+
+    /// How tall a spacer standing in for `len` rows is: as tall as they
+    /// would be drawn ([`rows_height`])
+    pub fn gap(&self, len: usize) -> Pixels {
+        gpui_kit::px(rows_height(self.row_h, len, zoom::zoom(), zoom::scale()))
     }
 
     /// Whether row `i` is built (the keyboard's row, `cursor`, always is)
@@ -136,7 +155,7 @@ impl RowWindow {
         let view = scroll.bounds();
         let Some(row) = scroll.bounds_for_item(first) else { return true };
         let top = f32::from(row.top() - view.top());
-        let need = row_range(self.n, f32::from(px(self.row_h)), 0., -f32::from(scroll.offset().y), f32::from(view.size.height), Some(top), None, None);
+        let need = row_range(self.n, row_px(self.row_h), 0., -f32::from(scroll.offset().y), f32::from(view.size.height), Some(top), None, None);
         need.is_empty() || (self.rows.start <= need.start && need.end <= self.rows.end)
     }
 
@@ -255,6 +274,15 @@ mod tests {
         let r = row_range(3000, 56., 600., 0., 800., Some(400.), None, Some(2500));
         assert!(r.contains(&(2500 - 800 / 56)) && r.contains(&(2500 + 800 / 56)), "{r:?}");
         assert!(r.len() < 60, "{r:?}");
+    }
+
+    #[test]
+    fn a_spacer_rounds_each_row_as_it_would_be_drawn() {
+        // 56 pt rows at 110% on a 2× screen: 123.2 device pixels, drawn as 123
+        assert_eq!(rows_height(56., 10, 1.1, 2.), 615.);
+        // At 100% it's what it always was
+        assert_eq!(rows_height(56., 10, 1.0, 2.), 560.);
+        assert_eq!(rows_height(36., 7, 1.0, 1.), 252.);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bring new commits from the GitHub repos (still the apps' live dev environments) into Kiln.
+# Bring new commits from the GitHub repos (retired: those repos are archived) into Kiln.
 #
 #   script/sync              both apps
 #   script/sync markify      one app
@@ -9,6 +9,12 @@
 # `merge -s ours` + `read-tree --prefix`), so a sync is an ordinary merge with the subtree
 # strategy: `git merge -X subtree=apps/<app> <app>/main`. See SYNC.md for the conflict policy.
 # Nothing is ever pushed: the remotes' push URLs are disabled.
+
+# Retired at the cutover (2026-12-08): the GitHub repos are archived and Kiln is where work happens.
+# Markify must never be merged from upstream again: its last sync was squashed to keep a real
+# device id out of this public repo, so a merge would bring it back. See SYNC.md.
+echo "script/sync is retired: Flint and Markify are developed in Kiln now and their GitHub repos are archived (see SYNC.md)." >&2
+exit 1
 set -euo pipefail
 
 die() { echo "sync: $*" >&2; exit 1; }

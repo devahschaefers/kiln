@@ -1,5 +1,21 @@
 # Kiln
 
-One codebase for Flint (mail) and Markify (Spotify), with shared crates both use.
-Local only for now: the GitHub repos devahschaefers/flint and devahschaefers/markify
-stay the active dev environments. script/sync brings their new commits in (see SYNC.md).
+One codebase for three GPUI desktop apps and the crates they share:
+
+- **Flint** (`apps/flint`): a mail client.
+- **Markify** (`apps/markify`): a Spotify client.
+- **Folio** (`apps/folio`): a fast PDF viewer.
+- **Shared crates** (`crates/`): app basics, theme and UI primitives, networking, SQLite, an outbox
+  queue and a dev harness. They hold no app's look; each app installs its own theme.
+
+Each app is its own Cargo workspace with its own `Cargo.lock` and depends on the shared crates by
+path. Kiln is where all three apps are developed. Flint and Markify started in their own GitHub
+repos (devahschaefers/flint, devahschaefers/markify); those are archived and read-only since the
+cutover on 2026-12-08 (see SYNC.md).
+
+## License
+
+The shared crates and Folio are licensed under either of [MIT](LICENSE-MIT) or
+[Apache-2.0](LICENSE-APACHE), at your option. Flint and Markify are MIT. Third-party pieces keep
+their own licences (for example pdfium, BSD-3-Clause, downloaded at build time, and the Inter font,
+SIL OFL 1.1).

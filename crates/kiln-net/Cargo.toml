@@ -1,11 +1,14 @@
 [package]
 name = "kiln-net"
-description = "Kiln's blocking HTTP plumbing with no GPUI: a configured ureq client, typed errors, Retry-After, and a pure retry policy"
+description = "Kiln's blocking HTTP plumbing with no GPUI: a configured ureq client, typed errors, Retry-After, and a pure retry policy, and a disk cache of URL bytes"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 # Plain ureq 3 with its default features (rustls), as both apps already have:
 # no second TLS stack and no second copy in either app's Cargo.lock
 ureq = "3"
+# The url cache: file names are the SHA-1 of the URL (both apps lock sha1 0.10.7 and log 0.4.35)
+sha1 = "0.10"
+log = "0.4"

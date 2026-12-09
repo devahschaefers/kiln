@@ -3,6 +3,7 @@
 ## Owner brief (current, binding)
 - "no no written plan just go for it. but again for now we keep each github page as the active dev environment".
 - GitHub repos devahschaefers/flint and devahschaefers/markify stay the live dev envs. Never push to them, never restructure/rewrite them.
+- **Superseded 2026-12-08** (owner): "get the kiln version up to date with the upstream version. then mark the upstream version as archived." Kiln is now the dev home; both GitHub repos got a README note and were archived; script/sync is retired (SYNC.md).
 - Build the unified repo LOCALLY on lemonstuff (~/Dev/Kiln), apps imported WITH history, kept in sync by a script; shared crates there; both app copies switched to the shared crates. Ask owner before any new GitHub repo or any push. Local commits fine.
 - UI = primitives, theme/tokens installed once per app, overridable per instance and per wrapper; no app look baked in.
 - Heavy subagents; Neon paired with Opus on hard analysis/critique, comparison logged (comparison.md). Independent verifier per step. Both apps build; tests, clippy, renders unchanged.
@@ -66,7 +67,7 @@ Each step: build agent (Opus) in a worktree under ~/Dev/.worktrees/Kiln/<step> �
 
 ## Upstream bugs found by the audits (report to owner; NOT fixed in GitHub repos)
 - Markify views/lyrics.rs:189-198: NOT_FOUND string match never matches api::NotFound ("not found: ...") → songs without lyrics return Err (Neon; verified).
-- Markify views/palette.rs:722: max_h divides viewport by zoom then subtracts zoomed px(220) → palette list collapses at high zoom (Neon; verified).
+- ~~Markify views/palette.rs:722: max_h divides viewport by zoom then subtracts zoomed px(220) → palette list collapses at high zoom (Neon; verified).~~ Fixed upstream in a1a4c44 (`self.viewport.height - px(220.)`), in Kiln since the ee8c109 sync.
 - Flint assets.rs:10-15 omits icons/check.svg (both auditors; verified).
 - Markify no menu bar/⌘Q; installed app loses panic output (no dup2); _tasks Vec grows forever (app.rs:276); ArtStore never evicts (art.rs); Artwork::prefetch permanent-fail; pathfinder.rs:193 non-atomic write; lyrics tmp name collision; Flint gmail 429 ignores Retry-After; Flint FLINT_SHOT lacks draw fix; Flint main script/app lacks target_dir guard; Markify zoom not persisted; Flint strip glyph doesn't brighten on hover; committed __pycache__ in Flint.
 

@@ -42,7 +42,7 @@ mod paint;
 
 use crate::app::MarkifyApp;
 use crate::session::{Mode, Shared};
-use crate::views::now_playing::{close_button, close_corner};
+use crate::views::now_playing::{close_button, close_corner, CLOSE_RIGHT, CLOSE_SIZE};
 use backdrop::{Backdrop, Overlays};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -353,7 +353,7 @@ fn view(cx: &mut App) -> Entity<LyricsView> {
 }
 
 impl MarkifyApp {
-    pub fn render_lyrics(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_lyrics(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = view(cx);
         // Another device's song too, at its position; read-only there
         let now = self.now.clone();
@@ -366,7 +366,7 @@ impl MarkifyApp {
         });
         // The cover itself stands on the page too: beside the words on a
         // wide window, alone when the song has no lyrics
-        let poster = match (&track, view.read(cx).cover_wanted(self.viewport)) {
+        let poster = match (&track, view.read(cx).cover_wanted(self.viewport, window)) {
             (Some(t), Some(size)) => {
                 let (cover, fallback) = self.cover(&t.album.art, COVER_DECODE, cx);
                 Some(hearth::art::artwork(cover, fallback, size).into_any_element())
@@ -421,6 +421,33 @@ impl MarkifyApp {
     }
 }
 
+/// How far the bar and the close button are zoomed in this window (the
+/// lyrics have the whole window)
+pub(crate) fn chrome_zoom() -> f32 {
+    let (w, h) = hearth::zoom::window();
+    crate::views::root::frame_layout(w, h, hearth::zoom::chosen(), false).bar_zoom
+}
+
+/// How far in from the window's right edge the words keep, clear of the
+/// close button, in window points
+fn close_reach() -> f32 {
+    reach(chrome_zoom())
+}
+
+fn reach(chrome_zoom: f32) -> f32 {
+    (CLOSE_RIGHT + CLOSE_SIZE + 8.0) * chrome_zoom
+}
+
+/// The zoom the page without lyrics (cover, title, why) is drawn at: as
+/// chosen, growing more slowly as the block nears 70% of the height, which
+/// it reaches at 300%
+fn poster_zoom(height: f32) -> f32 {
+    hearth::zoom::toward(hearth::zoom::chosen(), height * 0.7 / POSTER_BLOCK)
+}
+
+/// That page's block at 100%, cover to status line
+const POSTER_BLOCK: f32 = 360.0;
+
 /// Whether the close button is there at all, for how visible the bar is
 fn close_shown(bar_opacity: f32) -> bool {
     bar_opacity > 0.01
@@ -436,7 +463,8 @@ struct Synced {
     position_ms: f64,
     playing: bool,
     fixture: bool,
-    /// None while another device's song shows (lines can't seek it)
+    /// The player a clicked line seeks with (wherever the song plays: on
+    /// another device, Spotify Connect seeks there)
     player: Option<Player>,
     /// A slider in the bar is being dragged
     holding: bool,
@@ -533,7 +561,7 @@ pub struct LyricsView {
 
     // The page
     pub(crate) page: Option<Page>,
-    page_key: (usize, u32, u32),
+    page_key: (usize, u32, u32, u32),
     pub(crate) anims: Vec<LineAnim>,
     scroll_target: f32,
     last_focus: Option<usize>,
@@ -606,7 +634,7 @@ impl LyricsView {
             overlays: None,
             area: None,
             page: None,
-            page_key: (0, 0, 0),
+            page_key: (0, 0, 0, 0),
             anims: Vec::new(),
             scroll_target: 0.0,
             last_focus: None,
@@ -681,50 +709,92 @@ impl LyricsView {
             .detach();
     }
 
-    fn cover_wanted(&self, viewport: Size<Pixels>) -> Option<f32> {
+    /// The cover's size, as asked of `hearth::art::artwork` (which zooms
+    /// it): the cover beside the words is placed in window points
+    fn cover_wanted(&self, viewport: Size<Pixels>, window: &Window) -> Option<f32> {
+        let zoom = hearth::zoom::chosen();
         if self.wants_poster() {
-            return Some(POSTER);
+            return Some(POSTER * poster_zoom(viewport.height.into()) / zoom);
         }
-        self.stage(viewport).cover.map(|(_, size)| size)
+        self.companion_cover(viewport, window).map(|(_, size, _)| size / zoom)
     }
 
-    /// How the page is divided in an area this big
-    fn stage(&self, area: Size<Pixels>) -> layout::Stage {
+    /// Where the cover beside the words goes and how large it is (smaller
+    /// than the stage has it where its title is large), and its title's
+    /// second line (see `layout::companion_size`)
+    fn companion_cover(&self, area: Size<Pixels>, window: &Window) -> Option<(f32, f32, f32)> {
+        let (x, size) = self.stage(area).cover?;
+        let zoom = self.type_zoom(area);
+        let title = self.track.as_ref().map(|t| t.name.as_str()).unwrap_or("");
+        let title_w = text_width(window, title, FontWeight::BOLD, layout::COMPANION_TITLE);
+        let extra = layout::companion_extra(title_w, size, zoom);
+        let size = layout::companion_size(area.height.into(), size, zoom, extra, BAR_HEIGHT * chrome_zoom())?;
+        Some((x, size, extra))
+    }
+
+    /// Whether the lyrics have two voices, and whether they're synced (as
+    /// far as known)
+    fn kind(&self) -> (bool, bool) {
         let duet = matches!(&self.load, Load::Ready(lyrics) if lyrics.has_duet());
         let synced = !matches!(&self.load, Load::Ready(lyrics) if !lyrics.is_synced());
-        let mut stage = layout::stage(area.width.into(), area.height.into(), duet, synced);
+        (duet, synced)
+    }
+
+    /// The zoom the words (and the cover's title) are set at here
+    fn type_zoom(&self, area: Size<Pixels>) -> f32 {
+        let (duet, synced) = self.kind();
+        layout::lyric_zoom(hearth::zoom::chosen(), area.width.into(), area.height.into(), duet, synced, close_reach())
+    }
+
+    /// How the page is divided in an area this big, in window points
+    fn stage(&self, area: Size<Pixels>) -> layout::Stage {
+        let (duet, synced) = self.kind();
+        let zoom = self.type_zoom(area);
+        let mut stage = layout::stage_at(area.width.into(), area.height.into(), duet, synced, zoom, close_reach());
         if matches!(self.load, Load::Idle) {
             stage.cover = None;
         }
         stage
     }
 
-    /// The cover, title and artist beside the words
-    fn companion(&mut self, area: Size<Pixels>) -> Option<AnyElement> {
+    /// The cover, title and artist beside the words. The cover is placed in
+    /// window points, like the words; its title and artist are set at the
+    /// words' zoom.
+    fn companion(&mut self, area: Size<Pixels>, window: &Window) -> Option<AnyElement> {
+        use hearth::px;
         if self.wants_poster() {
             return None;
         }
-        let (x, size) = self.stage(area).cover?;
+        let (x, size, extra) = self.companion_cover(area, window)?;
+        let zoom = self.type_zoom(area);
         let cover = self.poster.take()?;
         let track = self.track.as_ref()?;
         let artist = track.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-        let h: f32 = area.height.into();
-        // Cover, title and artist as one block, a little above center
-        let top = ((h - (size + 78.0)) / 2.0 - 8.0).max(40.0);
-        let shadow = BoxShadow { color: hsla(0., 0., 0., 0.42), offset: point(px(0.), px(24.)), blur_radius: px(64.), spread_radius: px(0.), inset: false };
-        Some(
+        let top = layout::companion_top(area.height.into(), size, zoom, extra);
+        Some(hearth::zoom::scoped(zoom, || {
+            let shadow = BoxShadow { color: hsla(0., 0., 0., 0.42), offset: point(px(0.), px(24.)), blur_radius: px(64.), spread_radius: px(0.), inset: false };
             div()
                 .absolute()
-                .left(px(x))
-                .top(px(top))
-                .w(px(size))
+                .left(gpui_kit::px(x))
+                .top(gpui_kit::px(top))
+                .w(gpui_kit::px(size))
                 .flex()
                 .flex_col()
                 .child(div().rounded(px(8.)).shadow(vec![shadow]).child(cover))
-                .child(div().mt(px(22.)).text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(white(0.94)).truncate().child(track.name.clone()))
+                .child(
+                    div()
+                        .mt(px(22.))
+                        .text_size(px(layout::COMPANION_TITLE))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(white(0.94))
+                        // Two lines where it's longer than the cover is wide
+                        .when(extra > 0.0, |d| d.line_clamp(2).text_ellipsis())
+                        .when(extra <= 0.0, |d| d.truncate())
+                        .child(track.name.clone()),
+                )
                 .child(div().mt(px(3.)).text_size(px(15.)).text_color(white(0.56)).truncate().child(artist))
-                .into_any_element(),
-        )
+                .into_any_element()
+        }))
     }
 
     /// How visible the now-playing bar is, 0..=1
@@ -757,7 +827,7 @@ impl LyricsView {
         self.last_input = self.now();
         let mut changed = self.bar < 1.0;
         if let Some(at) = at {
-            let low = area.contains(&at) && at.y > area.bottom() - px(BAR_HEIGHT + 12.);
+            let low = area.contains(&at) && at.y > area.bottom() - px(BAR_HEIGHT * chrome_zoom() + 12.);
             changed |= low != self.pointer_low;
             self.pointer_low = low;
         }
@@ -958,7 +1028,7 @@ impl LyricsView {
         // Measured as the page is drawn: a folded interlude takes no room
         let blocks = page.blocks.iter().zip(&self.anims).map(|(b, a)| (b.gap, b.height, a.open.target));
         // Plain text ends with its two credit notes clear of the bar
-        let foot = paint::CREDIT_GAP + 34.0 + BAR_HEIGHT + 24.0;
+        let foot = (paint::CREDIT_GAP + 34.0) * page.zoom + BAR_HEIGHT * chrome_zoom() + 24.0;
         let (top, bottom) = layout::scroll_bounds(blocks, self.scroll_target, area_height, synced, area_height * ANCHOR, foot);
         // Text that fits the window doesn't move at all
         let next = (self.user_scroll.position - dy).clamp(top.min(0.0), bottom.max(0.0));
@@ -978,10 +1048,11 @@ impl LyricsView {
         let lyrics = lyrics.clone();
         let (w, h): (f32, f32) = (area.width.into(), area.height.into());
 
-        // Layout, when the lyrics or the area change
-        let key = (Arc::as_ptr(&lyrics) as usize, w.to_bits(), h.to_bits());
+        // Layout, when the lyrics, the area or the zoom change
+        let zoom = hearth::zoom::chosen();
+        let key = (Arc::as_ptr(&lyrics) as usize, w.to_bits(), h.to_bits(), zoom.to_bits());
         if self.page.is_none() || self.page_key != key {
-            self.page = Some(layout::layout(&lyrics, w, h, window));
+            self.page = Some(layout::layout(&lyrics, w, h, zoom, close_reach(), window));
             self.page_key = key;
             if self.anims.len() != lyrics.lines.len() {
                 self.anims = (0..lyrics.lines.len()).map(|_| LineAnim::new()).collect();
@@ -1061,7 +1132,7 @@ impl LyricsView {
             // Before the first line: the top of the page rests on the anchor
             (None, true) => -anchor + page.blocks.first().map(|b| b.height * 0.5).unwrap_or(0.0),
             // Plain text starts near the top and is scrolled by hand
-            (None, false) => -(h * 0.11).max(88.0),
+            (None, false) => -(h * 0.11).max(88.0 * page.zoom),
         };
         // Before the first line everything is still to come
         let focus_rank = focus.map(|f| ranks[f]).unwrap_or(-1.0);
@@ -1162,6 +1233,12 @@ impl LyricsView {
 
     /// A page with no lines to show: the cover, the song, and why
     fn poster(&mut self, status: &str) -> AnyElement {
+        let height = hearth::zoom::window().1;
+        hearth::zoom::scoped(poster_zoom(height), || self.poster_at(status))
+    }
+
+    fn poster_at(&mut self, status: &str) -> AnyElement {
+        use hearth::px;
         let (title, artist) = match &self.track {
             Some(t) => (t.name.clone(), t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")),
             None => Default::default(),
@@ -1182,6 +1259,7 @@ impl LyricsView {
     }
 
     fn message(&self, title: &str, detail: &str) -> AnyElement {
+        use hearth::px;
         div()
             .absolute()
             .inset_0()
@@ -1289,12 +1367,15 @@ impl Render for LyricsView {
                 // lyrics are there before anyone could wonder
                 let waited = (now - self.loading_since) as f32;
                 let glow = self.glow_color();
+                let (zoom, reach) = (hearth::zoom::chosen(), close_reach());
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
                         let (w, h): (f32, f32) = (bounds.size.width.into(), bounds.size.height.into());
-                        let size = layout::font_size(w, h);
-                        let (left, _) = layout::column(w, h, size, false, true);
+                        // Where the page's first line will be
+                        let zoom = layout::lyric_zoom(zoom, w, h, false, true, reach);
+                        let size = layout::font_size(w, h) * zoom;
+                        let (left, _) = layout::column_at(w, h, size, false, true, zoom, reach);
                         let fade = ease_in_out(((waited - 0.2) / 0.24).clamp(0.0, 1.0));
                         let x = f32::from(bounds.origin.x) + left;
                         let cy = f32::from(bounds.origin.y) + h * ANCHOR;
@@ -1317,7 +1398,7 @@ impl Render for LyricsView {
         let arrive = (((now - self.arrived_at) / ARRIVE_S) as f32).clamp(0.0, 1.0);
         let change = (((now - self.changed_at) / ARRIVE_S) as f32).clamp(0.0, 1.0);
         let content = if arrive < 1.0 && !loading { div().absolute().size_full().opacity(ease_out_cubic(arrive)).child(content).into_any_element() } else { content };
-        let companion = self.companion(area);
+        let companion = self.companion(area, window);
         let companion = if change < 1.0 { companion.map(|c| div().absolute().size_full().opacity(ease_out_cubic(change)).child(c).into_any_element()) } else { companion };
 
         // Keep drawing while anything moves, and only then. Every frame:
@@ -1398,7 +1479,7 @@ impl Render for LyricsView {
         // through the song is
         let hairline = self.track.as_ref().filter(|_| self.has_page()).map(|track| {
             let done = (self.clock.position(now) / track.duration_ms.max(1) as f64).clamp(0.0, 1.0) as f32;
-            div().absolute().left_0().bottom_0().h(px(2.)).w(area.width * done).bg(white(0.35 * (1.0 - self.bar_opacity())))
+            div().absolute().left_0().bottom_0().h(px(2. * chrome_zoom())).w(area.width * done).bg(white(0.35 * (1.0 - self.bar_opacity())))
         });
         // Arriving: the page comes up out of the app's own ground
         let veil = (appear < 1.0).then(|| div().absolute().inset_0().bg(c(BG)).opacity(1.0 - ease_out_cubic(appear)));
@@ -1421,7 +1502,6 @@ impl Render for LyricsView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::now_playing::{CLOSE_RIGHT, CLOSE_SIZE};
 
     #[::core::prelude::v1::test]
     fn the_close_button_comes_and_goes_with_the_bar() {
@@ -1442,6 +1522,58 @@ mod tests {
                     let button_left = w - CLOSE_RIGHT - CLOSE_SIZE;
                     assert!(left + column <= button_left, "{w}×{h} duet {duet} synced {synced}: words reach {} under the button at {button_left}", left + column);
                 }
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_page_holds_together_at_every_zoom() {
+        use hearth::zoom::STEPS;
+        let windows = [(900., 600.), (1280., 800.), (1440., 900.), (1512., 982.), (1920., 1080.), (2560., 1440.), (3200., 900.), (900., 1400.), (1400., 2356.), (2880., 1800.)];
+        for (w, h) in windows {
+            for (duet, synced) in [(false, true), (true, true), (false, false)] {
+                let mut last = 0.0;
+                for chosen in STEPS {
+                    let at = format!("{w}×{h} at {chosen}, duet {duet} synced {synced}");
+                    // The bar and the close button at their own (capped) zoom
+                    let chrome = crate::views::root::frame_layout(w, h, chosen, false).bar_zoom;
+                    let zoom = layout::lyric_zoom(chosen, w, h, duet, synced, reach(chrome));
+                    // Every step in makes the words bigger, never more than the zoom
+                    assert!(zoom > last && zoom <= chosen, "{at}: words at {zoom} after {last}");
+                    last = zoom;
+                    let base = if synced { layout::font_size(w, h) } else { layout::PLAIN_SIZE };
+                    let size = base * zoom;
+                    let stage = layout::stage_at(w, h, duet, synced, zoom, reach(chrome));
+                    let (left, column) = layout::column_at(w, h, size, duet, synced, zoom, reach(chrome));
+                    assert!(left + column <= w - (CLOSE_RIGHT + CLOSE_SIZE) * chrome, "{at}: words under the close button");
+                    // A line keeps a readable measure and fits the page: ten
+                    // ems (nine for a duet in a narrow window, at 100%) and
+                    // a tenth of the height, then the words grow as the
+                    // square root of the rest, so at 300% no less than that
+                    // over √3
+                    let share = if duet && synced { 0.62 } else { 1.0 };
+                    let past = 3f32.sqrt();
+                    assert!(zoom <= 1.0 || column * share >= size * 9.0 / past, "{at}: {size} pt type in a {column} pt column");
+                    assert!(zoom <= 1.0 || size <= h * 0.1 * past + 0.01, "{at}: {size} pt type");
+                    let Some((x, cover)) = stage.cover else { continue };
+                    // No text under the cover
+                    assert!(x + cover < left, "{at}: cover reaches {} past the words at {left}", x + cover);
+                    // The cover, its title and artist clear of the bar
+                    // (with a title on two lines, the cover smaller if it must)
+                    let Some(cover) = layout::companion_size(h, cover, zoom, layout::COMPANION_LINE, BAR_HEIGHT * chrome) else { continue };
+                    let top = layout::companion_top(h, cover, zoom, layout::COMPANION_LINE);
+                    assert!(top + cover + (layout::COMPANION_TEXT + layout::COMPANION_LINE) * zoom <= h - BAR_HEIGHT * chrome, "{at}: the cover's block runs into the bar");
+                    // Within its cap: at most 400 points, under a quarter of
+                    // the width and under half the height
+                    assert!(cover <= 400.0 && cover <= w * 0.25 && cover <= h * 0.5, "{at}: cover {cover}");
+                }
+            }
+        }
+        // Every step visibly enlarges the words, by a point at least, up to 300%
+        for (w, h) in [(1440., 900.), (900., 1400.)] {
+            let at = |z: f32| layout::font_size(w, h) * layout::lyric_zoom(z, w, h, false, true, reach(1.0));
+            for pair in STEPS.windows(2).filter(|p| p[0] >= 1.0) {
+                assert!(at(pair[1]) >= at(pair[0]) + 1.0, "{w}×{h}: {} → {}: {} → {}", pair[0], pair[1], at(pair[0]), at(pair[1]));
             }
         }
     }

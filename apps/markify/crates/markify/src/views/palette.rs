@@ -235,12 +235,8 @@ impl MarkifyApp {
         };
         let playing = self.now.playing;
         out.push(cmd(if playing { "icons/pause-fill.svg" } else { "icons/play-fill.svg" }, if playing { "Pause" } else { "Play" }, Some("space"), Rc::new(|this, _, cx| {
-            if this.now.track.is_none() {
-                // Like space: the queue, the cursor row, else the songs played last
-                this.resume(cx)
-            } else {
-                this.send(Command::Toggle)
-            }
+            // Like space
+            this.play_pause(cx)
         })));
         out.push(cmd("icons/next-fill.svg", "Next song", Some("⌘→"), Rc::new(|this, _, _| this.send(Command::Next))));
         out.push(cmd("icons/previous-fill.svg", "Previous song", Some("⌘←"), Rc::new(|this, _, _| this.send(Command::Previous))));
@@ -581,7 +577,14 @@ impl MarkifyApp {
         }
     }
 
+    /// The palette, at a zoom that keeps its 600 pt panel inside the window
+    /// (growing more slowly as it nears the width, so every step shows)
     pub fn render_palette(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let zoom = hearth::zoom::toward(hearth::zoom::chosen(), f32::from(self.viewport.width) / (600. + 2. * 24.));
+        hearth::zoom::scoped(zoom, || self.render_palette_at(cx))
+    }
+
+    fn render_palette_at(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette.as_ref()?;
         let input = p.input.clone();
         let caret = p.caret.clone();
@@ -670,12 +673,7 @@ impl MarkifyApp {
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(c(LABEL))
-                            .child(match (active, item.route.is_some(), item.track.is_some(), item.hint) {
-                                (true, true, _, _) => "↩ open   ⌥↩ next   ⇧↩ queue".to_string(),
-                                (true, _, true, _) => "↩ play   ⌥↩ next   ⇧↩ queue".to_string(),
-                                (_, _, _, Some(h)) => h.to_string(),
-                                _ => String::new(),
-                            }),
+                            .children(item.hint),
                     )
                     .into_any_element(),
             );
@@ -710,7 +708,8 @@ impl MarkifyApp {
                     .id("palette-results")
                     .pb(px(8.))
                     // A short window scrolls the results instead of clipping them
-                    .max_h(self.viewport.height / hearth::zoom::zoom() - px(220.))
+                    // (the window's height is in window points; px is zoomed)
+                    .max_h(self.viewport.height - px(220.))
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()

@@ -204,6 +204,8 @@ pub struct MarkifyApp {
     pub key_anchor: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The volume before muting, for unmuting to
     pub unmute_to: Option<f32>,
+    /// The volume last set by hand for Markify's own speaker (kept at quit)
+    pub speaker_volume: Option<f32>,
     /// When queueing last started playback from nothing (until the player
     /// says a song is loaded, a second press queues instead of restarting)
     pub starting: Option<std::time::Instant>,
@@ -212,6 +214,15 @@ pub struct MarkifyApp {
     /// When a queue edit was last sent (the player's can_undo may not
     /// say so yet)
     pub edited_at: std::cell::Cell<Option<std::time::Instant>>,
+    /// While set, commands are kept here instead of sent (see
+    /// [`MarkifyApp::play_pause`])
+    pub held_back: std::cell::RefCell<Option<Vec<Command>>>,
+    /// Queue edits sent so far (counted as the player counts them, see
+    /// `PlayerState::queue_settled`)
+    pub queue_sent: std::cell::Cell<u64>,
+    /// A "queued" note waiting for Spotify to show the edit: its text,
+    /// whether it offers undo, the edit's number, when it was made
+    pub queued_note: Option<(String, bool, u64, std::time::Instant)>,
     /// The cards the page drew last frame (Home, Library, search tiles, an
     /// artist's liked songs), in order: what j/k walk when the page has no
     /// song rows
@@ -274,9 +285,7 @@ pub struct MarkifyApp {
     /// Where the progress and volume lines were drawn (for click-to-seek)
     pub progress_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub volume_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
-    pub dev_open: Option<String>,
-    pub dev_shot_scheduled: bool,
-    pub dev_running: bool,
+    pub dev: kiln_dev::DevState,
     /// A drag preview drawn in place (the `dragpreview` shot step)
     pub dev_drag: Option<Entity<crate::views::overlays::DragPreview>>,
     /// A redraw loop runs while covers fade in
@@ -301,6 +310,11 @@ impl MarkifyApp {
         // On quit, stop playback and drop the engine (a Soloist process
         // must not outlive the app)
         cx.on_app_quit(|this, _| {
+            if let Some(v) = this.speaker_volume.filter(|_| this.spotify_connect) {
+                crate::session::save_volume(&crate::session::volume_file(), v);
+            }
+            // The DELETE that takes Markify's controller off the account goes
+            // out first thing; the wait covers its round trip and Soloist stopping
             if !this.player.shutdown(Duration::from_secs(2)) {
                 log::warn!("the player didn't stop within 2 s of quitting");
             }
@@ -385,9 +399,13 @@ impl MarkifyApp {
             sliding: None,
             seek_hover: None,
             unmute_to: None,
+            speaker_volume: None,
             starting: None,
             recorded: None,
             edited_at: Default::default(),
+            held_back: Default::default(),
+            queue_sent: Default::default(),
+            queued_note: None,
             key_anchor: Default::default(),
             cards: Vec::new(),
             card_cursor: None,
@@ -422,9 +440,7 @@ impl MarkifyApp {
             rows_laid_out: None,
             progress_bounds: Default::default(),
             volume_bounds: Default::default(),
-            dev_open: crate::dev::open_request(),
-            dev_shot_scheduled: false,
-            dev_running: false,
+            dev: crate::dev::state(),
             dev_drag: None,
             fade_pump: false,
             _tasks: tasks,
@@ -457,7 +473,7 @@ impl MarkifyApp {
 
     fn player_changed(&mut self, cx: &mut Context<Self>) {
         self.now = self.player.state();
-        if self.now.track.is_some() || self.now.error.is_some() {
+        if self.now.loaded() || self.now.error.is_some() {
             self.starting = None;
         }
         // A song that started playing goes into the mirror's plays (once)
@@ -469,10 +485,22 @@ impl MarkifyApp {
             }
         }
         // A playback failure is told once, quietly, in the toast
+        let mut told = false;
         if self.now.error != self.told_error {
             self.told_error = self.now.error.clone();
             if let Some(e) = self.now.error.clone() {
                 self.tell_playback_problem(&e, cx);
+                told = true;
+            }
+        }
+        // A "queued" note shows once Spotify has the edit; an error told
+        // meanwhile replaces it
+        if let Some((text, undo, edit, at)) = self.queued_note.clone() {
+            if told || at.elapsed() > QUEUED_NOTE_WAIT {
+                self.queued_note = None;
+            } else if self.now.queue_settled >= edit {
+                self.queued_note = None;
+                self.show_toast(text, undo, cx);
             }
         }
         self.update_system_now_playing(cx);
@@ -550,7 +578,7 @@ impl MarkifyApp {
             _ if !self.media_keys_reach() => {}
             // Nothing loaded: what space does (the queue, the cursor's row,
             // or the songs played last)
-            Remote::Play | Remote::Toggle if self.now.track.is_none() => self.resume(cx),
+            Remote::Play | Remote::Toggle if !self.now.loaded() => self.resume(cx),
             Remote::Play => self.send(Command::Play),
             Remote::Pause => self.send(Command::Pause),
             Remote::Toggle => self.send(Command::Toggle),
@@ -729,6 +757,12 @@ impl MarkifyApp {
     pub fn uncover(&mut self, cx: &mut Context<Self>) {
         self.dismiss_now_playing(cx);
         self.close_lyrics(cx);
+        // The queue's drawer too: what goes somewhere shows the page
+        if self.queue_drawer() {
+            self.queue_open = false;
+            self.area = Area::Page;
+            cx.notify();
+        }
     }
 
     /// Lyrics step aside: esc, their corner button, or going anywhere
@@ -1215,7 +1249,7 @@ impl MarkifyApp {
         if !self.can_play(cx) {
             return;
         }
-        self.player.send(Command::PlayContext { context_uri, tracks, index });
+        self.send(Command::PlayContext { context_uri, tracks, index });
     }
 
     /// False (and the toast says why, with "Set up") when nothing can play
@@ -1235,8 +1269,13 @@ impl MarkifyApp {
     }
 
     pub fn send(&self, command: Command) {
+        if let Some(held) = self.held_back.borrow_mut().as_mut() {
+            held.push(command);
+            return;
+        }
         if is_queue_edit(&command) {
             self.edited_at.set(Some(std::time::Instant::now()));
+            self.queue_sent.set(self.queue_sent.get() + 1);
         }
         self.player.send(command);
     }
@@ -1350,17 +1389,11 @@ type SearchPick = (Vec<String>, Option<String>);
 
 /// The commands that leave an undo step
 pub fn is_queue_edit(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::PlayNext(_)
-            | Command::AddToQueue(_)
-            | Command::RemoveQueuedMany(_)
-            | Command::MoveQueued { .. }
-            | Command::InsertQueued { .. }
-            | Command::MoveQueuedMany { .. }
-            | Command::ClearQueue
-    )
+    command.is_queue_edit()
 }
+
+/// How long a "queued" note waits for Spotify before it's dropped
+pub const QUEUED_NOTE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How many liked songs the library keeps at hand
 pub const LIKED_PREVIEW: usize = 500;

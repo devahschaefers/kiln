@@ -246,7 +246,9 @@ Message::new(icon, title, detail).actions(Option<AnyElement>)   // disc + glyph,
 Notice::new(text)                    // one quiet centred line
 
 // popover.rs
-pub struct ContextMenuLook { width, margin /* from the window's edge */, text, fg /* over the panel's */ }
+pub struct ContextMenuLook { width, margin /* from the window's edge */, margin_zooms: Slot<bool>, text, fg /* over the panel's */ }
+                                     // margin_zooms: Set(true) zooms the margin (Flint); otherwise
+                                     // (Token, Inherit) it is in window points (Markify, since ee8c109)
 ContextMenu::new(position: Point<Pixels>, max_h: Pixels)   // a bounded PopoverPanel, anchored, deferred;
                                      // `width: Inherit` sets no width (sized by its entries)
     .priority(n)                     // default CONTEXT_MENU_PRIORITY = 2
@@ -285,9 +287,34 @@ zoom_bindings(in, out, reset) -> [KeyBinding; 5]   // cmd-= cmd-+ cmd-shift-= cm
 row_range(n, h, over, y, view_h, top: Option<f32>, reveal: Option<Reveal>, near: Option<usize>) -> Range<usize>
 pub struct Reveal { row, lead, home_below }      // where a revealed row lands
 scroll_view(&ScrollHandle, fallback_h) -> (y, view_h)
-pub struct RowWindow { rows, row_h, n }          // plan(..), keeps(i, cursor), covers(..), redraw_probe(scroll, first)
+pub struct RowWindow { rows, row_h, n }          // plan(..), keeps(i, cursor), covers(..), gap(len) -> Pixels, redraw_probe(scroll, first)
 RowRuns::new(n, keep) -> runs() [Run::Row(i) | Run::Gap { start, len }], piece_of(row)
+rows_height(h, n, zoom, scale) -> f32            // n rows, each rounded to device pixels on its own (plan, covers and gap measure with it)
 ```
+
+Added in the Markify sync to ee8c109 (docs/sync/markify-ee8c109.md):
+
+```rust
+// zoom.rs: the chosen zoom, and pieces drawn at a zoom of their own
+chosen() -> f32                      // what ⌘ +/− chose; zoom() is the scope's inside scoped(), else chosen()
+scoped(z, || build) -> R             // every px inside comes out at z (a thread-local, while building)
+set_window(w, h, scale); window() -> Option<(f32, f32)> /* None before the first */; scale() -> f32
+cap(zoom, size, most), capped(size, most)   // a frame piece's zoom, stopped at its share of the window
+soft_cap(zoom, size, most), PAST_SHARE      // main content: slows past its share, never stops
+toward(zoom, most), fit(room, size)         // a piece that must fit: reaches `most` at 300%
+chrome(v) -> Pixels                  // room for the window's own chrome: zooms in, never shrinks below 100%
+pub struct BuiltAt                   // here(), render(|| ..): the scope a component was built in
+```
+
+- Every `RenderOnce` in kiln-ui (Button, the popover parts, ContextMenu, Toggle, KeyHint,
+  Toast, Scrim, ModalPanel, Ghost, Message, Notice, Appear, Breathe) captures `BuiltAt::here()`
+  when made and renders inside it: GPUI calls `render` during layout, after the caller's
+  `scoped` has ended, so without it a component in a capped piece would size at the chosen
+  zoom. Outside any scope nothing changes. Animation and tooltip closures stay unscoped.
+- An app's minimum window stays the app's (Markify: `hearth::zoom::MIN_WINDOW`, and
+  `hearth::zoom::window()` falls back to it before the first frame).
+- kiln-dev: `<P>_ZOOM=<factor>` (`DevConfig::zoom`, `kiln_dev::apply_zoom(&DEV)` before the
+  window opens) and the runner's own `zoom:<factor>` step. kiln-dev depends on kiln-ui for this.
 
 - Each app keeps its own menus (Flint's Settings… and File > New Message; Markify has no
   menu bar, markify#3), its actions, its window sizes and its title. Markify binds its own

@@ -134,7 +134,7 @@ const _: () = assert!(CLOSE_TOP >= DRAG_BAND);
 
 /// The top-right corner of an immersive view, where its close button goes
 pub(crate) fn close_corner() -> Div {
-    div().absolute().right(px(CLOSE_RIGHT)).top(px(CLOSE_TOP))
+    div().absolute().right(px(CLOSE_RIGHT)).top(hearth::zoom::chrome(DRAG_BAND) + px(CLOSE_TOP - DRAG_BAND))
 }
 
 /// The immersive views' close button: the same icon, size, hover and
@@ -153,22 +153,185 @@ pub(crate) fn close_button(id: &'static str) -> Stateful<Div> {
         .child(svg().path("icons/minimize.svg").size(px(16.)).text_color(c(BRIGHT)))
 }
 
-/// The cover's side for a window of `w`×`h` points
-pub fn art_side(w: f32, h: f32) -> f32 {
-    (h - BELOW - 2. * MARGIN_Y).min(w * 0.4).clamp(160., 620.)
+/// The column keeps at least this margin above and below it
+const MARGIN_MIN: f32 = 40.;
+/// A cover smaller than this isn't shown at all
+const COVER_MIN: f32 = 96.;
+/// The column is at least this wide, cover or not (the transport's room;
+/// the cover is never narrower at 100%)
+const COLUMN_MIN: f32 = 216.;
+
+/// The cover's side in a view `w`×`h` zoomed points at `zoom`. As at
+/// 100% (see [`fit_side`]) up to there; zoomed in, it keeps its size at
+/// 100% and grows with everything else, for as long as there's room for it
+/// (the window's height, or its width clear of the corner's buttons). So
+/// in a tall window it grows at each step, then gives way to the words.
+/// `extra`: the height a second line of the title takes, when it has one.
+pub fn art_side(w: f32, h: f32, zoom: f32, extra: f32) -> f32 {
+    if zoom <= 1. {
+        return fit_side(w, h, extra, false);
+    }
+    let side = fit_side(w, h, extra, true).min(fit_side(w * zoom, h * zoom, extra, false));
+    if side >= COVER_MIN { side.floor() } else { 0. }
 }
+
+/// The cover's side for a view `w`×`h`: where the window is too short for
+/// the column with a 160 pt cover, the cover gives way, and goes (0) once
+/// it would be a thumbnail. In a narrow view ([`narrow`]) the column takes
+/// the width under the corner's buttons, and the cover is as wide as the
+/// column, as far as the height allows. Side by side, the cover is at most
+/// 40% of the width, or with `room`, as wide as keeps the column clear of
+/// the corner's buttons, or, where it starts below them, of the sides.
+fn fit_side(w: f32, h: f32, extra: f32, room: bool) -> f32 {
+    let below = BELOW + extra;
+    if narrow(w) {
+        // Under the corner's buttons, as wide as the column; or, where the
+        // height is what's short, beside them, from the top
+        let under = (h - below - CORNER_CLEAR - NARROW_EDGE).min(w - 2. * NARROW_EDGE);
+        let beside = (h - below - CLOSE_TOP - NARROW_EDGE).min(beside_corner(w));
+        let side = under.max(beside).min(620.);
+        return if side >= COVER_MIN { side.floor() } else { 0. };
+    }
+    let wide = if room { w - 2. * CORNER_W } else { w * 0.4 };
+    let side = (h - below - 2. * MARGIN_Y).min(wide).clamp(160., 620.);
+    // A column that starts below the corner's buttons can be wider
+    let under = (h - below - 2. * CORNER_CLEAR).min(w - 2. * EDGE_X).min(620.);
+    if room && under > side {
+        return under.floor();
+    }
+    if side + below <= h - 2. * MARGIN_MIN {
+        return side;
+    }
+    let side = (h - below - 2. * MARGIN_MIN).min(wide);
+    if side >= COVER_MIN {
+        side.floor()
+    } else {
+        0.
+    }
+}
+
+/// Now Playing needs this much width for its column between the corners:
+/// the transport, and the corner's buttons clear of the column
+const NP_MIN_W: f32 = 480.;
+/// Narrower than [`NP_MIN_W`] (zoomed far into a narrow window), the view
+/// is stacked: the column spans the width, this far from each side, under
+/// the corner's buttons, and the transport closes up. It needs this much.
+const NARROW_EDGE: f32 = 24.;
+const NARROW_MIN_W: f32 = 300.;
+/// How far down the stacked column starts: under the close button
+const CORNER_CLEAR: f32 = CLOSE_TOP + CLOSE_SIZE + 12.;
+/// How far from the right edge the corner's buttons (lyrics, close) start
+const CORNER_W: f32 = CLOSE_RIGHT + CLOSE_SIZE * 2. + 4.;
+
+/// The widest a stacked view's cover can be and still stand beside the
+/// corner's buttons, in a view `w` wide
+fn beside_corner(w: f32) -> f32 {
+    w - NARROW_EDGE - CORNER_W - 12.
+}
+
+/// Whether a view `w` zoomed points wide is stacked (see [`NARROW_MIN_W`])
+pub fn narrow(w: f32) -> bool {
+    w < NP_MIN_W
+}
+
+/// The zoom Now Playing is drawn at, in a window `window_w`×`window_h`
+/// points: as chosen, slowing down near the most at which its column
+/// without the cover still fits, side by side with the corners or stacked
+/// under them (`hearth::zoom::toward`)
+pub fn np_zoom(window_w: f32, window_h: f32) -> f32 {
+    np_zoom_at(hearth::zoom::chosen(), window_w, window_h)
+}
+
+fn np_zoom_at(zoom: f32, window_w: f32, window_h: f32) -> f32 {
+    // (with room for a title on two lines)
+    let below = BELOW + TITLE_H;
+    let beside = (window_h / (below + 2. * MARGIN_MIN)).min(window_w / NP_MIN_W);
+    let stacked = (window_h / (CORNER_CLEAR + below + NARROW_EDGE)).min(window_w / NARROW_MIN_W);
+    // (a hair under, so rounding never tips the view past what fits)
+    hearth::zoom::toward(zoom, beside.max(stacked) - 1e-3)
+}
+
+/// The column's width in a view `w` wide, for a cover `side` across
+pub fn column_w(w: f32, side: f32) -> f32 {
+    if narrow(w) {
+        w - 2. * NARROW_EDGE
+    } else {
+        side.max(COLUMN_MIN)
+    }
+}
+
+/// The title is set at this size, semibold
+const TITLE_SIZE: f32 = 26.;
+
+/// How wide `title` comes out, in points
+fn title_width(window: &Window, title: &str) -> f32 {
+    text_width(window, title, FontWeight::SEMIBOLD, TITLE_SIZE)
+}
+
+/// The height a second line of the title takes in a view `w`×`h`: none
+/// where it fits on one line (`title_w` wide) beside a cover of the usual
+/// size; else a line, which the cover gives up
+pub fn title_extra(w: f32, h: f32, zoom: f32, title_w: f32) -> f32 {
+    if title_w > column_w(w, art_side(w, h, zoom, 0.)) {
+        TITLE_H
+    } else {
+        0.
+    }
+}
+
+/// The gap between the transport's buttons in a column `col_w` wide: it
+/// closes up in a stacked view
+fn transport_gap(col_w: f32) -> f32 {
+    ((col_w - TRANSPORT_W) / 4.).clamp(8., 22.)
+}
+
+/// The next songs' list, bottom right, and where its words start: this far
+/// from the right edge (the rows' padding is clear)
+const PEEK_W: f32 = 260.;
+const PEEK_WORDS: f32 = EDGE_X - 8. + PEEK_W - 8.;
+/// What the transport keeps clear of the list
+const PEEK_CLEAR: f32 = 12.;
+
+/// The transport's gap, and whether the next songs show beside it, in a
+/// view `w` wide with a column `col_w` wide. The transport may be wider
+/// than the column (22 points between buttons outside a stacked view), but
+/// never reaches the list: where it would, it closes up, and where even
+/// that or the column would, the list goes.
+pub fn transport_and_peek(w: f32, col_w: f32, has_next: bool) -> (f32, bool) {
+    if narrow(w) {
+        return (transport_gap(col_w), false);
+    }
+    // The room between the list's words and their mirror on the left
+    let room = w - 2. * (PEEK_WORDS + PEEK_CLEAR);
+    let peek = has_next && room >= col_w && room >= TRANSPORT_W + 4. * 8.;
+    let gap = if peek { ((room - TRANSPORT_W) / 4.).clamp(8., 22.) } else { 22. };
+    (gap, peek)
+}
+/// The transport's buttons, side by side
+const TRANSPORT_W: f32 = 36. + 44. + 56. + 44. + 36.;
 
 /// Where the column's top sits: centred with its controls, or (in ambient)
 /// centred on just the cover and the title; `amb` eases between them
-pub fn column_top(h: f32, side: f32, amb: f32) -> f32 {
-    let full = (h - (side + BELOW)) / 2.;
-    let calm = (h - (side + AMBIENT_BELOW)) / 2.;
-    full + (calm - full) * amb
+/// (stacked, never under the corner's buttons)
+pub fn column_top(w: f32, h: f32, side: f32, amb: f32, extra: f32) -> f32 {
+    let full = (h - (side + BELOW + extra)) / 2.;
+    let calm = (h - (side + AMBIENT_BELOW + extra)) / 2.;
+    let top = full + (calm - full) * amb;
+    if narrow(w) {
+        // A cover that fits beside the corner's buttons starts level with them
+        top.max(if side > 0. && side <= beside_corner(w) { CLOSE_TOP } else { CORNER_CLEAR })
+    } else {
+        top
+    }
 }
 
 /// How much the cover grows in ambient (it settles back when the controls
-/// return): a little more room on taller windows, at most 44 pt
-pub fn ambient_grow(h: f32, side: f32) -> f32 {
+/// return): a little more room on taller windows, at most 44 pt (not when
+/// stacked: the cover already spans the column)
+pub fn ambient_grow(w: f32, h: f32, side: f32) -> f32 {
+    if side <= 0. || narrow(w) {
+        return 0.;
+    }
     ((h - side - 160.).max(0.) * 0.14).clamp(0., 44.).floor()
 }
 
@@ -481,9 +644,9 @@ impl MarkifyApp {
             cx.background_executor().timer(DRIFT_FRAME).await;
             let alive = this
                 .update(cx, |this, cx| {
-                    let shown = this.now.clone();
-                    let playing = shown.playing;
-                    let can_calm = shown.track.is_some() && this.palette.is_none() && this.context_menu.is_none() && this.sliding.is_none();
+                    // Read in place: this runs every drift frame
+                    let playing = this.now.playing;
+                    let can_calm = this.now.track.is_some() && this.palette.is_none() && this.context_menu.is_none() && this.sliding.is_none();
                     let st = state(cx);
                     let alive = st.open || st.shown > 0.;
                     // Frames only for the drift (while music plays) and for
@@ -535,13 +698,14 @@ impl MarkifyApp {
         st.pin_ambient = Some(ambient);
         if variant == "nowplaying-menu" {
             // Once the player has answered: where a right-click on the cover would be
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
-                this.update(cx, |this, cx| {
-                    let zoom = hearth::zoom::zoom();
+                this.update_in(cx, |this, window, cx| {
+                    let zoom = np_zoom(this.viewport.width.into(), this.viewport.height.into());
                     let (w, h) = (f32::from(this.viewport.width) / zoom, f32::from(this.viewport.height) / zoom);
-                    let side = art_side(w, h);
-                    let at = point(gpui_kit::px((w / 2. + side * 0.12) * zoom), gpui_kit::px((column_top(h, side, 0.) + side * 0.42) * zoom));
+                    let extra = this.now.track.as_ref().map(|t| title_extra(w, h, zoom, title_width(window, &t.name))).unwrap_or(0.);
+                    let side = art_side(w, h, zoom, extra);
+                    let at = point(gpui_kit::px((w / 2. + side * 0.12) * zoom), gpui_kit::px((column_top(w, h, side, 0., extra) + side * 0.42) * zoom));
                     this.np_cover_menu(at, cx);
                 })
                 .ok();
@@ -616,6 +780,10 @@ impl MarkifyApp {
 
     /// The view, drawn over the whole window (None while closed)
     pub fn render_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        hearth::zoom::scoped(np_zoom(self.viewport.width.into(), self.viewport.height.into()), || self.render_now_playing_at(window, cx))
+    }
+
+    fn render_now_playing_at(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = Instant::now();
         // Closed by navigation (no window then): hand the keys back to the root
         if let Some(f) = state(cx).focus.clone() {
@@ -662,17 +830,20 @@ impl MarkifyApp {
         let zoom = hearth::zoom::zoom();
         let w = f32::from(self.viewport.width) / zoom;
         let h = f32::from(self.viewport.height) / zoom;
-        let side = art_side(w, h);
 
         // Another device's song shows here too, with where it plays
         let now_state = self.now.clone();
         let elsewhere = self.playing_elsewhere().map(|d| (d.name.clone(), d.kind));
         let track = now_state.track.clone();
+        // A title too long for the column takes two lines; the cover gives way
+        let title_w = title_width(window, track.as_ref().map(|t| t.name.as_str()).unwrap_or("Nothing playing"));
+        let extra = title_extra(w, h, zoom, title_w);
+        let side = art_side(w, h, zoom, extra);
         let art = track.as_ref().map(|t| t.album.art.clone()).unwrap_or_default();
 
         // What the cover and ground show, cross-fading on changes
         // Asked for at its ambient size, so growing never swaps the image
-        let (big, color) = self.cover(&art, side + ambient_grow(h, side), cx);
+        let (big, color) = self.cover(&art, side + ambient_grow(w, h, side), cx);
         // The cache knows when there's no image to wait for
         let missing = matches!(big, Cover::Missing);
         let big = match big {
@@ -683,7 +854,7 @@ impl MarkifyApp {
         // Ahead of time: the next song's cover and ground
         if let Some(next) = now_state.upcoming.first() {
             let next_art = next.album.art.clone();
-            self.cover(&next_art, side + ambient_grow(h, side), cx);
+            self.cover(&next_art, side + ambient_grow(w, h, side), cx);
             self.np_prepare_ground(&next_art, cx);
         }
         let uri = track.as_ref().map(|t| t.uri.clone()).unwrap_or_default();
@@ -774,10 +945,13 @@ impl MarkifyApp {
         let waking = !calm && amb > 0.;
         let a = if waking { ease_in_out(amb) } else { ease(amb) };
         let controls = if waking { 1. - a } else { 1. - ease((amb * 1.35).min(1.)) };
-        let side = side + ambient_grow(h, side) * a;
+        let side = side + ambient_grow(w, h, side) * a;
         let rise = (1. - ease_out(shown)) * 18.;
-        let top = column_top(h, side, a) + rise;
-        let left = (w - side) / 2.;
+        let top = column_top(w, h, side, a, extra) + rise;
+        let col_w = column_w(w, side);
+        // The transport's spacing, and whether the next songs show beside it
+        let (button_gap, peek_shown) = transport_and_peek(w, col_w, !now_state.upcoming.is_empty());
+        let left = (w - col_w) / 2.;
 
         let cover = {
             let radius = px(art_radius(side));
@@ -805,7 +979,7 @@ impl MarkifyApp {
         let words = ease_out(words_t);
         let lift = (1. - words) * 6.;
         let title = div()
-            .h(px(TITLE_H))
+            .h(px(TITLE_H + extra))
             .mt(px(GAP_ART + lift))
             .flex()
             .items_end()
@@ -813,8 +987,9 @@ impl MarkifyApp {
             .child(
                 div()
                     .w_full()
-                    .truncate()
-                    .text_size(px(26.))
+                    .when(extra > 0., |d| d.line_clamp(2).text_ellipsis())
+                    .when(extra <= 0., |d| d.truncate())
+                    .text_size(px(TITLE_SIZE))
                     .line_height(px(TITLE_H))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(if empty { STRONG } else { INK }))
@@ -932,18 +1107,14 @@ impl MarkifyApp {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(22.))
+            .gap(px(button_gap))
             .child(
                 button("np-shuffle", "icons/shuffle.svg", 36., now_state.shuffle)
                     .on_click(cx.listener(|this, _, _, _| this.send(Command::Shuffle(!this.now.shuffle)))),
             )
             .child(button("np-prev", "icons/previous-fill.svg", 44., false).on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))))
             .child(play_button("np-play", now_state.playing, 56.).on_click(cx.listener(|this, _, _, cx| {
-                if this.now.track.is_none() {
-                    this.resume(cx);
-                } else {
-                    this.send(Command::Toggle)
-                }
+                this.play_pause(cx)
             })))
             .child(button("np-next", "icons/next-fill.svg", 44., false).on_click(cx.listener(|this, _, _, _| this.send(Command::Next))))
             .child(
@@ -960,10 +1131,10 @@ impl MarkifyApp {
             .absolute()
             .left(px(left))
             .top(px(top))
-            .w(px(side))
+            .w(px(col_w))
             .flex()
             .flex_col()
-            .child(cover)
+            .when(side > 0., |d| d.child(cover))
             .child(title)
             .children(subtitle)
             .children(resume)
@@ -984,15 +1155,17 @@ impl MarkifyApp {
             );
 
         // Top left: where the music comes from
-        let from = self.np_context_name().map(|(name, route)| {
+        // (Left out where the column leaves it no room)
+        let from_w = (w - col_w) / 2. - EDGE_X - 24.;
+        let from = self.np_context_name().filter(|_| from_w >= 80.).map(|(name, route)| {
             div()
                 .absolute()
                 .left(px(EDGE_X))
-                .top(px(DRAG_BAND + PAGE_TOP - 6.))
+                .top(hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP - 6.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .max_w(px(((w - side) / 2. - EDGE_X - 24.).max(120.)))
+                .max_w(px(from_w))
                 .child(div().text_size(px(12.)).text_color(c(META)).child("Playing from"))
                 .child(
                     div()
@@ -1031,8 +1204,7 @@ impl MarkifyApp {
 
         // Bottom right: the next three, quieter as they go
         let next: Vec<Track> = now_state.upcoming.iter().take(3).cloned().collect();
-        let peek_w = 260.;
-        let peek = (!next.is_empty() && w >= side + 2. * (peek_w + EDGE_X)).then(|| {
+        let peek = peek_shown.then(|| {
             let mut rows: Vec<AnyElement> = Vec::new();
             for (i, t) in next.into_iter().enumerate() {
                 let (image, color) = self.cover(&t.album.art, 36., cx);
@@ -1071,7 +1243,7 @@ impl MarkifyApp {
                 .absolute()
                 .right(px(EDGE_X - 8.))
                 .bottom(px(EDGE_X - 4.))
-                .w(px(peek_w))
+                .w(px(PEEK_W))
                 .flex()
                 .flex_col()
                 .child(div().px(px(8.)).mb(px(4.)).text_size(px(12.)).text_color(c(META)).child("Next"))
@@ -1170,10 +1342,11 @@ mod tests {
     #[::core::prelude::v1::test]
     fn the_column_fits_the_window() {
         for (w, h) in [(1440., 900.), (1200., 800.), (960., 640.), (2560., 1440.), (800., 1200.)] {
-            let side = art_side(w, h);
+            let side = art_side(w, h, 1., 0.);
             assert!((160. ..=620.).contains(&side));
+            assert_eq!(column_w(w, side), side);
             assert!(side <= w * 0.4 + 0.5, "{w}x{h}: {side}");
-            let top = column_top(h, side, 0.);
+            let top = column_top(w, h, side, 0., 0.);
             if h >= 640. {
                 // Clear of the drag band and the corner labels
                 assert!(top >= 60., "{w}x{h}: top {top}");
@@ -1183,14 +1356,100 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn the_column_fits_at_every_zoom_and_every_step_shows() {
+        use hearth::zoom::STEPS;
+        for (ww, wh) in [(900., 600.), (1440., 900.), (900., 1400.), (2560., 1600.), (1200., 2000.)] {
+            let mut last = 0.;
+            for chosen in STEPS {
+                let zoom = np_zoom_at(chosen, ww, wh);
+                let (w, h) = (ww / zoom, wh / zoom);
+                let at = format!("{ww}×{wh} at {chosen} ({zoom})");
+                // Every step in makes it bigger
+                assert!(zoom > last + 0.01 && zoom <= chosen, "{at}: after {last}");
+                last = zoom;
+                for extra in [0., TITLE_H] {
+                    let at = format!("{at}, title +{extra}");
+                    let side = art_side(w, h, zoom, extra);
+                    assert!(side == 0. || side >= COVER_MIN, "{at}: a {side} pt cover");
+                    let (top, col) = (column_top(w, h, side, 0., extra), column_w(w, side));
+                    let foot = h - (top + side + BELOW + extra);
+                    assert!(col >= side && col <= w - 2. * NARROW_EDGE + 0.01, "{at}: column {col} in {w}");
+                    let (gap, peek) = transport_and_peek(w, col, true);
+                    if narrow(w) {
+                        // Stacked: under the corner's buttons, or the cover
+                        // beside them; the transport closed up across the column
+                        let beside = side > 0. && NARROW_EDGE + side <= w - CORNER_W - 12. + 0.01;
+                        assert!(top >= CORNER_CLEAR || (beside && top >= CLOSE_TOP), "{at}: the column under the corner");
+                        assert!(foot >= NARROW_EDGE - 0.01, "{at}: {top} + {side}");
+                        assert!(TRANSPORT_W + 4. * gap <= col + 0.01 && !peek, "{at}: the transport in {col}");
+                        // The cover takes what height there is: it's held
+                        // only by the width, or the view is filled
+                        let held = fit_side(ww, wh, extra, false) - 1.;
+                        assert!(side == 0. || side >= w - 2. * NARROW_EDGE - 1. || side >= beside_corner(w) - 1. || side >= held || foot <= NARROW_EDGE + 1., "{at}: {foot} pt left under a {side} pt cover");
+                    } else {
+                        assert!(top >= MARGIN_MIN - 0.01 && foot >= MARGIN_MIN - 0.01, "{at}: {top} + {side}");
+                        // Side by side: the column clears the corner's buttons, or starts below them
+                        assert!((w + col) / 2. <= w - CORNER_W || top >= CORNER_CLEAR - 0.01, "{at}: the column under the corner");
+                        assert!(col <= w - 2. * EDGE_X + 0.01, "{at}: column {col} in {w}");
+                        // The next songs never meet the transport or the column
+                        let transport = TRANSPORT_W + 4. * gap;
+                        if peek {
+                            let words = w - PEEK_WORDS - PEEK_CLEAR + 0.01;
+                            assert!((w + transport) / 2. <= words && (w + col) / 2. <= words, "{at}: the list over the transport ({transport}) or column ({col})");
+                        }
+                    }
+                }
+            }
+        }
+        // A title too long for the column gets a second line, from the cover
+        // ("Morning in the Neon" is about 240 pt wide)
+        assert_eq!(title_extra(1440., 900., 1., 240.), 0.);
+        assert_eq!(title_extra(900., 600., 1., 240.), TITLE_H);
+        assert!(art_side(900., 600., 1., TITLE_H) < art_side(900., 600., 1., 0.));
+        // At 100% the cover is as it always was, the transport spaced as
+        // it was, the next songs beside it
+        assert_eq!(art_side(900., 600., 1., 0.), 216.);
+        assert_eq!(transport_and_peek(900., 216., true), (22., true));
+        assert_eq!(transport_and_peek(1440., art_side(1440., 900., 1., 0.), true), (22., true));
+        assert!(!narrow(900.));
+        // Zoomed into a short window, it gives way, then goes
+        assert_eq!(art_side(480., 300., 1., 0.), 0.);
+        assert!((COVER_MIN..160.).contains(&art_side(640., 400., 1., 0.)));
+        // Zoomed into a narrow one, the view stacks, at the zoom chosen
+        assert_eq!(np_zoom_at(2.5, 900., 1400.), 2.5);
+        assert!(narrow(900. / 2.5));
+    }
+
+    #[::core::prelude::v1::test]
+    fn in_a_tall_window_the_cover_changes_at_every_step_without_a_jump() {
+        use hearth::zoom::STEPS;
+        for (ww, wh) in [(900., 1400.), (1200., 2000.), (1000., 1200.)] {
+            let mut last: Option<f32> = None;
+            for chosen in STEPS.into_iter().filter(|z| *z >= 1.) {
+                let zoom = np_zoom_at(chosen, ww, wh);
+                // In window points
+                let side = art_side(ww / zoom, wh / zoom, zoom, 0.) * zoom;
+                let at = format!("{ww}×{wh} at {chosen}");
+                if let Some(last) = last {
+                    assert!((side - last).abs() >= 1., "{at}: the cover held at {side}");
+                    assert!(side / last <= 1.4 && side / last >= 0.7, "{at}: {last} to {side}");
+                }
+                last = Some(side);
+            }
+        }
+        // At 100% it's as it was
+        assert_eq!(art_side(900., 1400., 1., 0.), 360.);
+    }
+
+    #[::core::prelude::v1::test]
     fn ambient_centres_the_cover_and_title() {
-        let (h, side) = (900., art_side(1440., 900.));
-        let calm = column_top(h, side, 1.);
+        let (h, side) = (900., art_side(1440., 900., 1., 0.));
+        let calm = column_top(1440., h, side, 1., 0.);
         let above = calm;
         let below = h - (calm + side + AMBIENT_BELOW);
         assert!((above - below).abs() < 0.5);
         // And it moves down, not up, as the controls go
-        assert!(calm > column_top(h, side, 0.));
+        assert!(calm > column_top(1440., h, side, 0., 0.));
     }
 
     #[::core::prelude::v1::test]

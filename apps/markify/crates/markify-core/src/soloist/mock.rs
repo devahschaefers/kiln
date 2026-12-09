@@ -294,6 +294,11 @@ impl MockSoloist {
         self.state.lock().unwrap().bad.push(uri.into());
     }
 
+    /// Send any event to every connection
+    pub fn send_event(&self, event: Value) {
+        self.state.lock().unwrap().broadcast(event);
+    }
+
     /// Someone picks "Markify" in the Spotify app
     pub fn log_in(&self) {
         let mut s = self.state.lock().unwrap();

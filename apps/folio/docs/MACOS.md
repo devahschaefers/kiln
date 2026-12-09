@@ -23,9 +23,7 @@ Clone all of Kiln. Folio can't build alone.
 
 ```sh
 git clone https://github.com/devahschaefers/kiln.git kiln
-cd kiln
-git checkout folio            # until Folio is merged into main
-cd apps/folio
+cd kiln/apps/folio
 ```
 
 ## 3. pdfium (once, and after a pdfium upgrade)

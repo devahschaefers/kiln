@@ -27,8 +27,11 @@ fn watch(live: &Live, args: &[String]) -> Result<()> {
     let link = link::LiveLink::new(live.session().clone());
     let meta = live.metadata().clone();
     let resolve: markify_core::connect::Resolve = Arc::new(move |uris: &[String]| meta.tracks(uris).unwrap_or_default());
-    let connect = Connect::start(Arc::new(link), Options { device_id: link::observer_id(), resolve: Some(resolve) });
-    eprintln!("watching as hidden observer {} (Return stops)", link::observer_id());
+    // The CLI's own controller id: its DELETE at the end never takes the
+    // app's controller off the account
+    let device_id = link::install_observer_id(&markify_core::session::support_dir(), link::Role::Cli);
+    eprintln!("watching as hidden observer {device_id} (Return stops)");
+    let connect = Connect::start(Arc::new(link), Options { device_id, resolve: Some(resolve) });
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     connect.subscribe(move || {
         let _ = tx.send(());

@@ -13,10 +13,25 @@ use hearth::music::*;
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
-use kiln_ui::windowing::{Reveal, Run, RowRuns};
+use kiln_ui::windowing::{rows_height, Reveal, Run, RowRuns};
 use markify_core::player::Command;
 use markify_core::queue::Repeat;
 use markify_core::*;
+
+/// A queue row's title, and the room its duration (or the × in its place)
+/// and the gap before it take
+const QUEUE_TITLE: f32 = 13.5;
+const QUEUE_TRAIL: f32 = 12. + 32.;
+/// What a "with" credit keeps beside a title before it goes
+const QUEUE_CREDIT_MIN: f32 = 60.;
+
+/// How a queue row's words fit `room` points: whether the "with" credit
+/// (`with_w` wide) stays beside the title (`title_w` wide), and whether the
+/// title takes two lines. The title comes first.
+pub fn queue_words(room: f32, title_w: f32, with_w: Option<f32>) -> (bool, bool) {
+    let credit = with_w.is_some_and(|w| title_w + 6. + w.min(QUEUE_CREDIT_MIN) <= room);
+    (credit, title_w > room)
+}
 
 /// The queue's × button: its ground as tall as a one-line queue row, and
 /// its glyph (a × reads larger than the list glyphs, so a step smaller)
@@ -26,12 +41,89 @@ const QUEUE_GLYPH: f32 = 16.;
 /// Side padding of every page
 pub const PAGE_X: f32 = 40.;
 
+/// How much of the window the frame's fixed pieces may take before they
+/// stop growing with zoom (see `hearth::zoom`): the sidebar and the queue
+/// panel a share of its width, the bar a share of its height, a page's side
+/// padding a share of its width
+const SIDEBAR_SHARE: f32 = 0.2;
+const QUEUE_SHARE: f32 = 0.35;
+const BAR_SHARE: f32 = 0.12;
+const PAGE_X_SHARE: f32 = 0.04;
+/// The queue lying over the page as a drawer may take this share
+const DRAWER_SHARE: f32 = 0.85;
+/// A page narrower than this many zoomed points with the queue beside it
+/// gets the queue over it instead (at 100% the narrowest window, 900 pt,
+/// still has 248 beside it)
+const PAGE_MIN: f32 = 240.;
+
+/// Where the frame's fixed pieces stand at a zoom, in a window `w`×`h`
+/// window points. Each piece draws at its own zoom (`hearth::zoom::scoped`)
+/// and takes the window points given here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameLayout {
+    pub sidebar_zoom: f32,
+    pub queue_zoom: f32,
+    pub bar_zoom: f32,
+    /// Widths and the bar's height, in window points
+    pub sidebar: f32,
+    pub queue: f32,
+    pub bar: f32,
+    /// A page's padding on each side, in window points
+    pub page_x: f32,
+    /// The queue panel lies over the page instead of beside it
+    pub queue_over: bool,
+    /// The page's content width, in zoomed points
+    pub content: f32,
+}
+
+pub fn frame_layout(w: f32, h: f32, zoom: f32, queue_open: bool) -> FrameLayout {
+    use hearth::zoom::{cap, MIN_WINDOW};
+    let sidebar_zoom = cap(zoom, SIDEBAR, w * SIDEBAR_SHARE);
+    let queue_zoom = cap(zoom, QUEUE_PANEL, w * QUEUE_SHARE);
+    // The bar's row needs the smallest window's width at 100%
+    let bar_zoom = cap(zoom, BAR_HEIGHT, h * BAR_SHARE).min(cap(zoom, MIN_WINDOW.0, w));
+    let page_x = PAGE_X * cap(zoom, PAGE_X, w * PAGE_X_SHARE);
+    let (sidebar, queue) = (SIDEBAR * sidebar_zoom, QUEUE_PANEL * queue_zoom);
+    let page = |beside: f32| (w - sidebar - beside - 2. * page_x) / zoom;
+    let queue_over = queue_open && page(queue) < PAGE_MIN;
+    // Over the page, as a drawer, it's the view: it may take most of the
+    // window's width, and what's in it keeps growing at every step past
+    // that (its rows give way, see `queue_row`)
+    let (queue_zoom, queue) = if queue_over { (zoom, (QUEUE_PANEL * zoom).min(w * DRAWER_SHARE)) } else { (queue_zoom, queue) };
+    let content = page(if queue_open && !queue_over { queue } else { 0. });
+    FrameLayout { sidebar_zoom, queue_zoom, bar_zoom, sidebar, queue, bar: BAR_HEIGHT * bar_zoom, page_x, queue_over, content }
+}
+
+/// The bar's song (cover, title and artist) and its buttons each keep this
+/// much; the seek line between them gives way first, down to [`BAR_CENTER_MIN`]
+const BAR_SIDE_MIN: f32 = BAR_ART + 14. + 150.;
+const BAR_CENTER: f32 = 520.;
+const BAR_CENTER_MIN: f32 = 280.;
+
+/// How wide the bar's middle (the transport over the seek line) is, in a
+/// bar `bar_w` points wide at its zoom (its padding and gaps taken off)
+pub fn bar_center(bar_w: f32) -> f32 {
+    (bar_w - 2. * 20. - 2. * 24. - 2. * BAR_SIDE_MIN).clamp(BAR_CENTER_MIN, BAR_CENTER)
+}
+
 impl Render for MarkifyApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_stats::render_started();
         self.viewport = window.viewport_size();
+        // Before anything is laid out: what the capped pieces of the frame
+        // measure their share against
+        hearth::zoom::set_window(self.viewport.width.into(), self.viewport.height.into(), window.scale_factor());
+        let frame = self.frame();
         self.drop_hidden_focus(window, cx);
-        if self.dev_open.is_some() {
+        // A queue lying over the page as a drawer has the keyboard, however
+        // it was opened: the page under it is out of reach
+        if self.queue_open && frame.queue_over && self.area != Area::Queue && !self.lyrics_open {
+            self.area = Area::Queue;
+            if self.queue_sel.cursor.is_none() && !self.now.upcoming.is_empty() {
+                self.queue_sel.single(0);
+            }
+        }
+        if self.dev.pending() {
             self.dev_open_pending(window, cx);
         }
         #[cfg(feature = "screenshots")]
@@ -50,13 +142,35 @@ impl Render for MarkifyApp {
         } else if self.lyrics_open {
             div().flex_1().min_h_0().child(self.render_lyrics(window, cx)).into_any_element()
         } else {
-            let sidebar = self.render_sidebar(cx);
+            let sidebar = hearth::zoom::scoped(frame.sidebar_zoom, || self.render_sidebar(cx));
             let page = self.render_page(window, cx);
             let mini_t = self.mini_header_t();
-            let queue = self.queue_open.then(|| self.render_queue(cx));
+            let queue = self.queue_open.then(|| hearth::zoom::scoped(frame.queue_zoom, || self.render_queue(frame.queue / frame.queue_zoom, window, cx)));
+            // Where the page would be too narrow beside it, the queue lies
+            // over it as a drawer: the page and sidebar dim under it, a click
+            // on them closes it, and nothing under it takes the pointer
+            let drawer = frame.queue_over;
+            let queue = queue.map(|q| if drawer { {
+                    let shadow = BoxShadow { color: hsla(0., 0., 0., 0.6), offset: point(px(-12.), px(0.)), blur_radius: px(48.), spread_radius: px(4.), inset: false };
+                    div().id("queue-drawer").absolute().top_0().bottom_0().right_0().occlude().bg(c(BG)).border_l_1().border_color(c(EDGE)).shadow(vec![shadow]).child(q).into_any_element()
+                } } else { q });
+            let dim = (self.queue_open && drawer).then(|| {
+                div()
+                    .id("queue-drawer-dim")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(hsla(0., 0., 0., 0.45))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.queue_open = false;
+                        this.area = Area::Page;
+                        cx.notify();
+                    }))
+            });
             let selection = self.render_selection_bar(cx);
             page_toast_bottom = Some(if selection.is_some() { 16. + 46. + 10. } else { 16. });
             div()
+                .relative()
                 .flex()
                 .flex_1()
                 .min_h_0()
@@ -78,7 +192,7 @@ impl Render for MarkifyApp {
                                     .right_0()
                                     .top_0()
                                     // Deeper and more solid under the mini header
-                                    .h(px(DRAG_BAND + PAGE_TOP + 24. * mini_t))
+                                    .h(hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP + 24. * mini_t))
                                     .bg(linear_gradient(180., linear_color_stop(c(BG), 0.45 + 0.25 * mini_t), linear_color_stop(ca(BG, 0.), 1.))),
                             )
                         })
@@ -95,14 +209,15 @@ impl Render for MarkifyApp {
                         .children(selection)
                         .children(self.dev_drag.clone().map(|d| div().absolute().top(px(260.)).left(px(420.)).child(d))),
                 )
+                .children(dim)
                 .children(queue)
                 .into_any_element()
         };
-        let bar = self.render_bar(cx);
+        let bar = hearth::zoom::scoped(frame.bar_zoom, || self.render_bar(cx));
         // Over lyrics the bar floats on the page and fades while idle (views/lyrics.rs)
         let bar = if self.lyrics_open { self.immersive_bar(bar, cx) } else { bar };
         // And their close button, fading with it
-        let lyrics_close = if self.lyrics_open { self.lyrics_close(cx) } else { None };
+        let lyrics_close = if self.lyrics_open { hearth::zoom::scoped(frame.bar_zoom, || self.lyrics_close(cx)) } else { None };
         // The wash follows the page, crossfading; a loading page keeps the
         // last one until the new page knows its color
         if !matches!(self.page, Page::Loading) || self.lyrics_open {
@@ -118,16 +233,18 @@ impl Render for MarkifyApp {
         // (and the selection bar) over pages and lyrics; over Now Playing,
         // near the window's foot
         let np_open = self.now_playing_open(cx);
+        let zoom = hearth::zoom::chosen();
         let toast = if np_open {
             self.render_toast(24., cx)
         } else if self.lyrics_open {
-            self.render_toast(BAR_HEIGHT + 16., cx)
+            self.render_toast(frame.bar / zoom + 16., cx)
         } else {
-            page_toast_bottom.and_then(|b| self.render_toast(BAR_HEIGHT + b, cx))
+            page_toast_bottom.and_then(|b| self.render_toast(frame.bar / zoom + b, cx))
         };
         let menu = self.render_context_menu(cx);
         let palette = self.render_palette(cx);
-        let nav = if self.lyrics_open || np_open { None } else { self.render_page_nav(cx) };
+        // (Not over a dimmed page, under the queue's drawer)
+        let nav = if self.lyrics_open || np_open || (self.queue_open && frame.queue_over) { None } else { self.render_page_nav(cx) };
         let now_playing = self.render_now_playing(window, cx);
         self.now_playing_actions(self.register_actions(root, cx), cx)
             // A slider being dragged follows the pointer anywhere in the window
@@ -156,7 +273,7 @@ impl Render for MarkifyApp {
             .children(lyrics_close)
             .children(now_playing)
             // No title bar: this band along the top drags the window
-            .child(kiln_ui::shell::drag_band().absolute().top_0().left_0().right_0().h(px(DRAG_BAND)))
+            .child(kiln_ui::shell::drag_band().absolute().top_0().left_0().right_0().h(hearth::zoom::chrome(DRAG_BAND)))
             // Back and forward sit over the band, pinned while the page scrolls
             .children(nav)
             .children(toast)
@@ -240,7 +357,7 @@ impl MarkifyApp {
             div()
                 .absolute()
                 .top(px(12.))
-                .left(px(SIDEBAR + PAGE_X - 6.))
+                .left(gpui_kit::px(self.frame().sidebar + self.frame().page_x) - px(6.))
                 .flex()
                 .gap(px(2.))
                 .child(arrow("nav-back", "icons/chevron-left.svg", back, "Back  ⌘[").on_click(cx.listener(|this, _, _, cx| this.go_back(cx))))
@@ -307,7 +424,7 @@ impl MarkifyApp {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if here {
-                                this.send(Command::Toggle);
+                                this.play_pause(cx);
                             } else {
                                 this.play_row(0, cx);
                             }
@@ -339,13 +456,14 @@ impl MarkifyApp {
         let rows_start = self.rows_start;
         // The wash is drawn behind the whole window (sidebar too), see render
         self.page_tint = tint;
-        let pad = |el: AnyElement| div().px(px(PAGE_X)).child(el).into_any_element();
+        let page_x = gpui_kit::px(self.frame().page_x);
+        let pad = |el: AnyElement| div().px(page_x).child(el).into_any_element();
         let mut children: Vec<AnyElement> = Vec::new();
         // The band above the page (back and forward float over it, see render)
-        children.push(div().h(px(DRAG_BAND + PAGE_TOP)).into_any_element());
+        children.push(div().h(hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP)).into_any_element());
         for (i, el) in header.into_iter().enumerate() {
             if i == 0 {
-                children.push(div().px(px(PAGE_X)).child(el).into_any_element());
+                children.push(div().px(page_x).child(el).into_any_element());
             } else {
                 children.push(pad(el));
             }
@@ -367,7 +485,7 @@ impl MarkifyApp {
                 for run in runs.runs() {
                     match *run {
                         Run::Row(i) => children.push(pad(rows[i].take().expect("each row once"))),
-                        Run::Gap { len, .. } => children.push(div().h(px(w.row_h * len as f32)).into_any_element()),
+                        Run::Gap { len, .. } => children.push(div().h(w.gap(len)).into_any_element()),
                     }
                 }
             }
@@ -414,14 +532,20 @@ impl MarkifyApp {
         self.row_window = Some(window);
     }
 
-    /// The width a page's content gets
+    /// Where the frame's fixed pieces stand in this window
+    pub fn frame(&self) -> FrameLayout {
+        frame_layout(self.viewport.width.into(), self.viewport.height.into(), hearth::zoom::chosen(), self.queue_open)
+    }
+
+    /// The queue is open over the page as a drawer (the page under it gets
+    /// no keys)
+    pub fn queue_drawer(&self) -> bool {
+        self.queue_open && !self.lyrics_open && self.frame().queue_over
+    }
+
+    /// The width a page's content gets, in zoomed points
     pub fn content_width(&self) -> f32 {
-        let zoom = hearth::zoom::zoom();
-        let mut w = f32::from(self.viewport.width) / zoom - SIDEBAR - 2. * PAGE_X;
-        if self.queue_open {
-            w -= QUEUE_PANEL;
-        }
-        w.max(300.)
+        self.frame().content.max(120.)
     }
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -452,7 +576,12 @@ impl MarkifyApp {
         // are. Liked Songs is row 0 of the list.
         let rows = self.sidebar_rows();
         let jump = self.sidebar_scroll_row.take();
-        let spacer = |run: usize| div().flex_none().h(px(SIDEBAR_PITCH * run as f32 - SIDEBAR_GAP)).into_any_element();
+        // `run` rows and the gaps between them, each rounded on its own
+        let (zoom, scale) = (hearth::zoom::zoom(), hearth::zoom::scale());
+        let spacer = |run: usize| {
+            let h = rows_height(SIDEBAR_PITCH - SIDEBAR_GAP, run, zoom, scale) + rows_height(SIDEBAR_GAP, run - 1, zoom, scale);
+            div().flex_none().h(gpui_kit::px(h)).into_any_element()
+        };
         let total = self.library.playlists.len();
         // Playlist `i` is the list's row `i + 1`, after Liked Songs (child 0)
         let runs = RowRuns::new(total, |i| rows.contains(&(i + 1)));
@@ -493,7 +622,7 @@ impl MarkifyApp {
             .h_full()
             .flex()
             .flex_col()
-            .pt(px(DRAG_BAND + PAGE_TOP))
+            .pt(hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP))
             .px(px(14.))
             .gap(px(2.))
             .child(
@@ -586,7 +715,9 @@ impl MarkifyApp {
     fn sidebar_rows(&self) -> std::ops::Range<usize> {
         let n = 1 + self.library.playlists.len();
         let (y, view_h) = kiln_ui::windowing::scroll_view(&self.sidebar_scroll, self.viewport.height);
-        let (pitch, over) = (f32::from(hearth::px(SIDEBAR_PITCH)), f32::from(hearth::px(ROW_OVERSCAN)));
+        let (zoom, scale) = (hearth::zoom::zoom(), hearth::zoom::scale());
+        let pitch = rows_height(SIDEBAR_PITCH - SIDEBAR_GAP, 1, zoom, scale) + rows_height(SIDEBAR_GAP, 1, zoom, scale);
+        let over = f32::from(hearth::px(ROW_OVERSCAN));
         let mut rows = kiln_ui::windowing::row_range(n, pitch, over, y, view_h, Some(0.), None, self.sidebar_scroll_row);
         rows.start = rows.start.max(1).min(rows.end.max(1));
         rows
@@ -638,6 +769,19 @@ impl MarkifyApp {
             None => now.position_ms() as u64,
         };
         let has_track = track.is_some();
+        // Something is loaded, here or elsewhere, even before its details
+        // are known: the transport acts on it and nothing offers a resume
+        let loaded = now.loaded();
+        // Under the song: Spotify Connect can't be reached (what shows may be
+        // old), else where it plays
+        let (offline, where_) = (now.offline, elsewhere.clone());
+        let status = move || {
+            if offline {
+                Some(offline_line(12., short))
+            } else {
+                where_.clone().map(|(device, kind)| playing_on(&device, kind, 12., short))
+            }
+        };
 
         let left = div()
             .flex()
@@ -686,15 +830,17 @@ impl MarkifyApp {
                             BODY,
                             cx,
                         )))
-                        .children(elsewhere.clone().map(|(device, kind)| playing_on(&device, kind, 12., short))),
+                        .children(status()),
                 )
-            });
+            })
+            // Loaded, its details on their way: where it plays still shows
+            .when(!has_track && loaded, |d| d.children(status()));
 
         // Nothing loaded: offer the last song played instead of dead controls
         // (songs queued come first: they're what plays)
-        let queued = !has_track && self.now.manual > 0;
+        let queued = !loaded && self.now.manual > 0;
         let resume = match () {
-            _ if has_track => None,
+            _ if loaded => None,
             _ if queued => self.now.upcoming.first().cloned(),
             _ => self.library.recent.first().cloned(),
         };
@@ -731,7 +877,7 @@ impl MarkifyApp {
             }
             None => left,
         };
-        let idle = !has_track;
+        let idle = !loaded;
         // Nothing playing and nothing to resume: the transport has nothing to act on
         // (an empty playlist has nothing to play either)
         let dead = idle && resume.is_none() && self.page_track_count() == 0;
@@ -741,9 +887,8 @@ impl MarkifyApp {
             .flex_col()
             .items_center()
             .gap(px(6.))
-            .w(px(520.))
-            .flex_shrink(1.)
-            .min_w(px(280.))
+            .w(px(bar_center(f32::from(self.viewport.width) / self.frame().bar_zoom)))
+            .flex_none()
             .child(
                 div()
                     .flex()
@@ -770,11 +915,7 @@ impl MarkifyApp {
                             play_button("bar-play", now.playing, 36.)
                         })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.now.track.is_none() {
-                                    this.resume(cx);
-                                } else {
-                                    this.send(Command::Toggle)
-                                }
+                                this.play_pause(cx)
                             })),
                     )
                     .child(
@@ -898,6 +1039,9 @@ impl MarkifyApp {
                 transport_button("bar-queue", "icons/list-music.svg", 32., self.queue_open || self.queue_spring.is_some())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.queue_open = !this.queue_open;
+                        if !this.queue_open {
+                            this.area = Area::Page;
+                        }
                         cx.notify();
                     }))
                     // Songs dragged here: the button lights, the panel springs
@@ -926,21 +1070,21 @@ impl MarkifyApp {
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.devices_menu(ev.position, cx))),
                 )
             })
-            .child(
-                transport_button(
-                    "bar-mute",
-                    if now.volume <= 0.001 {
-                        "icons/volume-x.svg"
-                    } else if now.volume < 0.5 {
-                        "icons/volume-1.svg"
-                    } else {
-                        "icons/volume-2.svg"
-                    },
-                    32.,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, _| this.toggle_mute())),
-            )
+            // Another device's volume isn't Markify's: shown, not moved
+            .child({
+                let icon = if now.volume <= 0.001 {
+                    "icons/volume-x.svg"
+                } else if now.volume < 0.5 {
+                    "icons/volume-1.svg"
+                } else {
+                    "icons/volume-2.svg"
+                };
+                if elsewhere.is_some() {
+                    inert_button("bar-mute", icon, 32.).opacity(0.35)
+                } else {
+                    transport_button("bar-mute", icon, 32., false).on_click(cx.listener(|this, _, _, _| this.toggle_mute()))
+                }
+            })
             .child(
                 div()
                     .id("bar-volume")
@@ -950,16 +1094,19 @@ impl MarkifyApp {
                     .h(px(14.))
                     .flex()
                     .items_center()
-                    .cursor_pointer()
+                    .when(elsewhere.is_none(), |d| d.cursor_pointer())
+                    .when(elsewhere.is_some(), |d| d.opacity(0.35))
                     .child(match self.sliding {
                         Some((Slider::Volume, f)) => slider_line(f, 4., "bar-volume", true, true),
                         _ => quiet_seek_line(now.volume, 4., "bar-volume"),
                     })
                     .child(bounds_probe(self.volume_bounds.clone()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| this.slide_to(Slider::Volume, ev.position.x, cx)),
-                    ),
+                    .when(elsewhere.is_none(), |d| {
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| this.slide_to(Slider::Volume, ev.position.x, cx)),
+                        )
+                    }),
             );
 
         div()
@@ -994,7 +1141,10 @@ impl MarkifyApp {
             .into_any_element()
     }
 
-    fn render_queue(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The queue, `width` zoomed points wide
+    fn render_queue(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // What a row's words have, beside its duration (and cover)
+        let room = width - 2. * 20. - QUEUE_TRAIL;
         let now = self.now.clone();
         let mut children: Vec<AnyElement> = Vec::new();
         children.push(
@@ -1026,7 +1176,7 @@ impl MarkifyApp {
             ),
             Some(t) => {
                 children.push(section_label("Now playing").into_any_element());
-                children.push(self.queue_row(None, t.clone(), None, cx));
+                children.push(self.queue_row(None, t.clone(), None, room, window, cx));
                 // Another device's queue: it's that device's, edited here
                 if let Some(d) = self.playing_elsewhere() {
                     let (name, kind) = (d.name.clone(), d.kind);
@@ -1048,7 +1198,7 @@ impl MarkifyApp {
                     .into_any_element(),
             );
             for (i, t) in now.upcoming.iter().take(now.manual).enumerate() {
-                children.push(self.queue_row(Some(i), t.clone(), None, cx));
+                children.push(self.queue_row(Some(i), t.clone(), None, room, window, cx));
             }
         }
         if now.track.is_some() {
@@ -1068,7 +1218,7 @@ impl MarkifyApp {
                         let others: Vec<&ArtistRef> = t.artists.iter().filter(|a| Some(&a.uri) != main.as_ref()).collect();
                         if others.is_empty() { Linked::default() } else { Linked::artists("with ", others) }
                     });
-                    children.push(self.queue_row(Some(now.manual + k), t, with, cx));
+                    children.push(self.queue_row(Some(now.manual + k), t, with, room, window, cx));
                 }
             }
             // What Spotify plays when the album or playlist ends: it can be
@@ -1076,32 +1226,16 @@ impl MarkifyApp {
             if now.autoplay > 0 {
                 children.push(section_row().child(div().flex_1().child("Autoplay")).into_any_element());
                 for (k, t) in now.upcoming.iter().skip(context_end).cloned().enumerate() {
-                    children.push(self.queue_row(Some(context_end + k), t, None, cx));
+                    children.push(self.queue_row(Some(context_end + k), t, None, room, window, cx));
                 }
             }
         }
-        // The keys, pinned under the list while the queue has the keyboard
-        // (a long queue would scroll them out of sight)
-        let footer = (self.area == Area::Queue && !now.upcoming.is_empty()).then(|| {
-            div()
-                .flex_none()
-                .relative()
-                .px(px(20.))
-                .pt(px(10.))
-                .pb(px(14.))
-                .bg(c(PANEL))
-                .flex()
-                .flex_wrap()
-                .gap_x(px(14.))
-                .gap_y(px(4.))
-                .children(["↩ play", "⌥↑/↓ move", "⌫ remove", "⌘Z undo"].map(key_hint))
-        });
         let list = div()
             .id("queue-list")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .pt(px(DRAG_BAND + PAGE_TOP))
+            .pt(hearth::zoom::chrome(DRAG_BAND) + px(PAGE_TOP))
             .px(px(20.))
             .pb(px(24.))
             .flex()
@@ -1110,7 +1244,7 @@ impl MarkifyApp {
         div()
             .id("queue-panel")
             .flex_none()
-            .w(px(QUEUE_PANEL))
+            .w(px(width))
             .h_full()
             // A veil, so the cover's wash runs on under the panel instead of
             // stopping at a hard edge (the bottom, over plain BG, is PANEL)
@@ -1126,8 +1260,7 @@ impl MarkifyApp {
             .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| this.drop_tracks_on_queue(d.0.to_vec(), None, cx)))
             .drag_over::<DraggedCollection>(|s, _, _, _| s.bg(c(hearth::art::mix(PANEL, ACCENT, 0.06))))
             .on_drop(cx.listener(|this, d: &DraggedCollection, _, cx| this.drop_collection_on_queue(d.route.clone(), None, cx)))
-            // The list fades out at its foot (above the keys, or the bar)
-            // instead of being cut
+            // The list fades out at its foot instead of being cut
             .child(
                 div()
                     .relative()
@@ -1146,7 +1279,6 @@ impl MarkifyApp {
                             .bg(linear_gradient(180., linear_color_stop(ca(PANEL, 0.), 0.), linear_color_stop(c(PANEL), 1.))),
                     ),
             )
-            .children(footer)
             .into_any_element()
     }
 
@@ -1262,7 +1394,9 @@ impl MarkifyApp {
     /// One song in the queue. `compact` (the featured artists, maybe none)
     /// draws a one-line row without art, for songs from the album the
     /// section label names.
-    fn queue_row(&mut self, index: Option<usize>, t: Track, compact: Option<Linked>, cx: &mut Context<Self>) -> AnyElement {
+    /// `room`: what the row's words and cover have beside the duration
+    #[allow(clippy::too_many_arguments)]
+    fn queue_row(&mut self, index: Option<usize>, t: Track, compact: Option<Linked>, room: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let current = index.is_none();
         // Only the songs the owner queued light up, not the context's copy
         let flash = match index {
@@ -1276,11 +1410,22 @@ impl MarkifyApp {
             Some(i) => ("queue-row", i).into(),
             None => "queue-now".into(),
         };
+        // The title comes first: a credit beside it goes before it's cut,
+        // and it takes a second line before it's cut
+        let words = if compact.is_some() { room } else { room - 40. - 12. };
+        let title_w = hearth::theme::text_width(window, &t.name, FontWeight::NORMAL, QUEUE_TITLE);
+        let with_w = compact.as_ref().filter(|w| !w.text.is_empty()).map(|w| hearth::theme::text_width(window, &w.text, FontWeight::NORMAL, 12.));
+        let (credit, two_lines) = queue_words(words, title_w, with_w);
+        let compact = compact.map(|w| if credit { w } else { Linked::default() });
         let row = div()
             .id(id)
             .mx(px(-8.))
             .px(px(8.))
-            .h(px(if compact.is_some() { 36. } else { 52. }))
+            .h(px(match (compact.is_some(), two_lines) {
+                (true, false) => 36.,
+                (true, true) | (false, false) => 52.,
+                (false, true) => 68.,
+            }))
             // A fixed pitch: the list's column must not squeeze rows
             .flex_none()
             .flex()
@@ -1295,7 +1440,12 @@ impl MarkifyApp {
             .when(self.area == Area::Queue && index.is_some() && index == self.queue_sel.cursor, |d| {
                 d.relative().child(bounds_probe(self.key_anchor.clone()))
             });
-        let title = div().truncate().text_size(px(13.5)).text_color(c(if current { ACCENT } else { STRONG })).child(t.name.clone());
+        let title = div()
+            .when(two_lines, |d| d.line_clamp(2).text_ellipsis())
+            .when(!two_lines, |d| d.truncate())
+            .text_size(px(QUEUE_TITLE))
+            .text_color(c(if current { ACCENT } else { STRONG }))
+            .child(t.name.clone());
         let row = match compact {
             Some(with) => row.child(
                 div()
@@ -1304,9 +1454,9 @@ impl MarkifyApp {
                     .flex_1()
                     .min_w_0()
                     .gap(px(6.))
-                    .child(title.flex_shrink(1.).min_w_0())
+                    .child(title.when(credit, |d| d.flex_none()).when(!credit, |d| d.flex_1().min_w_0()))
                     .when(!with.text.is_empty(), |d| {
-                        d.child(div().flex_shrink(2.).min_w_0().truncate().text_size(px(12.)).text_color(c(META)).child(Self::link_line(
+                        d.child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(META)).child(Self::link_line(
                             "queue-with",
                             with,
                             BODY,
@@ -1449,7 +1599,6 @@ impl MarkifyApp {
     }
 }
 
-/// Liked Songs in the sidebar, with its cover (the same mosaic as everywhere)
 /// "Playing on Kitchen" under the bar's song: the device's glyph and name,
 /// in the accent, as Spotify marks a song playing elsewhere. `short`: the
 /// glyph and the name alone (a narrow bar would cut the name off).
@@ -1465,6 +1614,23 @@ pub fn playing_on(device: &str, kind: markify_core::connect::cluster::DeviceKind
         .child(div().truncate().child(if short { device.to_string() } else { format!("Playing on {device}") }))
 }
 
+/// "You're offline" under the bar's song, as the app's other offline
+/// lines: Spotify Connect can't be reached, so what shows may be old.
+/// `short`: the glyph alone.
+pub fn offline_line(size: f32, short: bool) -> Div {
+    let problem = crate::session::Problem::Offline;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(size * 0.42))
+        .min_w_0()
+        .text_size(px(size))
+        .text_color(c(META))
+        .child(svg().path(super::states::problem_icon(&problem)).flex_none().size(px(size)).text_color(c(META)))
+        .when(!short, |d| d.child(div().truncate().child(problem.short())))
+}
+
+/// Liked Songs in the sidebar, with its cover (the same mosaic as everywhere)
 fn liked_row(active: bool, playing: bool, cover: AnyElement) -> Stateful<Div> {
     div()
         .id("sidebar-liked")
@@ -1604,6 +1770,78 @@ pub fn bounds_probe(cell: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl 
     canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {}).absolute().inset_0()
 }
 
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn at_100_percent_the_frame_is_as_drawn() {
+        for (w, h) in [(900., 600.), (1440., 900.), (900., 1400.), (2560., 1600.)] {
+            let f = frame_layout(w, h, 1.0, true);
+            assert_eq!((f.sidebar, f.queue, f.bar, f.page_x), (SIDEBAR, QUEUE_PANEL, BAR_HEIGHT, PAGE_X), "{w}×{h}");
+            assert!(!f.queue_over, "{w}×{h}: the queue beside the page");
+            assert_eq!(f.content, w - SIDEBAR - QUEUE_PANEL - 2. * PAGE_X);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn zoomed_in_the_frame_keeps_to_its_share() {
+        for (w, h) in [(900., 600.), (1440., 900.), (900., 1400.), (2560., 1600.)] {
+            let mut last = frame_layout(w, h, 1.0, false);
+            for zoom in hearth::zoom::STEPS.into_iter().filter(|z| *z > 1.0) {
+                let at = format!("{w}×{h} at {zoom}");
+                let f = frame_layout(w, h, zoom, true);
+                // Each piece grows with zoom until it reaches its share, never past
+                assert!(f.sidebar <= (w * 0.2).max(SIDEBAR) + 0.01 && f.sidebar >= last.sidebar, "{at}: sidebar {}", f.sidebar);
+                let share = if f.queue_over { 0.85 } else { 0.35 };
+                assert!(f.queue <= (w * share).max(QUEUE_PANEL) + 0.01, "{at}: queue {}", f.queue);
+                assert!(f.bar <= (h * 0.12).max(BAR_HEIGHT) + 0.01 && f.bar >= last.bar, "{at}: bar {}", f.bar);
+                assert!(f.bar_zoom * hearth::zoom::MIN_WINDOW.0 <= w.max(hearth::zoom::MIN_WINDOW.0), "{at}: the bar's row is wider than the window");
+                // The queue lies over the page only where the page beside it
+                // (the queue at its side panel's share) would be too narrow
+                let side = QUEUE_PANEL * hearth::zoom::cap(zoom, QUEUE_PANEL, w * 0.35);
+                let beside = (w - f.sidebar - side - 2. * f.page_x) / zoom;
+                assert_eq!(f.queue_over, beside < PAGE_MIN, "{at}");
+                let page = w - f.sidebar - 2. * f.page_x - if f.queue_over { 0. } else { f.queue };
+                assert!((page / zoom - f.content).abs() < 0.01 && page > 0., "{at}: page {page}");
+                if f.queue_over {
+                    // A drawer grows with the zoom until it has its share,
+                    // and what's in it at every step after that
+                    assert!(f.queue >= last.queue.min(w * 0.85 - 0.01) || !last.queue_over, "{at}: drawer {} after {}", f.queue, last.queue);
+                    assert_eq!(f.queue_zoom, zoom, "{at}: the drawer's contents");
+                }
+                last = f;
+            }
+        }
+        // At 300% on a laptop's window the text is three times the size, but
+        // the sidebar and the bar aren't
+        let f = frame_layout(1440., 900., 3.0, false);
+        assert_eq!((f.sidebar, f.bar), (288., 108.));
+        assert!(f.content > 300.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_queue_rows_title_comes_before_its_credit() {
+        // Room for both: both, on one line
+        assert_eq!(queue_words(256., 120., Some(90.)), (true, false));
+        // Short of room: the credit goes, the title stays whole
+        assert_eq!(queue_words(150., 120., Some(90.)), (false, false));
+        // A title wider than the row: no credit, two lines
+        assert_eq!(queue_words(120., 200., Some(40.)), (false, true));
+        assert_eq!(queue_words(120., 200., None), (false, true));
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_bars_seek_line_gives_way_before_the_song() {
+        // A laptop's window: as it always was
+        assert_eq!(bar_center(1440.), BAR_CENTER);
+        // The narrowest: the song and the buttons keep their room
+        let center = bar_center(900.);
+        assert!((BAR_CENTER_MIN..BAR_CENTER).contains(&center));
+        assert!((900. - 2. * 20. - 2. * 24. - center) / 2. >= BAR_SIDE_MIN - 0.01);
+    }
+}
+
 /// Real GPUI layout (its test window is 2×, like a Retina Mac). Needs the
 /// test platform, which `--features screenshots` brings:
 /// `cargo test -p markify --features screenshots layout`.
@@ -1655,6 +1893,41 @@ mod layout {
         lay_out(div().flex_none().size(px(28.6)).flex().flex_wrap().children(tiles).into_any_element());
         let (a, b) = (at(&probes[0]), at(&probes[1]));
         assert!(b.0 == a.0 && b.1 > a.1, "GPUI no longer wraps here ({a:?} {b:?}): the test's premise changed");
+    }
+
+    /// Where the element after `n` rows `h` tall (zoomed) lands in a list
+    /// with `gap` between its children: the rows built, or one spacer
+    fn after_rows(h: f32, n: usize, gap: f32, zoom: f32, spacer: bool) -> f32 {
+        let (probes, marker) = probed(1, || div().flex_none().h(gpui_kit::px(10.)));
+        let rows: Vec<AnyElement> = if spacer {
+            let tall = rows_height(h, n, zoom, 2.) + rows_height(gap, n - 1, zoom, 2.);
+            vec![div().flex_none().h(gpui_kit::px(tall)).into_any_element()]
+        } else {
+            (0..n).map(|_| div().flex_none().h(gpui_kit::px(h * zoom)).into_any_element()).collect()
+        };
+        lay_out(div().flex().flex_col().gap(gpui_kit::px(gap * zoom)).children(rows).children(marker).into_any_element());
+        at(&probes[0]).1
+    }
+
+    /// A run of rows that weren't built is one spacer; what follows it is
+    /// where it would be after the rows, at every zoom (each row's height
+    /// is rounded to device pixels on its own)
+    #[::core::prelude::v1::test]
+    fn a_spacer_is_as_tall_as_the_rows_it_stands_for() {
+        let mut drifted = false;
+        for zoom in hearth::zoom::STEPS {
+            // A page's rows, and the sidebar's (36 pt, 2 pt apart)
+            for (h, gap) in [(56., 0.), (64., 0.), (36., 2.)] {
+                let built = after_rows(h, 60, gap, zoom, false);
+                assert_eq!(after_rows(h, 60, gap, zoom, true), built, "{h} pt rows at {zoom}");
+                // What it was: the run's height, rounded once
+                let (probes, marker) = probed(1, || div().flex_none().h(gpui_kit::px(10.)));
+                let once = div().flex_none().h(gpui_kit::px((h * 60. + gap * 59.) * zoom));
+                lay_out(div().flex().flex_col().gap(gpui_kit::px(gap * zoom)).child(once).children(marker).into_any_element());
+                drifted |= at(&probes[0]).1 != built;
+            }
+        }
+        assert!(drifted, "a spacer rounded once no longer drifts: the test's premise changed");
     }
 
     /// A one-row shelf of `width / columns` cards stays one row

@@ -83,6 +83,10 @@ struct World {
     frozen_ms: Option<i64>,
     /// Commands answer with this error (tests)
     refuse: Option<String>,
+    /// What the cluster says about an item, by URI (an episode's title)
+    meta: HashMap<String, HashMap<String, String>>,
+    /// The dealer can't be reached: channels don't open
+    unreachable: bool,
 }
 
 /// The pretend Spotify. Cheap to clone; clones share one world.
@@ -127,6 +131,8 @@ impl FakeSpotify {
                 queued: 0,
                 frozen_ms: None,
                 refuse: None,
+                meta: HashMap::new(),
+                unreachable: false,
             })),
         }
     }
@@ -144,6 +150,28 @@ impl FakeSpotify {
         self.with(|w| w.durations.insert(uri.to_string(), ms));
     }
 
+    /// What the cluster says about `uri` in its metadata (`title`,
+    /// `album_title`: how Spotify names an episode and its show)
+    pub fn describe(&self, uri: &str, meta: &[(&str, &str)]) {
+        self.with(|w| w.meta.insert(uri.to_string(), meta.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()));
+    }
+
+    /// Another device on the account (a second "Markify", Soloist under
+    /// another id)
+    pub fn add_device(&self, id: &str, name: &str) {
+        self.with(|w| {
+            w.devices.push(FakeDevice { id: id.into(), name: name.into(), kind: DeviceType::COMPUTER, volume: 0, hidden: false, can_play: true });
+            w.push(id);
+        });
+    }
+
+    pub fn remove_device(&self, id: &str) {
+        self.with(|w| {
+            w.devices.retain(|d| d.id != id);
+            w.push(id);
+        });
+    }
+
     /// What autoplay adds after a context
     pub fn set_autoplay(&self, tracks: Vec<String>) {
         self.with(|w| w.autoplay = tracks);
@@ -152,6 +180,11 @@ impl FakeSpotify {
     /// Hold the server clock still (deterministic positions)
     pub fn freeze_clock(&self, ms: i64) {
         self.with(|w| w.frozen_ms = Some(ms));
+    }
+
+    /// The clock runs again
+    pub fn thaw_clock(&self) {
+        self.with(|w| w.frozen_ms = None);
     }
 
     /// Commands fail with `why` until called with None
@@ -230,6 +263,15 @@ impl FakeSpotify {
                 let _ = s.send(Push::Closed("the fake dropped it".into()));
             }
         });
+    }
+
+    /// The network goes away (`true`: open channels close, new ones fail)
+    /// or comes back
+    pub fn set_unreachable(&self, down: bool) {
+        self.with(|w| w.unreachable = down);
+        if down {
+            self.drop_channels();
+        }
     }
 
     /// Push raw bytes as a cluster update (unreadable ones, too)
@@ -533,12 +575,18 @@ impl World {
             );
         }
         if let Some(p) = &self.play {
-            let provided = |e: &Entry| pbp::ProvidedTrack {
-                uri: e.uri.clone(),
-                uid: e.uid.clone(),
-                provider: e.provider.as_str().to_string(),
-                metadata: e.metadata.clone(),
-                ..Default::default()
+            let provided = |e: &Entry| {
+                let mut metadata = e.metadata.clone();
+                if let Some(m) = self.meta.get(&e.uri) {
+                    metadata.extend(m.clone());
+                }
+                pbp::ProvidedTrack {
+                    uri: e.uri.clone(),
+                    uid: e.uid.clone(),
+                    provider: e.provider.as_str().to_string(),
+                    metadata,
+                    ..Default::default()
+                }
             };
             c.player_state = MessageField::some(pbp::PlayerState {
                 timestamp: self.now_ms(),
@@ -584,6 +632,9 @@ impl Link for FakeSpotify {
     }
 
     fn open(&self) -> Result<Channel> {
+        if self.with(|w| w.unreachable) {
+            anyhow::bail!("the dealer can't be reached");
+        }
         let (tx, rx) = channel();
         self.with(|w| {
             w.connections += 1;
@@ -651,28 +702,57 @@ impl Link for FakeSpotify {
     }
 }
 
-/// A recorded-shape cluster for the parser's tests: the phone plays the
-/// fourth song of album `a`, shuffled, repeating the track, with one song
-/// queued by hand, the album's last two, a delimiter and an autoplay song
 /// A pretend Markify speaker: always ready as `device_id`, at `volume`
 pub fn speaker(device_id: &str, volume: f32) -> super::player::MakeSpeaker {
-    let state = super::player::SpeakerState { device_id: Some(device_id.into()), problem: None, volume };
-    Box::new(move |_changed| Box::new(FakeSpeaker(Arc::new(Mutex::new(state)))) as Box<dyn super::player::Speaker>)
+    let state = super::player::SpeakerState { device_id: Some(device_id.into()), volume, ..Default::default() };
+    let sp = FakeSpeaker::new(state);
+    Box::new(move |_changed| Box::new(sp) as Box<dyn super::player::Speaker>)
 }
 
-/// The pretend speaker; clones share their state
+/// The pretend speaker; clones share their state. Tied to a
+/// [`FakeSpotify`], it says it's active while the fake's active device is
+/// its device (as Soloist's `is_active` does).
 #[derive(Clone)]
-pub struct FakeSpeaker(pub Arc<Mutex<super::player::SpeakerState>>);
+pub struct FakeSpeaker {
+    pub state: Arc<Mutex<super::player::SpeakerState>>,
+    /// The fake account, and this speaker's id in its cluster
+    tied: Option<(FakeSpotify, String)>,
+}
+
+impl FakeSpeaker {
+    pub fn new(state: super::player::SpeakerState) -> FakeSpeaker {
+        FakeSpeaker { state: Arc::new(Mutex::new(state)), tied: None }
+    }
+
+    /// Soloist on `fake`, listed there as `cluster_id`, saying its own id
+    /// is `reported_id` (as its ready line has it)
+    pub fn on(fake: &FakeSpotify, cluster_id: &str, reported_id: &str) -> FakeSpeaker {
+        let state = super::player::SpeakerState { device_id: Some(reported_id.into()), volume: 0.5, ..Default::default() };
+        FakeSpeaker { state: Arc::new(Mutex::new(state)), tied: Some((fake.clone(), cluster_id.to_string())) }
+    }
+
+    pub fn make(&self) -> super::player::MakeSpeaker {
+        let sp = self.clone();
+        Box::new(move |_changed| Box::new(sp) as Box<dyn super::player::Speaker>)
+    }
+}
 
 impl super::player::Speaker for FakeSpeaker {
     fn state(&self) -> super::player::SpeakerState {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some((fake, id)) = &self.tied {
+            s.active = Some(fake.active().as_deref() == Some(id.as_str()));
+        }
+        s
     }
     fn set_volume(&mut self, volume: f32) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).volume = volume;
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).volume = volume;
     }
 }
 
+/// A recorded-shape cluster for the parser's tests: the phone plays the
+/// fourth song of album `a`, shuffled, repeating the track, with one song
+/// queued by hand, the album's last two, a delimiter and an autoplay song
 pub fn sample_cluster() -> pb::Cluster {
     let track = |uri: &str, uid: &str, provider: &str| pbp::ProvidedTrack {
         uri: uri.into(),

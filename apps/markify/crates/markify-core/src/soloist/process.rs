@@ -204,19 +204,38 @@ fn private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `provision_key`'s error when Soloist says the build has expired
+const EXPIRED: &str = "expired";
+
+/// Start `cmd`, again if the binary is busy being written (ETXTBSY): a
+/// Soloist being replaced, or a thread elsewhere that forked while the file
+/// was open for writing, so the child briefly holds its write handle
+fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
+    const ETXTBSY: i32 = 26; // the same on Linux and macOS
+    let mut tries = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.raw_os_error() == Some(ETXTBSY) && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Hand Soloist the key over stdin (`soloist setup-api-key`): it never
 /// appears on a command line, in a log or in Markify's files
 pub fn provision_key(bin: &Path, data_dir: &Path, key: &str) -> Result<()> {
     private_dir(data_dir)?;
-    let mut child = Command::new(bin)
-        .arg("setup-api-key")
+    let mut cmd = Command::new(bin);
+    cmd.arg("setup-api-key")
         .arg("--data-dir")
         .arg(data_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("run {}", bin.display()))?;
+        .stderr(Stdio::piped());
+    let mut child = spawn(&mut cmd).with_context(|| format!("run {}", bin.display()))?;
     {
         let mut stdin = child.stdin.take().expect("piped");
         stdin.write_all(key.trim().as_bytes())?;
@@ -224,7 +243,7 @@ pub fn provision_key(bin: &Path, data_dir: &Path, key: &str) -> Result<()> {
     }
     let out = child.wait_with_output()?;
     if out.status.code() == Some(EXIT_EXPIRED) {
-        bail!("expired");
+        bail!(EXPIRED);
     }
     if !out.status.success() {
         bail!("soloist setup-api-key failed ({}): {}", out.status, redact(&String::from_utf8_lossy(&out.stderr), key));
@@ -425,45 +444,58 @@ impl Supervisor {
     }
 }
 
-/// The device id in a line Soloist logs, e.g. `ready, device_name=Markify
-/// device_id=<hex>`. The exact shape isn't documented, so this is lenient:
-/// colour codes are dropped, `device_id=` or `device_id: ` (quoted or not)
-/// is found anywhere, and the id runs to whitespace, a comma, a quote or a
-/// closing bracket.
+/// Soloist's own device id, from its ready line, which looks exactly like
+/// this (the owner's Mac, 2026-12-06; Kiln's copy has a made-up id in place
+/// of the real one, here and in the tests):
+///
+/// ```text
+/// 2026-12-06 00:28:24.524: ready, device_name=Markify device_id=0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0
+/// ```
+///
+/// Nothing else counts. Soloist logs other devices' ids too (a command's
+/// sender, the active device), and one of those taken as Markify's own
+/// would send plays to someone else's speaker. A line in another shape is
+/// logged (see [`watch_child`]) so it can be added here, and until then
+/// Markify says it can't find this Mac's speaker.
 pub fn parse_device_id(line: &str) -> Option<String> {
-    let plain = strip_ansi(line);
-    let quote = |c: char| matches!(c, '"' | '\'');
-    plain.match_indices("device_id").find_map(|(at, key)| {
-        let rest = plain[at + key.len()..].trim_start_matches(quote).trim_start();
-        let rest = rest.strip_prefix('=').or_else(|| rest.strip_prefix(':'))?;
-        let id: String = rest
-            .trim_start()
-            .trim_start_matches(quote)
-            .chars()
-            .take_while(|c| !c.is_whitespace() && !quote(*c) && !matches!(c, ',' | ';' | ')' | ']' | '}'))
-            .collect();
-        (!id.is_empty()).then_some(id)
-    })
+    // Trailing whitespace (a line end, a space or tab) is not the id's
+    let line = line.trim_end();
+    let (stamp, rest) = line.split_once(": ")?;
+    if !is_timestamp(stamp) {
+        return None;
+    }
+    let rest = rest.strip_prefix("ready, device_name=")?;
+    let (name, id) = rest.rsplit_once(" device_id=")?;
+    let id_char = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let name_ok = !name.is_empty() && !name.contains('=');
+    let id_ok = id.chars().all(id_char) && id.chars().any(|c| c.is_ascii_alphanumeric());
+    (name_ok && id_ok).then(|| id.to_string())
 }
 
-/// `line` without terminal colour codes (`ESC [ ... letter`)
-fn strip_ansi(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if chars.next() == Some('[') {
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
+/// `2026-12-06 00:28:24.524` (the fraction optional)
+fn is_timestamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b.get(r).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
+    let fixed = b.len() >= 19
+        && digits(0..4)
+        && b[4] == b'-'
+        && digits(5..7)
+        && b[7] == b'-'
+        && digits(8..10)
+        && b[10] == b' '
+        && digits(11..13)
+        && b[13] == b':'
+        && digits(14..16)
+        && b[16] == b':'
+        && digits(17..19);
+    fixed && (b.len() == 19 || (b[19] == b'.' && b.len() > 20 && digits(20..b.len())))
+}
+
+/// A line that may be a ready line in a shape [`parse_device_id`] doesn't
+/// know: worth a warning, so the shape can be added
+fn looks_ready(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("ready") && (lower.contains("device_id") || lower.contains("deviceid") || lower.contains("device id"))
 }
 
 impl Inner {
@@ -558,9 +590,14 @@ fn supervise(inner: Arc<Inner>) {
                 continue;
             }
         }
+        // Before the key: a leftover holds the data directory's lock, and
+        // `setup-api-key` needs it too
+        stop_leftover(&c.data_dir);
         if let Err(e) = provision_key(&c.bin, &c.data_dir, &key) {
+            // Only Soloist's own word: a path can say "expired" too
+            let expired = e.to_string() == EXPIRED;
             let msg = format!("{e:#}");
-            if inner.stuck(if msg.contains("expired") { Health::Expired } else { Health::Failed(msg) }) {
+            if inner.stuck(if expired { Health::Expired } else { Health::Failed(msg) }) {
                 inner.set(Health::Stopped);
                 return;
             }
@@ -633,7 +670,6 @@ fn run_once(inner: &Arc<Inner>) -> Ended {
     if let Err(e) = private_dir(&c.data_dir).and_then(|_| private_dir(&c.cache_dir)) {
         return Ended::Exited(None, vec![format!("{e:#}")]);
     }
-    stop_leftover(&c.data_dir);
     let port_file = c.data_dir.join("ws.port");
     let _ = std::fs::remove_file(&port_file);
     let _ = std::fs::remove_file(c.data_dir.join("ws.addr"));
@@ -653,7 +689,7 @@ fn run_once(inner: &Arc<Inner>) -> Ended {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
+    let mut child = match spawn(&mut cmd) {
         Ok(c) => c,
         Err(e) => return Ended::Exited(None, vec![format!("couldn't start {}: {e}", c.bin.display())]),
     };
@@ -661,9 +697,60 @@ fn run_once(inner: &Arc<Inner>) -> Ended {
     inner.lock().pid = Some(pid);
     let pid_file = c.data_dir.join(PID_FILE);
     let _ = std::fs::write(&pid_file, format!("{pid}\n"));
+    let keeper = Keeper::start(pid);
     let ended = watch_child(inner, &mut child, pid, &port_file);
+    // Soloist has ended under Markify's own watch: the keeper's job is done
+    if let Some(k) = keeper {
+        k.disarm();
+    }
     let _ = std::fs::remove_file(&pid_file);
     ended
+}
+
+/// Soloist's keeper, so it never outlives Markify. Soloist is Spotify's own
+/// binary in its own process, and macOS doesn't stop a child when its parent
+/// ends: a Markify that's killed (or crashes) never runs its quit handler.
+/// The keeper is a small shell blocked reading a pipe that only Markify
+/// holds; however Markify ends, the kernel closes the pipe, and the keeper
+/// stops Soloist (SIGTERM, then SIGKILL). It ignores the terminal's INT and
+/// HUP, which reach Soloist itself anyway.
+struct Keeper {
+    child: Child,
+}
+
+const KEEPER: &str = r#"trap '' INT HUP
+read _
+kill -TERM "$1" 2>/dev/null || exit 0
+i=0
+while kill -0 "$1" 2>/dev/null && [ "$i" -lt 40 ]; do sleep 0.1; i=$((i+1)); done
+kill -KILL "$1" 2>/dev/null
+exit 0"#;
+
+impl Keeper {
+    fn start(pid: u32) -> Option<Keeper> {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(KEEPER)
+            .arg("markify-soloist-keeper")
+            .arg(pid.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match spawn(&mut cmd) {
+            Ok(child) => Some(Keeper { child }),
+            Err(e) => {
+                log::warn!("[soloist] no keeper ({e}): a Markify that's killed leaves it running until the next start");
+                None
+            }
+        }
+    }
+
+    /// Stop the keeper without it signalling anything: killed before its
+    /// pipe closes, so it never acts on a pid that's no longer Soloist's
+    fn disarm(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// Read Soloist's output, find its port, and wait for it to end or a stop
@@ -693,11 +780,25 @@ fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path
                 if let Some(id) = parse_device_id(&line) {
                     if let Some(i) = weak.upgrade() {
                         let mut s = i.lock();
-                        if s.device_id.as_deref() != Some(id.as_str()) {
-                            log::info!("[soloist] Connect device id {id}");
-                            s.device_id = Some(id);
+                        // The first ready line's id stays: it lives in
+                        // Soloist's data folder, so a different one later is
+                        // a misread, not a new id
+                        match s.device_id.as_deref() {
+                            None => {
+                                log::info!("[soloist] its own id (ready line): {id}");
+                                s.device_id = Some(id);
+                            }
+                            Some(had) if had != id => {
+                                log::warn!("[soloist] a later ready line says device id {id}, not {had}: kept {had} ({line:?})")
+                            }
+                            Some(_) => {}
                         }
                     }
+                } else if looks_ready(&line) {
+                    log::warn!("[soloist] a ready line in a shape Markify doesn't know; its id isn't taken: {line:?}");
+                } else if line.contains("device_id") {
+                    // For the live check: what else Soloist says about ids
+                    log::info!("[soloist] (not its own id) {line}");
                 }
                 if let Some(i) = weak.upgrade() {
                     let mut s = i.lock();
@@ -804,22 +905,150 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    const REAL: &str = "2026-12-06 00:28:24.524: ready, device_name=Markify device_id=0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0";
+
+    /// The ready line as Soloist wrote it on the owner's Mac
     #[test]
     fn finds_the_device_id_in_the_ready_line() {
-        let id = |l: &str| parse_device_id(l);
-        assert_eq!(id("ready, device_name=Markify device_id=0a1b2c3d").as_deref(), Some("0a1b2c3d"));
-        assert_eq!(id("ready, device_id=0a1b2c3d, device_name=Markify").as_deref(), Some("0a1b2c3d"));
-        assert_eq!(
-            id("2026-12-05T10:00:00Z  INFO soloist: ready device_name=\"Markify\" device_id=\"ff00\"").as_deref(),
-            Some("ff00")
-        );
-        assert_eq!(id(r#"{"msg":"ready","device_id":"abc123"}"#).as_deref(), Some("abc123"));
-        assert_eq!(id("ready (device_id: abc123)").as_deref(), Some("abc123"));
-        assert_eq!(id("\x1b[2mready\x1b[0m \x1b[3mdevice_id\x1b[0m\x1b[2m=\x1b[0mbeef").as_deref(), Some("beef"));
-        assert_eq!(id("device_identity=x device_id=y").as_deref(), Some("y"));
-        assert_eq!(id("ready, device_name=Markify"), None);
-        assert_eq!(id("device_id="), None);
-        assert_eq!(id("client expires in 42 days"), None);
+        assert_eq!(parse_device_id(REAL).as_deref(), Some("0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"));
+        // Whatever whitespace ends the line (the tester's round four: a
+        // trailing space or tab refused the real line)
+        for end in ["\r", "\r\n", "\n", " ", "\t", " \t\r\n"] {
+            assert_eq!(parse_device_id(&format!("{REAL}{end}")).as_deref(), Some("0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"), "{end:?}");
+        }
+        assert_eq!(parse_device_id("2026-12-06 00:28:24: ready, device_name=Markify device_id=ABC-1").as_deref(), Some("ABC-1"));
+        assert_eq!(parse_device_id("2026-12-06 00:28:24.5: ready, device_name=Two Words device_id=d3adb33f").as_deref(), Some("d3adb33f"));
+    }
+
+    /// The tester's round-four table (probe5 `p1_parser_adversarial`):
+    /// the real line with whatever ends it, and shapes around it. Left
+    /// out, as harmless: a ready line naming another device, ids joined
+    /// by `-` and a 100,000-character id (Soloist's own line, taken as
+    /// written; the cluster has no such device).
+    #[test]
+    fn the_round_four_table() {
+        const TS: &str = "2026-12-06 00:28:24.524";
+        let uuid = "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0";
+        let phone = "phone0000000000000000000000000000000pixel";
+        let taken = [
+            REAL.to_string(),
+            format!("{REAL}\r\n"),
+            format!("{REAL} "),
+            format!("{REAL}\t"),
+            format!("{TS}: ready, device_name=Markify’s Mac ✓ device_id={uuid}"),
+            format!("{TS}: ready, device_name=Markify\u{a0}Mac device_id={uuid}"),
+            format!("{TS}: ready, device_name=Markify  device_id={uuid}"),
+            format!("{TS}: ready, device_name=x: y device_id={uuid}"),
+        ];
+        for line in &taken {
+            assert_eq!(parse_device_id(line).as_deref(), Some(uuid), "{line:?}");
+        }
+        let refused = [
+            format!("{REAL} extra=1"),
+            format!("{REAL} (ok)"),
+            format!("{REAL}\u{200b}"),
+            format!("{REAL}\u{0}"),
+            format!("  {REAL}"),
+            format!("\u{feff}{REAL}"),
+            format!("\u{1b}[32m{REAL}\u{1b}[0m"),
+            format!("{TS}: ready, device_name=Markify device_id={phone} device_id={uuid}"),
+            format!("{TS}: ready, device_name=Markify device_id={uuid} device_id={phone}"),
+            format!("{TS}: ready, device_name=Markify device_id={uuid},device_id={phone}"),
+            format!("{TS}: ready, device_name=Markify device_id\u{a0}={uuid}"),
+            format!("{TS}: ready,\u{a0}device_name=Markify device_id={uuid}"),
+            format!("{TS}: ready,  device_name=Markify device_id={uuid}"),
+            format!("{TS}:  ready, device_name=Markify device_id={uuid}"),
+            format!("{TS}: ready, device_name=Markify device_id=0f1e2d3c\u{2010}4b5a-4968-8776-a5b4c3d2e1f0"),
+            format!("{TS}: ready, device_name=Markify device_id=0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f\u{430}"),
+            format!("{TS}: ready, device_name=Markify device_id=０ｆ１e2d3c"),
+            "２０２６-12-06 00:28:24.524: ready, device_name=Markify device_id=abc".into(),
+            format!("2026-12-06T00:28:24.524: ready, device_name=Markify device_id={uuid}"),
+            format!("2026-12-06 00:28:24.524Z: ready, device_name=Markify device_id={uuid}"),
+            format!("2026-12-06 00:28:24,524: ready, device_name=Markify device_id={uuid}"),
+            format!("2026-12-06 00:28:24.: ready, device_name=Markify device_id={uuid}"),
+            format!("[2026-12-06 00:28:24.524]: ready, device_name=Markify device_id={uuid}"),
+            format!("{TS} INFO: ready, device_name=Markify device_id={uuid}"),
+            format!("{TS}: Ready, device_name=Markify device_id={uuid}"),
+            format!("{TS}: ready, device_name=Markify device_id=\"{uuid}\""),
+            format!("{TS}: ready, device_name=Markify device_id="),
+            format!("{TS}: ready, device_name=Markify device_id=-"),
+            format!("{TS}: ready, device_name= device_id={uuid}"),
+            format!("{TS}: ready, device_name=a=b device_id={uuid}"),
+            format!("{TS}: ready, device_name=Markify device_id {uuid}"),
+            format!("{TS}: not ready, device_name=Markify device_id={phone}"),
+            format!("{TS}: ready, sender device_name=Markify device_id={phone}"),
+        ];
+        for line in &refused {
+            assert_eq!(parse_device_id(line), None, "{line:?}");
+        }
+    }
+
+    /// Every other shape is refused: the tester's lines from three rounds
+    /// (other devices' ids, negated, prefixed keys) and plausible shapes
+    /// Soloist doesn't use
+    #[test]
+    fn any_other_shape_is_never_soloists() {
+        let phone = "phone0000000000000000000000000000000pixel";
+        let uuid = "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0";
+        let lines = [
+            // Round one
+            format!("INFO connect: command from device_id={phone}: pause"),
+            "transfer requested by sender device_id: 0123abcd".into(),
+            "cluster update: active device_id=speaker00000000000000000000000000kitchen".into(),
+            "device_identity=x device_id=y".into(),
+            "ready, sender device_id=aaa, device_id=bbb".into(),
+            "ready device_id=abc:".into(),
+            // Round two
+            format!("ready; active_device_id={phone}"),
+            format!("INFO player ready, transfer from sender_device_id={phone}"),
+            format!("WARN device_id={phone} not ready"),
+            "INFO waiting for device_id=speaker00000000000000000000000000kitchen to be ready".into(),
+            format!("INFO already playing on device_id={phone}"),
+            format!("INFO ready=false device_id={phone}"),
+            format!("INFO not ready, device_id={phone}"),
+            format!(r#"{{"ready":false,"device_id":"{phone}"}}"#),
+            // Round three (the tester's ten)
+            format!("WARN not yet ready device_id={phone}"),
+            format!("INFO ready to accept a transfer from remote device_id={phone}"),
+            format!("INFO ready; sender device_id={phone}"),
+            format!("ready? false device_id={phone}"),
+            format!("INFO failed to get ready: device_id={phone}"),
+            format!("DEBUG ready check failed for device_id={phone}"),
+            format!("INFO ready -> false device_id={phone}"),
+            format!("INFO ready == false device_id={phone}"),
+            format!("INFO player ready; cluster active device_id={phone}"),
+            format!("INFO ready, Device_ID={phone}"),
+            // Other shapes of Soloist's own: refused too (logged instead)
+            format!("ready, device_name=Markify device_id={uuid}"),
+            format!("INFO soloist: device_id={uuid}"),
+            format!("INFO Registered device with device_id={uuid}"),
+            format!("INFO Connected as \"Markify\" (device_id: {uuid})"),
+            format!(r#"{{"level":"info","msg":"started","device_id":"{uuid}"}}"#),
+            format!("INFO Ready. deviceId={uuid}"),
+            format!("\u{1b}[32mINFO\u{1b}[0m ready device_id={uuid}"),
+            format!("INFO Soloist is ready to play: device_id={uuid}"),
+            // Near misses of the real shape
+            format!("2026-12-06 00:28:24.524: ready, device_name=Markify device_id={phone} sender=x"),
+            format!("2026-12-06 00:28:24.524: ready, device_name=Markify device_id={uuid}: pause"),
+            format!("2026-12-06 00:28:24.524: not ready, device_name=Markify device_id={phone}"),
+            format!("2026-12-06 00:28:24.524: ready, device_name=Markify sender_device_id=x device_id={phone}"),
+            format!("2026-12-06 00:28:24.524: ready, device_name=Markify active_device_id={phone}"),
+            format!("2026-12-06 00:28:24.524:  ready, device_name=Markify device_id={phone}"),
+            format!("x 2026-12-06 00:28:24.524: ready, device_name=Markify device_id={phone}"),
+            format!("2026-12-06T00:28:24.524Z: ready, device_name=Markify device_id={phone}"),
+            format!("2026-12-06 00:28:24.524: ready, device_name= device_id={phone}"),
+            "2026-12-06 00:28:24.524: ready, device_name=Markify device_id=".into(),
+            "2026-12-06 00:28:24.524: ready, device_name=Markify device_id=-".into(),
+            "2026-12-06 00:28:24.524: ready, device_name=Markify device_id=  ".into(),
+            format!("2026-12-06 00:28:24.524: ready, device_name=Markify device_id={uuid} x"),
+            "2026-12-06 00:28:24.524: ready, device_name=Markify".into(),
+            "client expires in 42 days".into(),
+        ];
+        for line in &lines {
+            assert_eq!(parse_device_id(line), None, "{line}");
+        }
+        assert!(looks_ready(&format!("INFO Ready. deviceId={uuid}")), "logged, so the shape can be added");
+        assert!(!looks_ready("client expires in 42 days"));
     }
 
     #[test]
@@ -842,6 +1071,13 @@ mod tests {
             r#"#!/bin/sh
 LOG="{log}"
 if [ "$1" = "setup-api-key" ]; then
+  # Like Soloist: the data directory's lock is taken while one runs on it
+  for f in "$3/markify-soloist.pid" "$3/soloist.pid"; do
+    if [ -f "$f" ] && kill -0 "$(cat "$f")" 2>/dev/null; then
+      echo "Error: cannot lock data directory for API key setup: Resource temporarily unavailable" >&2
+      exit 1
+    fi
+  done
   read KEY
   printf '%s' "$KEY" > "{dir}/key-received"
   echo "API key saved."
@@ -884,7 +1120,11 @@ echo "client expires in 42 days"
         d
     }
 
-    const RUNS: &str = r#"echo "ready, device_name=Markify device_id=d3adb33f" >&2
+    /// Its ready line first, then another device's id and a later ready
+    /// line with another id: neither replaces the first
+    const RUNS: &str = r#"echo "2026-12-06 00:28:24.524: ready, device_name=Markify device_id=d3adb33f" >&2
+echo "INFO connect: command from device_id=phone0000pixel: pause" >&2
+echo "2026-12-06 00:28:25.001: ready, device_name=Markify device_id=0ther" >&2
 echo 4242 > "$DATA/ws.port"; echo 127.0.0.1 > "$DATA/ws.addr"; echo $$ > "$DATA/soloist.pid"
 trap 'rm -f "$DATA/ws.port" "$DATA/ws.addr"; exit 0' TERM
 while true; do sleep 0.1; done"#;
@@ -905,7 +1145,7 @@ while true; do sleep 0.1; done"#;
         assert_eq!(mode, 0o700, "the data directory is private");
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(sup.expires_in_days(), Some(42));
-        assert_eq!(sup.device_id().as_deref(), Some("d3adb33f"), "from its ready line");
+        assert_eq!(sup.device_id().as_deref(), Some("d3adb33f"), "from its first ready line, not the lines after it");
         sup.shutdown();
         assert_eq!(sup.health(), Health::Stopped);
         assert!(!alive(pid), "soloist was stopped");
@@ -991,6 +1231,49 @@ while true; do sleep 0.1; done"#;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Markify gone however it ended (its end of the pipe closed): the
+    /// keeper stops Soloist
+    #[test]
+    fn soloist_ends_with_markify() {
+        let mut soloist = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let mut keeper = Keeper::start(soloist.id()).unwrap();
+        // What the kernel does to the pipe when Markify ends, even by SIGKILL
+        drop(keeper.child.stdin.take());
+        let until = Instant::now() + Duration::from_secs(5);
+        while soloist.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "the keeper didn't stop soloist");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(keeper.child.wait().unwrap().success());
+    }
+
+    /// Soloist ended under Markify's watch: the disarmed keeper signals nothing
+    #[test]
+    fn a_disarmed_keeper_signals_nothing() {
+        let mut stand_in = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        Keeper::start(stand_in.id()).unwrap().disarm();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(stand_in.try_wait().unwrap().is_none(), "left alone");
+        let _ = stand_in.kill();
+        let _ = stand_in.wait();
+    }
+
+    /// A supervised Soloist has a keeper for its pid, and none after a clean stop
+    #[test]
+    fn a_running_soloist_has_a_keeper() {
+        let dir = tempdir("keeper");
+        let sup = Supervisor::start(config(fake(&dir, RUNS), &dir, "k"));
+        let Health::Running { pid, .. } = sup.wait_ready(Duration::from_secs(10)) else { panic!() };
+        let keepers = || {
+            let out = Command::new("pgrep").args(["-f", &format!("markify-soloist-keeper {pid}$")]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).lines().count()
+        };
+        assert_eq!(keepers(), 1);
+        sup.shutdown();
+        assert_eq!(keepers(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A key that arrives later, with retry() right after "needs a key" was
     /// seen: the retry isn't lost
     #[test]
@@ -1041,6 +1324,18 @@ while true; do sleep 0.1; done"#;
         let h = sup.wait_ready(Duration::from_secs(5));
         assert!(matches!(&h, Health::Failed(why) if why.contains("isn't signed by Spotify")), "{h:?}");
         assert!(!dir.join("argv").exists(), "never run");
+        sup.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Soloist that can't be started from a folder whose name says
+    /// "expired" isn't an expired build (a flaky test said so, 2026-12-06)
+    #[test]
+    fn only_soloist_itself_says_a_build_expired() {
+        let dir = tempdir("expired-path");
+        let sup = Supervisor::start(config(dir.join("expired-soloist"), &dir, "k"));
+        let h = sup.wait_ready(Duration::from_secs(5));
+        assert!(matches!(&h, Health::Failed(why) if why.contains("run ")), "{h:?}");
         sup.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

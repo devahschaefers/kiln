@@ -9,7 +9,7 @@
 
 use crate::style::{under, Refinement};
 use crate::theme::{Look, Slot, Theme, ThemeExt};
-use crate::zoom::px;
+use crate::zoom::{px, BuiltAt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     div, svg, AnyElement, App, Div, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString,
@@ -154,6 +154,7 @@ impl Look for StatesLook {
 /// Its radius is the look's (half its height, capped); round it otherwise at
 /// the call site (`.rounded_full()`), which wins.
 pub struct Ghost {
+    at: BuiltAt,
     base: Div,
     w: f32,
     h: f32,
@@ -161,7 +162,7 @@ pub struct Ghost {
 
 impl Ghost {
     pub fn new(w: f32, h: f32) -> Self {
-        Self { base: div(), w, h }
+        Self { at: BuiltAt::here(), base: div(), w, h }
     }
 
     fn look_style(look: &GhostLook, w: f32, h: f32) -> StyleRefinement {
@@ -178,16 +179,20 @@ impl Ghost {
 
 impl RenderOnce for Ghost {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = StatesLook::resolve(&cx.kiln_theme()).ghost;
-        let Ghost { mut base, w, h } = self;
-        under(Self::look_style(&look, w, h), base.style());
-        base
+        let at = self.at;
+        at.render(move || {
+            let look = StatesLook::resolve(&cx.kiln_theme()).ghost;
+            let Ghost { mut base, w, h, at: _ } = self;
+            under(Self::look_style(&look, w, h), base.style());
+            base
+        })
     }
 }
 
 /// A centred message: a glyph in a soft disc, a title, a sentence (left out
 /// when empty), then the actions, if any
 pub struct Message {
+    at: BuiltAt,
     base: Div,
     icon: SharedString,
     title: SharedString,
@@ -197,7 +202,7 @@ pub struct Message {
 
 impl Message {
     pub fn new(icon: impl Into<SharedString>, title: impl Into<SharedString>, detail: impl Into<SharedString>) -> Self {
-        Self { base: div(), icon: icon.into(), title: title.into(), detail: detail.into(), actions: None }
+        Self { at: BuiltAt::here(), base: div(), icon: icon.into(), title: title.into(), detail: detail.into(), actions: None }
     }
 
     /// What to do about it: a button, or a column of them
@@ -266,30 +271,34 @@ impl Message {
 
 impl RenderOnce for Message {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = StatesLook::resolve(&cx.kiln_theme()).message;
-        let Message { mut base, icon, title, detail, actions } = self;
-        let mut s = Refinement::default().flex().flex_col().items_center();
-        if let Some(top) = look.pad_top.value() {
-            s = s.pt(px(top));
-        }
-        under(s.0, base.style());
-        let gap = look.actions_gap.value();
-        base.child(Self::badge(&look, icon))
-            .child(Self::title(&look, title))
-            .when(!detail.is_empty(), |d| d.child(Self::detail(&look, detail)))
-            .when_some(actions, |d, a| d.child(div().when_some(gap, |d, g| d.mt(px(g))).child(a)))
+        let at = self.at;
+        at.render(move || {
+            let look = StatesLook::resolve(&cx.kiln_theme()).message;
+            let Message { mut base, icon, title, detail, actions, at: _ } = self;
+            let mut s = Refinement::default().flex().flex_col().items_center();
+            if let Some(top) = look.pad_top.value() {
+                s = s.pt(px(top));
+            }
+            under(s.0, base.style());
+            let gap = look.actions_gap.value();
+            base.child(Self::badge(&look, icon))
+                .child(Self::title(&look, title))
+                .when(!detail.is_empty(), |d| d.child(Self::detail(&look, detail)))
+                .when_some(actions, |d, a| d.child(div().when_some(gap, |d, g| d.mt(px(g))).child(a)))
+        })
     }
 }
 
 /// One quiet centred line: what isn't there ("Nothing in Drafts")
 pub struct Notice {
+    at: BuiltAt,
     base: Div,
     text: SharedString,
 }
 
 impl Notice {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { base: div(), text: text.into() }
+        Self { at: BuiltAt::here(), base: div(), text: text.into() }
     }
 
     fn look_style(look: &NoticeLook) -> StyleRefinement {
@@ -310,10 +319,13 @@ impl Notice {
 
 impl RenderOnce for Notice {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = StatesLook::resolve(&cx.kiln_theme()).notice;
-        let Notice { mut base, text } = self;
-        under(Self::look_style(&look), base.style());
-        base.child(text)
+        let at = self.at;
+        at.render(move || {
+            let look = StatesLook::resolve(&cx.kiln_theme()).notice;
+            let Notice { mut base, text, at: _ } = self;
+            under(Self::look_style(&look), base.style());
+            base.child(text)
+        })
     }
 }
 

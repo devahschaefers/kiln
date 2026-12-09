@@ -1,14 +1,14 @@
 # Working on Kiln
 
 Kiln holds Flint (`apps/flint`), Markify (`apps/markify`) and Folio (`apps/folio`) plus shared
-crates (`crates/`). Its GitHub remote is `origin`; only the owner (or the lead agent, when
-told) pushes to it. The GitHub repos devahschaefers/flint and
-devahschaefers/markify are still where those two apps are developed; `script/sync` brings their
-commits in (SYNC.md). Folio has no repo of its own: Kiln is its home (spec: `apps/folio/docs/SPEC.md`;
-target dir `~/Dev/.kiln-target/folio`; render display `:96`).
+crates (`crates/`). It is public at github.com/devahschaefers/kiln (remote `origin`). Kiln is
+where all three apps are developed: the old GitHub repos devahschaefers/flint and
+devahschaefers/markify are archived (cutover 2026-12-08, SYNC.md) and `script/sync` is retired.
+Kiln is Folio's home (spec:
+`apps/folio/docs/SPEC.md`; target dir `~/Dev/.kiln-target/folio`; render display `:96`).
 
 ## Hard rules
-- Never push anywhere, and never create a GitHub repo, without the owner saying so. The
+- Never push anywhere (including `origin`), and never create a GitHub repo, without the owner saying so. The
   `flint` and `markify` remotes have their push URLs disabled on purpose.
 - Each app's own AGENTS.md, CLAUDE.md, README.md, ISSUES.md and TODO.md bind you when you touch
   that app. In short:

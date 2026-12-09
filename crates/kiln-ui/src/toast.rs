@@ -10,7 +10,7 @@
 
 use crate::style::{paint, under, Refinement};
 use crate::theme::{Look, Paint, ShadowSpec, Slot, Theme, ThemeExt};
-use crate::zoom::px;
+use crate::zoom::{px, BuiltAt};
 use gpui_kit::{
     div, AnyElement, App, Div, InteractiveElement, Interactivity, IntoElement, ParentElement, RenderOnce,
     StyleRefinement, Styled, ViewElement, Window,
@@ -121,12 +121,13 @@ impl Look for ToastLook {
 /// Forwards `Styled`, `ParentElement` and `InteractiveElement` (`.occlude()`,
 /// so clicks on it never reach the page under it).
 pub struct Toast {
+    at: BuiltAt,
     base: Div,
 }
 
 impl Toast {
     pub fn new() -> Self {
-        Self { base: div() }
+        Self { at: BuiltAt::here(), base: div() }
     }
 }
 
@@ -138,10 +139,13 @@ impl Default for Toast {
 
 impl RenderOnce for Toast {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = ToastLook::resolve(&cx.kiln_theme());
-        let Toast { mut base } = self;
-        under(look.style(), base.style());
-        base
+        let at = self.at;
+        at.render(move || {
+            let look = ToastLook::resolve(&cx.kiln_theme());
+            let Toast { mut base, at: _ } = self;
+            under(look.style(), base.style());
+            base
+        })
     }
 }
 

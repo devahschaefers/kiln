@@ -12,6 +12,53 @@ tools/cargo-checks.sh <worktree>               # build, test, clippy; both apps,
 tools/linux-render/baseline.sh <worktree>      # re-render the screens below and pixel-compare
 ```
 
+## Checked 2026-12-08 (branch `markify-2ca6504`, after the Markify sync of 2ca6504): 3 screens added
+
+Markify took in 23 upstream commits, mostly Spotify Connect and Soloist fixes
+([docs/sync/markify-2ca6504.md](../sync/markify-2ca6504.md)). **No screen changed:** all 30
+screens above were byte-identical on the branch. Three new screens cover the bar states upstream
+added (`MARKIFY_REMOTE_FIXTURE`, a pretend Spotify Connect): `remote-none` (nothing plays
+anywhere), `remote-offline-queue` (the queue while Spotify Connect can't be reached) and
+`remote-offline-900x600` (the bar's offline line in a narrow window). Each was rendered six
+times, three from upstream's own tree at 2ca6504 (built alone, no `kiln_*` code in the binary)
+and three from Kiln's, and came out the same every time.
+
+Left out: `=here`, `=playing` and `=episode` never settle (the seek line moves). `=paused` and
+`=offline` on Home flip between two frames that differ in 90 pixels by 1/255 in the cards' fade
+(y 1382–1614), in upstream's tree as well. `=offline` at `MARKIFY_ZOOM=3` sometimes differs in
+single rows at cover images' edges, like album-300. Upstream's tree gave one frame in 6 of 6
+runs, and Kiln gave the same frame in 4 of 6.
+
+The 3 new PNGs are in `~/.local/share/kiln-render/markify-2ca6504/baseline/markify/` until the
+branch merges. After the merge, copy them into the store
+(`cp ~/.local/share/kiln-render/markify-2ca6504/baseline/markify/*.png ~/.local/share/kiln-render/baseline/markify/`).
+Until then, `baseline.sh --app markify` from the merge commit on stops at `remote-none`
+("no stored baseline").
+
+## Re-recorded 2026-12-08 (branch `markify-ee8c109`, after the Markify sync of ee8c109)
+
+Markify took in 39 upstream commits (zoom caps and scopes, the queue drawer, menus that
+fit the window, rows that give way; plan and as-built notes in
+[docs/sync/markify-ee8c109.md](../sync/markify-ee8c109.md)). Every Markify screen was
+first checked against upstream's own tree at ee8c109 (apps/markify replaced by upstream's,
+rendered the same way): all of them byte-identical. Of the 10 screens here before, only
+**palette** changed (upstream dropped the active row's key hints); the other nine kept their
+sha256. 14 screens were added, at other zooms and window sizes (`MARKIFY_ZOOM`, now
+kiln-dev's `<P>_ZOOM`): 300% home, library, palette, queue with its menu; 110% and 50%
+album; 900×1400 at 300% (library list, search, album) and at 100% (queue); 900×600
+(palette, album, liked; the album's menu at 300%). Each was rendered five times (twice from
+upstream's tree, three times from Kiln's) and came out the same every time.
+
+Left out, though Kiln matches upstream on them: `album:0` at 1440×900 zoomed to 175% and
+up (album-175, album-200 / `zoom:2`, album-300, menu-300, queue-300). One device-pixel row
+at the sidebar's foot (y = 1616 of 1800, 120–130 px wide, up to 18/255) differs now and
+then, in upstream's own renders too, so they can't be hashed.
+
+The PNGs for this record are in `~/.local/share/kiln-render/markify-ee8c109/baseline/markify/`
+until the branch merges: the shared store still holds main's palette.png, which main's
+manifest checks. After the merge, copy them over the store
+(`cp ~/.local/share/kiln-render/markify-ee8c109/baseline/markify/*.png ~/.local/share/kiln-render/baseline/markify/`).
+
 ## Re-recorded 2026-12-06 (main `dfa70a6`, after the Markify sync of 0156e2d)
 
 Markify took in 21 upstream commits (Spotify Connect devices, playing elsewhere), so the

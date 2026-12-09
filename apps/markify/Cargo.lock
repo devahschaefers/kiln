@@ -4013,9 +4013,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-dev"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "image",
+ "kiln-ui",
+ "libc",
+ "log",
+]
+
+[[package]]
 name = "kiln-net"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "sha1",
  "ureq",
 ]
 
@@ -4494,8 +4509,8 @@ dependencies = [
  "hearth",
  "image",
  "kiln-core",
+ "kiln-dev",
  "kiln-ui",
- "libc",
  "log",
  "markify-core",
  "markify-library",
