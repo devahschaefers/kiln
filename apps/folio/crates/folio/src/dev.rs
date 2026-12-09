@@ -745,6 +745,15 @@ impl FolioApp {
                         ));
                         Ok(())
                     }
+                    "mathboxes" => {
+                        // Where each inline formula was painted, in device pixels (check-baseline)
+                        let boxes = crate::texmath::boxes()
+                            .into_iter()
+                            .map(|(tex, b)| format!("{{\"tex\":{tex:?},\"left\":{},\"top\":{},\"width\":{},\"height\":{},\"baseline\":{}}}", b.left, b.top, b.width, b.height, b.baseline))
+                            .collect::<Vec<_>>();
+                        bench_line(format!("{{\"kind\":\"mathboxes\",\"boxes\":[{}]}}", boxes.join(",")));
+                        Ok(())
+                    }
                     "askwait" | "askstream" => {
                         let limit = Duration::from_secs(arg.parse().unwrap_or(30));
                         let start = Instant::now();

@@ -15,7 +15,8 @@ What the question contains picks the scenario:
   #stall half an answer, then silence for two minutes (a model thinking) ·
   #keepalive half an answer, then only keep-alive comments, one a second ·
   #think no words at all, only keep-alives · #math an answer full of TeX (inline, displays,
-  matrices, a price, a broken formula) · anything else: an answer citing the selection's page
+  matrices, a price, a broken formula) · #baseline #dollars #table #wide answers that test the
+  answer view (SAMPLES) · anything else: an answer citing the selection's page
 
 It is also a stand-in for ChatGPT's sign-in (Sign in with ChatGPT for open-source apps, as
 documented at developers.openai.com/siwc/token-sharing-open-source), so Folio can sign in
@@ -139,6 +140,33 @@ $$
 Single symbols are typeset too: $x$ and $\sigma$ beside $\sigma_8$, and $x^2$.
 
 Greek and operators inline: $\alpha$, $\beta_i$, $\Omega_m h^2$, $\nabla \cdot \mathbf{E} = \rho / \varepsilon_0$, and $\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}$. A price is not math: it costs $5 and $10. A broken formula shows its source: $\frac{a}{$."""
+
+# Answers that test the answer view (VERIFY-CLEAN2), asked for by "#<name>"
+SAMPLES = {
+    # B-1: each formula's baseline beside Inter's flat-bottomed "H"
+    "baseline": r"""Hxe $x$ Hxe $n$ Hxe $\pi$ Hxe $a$ Hxe $e$ Hxe $1$ Hxe $H$ Hxe $\infty$ Hxe $-1$ Hxe $\sigma$ Hxe $x^2$ Hxe $\mathbb{R}$ Hxe $\hat{x}$ Hxe $\alpha$ Hxe.""",
+    # M-1: dollars that aren't a display, then citations that must stay links
+    "dollars": r"""One: adjacent $x$$y$ here.
+
+Two: a cite after it [p. {page}].
+
+Three: a price of $5, and $x$ after it.
+
+Four: an unclosed \[ bracket and \( paren in prose.
+
+Five: a lone $$ in prose, then a cite [p. {page}].""",
+    # M-2: a table, with formulas in its cells
+    "table": r"""The fitted values [p. {page}]:
+
+| Quantity | Value |
+|---|---|
+| $\sigma_8$ | 0.811 |
+| $H_0$ | 67.4 |
+
+Both agree with 2015.""",
+    # M-4: an inline formula wider than the panel
+    "wide": r"""An inline formula wider than the panel: $a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14}$ ends here [p. {page}].""",
+}
 
 SLOW = "\n\n".join(
     " ".join(f"Sentence {i} of a long answer, streamed slowly so the panel can be measured while it grows [p. {{page}}]." for i in range(j, j + 4))
@@ -595,7 +623,11 @@ class Handler(BaseHTTPRequestHandler):
         quote = " ".join(words).replace('"', "")
         topic = " ".join(words[:3]) or "the selection"
         long = "#slow" in question or "#long" in question
-        text = MATH.replace("{page}", str(page)) if "#math" in question else (SLOW if long else ANSWER).format(page=page, quote=quote, topic=topic)
+        sample = next((v for k, v in SAMPLES.items() if f"#{k}" in question), None)
+        if sample is not None:
+            text = sample.replace("{page}", str(page))
+        else:
+            text = MATH.replace("{page}", str(page)) if "#math" in question else (SLOW if long else ANSWER).format(page=page, quote=quote, topic=topic)
         delay = 60 if "#slow" in question else 0.5 if "#long" in question else ARGS.delay
         hold = next((w for w in ("stall", "keepalive", "think") if f"#{w}" in question), None)
         fail = "#fail" in question

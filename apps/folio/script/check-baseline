@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Inline formulas sit on the text's baseline to the device pixel (VERIFY-CLEAN2 B-1), measured on
+# the screen, at 1x and at 2x. script/mock-openai's "#baseline" answer is "Hxe $x$ Hxe $\sigma$
+# Hxe …" with x, σ, n, H, ℝ, 1, x̂, x², α and ∞ (and π, a, e, −1). For each formula the view reports the box it
+# painted (dev step mathboxes); the check grabs the window (xwd) and finds, in device pixels,
+# the bottom edge of the formula's ink and of the text's ink just before it ("Hxe": flat
+# bottoms). The edge is the first row from the bottom whose ink covers at least half a pixel, so
+# a round glyph's overshoot (σ, α, ∞, Inter's e) doesn't count, and a formula a pixel high or low
+# does. Any offset but 0 fails.
+#
+#   script/check-baseline            both scales
+#   SCALES=2 script/check-baseline   just one
+source "$(dirname "$0")/common.sh"
+build
+display
+rm -f "$WORK/mock.port"
+python3 -I "$HERE/mock-openai" --port-file "$WORK/mock.port" 2>>"$WORK/mock.log" &
+MOCK=$!
+trap 'kill "$MOCK" 2>/dev/null || true; cleanup' EXIT
+for _ in $(seq 100); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
+KEY=sk-mock-0123456789abcdefghijklmn
+SIZE=1100x900
+fail=0
+for SCALE in ${SCALES:-1 2}; do
+    say "run at ${SCALE}x"
+    OUT=$WORK/out-$SCALE.jsonl
+    : >"$OUT"
+    run_folio "$WORK/app-$SCALE.log" FOLIO_BENCH_OUT="$OUT" FOLIO_APPEARANCE=light FOLIO_STORE="$WORK/store-$SCALE.sqlite" \
+        FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/mock.port")/v1" \
+        FOLIO_OPEN="sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,ask,askq:Line them up #baseline,askwait,wait:1500,mathboxes,wait:6000,quit" \
+        -- "$CORPUS/paper.pdf"
+    focus_window "$APP_PID"
+    for _ in $(seq 600); do grep -q '"mathboxes"' "$OUT" 2>/dev/null && break; sleep 0.05; done
+    win=$(DISPLAY=$DISPLAY_NUM xdotool search --onlyvisible --pid "$APP_PID" 2>/dev/null | head -1 || true)
+    [[ -n $win ]] && DISPLAY=$DISPLAY_NUM xwd -silent -id "$win" -out "$WORK/grab-$SCALE.xwd" || say "no window to grab"
+    [[ -s $WORK/grab-$SCALE.xwd ]] && convert "$WORK/grab-$SCALE.xwd" "$WORK/grab-$SCALE.png"
+    kill "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+    [[ -n ${BASELINE_KEEP:-} && -s $WORK/grab-$SCALE.png ]] && cp "$WORK/grab-$SCALE.png" "$BASELINE_KEEP-${SCALE}x.png"
+    python3 - "$OUT" "$WORK/grab-$SCALE.png" "$SCALE" <<'PY' || fail=1
+import json, sys
+from PIL import Image
+out, grab, scale = sys.argv[1], sys.argv[2], float(sys.argv[3])
+lines = [json.loads(l) for l in open(out)]
+boxes = next((l["boxes"] for l in reversed(lines) if l["kind"] == "mathboxes"), [])
+want = ["x", r"\sigma", "n", "H", r"\mathbb{R}", "1", r"\hat{x}", "x^2", r"\alpha", r"\infty"]
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + f"{scale:g}x: " + what)
+    ok &= bool(cond)
+got = {b["tex"]: b for b in boxes}
+check(all(w in got for w in want), f"every formula painted ({len(boxes)}: missing {[w for w in want if w not in got]})")
+try:
+    img = Image.open(grab).convert("L")
+except Exception as e:
+    check(False, f"the window grabbed ({e})")
+    sys.exit(1)
+W, H = img.size
+px = img.load()
+
+def region(x0, x1, y0, y1):
+    x0, x1, y0, y1 = max(0, int(x0)), min(W, int(x1)), max(0, int(y0)), min(H, int(y1))
+    return [[px[x, y] for x in range(x0, x1)] for y in range(y0, y1)], y0
+
+def edge(rows, y0, bg, ink):
+    """The bottom edge of the ink: below the lowest row covering at least half a pixel"""
+    for i in range(len(rows) - 1, -1, -1):
+        if rows[i] and max((bg - v) / max(bg - ink, 1) for v in rows[i]) >= 0.5:
+            return y0 + i + 1
+    return None
+
+bs = sorted(boxes, key=lambda b: (b["baseline"], b["left"]))
+# The ten asked for, and the rest of the line's (π, a, e, −1) too
+for b in bs:
+    name = b["tex"]
+    # The text before it on its line ("Hxe "), after any formula before it there
+    prev = [p for p in bs if p["baseline"] == b["baseline"] and p["left"] < b["left"]]
+    start = max([b["left"] - 32 * scale] + [p["left"] + p["width"] + 1 for p in prev])
+    text, ty = region(start, b["left"] - 1, b["baseline"] - 14 * scale, b["baseline"] + 4 * scale)
+    form, fy = region(b["left"], b["left"] + b["width"], b["top"] - 1, b["top"] + b["height"] + 2)
+    flat = [v for r in text + form for v in r]
+    if not flat:
+        check(False, f"{name}: nothing to measure")
+        continue
+    bg, ink = max(flat), min(flat)
+    te, fe = edge(text, ty, bg, ink), edge(form, fy, bg, ink)
+    if te is None or fe is None:
+        check(False, f"{name}: no ink found (text {te}, formula {fe})")
+        continue
+    check(fe == te, f"{name:12} sits on the text's baseline (offset {fe - te:+d} device px; text edge {te}, row {b['baseline']:g})")
+sys.exit(0 if ok else 1)
+PY
+done
+exit $fail
