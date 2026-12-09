@@ -263,11 +263,22 @@ impl FolioApp {
             ai = ai.child(self.plan_settings(cx));
             let mut keys = div().flex().flex_col().gap(zpx(10.));
             if self.ai.connected {
-                let hint = if self.ai.hint.is_empty() { "Connected".to_string() } else { format!("\u{2026}{}", self.ai.hint) };
+                // What it is, then which one (VERIFY-CLEAN2 N-4: "…0000" alone read as a stray code)
+                let hint = (!self.ai.hint.is_empty()).then(|| format!("\u{2026}{}", self.ai.hint));
                 keys = keys.child(
                     row()
                         .child(svg().flex_none().path("icons/folio/key-round.svg").size(zpx(14.)).text_color(theme::ink_muted()))
-                        .child(div().flex_1().min_w_0().text_size(zpx(13.)).text_color(theme::ink()).child(hint))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .gap(zpx(6.))
+                                .text_size(zpx(13.))
+                                .text_color(theme::ink())
+                                .child("API key")
+                                .children(hint.map(|h| div().text_color(theme::ink_muted()).child(h))),
+                        )
                         .child(
                             Button::new("set-disconnect", "Disconnect")
                                 .variant(ButtonVariant::Secondary)

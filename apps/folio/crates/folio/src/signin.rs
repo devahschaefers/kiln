@@ -109,6 +109,8 @@ pub struct ChatGpt {
     /// "You're using your ChatGPT plan" is showing; it has been shown before
     pub welcome: bool,
     pub welcomed: bool,
+    /// Settings closed for the welcome, and opens again after it
+    pub back_to_settings: bool,
     pub host_id: String,
     /// The Settings disclosure "Use an API key instead" is open
     pub key_open: bool,
@@ -128,6 +130,7 @@ impl ChatGpt {
             model: String::new(),
             welcome: false,
             welcomed: false,
+            back_to_settings: false,
             host_id: String::new(),
             key_open: false,
         }

@@ -1409,13 +1409,29 @@ impl FolioApp {
                 cx.stop_propagation();
                 cx.notify();
             }));
+        // As a Mac menu: the lit row (the keyboard's, or the one under the pointer) is filled with
+        // the accent, white text on it, inset with rounded ends (VERIFY-CLEAN2 L-4: a faint
+        // band edge to edge was lost in light)
+        list = list.px(px(5.));
+        let white = hsla(0., 0., 1., 1.);
         for (i, (_, name)) in models.into_iter().enumerate() {
+            let on = i == lit;
             list = list.child(
                 kiln_ui::PopoverItem::new(SharedString::from(format!("model-pick-{i}")), false)
                     .gap(px(8.))
-                    .when(i == lit, |d| d.bg(theme::hover_bg()))
-                    .child(div().w(px(14.)).flex_none().when(i == current, |d| d.child(svg().path("icons/folio/check.svg").size(px(14.)).text_color(theme::accent()))))
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(transparent_black()))
+                    .when(on, |d| d.bg(theme::accent()).text_color(white))
+                    .child(div().w(px(14.)).flex_none().when(i == current, |d| {
+                        d.child(svg().path("icons/folio/check.svg").size(px(14.)).text_color(if on { white } else { theme::accent() }))
+                    }))
                     .child(name)
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.ai.model_menu.is_some_and(|l| l != i) {
+                            this.ai.model_menu = Some(i);
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| this.pick_model(i, window, cx))),
             );
         }
@@ -1477,6 +1493,9 @@ impl FolioApp {
             .flex_col()
             .items_center()
             .gap(zpx(12.))
+            // The passage a question will be about, once connected (VERIFY-CLEAN2 N-5: with no
+            // way to ask yet, nothing said what was selected)
+            .children(self.ai.panel.pending.as_ref().filter(|_| self.ai.panel.turns.is_empty()).map(|c| quote(c).w_full().mb(zpx(4.))))
             .when(lapsed && !said, |d| d.child(div().text_size(zpx(13.)).text_color(theme::ink_muted()).child("Signed out of ChatGPT")))
             .child(self.chatgpt_button("ask-chatgpt", crate::signin::How::Continue, cx))
             .children(status.map(|(m, bad)| {

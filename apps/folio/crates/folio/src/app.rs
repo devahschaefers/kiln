@@ -2381,6 +2381,12 @@ impl Render for FolioApp {
         // over it (VERIFY-CLEAN L-2)
         if self.ai.chatgpt.welcome && self.ai.settings.is_some() {
             self.close_settings(window, cx);
+            self.ai.chatgpt.back_to_settings = true;
+        }
+        // and once it's read, Settings is back where the reader was (VERIFY-CLEAN2 N-3)
+        if self.ai.chatgpt.back_to_settings && !self.ai.chatgpt.welcome {
+            self.ai.chatgpt.back_to_settings = false;
+            self.open_settings(true, window, cx);
         }
         let side_w = if self.viewer.is_some() && !failed { self.sidebar.width(now, cx) } else { 0. };
         let ask_w = if self.viewer.is_some() && !failed { self.ai.width(now, cx) } else { 0. };
