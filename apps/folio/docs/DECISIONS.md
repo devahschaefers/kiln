@@ -1219,3 +1219,72 @@ Ask panel's width is dragged at its left edge (300–760 pt) and remembered, lik
   back without ⌘↩.
 - **Not changed:** an escaped `\[prose\]` stays Markdown's escaped brackets; the fade's noted
   bounds are already cleared after each paint (`SEEN.take()`).
+
+## VERIFY-CLEAN5 fixes
+
+- **Upright only what is surely a word (M-1, L-3).** The CLEAN4 rule set every run of three
+  letters upright, which made italic products (`abc`, `nRT`, `e^{ikx}`, `R_{abcd}`) roman.
+  `folio-math::upright` now sets upright only:
+  - TeX's own operators, as their commands (`log`, `sin`, `max`, `det`, `arg`, … → `\log`);
+  - curated function names as `\operatorname{…}` (`softmax`, `ReLU`, `Concat`, `MultiHead`,
+    `LayerNorm`, `Attention`, `KL`, …; `argmax`/`argmin` as `\operatorname*{arg\,max}`) and
+    curated quantity names as `\mathrm{…}` (`Loss`, `Precision`, `BLEU`, `ELBO`, `otherwise`, …);
+  - a capitalised word of four letters or more with a lowercase vowel (`Revenue`, `Income`;
+    not `PDP`, `ABC`, `Bx`);
+  - words a writer set apart with spaces, as one `\text{…}` with the spaces kept (L-3:
+    `Net Income`, `tokens per second`, `Learning Rate`), when each has two letters or more and
+    a vowel and one is capitalised or four lowercase letters or more (`dx dy`, `a b c` are not).
+  Never inside a sub- or superscript, never an all-lowercase run of two to four letters, and
+  never what a command takes as text or a name. In doubt it stays italic: italic is never wrong
+  the way a roman product is. The model is also asked to write words as `\text{…}` and names as
+  `\operatorname{…}` (`openai::INSTRUCTIONS`), which no rule can guess. The verifier's corpus is
+  an answer of its own (`folio-core/src/ai/corpus/verify5.md`, mock `#verify5`): unit tests
+  hold its 15 italic cases unchanged and every display typeset (22 displays, 19 inline).
+- **A copied formula is its TeX (M-2).** `md::plain` writes inline math as `$…$` and a display
+  as a `$$` block, the TeX as written: no plain reading survives a matrix, `aligned` or `cases`.
+  `math::tex` (the screen-reader reading) now consumes `\begin{…}`/`\end{…}` and reads `&` as a
+  space, but it no longer feeds the clipboard. check-copy copies a matrix, an aligned block,
+  cases, a link and a `<br>`.
+- **A dollar sign is marked as one.** Every `$` that isn't a formula's is written `\$` plus a word
+  joiner (`math::DOLLAR`; two as `DOLLARS`). The view hands a selection back as source where it
+  copies a block whole and as shown, escapes gone, where it rebuilds part of one; the joiner
+  survives both, and `md::plain` escapes the dollar it follows, so "a price of $5, and $x$"
+  never pairs the price with the formula. The joiner also keeps `$$` in prose on one line (N-6).
+- **Two answers copy a blank line apart, with the question between (L-2).** Copy reads each
+  turn's views in order, question then answer, and joins what each holds with a blank line. The
+  question is a TextView of its own (its marks escaped, medium weight), so the window's selection
+  runs through it in paint order with the answers; a `SelectableText` took a fixed order and was
+  never between two answers.
+- **The title keeps its room (L-1).** The toolbar's centring pad is a spacer that gives way
+  first (`flex_shrink` 1000), and it counts the Ask button only when the button shows. With no
+  provider and Ask open, a 600 pt window reads "paper.pdf".
+- **A display copies alone; a drag in a table stays in its cell (L-4).** The kit copies a
+  display only between text it selected. Folio notes where each display was painted and where
+  a drag over the thread went (`texmath`): a display the drag sweeps is tinted as selected and
+  copied as its `$$` block, first if the drag starts in it, last if it ends in it. A drag that
+  starts in a table cell is confined to that cell by the kit, by design (`confine_to_cell`);
+  a drag that starts above a table copies it whole, with tabs. Known, not changed.
+- **Layouts are a choice (N-1).** Two Pages and Two Pages with Cover set the spread; pressed
+  again they stay. Keys follow Preview: ⌘3 Two Pages, ⌘4 Two Pages with Cover, ⌘5 One Page,
+  and the menu lists One Page last to match. This replaces CLEAN4's L-6 order.
+- **One name (N-2).** The notice reads "Two pages with cover", as the menu.
+- **The passage's × sits by its page (N-3).** It closes up beside "p. 5" in the quote's label
+  row, smaller, instead of under the header's × in the same column.
+- **A display shrinks only to the text's size (N-4).** `LEAST_FIT` is 0.87 (was 0.7): past that
+  a wide display keeps a readable size and scrolls sideways with its fade.
+- **Each table wraps as its own cells need (N-5).** Cells never wrap in the view (nowrap is the
+  kit's view-wide style); Folio breaks a cell longer than 48 characters into lines of about 40
+  with a marked `<br>` (`tables::WRAP`), never inside a formula, code or a link. A sentence
+  table wraps; a wide table of short values stays one line a row and scrolls. A copy reads the
+  marked break as the space it replaced.
+- **`From $$20 to $$30.` stays prose (N-6).** A `$$` followed by a digit is a price, not a
+  display's end (Pandoc's rule), on a line or at a line's start; `$$2^n$$` is still a display.
+- **Links keep their address; tags go (N-7).** A copied link is its words and, unless it is a
+  citation or its words are the address, ` (url)`. `<br>` copies as a line break; any other tag
+  is dropped. GPUI's clipboard carries plain text only, so there is no rich text to add.
+- **A mismatched table is repaired (N-8).** A delimiter row with more cells than its header gets
+  empty header cells; one with fewer is padded. Quotes, list indents and code fences are
+  respected (`tables::repair`).
+- **Shots:** `docs/shots/clean6/before/` (e655670 plus the `askscroll` dev step) and
+  `docs/shots/clean6/after/` (`script/shots clean6`). `askscroll` redraws the cached thread
+  view; without it a scroll set from a dev step showed only when something else redrew.

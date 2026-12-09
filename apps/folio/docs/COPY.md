@@ -204,3 +204,22 @@ Screens before and after: `docs/shots/clean4/before/`, `docs/shots/clean4/after/
 
 Screens before and after: `docs/shots/clean5/before/`, `docs/shots/clean5/after/`
 (`script/shots clean5`); the icon beside Flint's: `docs/shots/clean5/n3-icon-before-after-flint.png`.
+
+## Clean-up round 6 (VERIFY-CLEAN5)
+
+| Where | Before | After |
+|---|---|---|
+| View menu, toolbar's layout menu | One Page ⌘3, Two Pages ⌘4, Two Pages with Cover ⌘5 | Two Pages ⌘3, Two Pages with Cover ⌘4, One Page ⌘5 (last) |
+| Notice on switching layout | "Two pages with a cover" | "Two pages with cover" |
+| Ask, the passage's quote before the first question | × under the header's ×, alone on its row | × beside "p. 5", smaller |
+| Ask answer, copied formula | its reading (`beginpmatrix a b c d endpmatrix`) | its TeX: `$…$` inline, a `$$` block for a display |
+| Ask answer, copied link | its words | its words and ` (url)`; a citation stays "p. 5" |
+| Ask answer, copied `<br>` | `<br>` | a line break |
+| Ask, copied over two answers | run together | a blank line apart, with the question between if selected |
+| Ask answer, `abc`, `nRT`, `R_{abcd}` | roman | italic, as TeX sets them |
+| Ask answer, `Net Income = Revenue - Total Expenses` | raw `$$ … $$` | typeset, words upright, spaces kept |
+| Ask answer, `From $$20 to $$30.` | a display "20 to" | the sentence, as written |
+| Toolbar, no provider, Ask open, narrow window | "p…" | "paper.pdf" |
+
+Screens before and after: `docs/shots/clean6/before/`, `docs/shots/clean6/after/`
+(`script/shots clean6`).
