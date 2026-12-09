@@ -1053,3 +1053,50 @@ Ask panel's width is dragged at its left edge (300–760 pt) and remembered, lik
 - **Answer text follows Folio's look (L-3).** Folio installs its own text-view defaults (ink,
   muted ink, accent links, dark or light) so a citation in a dark answer is the accent, not a
   colour derived from the text.
+
+## VERIFY-CLEAN2 fixes
+
+- **Inline formulas sit on the text's baseline to the device pixel (B-1).** GPUI rounds a
+  glyph's baseline to the device row `round_half_toward_zero(y · scale)`, but an `svg()`
+  element's box separately (snapped corners, a rasterised height truncated from the width's
+  aspect, then centred), so each formula landed up to a device pixel off, depending on its own
+  height. Two changes put them on one rule:
+  - the baseline handed to the line is a whole number of device pixels down the formula's box
+    (`round(height · size · scale) / scale`). Layout puts the box's top on the device grid, so
+    every formula's baseline is the line's own row;
+  - the picture is painted by hand (`texmath::inline_picture`), not by an `svg()` element: at
+    paint it knows the scale, so it pads the SVG's viewBox (`inline_svg`) to whole device
+    pixels across, the baseline on a pixel edge, a quarter pixel spare below so the truncated
+    height stays whole, and paints that at the baseline row the text uses. Nothing is stretched
+    and nothing is rounded twice.
+  `script/check-baseline` measures it on screen, at 1× and 2×: for x, σ, n, H, ℝ, 1, x̂, x², α, ∞
+  (and π, a, e, −1) it finds the bottom edge of the formula's ink and of the text beside it in
+  an `xwd` grab, and fails on any offset. Before the fix the same check failed by a row at 2×.
+- **A stray `$$` can't swallow an answer (M-1).** A display that spans lines opens only with
+  `$$` or `\[` at the start of a line (as the view's own parser requires), closes on a later
+  line, and never crosses a blank line; one never closed is text, as written. `$x$$y$` is two
+  formulas. While an answer streams, only the line still arriving waits for an unclosed `$$`,
+  `\[` or `\(`; a test renders every prefix of a streamed answer and checks nothing before the
+  current line is ever held back.
+- **Tables are on the panel (M-2):** clear cells with a hairline frame and the code fill on the
+  header, in every look (the kit's light surface showed through in dark and night); a table
+  wider than the panel scrolls sideways.
+- **The panel asked for last wins a narrow window (M-3).** When the window can't hold the side
+  panel and Ask, the one the reader asked for last shows and the other steps aside, as Preview
+  gives its sidebar the room; it comes back when the window grows or its button is pressed. A
+  toolbar button is lit only while its panel shows, so no button lights up with nothing to show.
+- **A wide inline formula stays reachable (M-4):** shrunk to fit the column (less a space, so
+  the words after it don't start the next line with one), down to 70%; past that it sits in a
+  column-wide strip that scrolls sideways, its cut edge fading, as a display does.
+- **Title Case for buttons and menu items (L-1, L-2):** see COPY.md, round 3. One name for the
+  Ask action: "Ask".
+- **A rate limit's wait is counted down (L-3)**, a second at a time, and Try Again is pressable
+  once it's over; then the line goes. Retrying on its own was rejected: the reader chose when to
+  ask, and may have moved on.
+- **The model menu's lit row is a Mac menu's (L-4):** inset with rounded ends, filled with the
+  accent, white text and check. The pointer moves the same highlight the arrows do, so there's
+  never a second, fainter one.
+- **Nits:** the context menu's width comment sits on its line again (N-1); `painted` just
+  inserts (N-2); after "Got It", Settings opens again if the sign-in began there (N-3); the key
+  row says "API key …0000" (N-4); with no way to ask yet, the passage's quote shows above the
+  connect card (N-5).

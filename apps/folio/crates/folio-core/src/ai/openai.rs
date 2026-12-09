@@ -276,7 +276,8 @@ impl AskError {
     pub fn detail(&self) -> String {
         let wait = |s: &Option<u64>| match s {
             Some(s) if *s > 0 => format!("Try again in {}.", if *s < 90 { format!("{s} seconds") } else { format!("{} minutes", s.div_ceil(60)) }),
-            _ => "Try again in a moment.".to_string(),
+            // No wait given: the card's Try Again says it
+            _ => String::new(),
         };
         match self {
             AskError::NoKey => "Add an OpenAI API key in Settings.".into(),
@@ -293,10 +294,10 @@ impl AskError {
             AskError::Incomplete(r) => format!("OpenAI stopped it ({r})."),
             AskError::ContextTooLong => "Start a new thread, or ask about a shorter passage.".into(),
             AskError::TooSlow { secs, overall: true, .. } => {
-                format!("It was still going after {}, so Folio stopped it. Try again, or ask something narrower.", span(*secs))
+                format!("It was still going after {}, so Folio stopped it. Ask something narrower.", span(*secs))
             }
-            AskError::TooSlow { secs, started: false, .. } => format!("OpenAI sent nothing for {}. Try again.", span(*secs)),
-            AskError::TooSlow { secs, .. } => format!("OpenAI stopped sending for {}. What came is kept; try again for the rest.", span(*secs)),
+            AskError::TooSlow { secs, started: false, .. } => format!("OpenAI sent nothing for {}.", span(*secs)),
+            AskError::TooSlow { secs, .. } => format!("OpenAI stopped sending for {}. What came is kept.", span(*secs)),
             AskError::LongAnswer => "Folio kept its first part and stopped it there. Ask something narrower for the rest.".into(),
             AskError::Locked => "Folio keeps the OpenAI key in it. Unlock it to ask.".into(),
             AskError::NotAllowed(why) => why.clone(),
@@ -484,7 +485,7 @@ mod tests {
         let overall = AskError::TooSlow { secs: 60, started: true, overall: true }.detail();
         assert!(overall.starts_with("It was still going after 1 minute,"), "{overall}");
         let short = AskError::TooSlow { secs: 1, started: false, overall: false }.detail();
-        assert_eq!(short, "OpenAI sent nothing for 1 second. Try again.");
+        assert_eq!(short, "OpenAI sent nothing for 1 second.");
     }
 
     fn turn(q: &str, a: &str, ctx: bool) -> Turn {

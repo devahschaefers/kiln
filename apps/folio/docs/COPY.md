@@ -133,3 +133,38 @@ repeats what is on screen.
 | Start-up, store unusable | "Folio can't remember documents this time: where you were and bookmarks won't be kept." | "Folio can't keep your place or bookmarks this time." |
 | Ask answer, unreadable formula | the TeX as plain text, `$` signs and all | the TeX exactly as written, in a code span |
 
+
+## Clean-up round 3 (VERIFY-CLEAN2)
+
+One convention for every button, menu item and toolbar tooltip: **Title Case**, as macOS uses
+(articles, coordinating conjunctions and prepositions of four letters or fewer stay lower case:
+"Continue with ChatGPT", "Remove from Recents"). "…" only where a window, a sheet or the browser
+follows. Labels, headings and sentences stay in sentence case ("Dim pages at night"). Round 2's
+"sentence case" for buttons is replaced. OpenAI's required words are kept, only their case
+changes. One name for the Ask action: "Ask", on the pill, in the text menu, in the menu bar and
+in the toolbar tooltip.
+
+| Where | Before | After |
+|---|---|---|
+| Ask error, plan limit; Settings account row; welcome | "Manage usage" | "Manage Usage" |
+| Ask error, plan limit; Ask panel, signed out | "Use an API key" | "Use an API Key…" (it opens Settings) |
+| Ask error, signed out; Ask panel, lapsed | "Ask with your API key" | "Ask with Your API Key" |
+| Welcome | "Got it" | "Got It" |
+| Text menu | "Ask about This…" / "Ask…" | "Ask" |
+| Menu bar (Edit) | "Ask About Selection" | "Ask" |
+| Ask header tooltip | "New thread" | "New Thread" |
+| Ask passage chip tooltip | "Ask without this passage" | "Ask Without This Passage" |
+| Toolbar tooltips | "Zoom out", "Zoom in", "Go to page", "Actual size", "Night mode", "Fit width", "Fit page", "Reading mode" | "Zoom Out", "Zoom In", "Go to Page", "Actual Size", "Night Mode", "Fit Width", "Fit Page", "Reading Mode" (as their menu items) |
+| Bookmarks tooltip | "Remove bookmark" | "Remove Bookmark" |
+| Start screen tooltip | "Remove from recents" | "Remove from Recents" |
+| Settings → Ask AI, key connected | "…0000" | "API key …0000" (the number muted) |
+| Ask error, rate limit | "Try again in 12 seconds." (fixed) and a pressable Try Again | the wait counted down live, Try Again pressable once it's over, then the line goes |
+| Ask error, busy or rate limit with no wait given | "Try again in a moment." | (none: the Try Again button says it) |
+| Ask error, nothing sent | "OpenAI sent nothing for 2 minutes. Try again." | "OpenAI sent nothing for 2 minutes." |
+| Ask error, stopped sending | "… What came is kept; try again for the rest." | "… What came is kept." |
+| Ask error, too slow overall | "… so Folio stopped it. Try again, or ask something narrower." | "… so Folio stopped it. Ask something narrower." |
+| Ask answer, a stray `$$` | the rest of the answer in one code span | the `$$` as written, the rest as it was |
+| Ask panel, not set up, with a selection | the connect card alone | the passage's quote above the connect card |
+
+Screens before and after: `docs/shots/clean3/before/`, `docs/shots/clean3/after/`
+(`script/shots clean3`).

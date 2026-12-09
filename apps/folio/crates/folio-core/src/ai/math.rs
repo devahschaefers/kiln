@@ -156,6 +156,20 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
     let b = line.as_bytes();
     let mut i = 0;
     let mut code = false;
+    // Where the last inline formula ended in `out`: one right after it joins it (`$x$$y$` is
+    // `$x y$`, as TeX sets it), since the view would read the `$$` between them as a display
+    let mut joined = usize::MAX;
+    let mut inline = |body: &str, out: &mut String| {
+        if out.len() == joined && out.ends_with('$') {
+            out.pop();
+            out.push(' ');
+            out.push_str(&body.trim().replace('\n', " "));
+            out.push('$');
+        } else {
+            inline(body, out);
+        }
+        joined = out.len();
+    };
     while i < line.len() {
         let c = b[i];
         if c == b'`' {
@@ -472,7 +486,7 @@ mod tests {
     #[test]
     fn stray_dollars_never_swallow_the_answer() {
         let md = "One: adjacent $x$$y$ here.\n\nTwo: a cite after it [p. 5](folio://page/5).\n\nThree: a price of $5, and $x$ after it.\n\nFour: an unclosed \\[ bracket and \\( paren in prose.\n\nFive: a lone $$ in prose, then a cite [p. 5](folio://page/5).";
-        let want = "One: adjacent $x$$y$ here.\n\nTwo: a cite after it [p. 5](folio://page/5).\n\nThree: a price of \\$5, and $x$ after it.\n\nFour: an unclosed \\[ bracket and \\( paren in prose.\n\nFive: a lone \\$\\$ in prose, then a cite [p. 5](folio://page/5).";
+        let want = "One: adjacent $x y$ here.\n\nTwo: a cite after it [p. 5](folio://page/5).\n\nThree: a price of \\$5, and $x$ after it.\n\nFour: an unclosed \\[ bracket and \\( paren in prose.\n\nFive: a lone \\$\\$ in prose, then a cite [p. 5](folio://page/5).";
         assert_eq!(render(md, false), want);
         // The same, at every point while it streams: what is shown is always the start of the
         // whole, never more held back than the line still arriving
@@ -491,7 +505,9 @@ mod tests {
         // An unclosed \[ at a line's start, then prose
         assert_eq!(render("\\[ x\n\nprose [p. 2](folio://page/2)", false), "\\[ x\n\nprose [p. 2](folio://page/2)");
         // A real display, closed, still works after all that
-        assert_eq!(render("$x$$y$\n$$\nE\n$$\n", false), "$x$$y$\n\n$$\nE\n$$\n\n");
+        assert_eq!(render("$x$$y$\n$$\nE\n$$\n", false), "$x y$\n\n$$\nE\n$$\n\n");
+        // Adjacent only: a space between keeps them two
+        assert_eq!(render("$x$ $y$", false), "$x$ $y$");
     }
 
     #[test]

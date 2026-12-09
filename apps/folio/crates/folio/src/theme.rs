@@ -112,9 +112,10 @@ fn text_views(cx: &mut gpui_kit::App) {
     block = block.rounded(px(6.));
     // Tables sit on the panel, not on the kit's own (light) surface: in the dark looks their
     // cells were white under light ink (VERIFY-CLEAN2 M-2). A hairline frame and the code fill
-    // on the header row carry them; a table wider than the panel scrolls sideways.
-    let mut table = StyleRefinement::default().rounded(px(6.));
-    table.background = Some(gpui_kit::transparent_black().into());
+    // on the header row carry them; a table wider than the panel scrolls sideways. Square: the
+    // kit covers a scrolling table's rounded corners in its own (light) surface colour, which
+    // showed as white specks in the dark looks.
+    let mut table = StyleRefinement { background: Some(gpui_kit::transparent_black().into()), ..Default::default() };
     table.overflow.x = Some(gpui_kit::Overflow::Scroll);
     let style = TextViewStyle::default()
         .with_foreground(ink())
