@@ -361,7 +361,7 @@ mod tests {
         // No break inside a formula, code or a link
         let cell = "$a + b + c + d + e + f + g + h + i + j + k + l + m$ and `x y z w v u t s r q p o n m l k`";
         for b in super::breaks(cell) {
-            assert!(cell[..b].matches('$').count() % 2 == 0 && cell[..b].matches('`').count() % 2 == 0, "broke at {b}");
+            assert!(cell[..b].matches('$').count().is_multiple_of(2) && cell[..b].matches('`').count().is_multiple_of(2), "broke at {b}");
         }
     }
 

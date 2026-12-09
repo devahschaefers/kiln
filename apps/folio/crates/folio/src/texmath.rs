@@ -206,6 +206,83 @@ fn paint_mark(tex: &str, display: bool) -> impl IntoElement {
     canvas(|_, _, _| {}, move |_, _, _, _| painted(key)).absolute().top_0().left_0().size_full()
 }
 
+/// A drag over the answers: where it was pressed, where the pointer is now (window px), and
+/// whether the button is still down
+type Drag = (Point<Pixels>, Point<Pixels>, bool);
+
+thread_local! {
+    /// The displays as last painted: where (window px) and their TeX
+    static DISPLAYS: std::cell::RefCell<Vec<(Bounds<Pixels>, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The drag over the answers, if any
+    static DRAG: std::cell::Cell<Option<Drag>> = const { std::cell::Cell::new(None) };
+}
+
+/// The answers are being drawn again: the displays painted from now on are the ones on screen
+pub fn forget_displays() {
+    DISPLAYS.with_borrow_mut(Vec::clear);
+}
+
+/// The pointer went down over the answers (a new drag, or a click)
+pub fn drag_press(at: Point<Pixels>) {
+    DRAG.set(Some((at, at, true)));
+}
+
+/// The pointer moved (`down`: with the button held) or came up
+pub fn drag_to(at: Point<Pixels>, down: bool) {
+    if let Some((from, _, true)) = DRAG.get() {
+        DRAG.set(Some((from, at, down)));
+    }
+}
+
+/// The rows the drag swept over (window px, top and bottom), once it has moved enough to be one
+fn drag_span() -> Option<(Pixels, Pixels)> {
+    let (a, b, _) = DRAG.get()?;
+    let moved = (f32::from(a.x - b.x)).hypot(f32::from(a.y - b.y)) > 3.;
+    moved.then(|| (a.y.min(b.y), a.y.max(b.y)))
+}
+
+/// Whether a display painted at `b` lies in the drag
+fn swept(b: Bounds<Pixels>) -> bool {
+    drag_span().is_some_and(|(top, bottom)| b.bottom() > top && b.top() < bottom)
+}
+
+/// The displays the last drag swept over, top to bottom, as their TeX, and whether each holds the
+/// drag's top end (the selection starts in it) (VERIFY-CLEAN5 L-4: the view's own copy leaves out
+/// a display the selection starts or ends in, and a drag over a display alone copies nothing)
+pub fn swept_displays() -> Vec<(String, bool)> {
+    let Some((top, _)) = drag_span() else { return Vec::new() };
+    let mut out: Vec<(Pixels, String, bool)> =
+        DISPLAYS.with_borrow(|d| d.iter().filter(|(b, _)| swept(*b)).map(|(b, t)| (b.top(), t.clone(), b.top() <= top)).collect());
+    out.sort_by(|a, b| f32::from(a.0).total_cmp(&f32::from(b.0)));
+    out.dedup_by(|a, b| a.1 == b.1);
+    out.into_iter().map(|(_, t, first)| (t, first)).collect()
+}
+
+/// The displays as last painted (window px) and their TeX, for the dev steps
+pub fn displays_painted() -> Vec<(Bounds<Pixels>, String)> {
+    DISPLAYS.with_borrow(Clone::clone)
+}
+
+/// A display's own canvas: notes where it is painted and, when a drag sweeps over it, tints it
+/// as selected text is tinted (the view draws no selection over a picture)
+fn display_selection(tex: &str) -> impl IntoElement {
+    let tex = tex.to_string();
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            DISPLAYS.with_borrow_mut(|d| d.push((bounds, tex.clone())));
+            let live = DRAG.get().is_some_and(|d| d.2) || gpui_kit::base::TextSelection::has_selection(window, cx);
+            if live && swept(bounds) {
+                window.paint_quad(fill(bounds, crate::theme::alpha(crate::theme::accent(), 0.22)));
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// How wide the answers' column is now (px), so a display can fit itself to it
 static COLUMN: AtomicU32 = AtomicU32::new(0);
 
@@ -384,6 +461,7 @@ impl MarkdownPlugin for DisplayMath {
                 div()
                     .relative()
                     .flex_none()
+                    .child(display_selection(&f.tex))
                     .child(svg().flex_none().path(path).w(px(width * size)).h(px((height + depth) * size)).text_color(color))
                     .child(paint_mark(&f.tex, true))
                     .into_any_element()

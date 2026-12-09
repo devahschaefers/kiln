@@ -69,7 +69,8 @@
 //! - `askwait[:<s>]`        wait for the answer to finish, then write the thread's state
 //!   (`kind: "ask"`); `askstream[:<s>]` wait for its first words; `askstate` write it now;
 //!   `retrystate` write Try Again as last painted (`kind: "retry"`: label, window px);
-//!   `answerbox` write where the last answer was painted (`kind: "answerbox"`, window points)
+//!   `answerbox` write where the last answer was painted (`kind: "answerbox"`, window points);
+//!   `displaybox` where each display formula was (`kind: "displaybox"`)
 //! - `askcopy`              copy the last answer (as its Copy button; to `FOLIO_COPY_OUT`)
 //! - `cite[:<n>]`           follow the nth citation in the last answer
 //! - `pill`                 write whether the Ask pill shows (`kind: "pill"`)
@@ -778,6 +779,14 @@ impl FolioApp {
                             ),
                             None => "{\"kind\":\"answerbox\",\"x\":null}".into(),
                         })
+                    }),
+                    // Where each display formula was last painted (window points)
+                    "displaybox" => this.update(cx, |_, _| {
+                        let boxes: Vec<String> = crate::texmath::displays_painted()
+                            .iter()
+                            .map(|(b, tex)| format!("{{\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"tex\":{:?}}}", f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height), tex))
+                            .collect();
+                        bench_line(format!("{{\"kind\":\"displaybox\",\"boxes\":[{}]}}", boxes.join(",")));
                     }),
                     "retrystate" => this.update(cx, |this, _| {
                         let seen = this.ai.retry_painted.borrow().clone();
