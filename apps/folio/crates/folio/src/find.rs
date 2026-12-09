@@ -450,11 +450,11 @@ impl FolioApp {
                     .child(status),
             )
             .child(div().w(px(1.)).h(zpx(18.)).mx(zpx(4.)).bg(theme::hairline()))
-            .child(toggle("find-case", "icons/case-sensitive.svg", f.case, "Match case").on_click(cx.listener(|this, _, _, cx| {
+            .child(toggle("find-case", "icons/case-sensitive.svg", f.case, "Match Case").on_click(cx.listener(|this, _, _, cx| {
                 let on = this.find.as_ref().is_some_and(|f| !f.case);
                 this.set_find_option(Some(on), None, cx);
             })))
-            .child(toggle("find-word", "icons/folio/whole-word.svg", f.word, "Whole words").on_click(cx.listener(|this, _, _, cx| {
+            .child(toggle("find-word", "icons/folio/whole-word.svg", f.word, "Whole Words").on_click(cx.listener(|this, _, _, cx| {
                 let on = this.find.as_ref().is_some_and(|f| !f.word);
                 this.set_find_option(None, Some(on), cx);
             })))
