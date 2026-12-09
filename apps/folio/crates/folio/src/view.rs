@@ -66,7 +66,7 @@ impl FolioApp {
             match spread {
                 Spread::Single => "One page",
                 Spread::Two => "Two pages",
-                Spread::Cover => "Two pages with a cover",
+                Spread::Cover => "Two pages with cover",
             },
             cx,
         );
@@ -262,13 +262,7 @@ impl FolioApp {
             )
             .child(PopoverDivider::new())
             .child(
-                item("view-one", "icons/folio/one-up.svg", "One Page", spread == Spread::Single, keys("⌘3", "Ctrl+3")).on_click(cx.listener(|this, _, _, cx| {
-                    this.view_menu = None;
-                    this.set_spread(Spread::Single, cx);
-                })),
-            )
-            .child(
-                item("view-two", "icons/folio/spread.svg", "Two Pages", spread == Spread::Two, keys("⌘4", "Ctrl+4")).on_click(cx.listener(
+                item("view-two", "icons/folio/spread.svg", "Two Pages", spread == Spread::Two, keys("⌘3", "Ctrl+3")).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.view_menu = None;
                         this.set_spread(Spread::Two, cx);
@@ -276,12 +270,18 @@ impl FolioApp {
                 )),
             )
             .child(
-                item("view-cover", "icons/folio/cover.svg", "Two Pages with Cover", spread == Spread::Cover, keys("⌘5", "Ctrl+5")).on_click(
+                item("view-cover", "icons/folio/cover.svg", "Two Pages with Cover", spread == Spread::Cover, keys("⌘4", "Ctrl+4")).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.view_menu = None;
                         this.set_spread(Spread::Cover, cx);
                     }),
                 ),
+            )
+            .child(
+                item("view-one", "icons/folio/one-up.svg", "One Page", spread == Spread::Single, keys("⌘5", "Ctrl+5")).on_click(cx.listener(|this, _, _, cx| {
+                    this.view_menu = None;
+                    this.set_spread(Spread::Single, cx);
+                })),
             )
             .child(PopoverDivider::new())
             .child(

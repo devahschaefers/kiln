@@ -180,10 +180,11 @@ fn bindings() -> Vec<KeyBinding> {
         binding("secondary-enter", AskAI, d),
         binding("secondary-1", ContinuousScroll, k),
         binding("secondary-2", PageByPage, k),
-        // The page layouts in their menu's order (VERIFY-CLEAN4 L-6)
-        binding("secondary-3", OnePage, k),
-        binding("secondary-4", TwoPages, k),
-        binding("secondary-5", TwoPagesCover, k),
+        // The page layouts in their menu's order (VERIFY-CLEAN4 L-6), Two Pages on ⌘3 as in
+        // Preview (VERIFY-CLEAN5 N-1)
+        binding("secondary-3", TwoPages, k),
+        binding("secondary-4", TwoPagesCover, k),
+        binding("secondary-5", OnePage, k),
         binding("secondary-l", RotateLeft, k),
         binding("secondary-r", RotateRight, k),
         binding("secondary-shift-f", Presentation, k),
@@ -291,9 +292,9 @@ pub fn menus(recent: &[String]) -> Vec<Menu> {
             MenuItem::action("Continuous Scroll", ContinuousScroll),
             MenuItem::action("Page by Page", PageByPage),
             MenuItem::separator(),
-            MenuItem::action("One Page", OnePage),
             MenuItem::action("Two Pages", TwoPages),
             MenuItem::action("Two Pages with Cover", TwoPagesCover),
+            MenuItem::action("One Page", OnePage),
             MenuItem::separator(),
             MenuItem::action("Rotate Left", RotateLeft),
             MenuItem::action("Rotate Right", RotateRight),
@@ -1327,7 +1328,10 @@ impl FolioApp {
         const TITLE_W: f32 = 420.;
         // The groups' widths (as laid out below), to centre the title on the window
         let left_w = if cfg!(target_os = "macos") { 78. } else { 12. } + 66.;
-        let ask_w = if self.ai_provider().is_some() { 43. } else { 0. };
+        // The Ask button, whenever it shows (VERIFY-CLEAN5 L-1: counted only with a provider, it
+        // left the title 43 pt short with Ask open and none)
+        let ask_shown = self.ai_provider().is_some() || self.ai.panel.open;
+        let ask_w = if ask_shown { 43. } else { 0. };
         let full_right = 400. + ask_w;
         let compact = win_w < left_w + full_right + 150.;
         let right_w = if compact { 263. + ask_w } else { full_right };
@@ -1385,18 +1389,22 @@ impl FolioApp {
                     ),
             );
         let Some(v) = self.viewer.as_ref() else { return bar };
-        // The title, centred on the window where there's room
+        // The title, centred on the window where there's room. The centring is a spacer that
+        // gives way long before the title does, so an estimate a little off costs the centring,
+        // never the name
+        let mut spacer = div().flex_none().w(zpx(pad)).min_w_0();
+        spacer.style().flex_shrink = Some(1000.);
         bar = bar.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .px(zpx(8.))
-                .pl(zpx(pad + 8.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .when(room < 70., |d| d.invisible())
+                .child(spacer)
                 .child(
                     div()
                         .id("doc-title")
@@ -1543,7 +1551,7 @@ impl FolioApp {
                 // Ask AI shows here once it's set up (hidden unless wanted), and while its panel is
                 // open: a connect card that steps aside for the sidebar in a narrow window comes
                 // back from here (VERIFY-CLEAN4 N-6)
-                .when(self.ai_provider().is_some() || self.ai.panel.open, |d| {
+                .when(ask_shown, |d| {
                     d.child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mx(zpx(6.))).child(
                         toggle("ask", "icons/folio/sparkles.svg", self.ai.panel.open && !self.ai.panel.squeezed)
                             .tooltip(kiln_ui::tooltip(tip("Ask", "⌘↩", "Ctrl+Enter")))
@@ -2511,14 +2519,10 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &ContinuousScroll, _, cx| this.set_paged(false, cx)))
             .on_action(cx.listener(|this, _: &PageByPage, _, cx| this.set_paged(true, cx)))
             .on_action(cx.listener(|this, _: &OnePage, _, cx| this.set_spread(folio_core::layout::Spread::Single, cx)))
-            .on_action(cx.listener(|this, _: &TwoPages, _, cx| {
-                let two = this.viewer.as_ref().is_some_and(|v| v.layout.spread() == folio_core::layout::Spread::Two);
-                this.set_spread(if two { folio_core::layout::Spread::Single } else { folio_core::layout::Spread::Two }, cx)
-            }))
-            .on_action(cx.listener(|this, _: &TwoPagesCover, _, cx| {
-                let cover = this.viewer.as_ref().is_some_and(|v| v.layout.spread() == folio_core::layout::Spread::Cover);
-                this.set_spread(if cover { folio_core::layout::Spread::Single } else { folio_core::layout::Spread::Cover }, cx)
-            }))
+            // A choice, as the menu's check marks say: choosing the layout in use keeps it
+            // (VERIFY-CLEAN5 N-1)
+            .on_action(cx.listener(|this, _: &TwoPages, _, cx| this.set_spread(folio_core::layout::Spread::Two, cx)))
+            .on_action(cx.listener(|this, _: &TwoPagesCover, _, cx| this.set_spread(folio_core::layout::Spread::Cover, cx)))
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &Presentation, window, cx| this.toggle_present(window, cx)))

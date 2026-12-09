@@ -1396,28 +1396,26 @@ impl FolioApp {
     /// The passage the first question will be about, as its quote will show, with the button
     /// that asks without it
     fn pending_quote(&self, c: &Passage, cx: &mut Context<Self>) -> Div {
-        // The button sits on the page label's line, clear of the text, so the quote is laid out
-        // exactly as the asked question's will be
-        div().relative().child(quote(c)).child(
-            div()
-                .id("ask-unpin")
-                .absolute()
-                .top(zpx(-2.))
-                .right_0()
-                .size(zpx(18.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(zpx(4.))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover_bg()))
-                .tooltip(kiln_ui::tooltip("Ask Without This Passage"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.ai.panel.pending = None;
-                    cx.notify();
-                }))
-                .child(svg().flex_none().path("icons/folio/x.svg").size(zpx(11.)).text_color(theme::ink_subtle())),
-        )
+        // The × sits beside the page label, on its line, so the quote is laid out exactly as the
+        // asked question's will be, and away from the header's × above it, which closes the panel
+        // (VERIFY-CLEAN5 N-3: the two were stacked in one column)
+        let unpin = div()
+            .id("ask-unpin")
+            .size(zpx(16.))
+            .my(zpx(-2.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(zpx(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::hover_bg()))
+            .tooltip(kiln_ui::tooltip("Ask Without This Passage"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.ai.panel.pending = None;
+                cx.notify();
+            }))
+            .child(svg().flex_none().path("icons/folio/x.svg").size(zpx(9.)).text_color(theme::ink_subtle()));
+        quote_with(c, Some(unpin.into_any_element()))
     }
 
     /// The model switcher's focus handles (its button's, its menu's), made once
@@ -1983,6 +1981,11 @@ impl FolioApp {
 }
 
 fn quote(c: &Passage) -> Div {
+    quote_with(c, None)
+}
+
+/// The passage's quote, with something beside its page label
+fn quote_with(c: &Passage, beside: Option<AnyElement>) -> Div {
     div()
         .pl(zpx(10.))
         .border_l_2()
@@ -1990,7 +1993,17 @@ fn quote(c: &Passage) -> Div {
         .flex()
         .flex_col()
         .gap(zpx(2.))
-        .child(div().text_size(zpx(11.)).font_weight(FontWeight::MEDIUM).text_color(theme::ink_subtle()).child(pages_label(c.pages)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(3.))
+                .text_size(zpx(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::ink_subtle())
+                .child(pages_label(c.pages))
+                .children(beside),
+        )
         .child(
             div()
                 .text_size(zpx(12.5))
