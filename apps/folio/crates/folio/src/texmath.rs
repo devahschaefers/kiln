@@ -218,11 +218,18 @@ fn column() -> Option<f32> {
     (w > 1.).then_some(w)
 }
 
-/// A display `natural` px wide in a column `column` px wide: the scale it is drawn at (it
-/// shrinks to fit, down to 70%), and whether it still overflows (then it scrolls, with a fade)
+/// The least a formula wider than its column shrinks to: about the text's own size (a display is
+/// drawn at 1.2 em, an inline one at 1.15). Smaller, a formula is hard to read, and its cut edge
+/// with a fade reads well enough (VERIFY-CLEAN5 N-4: GAN's minimax and PPO's L^CLIP came out at
+/// 70% and were hard to read)
+const LEAST_FIT: f32 = 0.87;
+
+/// A formula `natural` px wide in a column `column` px wide: the scale it is drawn at (it
+/// shrinks to fit, down to [`LEAST_FIT`]), and whether it still overflows (then it scrolls,
+/// with a fade)
 pub fn display_fit(natural: f32, column: Option<f32>) -> (f32, bool) {
     let Some(col) = column.filter(|c| natural > *c) else { return (1., false) };
-    let k = (col / natural).max(0.7);
+    let k = (col / natural).max(LEAST_FIT);
     (k, natural * k > col + 0.5)
 }
 
@@ -302,7 +309,7 @@ impl MarkdownPlugin for InlineMath {
         match lookup(&f.tex, f.display, cx)? {
             Slot::Ready { path, width, height, depth } => {
                 // Wider than the column (less a space, so the words after it don't start the
-                // next line with one): shrink, down to 70%; past that, a column-wide strip that
+                // next line with one): shrink, down to about the text's size; past that, a column-wide strip that
                 // scrolls sideways, its cut edge fading (VERIFY-CLEAN2 M-4)
                 let col = column().map(|c| c - font * 0.3);
                 let (k, over) = display_fit(width * size, col);
@@ -370,7 +377,7 @@ impl MarkdownPlugin for DisplayMath {
         let mut overflow = false;
         let body = match slot {
             Some(Slot::Ready { path, width, height, depth }) => {
-                // Wider than the column: shrink to fit (down to 70%), then scroll
+                // Wider than the column: shrink to fit (down to about the text's size), then scroll
                 let (k, over) = display_fit(width * size, column());
                 overflow = over;
                 let size = size * k;

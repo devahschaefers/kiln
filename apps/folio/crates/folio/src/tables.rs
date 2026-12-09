@@ -65,8 +65,9 @@ fn cell_range(md: &str, cell: &Md) -> Option<Range<usize>> {
 }
 
 /// `md` (with its math already in the view's forms) with `EDGE` at the end of every table row
-/// and the start of each header
+/// and the start of each header, and every table's delimiter row matched to its header
 pub fn mark(md: &str) -> String {
+    let md = &repair(md);
     let mut at: Vec<usize> = Vec::new();
     for rows in tables(md) {
         for (r, cells) in rows.iter().enumerate() {
@@ -93,10 +94,84 @@ pub fn mark(md: &str) -> String {
     out
 }
 
+/// `md` with each table's delimiter row given as many cells as its header (VERIFY-CLEAN5 N-8).
+/// GFM requires the two to match, and a table where they don't is shown as its pipes, which only
+/// looks broken. A header shorter than its delimiter row gets empty cells (the rows' extra cells
+/// would be dropped otherwise); a longer one, more `---`.
+pub fn repair(md: &str) -> String {
+    let lines: Vec<&str> = md.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(md.len());
+    let mut fence = false;
+    for (i, line) in lines.iter().enumerate() {
+        let (prefix, body) = split_prefix(line);
+        if body.trim_start().starts_with("```") || body.trim_start().starts_with("~~~") {
+            fence = !fence;
+        }
+        let header = i.checked_sub(1).map(|h| split_prefix(lines[h]));
+        match header {
+            Some((hp, head)) if !fence && hp == prefix && delimiter_row(body) && head.contains('|') && !delimiter_row(head) => {
+                let (h, d) = (cells(head), cells(body));
+                if h < d && h > 0 {
+                    // Pad the header, already written out: put the line back with empty cells
+                    let done = out.len() - lines[i - 1].len();
+                    out.truncate(done);
+                    out.push_str(hp);
+                    let row = head.trim_end_matches(['\n', '\r']).trim_end();
+                    out.push_str(row);
+                    out.push_str(&" |".repeat(d - h + usize::from(!row.ends_with('|'))));
+                    out.push_str(&head[head.trim_end_matches(['\n', '\r']).len()..]);
+                    out.push_str(line);
+                } else if h > d && d > 0 {
+                    out.push_str(prefix);
+                    let row = body.trim_end_matches(['\n', '\r']).trim_end();
+                    out.push_str(row.strip_suffix('|').unwrap_or(row));
+                    out.push_str(&"|---".repeat(h - d));
+                    out.push('|');
+                    out.push_str(&body[body.trim_end_matches(['\n', '\r']).len()..]);
+                } else {
+                    out.push_str(line);
+                }
+            }
+            _ => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// A line's quote markers and indent, and the rest
+fn split_prefix(line: &str) -> (&str, &str) {
+    let n = line.len() - line.trim_start_matches([' ', '\t', '>']).len();
+    line.split_at(n)
+}
+
+/// A GFM delimiter row: cells of dashes, with colons for alignment
+fn delimiter_row(s: &str) -> bool {
+    let t = s.trim();
+    t.contains('-') && t.contains(['|', '-']) && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t')) && (t.contains('|') || t.starts_with('-') && t.contains(':'))
+}
+
+/// How many cells a pipe row has (pipes escaped or in code don't divide)
+fn cells(row: &str) -> usize {
+    let t = row.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let t = t.strip_suffix('|').unwrap_or(t);
+    let (mut n, mut code, mut prev) = (1, false, ' ');
+    for c in t.chars() {
+        match c {
+            '`' => code = !code,
+            '|' if !code && prev != '\\' => n += 1,
+            _ => {}
+        }
+        prev = c;
+    }
+    n
+}
+
 /// Whether every table in `md` holds only short values (then each cell keeps to one line, and a
 /// header longer than its values widens its column rather than wrapping). Tables in quotes and
 /// lists count too (VERIFY-CLEAN4 L-2).
 pub fn short_cells(md: &str) -> bool {
+    let md = &repair(md);
     let all = tables(md);
     !all.is_empty()
         && all.iter().all(|rows| {
@@ -179,6 +254,25 @@ pub fn fade_under(_table: &TableData, window: &mut Window, _cx: &mut App) -> imp
 
 #[cfg(test)]
 mod tests {
+
+    /// VERIFY-CLEAN5 N-8: a delimiter row with more or fewer cells than its header is matched to it
+    #[test]
+    fn a_delimiter_row_is_matched_to_its_header() {
+        use super::repair;
+        assert_eq!(repair("| A | B |\n|---|---|---|\n| 1 | 2 | 3 |\n"), "| A | B | |\n|---|---|---|\n| 1 | 2 | 3 |\n");
+        assert_eq!(repair("| A | B | C |\n|---|---|\n| 1 | 2 | 3 |\n"), "| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |\n");
+        assert_eq!(repair("A | B\n--|--|--\n1 | 2 | 3"), "A | B | |\n--|--|--\n1 | 2 | 3");
+        assert_eq!(repair("> | A |\n> |---|---|\n> | 1 | 2 |\n"), "> | A | |\n> |---|---|\n> | 1 | 2 |\n");
+        // Each is a table to the parser now
+        for md in ["| A | B |\n|---|---|---|\n| 1 | 2 | 3 |\n", "| A | B | C |\n|---|---|\n| 1 | 2 | 3 |\n"] {
+            assert_eq!(super::tables(&repair(md)).len(), 1, "{md}");
+        }
+        // Matched ones, a heading over a rule, and code are left alone
+        for md in ["| A | B |\n|---|---|\n", "Use `a | b`\n---\n", "```\n| A |\n|---|---|\n```\n", "a | b\n\n---\n"] {
+            assert_eq!(repair(md), md);
+        }
+    }
+
     use super::*;
 
     #[test]
