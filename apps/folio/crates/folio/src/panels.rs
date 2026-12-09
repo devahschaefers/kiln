@@ -148,6 +148,10 @@ pub struct Sidebar {
     pub outline_scroll: UniformListScrollHandle,
     /// Its width when open (dragged by its edge, remembered), unzoomed points
     pub panel_w: f32,
+    /// The widest the window allows now, beside the Ask panel (`ask::fit_columns`)
+    pub max_w: f32,
+    /// Open, but hidden this frame: the window is too narrow for it and the pages
+    pub squeezed: bool,
     /// Its edge or a list's scrollbar being dragged
     pub drag: Option<PanelDrag>,
     /// The lists' scrollbars show while scrolling, on hover, while dragged
@@ -205,6 +209,8 @@ impl Default for Sidebar {
             outline: OutlineRows::default(),
             outline_scroll: UniformListScrollHandle::new(),
             panel_w: PANEL_W,
+            max_w: PANEL_MAX,
+            squeezed: false,
             drag: None,
             bar_until: None,
             hover: false,
@@ -224,7 +230,7 @@ fn motion_ms(cx: &App) -> u64 {
 impl Sidebar {
     /// The width now (animating, it eases towards open or shut)
     pub fn width(&mut self, now: Instant, cx: &App) -> f32 {
-        let full = f32::from(zpx(self.panel_w));
+        let full = if self.squeezed { 0. } else { f32::from(zpx(self.panel_w)) };
         let Some((from, to, t0)) = self.anim else { return if self.open { full } else { 0. } };
         let t = (now - t0).as_secs_f32() / Duration::from_millis(motion_ms(cx)).as_secs_f32();
         if t >= 1. {
@@ -348,7 +354,8 @@ impl Sidebar {
     /// A new width from the edge dragged to `x` (window px); None when not dragging the edge
     pub fn drag_edge(&mut self, x: f32, point: f32) -> bool {
         let Some(PanelDrag::Edge { x0, w0 }) = self.drag else { return false };
-        self.panel_w = (w0 + (x - x0) / point.max(0.1)).clamp(PANEL_MIN, PANEL_MAX).round();
+        let max = self.max_w.clamp(PANEL_MIN, PANEL_MAX);
+        self.panel_w = (w0 + (x - x0) / point.max(0.1)).clamp(PANEL_MIN, max).round();
         self.last_page = None;
         true
     }
@@ -951,6 +958,10 @@ mod tests {
         assert_eq!(s.panel_w, PANEL_MAX);
         s.drag_edge(-5000., 1.);
         assert_eq!(s.panel_w, PANEL_MIN);
+        // A narrow window allows less (VERIFY-CLEAN B-2)
+        s.max_w = 300.;
+        s.drag_edge(5000., 1.);
+        assert_eq!(s.panel_w, 300.);
     }
 
     #[test]

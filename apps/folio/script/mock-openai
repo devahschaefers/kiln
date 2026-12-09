@@ -129,6 +129,14 @@ d_t &= G\left[I + \rho\,(Q \cos 2\psi + U \sin 2\psi)\right] + n_t \\
 \end{aligned}
 $$
 
+A long sum, wider than the panel:
+
+$$
+S = a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14} + a_{15} + a_{16}
+$$
+
+Single symbols are typeset too: $x$ and $\sigma$ beside $\sigma_8$, and $x^2$.
+
 Greek and operators inline: $\alpha$, $\beta_i$, $\Omega_m h^2$, $\nabla \cdot \mathbf{E} = \rho / \varepsilon_0$, and $\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}$. A price is not math: it costs $5 and $10. A broken formula shows its source: $\frac{a}{$."""
 
 SLOW = "\n\n".join(

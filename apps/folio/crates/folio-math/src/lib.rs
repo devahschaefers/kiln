@@ -27,6 +27,22 @@ pub struct Formula {
     pub depth: f32,
 }
 
+/// Whether `tex` can be typeset: it parses and lays out (no picture is made, so this is cheap
+/// enough to ask of every formula as an answer streams). One that can't shows as its source.
+pub fn readable(tex: &str, display: bool) -> bool {
+    let tex = tex.trim();
+    if tex.is_empty() || tex.len() > MAX_LEN {
+        return false;
+    }
+    let style = if display { MathStyle::Display } else { MathStyle::Text };
+    std::panic::catch_unwind(|| -> Result<(), String> {
+        let ast = ratex_parser::parse(tex).map_err(|e| e.to_string())?;
+        let lbox = layout(&ast, &LayoutOptions::default().with_style(style));
+        validate_layout(&lbox)
+    })
+    .is_ok_and(|r| r.is_ok())
+}
+
 /// `tex` (without its `$` delimiters) laid out as inline math (`display` false: text style,
 /// as in a sentence) or a display (centred on its own line, large operators and fractions full
 /// size). An error says why it couldn't be read; the caller then shows the source.
@@ -110,6 +126,12 @@ mod tests {
         let plain = render("ab", false).unwrap();
         let frac = render(r"\frac{a}{b}", false).unwrap();
         assert!(frac.height > plain.height && frac.depth > plain.depth);
+        // A lone symbol has no depth: its baseline is its box's bottom (B-1: the view must
+        // still take it as a picture)
+        for t in ["x", r"\sigma", r"\alpha", "x^2"] {
+            let f = render(t, false).unwrap();
+            assert!(f.depth.abs() < 1e-3 && f.height > 0.3, "{t}: {} + {}", f.height, f.depth);
+        }
         // A matrix of three rows stands taller than one line of text
         let m = render(r"\begin{pmatrix} 1 \\ 2 \\ 3 \end{pmatrix}", true).unwrap();
         assert!(m.height + m.depth > 3. * (plain.height + plain.depth));
@@ -119,6 +141,10 @@ mod tests {
     fn what_cant_be_read_says_so() {
         for bad in [r"\frac{a}{", r"\begin{pmatrix} a", "", "   ", r"\undefinedcommandxyz{1}"] {
             assert!(render(bad, false).is_err(), "{bad:?} drew");
+            assert!(!super::readable(bad, false), "{bad:?} called readable");
+        }
+        for (tex, display) in CORPUS {
+            assert!(super::readable(tex, *display), "{tex} not called readable");
         }
         assert!(render(&"x+".repeat(3000), false).is_err());
     }

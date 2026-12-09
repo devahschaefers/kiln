@@ -2368,6 +2368,7 @@ impl Render for FolioApp {
         }
         let failed = self.viewer.as_ref().is_some_and(|v| v.error.is_some() && !v.opened);
         let sliding = self.sidebar.animating() || self.ai.sliding();
+        self.fit_columns(window);
         let side_w = if self.viewer.is_some() && !failed { self.sidebar.width(now, cx) } else { 0. };
         let ask_w = if self.viewer.is_some() && !failed { self.ai.width(now, cx) } else { 0. };
         if sliding && !self.sidebar.animating() && !self.ai.sliding() {
@@ -2629,6 +2630,25 @@ impl Render for FolioApp {
             .children(self.settings_sheet(cx))
             .children(self.plan_welcome(cx));
         root
+    }
+}
+
+impl FolioApp {
+    /// The side and Ask panels fitted to the window as it is now (`ask::fit_columns`): their
+    /// widths this frame, and how wide each may be dragged
+    fn fit_columns(&mut self, window: &Window) {
+        let point = f32::from(zpx(1.)).max(0.1);
+        let win = f32::from(window.viewport_size().width) / point;
+        let side = if self.sidebar.open { self.sidebar.panel_w } else { 0. };
+        let ask = if self.ai.panel.open { self.ai.panel.w } else { 0. };
+        let (s, a) = crate::ask::fit_columns(win, side, ask);
+        self.sidebar.squeezed = side > 0. && s == 0.;
+        if ask > 0. {
+            self.ai.panel.fit_w = a;
+        }
+        self.ai.panel.max_w = crate::ask::fit_columns(win, s, crate::ask::PANEL_MAX).1;
+        let room = win - crate::ask::DOC_MIN - if self.ai.panel.open { a } else { 0. };
+        self.sidebar.max_w = room.max(crate::panels::PANEL_MIN);
     }
 }
 

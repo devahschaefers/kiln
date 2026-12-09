@@ -30,6 +30,32 @@ pub const PANEL_W: f32 = 384.;
 /// The panel's width can be dragged between these (points)
 pub const PANEL_MIN: f32 = 300.;
 pub const PANEL_MAX: f32 = 760.;
+/// The pages keep at least this much room beside the panels (points): the Ask panel narrows
+/// toward its least width to leave it
+pub const DOC_MIN: f32 = 320.;
+/// In a window too narrow for that, the pages still keep this much: the side panel hides, and
+/// the Ask panel narrows past its least width, down to `ASK_FLOOR`
+pub const DOC_FLOOR: f32 = 240.;
+pub const ASK_FLOOR: f32 = 260.;
+
+/// The side panel's and the Ask panel's widths in a window `win` points wide, given the widths
+/// they'd like (0: closed). The window is never overfilled: the Ask panel gives way first (down
+/// to its least width), then the side panel hides, then the Ask panel narrows further, so the
+/// pages always keep room (VERIFY-CLEAN B-2). Worked out every frame, so a resized window
+/// re-fits at once; what the reader chose is kept for when there's room again.
+pub fn fit_columns(win: f32, side: f32, ask: f32) -> (f32, f32) {
+    let ask_beside = |side: f32| {
+        if ask <= 0. {
+            return 0.;
+        }
+        ask.min((win - side - DOC_MIN).max(PANEL_MIN)).min((win - side - DOC_FLOOR).max(ASK_FLOOR)).max(0.)
+    };
+    let a = ask_beside(side);
+    if side > 0. && win - side - a < DOC_FLOOR {
+        return (0., ask_beside(0.));
+    }
+    (side, a)
+}
 /// The pill shows once a selection has been still this long
 /// The Ask pill's forms: with its word, a shorter one, a round button (the word in its tooltip)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -105,6 +131,12 @@ pub struct Panel {
     follow: bool,
     /// Its width (points, unzoomed; dragged at its left edge, remembered)
     pub w: f32,
+    /// The width it has now: `w`, or less when the window is narrow (`fit_columns`)
+    pub fit_w: f32,
+    /// The widest the window allows now
+    pub max_w: f32,
+    /// The field's placeholder now
+    hint: &'static str,
     /// The left edge held: where the pointer was (window px) and the width then
     pub drag: Option<(f32, f32)>,
 }
@@ -153,7 +185,7 @@ impl Ai {
             apply_timer: false,
             store: None,
             files: HashMap::new(),
-            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, w: PANEL_W, drag: None },
+            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, w: PANEL_W, fit_w: PANEL_W, max_w: PANEL_MAX, hint: "", drag: None },
             settled: None,
             flash: None,
             settings: None,
@@ -193,7 +225,7 @@ impl Ai {
 
     /// The width now (it eases open and shut like the side panel)
     pub fn width(&mut self, now: Instant, cx: &App) -> f32 {
-        let full = f32::from(zpx(self.panel.w));
+        let full = f32::from(zpx(self.panel.fit_w));
         let p = &mut self.panel;
         let Some((from, to, t0)) = p.anim else { return if p.open { full } else { 0. } };
         let t = (now - t0).as_secs_f32() / Duration::from_millis(motion_ms(cx)).as_secs_f32();
@@ -248,9 +280,10 @@ fn motion_ms(cx: &App) -> u64 {
 }
 
 /// What the answer view shows: citations as links, math in the forms it typesets (while the
-/// answer streams, a display still being written waits for its end)
+/// answer streams, a display still being written waits for its end; a formula folio-math
+/// can't read shows as written)
 fn display(md: &str, pages: usize, streaming: bool) -> String {
-    math::render(&cite::link_within(md, pages), streaming)
+    math::render_checked(&cite::link_within(md, pages), streaming, &crate::texmath::readable)
 }
 
 fn take_chars(s: &str, n: usize, from_end: bool) -> String {
@@ -269,6 +302,18 @@ fn take_chars(s: &str, n: usize, from_end: bool) -> String {
 /// break between two characters isn't part of either), never "(2020).Before"
 fn seam(parts: &[&str]) -> String {
     parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ")
+}
+
+/// The Ask field's placeholder: about the passage in the chip, a follow-up in a thread, or
+/// just "Ask…"
+pub fn placeholder(passage: bool, thread: bool) -> &'static str {
+    if passage {
+        "Ask about the selection\u{2026}"
+    } else if thread {
+        "Ask a follow-up\u{2026}"
+    } else {
+        "Ask\u{2026}"
+    }
 }
 
 fn pages_label((a, b): (usize, usize)) -> String {
@@ -338,7 +383,7 @@ impl FolioApp {
         if let Some((i, _)) = &self.ai.panel.input {
             return i.clone();
         }
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).placeholder("Ask about the selection…"));
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).placeholder(placeholder(self.ai.panel.pending.is_some(), false)));
         let sub = cx.subscribe_in(&input, window, |this: &mut FolioApp, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { shift: false, .. } = ev {
                 this.ask_send(window, cx);
@@ -993,7 +1038,15 @@ impl FolioApp {
     /// The panel itself, `width` wide (it slides: the content keeps its width and is clipped)
     pub fn ask_panel(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let input = self.ask_input(window, cx);
-        let full = zpx(self.ai.panel.w);
+        // What the field is for right now (VERIFY-CLEAN M-3: it said "the selection" with none)
+        let hint = placeholder(self.ai.panel.pending.is_some(), !self.ai.panel.turns.is_empty());
+        if self.ai.panel.hint != hint {
+            self.ai.panel.hint = hint;
+            input.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+        }
+        let full = zpx(self.ai.panel.fit_w);
+        // The answers' column, for displays fitting themselves to it
+        crate::texmath::set_column(full - zpx(32.));
         let running = self.ai.running();
         let icon_button = |id: &'static str, icon: &'static str, tip: &'static str| {
             div()
@@ -1164,6 +1217,8 @@ impl FolioApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    // From the width it has now, which a narrow window may have made less than chosen
+                    this.ai.panel.w = this.ai.panel.fit_w;
                     this.ai.panel.drag = Some((f32::from(ev.position.x), this.ai.panel.w));
                     cx.stop_propagation();
                     cx.notify();
@@ -1172,6 +1227,9 @@ impl FolioApp {
         div()
             .id("ask-panel")
             .occlude()
+            // The edge let go over the panel: the window's own handler doesn't hear it through
+            // the occluding panel (VERIFY-CLEAN L-5)
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_ask_drag(cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -1238,7 +1296,8 @@ impl FolioApp {
     pub fn drag_ask_edge(&mut self, x: f32, cx: &mut Context<Self>) {
         let Some((x0, w0)) = self.ai.panel.drag else { return };
         let point = f32::from(zpx(1.)).max(0.1);
-        let w = (w0 + (x0 - x) / point).clamp(PANEL_MIN, PANEL_MAX).round();
+        let max = self.ai.panel.max_w.clamp(PANEL_MIN.min(self.ai.panel.fit_w), PANEL_MAX);
+        let w = (w0 + (x0 - x) / point).clamp(PANEL_MIN.min(max), max).round();
         if w != self.ai.panel.w {
             self.ai.panel.w = w;
             cx.notify();
@@ -1543,6 +1602,49 @@ impl FolioApp {
     pub fn ask_type(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.ask_input(window, cx);
         input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{fit_columns, ASK_FLOOR, DOC_FLOOR, DOC_MIN, PANEL_MAX, PANEL_MIN};
+
+    #[test]
+    fn the_panels_never_overfill_the_window() {
+        // VERIFY-CLEAN B-2: the default window, thumbnails open, Ask dragged to its widest
+        let (s, a) = fit_columns(960., 232., PANEL_MAX);
+        assert_eq!((s, a), (232., 960. - 232. - DOC_MIN));
+        // No side panel: the pages keep their room
+        assert_eq!(fit_columns(960., 0., PANEL_MAX), (0., 960. - DOC_MIN));
+        // Room enough: what was chosen
+        assert_eq!(fit_columns(1900., 232., 384.), (232., 384.));
+        assert_eq!(fit_columns(960., 232., 0.), (232., 0.));
+        // A narrow window: Ask at its least, then the side panel hides, then Ask narrows on
+        assert_eq!(fit_columns(850., 232., 384.), (232., PANEL_MIN));
+        let (s, a) = fit_columns(700., 232., 384.);
+        assert_eq!(s, 0.);
+        assert!(a >= ASK_FLOOR && 700. - a >= DOC_FLOOR, "{a}");
+        // The least window (520): the pages still have room, Ask still fits its controls
+        for side in [0., 232., 480.] {
+            for ask in [0., PANEL_MIN, 384., PANEL_MAX] {
+                let (s, a) = fit_columns(520., side, ask);
+                assert!(520. - s - a >= DOC_FLOOR - 0.5, "{side} {ask}: {s} {a}");
+                assert!(ask == 0. || a >= ASK_FLOOR, "{side} {ask}: {a}");
+            }
+        }
+        // And everywhere between
+        let mut w = 520.;
+        while w < 2600. {
+            for side in [0., 180., 232., 480.] {
+                for ask in [0., PANEL_MIN, 384., PANEL_MAX] {
+                    let (s, a) = fit_columns(w, side, ask);
+                    assert!(w - s - a >= DOC_FLOOR - 0.5, "{w} {side} {ask}: {s} {a}");
+                    assert!(s == 0. || s == side);
+                    assert!(a <= ask);
+                }
+            }
+            w += 7.;
+        }
     }
 }
 

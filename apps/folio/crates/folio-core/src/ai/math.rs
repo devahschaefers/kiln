@@ -4,17 +4,26 @@
 //! (folio-math), so the other forms are rewritten into those. A `$` that isn't math (prices:
 //! "$5 and $10") is escaped, since the parser would otherwise take it for a formula: an opening
 //! `$` must touch its formula and the closing one must not be followed by a digit, as in Pandoc.
-//! Code spans and fences are left alone. [`tex`] gives a formula's plain-text reading (for
-//! copying and screen readers).
+//! Code spans and fences are left alone. A formula that can't be typeset (`readable` says so)
+//! shows as its source, exactly as the model wrote it, in a code span that wraps with the line.
+//! [`tex`] gives a formula's plain-text reading (for copying and screen readers).
+
+/// Whether a formula (its TeX, and whether it's a display) can be typeset
+pub type Readable<'a> = &'a dyn Fn(&str, bool) -> bool;
 
 /// `md` with its math in the forms the Markdown view draws. `streaming`: `md` is an answer still
 /// arriving, so a display not yet closed is left out until it is (drawn half written, it would
 /// only fail)
 pub fn render(md: &str, streaming: bool) -> String {
+    render_checked(md, streaming, &|_, _| true)
+}
+
+/// [`render`], with the formulas `readable` refuses shown as their source
+pub fn render_checked(md: &str, streaming: bool, readable: Readable<'_>) -> String {
     let mut out = String::with_capacity(md.len() + 16);
     let mut fence: Option<&str> = None;
     // Inside a display spanning lines: its text so far, and the closing delimiter
-    let mut display: Option<(String, &str)> = None;
+    let mut display: Option<(String, &str, &str)> = None;
     for line in md.split_inclusive('\n') {
         let t = line.trim_start();
         if let Some(f) = fence {
@@ -24,14 +33,19 @@ pub fn render(md: &str, streaming: bool) -> String {
             }
             continue;
         }
-        if let Some((d, close)) = display.as_mut() {
+        if let Some((d, open, close)) = display.as_mut() {
             match line.find(*close) {
                 Some(e) => {
                     d.push_str(&line[..e]);
-                    block(d, &mut out);
                     let rest = &line[e + close.len()..];
+                    if readable(d.trim(), true) {
+                        block(d, &mut out);
+                        inline_line(&rest[after_block(rest.as_bytes(), 0)..], &mut out, readable);
+                    } else {
+                        source(&format!("{open}{d}{close}"), &mut out);
+                        inline_line(rest, &mut out, readable);
+                    }
                     display = None;
-                    inline_line(&rest[after_block(rest.as_bytes(), 0)..], &mut out);
                 }
                 None => d.push_str(line),
             }
@@ -45,20 +59,43 @@ pub fn render(md: &str, streaming: bool) -> String {
         // A display opening on this line and closing on a later one
         let opens = [("$$", "$$"), ("\\[", "\\]")]
             .into_iter()
-            .find_map(|(o, c)| line.find(o).filter(|&s| !line[s + 2..].contains(c) && !in_code(line, s)).map(|s| (s, c)));
-        if let Some((s, close)) = opens {
-            inline_line(&line[..s], &mut out);
-            display = Some((line[s + 2..].to_string(), close));
+            .find_map(|(o, c)| line.find(o).filter(|&s| !line[s + 2..].contains(c) && !in_code(line, s)).map(|s| (s, o, c)));
+        if let Some((s, open, close)) = opens {
+            inline_line(&line[..s], &mut out, readable);
+            display = Some((line[s + 2..].to_string(), open, close));
             continue;
         }
-        inline_line(line, &mut out);
+        inline_line(line, &mut out, readable);
     }
-    if let Some((d, _)) = display {
+    if let Some((d, open, _)) = display {
         if !streaming {
-            block(&d, &mut out);
+            if readable(d.trim(), true) {
+                block(&d, &mut out);
+            } else {
+                source(&format!("{open}{d}"), &mut out);
+            }
         }
     }
     out
+}
+
+/// A formula that can't be typeset, as the model wrote it: a code span (on one line; a fence
+/// longer than any run of backticks in it)
+fn source(src: &str, out: &mut String) {
+    let src = src.trim().replace(['\r', '\n'], " ");
+    let mut longest = 0;
+    let mut run = 0;
+    for c in src.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat(longest + 1);
+    let pad = if src.starts_with('`') || src.ends_with('`') { " " } else { "" };
+    out.push_str(&fence);
+    out.push_str(pad);
+    out.push_str(&src);
+    out.push_str(pad);
+    out.push_str(&fence);
 }
 
 /// A display as a `$$` block on lines of its own
@@ -80,7 +117,7 @@ fn in_code(line: &str, at: usize) -> bool {
     line[..at].matches('`').count() % 2 == 1
 }
 
-fn inline_line(line: &str, out: &mut String) {
+fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
     let b = line.as_bytes();
     let mut i = 0;
     let mut code = false;
@@ -97,6 +134,11 @@ fn inline_line(line: &str, out: &mut String) {
             if let Some(e) = line[i + 2..].find(close) {
                 let body = line[i + 2..i + 2 + e].trim();
                 if !body.is_empty() {
+                    if !readable(body, display) {
+                        source(&line[i..i + 2 + e + 2], out);
+                        i += 2 + e + 2;
+                        continue;
+                    }
                     if display {
                         block(body, out);
                     } else {
@@ -117,6 +159,11 @@ fn inline_line(line: &str, out: &mut String) {
             if let Some(e) = close {
                 let body = &rest[..e];
                 let ok = !body.trim().is_empty() && (display || (!body.starts_with(' ') && !body.ends_with(' ')));
+                if ok && !readable(body.trim(), display) {
+                    source(&line[i..i + open + e + open], out);
+                    i += open + e + open;
+                    continue;
+                }
                 if ok {
                     if display {
                         block(body, out);
@@ -378,5 +425,20 @@ mod tests {
         // While the answer streams, a display waits for its end
         assert_eq!(render("so\n$$\nx^2 +", true), "so\n");
         assert_eq!(render("so \\[x^2 +", true), "so ");
+    }
+
+    #[test]
+    fn a_formula_that_cant_be_typeset_shows_as_written() {
+        // Stands in for folio-math: anything with "bad" in it can't be read
+        let ok = |t: &str, _: bool| !t.contains("bad");
+        let r = |md: &str| render_checked(md, false, &ok);
+        assert_eq!(r("A $bad{$ one and $x$."), "A `$bad{$` one and $x$.");
+        assert_eq!(r("A \\(bad\\) one."), "A `\\(bad\\)` one.");
+        // A display that can't be read stays inline, as written, not rewritten into a block
+        assert_eq!(r("So $$\\begin{pmatrix} bad$$ ends"), "So `$$\\begin{pmatrix} bad$$` ends");
+        assert_eq!(r("Over\n$$\nbad\n$$\nlines"), "Over\n`$$ bad $$`\nlines");
+        // Backticks inside take a longer fence
+        assert_eq!(r("$bad`x$"), "``$bad`x$``");
+        assert_eq!(r("$x$ fine"), "$x$ fine");
     }
 }

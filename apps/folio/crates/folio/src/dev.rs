@@ -743,8 +743,11 @@ impl FolioApp {
                     "askclose" => this.update_in(cx, |this, window, cx| this.close_ask(window, cx)),
                     "askstate" => this.update(cx, |this, _| bench_line(this.ask_state_line())),
                     "mathstat" => {
-                        let (drawn, failed, drawing) = crate::texmath::stats();
-                        bench_line(format!("{{\"kind\":\"math\",\"drawn\":{drawn},\"failed\":{failed},\"drawing\":{drawing}}}"));
+                        let m = crate::texmath::stats();
+                        bench_line(format!(
+                            "{{\"kind\":\"math\",\"drawn\":{},\"failed\":{},\"drawing\":{},\"painted\":{},\"unpainted\":{:?},\"source\":{}}}",
+                            m.drawn, m.failed, m.drawing, m.painted, m.unpainted, m.source
+                        ));
                         Ok(())
                     }
                     "askwait" | "askstream" => {
