@@ -15,7 +15,7 @@ What the question contains picks the scenario:
   #stall half an answer, then silence for two minutes (a model thinking) ·
   #keepalive half an answer, then only keep-alive comments, one a second ·
   #think no words at all, only keep-alives · #math an answer full of TeX (inline, displays,
-  matrices, a price, a broken formula) · #baseline #dollars #table #wide answers that test the
+  matrices, a price, a broken formula) · #baseline #dollars #table #wide #hostile #unclosed #widetable answers that test the
   answer view (SAMPLES) · anything else: an answer citing the selection's page
 
 It is also a stand-in for ChatGPT's sign-in (Sign in with ChatGPT for open-source apps, as
@@ -164,6 +164,37 @@ Five: a lone $$ in prose, then a cite [p. {page}].""",
 | $H_0$ | 67.4 |
 
 Both agree with 2015.""",
+    # VERIFY-CLEAN3 L-1, L-3: prose between $$s, and an escaped bracket
+    "hostile": r"""Two: $$ twice $$ on one line, then a cite [p. {page}].
+
+$$ starts this line in prose,
+then a second line with a cite [p. {page}],
+and a price of $$10 to close it.
+
+\[1\] An escaped reference number, as models write them [p. {page}].
+
+A real one still sets: $$E = mc^2$$
+
+> And one in a quote:
+> $$
+> F = ma
+> $$""",
+    # VERIFY-CLEAN3 L-2: a display never closed (stars and escapes in it)
+    "unclosed": r"""The sum [p. {page}]:
+
+$$
+S = \sum_i a_i b_i + c_j d_j + \frac{x^*}{y^*} \cdot w_k
+
+Next paragraph [p. {page}].""",
+    # VERIFY-CLEAN3 L-5: a table wider than the panel
+    "widetable": r"""The parameters [p. {page}]:
+
+| Parameter | Planck 2018 | Planck 2015 | Shift in units of sigma | Most constraining data combination |
+|---|---|---|---|---|
+| $H_0$ | 67.4 | 67.8 | 0.4 | TT,TE,EE+lowE+lensing |
+| $\sigma_8$ | 0.811 | 0.815 | 0.3 | TT,TE,EE+lowE |
+
+Both agree.""",
     # M-4: an inline formula wider than the panel
     "wide": r"""An inline formula wider than the panel: $a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14}$ ends here [p. {page}].""",
 }

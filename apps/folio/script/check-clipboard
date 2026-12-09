@@ -20,7 +20,7 @@ stop_xclips() { # the selection servers on our display, by PID
         if tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qx "DISPLAY=$DISPLAY_NUM"; then kill "$p" 2>/dev/null || true; fi
     done
 }
-trap 'stop_xclips' EXIT
+trap 'stop_xclips; cleanup' EXIT
 
 run() { # run <name> [VAR=value…]
     local name=$1; shift

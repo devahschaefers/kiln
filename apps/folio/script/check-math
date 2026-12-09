@@ -7,6 +7,8 @@
 #      it paints, so one measured but then drawn as plain text (B-1) fails here; the broken one
 #      shows its source (1); none is left half done;
 #   2. Copy keeps the TeX as the model wrote it.
+#   3. "#hostile": prose between stray $$s and an escaped \[1\] stay text, with their citations
+#      linked (VERIFY-CLEAN3 L-1, L-3), and a display in a quote is drawn (N-1).
 # How it looks: script/shots clean (light, dark, night) and docs/shots/clean/after/*-math.png.
 #
 #   script/check-math
@@ -18,7 +20,7 @@ OUT=$WORK/out.jsonl
 rm -f "$WORK/mock.port"
 python3 -I "$HERE/mock-openai" --port-file "$WORK/mock.port" 2>>"$WORK/mock.log" &
 MOCK=$!
-trap 'kill "$MOCK" 2>/dev/null || true' EXIT
+PIDS+=("$MOCK")
 for _ in $(seq 100); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
 KEY=sk-mock-0123456789abcdefghijklmn
 
@@ -31,6 +33,18 @@ run_folio "$WORK/math.log" FOLIO_BENCH_OUT="$OUT" FOLIO_COPY_OUT="$WORK/copy.txt
     -- "$CORPUS/paper.pdf"
 focus_window "$APP_PID"
 wait "$APP_PID" 2>/dev/null || true
+
+say "run hostile"
+# What isn't a formula stays as written (VERIFY-CLEAN3 L-1, L-3), and a display in a quote is
+# drawn (N-1): mock-openai's "#hostile" answer
+: >"$WORK/hostile.jsonl"
+run_folio "$WORK/hostile.log" FOLIO_BENCH_OUT="$WORK/hostile.jsonl" FOLIO_COPY_OUT="$WORK/hostile.txt" FOLIO_STORE="$WORK/store.sqlite" \
+    FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/mock.port")/v1" \
+    FOLIO_OPEN="sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,ask,askq:Hostile #hostile,askwait,wait:800,mathstat,askstate,quit" \
+    -- "$CORPUS/paper.pdf"
+focus_window "$APP_PID"
+wait "$APP_PID" 2>/dev/null || true
+cat "$WORK/hostile.jsonl"
 
 python3 -I - "$WORK" <<'PY'
 import json, pathlib, sys
@@ -50,6 +64,12 @@ check(m.get("drawn") == 17, f"every formula is typeset: 13 inline, 4 displays ({
 check(m.get("painted") == 17 and m.get("unpainted") == [], f"each is painted as its picture, none as text ({m.get('painted')} painted; not: {m.get('unpainted')})")
 check(m.get("source") == 1 and m.get("failed") == 0, f"the broken one shows its source as written ({m.get('source')} shown as source, {m.get('failed')} failed to draw)")
 check(m.get("drawing") == 0, f"none is left half drawn ({m.get('drawing')})")
+h = [json.loads(l) for l in open(w / "hostile.jsonl") if l.strip()]
+hm = ([l for l in h if l["kind"] == "math"] or [{}])[-1]
+ha = ([l for l in h if l["kind"] == "ask"] or [{}])[-1]
+check(ha.get("state") == "done" and hm.get("drawn") == 2 and hm.get("painted") == 2 and hm.get("source") == 0,
+      f"prose between $$s and an escaped [1] stay text; the real formula and the one in a quote are drawn ({hm.get('drawn')} drawn, {hm.get('source')} as source)")
+check(ha.get("citations") == ["folio://page/5"] * 3, f"every citation in that prose is a link, none swallowed ({len(ha.get('citations') or [])})")
 check(r"\chi^2" in copy and r"\begin{pmatrix}" in copy and r"\[" in copy and "$5" in copy, f"Copy keeps the TeX as written ({len(copy)} characters)")
 sys.exit(0 if ok else 1)
 PY
