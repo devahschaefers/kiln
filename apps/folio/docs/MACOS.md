@@ -113,13 +113,14 @@ avoids that.
   call. So the worker's shared arena stays at its high-water mark (one page's bitmaps) while
   Folio runs.
 - The single-instance socket lives in `~/Library/Application Support/folio`.
+- Finder's Open With, a PDF dropped on the Dock icon, and `open -a Folio file.pdf` reach the
+  running app as an "open documents" event, not as arguments; Folio opens those files as it
+  opens one handed over by a second launch. Folio.app declares PDFs at rank Alternate, so it
+  shows in Open With without taking over from Preview.
+- A Window menu (Minimize ⌘M, Zoom), as every Mac app has.
 
 ## Not done yet on macOS
 
-- **Open With / dropping a PDF on the Dock icon:** macOS delivers these as an "open documents"
-  event, not as an argument. Folio reads only its arguments so far, so Folio.app declares no
-  document types, and Finder doesn't offer it. Use File → Open (⌘O) or drag a PDF into the
-  window.
 - **Print:** not available on any platform yet (DECISIONS.md, M5).
 - **No app icon yet.**
 

@@ -215,6 +215,7 @@ fn bad_files_fail_calmly() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "APFS refuses file names that aren't UTF-8 (EILSEQ)")]
 fn a_file_whose_name_isnt_utf8_opens() {
     use std::os::unix::ffi::OsStrExt;
     let mut h = harness!(1);
