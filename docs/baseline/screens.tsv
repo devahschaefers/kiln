@@ -4,7 +4,7 @@
 # the playback position and the ambient background all depend on step timing; see docs/baseline/README.md.
 # Excluded: Markify nowplaying (album:0,play,pause,nowplaying; also tried nowplaying and nowplaying,wait:600,pause):
 # the full-window view sometimes isn't up yet and the player's position/ambient background vary between runs.
-# Excluded: Markify album-175, album-300, menu-300, queue-300 and zoom-step (album:0 at 1440x900, zoomed 175% and up):
+# Excluded: Markify album-175, album-300, menu-300, queue-300, queue-menu-300 and zoom-step (album:0 at 1440x900, zoomed 175% and up):
 # one device-pixel row at the sidebar's foot (y 1616) sometimes differs, in upstream's own tree too (ee8c109); see README.
 # Excluded: Markify with MARKIFY_REMOTE_FIXTURE=here|playing|episode (the bar's seek line moves; never settles),
 # =paused and =offline on home (a 90-px, 1/255 flicker in the cards' fade, in upstream's 2ca6504 tree too) and
@@ -30,7 +30,6 @@ markify	album-portrait-300	album:0	MARKIFY_SIZE=900x1400 MARKIFY_ZOOM=3	abe90d8b
 markify	palette-300	palette	MARKIFY_SIZE=1440x900 MARKIFY_ZOOM=3	5dbe0c0b77eafb16b2ab3704fc0b34697c2a4cee78b5feecec9969b5d40ab0a4
 markify	palette-900x600	palette	MARKIFY_SIZE=900x600	6761ee9ba44083aafdcc801204ef9f45b58304ba67204b4f91eaa6cdde60694e
 markify	menu-900x600-300	album:0,menu:0	MARKIFY_SIZE=900x600 MARKIFY_ZOOM=3	a5107175d51286d593c5df2f0b07b1324d35464188bf9bac1d568011d3bdb89b
-markify	queue-menu-300	album:0,play,pause,queue,qmenu:0	MARKIFY_SIZE=1440x900 MARKIFY_ZOOM=3	bebd2feca942cfc4b86a088a73f1e3712dd728d9ce509044b17c0fd8fc6d19eb
 markify	queue-portrait	album:0,play,pause,queue	MARKIFY_SIZE=900x1400	18b78297c1103670cdec95aaaaf4aca1ca394a70ce43afacb34efe5a2d90365c
 markify	album-900x600	album:0	MARKIFY_SIZE=900x600	fefbd70c5270d09821f9ad9a7ff7111d2a4ca5a80f55e2a8366d0fe37222b153
 markify	liked-900x600	liked	MARKIFY_SIZE=900x600	f1259761b58660af41844ce4e147e54489e8a6d51cc53d4f849b43b409ee8867
