@@ -152,6 +152,8 @@ pub struct Sidebar {
     pub max_w: f32,
     /// Open, but hidden this frame: the window is too narrow for it and the pages
     pub squeezed: bool,
+    /// Asked for after the Ask panel: in a window too narrow for both, Ask steps aside
+    pub first: bool,
     /// Its edge or a list's scrollbar being dragged
     pub drag: Option<PanelDrag>,
     /// The lists' scrollbars show while scrolling, on hover, while dragged
@@ -211,6 +213,7 @@ impl Default for Sidebar {
             panel_w: PANEL_W,
             max_w: PANEL_MAX,
             squeezed: false,
+            first: false,
             drag: None,
             bar_until: None,
             hover: false,

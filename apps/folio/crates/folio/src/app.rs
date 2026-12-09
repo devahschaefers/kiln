@@ -887,7 +887,15 @@ impl FolioApp {
         if self.viewer.is_none() {
             return;
         }
-        self.sidebar.show(panel, animate);
+        // Hidden for the Ask panel in a narrow window: asking for it shows it, and Ask steps
+        // aside (as Preview's sidebar wins), rather than switching off a panel no one can see
+        let hidden = self.sidebar.open && self.sidebar.squeezed && panel.is_none_or(|p| p == self.sidebar.panel);
+        if !hidden {
+            self.sidebar.show(panel, animate);
+        }
+        if self.sidebar.open {
+            self.sidebar.first = true;
+        }
         cx.notify();
     }
 
@@ -1350,7 +1358,7 @@ impl FolioApp {
                     .pl(zpx(traffic))
                     .child(
                         icon_button("sidebar", "icons/folio/sidebar.svg")
-                            .when(self.sidebar.open, |b| b.bg(theme::alpha(theme::accent(), 0.12)).icon_color(theme::accent()))
+                            .when(self.sidebar.open && !self.sidebar.squeezed, |b| b.bg(theme::alpha(theme::accent(), 0.12)).icon_color(theme::accent()))
                             .tooltip(kiln_ui::tooltip(tip("Sidebar", "⌥⌘S", "Ctrl+Alt+S")))
                             .on_click(cx.listener(|this, _, _, cx| this.show_panel(None, true, cx))),
                     )
@@ -1522,7 +1530,7 @@ impl FolioApp {
                 // Ask AI shows here only once it's set up (hidden unless wanted)
                 .when(self.ai_provider().is_some(), |d| {
                     d.child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mx(zpx(6.))).child(
-                        toggle("ask", "icons/folio/sparkles.svg", self.ai.panel.open)
+                        toggle("ask", "icons/folio/sparkles.svg", self.ai.panel.open && !self.ai.panel.squeezed)
                             .tooltip(kiln_ui::tooltip(tip("Ask", "⌘↩", "Ctrl+Enter")))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_ask(window, cx))),
                     )
@@ -2644,12 +2652,13 @@ impl FolioApp {
         let win = f32::from(window.viewport_size().width) / point;
         let side = if self.sidebar.open { self.sidebar.panel_w } else { 0. };
         let ask = if self.ai.panel.open { self.ai.panel.w } else { 0. };
-        let (s, a) = crate::ask::fit_columns(win, side, ask);
+        let (s, a) = crate::ask::fit_columns(win, side, ask, self.sidebar.first);
         self.sidebar.squeezed = side > 0. && s == 0.;
-        if ask > 0. {
+        self.ai.panel.squeezed = ask > 0. && a == 0.;
+        if ask > 0. && a > 0. {
             self.ai.panel.fit_w = a;
         }
-        self.ai.panel.max_w = crate::ask::fit_columns(win, s, crate::ask::PANEL_MAX).1;
+        self.ai.panel.max_w = crate::ask::fit_columns(win, s, crate::ask::PANEL_MAX, false).1;
         let room = win - crate::ask::DOC_MIN - if self.ai.panel.open { a } else { 0. };
         self.sidebar.max_w = room.max(crate::panels::PANEL_MIN);
     }

@@ -43,7 +43,11 @@ pub const ASK_FLOOR: f32 = 260.;
 /// to its least width), then the side panel hides, then the Ask panel narrows further, so the
 /// pages always keep room (VERIFY-CLEAN B-2). Worked out every frame, so a resized window
 /// re-fits at once; what the reader chose is kept for when there's room again.
-pub fn fit_columns(win: f32, side: f32, ask: f32) -> (f32, f32) {
+///
+/// `side_first`: the reader asked for the side panel last, so when the window can't hold both
+/// it is the Ask panel that steps aside (VERIFY-CLEAN2 M-3: the sidebar button lit up and
+/// showed nothing).
+pub fn fit_columns(win: f32, side: f32, ask: f32, side_first: bool) -> (f32, f32) {
     let ask_beside = |side: f32| {
         if ask <= 0. {
             return 0.;
@@ -52,6 +56,9 @@ pub fn fit_columns(win: f32, side: f32, ask: f32) -> (f32, f32) {
     };
     let a = ask_beside(side);
     if side > 0. && win - side - a < DOC_FLOOR {
+        if side_first && ask > 0. && win - side >= DOC_FLOOR {
+            return (side, 0.);
+        }
         return (0., ask_beside(0.));
     }
     (side, a)
@@ -138,6 +145,8 @@ pub struct Panel {
     pub w: f32,
     /// The width it has now: `w`, or less when the window is narrow (`fit_columns`)
     pub fit_w: f32,
+    /// Open, but hidden this frame: the window is too narrow, and the side panel was asked for last
+    pub squeezed: bool,
     /// The widest the window allows now
     pub max_w: f32,
     /// The field's placeholder now
@@ -192,7 +201,7 @@ impl Ai {
             apply_timer: false,
             store: None,
             files: HashMap::new(),
-            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, w: PANEL_W, fit_w: PANEL_W, max_w: PANEL_MAX, hint: "", drag: None },
+            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, w: PANEL_W, fit_w: PANEL_W, squeezed: false, max_w: PANEL_MAX, hint: "", drag: None },
             settled: None,
             flash: None,
             settings: None,
@@ -232,7 +241,7 @@ impl Ai {
 
     /// The width now (it eases open and shut like the side panel)
     pub fn width(&mut self, now: Instant, cx: &App) -> f32 {
-        let full = f32::from(zpx(self.panel.fit_w));
+        let full = if self.panel.squeezed { 0. } else { f32::from(zpx(self.panel.fit_w)) };
         let p = &mut self.panel;
         let Some((from, to, t0)) = p.anim else { return if p.open { full } else { 0. } };
         let t = (now - t0).as_secs_f32() / Duration::from_millis(motion_ms(cx)).as_secs_f32();
@@ -365,6 +374,8 @@ impl FolioApp {
 
     pub fn open_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai.set_open(true);
+        // Asked for last: in a window too narrow for both, the side panel steps aside for it
+        self.sidebar.first = false;
         let input = self.ask_input(window, cx);
         input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
@@ -377,7 +388,10 @@ impl FolioApp {
     }
 
     pub fn toggle_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ai.panel.open {
+        if self.ai.panel.open && self.ai.panel.squeezed {
+            // Hidden for the side panel: the button shows it again
+            self.open_ask(window, cx);
+        } else if self.ai.panel.open {
             self.close_ask(window, cx);
         } else if self.text.sel.is_some_and(|s| !s.is_empty()) {
             self.ask_about_selection(window, cx);
@@ -1764,22 +1778,22 @@ mod fit_tests {
     #[test]
     fn the_panels_never_overfill_the_window() {
         // VERIFY-CLEAN B-2: the default window, thumbnails open, Ask dragged to its widest
-        let (s, a) = fit_columns(960., 232., PANEL_MAX);
+        let (s, a) = fit_columns(960., 232., PANEL_MAX, false);
         assert_eq!((s, a), (232., 960. - 232. - DOC_MIN));
         // No side panel: the pages keep their room
-        assert_eq!(fit_columns(960., 0., PANEL_MAX), (0., 960. - DOC_MIN));
+        assert_eq!(fit_columns(960., 0., PANEL_MAX, false), (0., 960. - DOC_MIN));
         // Room enough: what was chosen
-        assert_eq!(fit_columns(1900., 232., 384.), (232., 384.));
-        assert_eq!(fit_columns(960., 232., 0.), (232., 0.));
+        assert_eq!(fit_columns(1900., 232., 384., false), (232., 384.));
+        assert_eq!(fit_columns(960., 232., 0., false), (232., 0.));
         // A narrow window: Ask at its least, then the side panel hides, then Ask narrows on
-        assert_eq!(fit_columns(850., 232., 384.), (232., PANEL_MIN));
-        let (s, a) = fit_columns(700., 232., 384.);
+        assert_eq!(fit_columns(850., 232., 384., false), (232., PANEL_MIN));
+        let (s, a) = fit_columns(700., 232., 384., false);
         assert_eq!(s, 0.);
         assert!(a >= ASK_FLOOR && 700. - a >= DOC_FLOOR, "{a}");
         // The least window (520): the pages still have room, Ask still fits its controls
         for side in [0., 232., 480.] {
             for ask in [0., PANEL_MIN, 384., PANEL_MAX] {
-                let (s, a) = fit_columns(520., side, ask);
+                let (s, a) = fit_columns(520., side, ask, false);
                 assert!(520. - s - a >= DOC_FLOOR - 0.5, "{side} {ask}: {s} {a}");
                 assert!(ask == 0. || a >= ASK_FLOOR, "{side} {ask}: {a}");
             }
@@ -1789,10 +1803,33 @@ mod fit_tests {
         while w < 2600. {
             for side in [0., 180., 232., 480.] {
                 for ask in [0., PANEL_MIN, 384., PANEL_MAX] {
-                    let (s, a) = fit_columns(w, side, ask);
+                    let (s, a) = fit_columns(w, side, ask, false);
                     assert!(w - s - a >= DOC_FLOOR - 0.5, "{w} {side} {ask}: {s} {a}");
                     assert!(s == 0. || s == side);
                     assert!(a <= ask);
+                }
+            }
+            w += 7.;
+        }
+    }
+
+    /// The side panel asked for last takes the room and Ask steps aside, never both hidden
+    /// (VERIFY-CLEAN2 M-3)
+    #[test]
+    fn the_panel_asked_for_last_wins_a_narrow_window() {
+        assert_eq!(fit_columns(520., 232., 384., true), (232., 0.));
+        assert_eq!(fit_columns(700., 232., 384., true), (232., 0.));
+        // Room for both: both, whichever came last
+        assert_eq!(fit_columns(1900., 232., 384., true), (232., 384.));
+        assert_eq!(fit_columns(850., 232., 384., true), (232., PANEL_MIN));
+        let mut w = 520.;
+        while w < 2600. {
+            for side in [180., 232., 480.] {
+                for ask in [PANEL_MIN, 384., PANEL_MAX] {
+                    let (s, a) = fit_columns(w, side, ask, true);
+                    // It shows wherever it fits beside the pages at all
+                    assert!(s > 0. || w - side < DOC_FLOOR, "{w} {side} {ask}: the side panel shows");
+                    assert!(w - s - a >= DOC_FLOOR - 0.5, "{w} {side} {ask}: {s} {a}");
                 }
             }
             w += 7.;

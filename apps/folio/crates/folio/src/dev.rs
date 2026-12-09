@@ -324,6 +324,8 @@ impl FolioApp {
                         }
                         cx.notify();
                     }),
+                    // The toolbar's sidebar button, as a click does it
+                    "sidebarbutton" => this.update(cx, |this, cx| this.show_panel(None, true, cx)),
                     "slide" => {
                         slide(&this, cx, arg).await;
                         Ok(())
