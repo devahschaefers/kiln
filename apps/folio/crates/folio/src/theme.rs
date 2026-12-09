@@ -105,7 +105,14 @@ pub fn install(cx: &mut gpui_kit::App) {
 /// L-3). So the views get Folio's ink, accent links, code fill and tables outright, and don't
 /// inherit.
 fn text_views(cx: &mut gpui_kit::App) {
-    use gpui_kit::base::text::{TextViewDefaults, TextViewStyle};
+    use gpui_kit::base::text::TextViewDefaults;
+    TextViewDefaults::global(cx).with_style(text_view_style(false)).with_inherit_text_color(false).install(cx);
+}
+
+/// The answers' style; `one_line` keeps each table cell to one line, for an answer whose tables
+/// hold only short values (tables.rs)
+pub fn text_view_style(one_line: bool) -> gpui_kit::base::text::TextViewStyle {
+    use gpui_kit::base::text::TextViewStyle;
     use gpui_kit::{px, HighlightStyle, StyleRefinement, Styled};
     let code = alpha(ink(), if is_dark() { 0.10 } else { 0.06 });
     let mut block = StyleRefinement::default();
@@ -117,7 +124,7 @@ fn text_views(cx: &mut gpui_kit::App) {
     // showed as white specks in the dark looks.
     let mut table = StyleRefinement { background: Some(gpui_kit::transparent_black().into()), ..Default::default() };
     table.overflow.x = Some(gpui_kit::Overflow::Scroll);
-    let style = TextViewStyle::default()
+    let mut style = TextViewStyle::default()
         .with_foreground(ink())
         .with_muted_foreground(ink_muted())
         .with_link(accent())
@@ -128,7 +135,12 @@ fn text_views(cx: &mut gpui_kit::App) {
         .with_table(table)
         .with_inline_code(HighlightStyle { background_color: Some(code), ..Default::default() })
         .with_dark(is_dark());
-    TextViewDefaults::global(cx).with_style(style).with_inherit_text_color(false).install(cx);
+    if one_line {
+        let mut cell = StyleRefinement::default();
+        cell.text.white_space = Some(gpui_kit::WhiteSpace::Nowrap);
+        style = style.with_table_cell(cell);
+    }
+    style
 }
 
 pub fn accent() -> Hsla {

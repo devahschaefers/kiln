@@ -25,6 +25,7 @@ mod hud;
 mod panels;
 mod settings;
 mod signin;
+mod tables;
 mod text;
 mod texmath;
 mod theme;

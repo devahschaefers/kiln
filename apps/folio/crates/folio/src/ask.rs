@@ -15,7 +15,8 @@ use folio_core::ai::openai::{self, AskError, Context as Passage, Turn};
 use folio_core::ai::session::{self, Sent, Update};
 use folio_core::ai::{cite, math, net, secrets};
 use gpui_kit::base::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::base::text::TextView;
+use gpui_kit::component::text::TextViewState;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use kiln_ui::motion::Easing;
@@ -310,18 +311,27 @@ fn motion_ms(cx: &App) -> u64 {
     u64::from(cx.kiln_theme().motion.normal_ms.max(1))
 }
 
-/// What the answer view shows: citations as links, math in the forms it typesets (while the
-/// answer streams, a display still being written waits for its end; a formula folio-math
-/// can't read shows as written)
-/// An answer as the view shows it: math in its forms, then citations as links (never inside a
-/// formula)
+/// An answer as the view shows it: math in the forms it typesets (while the answer streams, a
+/// display still being written waits for its end; a formula folio-math can't read shows as
+/// written), citations as links (never inside a formula), and each table row marked for the
+/// fade at a cut edge
 fn display(md: &str, pages: usize, streaming: bool) -> String {
-    cite::link_within(&math::render_checked(md, streaming, &crate::texmath::readable), pages)
+    crate::tables::mark(&cite::link_within(&math::render_checked(md, streaming, &crate::texmath::readable), pages))
 }
 
 /// The answer's citation links, as `display` makes them
 fn linked(md: &str, pages: usize) -> String {
     cite::link_within(&math::render(md, false), pages)
+}
+
+/// New words in an answer fade in as they stream (the kit's stream fade; the answer view is the
+/// kit's base view, which takes Folio's own style per answer)
+fn answer_motion() -> gpui_kit::base::text::TextViewMotion {
+    use std::time::Duration;
+    gpui_kit::base::text::TextViewMotion::default()
+        .with_stream_fade(Duration::from_millis(280))
+        .with_stream_fade_stagger(Duration::from_millis(10))
+        .with_stream_fade_easing(gpui_kit::base::Easing::EaseOut)
 }
 
 fn take_chars(s: &str, n: usize, from_end: bool) -> String {
@@ -1740,10 +1750,18 @@ impl FolioApp {
             if !t.turn.answer.is_empty() {
                 turn = turn.child(
                     div().text_size(zpx(13.5)).line_height(rems(1.5)).text_color(theme::ink()).child(
-                        TextView::new(&t.view).plugin(crate::texmath::InlineMath).plugin(crate::texmath::DisplayMath).selectable(true).stream_fade(true).on_link_click(move |url, _, _, cx| {
-                            let url = url.to_string();
-                            e.update(cx, |this, cx| this.ask_follow(&url, cx)).ok();
-                        }),
+                        TextView::new(&t.view)
+                            .plugin(crate::texmath::InlineMath)
+                            .plugin(crate::texmath::DisplayMath)
+                            .plugin(crate::tables::Edge)
+                            .table_actions(crate::tables::fade_under)
+                            .when(crate::tables::short_cells(&t.turn.answer), |v| v.style(theme::text_view_style(true)))
+                            .selectable(true)
+                            .motion(answer_motion())
+                            .on_link_click(move |url, _, _, cx| {
+                                let url = url.to_string();
+                                e.update(cx, |this, cx| this.ask_follow(&url, cx)).ok();
+                            }),
                     ),
                 );
             }
