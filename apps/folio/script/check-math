@@ -9,6 +9,10 @@
 #   2. Copy keeps the TeX as the model wrote it.
 #   3. "#hostile": prose between stray $$s and an escaped \[1\] stay text, with their citations
 #      linked (VERIFY-CLEAN3 L-1, L-3), and a display in a quote is drawn (N-1).
+#   4. "#formulas": every display in folio-core's corpus (52 from ML, physics and statistics
+#      papers, many with words for variables: "Attention(Q, K, V) = softmax(…)") is typeset,
+#      none shown as source, and the prose between stray $$s after them stays text
+#      (VERIFY-CLEAN4 M-1).
 # How it looks: script/shots clean (light, dark, night) and docs/shots/clean/after/*-math.png.
 #
 #   script/check-math
@@ -46,7 +50,16 @@ focus_window "$APP_PID"
 wait "$APP_PID" 2>/dev/null || true
 cat "$WORK/hostile.jsonl"
 
-python3 -I - "$WORK" <<'PY'
+say "run formulas"
+: >"$WORK/formulas.jsonl"
+run_folio "$WORK/formulas.log" FOLIO_BENCH_OUT="$WORK/formulas.jsonl" FOLIO_STORE="$WORK/store.sqlite" \
+    FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/mock.port")/v1" \
+    FOLIO_OPEN="sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,ask,askq:The corpus #formulas,askwait,wait:1500,mathstat,askstate,quit" \
+    -- "$CORPUS/paper.pdf"
+focus_window "$APP_PID"
+wait "$APP_PID" 2>/dev/null || true
+
+python3 -I - "$WORK" "$APP_DIR/crates/folio-core/src/ai/corpus/formulas.tex" <<'PY'
 import json, pathlib, sys
 w = pathlib.Path(sys.argv[1])
 out = [json.loads(l) for l in open(w / "out.jsonl")]
@@ -71,5 +84,11 @@ check(ha.get("state") == "done" and hm.get("drawn") == 2 and hm.get("painted") =
       f"prose between $$s and an escaped [1] stay text; the real formula and the one in a quote are drawn ({hm.get('drawn')} drawn, {hm.get('source')} as source)")
 check(ha.get("citations") == ["folio://page/5"] * 3, f"every citation in that prose is a link, none swallowed ({len(ha.get('citations') or [])})")
 check(r"\chi^2" in copy and r"\begin{pmatrix}" in copy and r"\[" in copy and "$5" in copy, f"Copy keeps the TeX as written ({len(copy)} characters)")
+corpus = [l for l in open(sys.argv[2]).read().splitlines() if l.strip() and not l.startswith("%")]
+f = [json.loads(l) for l in open(w / "formulas.jsonl") if l.strip()]
+fm = ([l for l in f if l["kind"] == "math"] or [{}])[-1]
+fa = ([l for l in f if l["kind"] == "ask"] or [{}])[-1]
+check(fa.get("state") == "done" and fm.get("drawn") == len(corpus) and fm.get("source") == 0 and fm.get("failed") == 0,
+      f"every formula in the corpus is typeset, words for variables and all ({fm.get('drawn')} of {len(corpus)} drawn, {fm.get('source')} as source)")
 sys.exit(0 if ok else 1)
 PY

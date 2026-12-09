@@ -195,9 +195,65 @@ Next paragraph [p. {page}].""",
 | $\sigma_8$ | 0.811 | 0.815 | 0.3 | TT,TE,EE+lowE |
 
 Both agree.""",
+    # VERIFY-CLEAN4 M-2, L-1..L-3, N-5: what a selection copies (lists, tables, a quoted table),
+    # and a heading with a pipe in it over prose that a table follows
+    "rich": r"""## Summary heading
+
+Planck's result [p. {page}] has **three** parts, with `inline code` and a [link](https://example.com):
+
+1. First, the low-$\ell$ likelihood.
+2. Second, the high-$\ell$ one:
+   - nested bullet one
+   - nested bullet two with $\sigma_8$
+3. Third.
+
+> A quote with a cite [p. {page}] and $E = mc^2$.
+
+| Term | Value |
+|---|---|
+| $H_0$ | 67.4 |
+
+- Bullet with a table below
+
+  | A | B |
+  |---|---|
+  | 1 | 2 |
+
+> | Q | R |
+> |---|---|
+> | quoted table row that is fairly long and keeps going past the edge | 2 |
+
+Use the pattern `a | b` to match either side
+---
+
+A paragraph long enough to reach the right edge of the panel, so that a fade laid over it by mistake would dim its last words at the edge of the column.
+
+| Parameter | Planck 2018 | Planck 2015 | Shift in units of sigma | Most constraining data combination |
+|---|---|---|---|---|
+| $H_0$ | 67.4 | 67.8 | 0.4 | TT,TE,EE+lowE+lensing |
+
+Done.""",
     # M-4: an inline formula wider than the panel
     "wide": r"""An inline formula wider than the panel: $a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14}$ ends here [p. {page}].""",
 }
+
+def _formulas():
+    """VERIFY-CLEAN4 M-1: the verifier's three, then every display in folio-core's corpus, written
+    each of the ways models write one, then prose between stray $$s"""
+    import pathlib
+    corpus = pathlib.Path(__file__).resolve().parent.parent / "crates/folio-core/src/ai/corpus"
+    tex = [l for l in (corpus / "formulas.tex").read_text().splitlines() if l.strip() and not l.startswith("%")]
+    prose = [l for l in (corpus / "prose.txt").read_text().splitlines() if l.strip() and not l.startswith("#")]
+    out = [r"$$ Attention(Q, K, V) = softmax\left(\frac{QK^T}{\sqrt{d_k}}\right) V $$",
+           "$$\nPrecision = \\frac{TP}{TP + FP}, \\quad Recall = \\frac{TP}{TP + FN}\n$$",
+           r"The loss \[ Loss = CrossEntropy(y, \hat{y}) \] is minimised [p. {page}]."]
+    forms = ["$$ {} $$", "$$\n{}\n$$", "As written \\[ {} \\] in a sentence.", "\\[\n{}\n\\]"]
+    out += [forms[i % len(forms)].format(f) for i, f in enumerate(tex)]
+    out += ["Prose between stray dollars: $${}$$ stays as written.".format(p) for p in prose[:3]]
+    return "\n\n".join(out)
+
+
+SAMPLES["formulas"] = _formulas()
 
 SLOW = "\n\n".join(
     " ".join(f"Sentence {i} of a long answer, streamed slowly so the panel can be measured while it grows [p. {{page}}]." for i in range(j, j + 4))
