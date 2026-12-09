@@ -121,7 +121,7 @@ impl MarkifyApp {
         message(
             "icons/log-in.svg",
             "Sign in to Spotify",
-            "Markify uses your Premium account. Your sign-in stays on this Mac.",
+            "",
             Some(actions),
         )
         .into_any_element()
@@ -263,11 +263,13 @@ impl MarkifyApp {
 
     /// A collection page that's on its way: header and rows in their shapes
     pub fn render_page_loading(&mut self, round: bool) -> AnyElement {
-        let art = self.header_art();
+        let shape = self.header_shape();
+        let art = shape.art;
         let head = div()
             .flex()
-            .items_end()
-            .gap(px(28.))
+            .when(shape.stacked, |d| d.flex_col().items_start())
+            .when(!shape.stacked, |d| d.items_end())
+            .gap(px(if shape.stacked { 16. } else { 28. }))
             .pb(px(4.))
             .child(if round { ghost(art, art).rounded_full() } else { ghost(art, art).rounded(px(8.)) })
             .child(
@@ -276,8 +278,8 @@ impl MarkifyApp {
                     .flex_col()
                     .pb(px(4.))
                     .child(ghost_line(52., 7., 14.))
-                    .child(div().mt(px(6.)).child(ghost_line(300., 26., 44.)))
-                    .child(div().mt(px(10.)).child(ghost_line(220., 9., 20.))),
+                    .child(div().mt(px(6.)).child(ghost_line(300f32.min(shape.text), 26., 44.)))
+                    .child(div().mt(px(10.)).child(ghost_line(220f32.min(shape.text), 9., 20.))),
             );
         let actions = div().mt(px(20.)).mb(px(22.)).flex().items_center().gap(px(14.)).child(ghost(48., 48.).rounded_full());
         let body = div().child(head).child(actions).child(self.ghost_rows(!round));
@@ -292,8 +294,8 @@ impl MarkifyApp {
             .child(self.ghost_tiles(8))
             .child(label(104.))
             .child(self.ghost_grid(2, false));
-        let header = div().flex().items_center().h(px(TOP_ROW)).child(page_title("Home"));
-        self.page_frame("page-home", vec![header.into_any_element(), breathing("home-ghost", body)], vec![], vec![], None)
+        let header = self.page_title_row("Home");
+        self.page_frame("page-home", vec![header, breathing("home-ghost", body)], vec![], vec![], None)
     }
 
     /// The sidebar's playlist list before it has loaded
@@ -347,9 +349,7 @@ impl MarkifyApp {
             .text_size(px(14.))
             .line_height(px(22.))
             .text_color(c(BODY))
-            .child(format!(
-                "{reason} Until then, everything else works: browse your library, search, and line songs up in the queue."
-            ));
+            .child(reason);
         let step_rows = steps.iter().enumerate().map(|(i, step)| {
             let mark = div()
                 .flex_none()

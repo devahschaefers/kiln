@@ -8,7 +8,7 @@
 //! ```
 
 use crate::theme::{Look, Slot, Theme, ThemeExt};
-use crate::zoom::px;
+use crate::zoom::{px, BuiltAt};
 use gpui_kit::{
     div, Animation, AnimationExt, App, ElementId, IntoElement, ParentElement, RenderOnce, Styled, ViewElement, Window,
 };
@@ -112,25 +112,29 @@ impl Look for BreatheLook {
 /// id, say for each new toast, plays it again). The element is laid out
 /// where it rests; it is drawn lower (`relative` + `top`) while it rises.
 pub struct Appear<E> {
+    at: BuiltAt,
     id: ElementId,
     element: E,
 }
 
 impl<E: IntoElement + Styled + 'static> Appear<E> {
     pub fn new(id: impl Into<ElementId>, element: E) -> Self {
-        Self { id: id.into(), element }
+        Self { at: BuiltAt::here(), id: id.into(), element }
     }
 }
 
 impl<E: IntoElement + Styled + 'static> RenderOnce for Appear<E> {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = AppearLook::resolve(&cx.kiln_theme());
-        let mut animation = Animation::new(Duration::from_millis(look.duration_ms.value().unwrap_or(0) as u64));
-        if let Some(easing) = look.easing.value() {
-            animation = animation.with_easing(move |t| easing.apply(t));
-        }
-        let rise = look.rise.value().unwrap_or(0.);
-        self.element.with_animation(self.id, animation, move |e, t| e.relative().top(px(rise * (1. - t))).opacity(t))
+        let at = self.at;
+        at.render(move || {
+            let look = AppearLook::resolve(&cx.kiln_theme());
+            let mut animation = Animation::new(Duration::from_millis(look.duration_ms.value().unwrap_or(0) as u64));
+            if let Some(easing) = look.easing.value() {
+                animation = animation.with_easing(move |t| easing.apply(t));
+            }
+            let rise = look.rise.value().unwrap_or(0.);
+            self.element.with_animation(self.id, animation, move |e, t| e.relative().top(px(rise * (1. - t))).opacity(t))
+        })
     }
 }
 
@@ -147,25 +151,29 @@ impl<E: IntoElement + Styled + 'static> IntoElement for Appear<E> {
 /// it's shown: a loading placeholder. It sits in a plain wrapper `div`, so
 /// one animation covers the whole block.
 pub struct Breathe<E> {
+    at: BuiltAt,
     id: ElementId,
     element: E,
 }
 
 impl<E: IntoElement + 'static> Breathe<E> {
     pub fn new(id: impl Into<ElementId>, element: E) -> Self {
-        Self { id: id.into(), element }
+        Self { at: BuiltAt::here(), id: id.into(), element }
     }
 }
 
 impl<E: IntoElement + 'static> RenderOnce for Breathe<E> {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = BreatheLook::resolve(&cx.kiln_theme());
-        let mut animation = Animation::new(Duration::from_millis(look.period_ms.value().unwrap_or(0) as u64)).repeat();
-        if let Some(easing) = look.easing.value() {
-            animation = animation.with_easing(move |t| easing.apply(t));
-        }
-        let (low, high) = (look.low.value().unwrap_or(1.), look.high.value().unwrap_or(1.));
-        div().child(self.element).with_animation(self.id, animation, move |d, t| d.opacity(BreatheLook::opacity(low, high, t)))
+        let at = self.at;
+        at.render(move || {
+            let look = BreatheLook::resolve(&cx.kiln_theme());
+            let mut animation = Animation::new(Duration::from_millis(look.period_ms.value().unwrap_or(0) as u64)).repeat();
+            if let Some(easing) = look.easing.value() {
+                animation = animation.with_easing(move |t| easing.apply(t));
+            }
+            let (low, high) = (look.low.value().unwrap_or(1.), look.high.value().unwrap_or(1.));
+            div().child(self.element).with_animation(self.id, animation, move |d, t| d.opacity(BreatheLook::opacity(low, high, t)))
+        })
     }
 }
 

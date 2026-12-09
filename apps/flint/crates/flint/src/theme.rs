@@ -281,7 +281,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
         ..StatesLook::from_tokens(&t)
     });
     // context_menu (a row's right-click menu), today's values exactly
-    t.set_look(ContextMenuLook { width: Slot::Set(190.), margin: Slot::Set(8.), text: Slot::Inherit, fg: Slot::Set(h(MUTED)) });
+    t.set_look(ContextMenuLook { width: Slot::Set(190.), margin: Slot::Set(8.), margin_zooms: Slot::Set(true), text: Slot::Inherit, fg: Slot::Set(h(MUTED)) });
     // The search sheet (views/search.rs) and the scrim behind it, today's
     // values exactly
     t.set_look(ModalLook {

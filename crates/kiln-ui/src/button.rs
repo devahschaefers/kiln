@@ -15,7 +15,7 @@ use crate::style::{merge, paint, state_style, Refinement};
 use crate::theme::{
     DensityTable, Disabled, Look, Paint, ShadowSpec, Slot, Theme, ThemeExt,
 };
-use crate::zoom::px;
+use crate::zoom::{px, BuiltAt};
 use gpui_kit::{
     svg, AnyElement, App, ClickEvent, CursorStyle, Div, ElementId, FontWeight, Hsla, InteractiveElement,
     Interactivity, IntoElement, ParentElement, Refineable, RenderOnce, SharedString, Stateful,
@@ -277,6 +277,7 @@ const GLYPH_GROUP: &str = "kiln-button";
 /// and may be called any number of times; each GPUI state is set once, when
 /// the button renders.
 pub struct Button {
+    at: BuiltAt,
     base: Stateful<Div>,
     label: Option<SharedString>,
     icon: Option<SharedString>,
@@ -304,6 +305,7 @@ impl Button {
     /// A button with no label (add a glyph with [`Button::icon`], or children)
     pub fn bare(id: impl Into<ElementId>) -> Self {
         Self {
+            at: BuiltAt::here(),
             base: gpui_kit::div().id(id),
             label: None,
             icon: None,
@@ -455,81 +457,84 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.kiln_theme();
-        let look = self.variant.resolve(&theme);
-        let Button {
-            mut base,
-            label,
-            icon,
-            icon_color,
-            icon_size,
-            group,
-            children,
-            disabled,
-            on_click,
-            hover,
-            active,
-            focus_visible,
-            disabled_style,
-            ..
-        } = self;
+        let at = self.at;
+        at.render(move || {
+            let theme = cx.kiln_theme();
+            let look = self.variant.resolve(&theme);
+            let Button {
+                mut base,
+                label,
+                icon,
+                icon_color,
+                icon_size,
+                group,
+                children,
+                disabled,
+                on_click,
+                hover,
+                active,
+                focus_visible,
+                disabled_style,
+                ..
+            } = self;
 
-        // Resting style: look, then everything wrappers and call sites set
-        let mut style = Self::look_style(&look, &theme, disabled);
-        style.refine(base.style());
-        if disabled {
-            if let Some(d) = disabled_style {
-                style.refine(&d);
+            // Resting style: look, then everything wrappers and call sites set
+            let mut style = Self::look_style(&look, &theme, disabled);
+            style.refine(base.style());
+            if disabled {
+                if let Some(d) = disabled_style {
+                    style.refine(&d);
+                }
             }
-        }
-        *base.style() = style;
+            *base.style() = style;
 
-        // States, each set once
-        if disabled {
-            // An empty hover, so gpui-component's hover cache doesn't keep a
-            // stale hovered style when a button turns disabled under the pointer
-            base = base.hover(|s| s);
-        } else {
-            // No hover style at all when nothing changes on hover (a control
-            // with nothing to act on), as a plain div without `.hover` has
-            let h = state_style(look.hover, hover);
-            if h != StyleRefinement::default() {
-                base = base.hover(move |_| h);
+            // States, each set once
+            if disabled {
+                // An empty hover, so gpui-component's hover cache doesn't keep a
+                // stale hovered style when a button turns disabled under the pointer
+                base = base.hover(|s| s);
+            } else {
+                // No hover style at all when nothing changes on hover (a control
+                // with nothing to act on), as a plain div without `.hover` has
+                let h = state_style(look.hover, hover);
+                if h != StyleRefinement::default() {
+                    base = base.hover(move |_| h);
+                }
+
+                let a = state_style(look.active, active);
+                if a != StyleRefinement::default() {
+                    base = base.active(move |_| a);
+                }
+                for listener in on_click {
+                    base = base.on_click(listener);
+                }
+            }
+            if let Some(f) = focus_visible {
+                base = base.focus_visible(move |_| *f);
             }
 
-            let a = state_style(look.active, active);
-            if a != StyleRefinement::default() {
-                base = base.active(move |_| a);
+            let group = group.or_else(|| icon.as_ref().map(|_| GLYPH_GROUP.into()));
+            if let Some(g) = &group {
+                base = base.group(g.clone());
             }
-            for listener in on_click {
-                base = base.on_click(listener);
+            if let Some(path) = icon {
+                let mut glyph = svg().path(path);
+                if let Some(size) = icon_size.or(look.icon_size.value()) {
+                    glyph = glyph.size(px(size));
+                }
+                if let Some(color) = Self::glyph_color(&look, disabled, icon_color) {
+                    glyph = glyph.text_color(color);
+                }
+                if let (false, Some(color), Some(g)) = (disabled, look.hover.icon.value(), group) {
+                    glyph = glyph.group_hover(g, move |s| s.text_color(color));
+                }
+                base = base.child(glyph);
             }
-        }
-        if let Some(f) = focus_visible {
-            base = base.focus_visible(move |_| *f);
-        }
-
-        let group = group.or_else(|| icon.as_ref().map(|_| GLYPH_GROUP.into()));
-        if let Some(g) = &group {
-            base = base.group(g.clone());
-        }
-        if let Some(path) = icon {
-            let mut glyph = svg().path(path);
-            if let Some(size) = icon_size.or(look.icon_size.value()) {
-                glyph = glyph.size(px(size));
+            if let Some(label) = label {
+                base = base.child(label);
             }
-            if let Some(color) = Self::glyph_color(&look, disabled, icon_color) {
-                glyph = glyph.text_color(color);
-            }
-            if let (false, Some(color), Some(g)) = (disabled, look.hover.icon.value(), group) {
-                glyph = glyph.group_hover(g, move |s| s.text_color(color));
-            }
-            base = base.child(glyph);
-        }
-        if let Some(label) = label {
-            base = base.child(label);
-        }
-        base.children(children)
+            base.children(children)
+        })
     }
 }
 

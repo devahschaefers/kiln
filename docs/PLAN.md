@@ -66,7 +66,7 @@ Each step: build agent (Opus) in a worktree under ~/Dev/.worktrees/Kiln/<step> �
 
 ## Upstream bugs found by the audits (report to owner; NOT fixed in GitHub repos)
 - Markify views/lyrics.rs:189-198: NOT_FOUND string match never matches api::NotFound ("not found: ...") → songs without lyrics return Err (Neon; verified).
-- Markify views/palette.rs:722: max_h divides viewport by zoom then subtracts zoomed px(220) → palette list collapses at high zoom (Neon; verified).
+- ~~Markify views/palette.rs:722: max_h divides viewport by zoom then subtracts zoomed px(220) → palette list collapses at high zoom (Neon; verified).~~ Fixed upstream in a1a4c44 (`self.viewport.height - px(220.)`), in Kiln since the ee8c109 sync.
 - Flint assets.rs:10-15 omits icons/check.svg (both auditors; verified).
 - Markify no menu bar/⌘Q; installed app loses panic output (no dup2); _tasks Vec grows forever (app.rs:276); ArtStore never evicts (art.rs); Artwork::prefetch permanent-fail; pathfinder.rs:193 non-atomic write; lyrics tmp name collision; Flint gmail 429 ignores Retry-After; Flint FLINT_SHOT lacks draw fix; Flint main script/app lacks target_dir guard; Markify zoom not persisted; Flint strip glyph doesn't brighten on hover; committed __pycache__ in Flint.
 

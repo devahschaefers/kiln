@@ -38,6 +38,10 @@ set -euo pipefail
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
 HOME_DIR=${KILN_RENDER_HOME:-$HOME/.local/share/kiln-render}
 TARGET_ROOT=${KILN_TARGET:-$HOME/Dev/.kiln-target}
+# A path that isn't absolute (a bare or leading ~ that didn't expand, as from
+# `env VAR=~/…` in zsh, or a relative one) is taken from $HOME (from Markify's 39c4b89)
+from_home() { case $1 in /*) printf %s "$1" ;; '~') printf %s "$HOME" ;; *) printf %s "$HOME/${1#\~/}" ;; esac; }
+HOME_DIR=$(from_home "$HOME_DIR") TARGET_ROOT=$(from_home "$TARGET_ROOT")
 DISPLAY_NUM=${RENDER_DISPLAY:-:97}
 SCREEN=${RENDER_SCREEN:-5120x3200x24}
 SCALE=${RENDER_SCALE:-2}

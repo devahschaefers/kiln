@@ -292,7 +292,7 @@ impl MarkifyApp {
     /// Now Playing over Search, or a page change away from it, would leave
     /// keys typing into it (and the app's keys dead). Hand it back.
     pub fn drop_hidden_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let covered = self.lyrics_open || self.now_playing_open(cx);
+        let covered = self.lyrics_open || self.now_playing_open(cx) || self.queue_drawer();
         let search = self.search.input.read(cx).focus_handle(cx).is_focused(window);
         let lib_search = self.lib_search.input.read(cx).focus_handle(cx).is_focused(window);
         let filter = self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window);
@@ -495,6 +495,13 @@ impl MarkifyApp {
             if this.stand_down(w, cx) || this.lyrics_open {
                 return;
             }
+            // From a drawer over the page, back to the page: the drawer shuts
+            if this.area == Area::Queue && this.queue_drawer() {
+                this.queue_open = false;
+                this.area = Area::Page;
+                cx.notify();
+                return;
+            }
             // Shut: tab opens it and goes there (as q does)
             if !this.queue_open {
                 this.queue_open = true;
@@ -675,10 +682,13 @@ impl MarkifyApp {
             self.close_lyrics(cx);
             return;
         }
-        if matches!(self.route, Route::Library(_)) && self.clear_library_filter(window, cx) {
+        // A drawer over the page comes before the page's own filter
+        let drawer = self.queue_drawer();
+        if !drawer && matches!(self.route, Route::Library(_)) && self.clear_library_filter(window, cx) {
             return;
         }
-        if self.queue_open && self.area == Area::Queue {
+        // (A drawer closes however it was opened)
+        if self.queue_open && (self.area == Area::Queue || drawer) {
             self.queue_open = false;
             self.area = Area::Page;
             cx.notify();
@@ -907,7 +917,7 @@ impl MarkifyApp {
     /// card, opened beside it, with its first entry picked
     fn open_menu_by_key(&mut self, cx: &mut Context<Self>) {
         let b = self.key_anchor.get();
-        let at = point(b.origin.x + px(48.), b.origin.y + b.size.height - px(4.));
+        let at = point(b.origin.x + hearth::px(48.), b.origin.y + b.size.height - hearth::px(4.));
         let on_queue = self.area == Area::Queue && self.queue_open;
         let target = menu_target(on_queue, self.queue_sel.cursor, self.sel.cursor, self.page_track_count(), self.card_cursor.filter(|_| !self.rows_hold_keys()));
         match target {

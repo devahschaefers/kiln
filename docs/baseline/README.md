@@ -12,6 +12,30 @@ tools/cargo-checks.sh <worktree>               # build, test, clippy; both apps,
 tools/linux-render/baseline.sh <worktree>      # re-render the screens below and pixel-compare
 ```
 
+## Re-recorded 2026-12-08 (branch `markify-ee8c109`, after the Markify sync of ee8c109)
+
+Markify took in 39 upstream commits (zoom caps and scopes, the queue drawer, menus that
+fit the window, rows that give way; plan and as-built notes in
+[docs/sync/markify-ee8c109.md](../sync/markify-ee8c109.md)). Every Markify screen was
+first checked against upstream's own tree at ee8c109 (apps/markify replaced by upstream's,
+rendered the same way): all of them byte-identical. Of the 10 screens here before, only
+**palette** changed (upstream dropped the active row's key hints); the other nine kept their
+sha256. 14 screens were added, at other zooms and window sizes (`MARKIFY_ZOOM`, now
+kiln-dev's `<P>_ZOOM`): 300% home, library, palette, queue with its menu; 110% and 50%
+album; 900×1400 at 300% (library list, search, album) and at 100% (queue); 900×600
+(palette, album, liked; the album's menu at 300%). Each was rendered five times (twice from
+upstream's tree, three times from Kiln's) and came out the same every time.
+
+Left out, though Kiln matches upstream on them: `album:0` at 1440×900 zoomed to 175% and
+up (album-175, album-200 / `zoom:2`, album-300, menu-300, queue-300). One device-pixel row
+at the sidebar's foot (y = 1616 of 1800, 120–130 px wide, up to 18/255) differs now and
+then, in upstream's own renders too, so they can't be hashed.
+
+The PNGs for this record are in `~/.local/share/kiln-render/markify-ee8c109/baseline/markify/`
+until the branch merges: the shared store still holds main's palette.png, which main's
+manifest checks. After the merge, copy them over the store
+(`cp ~/.local/share/kiln-render/markify-ee8c109/baseline/markify/*.png ~/.local/share/kiln-render/baseline/markify/`).
+
 ## Re-recorded 2026-12-06 (main `dfa70a6`, after the Markify sync of 0156e2d)
 
 Markify took in 21 upstream commits (Spotify Connect devices, playing elsewhere), so the

@@ -12,7 +12,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use hearth::art::{artist_picture, artwork};
-use hearth::music::{row_icon_button, row_verbs, tabular, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_VERBS_GAP};
+use hearth::music::{row_icon_button, row_verbs, tabular, row_columns, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_GAP, ROW_VERBS_GAP, ROW_VERBS_W};
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
@@ -98,6 +98,12 @@ struct Entry {
     /// count moves to the right-hand column, so it isn't said twice)
     list_sub: Option<String>,
 }
+
+/// Library's toolbar on one line at 100%: the filter, search, grid / list
+/// and the sort
+const TOOLBAR_W: f32 = 200. + 30. + 62. + 150. + 3. * 8.;
+/// The tabs' row with the room above and below it
+const TOOLBAR_H: f32 = 18. + 30. + 10.;
 
 impl MarkifyApp {
     /// `/`: filter the library (from anywhere)
@@ -203,6 +209,84 @@ impl MarkifyApp {
     }
 
     pub fn render_library(&mut self, tab: LibraryTab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // The tabs and the toolbar are drawn no larger than keeps the
+        // toolbar on one line across the page (the tabs on one too), and
+        // than 15% of the window's height
+        let zoom = hearth::zoom::zoom();
+        let page_w = self.content_width() * zoom;
+        let toolbar_zoom = hearth::zoom::cap(zoom, TOOLBAR_W, page_w).min(hearth::zoom::cap(zoom, TOOLBAR_H, f32::from(self.viewport.height) * 0.15));
+        let toolbar = hearth::zoom::scoped(toolbar_zoom, || self.library_toolbar(tab, window, cx));
+        let header = vec![self.page_title_row("Library"), toolbar];
+        let has_query = !self.lib_view.query.is_empty();
+        let entries = self.library_entries(tab);
+        let failed_here = match tab {
+            LibraryTab::Playlists => self.library.failed.contains(&"playlists"),
+            LibraryTab::Albums => self.library.failed.contains(&"saved albums"),
+            LibraryTab::Artists => self.library.failed.contains(&"artists"),
+        };
+        let only_liked = tab == LibraryTab::Playlists && entries.len() == 1;
+        let footer = if !self.library.loaded {
+            vec![breathing("lib-ghost", self.ghost_grid(3, tab == LibraryTab::Artists))]
+        } else if failed_here && (entries.is_empty() || only_liked) {
+            let problem = self.library.problem.clone().unwrap_or(Problem::Other("Couldn't load this part of your library.".into()));
+            let retry_at = self.library.retry_at;
+            vec![self.problem_state(&problem, retry_at, |this, cx| this.load_library(cx), cx)]
+        } else if entries.is_empty() && has_query {
+            let query = self.lib_view.query.clone();
+            vec![div()
+                .pt(px(40.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(13.5))
+                .text_color(c(LABEL))
+                .child(format!("Nothing here matches “{query}”."))
+                .child(
+                    text_action("lib-search-library", "Search your library", true, Box::new(cx.listener(move |this, _, window, cx| {
+                        let q = this.lib_view.query.clone();
+                        this.focus_library_search(window, cx);
+                        let input = this.lib_search.input.clone();
+                        input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                        this.run_library_search(q, cx);
+                    })))
+                    .ml(px(-2.)),
+                )
+                .child(
+                    text_action("lib-search-spotify", "Search Spotify", true, Box::new(cx.listener(move |this, _, window, cx| {
+                        let q = this.lib_view.query.clone();
+                        this.search_spotify_for(q, window, cx);
+                    }))),
+                )
+                .into_any_element()]
+        } else if entries.is_empty() {
+            let what = match tab {
+                LibraryTab::Playlists => "playlists",
+                LibraryTab::Albums => "saved albums",
+                LibraryTab::Artists => "followed artists",
+            };
+            vec![div().pt(px(40.)).text_size(px(13.5)).text_color(c(LABEL)).child(format!("No {what} yet.")).into_any_element()]
+        } else if self.lib_view.list {
+            vec![self.library_list(
+                entries
+                    .into_iter()
+                    .map(|mut e| {
+                        if let Some(sub) = e.list_sub {
+                            e.card.subtitle = sub;
+                        }
+                        (e.card, e.trail)
+                    })
+                    .collect(),
+                cx,
+            )]
+        } else {
+            vec![self.grid("lib-grid", entries.into_iter().map(|e| e.card).collect(), None, cx)]
+        };
+        self.page_frame("page-library", header, vec![], footer, None)
+    }
+
+    /// Library's tabs, then its filter, search, grid / list and sort: on one
+    /// line where the page is wide enough, else the controls under the tabs
+    fn library_toolbar(&mut self, tab: LibraryTab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tab_button = |id: &'static str, label: &'static str, this_tab: LibraryTab, cx: &mut Context<Self>| {
             let active = tab == this_tab;
             div()
@@ -295,8 +379,11 @@ impl MarkifyApp {
             .tooltip(tip("Search your library  ⇧⌘F"))
             .on_click(cx.listener(|this, _, window, cx| this.focus_library_search(window, cx)))
             .child(svg().path("icons/search.svg").size(px(15.)).text_color(c(QUIET)));
+        // Where the page is too narrow for one line (a small window, the
+        // queue open, zoomed in) the controls go under the tabs, and wrap
         let controls = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(8.))
             .child(filter)
@@ -309,85 +396,19 @@ impl MarkifyApp {
                 cx,
             )))
             .child(sort_button);
-        let header = vec![
-            div().flex().items_center().h(px(TOP_ROW)).child(page_title("Library")).into_any_element(),
-            div()
-                .mt(px(18.))
-                .mb(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(tab_button("lib-playlists", "Playlists", LibraryTab::Playlists, cx))
-                .child(tab_button("lib-albums", "Albums", LibraryTab::Albums, cx))
-                .child(tab_button("lib-artists", "Artists", LibraryTab::Artists, cx))
-                .child(div().flex_1())
-                .child(controls)
-                .into_any_element(),
-        ];
-        let entries = self.library_entries(tab);
-        let failed_here = match tab {
-            LibraryTab::Playlists => self.library.failed.contains(&"playlists"),
-            LibraryTab::Albums => self.library.failed.contains(&"saved albums"),
-            LibraryTab::Artists => self.library.failed.contains(&"artists"),
-        };
-        let only_liked = tab == LibraryTab::Playlists && entries.len() == 1;
-        let footer = if !self.library.loaded {
-            vec![breathing("lib-ghost", self.ghost_grid(3, tab == LibraryTab::Artists))]
-        } else if failed_here && (entries.is_empty() || only_liked) {
-            let problem = self.library.problem.clone().unwrap_or(Problem::Other("Couldn't load this part of your library.".into()));
-            let retry_at = self.library.retry_at;
-            vec![self.problem_state(&problem, retry_at, |this, cx| this.load_library(cx), cx)]
-        } else if entries.is_empty() && has_query {
-            let query = self.lib_view.query.clone();
-            vec![div()
-                .pt(px(40.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(px(13.5))
-                .text_color(c(LABEL))
-                .child(format!("Nothing here matches “{query}”."))
-                .child(
-                    text_action("lib-search-library", "Search your library", true, Box::new(cx.listener(move |this, _, window, cx| {
-                        let q = this.lib_view.query.clone();
-                        this.focus_library_search(window, cx);
-                        let input = this.lib_search.input.clone();
-                        input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
-                        this.run_library_search(q, cx);
-                    })))
-                    .ml(px(-2.)),
-                )
-                .child(
-                    text_action("lib-search-spotify", "Search Spotify", true, Box::new(cx.listener(move |this, _, window, cx| {
-                        let q = this.lib_view.query.clone();
-                        this.search_spotify_for(q, window, cx);
-                    }))),
-                )
-                .into_any_element()]
-        } else if entries.is_empty() {
-            let what = match tab {
-                LibraryTab::Playlists => "playlists",
-                LibraryTab::Albums => "saved albums",
-                LibraryTab::Artists => "followed artists",
-            };
-            vec![div().pt(px(40.)).text_size(px(13.5)).text_color(c(LABEL)).child(format!("No {what} yet.")).into_any_element()]
-        } else if self.lib_view.list {
-            vec![self.library_list(
-                entries
-                    .into_iter()
-                    .map(|mut e| {
-                        if let Some(sub) = e.list_sub {
-                            e.card.subtitle = sub;
-                        }
-                        (e.card, e.trail)
-                    })
-                    .collect(),
-                cx,
-            )]
-        } else {
-            vec![self.grid("lib-grid", entries.into_iter().map(|e| e.card).collect(), None, cx)]
-        };
-        self.page_frame("page-library", header, vec![], footer, None)
+        div()
+            .mt(px(18.))
+            .mb(px(10.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(tab_button("lib-playlists", "Playlists", LibraryTab::Playlists, cx))
+            .child(tab_button("lib-albums", "Albums", LibraryTab::Albums, cx))
+            .child(tab_button("lib-artists", "Artists", LibraryTab::Artists, cx))
+            .child(div().flex_1())
+            .child(controls)
+            .into_any_element()
     }
 
     /// The library as rows: art, title over subtitle, the queue verbs on hover
@@ -397,6 +418,10 @@ impl MarkifyApp {
         // (about 7 pt a character at 13 pt, figures tabular), so the queue
         // glyphs left of it line up down the list
         let trail_w = cards.iter().map(|(_, t)| t.chars().count()).max().unwrap_or(0) as f32 * 7.;
+        // A narrow page gives up the verbs' room, then the sort's value, so
+        // the name and the line under it stay readable
+        let shown = row_columns(self.content_width(), 40., ROW_VERBS_W + ROW_VERBS_GAP + trail_w, false, false);
+        let (verbs, trail_shown) = (shown.verbs, shown.trail);
         for (i, (card, trail)) in cards.into_iter().enumerate() {
             let art = if card.liked {
                 self.liked_cover(40., cx).0
@@ -423,7 +448,7 @@ impl MarkifyApp {
                     .px(px(10.))
                     .flex()
                     .items_center()
-                    .gap(px(14.))
+                    .gap(px(ROW_GAP))
                     .rounded(px(8.))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(ROW)))
@@ -447,13 +472,13 @@ impl MarkifyApp {
                     )
                     // The queue verbs on hover, just left of the sort's value,
                     // which stays; they hold their place while hidden
-                    .child(
+                    .when(trail_shown, |d| d.child(
                         div()
                             .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(ROW_VERBS_GAP))
-                            .child(
+                            .when(verbs, |d| d.child(
                                 row_verbs()
                                     .invisible()
                                     .group_hover(CARD_GROUP, |s| s.visible())
@@ -473,7 +498,7 @@ impl MarkifyApp {
                                                 this.place_collection(last_route.clone(), Placement::Last, cx)
                                             })),
                                     ),
-                            )
+                            ))
                             .child(
                                 div()
                                     .flex_none()
@@ -486,7 +511,7 @@ impl MarkifyApp {
                                     .text_color(c(META))
                                     .child(trail),
                             ),
-                    )
+                    ))
                     .into_any_element(),
             );
         }

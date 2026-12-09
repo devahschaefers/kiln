@@ -7,16 +7,18 @@
 #
 # The ref must be pushed: lemonstuff builds what origin has, not your working tree.
 # Runs with MARKIFY_FIXTURE=1 MARKIFY_OPEN=<screen>; extra VAR=value pairs are passed
-# to the app. Uses Tailscale SSH to $MARKIFY_RENDER_HOST (default lemonstuff).
-# Renders queue up there, so a first build or a busy queue can take minutes.
-# See docs/rendering.md.
+# to the app. The renderer's own knobs (RENDER_VK, RENDER_SETTLE_MS, RENDER_DISPLAY…,
+# MARKIFY_RENDER_HOME, MARKIFY_RENDER_WORKTREE, MARKIFY_REPO) are taken from this shell's
+# environment and set on the remote side. Uses Tailscale SSH to $MARKIFY_RENDER_HOST
+# (default lemonstuff). Renders queue up there, so a first build or a busy queue can
+# take minutes. See docs/rendering.md.
 set -euo pipefail
 
 HOST=${MARKIFY_RENDER_HOST:-lemonstuff}
 REMOTE_BIN=${MARKIFY_RENDER_BIN:-.local/share/markify-render/bin/render.sh}
 
 if [[ $# -lt 3 ]]; then
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 fi
 ref=$1 screen=$2 out=$3
@@ -46,16 +48,28 @@ else
 fi
 
 # Render into a unique file on the remote side, copy it back, then delete it
-remote_out=".local/share/markify-render/out/shot-$(date +%s)-$$-$RANDOM.png"
+remote_home=${MARKIFY_RENDER_HOME:-.local/share/markify-render}
+# (as render.sh takes it: ~ or ~/… is the remote home, which ssh starts in)
+case $remote_home in
+    '~') remote_home=. ;;
+    '~/'*) remote_home=${remote_home#\~/} ;;
+esac
+remote_out="$remote_home/out/shot-$(date +%s)-$$-$RANDOM.png"
 mkdir -p "$(dirname "$out")"
-cmd=$(printf '%q ' "$REMOTE_BIN" "$ref" "$screen" "$remote_out" "$@")
+# The renderer's knobs don't cross ssh on their own: set them on the remote command
+knobs=()
+while IFS= read -r name; do
+    knobs+=("$name=${!name}")
+done < <(compgen -e | grep -E '^(RENDER_[A-Z_]+|MARKIFY_RENDER_(HOME|WORKTREE)|MARKIFY_REPO)$' || true)
+cmd=$(printf '%q ' env ${knobs[@]+"${knobs[@]}"} "$REMOTE_BIN" "$ref" "$screen" "$remote_out" "$@")
 echo "shot-remote: rendering $ref $screen on ${HOST}…" >&2
 status=0
-ssh -o BatchMode=yes -o ServerAliveInterval=30 "$HOST" "$cmd" >/dev/null || status=$?
+# -n: never read this shell's stdin (a `while read` loop calling this would lose its input)
+ssh -n -o BatchMode=yes -o ServerAliveInterval=30 "$HOST" "$cmd" >/dev/null || status=$?
 if ((status == 0)); then
-    scp -q -o BatchMode=yes "$HOST:$remote_out" "$out" || status=$?
+    scp -q -o BatchMode=yes "$HOST:$remote_out" "$out" </dev/null || status=$?
 fi
-ssh -o BatchMode=yes "$HOST" "rm -f $(printf '%q' "$remote_out")" >/dev/null 2>&1 || true
+ssh -n -o BatchMode=yes "$HOST" "rm -f $(printf '%q' "$remote_out")" >/dev/null 2>&1 || true
 if ((status != 0)); then
     if ((status == 127)); then
         echo "shot-remote: $REMOTE_BIN missing on $HOST; run script/linux-render/render.sh --install there" >&2

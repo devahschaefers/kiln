@@ -94,6 +94,8 @@ pub struct Block {
     pub kind: LineKind,
 }
 
+/// Everything in it is in window points, zoom applied, so painting needs
+/// no zoom
 pub struct Page {
     pub blocks: Vec<Block>,
     /// The text column: its left edge in the area, and its width
@@ -101,6 +103,9 @@ pub struct Page {
     pub column: f32,
     /// The resting size of a lead line
     pub size: f32,
+    /// The zoom its type was set at ([`lyric_zoom`]): what the interface
+    /// zoom gives the words in this window
+    pub zoom: f32,
 }
 
 /// How a kind of lyrics is set
@@ -310,12 +315,17 @@ fn next_side(lyrics: &Lyrics, i: usize) -> Side {
     lyrics.lines[i..].iter().find(|l| l.kind == LineKind::Lead).map(|l| l.side).unwrap_or(Side::Left)
 }
 
-/// Lay the lyrics out for an area `width` by `height`
-pub fn layout(lyrics: &Lyrics, width: f32, height: f32, window: &Window) -> Page {
+/// Lay the lyrics out for an area `width` by `height` window points at
+/// interface zoom `zoom`, the words kept clear of `reach` window points at
+/// the right (the close button). The page is divided by the window, as at
+/// 100%; the zoom sets the size of the words, as far as [`lyric_zoom`] lets
+/// it.
+pub fn layout(lyrics: &Lyrics, width: f32, height: f32, zoom: f32, reach: f32, window: &Window) -> Page {
     let synced = lyrics.is_synced();
     let duet = lyrics.has_duet();
-    let size = if synced { font_size(width, height) } else { PLAIN_SIZE };
-    let (left, column) = column(width, height, size, duet, synced);
+    let zoom = lyric_zoom(zoom, width, height, duet, synced, reach);
+    let size = base_size(width, height, synced) * zoom;
+    let (left, column) = column_at(width, height, size, duet, synced, zoom, reach);
     let lead = if synced {
         Setting { font: lead_font(), size: size * ACTIVE_SCALE, row_h: (size * LEADING).round(), max: if duet { column * DUET_SHARE } else { column } }
     } else {
@@ -332,7 +342,7 @@ pub fn layout(lyrics: &Lyrics, width: f32, height: f32, window: &Window) -> Page
     for line in &lyrics.lines {
         let mut b = if line.is_interlude() {
             // Three dots in a line's place, or (in plain text) a stanza break
-            let h = if synced { lead.row_h } else { STANZA_GAP };
+            let h = if synced { lead.row_h } else { STANZA_GAP * zoom };
             Block { rows: Vec::new(), font: lead.font.clone(), size: lead.size, row_h: h, height: h, gap: 0.0, side: next_side(lyrics, blocks.len()), kind: LineKind::Interlude }
         } else {
             let set = if line.kind == LineKind::Background { &background } else { &lead };
@@ -354,7 +364,7 @@ pub fn layout(lyrics: &Lyrics, width: f32, height: f32, window: &Window) -> Page
         }
         blocks.push(b);
     }
-    Page { blocks, left, column, size }
+    Page { blocks, left, column, size, zoom }
 }
 
 /// Resting size of a lead line for an area: display type, scaled with the
@@ -366,6 +376,35 @@ pub fn font_size(width: f32, height: f32) -> f32 {
     // as far as the height can carry it
     let more = ((width - 1500.0) / 100.0).min((height - 900.0) / 40.0).clamp(0.0, 8.0);
     (base + more).round()
+}
+
+/// The resting size of a line at 100%
+fn base_size(width: f32, height: f32, synced: bool) -> f32 {
+    if synced {
+        font_size(width, height)
+    } else {
+        PLAIN_SIZE
+    }
+}
+
+/// Zoomed in, the words grow with the zoom until a line would hold fewer
+/// than this many ems, or its type stand taller than this share of the
+/// page's height; past that, more slowly
+const MIN_EMS: f32 = 10.0;
+const MAX_SIZE_SHARE: f32 = 0.1;
+
+/// How much of the interface zoom `zoom` the words take in an area this
+/// big: all of it, until the column would hold fewer than [`MIN_EMS`] or a
+/// line would stand taller than [`MAX_SIZE_SHARE`] of the page, and past
+/// that the square root of the rest (`hearth::zoom::soft_cap`), so lines wrap
+/// more but every step still makes them bigger. Zooming out always applies.
+pub fn lyric_zoom(zoom: f32, width: f32, height: f32, duet: bool, synced: bool, reach: f32) -> f32 {
+    let (margin, cover) = proportions(width, height, duet);
+    // The most room the words can have: all that's left once the measure
+    // has taken up the slack
+    let room = width - margin - margin.max(reach) - cover.map(|(c, gap)| c + gap).unwrap_or(0.0);
+    let room = room * if duet && synced { DUET_SHARE } else { 1.0 };
+    hearth::zoom::soft_cap(zoom, base_size(width, height, synced), (room / MIN_EMS).min(height * MAX_SIZE_SHARE))
 }
 
 /// How the page is divided: where the text may go, and where the cover
@@ -381,7 +420,10 @@ pub struct Stage {
     pub cover: Option<(f32, f32)>,
 }
 
-/// A window at least this wide (and this tall) has room for the cover
+/// A window at least this wide (and this tall) has room for the cover, as
+/// long as it is wider than it is tall: in a portrait window the cover,
+/// centered in the height, would float far below the line being sung
+/// (which sits at [`super::ANCHOR`]), and the width is what the words need
 const COVER_MIN_WIDTH: f32 = 1280.0;
 const COVER_MIN_HEIGHT: f32 = 600.0;
 
@@ -390,43 +432,111 @@ const COVER_MIN_HEIGHT: f32 = 600.0;
 /// measure, so a little less than half looks centered.
 const BIAS: f32 = 0.42;
 
-/// The width lines keep to
-fn measure(size: f32, duet: bool, synced: bool) -> f32 {
-    if !synced {
-        PLAIN_MEASURE
-    } else if duet {
-        DUET_COLUMN
+/// The title and artist under the cover beside the words take this much
+/// height (with the gap above them)
+pub const COMPANION_TEXT: f32 = 78.0;
+
+/// Where the cover beside the words starts, for a page `height` tall, a
+/// cover `size` across and its title set at `zoom` (`extra` for its second
+/// line): cover, title and artist as one block, a little above center
+pub fn companion_top(height: f32, size: f32, zoom: f32, extra: f32) -> f32 {
+    ((height - (size + (COMPANION_TEXT + extra) * zoom)) / 2.0 - 8.0).max(40.0)
+}
+
+/// The cover beside the words, `cover` across as the stage has it, as
+/// large as it can be with its title (set at `zoom`, `extra` for a second
+/// line) and artist under it clear of a bar `bar` tall: smaller where the
+/// words' type is large, and gone (None) under 120 points
+pub fn companion_size(height: f32, cover: f32, zoom: f32, extra: f32, bar: f32) -> Option<f32> {
+    let text = (COMPANION_TEXT + extra) * zoom;
+    let room = (height - bar - 40.0).min(height - 2.0 * bar + 16.0) - text;
+    let size = cover.min(room.floor());
+    (size >= 120.0).then_some(size)
+}
+
+/// A second line of the title under the cover takes this much (20 pt at
+/// GPUI's line height, 1.618)
+pub const COMPANION_LINE: f32 = 33.0;
+
+/// The title under the cover is set at this size, bold
+pub const COMPANION_TITLE: f32 = 20.0;
+
+/// The height the title's second line takes, when the title (`title_w`
+/// points wide at [`COMPANION_TITLE`], set at `zoom`) is wider than the
+/// cover `size` window points across: none, or [`COMPANION_LINE`]
+pub fn companion_extra(title_w: f32, size: f32, zoom: f32) -> f32 {
+    if title_w * zoom > size {
+        COMPANION_LINE
     } else {
-        (size * MEASURE_EMS).min(MEASURE)
+        0.0
     }
 }
 
-pub fn stage(width: f32, height: f32, duet: bool, synced: bool) -> Stage {
-    let size = if synced { font_size(width, height) } else { PLAIN_SIZE };
-    let measure = measure(size, duet, synced);
-    if !duet && width >= COVER_MIN_WIDTH && height >= COVER_MIN_HEIGHT {
+/// The width lines keep to, for lines `size` across set at `zoom`
+fn measure(size: f32, duet: bool, synced: bool, zoom: f32) -> f32 {
+    if !synced {
+        PLAIN_MEASURE * zoom
+    } else if duet {
+        DUET_COLUMN * zoom
+    } else {
+        (size * MEASURE_EMS).min(MEASURE * zoom)
+    }
+}
+
+/// The page's margin at each side, and the cover and the gap after it when
+/// one stands beside the words
+fn proportions(width: f32, height: f32, duet: bool) -> (f32, Option<(f32, f32)>) {
+    if !duet && width >= COVER_MIN_WIDTH && height >= COVER_MIN_HEIGHT && width >= height {
         let cover = (width * 0.22).clamp(260.0, 400.0).min(height * 0.42).round();
         let margin = (width * 0.065).clamp(56.0, 120.0).round();
         let gap = (width * 0.06).clamp(56.0, 110.0).round();
-        // Cover and words stand together near the middle of the window
-        let free = (width - margin * 2.0 - cover - gap - measure).max(0.0);
-        let x = margin + (free * BIAS).round();
-        let left = x + cover + gap;
-        Stage { left, room: width - left - margin, cover: Some((x, cover)) }
+        (margin, Some((cover, gap)))
     } else {
-        let margin = (width * 0.12).clamp(48.0, 200.0).round();
-        let free = (width - margin * 2.0 - measure).max(0.0);
-        // Two voices face each other across the middle of the window
-        let left = margin + (free * if duet { 0.5 } else { BIAS }).round();
-        Stage { left, room: width - left - margin, cover: None }
+        ((width * 0.12).clamp(48.0, 200.0).round(), None)
     }
 }
 
-/// The text column inside an area: its left edge and width. Lines keep to a
-/// short measure; two voices get a wider column to face each other across.
+/// How the page is divided at 100%
+#[cfg(test)]
+pub fn stage(width: f32, height: f32, duet: bool, synced: bool) -> Stage {
+    stage_at(width, height, duet, synced, 1.0, 0.0)
+}
+
+/// How the page is divided for words set at `zoom` ([`lyric_zoom`]), kept
+/// clear of `reach` at the right
+pub fn stage_at(width: f32, height: f32, duet: bool, synced: bool, zoom: f32, reach: f32) -> Stage {
+    let measure = measure(base_size(width, height, synced) * zoom, duet, synced, zoom);
+    let (margin, cover) = proportions(width, height, duet);
+    let right = margin.max(reach);
+    match cover {
+        Some((cover, gap)) => {
+            // Cover and words stand together near the middle of the window
+            let free = (width - margin - right - cover - gap - measure).max(0.0);
+            let x = margin + (free * BIAS).round();
+            let left = x + cover + gap;
+            Stage { left, room: width - left - right, cover: Some((x, cover)) }
+        }
+        None => {
+            let free = (width - margin - right - measure).max(0.0);
+            // Two voices face each other across the middle of the window
+            let left = margin + (free * if duet { 0.5 } else { BIAS }).round();
+            Stage { left, room: width - left - right, cover: None }
+        }
+    }
+}
+
+/// The text column inside an area at 100%: its left edge and width. Lines
+/// keep to a short measure; two voices get a wider column to face each
+/// other across.
+#[cfg(test)]
 pub fn column(width: f32, height: f32, size: f32, duet: bool, synced: bool) -> (f32, f32) {
-    let stage = stage(width, height, duet, synced);
-    (stage.left, measure(size, duet, synced).min(stage.room))
+    column_at(width, height, size, duet, synced, 1.0, 0.0)
+}
+
+/// [`column`] for lines `size` across set at `zoom`, clear of `reach`
+pub fn column_at(width: f32, height: f32, size: f32, duet: bool, synced: bool, zoom: f32, reach: f32) -> (f32, f32) {
+    let stage = stage_at(width, height, duet, synced, zoom, reach);
+    (stage.left, measure(size, duet, synced, zoom).min(stage.room))
 }
 
 /// How far the wheel may move the page from where it rests (`rest`, the
@@ -564,6 +674,14 @@ mod tests {
         // Below that the words have the page to themselves
         assert_eq!(stage(1279., 900., false, true).cover, None);
         assert_eq!(stage(1440., 599., false, true).cover, None);
+        // And in a portrait window, however wide, with the same column as
+        // a window that size has without a cover
+        assert!(stage(1400., 1400., false, true).cover.is_some());
+        let tall = stage(1400., 2356., false, true);
+        assert_eq!(tall.cover, None);
+        let size = font_size(1400., 2356.);
+        let (x, col) = column(1400., 2356., size, false, true);
+        assert!(x >= 1400. * 0.12 - 0.5 && x + col <= 1400. - 1400. * 0.12 + 0.5, "centered in its margins: {x} + {col}");
         // A small window still gets readable type and some margin
         let size = font_size(900., 520.);
         assert!((28.0..=40.0).contains(&size));

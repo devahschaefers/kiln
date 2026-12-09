@@ -30,6 +30,10 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:${PA
 HOME_DIR=${MARKIFY_RENDER_HOME:-$HOME/.local/share/markify-render}
 WORKTREE=${MARKIFY_RENDER_WORKTREE:-$HOME/Dev/.worktrees/Markify/render}
 REPO=${MARKIFY_REPO:-$HOME/Dev/markify}
+# A path that isn't absolute (a bare or leading ~ that didn't expand, or a
+# relative one) is taken from $HOME
+from_home() { case $1 in /*) printf %s "$1" ;; '~') printf %s "$HOME" ;; *) printf %s "$HOME/${1#\~/}" ;; esac; }
+HOME_DIR=$(from_home "$HOME_DIR") WORKTREE=$(from_home "$WORKTREE") REPO=$(from_home "$REPO")
 DISPLAY_NUM=${RENDER_DISPLAY:-:99}
 SCREEN=${RENDER_SCREEN:-5120x3200x24}
 SCALE=${RENDER_SCALE:-2}

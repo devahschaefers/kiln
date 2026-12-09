@@ -66,7 +66,9 @@ const GLOW_DECAY_MIN_S: f32 = 0.25;
 const LIFT: [(f32, f32); 3] = [(0.0, 0.010), (0.85, -0.017), (1.0, -0.006)];
 /// A held word's letters rise this much further
 const HELD_LIFT: f32 = 1.9;
-/// The text dissolves over this much at the top and bottom of the page
+/// The text dissolves over this much at the top and bottom of the page.
+/// These, like the bar they clear, grow with [`Frame::chrome`]; the text's
+/// own lengths with [`Frame::zoom`].
 const FADE_TOP: f32 = 72.0;
 const FADE_BOTTOM: f32 = 140.0;
 /// With the now-playing bar showing, the text is gone this far above the
@@ -138,6 +140,10 @@ struct Frame {
     glow: Hsla,
     /// Device pixels per point
     scale: f32,
+    /// The zoom the words are set at (the page's [`layout::Page::zoom`])
+    zoom: f32,
+    /// The zoom of the bar and the close button
+    chrome: f32,
 }
 
 /// Paint the page into `bounds` and remember where each line landed
@@ -159,6 +165,8 @@ pub fn page(view: &mut LyricsView, lyrics: &Lyrics, bounds: Bounds<Pixels>, hitb
         rest: view.rest(),
         glow: view.glow_color(),
         scale: window.scale_factor(),
+        zoom: page.zoom,
+        chrome: super::chrome_zoom(),
     };
     let user = view.user_offset();
     view.hits.clear();
@@ -195,16 +203,17 @@ pub fn page(view: &mut LyricsView, lyrics: &Lyrics, bounds: Bounds<Pixels>, hitb
         }
 
         // Who the words are from, after the last of them
-        let credit_top = last_bottom + CREDIT_GAP;
+        let z = frame.zoom;
+        let credit_top = last_bottom + CREDIT_GAP * z;
         if credit_top < frame.top + h {
-            let fade = edge(&frame, credit_top, credit_top + 34.0);
+            let fade = edge(&frame, credit_top, credit_top + 34.0 * z);
             let font = Font { weight: FontWeight::NORMAL, ..layout::lead_font() };
             let mut notes = vec![credit(lyrics)];
             if !lyrics.is_synced() {
                 notes.push("Not synced to the song".into());
             }
             for (k, note) in notes.into_iter().enumerate() {
-                glyphs(window, cx, &note, &font, 12.0, frame.left, credit_top + k as f32 * 17.0, 17.0, white(0.35 * fade));
+                glyphs(window, cx, &note, &font, 12.0 * z, frame.left, credit_top + k as f32 * 17.0 * z, 17.0 * z, white(0.35 * fade));
             }
         }
     });
@@ -231,8 +240,9 @@ fn credit(lyrics: &Lyrics) -> SharedString {
 /// toward the top and bottom of the page, and clears the now-playing bar
 /// while that is showing. The ground is left alone.
 fn edge(frame: &Frame, top: f32, bottom: f32) -> f32 {
-    let floor = frame.top + frame.height - BAR_ZONE * frame.bar;
-    smoothstep(0.0, FADE_TOP, top - frame.top + 14.0) * (1.0 - smoothstep(floor - FADE_BOTTOM, floor, bottom - 6.0))
+    let z = frame.chrome;
+    let floor = frame.top + frame.height - BAR_ZONE * z * frame.bar;
+    smoothstep(0.0, FADE_TOP * z, top - frame.top + 14.0 * z) * (1.0 - smoothstep(floor - FADE_BOTTOM * z, floor, bottom - 6.0 * z))
 }
 
 /// Paint one line; returns the rectangle a click on it should hit
@@ -274,10 +284,10 @@ fn paint_line(window: &mut Window, cx: &mut App, frame: &Frame, line: &Line, blo
         right = right.max(x0 + row.width * s);
         origins.push((x0, top + r as f32 * block.row_h));
     }
-    let (pad_x, pad_y) = (10.0, 6.0);
+    let (pad_x, pad_y) = (10.0 * frame.zoom, 6.0 * frame.zoom);
     let rect = Bounds { origin: point(px(left - pad_x), px(top - pad_y)), size: size2(right - left + pad_x * 2.0, block.height + pad_y * 2.0) };
     if hover > 0.01 {
-        window.paint_quad(quad(rect, px(10.), white(0.06 * hover * fade), px(0.), transparent_black(), BorderStyle::default()));
+        window.paint_quad(quad(rect, px(10. * frame.zoom), white(0.06 * hover * fade), px(0.), transparent_black(), BorderStyle::default()));
     }
     if dim <= 0.004 && bright <= 0.004 {
         return rect;
