@@ -1793,6 +1793,7 @@ dependencies = [
  "kiln-net",
  "kiln-sqlite",
  "log",
+ "markdown",
  "ring",
  "serde_json",
  "ureq",

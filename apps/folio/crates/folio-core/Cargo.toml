@@ -19,6 +19,8 @@ serde_json = "1"
 base64 = "0.22"
 # SHA-256 and the sealed-file cipher; already in the tree through rustls
 ring = "0.17"
+# Answers' Markdown, parsed as the answer view parses it (gpui-base's parser: already in the tree)
+markdown = "1.0.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 kiln-core = { path = "../../../../crates/kiln-core", features = ["keychain"] }

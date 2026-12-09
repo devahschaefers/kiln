@@ -14,10 +14,13 @@
 
 use gpui_kit::component::text::{markdown_ast::Node, InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TableData};
 use gpui_kit::{canvas, fill, linear_color_stop, linear_gradient, point, px, App, Bounds, IntoElement, Styled, Window};
+use folio_core::ai::md::{self, mdast::Node as Md};
 use std::cell::Cell;
+use std::ops::Range;
 
-/// The marker at the end of each row's last cell (inline HTML the view hands to `Edge`)
-pub const EDGE: &str = "<folio-edge/>";
+/// The marker at the end of each row's last cell (inline HTML the view hands to `Edge`). Copying
+/// never takes it: a selection is copied through `md::plain`, which drops it (VERIFY-CLEAN4 M-2)
+pub const EDGE: &str = md::EDGE;
 
 /// A value at most this long (characters) keeps to one line
 const SHORT: usize = 32;
@@ -34,106 +37,74 @@ thread_local! {
     static SEEN: Cell<Option<(f32, f32)>> = const { Cell::new(None) };
 }
 
-/// `md` (with its math already in the view's forms) with `EDGE` at the end of every table row
-/// and the start of each header
-pub fn mark(md: &str) -> String {
-    let lines: Vec<&str> = md.split_inclusive('\n').collect();
-    let mut out = String::with_capacity(md.len() + 64);
-    let mut fence: Option<&str> = None;
-    let mut in_table = false;
-    for (i, line) in lines.iter().enumerate() {
-        let t = line.trim_start();
-        if let Some(f) = fence {
-            out.push_str(line);
-            if t.trim_end() == f || (f != "$$" && t.starts_with(f)) {
-                fence = None;
-            }
-            continue;
-        }
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fence = Some(&t[..3]);
-        } else if t.trim_end() == "$$" {
-            fence = Some("$$");
-        }
-        if fence.is_some() {
-            in_table = false;
-            out.push_str(line);
-            continue;
-        }
-        let body = line.trim_end_matches(['\n', '\r']);
-        if in_table && (body.trim().is_empty() || !body.contains('|')) {
-            in_table = false;
-        }
-        let mut head = false;
-        if !in_table && body.contains('|') && lines.get(i + 1).is_some_and(|n| delimiter(n)) {
-            in_table = true;
-            head = true;
-        }
-        if !in_table || delimiter(line) {
-            out.push_str(line);
-            continue;
-        }
-        let mut start = 0;
-        if head {
-            // The header also starts with one, so the table's top is known when the last header
-            // cell wraps
-            let lead = body.len() - body.trim_start().len();
-            start = lead + usize::from(body[lead..].starts_with('|'));
-            out.push_str(&body[..start]);
-            out.push_str(EDGE);
-        }
-        // Before the closing pipe, or at the end when the row has none
-        let trimmed = body[start..].trim_end();
-        match trimmed.strip_suffix('|').filter(|r| !r.ends_with('\\')) {
-            Some(r) => {
-                out.push_str(r);
-                out.push_str(EDGE);
-                out.push('|');
-            }
-            None => {
-                out.push_str(trimmed);
-                out.push_str(EDGE);
-            }
-        }
-        out.push_str(&line[start + trimmed.len()..]);
-    }
+/// The tables in `md`, as the view finds them: it parses with the same parser and options, so a
+/// line with a pipe over a `---` (a heading) is no table, and a table in a quote or a list is one
+/// (VERIFY-CLEAN4 L-1, L-2). Each as its rows, each row as its cells' source ranges (the
+/// content, without pipes or padding; an empty cell is an empty range just inside its pipe).
+fn tables(md: &str) -> Vec<Vec<Vec<Range<usize>>>> {
+    let Some(root) = md::parse(md) else { return Vec::new() };
+    let mut out = Vec::new();
+    md::walk(&root, &mut |n| {
+        let Md::Table(t) = n else { return };
+        let rows = t.children.iter().map(|row| row.children().map_or(&[][..], |c| &c[..]).iter().filter_map(|cell| cell_range(md, cell)).collect()).collect();
+        out.push(rows);
+    });
     out
 }
 
-/// A GFM table's delimiter row: `|---|:--:|`
-fn delimiter(line: &str) -> bool {
-    let t = line.trim().trim_start_matches('|').trim_end_matches('|');
-    !t.is_empty() && t.contains('-') && t.split('|').all(|c| {
-        let c = c.trim().trim_start_matches(':').trim_end_matches(':');
-        !c.is_empty() && c.chars().all(|ch| ch == '-')
-    })
+fn cell_range(md: &str, cell: &Md) -> Option<Range<usize>> {
+    let kids = cell.children()?;
+    match (kids.first().and_then(Md::position), kids.last().and_then(Md::position)) {
+        (Some(a), Some(b)) => Some(a.start.offset..b.end.offset),
+        _ => {
+            let p = cell.position()?;
+            let at = p.start.offset + usize::from(md[p.start.offset..].starts_with('|'));
+            Some(at..at)
+        }
+    }
+}
+
+/// `md` (with its math already in the view's forms) with `EDGE` at the end of every table row
+/// and the start of each header
+pub fn mark(md: &str) -> String {
+    let mut at: Vec<usize> = Vec::new();
+    for rows in tables(md) {
+        for (r, cells) in rows.iter().enumerate() {
+            // The header also starts with one, so the table's top is known when the last header
+            // cell wraps
+            if let (0, Some(first)) = (r, cells.first()) {
+                at.push(first.start);
+            }
+            if let Some(last) = cells.last() {
+                at.push(last.end);
+            }
+        }
+    }
+    at.sort_unstable();
+    at.dedup();
+    let mut out = String::with_capacity(md.len() + at.len() * EDGE.len());
+    let mut from = 0;
+    for p in at {
+        out.push_str(&md[from..p]);
+        out.push_str(EDGE);
+        from = p;
+    }
+    out.push_str(&md[from..]);
+    out
 }
 
 /// Whether every table in `md` holds only short values (then each cell keeps to one line, and a
-/// header longer than its values widens its column rather than wrapping)
+/// header longer than its values widens its column rather than wrapping). Tables in quotes and
+/// lists count too (VERIFY-CLEAN4 L-2).
 pub fn short_cells(md: &str) -> bool {
-    let lines: Vec<&str> = md.lines().collect();
-    let mut any = false;
-    let mut row = None::<usize>;
-    for (i, line) in lines.iter().enumerate() {
-        if row.is_some() && (line.trim().is_empty() || !line.contains('|')) {
-            row = None;
-        }
-        if row.is_none() && line.contains('|') && lines.get(i + 1).is_some_and(|n| delimiter(n)) {
-            row = Some(0);
-            any = true;
-        }
-        let Some(r) = row else { continue };
-        if delimiter(line) {
-            continue;
-        }
-        let limit = if r == 0 { HEADER } else { SHORT };
-        if line.trim().trim_matches('|').split('|').any(|c| c.trim().chars().count() > limit) {
-            return false;
-        }
-        row = Some(r + 1);
-    }
-    any
+    let all = tables(md);
+    !all.is_empty()
+        && all.iter().all(|rows| {
+            rows.iter().enumerate().all(|(r, cells)| {
+                let limit = if r == 0 { HEADER } else { SHORT };
+                cells.iter().all(|c| md[c.clone()].trim().chars().count() <= limit)
+            })
+        })
 }
 
 /// The marker: an invisible inline element that notes, as it paints, where its row's text ends
@@ -146,7 +117,8 @@ impl MarkdownPlugin for Edge {
 
     fn parse(&self, n: &Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
         let Node::Html(h) = n else { return None };
-        (h.value.trim() == EDGE).then(|| MarkdownNode::new("folio-edge", ()))
+        // Its text, for a screen reader and a plain copy, is nothing to speak of
+        (h.value.trim() == EDGE).then(|| MarkdownNode::new("folio-edge", ()).text(" "))
     }
 
     fn render_inline(&self, _n: &MarkdownNode, ctx: &InlineRenderContext, _window: &mut Window, _cx: &mut App) -> Option<InlineElement> {
@@ -181,21 +153,24 @@ pub fn fade_under(_table: &TableData, window: &mut Window, _cx: &mut App) -> imp
         |_, _, _| {},
         move |b, _, window, _| {
             let Some((top, end)) = SEEN.with(|s| s.take()) else { return };
-            // The frame's inner right edge, and the cell's padding before it
-            let right = f32::from(b.right()) - 1.;
-            if end <= right - 12. {
+            // The frame's outer right edge (its border inside it), and the cell's padding before it
+            let right = f32::from(b.right());
+            if end <= right - 13. {
                 return;
             }
             // The first row's text starts its padding (7) and the frame's border (1) below the
             // table's top; a little more is only the blank gap above it
             let top = top - 10.;
-            let bottom = f32::from(b.top()) - gap - 1.;
+            let bottom = f32::from(b.top()) - gap;
             if bottom <= top {
                 return;
             }
+            // Over the frame's right border too, which ends solid only where nothing is cut: the
+            // cut table reads as open on that side, its rows and rules running out into the panel
+            // (VERIFY-CLEAN4 L-3). The last few points are the panel's colour throughout.
             let bg = crate::theme::sidebar_bg();
             let bounds = Bounds::from_corners(point(px(right - FADE), px(top)), point(px(right), px(bottom)));
-            window.paint_quad(fill(bounds, linear_gradient(90., linear_color_stop(crate::theme::alpha(bg, 0.), 0.), linear_color_stop(bg, 1.))));
+            window.paint_quad(fill(bounds, linear_gradient(90., linear_color_stop(crate::theme::alpha(bg, 0.), 0.), linear_color_stop(bg, 0.82))));
         },
     )
     .w_full()
@@ -209,11 +184,12 @@ mod tests {
     #[test]
     fn every_row_of_a_table_ends_with_the_marker() {
         let md = "Values:\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\nAfter | not a table\n";
-        let want = format!("Values:\n\n|{EDGE} A | B {EDGE}|\n|---|---|\n| 1 | 2 {EDGE}|\n| 3 | 4 {EDGE}|\n\nAfter | not a table\n");
+        let want = format!("Values:\n\n| {EDGE}A | B{EDGE} |\n|---|---|\n| 1 | 2{EDGE} |\n| 3 | 4{EDGE} |\n\nAfter | not a table\n");
         assert_eq!(mark(md), want);
-        // No outer pipes; an escaped pipe at the end stays in the cell
+        // No outer pipes; an escaped pipe at the end stays in the cell; an empty last cell
         assert_eq!(mark("A | B\n--|--\n1 | 2\n"), format!("{EDGE}A | B{EDGE}\n--|--\n1 | 2{EDGE}\n"));
-        assert_eq!(mark("| A | B |\n|:-:|--:|\n| 1 | 2 \\|\n"), format!("|{EDGE} A | B {EDGE}|\n|:-:|--:|\n| 1 | 2 \\|{EDGE}\n"));
+        assert_eq!(mark("| A | B |\n|:-:|--:|\n| 1 | 2 \\|\n"), format!("| {EDGE}A | B{EDGE} |\n|:-:|--:|\n| 1 | 2 \\|{EDGE}\n"));
+        assert_eq!(mark("| A | B |\n|---|---|\n| 1 |  |\n"), format!("| {EDGE}A | B{EDGE} |\n|---|---|\n| 1 |{EDGE}  |\n"));
         // Code and displays are left alone
         let code = "```\n| A | B |\n|---|---|\n```\n";
         assert_eq!(mark(code), code);
@@ -221,10 +197,42 @@ mod tests {
         assert_eq!(mark("a | b\nno delimiter\n"), "a | b\nno delimiter\n");
     }
 
+    /// VERIFY-CLEAN4 L-1: a heading with a pipe over `---` is no table (GFM: the delimiter row
+    /// has the header's cell count), so nothing in it or after it is marked
+    #[test]
+    fn a_heading_with_a_pipe_is_no_table() {
+        let md = "Use the pattern `a | b` to match either side\n---\n\nA paragraph.\n";
+        assert_eq!(mark(md), md);
+        assert_eq!(mark("a | b\n---\n"), "a | b\n---\n");
+        // One column is a table when its delimiter has one cell
+        assert_eq!(mark("| A |\n|---|\n| 1 |\n"), format!("| {EDGE}A{EDGE} |\n|---|\n| 1{EDGE} |\n"));
+    }
+
+    /// VERIFY-CLEAN4 L-2: a table in a quote, or in a list, is marked like any other, and its
+    /// long cells let the answer's tables wrap
+    #[test]
+    fn tables_in_quotes_and_lists_are_tables() {
+        let quoted = "> | Q | R |\n> |---|---|\n> | quoted | 2 |\n";
+        assert_eq!(mark(quoted), format!("> | {EDGE}Q | R{EDGE} |\n> |---|---|\n> | quoted | 2{EDGE} |\n"));
+        let listed = "- Bullet\n\n  | A | B |\n  |---|---|\n  | 1 | 2 |\n";
+        assert_eq!(mark(listed), format!("- Bullet\n\n  | {EDGE}A | B{EDGE} |\n  |---|---|\n  | 1 | 2{EDGE} |\n"));
+        let md = "| A | B |\n|---|---|\n| 1 | 2 |\n\n> | Q | R |\n> |---|---|\n> | quoted table row that is fairly long and keeps going past the edge | 2 |\n";
+        assert!(!short_cells(md));
+        assert!(short_cells("| A | B |\n|---|---|\n| 1 | 2 |\n\n> | Q | R |\n> |---|---|\n> | short | 2 |\n"));
+    }
+
     #[test]
     fn short_values_keep_to_one_line_and_sentences_wrap() {
         assert!(short_cells("| Parameter | Planck 2018 | Most constraining data combination |\n|---|---|---|\n| $H_0$ | 67.4 | TT,TE,EE+lowE+lensing |\n"));
         assert!(!short_cells("| Term | Meaning |\n|---|---|\n| x | The distance travelled by the probe since it left the station |\n"));
         assert!(!short_cells("No table here."));
+        assert!(!short_cells("Use `a | b` here\n---\n"));
+    }
+
+    /// What a marked answer copies as: never the marker (VERIFY-CLEAN4 M-2)
+    #[test]
+    fn a_marked_table_copies_clean() {
+        let md = mark("| Term | Value |\n|---|---|\n| $H_0$ | 67.4 |\n");
+        assert_eq!(md::plain(&md), "Term\tValue\nH₀\t67.4");
     }
 }

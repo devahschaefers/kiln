@@ -9,6 +9,7 @@ pub mod cite;
 pub mod jwt;
 pub mod loopback;
 pub mod math;
+pub mod md;
 pub mod net;
 pub mod openai;
 pub mod secrets;
