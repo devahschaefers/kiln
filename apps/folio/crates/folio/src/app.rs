@@ -91,6 +91,7 @@ actions!(
         AskAI,
         ContinuousScroll,
         SinglePage,
+        OnePageWide,
         TwoPages,
         TwoPagesCover,
         RotateLeft,
@@ -287,6 +288,8 @@ pub fn menus(recent: &[String]) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Continuous Scroll", ContinuousScroll),
             MenuItem::action("Single Page", SinglePage),
+            MenuItem::separator(),
+            MenuItem::action("One Page Wide", OnePageWide),
             MenuItem::action("Two Pages", TwoPages),
             MenuItem::action("Two Pages with Cover", TwoPagesCover),
             MenuItem::separator(),
@@ -2218,7 +2221,7 @@ fn drop_overlay() -> Div {
                 .px(zpx(18.))
                 .h(zpx(42.))
                 .rounded_full()
-                .bg(theme::accent())
+                .bg(theme::accent_fill())
                 .shadow(theme::popover_shadows().to_vec())
                 .text_size(zpx(14.))
                 .font_weight(FontWeight::MEDIUM)
@@ -2506,6 +2509,7 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &AskAI, window, cx| this.ask_about_selection(window, cx)))
             .on_action(cx.listener(|this, _: &ContinuousScroll, _, cx| this.set_paged(false, cx)))
             .on_action(cx.listener(|this, _: &SinglePage, _, cx| this.set_paged(true, cx)))
+            .on_action(cx.listener(|this, _: &OnePageWide, _, cx| this.set_spread(folio_core::layout::Spread::Single, cx)))
             .on_action(cx.listener(|this, _: &TwoPages, _, cx| {
                 let two = this.viewer.as_ref().is_some_and(|v| v.layout.spread() == folio_core::layout::Spread::Two);
                 this.set_spread(if two { folio_core::layout::Spread::Single } else { folio_core::layout::Spread::Two }, cx)

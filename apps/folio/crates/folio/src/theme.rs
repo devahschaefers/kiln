@@ -135,6 +135,13 @@ pub fn accent() -> Hsla {
     pick(hsl(218., 52., 42.), hsl(214., 72., 68.))
 }
 
+/// A fill under white text (a menu's lit row, a badge): the accent in light; in the dark looks
+/// a deeper blue, as macOS's selected rows, so white text on it reads (5.6:1; the dark accent
+/// itself gave 2.5:1, VERIFY-CLEAN3 L-6)
+pub fn accent_fill() -> Hsla {
+    pick(accent(), hsl(214., 80., 44.))
+}
+
 /// A row that is the current one (the page in the thumbnails, the section in the outline)
 pub fn selected_bg() -> Hsla {
     alpha(accent(), if is_dark() { 0.20 } else { 0.12 })
@@ -323,6 +330,9 @@ const OWN: &[(&str, &[u8])] = &[
     ("icons/folio/key-round.svg", include_bytes!("../assets/icons/key-round.svg")),
     ("icons/folio/spread.svg", include_bytes!("../assets/icons/spread.svg")),
     ("icons/folio/page.svg", include_bytes!("../assets/icons/page.svg")),
+    ("icons/folio/scroll.svg", include_bytes!("../assets/icons/scroll.svg")),
+    ("icons/folio/one-up.svg", include_bytes!("../assets/icons/one-up.svg")),
+    ("icons/folio/cover.svg", include_bytes!("../assets/icons/cover.svg")),
     ("icons/folio/rotate-cw.svg", include_bytes!("../assets/icons/rotate-cw.svg")),
     ("icons/folio/rotate-ccw.svg", include_bytes!("../assets/icons/rotate-ccw.svg")),
     ("icons/folio/present.svg", include_bytes!("../assets/icons/present.svg")),

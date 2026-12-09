@@ -519,7 +519,7 @@ impl FolioApp {
                         .items_center()
                         .rounded(zpx(5.))
                         .text_size(zpx(11.))
-                        .when(on, |d| d.bg(theme::accent()).text_color(gpui_kit::white()).font_weight(FontWeight::MEDIUM))
+                        .when(on, |d| d.bg(theme::accent_fill()).text_color(gpui_kit::white()).font_weight(FontWeight::MEDIUM))
                         .when(!on, |d| d.text_color(theme::ink_muted()))
                         .child(fmt_n(p + 1)),
                 );

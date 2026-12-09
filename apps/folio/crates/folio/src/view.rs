@@ -223,7 +223,7 @@ impl FolioApp {
                         )
                         .child(div().w(zpx(1.)).h(zpx(20.)).mx(zpx(4.)).bg(theme::alpha(theme::hsl(0., 0., 100.), 0.16)))
                         .child(
-                            button("present-exit", "icons/folio/exit-fullscreen.svg", "Leave presentation  Esc")
+                            button("present-exit", "icons/folio/exit-fullscreen.svg", "Leave Presentation  Esc")
                                 .on_click(cx.listener(|this, _, window, cx| this.toggle_present(window, cx))),
                         ),
                 )
@@ -248,7 +248,7 @@ impl FolioApp {
         let menu = kiln_ui::ContextMenu::new(at, max_h)
             .w(px(300.))
             .child(
-                item("view-continuous", "icons/folio/view.svg", "Continuous Scroll", !paged, keys("⌘1", "Ctrl+1"))
+                item("view-continuous", "icons/folio/scroll.svg", "Continuous Scroll", !paged, keys("⌘1", "Ctrl+1"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.view_menu = None;
                         this.set_paged(false, cx);
@@ -262,7 +262,7 @@ impl FolioApp {
             )
             .child(PopoverDivider::new())
             .child(
-                item("view-one", "icons/folio/page.svg", "One Page Wide", spread == Spread::Single, "").on_click(cx.listener(|this, _, _, cx| {
+                item("view-one", "icons/folio/one-up.svg", "One Page Wide", spread == Spread::Single, "").on_click(cx.listener(|this, _, _, cx| {
                     this.view_menu = None;
                     this.set_spread(Spread::Single, cx);
                 })),
@@ -276,7 +276,7 @@ impl FolioApp {
                 )),
             )
             .child(
-                item("view-cover", "icons/folio/spread.svg", "Two Pages with Cover", spread == Spread::Cover, keys("⌘4", "Ctrl+4")).on_click(
+                item("view-cover", "icons/folio/cover.svg", "Two Pages with Cover", spread == Spread::Cover, keys("⌘4", "Ctrl+4")).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.view_menu = None;
                         this.set_spread(Spread::Cover, cx);
