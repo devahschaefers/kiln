@@ -148,6 +148,8 @@ pub struct Sidebar {
     pub outline_scroll: UniformListScrollHandle,
     /// Its width when open (dragged by its edge, remembered), unzoomed points
     pub panel_w: f32,
+    /// The width it has now: `panel_w`, or less when the window is narrow (`ask::fit_columns`)
+    pub fit_w: f32,
     /// The widest the window allows now, beside the Ask panel (`ask::fit_columns`)
     pub max_w: f32,
     /// Open, but hidden this frame: the window is too narrow for it and the pages
@@ -211,6 +213,7 @@ impl Default for Sidebar {
             outline: OutlineRows::default(),
             outline_scroll: UniformListScrollHandle::new(),
             panel_w: PANEL_W,
+            fit_w: PANEL_W,
             max_w: PANEL_MAX,
             squeezed: false,
             first: false,
@@ -233,7 +236,7 @@ fn motion_ms(cx: &App) -> u64 {
 impl Sidebar {
     /// The width now (animating, it eases towards open or shut)
     pub fn width(&mut self, now: Instant, cx: &App) -> f32 {
-        let full = if self.squeezed { 0. } else { f32::from(zpx(self.panel_w)) };
+        let full = if self.squeezed { 0. } else { f32::from(zpx(self.fit_w)) };
         let Some((from, to, t0)) = self.anim else { return if self.open { full } else { 0. } };
         let t = (now - t0).as_secs_f32() / Duration::from_millis(motion_ms(cx)).as_secs_f32();
         if t >= 1. {
@@ -304,7 +307,7 @@ impl Sidebar {
             v.thumbs = None;
             return;
         }
-        let (_, ch) = t.content_size(f64::from(self.panel_w));
+        let (_, ch) = t.content_size(f64::from(self.fit_w));
         let max = (ch - self.height).max(0.);
         // Follow the reader: when the current page changes, keep its thumbnail in sight
         if self.last_page != Some(page) {
@@ -351,7 +354,7 @@ impl Sidebar {
 
     /// The thumbnails' widest page, logical px, at the panel's width
     fn thumb_w(&self) -> f64 {
-        (f64::from(self.panel_w) * 0.52).clamp(THUMB_W, 200.)
+        (f64::from(self.fit_w) * 0.52).clamp(THUMB_W, 200.)
     }
 
     /// A new width from the edge dragged to `x` (window px); None when not dragging the edge
@@ -359,6 +362,7 @@ impl Sidebar {
         let Some(PanelDrag::Edge { x0, w0 }) = self.drag else { return false };
         let max = self.max_w.clamp(PANEL_MIN, PANEL_MAX);
         self.panel_w = (w0 + (x - x0) / point.max(0.1)).clamp(PANEL_MIN, max).round();
+        self.fit_w = self.panel_w;
         self.last_page = None;
         true
     }
@@ -434,6 +438,8 @@ impl FolioApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    // From the width it has now, which a narrow window may have made less than chosen
+                    this.sidebar.panel_w = this.sidebar.fit_w;
                     this.sidebar.drag = Some(PanelDrag::Edge { x0: f32::from(ev.position.x), w0: this.sidebar.panel_w });
                     cx.stop_propagation();
                     cx.notify();
@@ -452,7 +458,7 @@ impl FolioApp {
             .child(
                 div()
                     .relative()
-                    .w(zpx(self.sidebar.panel_w))
+                    .w(zpx(self.sidebar.fit_w))
                     .h_full()
                     .flex()
                     .flex_col()
@@ -471,7 +477,7 @@ impl FolioApp {
         let t = &v.thumb_layout;
         let sy = self.sidebar.thumb_sy;
         let current = v.current_page();
-        let cw = f64::from(self.sidebar.panel_w);
+        let cw = f64::from(self.sidebar.fit_w);
         let seen = t.visible(sy, sy + self.sidebar.height);
         let content_h = t.content_size(cw).1;
         let mut col = div().absolute().inset_0().overflow_hidden();
@@ -624,7 +630,7 @@ impl FolioApp {
                 match self.sidebar.panel {
                     Panel::Thumbs => {
                         let Some(v) = self.viewer.as_ref() else { return };
-                        let content = v.thumb_layout.content_size(f64::from(self.sidebar.panel_w)).1 as f32;
+                        let content = v.thumb_layout.content_size(f64::from(self.sidebar.fit_w)).1 as f32;
                         let view = self.sidebar.height as f32;
                         self.sidebar.thumb_sy = f64::from(Bar::offset_at(y, grab, content, view));
                     }
@@ -699,7 +705,7 @@ impl FolioApp {
         let collapsed = self.sidebar.outline.collapsed.clone();
         let count = rows.len();
         let view = cx.entity().downgrade();
-        let row_w = self.sidebar.panel_w - 12.;
+        let row_w = self.sidebar.fit_w - 12.;
         let list = uniform_list("outline", count, move |range, _, _| {
             range
                 .map(|r| {

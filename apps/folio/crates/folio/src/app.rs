@@ -17,6 +17,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use kiln_ui::{px as zpx, Button, ButtonVariant};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -361,6 +362,10 @@ pub struct FolioApp {
     pub sidebar: Sidebar,
     /// What Folio remembers between runs, written on its own thread: nothing here waits on it
     store: StoreThread,
+    /// Settings changed before the store answered (it can wait out another process's lock):
+    /// they win over what it remembered (VERIFY-CLEAN3 M-1: a key connected meanwhile was
+    /// forgotten when the remembered settings arrived)
+    early_settings: Option<HashMap<String, String>>,
     /// Which lookup the open document's answer will carry
     open_id: u64,
     /// The open document's entry in the store
@@ -584,6 +589,7 @@ impl FolioApp {
             dev: crate::dev::Dev::from_env(),
             sidebar: Sidebar::default(),
             store,
+            early_settings: Some(HashMap::new()),
             open_id: 0,
             doc_key: None,
             ai: crate::ask::Ai::new(),
@@ -657,7 +663,8 @@ impl FolioApp {
     /// An answer from the store
     fn on_store(&mut self, r: Reply, cx: &mut Context<Self>) {
         match r {
-            Reply::Ready { settings, set_aside, failed } => {
+            Reply::Ready { mut settings, set_aside, failed } => {
+                settings.extend(self.early_settings.take().unwrap_or_default());
                 self.set_night(settings.get("night").map(String::as_str) == Some("1"), cx);
                 // The environment (scripted runs) wins over what was remembered
                 if std::env::var_os("FOLIO_REDUCE_MOTION").is_none() {
@@ -669,6 +676,7 @@ impl FolioApp {
                 }
                 if let Some(w) = settings.get("sidebar_w").and_then(|w| w.parse::<f32>().ok()) {
                     self.sidebar.panel_w = w.clamp(crate::panels::PANEL_MIN, crate::panels::PANEL_MAX);
+                    self.sidebar.fit_w = self.sidebar.panel_w;
                 }
                 if let Some(p) = set_aside {
                     log::warn!("store: couldn't read it; set aside as {} and started afresh", p.display());
@@ -869,6 +877,9 @@ impl FolioApp {
     }
 
     pub(crate) fn remember_setting(&mut self, name: &str, value: String) {
+        if let Some(early) = self.early_settings.as_mut() {
+            early.insert(name.to_string(), value.clone());
+        }
         self.store.send(Cmd::Setting { name: name.into(), value });
     }
 
@@ -2663,6 +2674,9 @@ impl FolioApp {
         self.ai.panel.squeezed = ask > 0. && a == 0.;
         if ask > 0. && a > 0. {
             self.ai.panel.fit_w = a;
+        }
+        if side > 0. && s > 0. {
+            self.sidebar.fit_w = s;
         }
         self.ai.panel.max_w = crate::ask::fit_columns(win, s, crate::ask::PANEL_MAX, false).1;
         let room = win - crate::ask::DOC_MIN - if self.ai.panel.open { a } else { 0. };
