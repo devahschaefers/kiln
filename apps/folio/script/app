@@ -7,10 +7,11 @@
 #   script/app --no-open  install without launching
 #   script/app --to DIR   install somewhere else
 #
-# pdfium goes in Contents/Frameworks (script/fetch-pdfium first). Signing: an "Apple
-# Development" certificate in your keychain when there is one (or FOLIO_SIGN_IDENTITY), so macOS
-# remembers "Always Allow" for Folio's Keychain items (the API key, the ChatGPT sign-in) across
-# rebuilds; an ad-hoc signed build is a new app to the Keychain each time and asks again.
+# pdfium goes in Contents/Frameworks (script/fetch-pdfium first). Signing, first found wins:
+# FOLIO_SIGN_IDENTITY ("-" forces ad hoc), an "Apple Development" identity, then the local
+# "Devah Local Code Signing" identity that ../markify/script/local-code-signing makes once. A
+# stable identity keeps "Always Allow" for Folio's Keychain items (the API key, the ChatGPT
+# sign-in) across rebuilds; an ad-hoc build is a new app to the Keychain each time. MACOS.md §6.
 # (Written for bash 3.2, which macOS ships.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -23,7 +24,7 @@ while (($#)); do
     case "$1" in
         --no-open) open_after=0 ;;
         --to) dest="$2"; shift ;;
-        -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option $1 (see script/app --help)" >&2; exit 1 ;;
     esac
     shift
@@ -54,6 +55,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 cp "$target_dir/release/folio" "$app/Contents/MacOS/folio"
 cp "$lib" "$app/Contents/Frameworks/libpdfium.dylib"
+cp packaging/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -65,6 +67,8 @@ cat >"$app/Contents/Info.plist" <<PLIST
 	<string>Folio</string>
 	<key>CFBundleExecutable</key>
 	<string>folio</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>$bundle_id</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -106,14 +110,33 @@ PLIST
 printf 'APPL????' >"$app/Contents/PkgInfo"
 
 identity="${FOLIO_SIGN_IDENTITY:-}"
+sign_label="FOLIO_SIGN_IDENTITY"
+sign_keychain=""
 if [[ -z "$identity" ]]; then
-    identity=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)
+    identity=$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development: / { print $2; exit }')
+    sign_label="Apple Development"
 fi
-sign=${identity:--}
-if [[ -n "$identity" ]]; then echo "==> sign ($identity)"; else echo "==> sign (ad hoc: the Keychain asks for Folio's items again after each rebuild)"; fi
+local_keychain="$HOME/Library/Keychains/devah-local-code-signing.keychain-db"
+if [[ -z "$identity" && -f "$local_keychain" ]]; then
+    identity=$(security find-identity -p codesigning "$local_keychain" 2>/dev/null | awk '/"Devah Local Code Signing"/ { print $2; exit }')
+    if [[ -n "$identity" ]]; then
+        sign_keychain="$local_keychain"
+        sign_label="Devah Local Code Signing"
+        # The keychain has an empty password and locks itself after 5 minutes
+        security unlock-keychain -p '' "$local_keychain"
+    fi
+fi
+if [[ -z "$identity" || "$identity" == - ]]; then
+    identity=-
+    sign_label="ad hoc: the Keychain asks about Folio's items again after each rebuild; see MACOS.md §6"
+fi
+echo "==> sign ($sign_label)"
+sign_args=(--force --sign "$identity" --timestamp=none)
+if [[ -n "$sign_keychain" ]]; then sign_args+=(--keychain "$sign_keychain"); fi
 # The library first, then the app around it
-codesign --force --sign "$sign" "$app/Contents/Frameworks/libpdfium.dylib"
-codesign --force --sign "$sign" --identifier "$bundle_id" "$app"
+codesign "${sign_args[@]}" "$app/Contents/Frameworks/libpdfium.dylib"
+codesign "${sign_args[@]}" --identifier "$bundle_id" "$app"
+codesign --verify --strict "$app"
 
 installed="$dest/Folio.app"
 running() { pgrep -f "^$installed/Contents/MacOS/folio" >/dev/null; }

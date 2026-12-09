@@ -1,0 +1,26 @@
+#!/bin/bash
+# Redraw packaging/macos/AppIcon.icns from packaging/icon.svg. Runs on Linux or macOS with
+# Inkscape on the PATH; each size is drawn from the SVG (not scaled down), and the .icns is
+# written directly, so neither iconutil nor a Mac is needed. Commit the result.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+command -v inkscape >/dev/null || { echo "script/app-icon needs inkscape" >&2; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for s in 16 32 64 128 256 512 1024; do
+    inkscape packaging/icon.svg --export-type=png --export-filename="$tmp/$s.png" -w $s -h $s >/dev/null 2>&1
+done
+python3 -I - "$tmp" packaging/macos/AppIcon.icns <<'PY'
+import struct, sys
+src, out = sys.argv[1], sys.argv[2]
+# The PNG-backed icns entries and the pixel size each holds
+entries = [("icp4", 16), ("icp5", 32), ("icp6", 64), ("ic07", 128), ("ic08", 256), ("ic09", 512),
+           ("ic10", 1024), ("ic11", 32), ("ic12", 64), ("ic13", 256), ("ic14", 512)]
+body = b""
+for kind, size in entries:
+    png = open(f"{src}/{size}.png", "rb").read()
+    body += kind.encode() + struct.pack(">I", 8 + len(png)) + png
+open(out, "wb").write(b"icns" + struct.pack(">I", 8 + len(body)) + body)
+PY
+echo packaging/macos/AppIcon.icns

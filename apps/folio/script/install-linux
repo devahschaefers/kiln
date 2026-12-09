@@ -67,8 +67,7 @@ install -m 755 "$bin" "$libdir/folio.new" && mv "$libdir/folio.new" "$libdir/fol
 install -m 644 "$lib" "$libdir/libpdfium.so"
 ln -sfn "$libdir/folio" "$prefix/bin/folio"
 sed "s|^Exec=folio |Exec=\"$libdir/folio\" |" dist/$id.desktop >"$apps/$id.desktop"
-# The mark is drawn in currentColor for the app; an icon needs a colour of its own
-sed 's/currentColor/#4a5a78/g' crates/folio/assets/icons/mark.svg >"$icons/$id.svg"
+cp packaging/icon.svg "$icons/$id.svg"
 refresh
 
 if ((make_default)); then

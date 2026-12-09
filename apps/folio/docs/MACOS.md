@@ -70,8 +70,7 @@ Logs go to `~/Library/Logs/Folio/folio.log`. They never contain keys, tokens or 
    - Settings shows "Signed in as Name (email)".
    - Folio shows "You're using your ChatGPT plan" once.
 4. macOS may ask whether Folio may use its Keychain item. Choose **Always Allow**.
-5. Select some text, press ⌘↩, and ask. Under the question box it says "Using ChatGPT plan ·
-   Manage usage".
+5. Select some text, press ⌘↩, and ask.
 
 Worth trying on the live account, since a stand-in served all of this until now:
 - quit and reopen Folio: you're still signed in;
@@ -96,10 +95,44 @@ looks for it. The script runs `fetch-pdfium` first if needed.
 It installs to /Applications, or ~/Applications when /Applications isn't writable, quitting the
 copy it replaces once the new build is ready.
 
-It signs the bundle with your "Apple Development" certificate if your Keychain has one (or with
-`FOLIO_SIGN_IDENTITY`), otherwise ad hoc. An ad-hoc build is a new app to the Keychain each time,
-so after each rebuild macOS asks again about Folio's Keychain items. A development certificate
-avoids that.
+### Signing, so you can keep rebuilding it
+
+macOS ties Folio's Keychain items (the API key, the ChatGPT sign-in) to the identity that signed
+the app. Sign every build with the same identity and "Always Allow" holds across rebuilds. An
+ad-hoc build is a new app to the Keychain each time, so macOS asks again.
+
+`script/app` uses the first of these it finds, and prints which:
+
+1. `FOLIO_SIGN_IDENTITY`: a certificate's name or hash (`-` forces ad hoc).
+2. An **Apple Development** identity in your keychain (free with an Apple Account, made in
+   Xcode → Settings → Accounts → Manage Certificates). Markify's
+   [macos-signing.md](../../markify/docs/macos-signing.md) has the steps.
+3. **Devah Local Code Signing**, the self-signed identity Markify and Flint already use. No
+   Apple Account needed. Make it once (it does nothing if it already exists):
+
+   ```sh
+   ../markify/script/local-code-signing
+   ```
+
+4. Ad hoc.
+
+Do this once:
+
+1. Run `../markify/script/local-code-signing`, unless you have an Apple Development identity.
+2. Run `script/app`. It should print `==> sign (Devah Local Code Signing)` or
+   `==> sign (Apple Development)`.
+3. The first time Folio reads its Keychain items, macOS asks. Choose **Always Allow**. A build
+   signed ad hoc before this point asks once more, since it was a different app to the Keychain.
+
+After that, `git pull && script/app` rebuilds, quits the running Folio, installs the new one and
+opens it, and nothing asks again. `codesign -d -r- /Applications/Folio.app` shows the designated
+requirement, which should stay the same from build to build.
+
+A locally built app isn't quarantined, so Gatekeeper doesn't block it. Sharing Folio.app with
+other Macs would need a Developer ID and notarisation, which Folio doesn't do yet.
+
+To make Folio your PDF viewer, select any PDF in Finder, press ⌘I, choose Folio under
+**Open with**, then **Change All…**.
 
 ## What's different on macOS
 
@@ -122,7 +155,6 @@ avoids that.
 ## Not done yet on macOS
 
 - **Print:** not available on any platform yet (DECISIONS.md, M5).
-- **No app icon yet.**
 
 ## Checked from Linux, not yet on a Mac
 
