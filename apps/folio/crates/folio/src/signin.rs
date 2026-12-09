@@ -718,20 +718,9 @@ impl FolioApp {
                 div()
                     .pt(zpx(8.))
                     .flex()
-                    .items_center()
-                    .gap(zpx(8.))
-                    .child(
-                        div()
-                            .id("welcome-usage")
-                            .tab_index(0)
-                            .text_size(zpx(12.5))
-                            .text_color(theme::accent())
-                            .cursor_pointer()
-                            .hover(|d| d.underline())
-                            .on_click(cx.listener(|this, _, _, cx| this.open_usage(cx)))
-                            .child("Manage Usage"),
-                    )
-                    .child(div().flex_1())
+                    .justify_end()
+                    // The guideline's sentence already says where usage is managed; a link
+                    // beside it said it twice (VERIFY-CLEAN3 design pass). Settings has the link.
                     .child(kiln_ui::Button::new("welcome-ok", "Got It").variant(kiln_ui::ButtonVariant::Primary).on_click(cx.listener(|this, _, _, cx| this.ai_welcome_done(cx)))),
             );
         Some(

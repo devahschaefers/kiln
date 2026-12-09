@@ -1337,7 +1337,21 @@ impl FolioApp {
             .border_l_1()
             .border_color(theme::hairline())
             .bg(theme::sidebar_bg())
-            .child(div().w(full).h_full().flex().flex_col().child(header).child(thread).child(composer))
+            .child(if self.ai_provider().is_none() && self.ai.panel.turns.is_empty() {
+                // Nothing to ask with yet, and nothing asked: the passage at the top, where the
+                // question about it will be, and the way to connect in the middle of the panel,
+                // not a tall empty column with everything at its foot (VERIFY-CLEAN3 design pass)
+                div()
+                    .w(full)
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(header)
+                    .children(self.ai.panel.pending.as_ref().map(|c| div().flex_none().px(zpx(16.)).pt(zpx(14.)).child(quote(c))))
+                    .child(div().flex_1().min_h_0().flex().flex_col().justify_center().child(composer))
+            } else {
+                div().w(full).h_full().flex().flex_col().child(header).child(thread).child(composer)
+            })
             .child(edge)
             .into_any_element()
     }
@@ -1448,7 +1462,7 @@ impl FolioApp {
                     .gap(px(8.))
                     .rounded(px(5.))
                     .hover(|s| s.bg(transparent_black()))
-                    .when(on, |d| d.bg(theme::accent()).text_color(white))
+                    .when(on, |d| d.bg(theme::accent_fill()).text_color(white))
                     .child(div().w(px(14.)).flex_none().when(i == current, |d| {
                         d.child(svg().path("icons/folio/check.svg").size(px(14.)).text_color(if on { white } else { theme::accent() }))
                     }))
@@ -1520,9 +1534,6 @@ impl FolioApp {
             .flex_col()
             .items_center()
             .gap(zpx(12.))
-            // The passage a question will be about, once connected (VERIFY-CLEAN2 N-5: with no
-            // way to ask yet, nothing said what was selected)
-            .children(self.ai.panel.pending.as_ref().filter(|_| self.ai.panel.turns.is_empty()).map(|c| quote(c).w_full().mb(zpx(4.))))
             .when(lapsed && !said, |d| d.child(div().text_size(zpx(13.)).text_color(theme::ink_muted()).child("Signed out of ChatGPT")))
             .child(self.chatgpt_button("ask-chatgpt", crate::signin::How::Continue, cx))
             .children(status.map(|(m, bad)| {
@@ -1704,6 +1715,17 @@ impl FolioApp {
     /// The thread's contents (drawn by `AskThread`)
     fn ask_thread(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
+        // Before the first question: a quiet mark where the thread will be, no words
+        if self.ai.panel.turns.is_empty() {
+            return div()
+                .id("ask-thread")
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(svg().path("icons/folio/sparkles.svg").size(zpx(26.)).text_color(theme::alpha(theme::ink_subtle(), 0.45)))
+                .into_any_element();
+        }
         let mut body = div().flex().flex_col().gap(zpx(18.)).px(zpx(16.)).pt(zpx(14.)).pb(zpx(18.));
         for (i, t) in self.ai.panel.turns.iter().enumerate() {
             let mut turn = div().flex().flex_col().gap(zpx(8.));

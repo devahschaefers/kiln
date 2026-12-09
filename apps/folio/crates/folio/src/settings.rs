@@ -260,7 +260,8 @@ impl FolioApp {
 
         let mut ai = div().flex().flex_col().gap(zpx(10.)).pb(zpx(6.));
         {
-            ai = ai.child(self.plan_settings(cx));
+            let plan = self.plan_settings(cx);
+            let mut keyside = div().flex().flex_col().gap(zpx(10.));
             let mut keys = div().flex().flex_col().gap(zpx(10.));
             if self.ai.connected {
                 // What it is, then which one (VERIFY-CLEAN2 N-4: "…0000" alone read as a stray code)
@@ -325,7 +326,7 @@ impl FolioApp {
             // L-1a: with a key it was a disclosure that couldn't close)
             let connected = self.ai.connected;
             let key_open = connected || self.ai.chatgpt.key_open || s.busy.is_some() || s.msg.is_some();
-            ai = ai.when(!connected, |ai| ai.child(
+            keyside = keyside.when(!connected, |ai| ai.child(
                 div()
                     .id("set-key-disclosure")
                     .tab_index(0)
@@ -354,7 +355,16 @@ impl FolioApp {
                     .child("API key"),
             ));
             if key_open {
-                ai = ai.child(div().when(!connected, |d| d.pl(zpx(19.))).child(keys));
+                keyside = keyside.child(div().when(!connected, |d| d.pl(zpx(19.))).child(keys));
+            }
+            // The way questions are asked now comes first: a connected key, when there's no
+            // ChatGPT sign-in, is listed above the invitation to sign in, not under its big
+            // button (VERIFY-CLEAN3 design pass)
+            let c = &self.ai.chatgpt;
+            if connected && c.who.is_none() && c.signing_in.is_none() {
+                ai = ai.child(keyside).child(div().h(px(1.)).my(zpx(4.)).bg(theme::hairline())).child(plan);
+            } else {
+                ai = ai.child(plan).child(keyside);
             }
             // Both set up: the reader picks who pays
             if self.ai.connected && (self.ai.chatgpt.who.is_some() || self.ai_plan_lapsed()) {
