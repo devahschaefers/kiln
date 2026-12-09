@@ -2,9 +2,11 @@
 
 Written 2026-12-08 on lemonstuff, before the merge, on branch `markify-2ca6504` from Kiln main
 `c2d8928` (which holds upstream `ee8c109`). Upstream `markify/main` is `2ca6504`, 23 commits past
-`ee8c109`. **The merge is pinned to `2ca6504`** (`git merge --no-ff -X subtree=apps/markify 2ca6504`),
-not `script/sync markify`, which merges whatever `markify/main` is when it runs (the ee8c109 sync
-found upstream moving during the work; §9 of `markify-ee8c109.md`).
+`ee8c109`. **The sync is pinned to `2ca6504`**, not `script/sync markify`, which merges whatever
+`markify/main` is when it runs (the ee8c109 sync found upstream moving during the work; §9 of
+`markify-ee8c109.md`). **It landed as one squashed commit, not a merge** (§5, owner's decision
+after this classification was written): upstream's commits carry Soloist's real device id, and
+Kiln is public.
 
 ## 0. Summary
 
@@ -95,7 +97,8 @@ port:
 ## 4. Plan
 
 1. This document (commit).
-2. The merge, pinned: `git merge --no-ff -X subtree=apps/markify 2ca6504`, with
+2. The merge, pinned: `git merge --no-ff -X subtree=apps/markify 2ca6504` (changed to a squashed
+   import, §5), with
    `sync/pending/markify-2ca6504.md` (the dry-run's list, marked resolved: nothing to port), as
    the 3072ece and 0156e2d syncs did.
 3. Ledger: no line moves; the lines for these files stay true. Update the process.rs line only if
@@ -113,17 +116,48 @@ port:
 The classification above held. Nothing was ported, `crates/` and `apps/flint` are byte-identical
 to main, and no sync conflict arose.
 
-- **Pinned merge:** `4d2794f`, `git merge --no-ff -X subtree=apps/markify 2ca6504`. `markify/main`
-  was still `2ca6504` when fetched again after the checks, so the pin and `script/sync` would have
-  given the same merge this time.
+### Squashed, with Soloist's real device id replaced (owner's decision)
+
+- **Why:** upstream's commits after ee8c109 (180a74e, 97c59ef, 6840c60, e40accc, 440b5a3, 9191cc0,
+  d965292, …) carry the real Spotify Connect device id of the owner's Soloist (a UUID from its
+  ready line) in tests, doc comments, ISSUES.md and a report. Kiln main is pushed to a public
+  repo, so no commit reachable from it may hold that id, and a merge would bring upstream's
+  commits along.
+- **How:** `git merge --squash -X subtree=apps/markify 2ca6504` on main, the id replaced in the
+  index, then one commit whose only parent is main: `Import markify ee8c109..2ca6504 from github
+  main, squashed (23 commits)`. Its message lists the 23 upstream hashes and subjects. Upstream's
+  history for the range stays in the markify repo, which is being archived (private). The
+  classification, baseline and these notes were replayed on top. The first build of this branch
+  was a real merge (`4d2794f`); it and its branch were deleted, and all the checks below were
+  re-run on the squashed tree where it could matter (§ Checks).
+- **The replacement:** `0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0` (same shape: 8-4-4-4-12 lowercase hex,
+  version nibble 4), `0f1e2d3c-…` where upstream abbreviates. 16 occurrences in 6 files:
+  `ISSUES.md` (1), `reports/2026-12-06-connect-fixes.md` (3), `markify-core/src/connect/own.rs`
+  (2), `connect/player/regressions.rs` (1), `soloist/process.rs` (8, plus the parser table's
+  lookalikes: the U+2010 hyphen, the Cyrillic last letter and the fullwidth prefix, rebuilt from
+  the new id the same way) and `soloist/speaker.rs` (1). The ready line upstream quotes as the
+  owner's (process.rs's `parse_device_id` doc, own.rs's module doc, the report) now says the id
+  is made up. No hash of the real id appears upstream: own.rs's `sha1_of_uuid`
+  (`8b0a3b9c…d0a1`) was never the real id's SHA-1 (checked), only some 40-hex id that isn't the
+  UUID, which is all the test (`the_name_or_a_hash_is_never_ours`) needs, so it means
+  the same with the new UUID and stays as upstream wrote it.
+- **Kiln vs upstream now:** the 36 files main already differed in, plus these 5 (process.rs was
+  already one): 41 files.
+- **What this means for later syncs:** Kiln no longer has 2ca6504 (or ee8c109..2ca6504) as an
+  ancestor, so `script/sync`'s ancestry check (`HEAD..markify/main`) now lists these 23 commits as
+  new, and a plain `script/sync markify` would merge upstream's commits, real id included. Don't
+  run it for Markify. Upstream is being archived and Kiln becomes where Markify is developed, so
+  that ancestry-based check will be retired (script/sync is left as it is here). Any later import
+  from upstream should be squashed the same way, from upstream's tree, with the id checked for.
 - **Pending note:** `sync/pending/markify-2ca6504.md` holds the dry-run's list (8 ledger entries,
   10 commits) and is marked resolved, nothing to port, as the 0156e2d and 3072ece notes are. It
-  went into the merge commit.
+  went into the squashed commit.
 - **Ledger:** no line changed. The lines for interact.rs, session.rs, app.rs, palette.rs,
   soloist/process.rs, root.rs and dev.rs still describe what moved, and upstream's new code in
   them is the app's ("the rest stays here").
-- **Fidelity:** the merged `apps/markify` differs from upstream 2ca6504 in the same 36 files, by the
-  same lines, as main's does from ee8c109 (checked per file on the sorted +/− lines).
+- **Fidelity:** before the id was replaced, the merged `apps/markify` differed from upstream
+  2ca6504 in the same 36 files, by the same lines, as main's does from ee8c109 (checked per file
+  on the sorted +/− lines). The squashed tree differs from that merge only in the 6 files above.
 - **`inert_button(..).opacity(0.35)`** compiled as expected (§0), and the bar's dimmed mute button
   and volume are byte-identical to upstream's build in every settled render below.
 
