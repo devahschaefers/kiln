@@ -38,6 +38,13 @@ pub const DOC_MIN: f32 = 320.;
 /// the Ask panel narrows past its least width, down to `ASK_FLOOR`
 pub const DOC_FLOOR: f32 = 240.;
 pub const ASK_FLOOR: f32 = 260.;
+/// The least window (points): the pages' floor beside the narrower of the two panels at its
+/// least, with room to spare, so either panel always fits (VERIFY-CLEAN4 N-2). macOS, X11 and
+/// Wayland all hold the window to it.
+pub const WINDOW_MIN: (f32, f32) = (520., 380.);
+/// Below `WINDOW_MIN` (an interface zoomed in, or a window manager that ignores the minimum) a
+/// side panel asked for still shows at its least; the pages keep what's left, down to this
+const DOC_LEAST: f32 = 120.;
 
 /// The side panel's and the Ask panel's widths in a window `win` points wide, given the widths
 /// they'd like (0: closed). The window is never overfilled: the Ask panel gives way first (down
@@ -56,10 +63,17 @@ pub fn fit_columns(win: f32, side: f32, ask: f32, side_first: bool) -> (f32, f32
         }
         ask.min((win - side - DOC_MIN).max(PANEL_MIN)).min((win - side - DOC_FLOOR).max(ASK_FLOOR)).max(0.)
     };
-    // Alone: as wide as chosen, or as the pages leave room for
+    // Alone: as wide as chosen, or as the pages leave room for; in a window narrower than any
+    // Folio allows, at its least (the button must always do something)
     let side_alone = || {
         let s = side.min(win - DOC_FLOOR);
-        if s >= crate::panels::PANEL_MIN { s } else { 0. }
+        if s >= crate::panels::PANEL_MIN {
+            s
+        } else if win - crate::panels::PANEL_MIN >= DOC_LEAST {
+            crate::panels::PANEL_MIN.min(side)
+        } else {
+            0.
+        }
     };
     let a = ask_beside(side);
     if side > 0. && win - side - a < DOC_FLOOR {
@@ -2047,6 +2061,19 @@ mod fit_tests {
             }
             w += 7.;
         }
+    }
+
+    /// The least window holds either panel beside the pages' floor; narrower still (a zoomed
+    /// interface), a side panel asked for shows at its least (VERIFY-CLEAN4 N-2)
+    #[test]
+    fn the_least_window_holds_either_panel() {
+        assert!(super::WINDOW_MIN.0 >= crate::panels::PANEL_MIN + DOC_FLOOR && super::WINDOW_MIN.0 >= ASK_FLOOR + DOC_FLOOR);
+        for w in [400., 380., 320.] {
+            assert_eq!(fit_columns(w, 232., 0., false), (crate::panels::PANEL_MIN, 0.), "{w}");
+            assert_eq!(fit_columns(w, 232., 384., true), (crate::panels::PANEL_MIN, 0.), "{w}");
+        }
+        // Too narrow even for that: the pages keep the window
+        assert_eq!(fit_columns(280., 232., 0., false), (0., 0.));
     }
 
     /// The side panel asked for last takes the room and Ask steps aside, never both hidden

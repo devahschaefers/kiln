@@ -178,7 +178,7 @@ fn main() {
         shell::quit_when_last_window_closes(cx);
 
         trace(format_args!("keys and menus"));
-        let min = size(px(520.), px(380.));
+        let min = size(px(ask::WINDOW_MIN.0), px(ask::WINDOW_MIN.1));
         // Never bigger than the screen's free area: a window taller than a laptop's screen (the
         // old 1040 pt default on a MacBook) has its bottom edge and corners off-screen, out of
         // reach for resizing
