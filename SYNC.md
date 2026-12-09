@@ -1,10 +1,25 @@
 # Keeping Kiln in step with the GitHub repos
 
-Until the owner calls the cutover, Flint and Markify are developed in their own GitHub repos
-(devahschaefers/flint, devahschaefers/markify). Kiln holds a copy of each under `apps/`, with
-full history, and changes those copies only to switch them onto the shared crates.
+**Retired: the cutover happened on 2026-12-08.** Kiln is now where Flint and Markify are
+developed. The GitHub repos devahschaefers/flint and devahschaefers/markify each got a last
+README note pointing here and were archived (read-only). `script/sync` refuses to run.
 
-## Running it
+- Flint is in Kiln up to upstream `main` as it was at the cutover, with full history.
+- Markify is in Kiln with full history up to `ee8c109`. Its last 23 upstream commits
+  (`ee8c109..2ca6504`) came in as one squashed commit (`docs/sync/markify-2ca6504.md`): they
+  carry a real Spotify Connect device id, which Kiln, a public repo, must not hold. That's why
+  `script/sync markify` must never run again: 2ca6504 isn't an ancestor, so a merge of
+  upstream would bring those commits, id included, back in.
+- Branches left unmerged upstream stay readable in the archived repos: Markify
+  `connect-speaker`, `remote-playback`, `scroll-perf-baseline`, `night/2026-12-05-nowplaying-neon`,
+  `wip/connect-fixes-2026-12-08`, `backup/render-38a1412`; Flint `types-cleanup`, `signing`.
+  To bring one in, port its changes as new commits (cherry-pick or apply its diff under
+  `apps/<app>`), and for Markify check them for the device id first. Never merge their history.
+- `sync/ledger.tsv` stays as the record of what moved from each app into `crates/`.
+
+The rest of this file describes how syncing worked before the cutover.
+
+## Running it (before the cutover)
 
 ```bash
 script/sync --dry-run   # what would come in, and which extracted files upstream touched
@@ -54,7 +69,7 @@ After a merge with any of the above, both apps must still build, and `cargo test
 `cargo clippy` must pass in `apps/flint`, `apps/markify` and `crates/` before the next
 extraction step starts.
 
-## Cutover (later, when the owner says)
+## Cutover (as planned; done 2026-12-08, see the top)
 
 Freeze merges to the GitHub mains briefly, run a final `script/sync`, then make Kiln the
 place where work happens. Branches still open upstream land with

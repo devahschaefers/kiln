@@ -3,6 +3,7 @@
 ## Owner brief (current, binding)
 - "no no written plan just go for it. but again for now we keep each github page as the active dev environment".
 - GitHub repos devahschaefers/flint and devahschaefers/markify stay the live dev envs. Never push to them, never restructure/rewrite them.
+- **Superseded 2026-12-08** (owner): "get the kiln version up to date with the upstream version. then mark the upstream version as archived." Kiln is now the dev home; both GitHub repos got a README note and were archived; script/sync is retired (SYNC.md).
 - Build the unified repo LOCALLY on lemonstuff (~/Dev/Kiln), apps imported WITH history, kept in sync by a script; shared crates there; both app copies switched to the shared crates. Ask owner before any new GitHub repo or any push. Local commits fine.
 - UI = primitives, theme/tokens installed once per app, overridable per instance and per wrapper; no app look baked in.
 - Heavy subagents; Neon paired with Opus on hard analysis/critique, comparison logged (comparison.md). Independent verifier per step. Both apps build; tests, clippy, renders unchanged.

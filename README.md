@@ -4,13 +4,14 @@ One codebase for three GPUI desktop apps and the crates they share:
 
 - **Flint** (`apps/flint`): a mail client.
 - **Markify** (`apps/markify`): a Spotify client.
-- **Folio** (`apps/folio`, on the `folio` branch for now): a fast PDF viewer.
+- **Folio** (`apps/folio`): a fast PDF viewer.
 - **Shared crates** (`crates/`): app basics, theme and UI primitives, networking, SQLite, an outbox
   queue and a dev harness. They hold no app's look; each app installs its own theme.
 
 Each app is its own Cargo workspace with its own `Cargo.lock` and depends on the shared crates by
-path. Flint and Markify are also developed in their own GitHub repos (devahschaefers/flint,
-devahschaefers/markify); `script/sync` brings their commits in (see SYNC.md).
+path. Kiln is where all three apps are developed. Flint and Markify started in their own GitHub
+repos (devahschaefers/flint, devahschaefers/markify); those are archived and read-only since the
+cutover on 2026-12-08 (see SYNC.md).
 
 ## License
 
