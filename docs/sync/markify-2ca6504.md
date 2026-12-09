@@ -207,6 +207,15 @@ keychain.
   home (3/3 identical). After the merge, copy them into `~/.local/share/kiln-render/baseline/markify/`
   (docs/baseline/README.md).
 
+### Re-run on the squashed tree (after the id was replaced)
+
+`crates/` and `apps/flint` are byte-identical to main, so their numbers above stand. Markify,
+rebuilt from the squashed tree: build ok (the `route` warning), `cargo test --workspace` 505
+passed, 3 ignored (508 listed), `layout` 9 passed, clippy `-D warnings` clean, clippy with
+screenshots only the `route` warning. `baseline.sh --app markify`: the 24 stored screens and the
+3 new ones all identical (the 3 checked against the staged PNGs, as the store doesn't have them
+until the merge).
+
 ### Deviations from the brief
 
 - Three baseline screens added (not asked for): the only hashed coverage of the bar states this
