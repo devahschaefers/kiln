@@ -7,10 +7,9 @@
 #   script/app --no-open  install without launching
 #   script/app --to DIR   install somewhere else
 #
-# pdfium goes in Contents/Frameworks (script/fetch-pdfium first). Signing: an "Apple
-# Development" certificate in your keychain when there is one (or FOLIO_SIGN_IDENTITY), so macOS
-# remembers "Always Allow" for Folio's Keychain items (the API key, the ChatGPT sign-in) across
-# rebuilds; an ad-hoc signed build is a new app to the Keychain each time and asks again.
+# pdfium goes in Contents/Frameworks (script/fetch-pdfium first). Kiln's script/macos-sign signs
+# it with the same identity every build, so Folio's Keychain items (the API key, the ChatGPT
+# sign-in) stay allowed across rebuilds; run Kiln's script/local-code-signing once. MACOS.md §6.
 # (Written for bash 3.2, which macOS ships.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -23,7 +22,7 @@ while (($#)); do
     case "$1" in
         --no-open) open_after=0 ;;
         --to) dest="$2"; shift ;;
-        -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option $1 (see script/app --help)" >&2; exit 1 ;;
     esac
     shift
@@ -54,6 +53,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 cp "$target_dir/release/folio" "$app/Contents/MacOS/folio"
 cp "$lib" "$app/Contents/Frameworks/libpdfium.dylib"
+cp packaging/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -65,6 +65,8 @@ cat >"$app/Contents/Info.plist" <<PLIST
 	<string>Folio</string>
 	<key>CFBundleExecutable</key>
 	<string>folio</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>$bundle_id</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -105,15 +107,8 @@ cat >"$app/Contents/Info.plist" <<PLIST
 PLIST
 printf 'APPL????' >"$app/Contents/PkgInfo"
 
-identity="${FOLIO_SIGN_IDENTITY:-}"
-if [[ -z "$identity" ]]; then
-    identity=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)
-fi
-sign=${identity:--}
-if [[ -n "$identity" ]]; then echo "==> sign ($identity)"; else echo "==> sign (ad hoc: the Keychain asks for Folio's items again after each rebuild)"; fi
-# The library first, then the app around it
-codesign --force --sign "$sign" "$app/Contents/Frameworks/libpdfium.dylib"
-codesign --force --sign "$sign" --identifier "$bundle_id" "$app"
+# Kiln's shared signer: the same identity every build (KILN_SIGN_IDENTITY to choose one)
+../../script/macos-sign "$bundle_id" "$app" "$app/Contents/Frameworks/libpdfium.dylib"
 
 installed="$dest/Folio.app"
 running() { pgrep -f "^$installed/Contents/MacOS/folio" >/dev/null; }

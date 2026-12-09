@@ -1,0 +1,51 @@
+#!/bin/bash
+# Sign a Kiln app bundle with the same identity every build, so macOS keeps the app's Keychain
+# grants ("Always Allow") and other permissions across rebuilds.
+#
+#   script/macos-sign BUNDLE_ID APP [NESTED...]
+#
+# NESTED are files inside APP to sign first (libraries in Contents/Frameworks). The identity is
+# the first of:
+#   1. $KILN_SIGN_IDENTITY: a certificate name or hash; "-" forces ad hoc
+#   2. an "Apple Development" identity in your keychains
+#   3. "Devah Local Code Signing" (script/local-code-signing makes it once)
+#   4. ad hoc, which macOS treats as a new app on every build
+# (Written for bash 3.2, which macOS ships.)
+set -euo pipefail
+
+[[ "$(uname)" == Darwin ]] || { echo "script/macos-sign runs on macOS" >&2; exit 1; }
+[[ $# -ge 2 ]] || { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+bundle_id=$1
+app=$2
+shift 2
+
+identity="${KILN_SIGN_IDENTITY:-}"
+label="KILN_SIGN_IDENTITY"
+keychain=""
+if [[ -z "$identity" ]]; then
+    identity=$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development: / { print $2; exit }')
+    label="Apple Development"
+fi
+local_keychain="$HOME/Library/Keychains/devah-local-code-signing.keychain-db"
+if [[ -z "$identity" && -f "$local_keychain" ]]; then
+    identity=$(security find-identity -p codesigning "$local_keychain" 2>/dev/null | awk '/"Devah Local Code Signing"/ { print $2; exit }')
+    if [[ -n "$identity" ]]; then
+        keychain="$local_keychain"
+        label="Devah Local Code Signing"
+        # Its password is empty; it locks itself after 5 minutes
+        security unlock-keychain -p '' "$local_keychain"
+    fi
+fi
+if [[ -z "$identity" || "$identity" == - ]]; then
+    identity=-
+    label="ad hoc: macOS asks for this app's Keychain items again after each rebuild; run script/local-code-signing once"
+fi
+echo "==> sign ($label)"
+
+args=(--force --sign "$identity" --timestamp=none)
+if [[ -n "$keychain" ]]; then args+=(--keychain "$keychain"); fi
+for f in "$@"; do
+    codesign "${args[@]}" "$f"
+done
+codesign "${args[@]}" --identifier "$bundle_id" "$app"
+codesign --verify --strict "$app"
