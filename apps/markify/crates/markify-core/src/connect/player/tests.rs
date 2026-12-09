@@ -16,12 +16,10 @@ struct Rig {
 
 impl Rig {
     fn new(fake: FakeSpotify) -> Rig {
-        let speaker = FakeSpeaker(Arc::new(Mutex::new(SpeakerState { device_id: Some(SOLOIST_ID.into()), problem: None, volume: 0.5 })));
+        let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
         let connect = Connect::start(Arc::new(fake.clone()), Options { device_id: link::observer_id(), resolve: Some(resolver()) });
         connect.wait_for(WAIT, |s| s.online).expect("online");
-        let sp = speaker.clone();
-        let make: MakeSpeaker = Box::new(move |_changed| Box::new(sp) as Box<dyn Speaker>);
-        let player = start(connect, Some(make), || {});
+        let player = start(connect, Some(speaker.make()), || {});
         Rig { fake, player, speaker }
     }
 
@@ -46,6 +44,32 @@ impl Rig {
                 return c;
             }
             assert!(Instant::now() < until, "expected {n} commands, got {c:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Wait until Spotify's "next" (songs only, by short name) is `want`.
+    /// Tests wait on the fake, not on the optimistic guess the player
+    /// shows at once: the guess says nothing about what was sent.
+    fn wait_next(&self, want: &[&str]) {
+        let until = Instant::now() + WAIT;
+        loop {
+            let next: Vec<String> =
+                self.fake.next_uris().iter().filter(|u| u.starts_with("spotify:track:")).map(|u| u.rsplit(':').next().unwrap().to_string()).collect();
+            if next == want {
+                return;
+            }
+            assert!(Instant::now() < until, "Spotify's next is {next:?}, not {want:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Wait until the fake has `n` commands and the player has shown
+    /// Spotify's answer to the last of them (a push came back)
+    fn settle(&self, what: impl Fn(&FakeSpotify) -> bool) {
+        let until = Instant::now() + WAIT;
+        while !what(&self.fake) {
+            assert!(Instant::now() < until, "the fake never got there: {:?}", self.fake.commands());
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -199,7 +223,7 @@ fn queue_edits_go_through_set_queue_and_undo() {
     // Remove two rows
     rig.player.send(Command::RemoveQueuedMany(vec![1, 3]));
     rig.wait(|s| uris(s) == ["a3", "a2", "a5", "a6", "x1"]);
-    assert_eq!(rig.fake.next_uris().iter().filter(|u| u.ends_with("q1") || u.ends_with("a4")).count(), 0);
+    rig.wait_next(&["a3", "a2", "a5", "a6", "x1"]);
     // Autoplay can't be removed
     let n = rig.fake.commands().len();
     rig.player.send(Command::RemoveQueuedMany(vec![4]));
@@ -208,6 +232,7 @@ fn queue_edits_go_through_set_queue_and_undo() {
     // Undo puts the removed rows back
     rig.player.send(Command::Undo);
     rig.wait(|s| uris(s) == ["a3", "q1", "a2", "a4", "a5", "a6", "x1"]);
+    rig.wait_next(&["a3", "q1", "a2", "a4", "a5", "a6", "x1"]);
     // Play next: a set_queue with two at the front
     rig.player.send(Command::PlayNext(vec![song("spotify:track:n1"), song("spotify:track:n2")]));
     let s = rig.wait(|s| uris(s).starts_with(&["n1".into(), "n2".into(), "a3".into()]) && rig.fake.next_uris()[0].ends_with("n1"));
@@ -225,28 +250,41 @@ fn shuffle_and_repeat_are_spotifys_and_shown_as_reported() {
     fake.play_on(PHONE_ID, "spotify:album:a", 0, 0, true);
     let rig = Rig::new(fake);
     rig.wait(|s| s.device.is_some());
+    let options = |f: &FakeSpotify| {
+        let c = f.cluster();
+        let o = c.player_state.options.clone().unwrap_or_default();
+        (o.shuffling_context, o.repeating_context, o.repeating_track)
+    };
     rig.player.send(Command::Repeat(Repeat::One));
-    rig.wait(|s| s.repeat == Repeat::One);
     // The phone doesn't take set_options: two commands
     let eps: Vec<String> = rig.commands(2).into_iter().map(|c| c.0).collect();
     assert_eq!(eps, ["set_repeating_context", "set_repeating_track"]);
+    rig.settle(|f| options(f) == (false, true, true));
+    rig.wait(|s| s.repeat == Repeat::One);
     rig.player.send(Command::Shuffle(true));
+    rig.settle(|f| options(f) == (true, true, true));
     rig.wait(|s| s.shuffle);
     // On Markify's own device, set_options
     rig.player.send(Command::Transfer(SOLOIST_ID.into()));
     rig.wait(|s| s.device.as_ref().is_some_and(|d| d.ours));
+    let n = rig.fake.commands().len();
     rig.player.send(Command::Repeat(Repeat::Off));
-    let s = rig.wait(|s| s.repeat == Repeat::Off);
-    assert_eq!(rig.fake.commands().last().unwrap().0, "set_options");
+    assert_eq!(rig.commands(n + 1)[n].0, "set_options");
+    rig.settle(|f| options(f) == (true, false, false));
+    let s = rig.wait(|s| s.repeat == Repeat::Off && s.shuffle);
     assert!(s.shuffle, "shuffle carried over");
     // Starting an album never touches repeat
+    let n = rig.fake.commands().len();
     rig.player.send(Command::Repeat(Repeat::All));
-    rig.wait(|s| s.repeat == Repeat::All);
+    rig.commands(n + 1);
+    rig.settle(|f| options(f) == (true, true, false));
     let n = rig.fake.commands().len();
     rig.player.send(Command::PlayContext { context_uri: Some("spotify:album:a".into()), tracks: songs(&album(6)), index: 2 });
     rig.commands(n + 1);
+    rig.settle(|f| f.current().as_deref() == Some("spotify:track:a3"));
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(rig.fake.commands().len(), n + 1, "just the play");
+    assert_eq!(options(&rig.fake), (true, true, false), "repeat as it was");
     rig.wait(|s| s.track.as_ref().is_some_and(|t| t.uri.ends_with("a3")) && s.repeat == Repeat::All);
 }
 
@@ -260,7 +298,7 @@ fn nothing_is_sent_without_the_owner() {
     rig.fake.queue_from_outside("spotify:track:q9");
     rig.fake.drop_channels();
     rig.fake.stop_everything();
-    rig.wait(|s| s.device.is_none());
+    rig.wait(|s| s.device.is_none() && !s.offline);
     std::thread::sleep(Duration::from_millis(500));
     assert!(rig.fake.commands().is_empty());
     assert!(!rig.fake.requests().iter().any(|r| matches!(r, Request::Transfer { .. })));

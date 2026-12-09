@@ -11,13 +11,9 @@
 //! `MARKIFY_ENGINE=librespot|soloist` forces one. [`check`] talks to
 //! Spotify (about a second), so call it off the UI thread.
 
-use crate::live_player::{EventTap, LiveBackend, LiveConfig, Output, SinkStats};
-use crate::player::{Backend, BackendEvent, EventSink};
 use crate::session::Session;
-use crate::soloist::{self, backend::SoloistBackend, keychain, process::ProcessConfig};
-use crate::Track;
+use crate::soloist::{self, keychain};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 /// A catalog track to ask an audio key for
 const PROBE: &str = "spotify:track:70LcF31zb1H0PyJoS1Sx1r";
@@ -174,62 +170,6 @@ pub fn decide(setup: SoloistSetup) -> Status {
     }
 }
 
-/// Builds the backend for the player worker (the UI's `MakeBackend`)
-pub type MakeBackend = Box<dyn FnOnce(EventSink) -> Box<dyn Backend> + Send>;
-
-/// The backend for `status`. Silent unless `MARKIFY_AUDIO=1`. With no
-/// engine, every play says what's missing instead.
-pub fn backend(session: &Session, status: &Status, tap: Option<EventTap>) -> MakeBackend {
-    let session = session.clone();
-    match status.engine {
-        Some(Engine::Librespot) => Box::new(move |sink| {
-            let config = LiveConfig { tap, ..Default::default() };
-            Box::new(LiveBackend::new(session, config, Arc::new(SinkStats::default()), sink))
-        }),
-        Some(Engine::Soloist) => {
-            let Some(bin) = soloist::find_binary() else {
-                // Gone since the check (an update in progress, deleted)
-                let reason =
-                    "Set up playback: Spotify Soloist isn't installed any more (run `markify-cli playback setup`)"
-                        .to_string();
-                return Box::new(move |sink| Box::new(NoEngine { sink, reason }));
-            };
-            Box::new(move |sink| {
-                let mut options = soloist::backend::SoloistOptions::supervised(ProcessConfig::markify(bin));
-                options.tap = tap;
-                options.volume = if Output::from_env() == Output::Device { 0.7 } else { 0.0 };
-                Box::new(SoloistBackend::new(options, sink))
-            })
-        }
-        None => {
-            let reason = format!("Set up playback: {}", status.reason);
-            Box::new(move |sink| Box::new(NoEngine { sink, reason }))
-        }
-    }
-}
-
-/// No engine yet: say so on every play
-struct NoEngine {
-    sink: EventSink,
-    reason: String,
-}
-
-impl Backend for NoEngine {
-    fn load(&mut self, track: &Track, _play: bool, position_ms: u32) {
-        // Paused first: a Paused clears the player's error, so the reason
-        // has to come after it to stay on screen (as Soloist's 3604af1)
-        (self.sink)(BackendEvent::Paused { uri: track.uri.clone(), position_ms });
-        (self.sink)(BackendEvent::Error(self.reason.clone()));
-    }
-    fn play(&mut self) {
-        (self.sink)(BackendEvent::Error(self.reason.clone()));
-    }
-    fn pause(&mut self) {}
-    fn seek(&mut self, _position_ms: u32) {}
-    fn stop(&mut self) {}
-    fn set_volume(&mut self, _volume: f32) {}
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,41 +190,5 @@ mod tests {
         assert!(s.reason.contains("device picker"));
         let s = decide(setup(true, true, true));
         assert!(s.steps.iter().all(|s| s.done));
-    }
-
-    #[test]
-    fn no_engine_explains_on_play() {
-        use std::sync::Mutex;
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let log = seen.clone();
-        let sink: EventSink = Box::new(move |e| log.lock().unwrap().push(e));
-        let mut b = NoEngine { sink, reason: "Set up playback: x".into() };
-        let t = crate::fixture::Fixture::generate(1).liked[0].clone();
-        b.load(&t, true, 0);
-        let seen = seen.lock().unwrap();
-        assert!(matches!(seen[0], BackendEvent::Paused { .. }));
-        assert_eq!(seen[1], BackendEvent::Error("Set up playback: x".into()));
-    }
-
-    /// Through the player: the reason is what the owner sees after a play
-    #[test]
-    fn no_engine_leaves_its_reason_on_the_player() {
-        use crate::player::{Command, Player};
-        let player = Player::start(|sink| Box::new(NoEngine { sink, reason: "Set up playback: x".into() }), || {});
-        let tracks = crate::fixture::Fixture::generate(1).liked[..2].to_vec();
-        player.send(Command::PlayContext { context_uri: None, tracks, index: 0 });
-        let start = std::time::Instant::now();
-        loop {
-            let s = player.state();
-            if s.error.is_some() {
-                break;
-            }
-            assert!(start.elapsed() < std::time::Duration::from_secs(5), "timed out: {s:?}");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        // Settled: nothing later clears it
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert_eq!(player.state().error.as_deref(), Some("Set up playback: x"));
-        player.send(Command::Shutdown);
     }
 }

@@ -119,10 +119,10 @@ impl Command {
                 }
             }
             // librespot reads `value` (and ignores `position`); Spotify's
-            // clients send both
+            // clients send both, the same
             Command::SeekTo(ms) => {
                 c.insert("value".into(), json!(ms));
-                c.insert("position".into(), json!(0));
+                c.insert("position".into(), json!(ms));
             }
             Command::Shuffle(on) | Command::RepeatContext(on) | Command::RepeatTrack(on) => {
                 c.insert("value".into(), json!(on));
@@ -265,6 +265,7 @@ mod tests {
         assert_eq!(s.track.unwrap().uid, "q0");
         assert!(matches!(received(&Command::SeekTo(42_000)), Lc::SeekTo(s) if s.value == 42_000));
         assert_eq!(Command::SeekTo(42_000).body("c")["command"]["value"], 42_000);
+        assert_eq!(Command::SeekTo(42_000).body("c")["command"]["position"], 42_000, "position too, as Spotify's clients send it");
         assert!(matches!(received(&Command::Shuffle(true)), Lc::SetShufflingContext(v) if v.value));
         assert!(matches!(received(&Command::RepeatContext(false)), Lc::SetRepeatingContext(v) if !v.value));
         assert!(matches!(received(&Command::RepeatTrack(true)), Lc::SetRepeatingTrack(v) if v.value));

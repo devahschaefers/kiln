@@ -644,9 +644,9 @@ impl MarkifyApp {
             cx.background_executor().timer(DRIFT_FRAME).await;
             let alive = this
                 .update(cx, |this, cx| {
-                    let shown = this.now.clone();
-                    let playing = shown.playing;
-                    let can_calm = shown.track.is_some() && this.palette.is_none() && this.context_menu.is_none() && this.sliding.is_none();
+                    // Read in place: this runs every drift frame
+                    let playing = this.now.playing;
+                    let can_calm = this.now.track.is_some() && this.palette.is_none() && this.context_menu.is_none() && this.sliding.is_none();
                     let st = state(cx);
                     let alive = st.open || st.shown > 0.;
                     // Frames only for the drift (while music plays) and for
@@ -1114,11 +1114,7 @@ impl MarkifyApp {
             )
             .child(button("np-prev", "icons/previous-fill.svg", 44., false).on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))))
             .child(play_button("np-play", now_state.playing, 56.).on_click(cx.listener(|this, _, _, cx| {
-                if this.now.track.is_none() {
-                    this.resume(cx);
-                } else {
-                    this.send(Command::Toggle)
-                }
+                this.play_pause(cx)
             })))
             .child(button("np-next", "icons/next-fill.svg", 44., false).on_click(cx.listener(|this, _, _, _| this.send(Command::Next))))
             .child(

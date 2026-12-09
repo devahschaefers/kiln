@@ -23,7 +23,10 @@ impl MarkifyApp {
     /// devices: the keys act on it.
     pub fn media_keys_reach(&self) -> bool {
         match &self.now.device {
-            Some(d) => d.ours,
+            // Markify's own device, and it has played in this session: a
+            // Markify paused since before (AirPods connecting send Play)
+            // stays as it is
+            Some(d) => d.ours && self.now.here,
             None => !self.spotify_connect,
         }
     }
@@ -41,12 +44,15 @@ pub fn device_icon(kind: DeviceKind) -> &'static str {
     }
 }
 
-/// `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here` (fixture runs only):
+/// `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here|offline|episode`
+/// (fixture runs only):
 /// the player over a pretend Spotify (`connect::fake`) and a pretend
 /// speaker. A phone called "Pixel 9" plays `album`'s third song, 37% in
 /// (paused, for `paused`); or Markify itself plays it (`here`), with
 /// `others[0]` queued and `others[1..]` as autoplay after the album; or
-/// nothing plays anywhere (`none`). Nothing leaves the process.
+/// nothing plays anywhere (`none`). `offline`: the phone plays, then the
+/// network goes away. `episode`: the phone plays a podcast episode, which
+/// only the cluster describes. Nothing leaves the process.
 pub fn fixture_player(
     mode: &str,
     album: &markify_core::model::Album,
@@ -56,7 +62,7 @@ pub fn fixture_player(
     use markify_core::connect::fake::{self, FakeSpotify, PHONE_ID, SOLOIST_ID};
     use markify_core::connect::{link, Options};
     let (device, playing) = match mode {
-        "playing" => (PHONE_ID, true),
+        "playing" | "offline" | "episode" => (PHONE_ID, true),
         "paused" => (PHONE_ID, false),
         "here" => (SOLOIST_ID, true),
         "none" => ("", false),
@@ -67,6 +73,13 @@ pub fn fixture_player(
         fake.set_duration(&t.uri, t.duration_ms as i64);
     }
     fake.add_context(&album.uri, album.tracks.iter().map(|t| t.uri.clone()).collect());
+    const SHOW: &str = "spotify:show:fixture";
+    let episodes: Vec<String> = (1..=4).map(|i| format!("spotify:episode:fixture{i}")).collect();
+    fake.add_context(SHOW, episodes.clone());
+    for (i, e) in episodes.iter().enumerate() {
+        fake.set_duration(e, 2_400_000);
+        fake.describe(e, &[("title", &format!("Tidewater, part {}", i + 1)), ("album_title", "The Long Shore")]);
+    }
     if mode == "here" {
         fake.set_autoplay(others.iter().skip(1).map(|t| t.uri.clone()).collect());
     }
@@ -74,17 +87,27 @@ pub fn fixture_player(
     fake.freeze_clock(1_765_000_000_000);
     if !device.is_empty() {
         let t = album.tracks.get(2)?;
-        fake.play_on(device, &album.uri, 2, (t.duration_ms * 37 / 100) as i64, playing);
+        if mode == "episode" {
+            fake.play_on(device, SHOW, 2, 888_000, playing);
+        } else {
+            fake.play_on(device, &album.uri, 2, (t.duration_ms * 37 / 100) as i64, playing);
+        }
         if let Some(q) = others.first().filter(|_| mode == "here") {
             fake.queue_from_outside(&q.uri);
         }
     }
-    let c = Connect::start(std::sync::Arc::new(fake), Options { device_id: link::observer_id(), resolve: Some(resolve) });
+    let c = Connect::start(std::sync::Arc::new(fake.clone()), Options { device_id: link::observer_id(), resolve: Some(resolve) });
     // Registered and the songs looked up before the first frame, so
     // screenshots don't race the controller
+    let looked_up = mode != "episode";
     c.wait_for(std::time::Duration::from_secs(5), |s| {
-        s.online && (device.is_empty() || s.cluster.as_ref().and_then(|c| c.active_playback()).is_some_and(|p| s.tracks.contains_key(&p.track.uri)))
+        s.online
+            && (device.is_empty() || s.cluster.as_ref().and_then(|c| c.active_playback()).is_some_and(|p| !looked_up || s.tracks.contains_key(&p.track.uri)))
     });
+    if mode == "offline" {
+        fake.set_unreachable(true);
+        c.wait_for(std::time::Duration::from_secs(5), |s| !s.online);
+    }
     Some((c, fake::speaker(SOLOIST_ID, 0.7)))
 }
 

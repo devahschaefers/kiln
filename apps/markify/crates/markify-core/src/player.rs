@@ -54,6 +54,12 @@ pub trait Backend: Send {
 
 #[derive(Clone, Debug, Default)]
 pub struct PlayerState {
+    /// What's loaded (playing or paused), by URI, whether or not its
+    /// details are known yet. None: nothing is loaded anywhere.
+    pub item: Option<Item>,
+    /// The loaded item's details, once known (looked up, or named by
+    /// Spotify Connect). None while a lookup is on its way, even though
+    /// something is loaded: check `item` for that.
     pub track: Option<Track>,
     pub playing: bool,
     pub loading: bool,
@@ -82,13 +88,62 @@ pub struct PlayerState {
     /// song was playing (undo never changes the song)
     pub can_undo: bool,
     pub error: Option<String>,
+    /// What shows may be out of date: Spotify Connect can't be reached.
+    /// The position stands still.
+    pub offline: bool,
+    /// Markify's own device is the active one and has played since it
+    /// became active, in this session (what media keys may act on). The
+    /// local player: always.
+    pub here: bool,
+    /// What's loaded isn't known yet (Spotify Connect is still connecting,
+    /// or can't be reached): whether a play resumes or starts something,
+    /// and whether queueing starts playback, is the player's to decide once
+    /// it knows ([`Command::Resume`], [`Command::Place`]). The local
+    /// player: never.
+    pub unknown: bool,
+    /// `error` is a whole line for the owner, to show as it is
+    pub error_as_is: bool,
+    /// Queue edits are confirmed by Spotify, not done on the spot: a "queued"
+    /// note waits for [`PlayerState::queue_settled`]. The local player: no.
+    pub answers_queue: bool,
+    /// How many queue edits ([`Command::is_queue_edit`]) are settled, counted
+    /// from the start: shown in Spotify's queue, or dropped (an error says so)
+    pub queue_settled: u64,
+}
+
+/// What's loaded, as Spotify names it
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub uri: String,
+    pub kind: ItemKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    Track,
+    Episode,
+    /// A local file, an ad, anything else
+    Other,
+}
+
+impl Item {
+    pub fn of(uri: &str) -> Item {
+        let kind = if uri.starts_with("spotify:track:") {
+            ItemKind::Track
+        } else if uri.starts_with("spotify:episode:") {
+            ItemKind::Episode
+        } else {
+            ItemKind::Other
+        };
+        Item { uri: uri.to_string(), kind }
+    }
 }
 
 impl PlayerState {
     /// The position now, run forward from the last report while playing
     pub fn position_ms(&self) -> u32 {
         let mut ms = self.position_ms;
-        if self.playing && !self.loading {
+        if self.playing && !self.loading && !self.offline {
             if let Some(at) = self.at {
                 ms = ms.saturating_add(at.elapsed().as_millis() as u32);
             }
@@ -116,7 +171,13 @@ impl PlayerState {
     }
 
     pub fn is_current(&self, uri: &str) -> bool {
-        self.track.as_ref().is_some_and(|t| t.uri == uri)
+        self.item.as_ref().is_some_and(|i| i.uri == uri) || self.track.as_ref().is_some_and(|t| t.uri == uri)
+    }
+
+    /// Something is loaded, here or on another device, known or not: a
+    /// play resumes it rather than starting something else
+    pub fn loaded(&self) -> bool {
+        self.item.is_some() || self.track.is_some()
     }
 }
 
@@ -168,7 +229,30 @@ pub enum Command {
     /// Move playback to this Connect device (the device picker; Spotify
     /// Connect playback only)
     Transfer(String),
+    /// Play what's loaded (space, the play buttons, ⌘K Play); with nothing
+    /// loaded, `otherwise` (what the app would start), else Play
+    Resume { otherwise: Option<Box<Command>> },
+    /// Queue `tracks` at the front (`front`) or the back; with nothing
+    /// loaded, start playing the queue instead
+    Place { tracks: Vec<Track>, front: bool },
     Shutdown,
+}
+
+impl Command {
+    /// Changes the queue (and leaves an undo step)
+    pub fn is_queue_edit(&self) -> bool {
+        matches!(
+            self,
+            Command::PlayNext(_)
+                | Command::AddToQueue(_)
+                | Command::Place { .. }
+                | Command::RemoveQueuedMany(_)
+                | Command::MoveQueued { .. }
+                | Command::InsertQueued { .. }
+                | Command::MoveQueuedMany { .. }
+                | Command::ClearQueue
+        )
+    }
 }
 
 pub(crate) enum Input {
@@ -287,6 +371,8 @@ impl Worker {
     /// Copy the queue's view into the snapshot
     fn sync_queue(&self, s: &mut PlayerState) {
         s.track = self.queue.current().cloned();
+        s.item = s.track.as_ref().map(|t| Item::of(&t.uri));
+        s.here = true;
         s.shuffle = self.queue.shuffle;
         s.repeat = self.queue.repeat;
         s.context_uri = self.queue.context_uri.clone();
@@ -416,6 +502,17 @@ impl Worker {
             Command::InsertQueued { tracks, at } => self.edit_queue(|q| q.insert_manual(at, tracks)),
             Command::MoveQueuedMany { from, to } => self.edit_queue(|q| q.move_many_to_manual(from, to)),
             Command::ClearQueue => self.edit_queue(|q| q.clear_manual()),
+            Command::Resume { otherwise } => match otherwise.filter(|_| !self.state().loaded()) {
+                Some(c) => self.command(*c),
+                None => self.command(Command::Play),
+            },
+            Command::Place { tracks, front } => {
+                let loaded = self.state().loaded();
+                self.command(if front { Command::PlayNext(tracks) } else { Command::AddToQueue(tracks) });
+                if !loaded {
+                    self.command(Command::PlayQueued(0));
+                }
+            }
             Command::PlayQueued(i) => {
                 for _ in 0..=i {
                     if self.queue.advance(false).is_none() {
