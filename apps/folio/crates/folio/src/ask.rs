@@ -56,7 +56,7 @@ pub fn fit_columns(win: f32, side: f32, ask: f32) -> (f32, f32) {
     }
     (side, a)
 }
-/// The pill shows once a selection has been still this long
+
 /// The Ask pill's forms: with its word, a shorter one, a round button (the word in its tooltip)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PillKind {
@@ -65,6 +65,7 @@ pub enum PillKind {
     Round,
 }
 
+/// The pill shows once a selection has been still this long
 const PILL_DELAY: Duration = Duration::from_millis(320);
 const PILL_FADE: Duration = Duration::from_millis(140);
 /// A cited passage glows this long
@@ -1710,49 +1711,6 @@ impl FolioApp {
     }
 }
 
-#[cfg(test)]
-mod fit_tests {
-    use super::{fit_columns, ASK_FLOOR, DOC_FLOOR, DOC_MIN, PANEL_MAX, PANEL_MIN};
-
-    #[test]
-    fn the_panels_never_overfill_the_window() {
-        // VERIFY-CLEAN B-2: the default window, thumbnails open, Ask dragged to its widest
-        let (s, a) = fit_columns(960., 232., PANEL_MAX);
-        assert_eq!((s, a), (232., 960. - 232. - DOC_MIN));
-        // No side panel: the pages keep their room
-        assert_eq!(fit_columns(960., 0., PANEL_MAX), (0., 960. - DOC_MIN));
-        // Room enough: what was chosen
-        assert_eq!(fit_columns(1900., 232., 384.), (232., 384.));
-        assert_eq!(fit_columns(960., 232., 0.), (232., 0.));
-        // A narrow window: Ask at its least, then the side panel hides, then Ask narrows on
-        assert_eq!(fit_columns(850., 232., 384.), (232., PANEL_MIN));
-        let (s, a) = fit_columns(700., 232., 384.);
-        assert_eq!(s, 0.);
-        assert!(a >= ASK_FLOOR && 700. - a >= DOC_FLOOR, "{a}");
-        // The least window (520): the pages still have room, Ask still fits its controls
-        for side in [0., 232., 480.] {
-            for ask in [0., PANEL_MIN, 384., PANEL_MAX] {
-                let (s, a) = fit_columns(520., side, ask);
-                assert!(520. - s - a >= DOC_FLOOR - 0.5, "{side} {ask}: {s} {a}");
-                assert!(ask == 0. || a >= ASK_FLOOR, "{side} {ask}: {a}");
-            }
-        }
-        // And everywhere between
-        let mut w = 520.;
-        while w < 2600. {
-            for side in [0., 180., 232., 480.] {
-                for ask in [0., PANEL_MIN, 384., PANEL_MAX] {
-                    let (s, a) = fit_columns(w, side, ask);
-                    assert!(w - s - a >= DOC_FLOOR - 0.5, "{w} {side} {ask}: {s} {a}");
-                    assert!(s == 0. || s == side);
-                    assert!(a <= ask);
-                }
-            }
-            w += 7.;
-        }
-    }
-}
-
 fn quote(c: &Passage) -> Div {
     div()
         .pl(zpx(10.))
@@ -1796,5 +1754,48 @@ impl Render for AskThread {
         }
         let _ = window;
         app.update(cx, |app, cx| app.ask_thread(cx))
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{fit_columns, ASK_FLOOR, DOC_FLOOR, DOC_MIN, PANEL_MAX, PANEL_MIN};
+
+    #[test]
+    fn the_panels_never_overfill_the_window() {
+        // VERIFY-CLEAN B-2: the default window, thumbnails open, Ask dragged to its widest
+        let (s, a) = fit_columns(960., 232., PANEL_MAX);
+        assert_eq!((s, a), (232., 960. - 232. - DOC_MIN));
+        // No side panel: the pages keep their room
+        assert_eq!(fit_columns(960., 0., PANEL_MAX), (0., 960. - DOC_MIN));
+        // Room enough: what was chosen
+        assert_eq!(fit_columns(1900., 232., 384.), (232., 384.));
+        assert_eq!(fit_columns(960., 232., 0.), (232., 0.));
+        // A narrow window: Ask at its least, then the side panel hides, then Ask narrows on
+        assert_eq!(fit_columns(850., 232., 384.), (232., PANEL_MIN));
+        let (s, a) = fit_columns(700., 232., 384.);
+        assert_eq!(s, 0.);
+        assert!(a >= ASK_FLOOR && 700. - a >= DOC_FLOOR, "{a}");
+        // The least window (520): the pages still have room, Ask still fits its controls
+        for side in [0., 232., 480.] {
+            for ask in [0., PANEL_MIN, 384., PANEL_MAX] {
+                let (s, a) = fit_columns(520., side, ask);
+                assert!(520. - s - a >= DOC_FLOOR - 0.5, "{side} {ask}: {s} {a}");
+                assert!(ask == 0. || a >= ASK_FLOOR, "{side} {ask}: {a}");
+            }
+        }
+        // And everywhere between
+        let mut w = 520.;
+        while w < 2600. {
+            for side in [0., 180., 232., 480.] {
+                for ask in [0., PANEL_MIN, 384., PANEL_MAX] {
+                    let (s, a) = fit_columns(w, side, ask);
+                    assert!(w - s - a >= DOC_FLOOR - 0.5, "{w} {side} {ask}: {s} {a}");
+                    assert!(s == 0. || s == side);
+                    assert!(a <= ask);
+                }
+            }
+            w += 7.;
+        }
     }
 }

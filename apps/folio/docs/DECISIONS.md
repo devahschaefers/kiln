@@ -1030,8 +1030,8 @@ Ask panel's width is dragged at its left edge (300–760 pt) and remembered, lik
 - **A display wider than the column (L-4)** is scaled down to 70% at the least; if it still
   doesn't fit, its right edge fades into the panel rather than clipping mid-symbol.
 - **Panels give way to the pages (B-2).** Each frame, `fit_columns` sizes the side panel and
-  Ask from the window: the pages keep 320 pt, then Ask shrinks to 300, then the side panel
-  hides, then the pages go down to 240 and Ask to 260. The width the reader chose is kept and
+  Ask from the window: Ask shrinks to 300 pt so the pages keep 320; then both give
+  way together, the pages to 240 and Ask to 260; past that the side panel hides. The width the reader chose is kept and
   comes back when the window grows; a drag can't pass what the window allows.
 - **The edge drag ends on release (L-5)**, wherever the pointer is: the Ask panel hears the
   release too, as the window can't through it.
