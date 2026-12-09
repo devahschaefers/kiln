@@ -678,7 +678,7 @@ impl FolioApp {
                         cx,
                     );
                 } else if failed.is_some() {
-                    self.tell("Folio can't remember documents this time: where you were and bookmarks won't be kept.", cx);
+                    self.tell("Folio can't keep your place or bookmarks this time.", cx);
                 }
             }
             Reply::Opened { id, key, state, bookmarks, has_thumb } => {
