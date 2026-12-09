@@ -137,8 +137,11 @@ pub struct Ai {
     /// Sign in with ChatGPT (`signin.rs`)
     pub chatgpt: crate::signin::ChatGpt,
     /// Try Again as last painted: its bounds and label (dev steps: a frozen card shows here)
-    pub retry_painted: std::rc::Rc<std::cell::RefCell<Option<(Bounds<Pixels>, SharedString)>>>,
+    pub retry_painted: Painted,
 }
+
+/// Where something was last painted, and what it said
+pub type Painted = std::rc::Rc<std::cell::RefCell<Option<(Bounds<Pixels>, SharedString)>>>;
 
 pub struct Panel {
     pub open: bool,
