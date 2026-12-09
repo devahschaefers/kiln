@@ -275,6 +275,58 @@ case $SET in
         RENDER_SETTLE_MS=4000 shot l3-citation-dark "$p5,$key,closesettings,$sel,ask,askq:What does this passage say?,askwait,wait:1200" "${P[@]}" FOLIO_APPEARANCE=dark
         # L-6: the plan's limit reached: its actions, worded as everywhere else
         RENDER_SETTLE_MS=6000 shot l6-limit "$p5,settings:ai,signin,signinwait,gotit,closesettings,$sel,ask,askq:What does this passage say?,askwait,wait:800" "$BASE_limit" "$AUTH_limit" "$browser" ;;
+    clean3)
+        # VERIFY-CLEAN2's findings, one screen each: run with RENDER_BIN=<the build before> into
+        # docs/shots/clean3/before, and without into docs/shots/clean3/after
+        MOCKS=()
+        trap 'kill "${MOCKS[@]}" 2>/dev/null || true; rm -rf "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        mock() { # mock <name> [args]: sets BASE_<name> and AUTH_<name>
+            python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-$1" "${@:2}" 2>/dev/null &
+            MOCKS+=($!)
+            for _ in $(seq 100); do [[ -s $OUT/.mock-$1 ]] && break; sleep 0.05; done
+            printf -v "BASE_$1" 'FOLIO_OPENAI_BASE=http://127.0.0.1:%s/v1' "$(cat "$OUT/.mock-$1")"
+            printf -v "AUTH_$1" 'FOLIO_AUTH_BASE=http://127.0.0.1:%s' "$(cat "$OUT/.mock-$1")"
+        }
+        mock plain; mock limit --scenario planlimit; mock rate --scenario rate
+        browser="FOLIO_BROWSER=python3 -I $HERE/fake-browser"
+        key="aikey:sk-mock-shots-000000000000000000"
+        sel="seltext:5:Before summarizing:compared to 2015."
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        ask="$p5,$key,closesettings,$sel,ask"
+        P=("$BASE_plain" "$AUTH_plain" "$browser")
+        in="settings:ai,signin,signinwait"
+        # B-1: formulas on the text's baseline, at 2x and at 1x (as rendered, not shrunk)
+        FULL=1 RENDER_SETTLE_MS=4000 shot b1-baseline-2x "$ask,askq:Line them up #baseline,askwait,wait:1500" "${P[@]}"
+        FULL=1 RENDER_SCALE=1 RENDER_SETTLE_MS=4000 shot b1-baseline-1x "$ask,askq:Line them up #baseline,askwait,wait:1500" "${P[@]}"
+        # M-1: stray dollars, then citations
+        RENDER_SETTLE_MS=4000 shot m1-dollars "$ask,askq:Dollars #dollars,askwait,wait:1500" "${P[@]}"
+        # M-2: a table in each look
+        for look in light dark night; do
+            app=light; n=""
+            [[ $look == dark ]] && app=dark
+            [[ $look == night ]] && n="night,"
+            RENDER_SETTLE_MS=4000 shot "m2-table-$look" "$p5,${n}$key,closesettings,$sel,ask,askq:The values #table,askwait,wait:1500" "${P[@]}" FOLIO_APPEARANCE=$app
+        done
+        # M-3: thumbnails and Ask in the least window, then the sidebar button pressed
+        shot m3-narrow "$p5,panel:thumbs!,$key,closesettings,$sel,ask,wait:800" "${P[@]}" FOLIO_SIZE=520x380
+        shot m3-narrow-sidebar-pressed "$p5,panel:thumbs!,$key,closesettings,$sel,ask,wait:500,sidebarbutton,wait:800" "${P[@]}" FOLIO_SIZE=520x380
+        # M-4: an inline formula wider than the panel
+        RENDER_SETTLE_MS=4000 shot m4-wide-inline "$ask,askq:Wide #wide,askwait,wait:1500" "${P[@]}"
+        # L-1: the wording of buttons (Settings with the plan and a key; the plan's limit)
+        RENDER_SETTLE_MS=6000 shot l1-settings "$p5,$key,$in,gotit,settings:ai,wait:800" "${P[@]}"
+        RENDER_SETTLE_MS=6000 shot l1-limit "$p5,$in,gotit,closesettings,$sel,ask,askq:What does this say?,askwait,wait:800" "$BASE_limit" "$AUTH_limit" "$browser"
+        # L-2: the text menu's Ask item
+        shot l2-menu "$p5,$key,closesettings,seltext:5:The SRoll mapmaking algorithm:with each other.,menu:5:mapmaking,wait:400" "${P[@]}"
+        # L-3: the rate limit's card, as it first shows
+        RENDER_SETTLE_MS=3000 shot l3-rate "$ask,askq:What does this say?,askwait,wait:300" "$BASE_rate"
+        # L-4: the model menu, its second row reached by the keyboard, in light
+        FULL=1 shot l4-model-menu "$ask,asktext:What does this mean,modelmenu,wait:300,key:down,wait:400" "${P[@]}"
+        # N-3: Got it after signing in from Settings
+        RENDER_SETTLE_MS=6000 shot n3-after-gotit "$p5,$in,gotit,wait:800" "${P[@]}"
+        # N-4: the key's row in Settings
+        shot n4-key-row "$p5,$key,wait:800" "${P[@]}"
+        # N-5: asking about a selection with nothing set up
+        shot n5-connect-with-selection "$p5,$sel,ask,wait:800" "${P[@]}" ;;
     *) echo "unknown set $SET" >&2; exit 2 ;;
 esac
 ls -la "$OUT"
