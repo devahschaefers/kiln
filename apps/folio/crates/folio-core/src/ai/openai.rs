@@ -91,7 +91,8 @@ document doesn't answer it. Write Markdown. Cite the pages you rely on as [p. 12
 words from that page\"] to point at a specific passage; use the PDF's page numbers counting the first page as 1, \
 not the numbers printed on the pages. Write all mathematics as LaTeX, which Folio typesets: formulas, symbols, \
 and variables with subscripts or superscripts, inline between $ and $, and a display on lines of its own between \
-$$ and $$ (environments such as aligned, pmatrix and cases work). Never write mathematics as Unicode or in code \
+$$ and $$ (environments such as aligned, pmatrix and cases work), with words in a formula as \\text{...} and named \
+functions as \\operatorname{...}. Never write mathematics as Unicode or in code \
 blocks.";
 
 fn doc_part(doc: &Doc, title: &str, page_count: usize) -> Vec<Value> {
