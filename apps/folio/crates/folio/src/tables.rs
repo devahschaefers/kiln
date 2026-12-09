@@ -233,6 +233,6 @@ mod tests {
     #[test]
     fn a_marked_table_copies_clean() {
         let md = mark("| Term | Value |\n|---|---|\n| $H_0$ | 67.4 |\n");
-        assert_eq!(md::plain(&md), "Term\tValue\nH₀\t67.4");
+        assert_eq!(md::plain(&md), "Term\tValue\n$H_0$\t67.4");
     }
 }

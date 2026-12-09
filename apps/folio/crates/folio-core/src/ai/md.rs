@@ -8,8 +8,6 @@
 pub use markdown::mdast;
 use markdown::mdast::Node;
 
-use super::math;
-
 /// The marker Folio puts at a table row's end (`tables.rs`): inline HTML that draws nothing and
 /// never reaches the clipboard
 pub const EDGE: &str = "<folio-edge/>";
@@ -35,10 +33,12 @@ pub fn walk<'a>(n: &'a Node, f: &mut impl FnMut(&'a Node)) {
 /// A selection of an answer (its Markdown, as the view copies a selection's source) as the
 /// text to paste: paragraphs and headings as they read, a blank line apart; a list's items one
 /// a line, numbered as shown or with "•", nested ones a tab further in; a table's cells a tab
-/// apart and its rows a line apart; formulas in their plain reading (σ₈, E = mc²) and one that
-/// couldn't be typeset as written; links as their words; no markers of any kind.
+/// apart and its rows a line apart; a formula as its TeX, in `$…$` or a `$$` block, since a
+/// formula is its TeX (VERIFY-CLEAN5 M-2: no plain reading survives a matrix or `aligned`); a
+/// link as its words and, unless it is a citation, its address in brackets (N-7); a line break as
+/// one; no markers or tags of any kind.
 pub fn plain(md: &str) -> String {
-    let md = md.replace(EDGE, "");
+    let md = md.replace(EDGE, "").replace('\u{2060}', "");
     let Some(root) = parse(&md) else { return md };
     let blocks: Vec<String> = root.children().map_or(&[][..], |c| &c[..]).iter().filter_map(block).collect();
     blocks.join("\n\n").trim_end().to_string()
@@ -75,8 +75,8 @@ fn block(n: &Node) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n"),
         Node::Code(c) => c.value.clone(),
-        Node::Math(m) => math::tex(m.value.trim()),
-        Node::Html(h) => h.value.clone(),
+        Node::Math(m) => format!("$$\n{}\n$$", m.value.trim()),
+        Node::Html(h) => untagged(&h.value).trim().to_string(),
         Node::ThematicBreak(_) | Node::Definition(_) | Node::Yaml(_) | Node::Toml(_) => return None,
         _ => match n.children() {
             Some(c) => c.iter().filter_map(block).collect::<Vec<_>>().join("\n\n"),
@@ -98,8 +98,24 @@ fn inline_into(n: &Node, out: &mut String) {
         // A soft line break inside a paragraph is a space, as the view flows it
         Node::Text(t) => out.push_str(&t.value.replace(['\r', '\n'], " ")),
         Node::InlineCode(c) => out.push_str(&c.value),
-        Node::InlineMath(m) => out.push_str(&math::tex(m.value.trim())),
-        Node::Html(h) => out.push_str(&h.value),
+        Node::InlineMath(m) => {
+            out.push('$');
+            out.push_str(m.value.trim());
+            out.push('$');
+        }
+        // `<br>` is a line break; any other tag is markup
+        Node::Html(h) if is_break(&h.value) => out.push('\n'),
+        Node::Html(h) => out.push_str(&untagged(&h.value)),
+        Node::Link(l) => {
+            let start = out.len();
+            for c in &l.children {
+                inline_into(c, out);
+            }
+            let words = out[start..].trim();
+            if !l.url.starts_with("folio:") && !l.url.is_empty() && words != l.url && l.url.strip_prefix("mailto:") != Some(words) {
+                out.push_str(&format!(" ({})", l.url));
+            }
+        }
         Node::Break(_) => out.push('\n'),
         Node::Image(i) => out.push_str(&i.alt),
         Node::FootnoteReference(f) => out.push_str(&format!("[^{}]", f.label.as_deref().unwrap_or(&f.identifier))),
@@ -113,6 +129,30 @@ fn inline_into(n: &Node, out: &mut String) {
     }
 }
 
+fn is_break(html: &str) -> bool {
+    let t = html.trim().to_ascii_lowercase();
+    matches!(t.as_str(), "<br>" | "<br/>" | "<br />")
+}
+
+/// HTML without its tags (and with `<br>` as a line break)
+fn untagged(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let Some(close) = rest[open..].find('>') else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        if is_break(&rest[open..open + close + 1]) {
+            out.push('\n');
+        }
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,8 +161,28 @@ mod tests {
     fn a_selection_copies_as_it_reads() {
         // Lists keep their numbers and bullets, nested ones a tab in; tables are tab-separated
         let md = "## Summary\n\nPlanck's result [p. 5](folio://page/5) has **three** parts, with `code`:\n\n1. First, the low-$\\ell$ one.\n2. Second:\n   - nested one\n   - nested two with $\\sigma_8$\n3. Third.\n\n> A quote and $E = mc^2$.\n\n|<folio-edge/> Term | Value <folio-edge/>|\n|---|---|\n| $H_0$ | 67.4 <folio-edge/>|\n\n- Bullet\n\n  |<folio-edge/> A | B <folio-edge/>|\n  |---|---|\n  | 1 | 2 <folio-edge/>|\n\n$$\nx^2\n$$\n\nDone.";
-        let want = "Summary\n\nPlanck's result p. 5 has three parts, with code:\n\n1. First, the low-ℓ one.\n2. Second:\n\t• nested one\n\t• nested two with σ₈\n3. Third.\n\nA quote and E = mc².\n\nTerm\tValue\nH₀\t67.4\n\n• Bullet\n\tA\tB\n\t1\t2\n\nx²\n\nDone.";
+        let want = "Summary\n\nPlanck's result p. 5 has three parts, with code:\n\n1. First, the low-$\\ell$ one.\n2. Second:\n\t• nested one\n\t• nested two with $\\sigma_8$\n3. Third.\n\nA quote and $E = mc^2$.\n\nTerm\tValue\n$H_0$\t67.4\n\n• Bullet\n\tA\tB\n\t1\t2\n\n$$\nx^2\n$$\n\nDone.";
         assert_eq!(plain(md), want);
+    }
+
+    /// VERIFY-CLEAN5 M-2: a formula is its TeX, delimiters and all, whatever it holds
+    #[test]
+    fn a_formula_copies_as_its_tex() {
+        let md = "> Quoted: the matrix $\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$ is diagonal.\n\n$$\n\\begin{aligned} x &= 1 \\\\ y &= 2 \\end{aligned}\n$$\n\n$$\nf(x) = \\begin{cases} x^2 & \\text{if } x \\ge 0 \\\\ -x & \\text{otherwise} \\end{cases}\n$$\n\nWith $N_{eff}$ and $\\sigma_8$.";
+        let want = "Quoted: the matrix $\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$ is diagonal.\n\n$$\n\\begin{aligned} x &= 1 \\\\ y &= 2 \\end{aligned}\n$$\n\n$$\nf(x) = \\begin{cases} x^2 & \\text{if } x \\ge 0 \\\\ -x & \\text{otherwise} \\end{cases}\n$$\n\nWith $N_{eff}$ and $\\sigma_8$.";
+        assert_eq!(plain(md), want);
+    }
+
+    /// VERIFY-CLEAN5 N-7: a link keeps its address (a citation doesn't need one); `<br>` is a line
+    /// break and other tags are markup
+    #[test]
+    fn links_keep_their_address_and_tags_go() {
+        assert_eq!(plain("See [the docs](https://example.com/a) and [p. 5](folio://page/5)."), "See the docs (https://example.com/a) and p. 5.");
+        assert_eq!(plain("Bare <https://example.com> and <me@example.com>."), "Bare https://example.com and me@example.com.");
+        assert_eq!(plain("One<br>two<br/>three, <b>bold</b>, <span class=\"x\">in</span>."), "One\ntwo\nthree, bold, in.");
+        assert_eq!(plain("<div>\nblock\n</div>"), "block");
+        // The joiner between two dollars that aren't math goes
+        assert_eq!(plain("use \\$\u{2060}\\$ to delimit"), "use $$ to delimit");
     }
 
     #[test]

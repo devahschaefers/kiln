@@ -6,7 +6,7 @@
 //! `$` must touch its formula and the closing one must not be followed by a digit, as in Pandoc.
 //! Code spans and fences are left alone. A formula that can't be typeset (`readable` says so)
 //! shows as its source, exactly as the model wrote it, in a code span that wraps with the line.
-//! [`tex`] gives a formula's plain-text reading (for copying and screen readers).
+//! [`tex`] gives a formula's plain-text reading, for screen readers; a copy is the TeX itself.
 
 /// Whether a formula (its TeX, and whether it's a display) can be typeset
 pub type Readable<'a> = &'a dyn Fn(&str, bool) -> bool;
@@ -590,7 +590,19 @@ pub fn tex(s: &str) -> String {
                             out.push_str(&a);
                         }
                     }
+                    // An environment's name (and an array's column spec): no words of its own;
+                    // its cells read a space apart and its rows a "; " apart
+                    "begin" | "end" => {
+                        let (env, n) = group(&s[i..]);
+                        i += n;
+                        if name == "begin" && env == "array" {
+                            i += group(&s[i..]).1;
+                        }
+                    }
                     "text" | "mathrm" | "mathbf" | "mathit" | "mathcal" | "mathbb" | "operatorname" | "boldsymbol" | "textrm" | "mbox" => {
+                        if s[i..].starts_with('*') {
+                            i += 1;
+                        }
                         let (a, n) = group(&s[i..]);
                         i += n;
                         out.push_str(&if name.starts_with("text") || name == "mbox" { a } else { tex(&a) });
@@ -631,11 +643,19 @@ pub fn tex(s: &str) -> String {
                 out.push_str(&script(&g, c == '^'));
             }
             '{' | '}' => i += 1,
+            '&' => {
+                out.push(' ');
+                i += 1;
+            }
             _ => {
                 out.push(c);
                 i += c.len_utf8();
             }
         }
+    }
+    // Blanks run together (around an environment's cells) read as one
+    while out.contains("  ") {
+        out = out.replace("  ", " ");
     }
     out
 }
@@ -661,6 +681,10 @@ mod tests {
         assert_eq!(tex(r"\hat{x}"), "x\u{302}");
         assert_eq!(tex(r"\mathcal{L}"), "L");
         assert_eq!(tex(r"\unknown"), "unknown");
+        // Environments read as their cells (VERIFY-CLEAN5 M-2: a screen reader never says "beginpmatrix")
+        assert_eq!(tex(r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}"), " a b ; c d ");
+        assert_eq!(tex(r"\begin{array}{ll} 1 & 2 \end{array}"), " 1 2 ");
+        assert_eq!(tex(r"\operatorname*{arg\,max}_\theta"), "arg max_θ");
     }
 
     #[test]
