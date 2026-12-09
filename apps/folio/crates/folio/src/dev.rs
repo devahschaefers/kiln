@@ -67,7 +67,8 @@
 //!   `askstop` (writes when, `kind: "askstop"`), `asknew`, `askclose`
 //! - `askwait[:<s>]`        wait for the answer to finish, then write the thread's state
 //!   (`kind: "ask"`); `askstream[:<s>]` wait for its first words; `askstate` write it now;
-//!   `retrystate` write Try Again as last painted (`kind: "retry"`: label, window px)
+//!   `retrystate` write Try Again as last painted (`kind: "retry"`: label, window px);
+//!   `answerbox` write where the last answer was painted (`kind: "answerbox"`, window points)
 //! - `askcopy`              copy the last answer (as its Copy button; to `FOLIO_COPY_OUT`)
 //! - `cite[:<n>]`           follow the nth citation in the last answer
 //! - `pill`                 write whether the Ask pill shows (`kind: "pill"`)
@@ -744,6 +745,20 @@ impl FolioApp {
                     "asknew" => this.update_in(cx, |this, window, cx| this.ask_new_thread(window, cx)),
                     "askclose" => this.update_in(cx, |this, window, cx| this.close_ask(window, cx)),
                     "askstate" => this.update(cx, |this, _| bench_line(this.ask_state_line())),
+                    // The last answer's box, in window points (check-copy drags over it for real)
+                    "answerbox" => this.update(cx, |this, _| {
+                        let b = this.ai.answer_painted.borrow().as_ref().map(|(b, _)| *b);
+                        bench_line(match b {
+                            Some(b) => format!(
+                                "{{\"kind\":\"answerbox\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1}}}",
+                                f32::from(b.origin.x),
+                                f32::from(b.origin.y),
+                                f32::from(b.size.width),
+                                f32::from(b.size.height)
+                            ),
+                            None => "{\"kind\":\"answerbox\",\"x\":null}".into(),
+                        })
+                    }),
                     "retrystate" => this.update(cx, |this, _| {
                         let seen = this.ai.retry_painted.borrow().clone();
                         bench_line(match seen {

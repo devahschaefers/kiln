@@ -3,7 +3,7 @@
 # the repo small. Each render starts with a fresh home (and so an empty store). Stops the
 # display at the end.
 #
-#   script/shots [m1|m2|m3|m4|signin|clean|clean2|clean3|clean4] [out dir]       default m1, docs/shots/<set>
+#   script/shots [m1|m2|m3|m4|signin|clean|clean2|clean3|clean4|clean5] [out dir]       default m1, docs/shots/<set>
 #   ONLY=scan,zoomed-tiles script/shots m1  just those
 #   PNG8=1 script/shots looks docs/shots/m5   256-colour PNGs (M5's sets: looks, then modes)
 set -euo pipefail
@@ -374,6 +374,42 @@ case $SET in
         # Settings with a key and no ChatGPT sign-in; the welcome
         shot d-settings-key "$p5,$key,wait:800" "${P[@]}"
         RENDER_SETTLE_MS=6000 shot d-welcome "$p5,$in,wait:800" "${P[@]}" ;;
+    clean5)
+        # VERIFY-CLEAN4's findings, one screen each: run with RENDER_BIN=<the build before> into
+        # docs/shots/clean5/before, and without into docs/shots/clean5/after
+        MOCKS=()
+        trap 'kill "${MOCKS[@]}" 2>/dev/null || true; rm -rf "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        mock() { # mock <name> [args]: sets BASE_<name> and AUTH_<name>
+            python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-$1" "${@:2}" 2>/dev/null &
+            MOCKS+=($!)
+            for _ in $(seq 100); do [[ -s $OUT/.mock-$1 ]] && break; sleep 0.05; done
+            printf -v "BASE_$1" 'FOLIO_OPENAI_BASE=http://127.0.0.1:%s/v1' "$(cat "$OUT/.mock-$1")"
+        }
+        mock plain
+        key="aikey:sk-mock-shots-000000000000000000"
+        sel="seltext:5:Before summarizing:compared to 2015."
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        ask="$p5,$key,closesettings,$sel,ask"
+        P=("$BASE_plain")
+        # M-1: displays whose variables are words, as typeset; N-4: a stop after a display
+        RENDER_SETTLE_MS=4000 shot m1-words "$ask,askq:Words #words,askwait,wait:1500" "${P[@]}"
+        # M-2, L-1, L-2, N-5: lists, tables, a table in a list and in a quote, a heading with a pipe
+        for look in light dark; do
+            RENDER_SETTLE_MS=4000 shot "m2-rich-$look" "$ask,askq:Rich #rich,askwait,wait:1500" "${P[@]}" FOLIO_SIZE=1000x1150 FOLIO_APPEARANCE=$look
+        done
+        # L-3: a table wider than the panel, its cut edge
+        RENDER_SETTLE_MS=4000 shot l3-wide-table "$ask,askq:The values #widetable,askwait,wait:1500" "${P[@]}"
+        # L-4: the Ask panel with nothing to ask with yet, then with a key
+        shot l4-ask-connect "$p5,$sel,ask,wait:800" "${P[@]}"
+        shot l4-ask-ready "$ask,wait:800" "${P[@]}"
+        # L-5: a page bookmarked before the outline has come in
+        shot l5-bookmark "open:$CORPUS/paper.pdf,page:2,bookmark,sharp,panel:bookmarks!,wait:800"
+        # L-6: the reading layouts
+        shot l6-view-menu "$p5,viewmenu,wait:400"
+        # N-1: the rate limit's countdown on its button
+        FULL=1 RENDER_SETTLE_MS=1500 RENDER_HOLD_MS=500 shot n1-rate-waiting "$ask,askq:Why #rate9,askwait,wait:2500" "${P[@]}"
+        # N-6: the connect card in a narrow window, after the sidebar button
+        shot n6-narrow-connect "$p5,$sel,ask,wait:500,sidebarbutton,wait:800" "${P[@]}" FOLIO_SIZE=600x700 ;;
     *) echo "unknown set $SET" >&2; exit 2 ;;
 esac
 ls -la "$OUT"

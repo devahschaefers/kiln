@@ -233,6 +233,18 @@ A paragraph long enough to reach the right edge of the panel, so that a fade lai
 | $H_0$ | 67.4 | 67.8 | 0.4 | TT,TE,EE+lowE+lensing |
 
 Done.""",
+    # VERIFY-CLEAN4 M-1: displays whose variables are words; N-4: a stop after a display
+    "words": r"""$$ Attention(Q, K, V) = softmax\left(\frac{QK^T}{\sqrt{d_k}}\right) V $$
+
+$$
+Precision = \frac{TP}{TP + FP}, \quad Recall = \frac{TP}{TP + FN}
+$$
+
+The loss \[ Loss = CrossEntropy(y, \hat{y}) \] is minimised [p. {page}].
+
+Its square is \[ x^2 \].
+
+Prose between stray dollars stays as written: $$ twice $$ on one line.""",
     # M-4: an inline formula wider than the panel
     "wide": r"""An inline formula wider than the panel: $a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14}$ ends here [p. {page}].""",
 }

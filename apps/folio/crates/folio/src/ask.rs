@@ -138,6 +138,8 @@ pub struct Ai {
     pub chatgpt: crate::signin::ChatGpt,
     /// Try Again as last painted: its bounds and label (dev steps: a frozen card shows here)
     pub retry_painted: Painted,
+    /// Where the last answer's text was last painted (dev steps: a real drag over it)
+    pub answer_painted: Painted,
 }
 
 /// Where something was last painted, and what it said
@@ -227,6 +229,7 @@ impl Ai {
             thread_sig: 0,
             chatgpt: crate::signin::ChatGpt::new(),
             retry_painted: Default::default(),
+            answer_painted: Default::default(),
         }
     }
 
@@ -1674,6 +1677,23 @@ impl FolioApp {
             .into_any_element()
     }
 
+    /// Copy over the answers: the selection as it reads, from its Markdown (`md::plain`): a
+    /// list keeps its numbers and bullets, a table its cells a tab apart, and nothing of the
+    /// markup or of Folio's table markers comes along (VERIFY-CLEAN4 M-2, N-5). Taken before the
+    /// view's own Copy, which would put the source on the clipboard as it is.
+    fn copy_answer_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = gpui_kit::base::TextSelection::selected_text(window, cx);
+        if text.trim().is_empty() {
+            return;
+        }
+        let text = folio_core::ai::md::plain(&text);
+        cx.stop_propagation();
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        if crate::dev::requested() {
+            self.text.copied = Some(text);
+        }
+    }
+
     /// Forget everything tied to the key (it was removed)
     pub fn ai_disconnected(&mut self) {
         self.ai.key = None;
@@ -1751,8 +1771,18 @@ impl FolioApp {
             }
             let e = entity.clone();
             if !t.turn.answer.is_empty() {
+                let seen = (i + 1 == self.ai.panel.turns.len()).then(|| self.ai.answer_painted.clone());
                 turn = turn.child(
-                    div().text_size(zpx(13.5)).line_height(rems(1.5)).text_color(theme::ink()).child(crate::tables::reset()).child(
+                    div()
+                        .relative()
+                        .text_size(zpx(13.5))
+                        .line_height(rems(1.5))
+                        .text_color(theme::ink())
+                        .child(crate::tables::reset())
+                        .when_some(seen, |d, seen| {
+                            d.child(canvas(move |b, _, _| *seen.borrow_mut() = Some((b, SharedString::default())), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                        })
+                        .child(
                         TextView::new(&t.view)
                             .plugin(crate::texmath::InlineMath)
                             .plugin(crate::texmath::DisplayMath)
@@ -1760,6 +1790,8 @@ impl FolioApp {
                             .table_actions(crate::tables::fade_under)
                             .when(crate::tables::short_cells(&t.turn.answer), |v| v.style(theme::text_view_style(true)))
                             .selectable(true)
+                            // A selection's source, which `copy_answer_selection` turns into text
+                            .selection_format(gpui_kit::base::SelectionFormat::Source)
                             .motion(answer_motion())
                             .on_link_click(move |url, _, _, cx| {
                                 let url = url.to_string();
@@ -1809,6 +1841,7 @@ impl FolioApp {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.ai.panel.scroll)
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Copy, window, cx| this.copy_answer_selection(window, cx)))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, _| {
                 // Scrolling up stops following the newest words; back at the bottom resumes
                 let dy = f32::from(ev.delta.pixel_delta(px(16.)).y);

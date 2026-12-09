@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Copying a selection of an answer (VERIFY-CLEAN4 M-2, N-5), as a reader does it: a real drag over
+# mock-openai's "#rich" answer (a heading, a numbered list with a nested bullet list, a quote, a
+# table, a table in a list and one in a quote, a heading with a pipe in it, a wide table), then
+# Ctrl+C, and the X clipboard read back with xclip:
+#   1. no marker or markup reaches the clipboard: no <folio-edge/> (the table fade's), no HTML,
+#      no pipes or delimiter rows, no ** or `$` or link targets;
+#   2. the list keeps its numbers, the nested list its bullets (a tab in);
+#   3. each table's cells are a tab apart and its rows a line apart, quoted and listed ones too.
+# The xclip processes left serving the selection are stopped (by PID) at the end.
+#
+#   script/check-copy
+source "$(dirname "$0")/common.sh"
+build
+display
+command -v xclip >/dev/null || { echo "check-copy needs xclip" >&2; exit 2; }
+OUT=$WORK/out.jsonl
+: >"$OUT"
+X() { DISPLAY=$DISPLAY_NUM xclip "$@"; }
+xd() { DISPLAY=$DISPLAY_NUM xdotool "$@"; }
+stop_xclips() { # the selection servers on our display, by PID
+    local p
+    for p in $(pgrep -x xclip || true); do
+        if tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qx "DISPLAY=$DISPLAY_NUM"; then kill "$p" 2>/dev/null || true; fi
+    done
+}
+trap 'stop_xclips; cleanup' EXIT
+
+python3 -I "$HERE/mock-openai" --port-file "$WORK/mock.port" 2>>"$WORK/mock.log" &
+PIDS+=("$!")
+for _ in $(seq 100); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
+KEY=sk-mock-0123456789abcdefghijklmn
+printf '%s' "before-text" | X -selection clipboard -i; sleep 0.3
+
+say "run rich"
+# Tall enough for the whole answer
+SIZE=1100x1500
+run_folio "$WORK/rich.log" FOLIO_BENCH_OUT="$OUT" FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/mock.port")/v1" \
+    FOLIO_OPEN="sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,ask,askq:Rich #rich,askwait,wait:1000,answerbox,wait:9000,quit" \
+    -- "$CORPUS/paper.pdf"
+APP=$APP_PID
+focus_window "$APP"
+for _ in $(seq 3000); do grep -q '"kind":"answerbox"' "$OUT" && break; sleep 0.01; done
+WIN=$(xd search --onlyvisible --pid "$APP" | head -1)
+eval "$(xd getwindowgeometry --shell "$WIN")"   # X, Y, WIDTH, HEIGHT
+read -r x0 y0 x1 y1 < <({ grep '"kind":"answerbox"' "$OUT" || echo '{"x":null}'; } | tail -1 | python3 -I -c '
+import json, sys
+r = json.loads(sys.stdin.readline())
+print(-1, -1, -1, -1) if r["x"] is None else print(round(r["x"] + 1), round(r["y"] + 4), round(r["x"] + r["w"] - 2), round(r["y"] + r["h"] - 4))')
+say "dragging over the answer from $x0,$y0 to $x1,$y1"
+if [[ $x0 -ge 0 ]]; then
+    xd mousemove $((X + x0)) $((Y + y0)); sleep 0.15
+    xd mousedown 1; sleep 0.1
+    for f in 0.25 0.5 0.75 1; do
+        xd mousemove "$(python3 -I -c "print(round($X + $x0 + ($x1 - $x0) * $f))")" "$(python3 -I -c "print(round($Y + $y0 + ($y1 - $y0) * $f))")"
+        sleep 0.08
+    done
+    xd mouseup 1; sleep 0.3
+    xd key ctrl+c; sleep 0.5
+fi
+X -selection clipboard -o >"$WORK/copy.txt" 2>/dev/null || true
+kill "$APP" 2>/dev/null || true
+wait "$APP" 2>/dev/null || true
+cat "$OUT"
+say "the clipboard:"
+cat "$WORK/copy.txt" >&2; echo >&2
+
+python3 -I - "$WORK/copy.txt" <<'PY'
+import re, sys
+c = open(sys.argv[1], encoding="utf-8").read()
+lines = c.splitlines()
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+check(c != "before-text" and "Summary heading" in c and "Done." in c, f"the drag selected the whole answer and Ctrl+C copied it ({len(c)} characters)")
+check("folio-edge" not in c and "<" not in c, "no marker reaches the clipboard (<folio-edge/> or any tag)")
+check(not any(l.lstrip().startswith("|") for l in lines) and "---" not in c, "no table markup: no pipes starting a row, no delimiter rows")
+check("**" not in c and "$" not in c and "](" not in c and not c.lstrip().startswith("#"), "no Markdown: no **, $, link targets or # for the heading")
+check(all(f"{n}. " in c for n in (1, 2, 3)) and "1. First, the low-ℓ likelihood." in c, "the numbered list keeps its numbers (and the formula its reading)")
+check("\t• nested bullet one" in c and "\t• nested bullet two with σ₈" in c, "the nested list keeps its bullets, a tab in")
+check("Term\tValue" in lines and "H₀\t67.4" in lines, "a table's cells are a tab apart, its rows a line apart")
+check(any(l.strip() == "A\tB" for l in lines) and any(l.strip() == "1\t2" for l in lines), "and so are a table's in a list")
+check("Q\tR" in lines and any(l.startswith("quoted table row") and l.endswith("\t2") for l in lines), "and a table's in a quote")
+check("Use the pattern a | b to match either side" in lines, "the heading with a pipe in it is a line of text, not a table")
+check(any(l.startswith("Parameter\tPlanck 2018\tPlanck 2015") for l in lines), "the wide table, cut on screen, copies whole")
+sys.exit(0 if ok else 1)
+PY
