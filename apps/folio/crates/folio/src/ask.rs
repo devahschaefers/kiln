@@ -1752,7 +1752,7 @@ impl FolioApp {
             let e = entity.clone();
             if !t.turn.answer.is_empty() {
                 turn = turn.child(
-                    div().text_size(zpx(13.5)).line_height(rems(1.5)).text_color(theme::ink()).child(
+                    div().text_size(zpx(13.5)).line_height(rems(1.5)).text_color(theme::ink()).child(crate::tables::reset()).child(
                         TextView::new(&t.view)
                             .plugin(crate::texmath::InlineMath)
                             .plugin(crate::texmath::DisplayMath)

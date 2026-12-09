@@ -167,6 +167,12 @@ impl MarkdownPlugin for Edge {
     }
 }
 
+/// Before an answer's view: forgets what an earlier frame noted, when a table's rows painted but
+/// the row under it didn't (scrolled out of sight)
+pub fn reset() -> impl IntoElement {
+    canvas(|_, _, _| {}, |_, _, _, _| SEEN.with(|s| s.set(None))).absolute().size_0()
+}
+
 /// Under each table (the view's table actions row): the fade over the table's right edge, when
 /// some row runs past it
 pub fn fade_under(_table: &TableData, window: &mut Window, _cx: &mut App) -> impl IntoElement {
