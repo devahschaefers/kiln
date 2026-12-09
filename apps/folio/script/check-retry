@@ -88,6 +88,8 @@ check(len(secs) == 3 and secs == sorted(secs, reverse=True) and secs[0] - secs[2
 check(len(labels) == 4 and labels[3] == "Try Again", f"when it's over the button reads Try Again ({labels[3:]})")
 boxes = {(x["x"], x["y"], x["h"]) for x in r if x["label"]}
 check(len(r) == 4 and len({(b[1], b[2]) for b in boxes}) == 1, f"the button doesn't move or change height ({sorted(boxes)})")
+widths = {(x["x"], x["w"]) for x in r if x["label"]}
+check(len(r) == 4 and len(widths) == 1, f"nor change width, counting down or once the wait is over (VERIFY-CLEAN4 N-1: {sorted(widths)})")
 asked = [m for m in mock if m.get("path") == "/v1/responses" and "#rate4" in (m.get("question_raw") or "")]
 check(len(asked) == 2, f"one real click on Try Again asks again ({len(asked)} requests)")
 

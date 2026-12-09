@@ -831,6 +831,11 @@ impl FolioApp {
         for b in self.bookmarks.clone() {
             let page = b.page as usize;
             let on = page == current;
+            // Named from the outline as it is now (a bookmark made before the outline came in
+            // was "Page n"); with no outline entry, the page alone, said once (VERIFY-CLEAN4 L-5)
+            let at = format!("Page {}", fmt_n(page + 1));
+            let name = self.viewer.as_ref().and_then(|v| crate::app::outline_title(v, b.page)).or(Some(b.label.clone())).filter(|l| *l != at && !l.trim().is_empty());
+            let has_name = name.is_some();
             list = list.child(
                 div()
                     .id(("bm", page))
@@ -852,8 +857,8 @@ impl FolioApp {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().text_size(zpx(12.5)).text_color(theme::ink()).child(b.label.clone()))
-                            .child(div().text_size(zpx(11.)).text_color(theme::ink_subtle()).child(format!("Page {}", fmt_n(page + 1)))),
+                            .when_some(name, |d, name| d.child(div().truncate().text_size(zpx(12.5)).text_color(theme::ink()).child(name)))
+                            .child(div().text_size(if has_name { zpx(11.) } else { zpx(12.5) }).text_color(if has_name { theme::ink_subtle() } else { theme::ink() }).child(at)),
                     )
                     .child(
                         div()

@@ -90,8 +90,8 @@ actions!(
         OpenSettings,
         AskAI,
         ContinuousScroll,
-        SinglePage,
-        OnePageWide,
+        PageByPage,
+        OnePage,
         TwoPages,
         TwoPagesCover,
         RotateLeft,
@@ -179,9 +179,11 @@ fn bindings() -> Vec<KeyBinding> {
         binding("secondary-,", OpenSettings, None),
         binding("secondary-enter", AskAI, d),
         binding("secondary-1", ContinuousScroll, k),
-        binding("secondary-2", SinglePage, k),
-        binding("secondary-3", TwoPages, k),
-        binding("secondary-4", TwoPagesCover, k),
+        binding("secondary-2", PageByPage, k),
+        // The page layouts in their menu's order (VERIFY-CLEAN4 L-6)
+        binding("secondary-3", OnePage, k),
+        binding("secondary-4", TwoPages, k),
+        binding("secondary-5", TwoPagesCover, k),
         binding("secondary-l", RotateLeft, k),
         binding("secondary-r", RotateRight, k),
         binding("secondary-shift-f", Presentation, k),
@@ -287,9 +289,9 @@ pub fn menus(recent: &[String]) -> Vec<Menu> {
             MenuItem::action("Fit Page", FitPage),
             MenuItem::separator(),
             MenuItem::action("Continuous Scroll", ContinuousScroll),
-            MenuItem::action("Single Page", SinglePage),
+            MenuItem::action("Page by Page", PageByPage),
             MenuItem::separator(),
-            MenuItem::action("One Page Wide", OnePageWide),
+            MenuItem::action("One Page", OnePage),
             MenuItem::action("Two Pages", TwoPages),
             MenuItem::action("Two Pages with Cover", TwoPagesCover),
             MenuItem::separator(),
@@ -842,12 +844,9 @@ impl FolioApp {
             return;
         }
         let page = page.unwrap_or_else(|| v.current_page()) as u32;
-        // Named for the outline entry the page is in, if there is one
-        let label = v
-            .outline
-            .as_ref()
-            .and_then(|o| o.iter().rev().find(|it| it.dest.is_some_and(|d| d.page <= page)).map(|it| it.title.clone()))
-            .unwrap_or_else(|| format!("Page {}", fmt_n(page as usize + 1)));
+        // Named for the outline entry the page is in, if there is one (the panel names it again
+        // from the outline as it draws, in case this was before the outline came in)
+        let label = outline_title(v, page).unwrap_or_else(|| format!("Page {}", fmt_n(page as usize + 1)));
         let on = match self.bookmarks.iter().position(|b| b.page == page) {
             Some(i) => {
                 self.bookmarks.remove(i);
@@ -1541,8 +1540,10 @@ impl FolioApp {
                             cx.notify();
                         })),
                 )
-                // Ask AI shows here only once it's set up (hidden unless wanted)
-                .when(self.ai_provider().is_some(), |d| {
+                // Ask AI shows here once it's set up (hidden unless wanted), and while its panel is
+                // open: a connect card that steps aside for the sidebar in a narrow window comes
+                // back from here (VERIFY-CLEAN4 N-6)
+                .when(self.ai_provider().is_some() || self.ai.panel.open, |d| {
                     d.child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mx(zpx(6.))).child(
                         toggle("ask", "icons/folio/sparkles.svg", self.ai.panel.open && !self.ai.panel.squeezed)
                             .tooltip(kiln_ui::tooltip(tip("Ask", "⌘↩", "Ctrl+Enter")))
@@ -2508,8 +2509,8 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(false, window, cx)))
             .on_action(cx.listener(|this, _: &AskAI, window, cx| this.ask_about_selection(window, cx)))
             .on_action(cx.listener(|this, _: &ContinuousScroll, _, cx| this.set_paged(false, cx)))
-            .on_action(cx.listener(|this, _: &SinglePage, _, cx| this.set_paged(true, cx)))
-            .on_action(cx.listener(|this, _: &OnePageWide, _, cx| this.set_spread(folio_core::layout::Spread::Single, cx)))
+            .on_action(cx.listener(|this, _: &PageByPage, _, cx| this.set_paged(true, cx)))
+            .on_action(cx.listener(|this, _: &OnePage, _, cx| this.set_spread(folio_core::layout::Spread::Single, cx)))
             .on_action(cx.listener(|this, _: &TwoPages, _, cx| {
                 let two = this.viewer.as_ref().is_some_and(|v| v.layout.spread() == folio_core::layout::Spread::Two);
                 this.set_spread(if two { folio_core::layout::Spread::Single } else { folio_core::layout::Spread::Two }, cx)
@@ -2686,6 +2687,11 @@ impl FolioApp {
         let room = win - crate::ask::DOC_MIN - if self.ai.panel.open { a } else { 0. };
         self.sidebar.max_w = room.max(crate::panels::PANEL_MIN);
     }
+}
+
+/// The title of the outline entry `page` (from 0) is in, once the outline is in
+pub fn outline_title(v: &Viewer, page: u32) -> Option<String> {
+    v.outline.as_ref()?.iter().rev().find(|it| it.dest.is_some_and(|d| d.page <= page)).map(|it| it.title.clone())
 }
 
 fn is_pdf(p: &Path) -> bool {

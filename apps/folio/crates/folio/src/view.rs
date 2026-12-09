@@ -49,7 +49,7 @@ impl FolioApp {
         }
         v.set_paged(paged);
         v.pump(&mut self.engine);
-        self.notice(if paged { "Single page" } else { "Continuous scroll" }, cx);
+        self.notice(if paged { "Page by page" } else { "Continuous scroll" }, cx);
         self.save_place();
         cx.notify();
     }
@@ -255,20 +255,20 @@ impl FolioApp {
                     })),
             )
             .child(
-                item("view-single", "icons/folio/page.svg", "Single Page", paged, keys("⌘2", "Ctrl+2")).on_click(cx.listener(|this, _, _, cx| {
+                item("view-single", "icons/folio/page.svg", "Page by Page", paged, keys("⌘2", "Ctrl+2")).on_click(cx.listener(|this, _, _, cx| {
                     this.view_menu = None;
                     this.set_paged(true, cx);
                 })),
             )
             .child(PopoverDivider::new())
             .child(
-                item("view-one", "icons/folio/one-up.svg", "One Page Wide", spread == Spread::Single, "").on_click(cx.listener(|this, _, _, cx| {
+                item("view-one", "icons/folio/one-up.svg", "One Page", spread == Spread::Single, keys("⌘3", "Ctrl+3")).on_click(cx.listener(|this, _, _, cx| {
                     this.view_menu = None;
                     this.set_spread(Spread::Single, cx);
                 })),
             )
             .child(
-                item("view-two", "icons/folio/spread.svg", "Two Pages", spread == Spread::Two, keys("⌘3", "Ctrl+3")).on_click(cx.listener(
+                item("view-two", "icons/folio/spread.svg", "Two Pages", spread == Spread::Two, keys("⌘4", "Ctrl+4")).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.view_menu = None;
                         this.set_spread(Spread::Two, cx);
@@ -276,7 +276,7 @@ impl FolioApp {
                 )),
             )
             .child(
-                item("view-cover", "icons/folio/cover.svg", "Two Pages with Cover", spread == Spread::Cover, keys("⌘4", "Ctrl+4")).on_click(
+                item("view-cover", "icons/folio/cover.svg", "Two Pages with Cover", spread == Spread::Cover, keys("⌘5", "Ctrl+5")).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.view_menu = None;
                         this.set_spread(Spread::Cover, cx);

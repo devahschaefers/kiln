@@ -1195,7 +1195,9 @@ impl FolioApp {
 
         // The field, with the passage it's about
         let composer = if self.ai_provider().is_some() {
-            let pending = self.ai.panel.pending.as_ref().map(|c| {
+            // A follow-up's passage, as a chip by the field (the first question's shows as its
+            // quote, at the top of the empty thread)
+            let pending = self.ai.panel.pending.as_ref().filter(|_| !self.ai.panel.turns.is_empty()).map(|c| {
                 div()
                     .flex()
                     .items_center()
@@ -1363,13 +1365,40 @@ impl FolioApp {
                     .flex()
                     .flex_col()
                     .child(header)
-                    .children(self.ai.panel.pending.as_ref().map(|c| div().flex_none().px(zpx(16.)).pt(zpx(14.)).child(quote(c))))
+                    .children(self.ai.panel.pending.as_ref().map(|c| div().flex_none().px(zpx(16.)).pt(zpx(14.)).child(self.pending_quote(c, cx))))
                     .child(div().flex_1().min_h_0().flex().flex_col().justify_center().child(composer))
             } else {
                 div().w(full).h_full().flex().flex_col().child(header).child(thread).child(composer)
             })
             .child(edge)
             .into_any_element()
+    }
+
+    /// The passage the first question will be about, as its quote will show, with the button
+    /// that asks without it
+    fn pending_quote(&self, c: &Passage, cx: &mut Context<Self>) -> Div {
+        // The button sits on the page label's line, clear of the text, so the quote is laid out
+        // exactly as the asked question's will be
+        div().relative().child(quote(c)).child(
+            div()
+                .id("ask-unpin")
+                .absolute()
+                .top(zpx(-2.))
+                .right_0()
+                .size(zpx(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(zpx(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::hover_bg()))
+                .tooltip(kiln_ui::tooltip("Ask Without This Passage"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ai.panel.pending = None;
+                    cx.notify();
+                }))
+                .child(svg().flex_none().path("icons/folio/x.svg").size(zpx(11.)).text_color(theme::ink_subtle())),
+        )
     }
 
     /// The model switcher's focus handles (its button's, its menu's), made once
@@ -1595,6 +1624,10 @@ impl FolioApp {
         let waiting = left.is_some();
         let detail = if until.is_some() { String::new() } else { e.detail() };
         let retry_label: SharedString = left.map_or("Try Again".into(), |l| retry_in(l).into());
+        // With a wait, the button is as wide as its countdown, in figures of one width, so
+        // neither it nor its right edge moves as the seconds go or when the wait is over
+        // (VERIFY-CLEAN4 N-1)
+        let retry_sizer: Option<SharedString> = until.map(|_| left.map_or("Try Again in 0:00".into(), |l| retry_in(l).replace(|c: char| c.is_ascii_digit(), "0")).into());
         let locked = *e == AskError::Locked;
         let usage = e.wants_usage();
         let signed_out = matches!(e, AskError::SignedOut | AskError::Refused { .. });
@@ -1668,7 +1701,19 @@ impl FolioApp {
                             d.child(
                                 div()
                                     .relative()
-                                    .child(kiln_ui::Button::new("ask-retry", retry_label.clone()).disabled(waiting).on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))))
+                                    .child(
+                                        match retry_sizer.clone() {
+                                            None => kiln_ui::Button::new("ask-retry", retry_label.clone()),
+                                            Some(sizer) => kiln_ui::Button::bare("ask-retry").font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)]))).child(
+                                                div()
+                                                    .relative()
+                                                    .child(div().invisible().child(sizer))
+                                                    .child(div().absolute().inset_0().flex().justify_center().child(retry_label.clone())),
+                                            ),
+                                        }
+                                        .disabled(waiting)
+                                        .on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))),
+                                    )
                                     .child(canvas(move |b, _, _| *seen.borrow_mut() = Some((b, label)), |_, _, _, _| {}).absolute().top_0().left_0().size_full()),
                             )
                         }),
@@ -1748,15 +1793,14 @@ impl FolioApp {
     /// The thread's contents (drawn by `AskThread`)
     fn ask_thread(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
-        // Before the first question: a quiet mark where the thread will be, no words
+        // Before the first question: the passage it will be about, at the top, where its quote
+        // stands once asked and where it stood before there was a way to ask (VERIFY-CLEAN4 L-4);
+        // else nothing. No mark of its own: the header's sparkle already says what this is.
         if self.ai.panel.turns.is_empty() {
             return div()
                 .id("ask-thread")
                 .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(svg().path("icons/folio/sparkles.svg").size(zpx(26.)).text_color(theme::alpha(theme::ink_subtle(), 0.45)))
+                .children(self.ai.panel.pending.as_ref().map(|c| div().px(zpx(16.)).pt(zpx(14.)).child(self.pending_quote(c, cx))))
                 .into_any_element();
         }
         let mut body = div().flex().flex_col().gap(zpx(18.)).px(zpx(16.)).pt(zpx(14.)).pb(zpx(18.));
