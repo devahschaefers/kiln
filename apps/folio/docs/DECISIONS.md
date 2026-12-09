@@ -1157,3 +1157,65 @@ Ask panel's width is dragged at its left edge (300–760 pt) and remembered, lik
     require.
 - **Checks no longer leave Xvfb behind.** check-math and check-clipboard set their own exit
   trap, which replaced common.sh's cleanup; now they add to it.
+
+## VERIFY-CLEAN4 fixes
+
+- **A formula with words in it is a formula (M-1).** The prose test no longer counts long
+  words; it counts *adjacent* words: two words of letters with nothing but spaces or sentence
+  punctuation between them (one of them three letters or more). `Attention(Q, K, V) =
+  softmax(…)`, `Precision = \frac{TP}{TP + FP}` and `Loss = CrossEntropy(y, \hat y)` have none,
+  so they typeset; "twice", "not math" and "Area = width times height" read as words and stay
+  text. Two such pairs are prose whatever else is there; one pair, or a lone word of three
+  letters or more, is prose only when the run has no TeX at all (no `\ ^ _ = { } + * / < > | ( ) [ ]`).
+  The corpus behind it is `folio-core/src/ai/corpus/`: 52 display formulas from ML, physics and
+  statistics papers and 12 prose negatives. Unit tests hold both, `texmath.rs` checks every
+  formula typesets, and `script/check-math` asks the mock for all of them in four wrappings
+  (`$$` lines, `$$` inline, `\[ \]`, multi-line) and fails unless all 52 are drawn.
+- **Words are set upright (M-1, typography).** A run of three letters or more outside a command
+  is set `\mathrm`, as papers set named functions and quantities (`folio-math::upright`); shorter
+  runs (`QK`, `TP`, `dx`) stay italic variables, and what a command takes as text or a name
+  (`\text`, `\operatorname`, an environment's spec) is left alone.
+- **A stop after a display joins it (N-4).** A lone `.`, `,`, `;` or `:` right after `$$…$$` or
+  `\[…\]` goes inside the display, as papers print it, instead of on a line of its own.
+- **Copying an answer never carries markup (M-2, N-5).** The answer view selects in Source
+  format, and Folio catches Copy in the thread before the kit does: it parses the selected
+  Markdown with the same parser the view uses (markdown-rs, GFM and math) and writes plain text.
+  Headings and paragraphs are their text, a list keeps "1. " or "• " per item (nested items
+  indented by a tab), a table is cells split by tabs and rows by newlines, a formula is its TeX,
+  and the fade's markers are dropped before parsing, so none can reach the clipboard.
+  `script/check-copy` drags across a mock answer with a list, quote, tables and a heading with
+  a `|`, presses ⌘C and reads the clipboard; it fails on any `<folio-edge/>`, `<`, pipe row,
+  `**`, `$` or `#`, and on a missing number, bullet or tab.
+- **Tables are found by the parser (L-1, L-2).** The fade's markers go only where markdown-rs
+  finds a GFM table, so a setext heading with a `|` in it is no table and nothing fades under
+  it; tables in quotes and lists are found too, so they fade and keep short cells on one line.
+- **A cut table looks open (L-3).** The fade covers the frame's right border as well as the
+  text, and stops just short of the background colour, so the table reads as running on past
+  the edge rather than ending at a solid line.
+- **The passage stays put (L-4).** Before the first question the passage's quote sits at the
+  top of the thread in both states, with no way to ask yet and once connected; the connect card
+  sits under it. The centred sparkle repeated the header's icon and is gone. The composer's
+  passage chip shows only for a follow-up; before the first question the quote's own × drops it
+  ("Ask Without This Passage").
+- **Bookmarks are named when drawn (L-5).** A row's title comes from the outline when the panel
+  draws (so a bookmark made before the outline loaded gets its heading later), else from its
+  label; its "Page n" line shows once, never twice.
+- **One name for one page wide (L-6).** The paging pair is "Continuous Scroll" / "Page by Page", and the
+  spreads are "One Page", "Two Pages", "Two Pages with Cover". Shortcuts follow the menu's
+  order: ⌘1 Continuous Scroll, ⌘2 Page by Page, ⌘3 One Page, ⌘4 Two Pages, ⌘5 Two Pages with Cover.
+- **Try Again keeps its width (N-1).** The countdown uses tabular figures and is sized by an
+  invisible "Try Again in 0:00" behind the centred label, so it neither twitches each second
+  nor shrinks when the wait ends. `script/check-retry` fails unless its box is the same every
+  second.
+- **The least window (N-2).** The 520 × 380 pt minimum already existed; it is now one constant
+  (`ask::WINDOW_MIN`) that a test holds against both panels plus the page floor. A window
+  narrower than that (a zoomed interface) still shows a side panel asked for, at its least width,
+  so the sidebar button never does nothing.
+- **The icon's rim matches the family again (N-3).** Ground `#2a2c31 → #121315` and rim stops
+  0.16 / 0.03 / 0.06, as Flint's and Markify's; `script/app-icon` rebuilt the icns
+  (`docs/shots/clean5/n3-icon-before-after-flint.png`).
+- **Ask is always in reach (N-6).** The toolbar's Ask button shows while the panel is open even
+  with no provider, so a connect card hidden by the sidebar in a narrow window can be brought
+  back without ⌘↩.
+- **Not changed:** an escaped `\[prose\]` stays Markdown's escaped brackets; the fade's noted
+  bounds are already cleared after each paint (`SEEN.take()`).

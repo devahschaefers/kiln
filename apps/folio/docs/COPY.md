@@ -186,3 +186,21 @@ Screens before and after: `docs/shots/clean3/before/`, `docs/shots/clean3/after/
 
 Screens before and after: `docs/shots/clean4/before/`, `docs/shots/clean4/after/`
 (`script/shots clean4`); the icon: `docs/shots/clean4/n3-icon-before-after.png`.
+
+## Clean-up round 5 (VERIFY-CLEAN4)
+
+| Where | Before | After |
+|---|---|---|
+| View menu, toolbar's layout menu | Single Page ⌘2, One Page Wide (no key), Two Pages ⌘3, Two Pages with Cover ⌘4 | Page by Page ⌘2, One Page ⌘3, Two Pages ⌘4, Two Pages with Cover ⌘5 |
+| Notice on switching layout | "Single page" | "Page by page" |
+| Bookmarks panel, a page with no heading | "Page 2" over "Page 2" | "Page 2", once |
+| Ask panel, ready, nothing asked | a faint sparkle, centred | the passage's quote at the top, as before connecting |
+| Ask, before the first question | the passage as a chip in the composer | the passage's quote, with × ("Ask Without This Passage"); the chip only for follow-ups |
+| Ask error, rate limit | "Try Again in 0:12", its width changing each second | the same, at one width, tabular figures |
+| Ask answer, copied | Markdown and `<folio-edge/>` markers; lists without numbers; table cells split by spaces | plain text; "1. " and "• " kept; cells split by tabs, rows by lines |
+| Ask answer, `Attention(Q, K, V) = softmax(…)` and other worded formulas | raw TeX | typeset, words upright |
+| Ask answer, `\[ x^2 \].` | the "." alone on a line | the "." in the display |
+| Toolbar, no AI provider, Ask panel open | no Ask button | the Ask button, to close or bring it back |
+
+Screens before and after: `docs/shots/clean5/before/`, `docs/shots/clean5/after/`
+(`script/shots clean5`); the icon beside Flint's: `docs/shots/clean5/n3-icon-before-after-flint.png`.
