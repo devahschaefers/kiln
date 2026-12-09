@@ -402,8 +402,8 @@ case $SET in
         # L-4: the Ask panel with nothing to ask with yet, then with a key
         shot l4-ask-connect "$p5,$sel,ask,wait:800" "${P[@]}"
         shot l4-ask-ready "$ask,wait:800" "${P[@]}"
-        # L-5: a page bookmarked before the outline has come in
-        shot l5-bookmark "open:$CORPUS/paper.pdf,page:2,bookmark,sharp,panel:bookmarks!,wait:800"
+        # L-5: a page bookmarked in a PDF with no outline, and one in a PDF with one
+        shot l5-bookmark "open:$CORPUS/scan.pdf,sharp,page:2,bookmark,panel:bookmarks!,wait:800"
         # L-6: the reading layouts
         shot l6-view-menu "$p5,viewmenu,wait:400"
         # N-1: the rate limit's countdown on its button
