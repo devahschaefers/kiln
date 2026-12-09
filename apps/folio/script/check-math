@@ -59,6 +59,15 @@ run_folio "$WORK/formulas.log" FOLIO_BENCH_OUT="$WORK/formulas.jsonl" FOLIO_STOR
 focus_window "$APP_PID"
 wait "$APP_PID" 2>/dev/null || true
 
+say "run verify5"
+: >"$WORK/verify5.jsonl"
+run_folio "$WORK/verify5.log" FOLIO_BENCH_OUT="$WORK/verify5.jsonl" FOLIO_STORE="$WORK/store.sqlite" \
+    FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/mock.port")/v1" \
+    FOLIO_OPEN="sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,ask,askq:Mine #verify5,askwait,wait:1500,mathstat,askstate,quit" \
+    -- "$CORPUS/paper.pdf"
+focus_window "$APP_PID"
+wait "$APP_PID" 2>/dev/null || true
+
 python3 -I - "$WORK" "$APP_DIR/crates/folio-core/src/ai/corpus/formulas.tex" <<'PY'
 import json, pathlib, sys
 w = pathlib.Path(sys.argv[1])
@@ -90,5 +99,12 @@ fm = ([l for l in f if l["kind"] == "math"] or [{}])[-1]
 fa = ([l for l in f if l["kind"] == "ask"] or [{}])[-1]
 check(fa.get("state") == "done" and fm.get("drawn") == len(corpus) and fm.get("source") == 0 and fm.get("failed") == 0,
       f"every formula in the corpus is typeset, words for variables and all ({fm.get('drawn')} of {len(corpus)} drawn, {fm.get('source')} as source)")
+# VERIFY-CLEAN5's own corpus: papers' displays, inline formulas, italic products and worded
+# displays are all typeset; its prose and prices stay text
+v = [json.loads(l) for l in open(w / "verify5.jsonl") if l.strip()]
+vm = ([l for l in v if l["kind"] == "math"] or [{}])[-1]
+va = ([l for l in v if l["kind"] == "ask"] or [{}])[-1]
+check(va.get("state") == "done" and vm.get("drawn") == 41 and vm.get("source") == 0 and vm.get("failed") == 0,
+      f"the verifier's corpus is typeset: 22 displays, 19 inline ({vm.get('drawn')} drawn, {vm.get('source')} as source, {vm.get('failed')} failed)")
 sys.exit(0 if ok else 1)
 PY
