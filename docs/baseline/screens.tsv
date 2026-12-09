@@ -6,6 +6,9 @@
 # the full-window view sometimes isn't up yet and the player's position/ambient background vary between runs.
 # Excluded: Markify album-175, album-300, menu-300, queue-300 and zoom-step (album:0 at 1440x900, zoomed 175% and up):
 # one device-pixel row at the sidebar's foot (y 1616) sometimes differs, in upstream's own tree too (ee8c109); see README.
+# Excluded: Markify with MARKIFY_REMOTE_FIXTURE=here|playing|episode (the bar's seek line moves; never settles),
+# =paused and =offline on home (a 90-px, 1/255 flicker in the cards' fade, in upstream's 2ca6504 tree too) and
+# =offline at MARKIFY_ZOOM=3 (cover edges, as album-300); see docs/baseline/README.md.
 app	name	steps	env	sha256
 markify	home	home	MARKIFY_SIZE=1440x900	ef53a12fae042880481399fba6f7bc857a319ecc9438cff21aba42808553ecba
 markify	album	album:0	MARKIFY_SIZE=1440x900	66518b91b5f6392c9835d070464cd3505d733d7856fd32c04ddf34e1e4e33339
@@ -31,6 +34,9 @@ markify	queue-menu-300	album:0,play,pause,queue,qmenu:0	MARKIFY_SIZE=1440x900 MA
 markify	queue-portrait	album:0,play,pause,queue	MARKIFY_SIZE=900x1400	18b78297c1103670cdec95aaaaf4aca1ca394a70ce43afacb34efe5a2d90365c
 markify	album-900x600	album:0	MARKIFY_SIZE=900x600	fefbd70c5270d09821f9ad9a7ff7111d2a4ca5a80f55e2a8366d0fe37222b153
 markify	liked-900x600	liked	MARKIFY_SIZE=900x600	f1259761b58660af41844ce4e147e54489e8a6d51cc53d4f849b43b409ee8867
+markify	remote-none	home	MARKIFY_REMOTE_FIXTURE=none	a55000d7d72ccbef31db76c9c7dd036669c02042c6218537aaff144ec06ea474
+markify	remote-offline-queue	album:0,queue	MARKIFY_REMOTE_FIXTURE=offline	2a830c16e9b6898f460fcb109fe9aae2f4edf6be7c2d0e1a44531e05c287d180
+markify	remote-offline-900x600	home	MARKIFY_REMOTE_FIXTURE=offline MARKIFY_SIZE=900x600	d8eb4f54798d4c49879a1dab90163476fc090b96645b4fe8d32acc103bb88d4d
 flint	list	list	-	2666531b58fad0614a2c797f146010c605822907c2ed7bc312c3d3b8dc37d8f7
 flint	thread	thread:0	-	96d68c51ca939233288d6d2a03c6cdb95521186d3f97475167ff82cd81f6fd82
 flint	search	search:garden	-	885993d4b7e65e26e5811f98898ad3d6eabbc1b9a62cf39e83e86cf07f32f8cc

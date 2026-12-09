@@ -59,13 +59,86 @@ pub trait Link: Send + Sync + 'static {
     }
 }
 
-/// The hidden observer's device id: `hobs_` and 35 hex digits (40 in all,
-/// the length of a Connect device id), stable across launches so Spotify
-/// sees one controller, not a new one per launch
-pub fn observer_id() -> String {
+/// A hidden observer's device id: `hobs_` and 35 hex digits (40 in all,
+/// the length of a Connect device id), from `seed`
+pub fn observer_id_from(seed: &[u8]) -> String {
     use sha1::{Digest, Sha1};
-    let hex: String = Sha1::digest(b"Markify controller").iter().map(|b| format!("{b:02x}")).collect();
+    let hex: String = Sha1::digest(seed).iter().map(|b| format!("{b:02x}")).collect();
     format!("hobs_{}", &hex[..35])
+}
+
+/// The fixed id fixture runs and tests use (never the live app's or CLI's)
+pub fn observer_id() -> String {
+    observer_id_from(b"Markify controller")
+}
+
+/// Which program registers the controller: each has its own id, so one
+/// quitting (its DELETE) never takes the other's controller off the account
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    App,
+    Cli,
+}
+
+/// This install's controller id for `role`, kept in `dir` (the app's data
+/// folder) and made once, at random, as Spotify's own clients keep one
+/// stable id per install. Spotify then sees one controller per program,
+/// not a new one per launch.
+///
+/// Two launches at once agree on one id (the file appears whole, or not at
+/// all). A file that can't be read (no permission, a folder in its place)
+/// is left as it is: this run uses an id kept in memory, the same for the
+/// whole run, and says so in the log.
+pub fn install_observer_id(dir: &std::path::Path, role: Role) -> String {
+    let file = dir.join(match role {
+        Role::App => "connect-controller-id",
+        Role::Cli => "connect-controller-id-cli",
+    });
+    let valid = |s: &str| s.len() == 40 && s.starts_with("hobs_") && s[5..].chars().all(|c| c.is_ascii_hexdigit());
+    let read = |file: &std::path::Path| std::fs::read(file).map(|b| String::from_utf8_lossy(&b).trim().to_string());
+    let fresh = || observer_id_from(format!("{:?}-{}-{}-{}", std::time::SystemTime::now(), std::process::id(), super::command::command_id(), file.display()).as_bytes());
+    let damaged = match read(&file) {
+        Ok(id) if valid(&id) => return id,
+        // Not an id: replaced below
+        Ok(_) => true,
+        // Unreadable, or not a file: leave it, and use one for this run
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return in_memory(role, &file, &e.to_string(), fresh),
+        Err(_) => false,
+    };
+    let id = fresh();
+    let tmp = file.with_extension(format!("tmp-{}-{}", std::process::id(), super::command::command_id()));
+    let made = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&tmp, format!("{id}\n")));
+    if let Err(e) = made {
+        return in_memory(role, &file, &e.to_string(), || id.clone());
+    }
+    // A link appears whole and fails if another launch got there first;
+    // a damaged file is replaced
+    let placed = if damaged { std::fs::rename(&tmp, &file) } else { std::fs::hard_link(&tmp, &file).or_else(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => std::fs::rename(&tmp, &file),
+    }) };
+    let _ = std::fs::remove_file(&tmp);
+    match placed {
+        Ok(()) => id,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match read(&file) {
+            Ok(theirs) if valid(&theirs) => theirs,
+            _ => in_memory(role, &file, "another launch's id couldn't be read", || id.clone()),
+        },
+        Err(e) => in_memory(role, &file, &e.to_string(), || id.clone()),
+    }
+}
+
+/// An id for this run only, when the file can't hold one
+fn in_memory(role: Role, file: &std::path::Path, why: &str, make: impl FnOnce() -> String) -> String {
+    static IDS: std::sync::Mutex<Vec<(Role, String)>> = std::sync::Mutex::new(Vec::new());
+    let mut ids = IDS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, id)) = ids.iter().find(|(r, _)| *r == role) {
+        return id.clone();
+    }
+    let id = make();
+    log::error!("[connect] can't keep the controller id in {} ({why}); using {id} for this run only", file.display());
+    ids.push((role, id.clone()));
+    id
 }
 
 /// The registration, as Spotify's web player sends it while it only
@@ -254,8 +327,29 @@ fn expect_ok(res: crate::api::http::Response, path: &str) -> Result<Vec<u8>> {
     match res.status {
         200..=299 => Ok(res.body),
         429 => Err(crate::api::RateLimited { retry_after: res.retry_after.unwrap_or(Duration::from_secs(5)) }.into()),
-        status => Err(anyhow!("{path}: HTTP {status}")),
+        status => Err(Refused { status, path: path.to_string() }.into()),
     }
+}
+
+/// Spotify answered a write with an HTTP status that isn't success
+#[derive(Debug)]
+pub struct Refused {
+    pub status: u16,
+    pub path: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: HTTP {}", self.path, self.status)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Spotify itself answered (a 4xx, a 429): the network is there, whatever
+/// it said. Anything else (no answer, a 5xx) may be the network.
+pub fn answered(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<crate::api::RateLimited>().is_some() || e.downcast_ref::<Refused>().is_some_and(|r| (400..500).contains(&r.status))
 }
 
 #[cfg(test)]
@@ -276,5 +370,79 @@ mod tests {
         let id = observer_id();
         assert!(id.starts_with("hobs_") && id.len() == 40);
         assert_eq!(id, observer_id(), "stable");
+    }
+
+    #[test]
+    fn the_app_and_the_cli_each_keep_their_own_id() {
+        let dir = std::env::temp_dir().join(format!("markify-observer-{}-{}", std::process::id(), super::super::command::command_id()));
+        let app = install_observer_id(&dir, Role::App);
+        let cli = install_observer_id(&dir, Role::Cli);
+        assert_ne!(app, cli);
+        assert_ne!(app, observer_id(), "not the fixtures' id");
+        for id in [&app, &cli] {
+            assert!(id.starts_with("hobs_") && id.len() == 40 && id[5..].chars().all(|c| c.is_ascii_hexdigit()));
+        }
+        assert_eq!(install_observer_id(&dir, Role::App), app, "kept across launches");
+        assert_eq!(install_observer_id(&dir, Role::Cli), cli);
+        // Another install (another folder) has another id
+        let other = dir.join("other");
+        assert_ne!(install_observer_id(&other, Role::App), app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The tester's file troubles (2026-12-06): a damaged file is replaced
+    /// once; one that can't be read, or a folder in its place, is left
+    /// alone and the run keeps one id; two launches at once agree
+    #[test]
+    fn the_controller_id_survives_file_trouble() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("markify-ids-{}-{}", std::process::id(), super::super::command::command_id()));
+        let valid = |s: &str| s.len() == 40 && s.starts_with("hobs_") && s[5..].chars().all(|c| c.is_ascii_hexdigit());
+        let file = |d: &std::path::Path| d.join("connect-controller-id");
+        // Damaged: replaced, then kept
+        let d = base.join("corrupt");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(file(&d), b"\xff\xfe garbage\n").unwrap();
+        let a = install_observer_id(&d, Role::App);
+        assert!(valid(&a));
+        assert_eq!(install_observer_id(&d, Role::App), a);
+        // Line ends and spaces around a good id
+        let d = base.join("crlf");
+        std::fs::create_dir_all(&d).unwrap();
+        let id = observer_id_from(b"x");
+        std::fs::write(file(&d), format!("  {id}\r\n")).unwrap();
+        assert_eq!(install_observer_id(&d, Role::App), id);
+        // A folder where the file goes: left alone, one id for the run
+        let d = base.join("isdir");
+        std::fs::create_dir_all(file(&d)).unwrap();
+        let a = install_observer_id(&d, Role::App);
+        assert!(valid(&a));
+        assert_eq!(install_observer_id(&d, Role::App), a, "the same for the whole run");
+        assert!(file(&d).is_dir(), "left as it is");
+        // Can't be read, in a read-only folder: left alone too
+        let d = base.join("noperm");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(file(&d), format!("{id}\n")).unwrap();
+        std::fs::set_permissions(file(&d), std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let b = install_observer_id(&d, Role::App);
+        assert!(valid(&b));
+        assert_eq!(install_observer_id(&d, Role::App), b);
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(file(&d), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read_to_string(file(&d)).unwrap().trim(), id, "untouched");
+        // Two launches at once
+        for _ in 0..20 {
+            let d = base.join(format!("race-{}", super::super::command::command_id()));
+            let (d1, d2) = (d.clone(), d.clone());
+            let h1 = std::thread::spawn(move || install_observer_id(&d1, Role::Cli));
+            let h2 = std::thread::spawn(move || install_observer_id(&d2, Role::Cli));
+            let (x, y) = (h1.join().unwrap(), h2.join().unwrap());
+            assert_eq!(x, y, "one id");
+            assert_eq!(std::fs::read_to_string(file(&d).with_file_name("connect-controller-id-cli")).unwrap().trim(), x);
+            let leftovers = std::fs::read_dir(&d).unwrap().count();
+            assert_eq!(leftovers, 1, "no temporary files left");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

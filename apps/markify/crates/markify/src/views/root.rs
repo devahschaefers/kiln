@@ -424,7 +424,7 @@ impl MarkifyApp {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if here {
-                                this.send(Command::Toggle);
+                                this.play_pause(cx);
                             } else {
                                 this.play_row(0, cx);
                             }
@@ -769,6 +769,19 @@ impl MarkifyApp {
             None => now.position_ms() as u64,
         };
         let has_track = track.is_some();
+        // Something is loaded, here or elsewhere, even before its details
+        // are known: the transport acts on it and nothing offers a resume
+        let loaded = now.loaded();
+        // Under the song: Spotify Connect can't be reached (what shows may be
+        // old), else where it plays
+        let (offline, where_) = (now.offline, elsewhere.clone());
+        let status = move || {
+            if offline {
+                Some(offline_line(12., short))
+            } else {
+                where_.clone().map(|(device, kind)| playing_on(&device, kind, 12., short))
+            }
+        };
 
         let left = div()
             .flex()
@@ -817,15 +830,17 @@ impl MarkifyApp {
                             BODY,
                             cx,
                         )))
-                        .children(elsewhere.clone().map(|(device, kind)| playing_on(&device, kind, 12., short))),
+                        .children(status()),
                 )
-            });
+            })
+            // Loaded, its details on their way: where it plays still shows
+            .when(!has_track && loaded, |d| d.children(status()));
 
         // Nothing loaded: offer the last song played instead of dead controls
         // (songs queued come first: they're what plays)
-        let queued = !has_track && self.now.manual > 0;
+        let queued = !loaded && self.now.manual > 0;
         let resume = match () {
-            _ if has_track => None,
+            _ if loaded => None,
             _ if queued => self.now.upcoming.first().cloned(),
             _ => self.library.recent.first().cloned(),
         };
@@ -862,7 +877,7 @@ impl MarkifyApp {
             }
             None => left,
         };
-        let idle = !has_track;
+        let idle = !loaded;
         // Nothing playing and nothing to resume: the transport has nothing to act on
         // (an empty playlist has nothing to play either)
         let dead = idle && resume.is_none() && self.page_track_count() == 0;
@@ -900,11 +915,7 @@ impl MarkifyApp {
                             play_button("bar-play", now.playing, 36.)
                         })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.now.track.is_none() {
-                                    this.resume(cx);
-                                } else {
-                                    this.send(Command::Toggle)
-                                }
+                                this.play_pause(cx)
                             })),
                     )
                     .child(
@@ -1059,21 +1070,21 @@ impl MarkifyApp {
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.devices_menu(ev.position, cx))),
                 )
             })
-            .child(
-                transport_button(
-                    "bar-mute",
-                    if now.volume <= 0.001 {
-                        "icons/volume-x.svg"
-                    } else if now.volume < 0.5 {
-                        "icons/volume-1.svg"
-                    } else {
-                        "icons/volume-2.svg"
-                    },
-                    32.,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, _| this.toggle_mute())),
-            )
+            // Another device's volume isn't Markify's: shown, not moved
+            .child({
+                let icon = if now.volume <= 0.001 {
+                    "icons/volume-x.svg"
+                } else if now.volume < 0.5 {
+                    "icons/volume-1.svg"
+                } else {
+                    "icons/volume-2.svg"
+                };
+                if elsewhere.is_some() {
+                    inert_button("bar-mute", icon, 32.).opacity(0.35)
+                } else {
+                    transport_button("bar-mute", icon, 32., false).on_click(cx.listener(|this, _, _, _| this.toggle_mute()))
+                }
+            })
             .child(
                 div()
                     .id("bar-volume")
@@ -1083,16 +1094,19 @@ impl MarkifyApp {
                     .h(px(14.))
                     .flex()
                     .items_center()
-                    .cursor_pointer()
+                    .when(elsewhere.is_none(), |d| d.cursor_pointer())
+                    .when(elsewhere.is_some(), |d| d.opacity(0.35))
                     .child(match self.sliding {
                         Some((Slider::Volume, f)) => slider_line(f, 4., "bar-volume", true, true),
                         _ => quiet_seek_line(now.volume, 4., "bar-volume"),
                     })
                     .child(bounds_probe(self.volume_bounds.clone()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| this.slide_to(Slider::Volume, ev.position.x, cx)),
-                    ),
+                    .when(elsewhere.is_none(), |d| {
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| this.slide_to(Slider::Volume, ev.position.x, cx)),
+                        )
+                    }),
             );
 
         div()
@@ -1585,7 +1599,6 @@ impl MarkifyApp {
     }
 }
 
-/// Liked Songs in the sidebar, with its cover (the same mosaic as everywhere)
 /// "Playing on Kitchen" under the bar's song: the device's glyph and name,
 /// in the accent, as Spotify marks a song playing elsewhere. `short`: the
 /// glyph and the name alone (a narrow bar would cut the name off).
@@ -1601,6 +1614,23 @@ pub fn playing_on(device: &str, kind: markify_core::connect::cluster::DeviceKind
         .child(div().truncate().child(if short { device.to_string() } else { format!("Playing on {device}") }))
 }
 
+/// "You're offline" under the bar's song, as the app's other offline
+/// lines: Spotify Connect can't be reached, so what shows may be old.
+/// `short`: the glyph alone.
+pub fn offline_line(size: f32, short: bool) -> Div {
+    let problem = crate::session::Problem::Offline;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(size * 0.42))
+        .min_w_0()
+        .text_size(px(size))
+        .text_color(c(META))
+        .child(svg().path(super::states::problem_icon(&problem)).flex_none().size(px(size)).text_color(c(META)))
+        .when(!short, |d| d.child(div().truncate().child(problem.short())))
+}
+
+/// Liked Songs in the sidebar, with its cover (the same mosaic as everywhere)
 fn liked_row(active: bool, playing: bool, cover: AnyElement) -> Stateful<Div> {
     div()
         .id("sidebar-liked")

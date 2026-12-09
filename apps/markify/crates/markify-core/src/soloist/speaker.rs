@@ -35,10 +35,29 @@ pub struct SpeakerStatus {
     pub volume: f32,
     /// The local WebSocket is up
     pub connected: bool,
+    /// Soloist says it's the account's active device
+    pub active: Option<bool>,
 }
 
 pub struct Speaker {
     shared: Arc<Shared>,
+}
+
+/// Remove the cluster id an earlier build learned for Soloist
+/// (`connect-device` next to Soloist's folder). Soloist registers under the
+/// id in its ready line, so nothing is learned any more, and a stale one
+/// must never be read back.
+pub fn remove_learned_file() {
+    remove_learned_in(&super::home());
+}
+
+fn remove_learned_in(dir: &std::path::Path) {
+    let file = dir.join("connect-device");
+    match std::fs::remove_file(&file) {
+        Ok(()) => log::info!("[soloist] removed the device id an earlier Markify learned ({})", file.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!("[soloist] can't remove {}: {e}", file.display()),
+    }
 }
 
 impl Speaker {
@@ -61,7 +80,17 @@ impl Speaker {
             .name("markify-speaker".into())
             .spawn(move || {
                 let mut last = status_of(&watched);
+                let mut warned: Option<String> = None;
                 while !watched.stopping() {
+                    if let Some(other) = foreign_ws_id(&watched) {
+                        if warned.as_deref() != Some(other.as_str()) {
+                            log::warn!(
+                                "[soloist] its events name device {other:?}, not the id in its ready line ({:?}); not taken",
+                                own_id(&watched)
+                            );
+                            warned = Some(other);
+                        }
+                    }
                     if let Err(RecvTimeoutError::Disconnected) = poke.recv_timeout(WATCH) {
                         break;
                     }
@@ -89,13 +118,29 @@ impl Speaker {
     }
 }
 
+/// Soloist's Connect id: only the one in its ready line (or the one given
+/// for a Soloist something else runs). An id in its WebSocket events is
+/// never taken: one `device_changed` naming the phone would make the phone
+/// Markify's own speaker.
+fn own_id(shared: &Shared) -> Option<String> {
+    shared.supervisor.as_ref().and_then(|s| s.device_id()).or_else(|| shared.device_id.clone())
+}
+
+/// An id Soloist's events name that isn't its own (for the log)
+fn foreign_ws_id(shared: &Shared) -> Option<String> {
+    let ws = shared.tracker().device_id().map(str::to_owned)?;
+    match own_id(shared) {
+        Some(own) if own.eq_ignore_ascii_case(&ws) => None,
+        _ => Some(ws),
+    }
+}
+
 fn status_of(shared: &Shared) -> SpeakerStatus {
-    let (logged_in, volume, ws_id) = {
+    let (logged_in, volume, active) = {
         let t = shared.tracker();
-        (t.signed_in(), t.volume(), t.device_id().map(str::to_owned))
+        (t.signed_in(), t.volume(), t.active())
     };
-    let device_id =
-        ws_id.or_else(|| shared.supervisor.as_ref().and_then(|s| s.device_id())).or_else(|| shared.device_id.clone());
+    let device_id = own_id(shared);
     let problem = shared.health_problem().or_else(|| (logged_in == Some(false)).then(|| NOT_PAIRED.to_string()));
     SpeakerStatus {
         device_id,
@@ -103,6 +148,7 @@ fn status_of(shared: &Shared) -> SpeakerStatus {
         problem,
         volume: volume.map_or(0., |v| f32::from(v) / 100.),
         connected: shared.connected(),
+        active,
     }
 }
 
@@ -110,7 +156,7 @@ fn status_of(shared: &Shared) -> SpeakerStatus {
 impl crate::connect::player::Speaker for Speaker {
     fn state(&self) -> crate::connect::player::SpeakerState {
         let s = self.status();
-        crate::connect::player::SpeakerState { device_id: s.device_id, problem: s.problem, volume: s.volume }
+        crate::connect::player::SpeakerState { device_id: s.device_id, problem: s.problem, volume: s.volume, active: s.active }
     }
     fn set_volume(&mut self, volume: f32) {
         Speaker::set_volume(self, volume);
@@ -176,6 +222,27 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    /// A WebSocket event naming another device (the phone) never makes it
+    /// Markify's own: only the ready-line id counts. The tester's round-4
+    /// finding 1 (probe `p1_ws_id_outranks_the_ready_line`).
+    #[test]
+    fn an_id_in_soloists_events_is_never_taken() {
+        use crate::connect::player::Speaker as _;
+        let mock = MockSoloist::start(true);
+        let (s, _) = speaker(&mock, true, 0.);
+        wait("signed in", || s.status().logged_in == Some(true), || format!("{:?}", s.status()));
+        for event in [
+            serde_json::json!({"type": "device_changed", "is_active": true, "device_name": "Pixel 9", "device_id": "phone0000"}),
+            serde_json::json!({"type": "auth_state", "logged_in": true, "is_active": true, "device_name": "Markify", "device_id": "phone0000"}),
+        ] {
+            mock.send_event(event);
+            wait("the event", || s.shared.tracker().device_id() == Some("phone0000"), || format!("{:?}", s.status()));
+            assert_eq!(s.status().device_id.as_deref(), Some("d3adb33f"));
+            assert_eq!(s.state().device_id.as_deref(), Some("d3adb33f"));
+            assert!(foreign_ws_id(&s.shared).is_some());
+        }
+    }
+
     #[test]
     fn silent_holds_the_volume_at_zero() {
         let mock = MockSoloist::start(true);
@@ -209,6 +276,29 @@ mod tests {
         assert_eq!(mock.volume(), 60);
     }
 
+    /// An earlier build's learned id is removed at launch, never read
+    #[test]
+    fn a_learned_id_from_an_earlier_build_is_removed() {
+        let dir = std::env::temp_dir().join(format!("markify-learned-{}-{}", std::process::id(), crate::connect::command::command_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("connect-device");
+        std::fs::write(&file, "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 othermac0000000000000000000000000markify\n").unwrap();
+        remove_learned_in(&dir);
+        assert!(!file.exists());
+        remove_learned_in(&dir); // none: fine
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn soloist_saying_it_is_active_reaches_the_player() {
+        use crate::connect::player::Speaker as _;
+        let mock = MockSoloist::start(true);
+        let (s, _) = speaker(&mock, true, 0.);
+        wait("signed in", || s.status().logged_in == Some(true), || format!("{:?}", s.status()));
+        wait("is_active known", || s.state().active.is_some(), || format!("{:?}", s.status()));
+        assert_eq!(s.state().active, Some(false), "nothing plays on it");
+    }
+
     #[test]
     fn not_paired_after_the_grace_says_so() {
         let mock = MockSoloist::start(false);
@@ -223,7 +313,8 @@ mod tests {
         mock.log_in();
         wait("signed in", || s.status().logged_in == Some(true), || format!("{:?}", s.status()));
         assert_eq!(s.status().problem, None);
-        assert!(changes.load(Ordering::SeqCst) > seen);
+        // The watcher tells of it a moment after the status shows it
+        wait("told", || changes.load(Ordering::SeqCst) > seen, || format!("{} changes", changes.load(Ordering::SeqCst)));
         wait("volume 0", || mock.volume() == 0, || format!("{:?}", mock.commands()));
     }
 }

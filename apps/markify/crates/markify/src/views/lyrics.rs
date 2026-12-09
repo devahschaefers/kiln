@@ -463,7 +463,8 @@ struct Synced {
     position_ms: f64,
     playing: bool,
     fixture: bool,
-    /// None while another device's song shows (lines can't seek it)
+    /// The player a clicked line seeks with (wherever the song plays: on
+    /// another device, Spotify Connect seeks there)
     player: Option<Player>,
     /// A slider in the bar is being dragged
     holding: bool,

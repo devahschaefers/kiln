@@ -342,11 +342,7 @@ impl MarkifyApp {
             if this.stand_down(w, cx) {
                 return;
             }
-            if this.now.track.is_none() {
-                this.resume(cx);
-            } else {
-                this.send(Command::Toggle);
-            }
+            this.play_pause(cx)
         }))
         .on_action(cx.listener(|this, _: &NextTrack, w, cx| {
             if this.menu_holds(w, cx) {

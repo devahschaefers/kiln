@@ -90,10 +90,15 @@ pub(crate) enum QueueStart {
     Start,
     /// Nothing loaded and playback isn't set up: queue, and ask for setup
     AskSetUp,
+    /// What's loaded isn't known yet (no word from Spotify Connect): the
+    /// player decides once it knows
+    Defer,
 }
 
-pub(crate) fn queue_start(loaded: bool, starting: bool, ready: bool) -> QueueStart {
-    if loaded || starting {
+pub(crate) fn queue_start(loaded: bool, starting: bool, ready: bool, unknown: bool) -> QueueStart {
+    if unknown && ready && !starting {
+        QueueStart::Defer
+    } else if loaded || starting {
         QueueStart::Queue
     } else if ready {
         QueueStart::Start
@@ -260,6 +265,16 @@ impl MarkifyApp {
         self.show_toast_with(text, if undo { ToastAction::Undo } else { ToastAction::None }, cx);
     }
 
+    /// The note after a queue edit. With Spotify Connect it waits until
+    /// Spotify shows the edit (an error told meanwhile replaces it).
+    pub fn queue_toast(&mut self, text: String, undo: bool, cx: &mut Context<Self>) {
+        if self.now.answers_queue {
+            self.queued_note = Some((text, undo, self.queue_sent.get(), std::time::Instant::now()));
+        } else {
+            self.show_toast(text, undo, cx);
+        }
+    }
+
     pub fn show_toast_with(&mut self, text: String, action: ToastAction, cx: &mut Context<Self>) {
         let seq = self.toast.as_ref().map(|t| t.seq + 1).unwrap_or(1);
         self.toast = Some(Toast { text, action, seq });
@@ -282,17 +297,22 @@ impl MarkifyApp {
     /// Say quietly that playback failed. When the engine needs setting up
     /// (again), the toast offers "Set up".
     pub fn tell_playback_problem(&mut self, error: &str, cx: &mut Context<Self>) {
+        let action = if matches!(self.playback, crate::session::Playback::NeedsSetup { .. }) {
+            ToastAction::SetUp
+        } else {
+            ToastAction::None
+        };
+        // Already a whole line that says what happened
+        if self.now.error_as_is {
+            self.show_toast_with(error.trim_end_matches('.').to_string(), action, cx);
+            return;
+        }
         let problem = crate::session::Problem::from_message(error);
         let title = self.now.track.as_ref().map(|t| format!("Couldn't play “{}”", t.name));
         let text = match (title, &problem) {
             (Some(t), crate::session::Problem::Other(_)) => t,
             (Some(t), p) => format!("{t}: {}", p.short().to_lowercase().trim_start_matches("you're ")),
             (None, p) => p.short(),
-        };
-        let action = if matches!(self.playback, crate::session::Playback::NeedsSetup { .. }) {
-            ToastAction::SetUp
-        } else {
-            ToastAction::None
         };
         self.show_toast_with(text, action, cx);
     }
@@ -308,7 +328,15 @@ impl MarkifyApp {
         // rather than filling a queue nothing will reach
         let starting = self.starting.is_some_and(|t| t.elapsed() < STARTING);
         let ready = matches!(self.playback, crate::session::Playback::Ready);
-        let start = queue_start(self.now.track.is_some(), starting, ready);
+        // Something loaded (even one Markify can't show, or not yet): queue
+        let start = queue_start(self.now.loaded(), starting, ready, self.now.unknown);
+        if placement != Placement::Now && start == QueueStart::Defer {
+            self.flash_queue(&tracks, cx);
+            let front = placement == Placement::Next;
+            self.send(Command::Place { tracks, front });
+            self.queue_toast(if front { format!("Playing next: {what}") } else { format!("Added to queue: {what}") }, false, cx);
+            return;
+        }
         if placement != Placement::Now && start != QueueStart::Queue {
             if start == QueueStart::AskSetUp {
                 self.flash_queue(&tracks, cx);
@@ -337,7 +365,7 @@ impl MarkifyApp {
             self.starting = Some(std::time::Instant::now());
             // No undo: it can't bring "nothing playing" back
             let text = if placed_first { format!("Playing {playing}") } else { format!("Playing {playing} · added {what} to the queue") };
-            self.show_toast(text, false, cx);
+            self.queue_toast(text, false, cx);
             return;
         }
         match placement {
@@ -345,12 +373,12 @@ impl MarkifyApp {
             Placement::Next => {
                 self.flash_queue(&tracks, cx);
                 self.send(Command::PlayNext(tracks));
-                self.show_toast(format!("Playing next: {what}"), true, cx);
+                self.queue_toast(format!("Playing next: {what}"), true, cx);
             }
             Placement::Last => {
                 self.flash_queue(&tracks, cx);
                 self.send(Command::AddToQueue(tracks));
-                self.show_toast(format!("Added to queue: {what}"), true, cx);
+                self.queue_toast(format!("Added to queue: {what}"), true, cx);
             }
         }
     }
@@ -384,6 +412,24 @@ impl MarkifyApp {
                 (1. - t).clamp(0., 1.)
             }
             _ => 0.,
+        }
+    }
+
+    /// Space, the bar's play button, ⌘K Play: pause or play what's loaded,
+    /// or with nothing loaded start something (see [`Self::resume`]). When
+    /// what's loaded isn't known yet, the player decides: it resumes what's
+    /// loaded (on the phone, say), else starts what `resume` would.
+    pub fn play_pause(&mut self, cx: &mut Context<Self>) {
+        if self.now.unknown {
+            *self.held_back.borrow_mut() = Some(Vec::new());
+            self.resume(cx);
+            let held = self.held_back.borrow_mut().take().unwrap_or_default();
+            let otherwise = held.into_iter().find(|c| matches!(c, Command::PlayContext { .. } | Command::PlayQueued(_)));
+            self.send(Command::Resume { otherwise: otherwise.map(Box::new) });
+        } else if !self.now.loaded() {
+            self.resume(cx);
+        } else {
+            self.send(Command::Toggle);
         }
     }
 
@@ -676,9 +722,14 @@ impl MarkifyApp {
     /// ⌘↑ ⌘↑ steps twice before the player reports; and a level set by hand
     /// replaces the one unmute would go back to.
     pub fn set_volume(&mut self, v: f32) {
+        // Another device's volume isn't Markify's: the slider stands still
+        if self.playing_elsewhere().is_some() {
+            return;
+        }
         let v = v.clamp(0., 1.);
         self.unmute_to = None;
         self.now.volume = v;
+        self.speaker_volume = Some(v);
         self.send(Command::Volume(v));
     }
 
@@ -929,7 +980,7 @@ impl MarkifyApp {
         self.send(Command::MoveQueuedMany { from: indices, to: if front { 0 } else { usize::MAX } });
         self.queue_sel.select_range(to);
         let text = if front { "Moved to the top of the queue" } else { "Moved to the end of Next in queue" };
-        self.show_toast(text.into(), true, cx);
+        self.queue_toast(text.into(), true, cx);
     }
 
     pub fn move_queue_item(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
@@ -956,7 +1007,7 @@ impl MarkifyApp {
             // Keep the keyboard where it was
             self.queue_sel.single(c.min(self.now.editable.saturating_sub(n + 1)));
         }
-        self.show_toast(if n == 1 { "Removed from queue".into() } else { format!("Removed {n} songs from queue") }, true, cx);
+        self.queue_toast(if n == 1 { "Removed from queue".into() } else { format!("Removed {n} songs from queue") }, true, cx);
     }
 
     /// Empty "Next in queue" (the album or playlist plays on)
@@ -966,7 +1017,7 @@ impl MarkifyApp {
         }
         self.send(Command::ClearQueue);
         self.queue_sel.clear();
-        self.show_toast("Queue cleared".into(), true, cx);
+        self.queue_toast("Queue cleared".into(), true, cx);
     }
 
     /// Dropped onto the queue panel: `at` is the queue row it landed on (the
@@ -983,7 +1034,7 @@ impl MarkifyApp {
     pub fn drop_tracks_on_queue(&mut self, tracks: Vec<Track>, at: Option<usize>, cx: &mut Context<Self>) {
         match at {
             Some(0) => self.place_tracks(tracks, Placement::Next, None, cx),
-            Some(at) if at <= self.now.manual && self.now.track.is_some() => {
+            Some(at) if at <= self.now.manual && self.now.loaded() => {
                 // Into the hand-made queue at that spot, as one edit (one ⌘Z).
                 // Only songs that can play, as place_tracks would queue them.
                 let tracks: Vec<Track> = tracks.into_iter().filter(|t| t.playable).collect();
@@ -993,7 +1044,7 @@ impl MarkifyApp {
                 let what = describe(&tracks);
                 self.flash_queue(&tracks, cx);
                 self.send(Command::InsertQueued { tracks, at });
-                self.show_toast(format!("Added to queue: {what}"), true, cx);
+                self.queue_toast(format!("Added to queue: {what}"), true, cx);
             }
             _ => self.place_tracks(tracks, Placement::Last, None, cx),
         }
@@ -1150,10 +1201,22 @@ mod queue_start_tests {
     #[test]
     fn queueing_from_nothing_starts_once_and_only_when_playback_is_set_up() {
         use super::{queue_start, QueueStart};
-        assert_eq!(queue_start(false, false, true), QueueStart::Start);
-        assert_eq!(queue_start(false, true, true), QueueStart::Queue, "a second quick press doesn't restart");
-        assert_eq!(queue_start(false, false, false), QueueStart::AskSetUp, "the setup prompt, as ↩ shows");
-        assert_eq!(queue_start(true, false, false), QueueStart::Queue);
+        assert_eq!(queue_start(false, false, true, false), QueueStart::Start);
+        assert_eq!(queue_start(false, true, true, false), QueueStart::Queue, "a second quick press doesn't restart");
+        assert_eq!(queue_start(false, false, false, false), QueueStart::AskSetUp, "the setup prompt, as ↩ shows");
+        assert_eq!(queue_start(true, false, false, false), QueueStart::Queue);
+    }
+
+    /// Before Spotify Connect's first word (or offline) the app can't know
+    /// whether the phone has something loaded: "Add to queue" mustn't start
+    /// the song here and skip the phone's. The player decides (`Place`).
+    #[test]
+    fn queueing_before_spotify_connect_answers_leaves_the_choice_to_the_player() {
+        use super::{queue_start, QueueStart};
+        assert_eq!(queue_start(false, false, true, true), QueueStart::Defer);
+        assert_eq!(queue_start(true, false, true, true), QueueStart::Defer, "what shows may be stale");
+        assert_eq!(queue_start(false, true, true, true), QueueStart::Queue, "a start already on its way");
+        assert_eq!(queue_start(false, false, false, true), QueueStart::AskSetUp);
     }
 
     /// What `place_tracks` and `resume` send with nothing loaded: the

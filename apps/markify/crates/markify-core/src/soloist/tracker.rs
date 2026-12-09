@@ -58,8 +58,10 @@ pub struct Tracker {
     hold_volume: bool,
     /// 0-100, as last set or reported
     volume: Option<u8>,
-    /// Soloist's Connect device id, if its events carry one
+    /// The last device id Soloist's events carried (log only)
     device_id: Option<String>,
+    /// Soloist says it's the account's active device (`is_active`)
+    active: Option<bool>,
     status: Status,
     item: Option<String>,
     item_duration: Option<u32>,
@@ -108,9 +110,16 @@ impl Tracker {
         self.volume
     }
 
-    /// Soloist's Connect device id, if its events carried one
+    /// The last device id Soloist's events carried. Only for the log: it
+    /// may name another device (`device_changed`), so Markify's own id comes
+    /// from the ready line alone (`speaker::own_id`).
     pub fn device_id(&self) -> Option<&str> {
         self.device_id.as_deref()
+    }
+
+    /// Soloist says it's the account's active device; None until it says
+    pub fn active(&self) -> Option<bool> {
+        self.active
     }
 
     /// The track Markify wants playing
@@ -165,6 +174,7 @@ impl Tracker {
         }
         self.auth_known = false;
         self.logged_in = false;
+        self.active = None;
         self.signed_out_since = None;
         self.status = Status::Idle;
         self.item = None;
@@ -340,8 +350,9 @@ impl Tracker {
     pub fn event(&mut self, event: Event, now_ms: f64) -> Out {
         let mut out: Out = (vec![], vec![]);
         match event {
-            Event::AuthState { logged_in, device_id, .. } => {
+            Event::AuthState { logged_in, device_id, is_active, .. } => {
                 self.note_device_id(device_id);
+                self.active = Some(is_active);
                 let was = self.logged_in;
                 if !logged_in && !was && !self.auth_known {
                     // Perhaps still restoring its session: believe it once
@@ -371,7 +382,8 @@ impl Tracker {
                     out.0.push(BackendEvent::Error(NOT_PAIRED.into()));
                 }
             }
-            Event::PlaybackState { status, item, position, volume, .. } => {
+            Event::PlaybackState { status, item, position, volume, is_active, .. } => {
+                self.active = Some(is_active);
                 self.status = status;
                 self.anchor = position;
                 self.set_item(item);
@@ -446,7 +458,10 @@ impl Tracker {
                     self.volume = Some(volume.clamp(0., 100.).round() as u8);
                 }
             }
-            Event::DeviceChanged { device_id, .. } => self.note_device_id(device_id),
+            Event::DeviceChanged { device_id, is_active, .. } => {
+                self.active = Some(is_active);
+                self.note_device_id(device_id);
+            }
             Event::Error { message } if !self.logged_in && message.contains("requires authentication") => {
                 // A command that went before the sign-in finished; what the
                 // owner needs to know about signing in comes from auth_state

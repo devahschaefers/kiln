@@ -31,10 +31,12 @@
 //!   click at, that point of the window in points (a link's hover, a click
 //!   on it), through the real mouse dispatch.
 //! - `MARKIFY_SIZE=<w>x<h>` sizes the window (default 1440×900).
-//! - `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here` (fixture runs): the
-//!   Spotify Connect player over a pretend Spotify: a song on another
-//!   device ("Playing on Pixel 9"), Markify's own with a queued song and
-//!   autoplay (`here`), or nothing anywhere (see `elsewhere.rs`).
+//! - `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here|offline|episode`
+//!   (fixture runs): the Spotify Connect player over a pretend Spotify: a
+//!   song on another device ("Playing on Pixel 9"), Markify's own with a
+//!   queued song and autoplay (`here`), nothing anywhere, the phone's song
+//!   with the network gone (`offline`), or a podcast episode on the phone
+//!   (see `elsewhere.rs`).
 //! - `MARKIFY_HOUR=<0..23>` fixes Home's greeting (for stable screenshots).
 //! - Whenever `MARKIFY_SHOT` or `MARKIFY_OPEN` is set, a focused field's
 //!   caret shows even in a window that isn't active (as on a bare X server)

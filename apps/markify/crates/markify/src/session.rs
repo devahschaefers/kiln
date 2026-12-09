@@ -248,7 +248,9 @@ fn live() -> Start {
                 }
             })
         };
-        let connect = Connect::start(Arc::new(link), Options { device_id: link::observer_id(), resolve: Some(resolve) });
+        // This install's own controller id (the CLI keeps another)
+        let device_id = link::install_observer_id(&markify_core::session::support_dir(), link::Role::App);
+        let connect = Connect::start(Arc::new(link), Options { device_id, resolve: Some(resolve) });
         PlayerKind::Connect { connect, speaker: soloist_speaker() }
     };
     // Covers through the core's disk cache; it calls back on its fetcher
@@ -323,9 +325,30 @@ fn soloist_speaker() -> Option<MakeSpeaker> {
     let bin = soloist::find_binary()?;
     Some(Box::new(move |changed| {
         let mut options = SoloistOptions::supervised(ProcessConfig::markify(bin));
-        options.volume = if Output::from_env() == Output::Device { 0.7 } else { 0.0 };
-        Box::new(Speaker::start(options, changed)) as Box<dyn markify_core::connect::player::Speaker>
+        // The owner's last volume (0.7 the first time); silent runs hold 0
+        options.volume = if Output::from_env() == Output::Device { saved_volume(&volume_file()).unwrap_or(0.7) } else { 0.0 };
+        markify_core::soloist::speaker::remove_learned_file();
+        let speaker = Speaker::start(options, changed);
+        Box::new(speaker) as Box<dyn markify_core::connect::player::Speaker>
     }))
+}
+
+/// Where the owner's volume for Markify's own speaker is kept
+pub fn volume_file() -> std::path::PathBuf {
+    markify_core::session::support_dir().join("volume")
+}
+
+/// The volume saved in `file` (0..=1)
+pub fn saved_volume(file: &std::path::Path) -> Option<f32> {
+    std::fs::read_to_string(file).ok()?.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(0., 1.))
+}
+
+/// Keep `volume` in `file` for the next launch
+pub fn save_volume(file: &std::path::Path, volume: f32) {
+    let saved = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(file, format!("{:.3}\n", volume.clamp(0., 1.))));
+    if let Err(e) = saved {
+        log::warn!("can't save the volume in {}: {e}", file.display());
+    }
 }
 
 /// The engine's verdict as the UI's playback state

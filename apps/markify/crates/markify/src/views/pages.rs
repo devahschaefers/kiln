@@ -12,7 +12,6 @@ use hearth::music::*;
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
-use markify_core::player::Command;
 use markify_core::*;
 use std::rc::Rc;
 
@@ -369,7 +368,7 @@ impl MarkifyApp {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     if current {
-                        this.send(Command::Toggle);
+                        this.play_pause(cx);
                     } else {
                         this.place_card(play_route.clone().into(), Placement::Now, cx);
                     }
@@ -915,7 +914,7 @@ impl MarkifyApp {
             .when(empty, |d| d.opacity(0.4))
             .child(play_button("page-play", is_playing, 48.).on_click(cx.listener(move |this, _, _, cx| {
                 if playing_here {
-                    this.send(markify_core::player::Command::Toggle);
+                    this.play_pause(cx);
                 } else {
                     this.play_row(0, cx);
                 }
@@ -1250,7 +1249,7 @@ impl MarkifyApp {
                 // The card underneath opens; the button only plays
                 cx.stop_propagation();
                 if current {
-                    this.send(Command::Toggle);
+                    this.play_pause(cx);
                 } else {
                     this.place_card(play_target.clone(), Placement::Now, cx);
                 }

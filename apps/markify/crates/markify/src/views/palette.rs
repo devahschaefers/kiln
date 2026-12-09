@@ -235,12 +235,8 @@ impl MarkifyApp {
         };
         let playing = self.now.playing;
         out.push(cmd(if playing { "icons/pause-fill.svg" } else { "icons/play-fill.svg" }, if playing { "Pause" } else { "Play" }, Some("space"), Rc::new(|this, _, cx| {
-            if this.now.track.is_none() {
-                // Like space: the queue, the cursor row, else the songs played last
-                this.resume(cx)
-            } else {
-                this.send(Command::Toggle)
-            }
+            // Like space
+            this.play_pause(cx)
         })));
         out.push(cmd("icons/next-fill.svg", "Next song", Some("⌘→"), Rc::new(|this, _, _| this.send(Command::Next))));
         out.push(cmd("icons/previous-fill.svg", "Previous song", Some("⌘←"), Rc::new(|this, _, _| this.send(Command::Previous))));
