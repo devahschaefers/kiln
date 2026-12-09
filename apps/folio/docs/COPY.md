@@ -87,7 +87,7 @@ Before: e772f93 (what the owner ran on the Mac). After: this commit. Screens bef
 |---|---|---|
 | Settings account row | "Manage usage" | OpenAI's guidelines (DECISIONS.md, "Copy"); the line by the composer is gone at the owner's word |
 | Welcome, once after the first sign-in | "You're using your ChatGPT plan" / "Eligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings." / "Manage usage" / "Got it" | The guidelines' own words |
-| Usage limit | "Manage Usage" as the first button | The guidelines |
+| Usage limit | "Manage usage" as the first button | The guidelines |
 | Settings, signed out | "Ask with your ChatGPT plan. Folio has no charges of its own." | The guidelines' Settings card |
 
 ## Kept
@@ -105,6 +105,31 @@ Each error is a short title and one line on what to do; the long ones are listed
 | Toolbar Open menu | "Open…" (⌘O / Ctrl+O), then the recent documents' names |
 | Open, no file chooser | "No file chooser could open. Drop a PDF on the window instead." |
 | Save a Copy, no file chooser | "No file chooser could open, so nothing was saved." |
-| Ask error, refused with a fresh token | "ChatGPT refused this sign-in" / "Folio signed out and revoked its access. Sign in again to keep asking." (or, unconfirmed: "Folio signed out, but ChatGPT didn't confirm the revocation. Sign in again to keep asking, or disconnect Folio in ChatGPT's settings.") |
+| Ask error, refused with a fresh token | "ChatGPT refused this sign-in" / "Folio signed out and revoked its access." (or, unconfirmed: "Folio signed out, but ChatGPT didn't confirm the revocation. To be sure, disconnect Folio in ChatGPT's settings.") |
 | Ask error, renewal refused without a known code | "ChatGPT's sign-in wouldn't renew the session (400). Try again later, or sign out and in again." |
 | Ask error, refresh lock | "Folio couldn't take its sign-in lock (…), so it didn't renew the session." |
+
+## Clean-up round 2 (VERIFY-CLEAN)
+
+One form per action (sentence case, "…" only where a window or menu follows), and nothing that
+repeats what is on screen.
+
+| Where | Before | After |
+|---|---|---|
+| Ask composer, placeholder | "Ask about the selection…" (always) | "Ask about the selection…" with a passage, "Ask a follow-up…" under an answer, else "Ask…" |
+| Ask pill tooltip | "Ask (Ctrl+Enter)" | "Ask  ⌘↩" / "Ask  Ctrl+Enter" (as the toolbar: name, two spaces, shortcut) |
+| Ask notes | "The PDF is 55 MB, over the 50 MB limit, so the text of the nearby pages went instead." | "Sent the nearby pages' text: the PDF is over 50 MB." |
+| Ask notes | "The PDF couldn't be sent (…), so the text of the nearby pages went instead." | "Sent the nearby pages' text: the PDF couldn't be sent (…)." |
+| Ask notes | "The PDF is too long for the model, so the text of the nearby pages went instead." | "Sent the nearby pages' text: the PDF is too long for the model." |
+| Ask error, signed out | "Sign in to ChatGPT again" / "The sign-in ended. Your question is still here." + "Continue with ChatGPT", "Ask with the API Key", "Try Again" | "Signed out of ChatGPT" (no detail, no buttons): the one set of actions is the panel's own "Continue with ChatGPT" / "Ask with your API key", and either one asks the question again once it works |
+| Ask error, offline | "Check the connection. Your question is still here." | "Check the connection." |
+| Ask error, rate limit | "OpenAI asked Folio to slow down. Try again in …" | "Try again in …" |
+| Ask error, bad key | "It may have been revoked or mistyped. Check it in Settings." | "Check it in Settings." |
+| Ask error buttons | "Manage Usage", "Use an API Key…", "Ask with the API Key" | "Manage usage", "Use an API key", "Ask with your API key" |
+| Settings → Ask AI, plan not shared | "This account's plan isn't shared with Folio." + a red "Signed in, but Folio isn't allowed to use your ChatGPT plan, so questions can't use it yet." | the first line only |
+| Settings → Ask AI, key connected | an "API key" disclosure around the key row | the key row, no disclosure (the disclosure shows only with no key) |
+| Settings → Ask AI, keyring | "Waiting for the keyring… It may be asking for its password." | "Waiting for the keyring…" |
+| Sign-in error, token refused (detail) | "The ID token didn't check out: …. Nothing was saved; try again." | "The ID token was refused (…). Nothing was saved." |
+| Start-up, store unusable | "Folio can't remember documents this time: where you were and bookmarks won't be kept." | "Folio can't keep your place or bookmarks this time." |
+| Ask answer, unreadable formula | the TeX as plain text, `$` signs and all | the TeX exactly as written, in a code span |
+

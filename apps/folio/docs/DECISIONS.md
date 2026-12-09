@@ -1014,3 +1014,42 @@ Ask panel's width is dragged at its left edge (300–760 pt) and remembered, lik
   `~/.local/lib/folio`, the entry, and an icon, and `--default` makes it the default for PDFs.
   The window's app id is `dev.kiln.Folio` (WM_CLASS on X11, the xdg app id on Wayland), so docks
   match it to the entry (`check-install`, in a sandboxed prefix and XDG dirs).
+
+## VERIFY-CLEAN fixes
+
+- **A formula is checked where it's painted (B-1).** gpui-base's inline flow takes a plugin
+  element only when its baseline is within its height; a formula with no depth (x, σ, x²)
+  rounded past that and fell back to its TeX. The inline box is now a pixel taller than the
+  formula, so every formula passes, and each one records the frame it is painted in.
+  `check-math` asks for drawn = painted with nothing unpainted, so a formula that measures but
+  never reaches the screen fails it.
+- **A formula that can't be typeset shows as written (B-1).** Before an answer is shown,
+  `folio-math::readable` parses and lays out each formula (no SVG); one that fails comes out as
+  a code span holding its TeX exactly, delimiters and all, never half-typeset. Copy keeps the
+  TeX either way.
+- **A display wider than the column (L-4)** is scaled down to 70% at the least; if it still
+  doesn't fit, its right edge fades into the panel rather than clipping mid-symbol.
+- **Panels give way to the pages (B-2).** Each frame, `fit_columns` sizes the side panel and
+  Ask from the window: the pages keep 320 pt, then Ask shrinks to 300, then the side panel
+  hides, then the pages go down to 240 and Ask to 260. The width the reader chose is kept and
+  comes back when the window grows; a drag can't pass what the window allows.
+- **The edge drag ends on release (L-5)**, wherever the pointer is: the Ask panel hears the
+  release too, as the window can't through it.
+- **One place for a lapsed sign-in's actions (M-1).** When ChatGPT ends the session, the turn
+  says "Signed out of ChatGPT" and nothing else; the panel's own connect card below offers
+  "Continue with ChatGPT" and "Ask with your API key", and whichever works asks the question
+  again. The card doesn't repeat the title when the turn already says it.
+- **The model menu is a popover at its button (M-2):** it opens just above the model name with
+  its left edge flush, in the shared `PopoverPanel`, above everything else; arrows, Home/End,
+  Return/Space and Esc work, focus goes to the menu and back to the button (or to the field
+  after a choice).
+- **The field says what a question will be about (M-3):** the selection, a follow-up, or
+  neither.
+- **Mac controls in Settings (L-1).** Secondary buttons have a bezel (field fill, hairline
+  border, a faint shadow) and toggles a white knob, as AppKit's do; the theme sets only those
+  fields and leaves the rest to the tokens.
+- **The welcome closes Settings (L-2)** instead of stacking a second sheet over it; it never
+  opens while Settings is open.
+- **Answer text follows Folio's look (L-3).** Folio installs its own text-view defaults (ink,
+  muted ink, accent links, dark or light) so a citation in a dark answer is the accent, not a
+  colour derived from the text.
