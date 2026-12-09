@@ -107,3 +107,83 @@ port:
    `docs/baseline/screens.tsv`. Upstream changed the bar (an offline line, `loaded()`, dimmed
    volume when playing elsewhere); the fixture plays locally, so the hashed screens should not
    move. If any does, render upstream 2ca6504 standalone as the reference.
+
+## 5. As built (2026-12-08, branch `markify-2ca6504`)
+
+The classification above held. Nothing was ported, `crates/` and `apps/flint` are byte-identical
+to main, and no sync conflict arose.
+
+- **Pinned merge:** `4d2794f`, `git merge --no-ff -X subtree=apps/markify 2ca6504`. `markify/main`
+  was still `2ca6504` when fetched again after the checks, so the pin and `script/sync` would have
+  given the same merge this time.
+- **Pending note:** `sync/pending/markify-2ca6504.md` holds the dry-run's list (8 ledger entries,
+  10 commits) and is marked resolved, nothing to port, as the 0156e2d and 3072ece notes are. It
+  went into the merge commit.
+- **Ledger:** no line changed. The lines for interact.rs, session.rs, app.rs, palette.rs,
+  soloist/process.rs, root.rs and dev.rs still describe what moved, and upstream's new code in
+  them is the app's ("the rest stays here").
+- **Fidelity:** the merged `apps/markify` differs from upstream 2ca6504 in the same 36 files, by the
+  same lines, as main's does from ee8c109 (checked per file on the sorted +/− lines).
+- **`inert_button(..).opacity(0.35)`** compiled as expected (§0), and the bar's dimmed mute button
+  and volume are byte-identical to upstream's build in every settled render below.
+
+### Checks (one cargo at a time, the build prefix from AGENTS.md, `cargo clean -p` of the
+workspace's own crates before each worktree)
+
+| | main `c2d8928` | branch | upstream 2ca6504 alone |
+|---|---|---|---|
+| Markify build `-p markify --features screenshots` | ok, 1 warning (`SearchScope::route`) | same | ok |
+| Markify `cargo test --workspace` | 447 passed, 3 ignored (450 listed) | **505 passed, 3 ignored (508 listed)** | 518 passed, 3 ignored (521 listed) |
+| Markify `test -p markify --features screenshots layout` | 9 passed | 9 passed | – |
+| Markify clippy `--all-targets -D warnings` | clean | clean | – |
+| Markify clippy with `markify/screenshots` | only the `route` warning | same | – |
+| Flint build (screenshots) / test / clippy `-D warnings` | 0 warnings / 333 / clean | same, identical test list | – |
+| crates `test --workspace` (plain and `kiln-dev/screenshots`) | 174 passed, 9 ignored (183 listed) | same, identical test list | – |
+| crates clippy `--all-targets -D warnings` (plain and screenshots) | clean | clean | – |
+
+**Every Markify test accounted for (measured lists):** branch 508 = upstream 521 − 19 + 6. The 19
+live in `crates/` (6 zoom, 4 row_window, 1 spacer rounding, 5 selection, 2 colour, 1 `nearest`),
+the same 19 as at ee8c109. The 6 are Kiln-only (3 hearth theme, 3 soloist keychain), the same 6
+as on main. Main → branch is −2 (upstream deleted `engine::tests::no_engine_*` with `NoEngine` in
+d1651d8) and +60 (upstream's new tests, the same set by path as upstream's ee8c109 → 2ca6504).
+In the source, upstream has 525 test functions (4 more than run on Linux: macOS-only and
+feature-gated) and Kiln 512 = 525 − 19 + 6.
+
+Soloist's new tests (keeper, round-four table, the expired path) run fake shell scripts in
+`$TMPDIR/markify-soloist-*`, `/bin/sleep` and `/bin/sh`; none starts a real Soloist or reads the
+keychain.
+
+### Renders (`RENDER_DISPLAY=:99`)
+
+- `baseline.sh` on the branch: **30/30 identical** (24 Markify, 6 Flint). No Markify screen
+  changed, so none was re-recorded.
+- The new Connect bar states, rendered from the branch and from upstream 2ca6504 built alone
+  (`ref-2ca6504`: main with `apps/markify` replaced by upstream's tree, no `kiln_ui` symbols in its
+  binary), `MARKIFY_REMOTE_FIXTURE=…`:
+
+  | Screen | Result |
+  |---|---|
+  | none, offline-queue (`album:0,queue`), offline 900×600 | identical in all 6 runs (3 per build): **added to the baseline** as `remote-none`, `remote-offline-queue`, `remote-offline-900x600` |
+  | paused, offline (Home, 1440×900) | identical first run; then both builds flip between two frames 90 px apart by 1/255 (y 1382–1614, the cards' fade). Renderer noise, left out |
+  | offline at `MARKIFY_ZOOM=3` | upstream 6/6 one frame (`ff4d4e6b…`); Kiln 4/6 that frame, 2/6 a frame whose difference is single rows at cover-image edges (sidebar thumbnails, the two Home cards, the bar's thumbnail). The known ≥175% image-edge flicker (the y=1616 row) seen on more covers. 2/6 vs 0/6 isn't significant, and the merged tree carries no Kiln change beyond main's. Left out |
+  | here, playing, episode, playing 900×600, playing 300% | never settle (the seek line and elapsed time move). Differences only there and in the cards' playing marks, none in the bar's mute or volume |
+
+- New PNGs staged in `~/.local/share/kiln-render/markify-2ca6504/baseline/markify/` (3 files),
+  not the shared store. The manifest rows were checked with `baseline.sh` against that staging
+  home (3/3 identical). After the merge, copy them into `~/.local/share/kiln-render/baseline/markify/`
+  (docs/baseline/README.md).
+
+### Deviations from the brief
+
+- Three baseline screens added (not asked for): the only hashed coverage of the bar states this
+  sync brought in. The 30 existing screens kept their sha256.
+- Upstream's reference was built and its tests run (measured list) although no screen changed,
+  for the exact test accounting and the Connect screens.
+
+### Left upstream after 2ca6504 (unmerged branches, out of scope)
+
+`markify/main` is 2ca6504. Branches with commits not in it: `backup/render-38a1412` (16),
+`connect-speaker` (11), `remote-playback` (5), `scroll-perf-baseline` (3),
+`night/2026-12-05-nowplaying-neon` (2), `wip/connect-fixes-2026-12-08` (1, a WIP backup of
+Soloist speaker/tracker changes). Every other upstream branch is contained in 2ca6504
+(`connect-fixes` and `connect-round5` were merged into it).
