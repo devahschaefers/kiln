@@ -18,65 +18,105 @@ pub fn render(md: &str, streaming: bool) -> String {
     render_checked(md, streaming, &|_, _| true)
 }
 
-/// [`render`], with the formulas `readable` refuses shown as their source
+/// [`render`], with the formulas `readable` refuses shown as their source.
+///
+/// A display spanning lines opens only with `$$` or `\[` at the start of a line, closes on a
+/// later line, and never crosses a blank line: anything else is text, so a stray `$$` in prose
+/// (or `$x$$y$`) can't take the rest of the answer with it (VERIFY-CLEAN2 M-1). While the
+/// answer streams, an open display and an unclosed `$$`, `\[` or `\(` on the line still arriving
+/// wait for their end, but never past a blank line or the line's end.
 pub fn render_checked(md: &str, streaming: bool, readable: Readable<'_>) -> String {
     let mut out = String::with_capacity(md.len() + 16);
+    let lines: Vec<&str> = md.split_inclusive('\n').collect();
     let mut fence: Option<&str> = None;
-    // Inside a display spanning lines: its text so far, and the closing delimiter
-    let mut display: Option<(String, &str, &str)> = None;
-    for line in md.split_inclusive('\n') {
+    // A line whose opener turned out not to open a display
+    let mut not_open = usize::MAX;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
         let t = line.trim_start();
         if let Some(f) = fence {
             out.push_str(line);
             if t.starts_with(f) {
                 fence = None;
             }
-            continue;
-        }
-        if let Some((d, open, close)) = display.as_mut() {
-            match line.find(*close) {
-                Some(e) => {
-                    d.push_str(&line[..e]);
-                    let rest = &line[e + close.len()..];
-                    if readable(d.trim(), true) {
-                        block(d, &mut out);
-                        inline_line(&rest[after_block(rest.as_bytes(), 0)..], &mut out, readable);
-                    } else {
-                        source(&format!("{open}{d}{close}"), &mut out);
-                        inline_line(rest, &mut out, readable);
-                    }
-                    display = None;
-                }
-                None => d.push_str(line),
-            }
+            i += 1;
             continue;
         }
         if t.starts_with("```") || t.starts_with("~~~") {
             fence = Some(&t[..3]);
             out.push_str(line);
+            i += 1;
             continue;
         }
-        // A display opening on this line and closing on a later one
-        let opens = [("$$", "$$"), ("\\[", "\\]")]
-            .into_iter()
-            .find_map(|(o, c)| line.find(o).filter(|&s| !line[s + 2..].contains(c) && !in_code(line, s)).map(|s| (s, o, c)));
-        if let Some((s, open, close)) = opens {
-            inline_line(&line[..s], &mut out, readable);
-            display = Some((line[s + 2..].to_string(), open, close));
-            continue;
-        }
-        inline_line(line, &mut out, readable);
-    }
-    if let Some((d, open, _)) = display {
-        if !streaming {
-            if readable(d.trim(), true) {
-                block(&d, &mut out);
-            } else {
-                source(&format!("{open}{d}"), &mut out);
+        // A display opening at the start of this line and closing on a later one
+        let opens = [("$$", "$$"), ("\\[", "\\]")].into_iter().find(|(o, c)| t.starts_with(o) && !t[2..].contains(c));
+        if let (Some((open, close)), true) = (opens, i != not_open) {
+            let mut body = t[2..].to_string();
+            let mut j = i + 1;
+            let mut end = None;
+            while j < lines.len() && !lines[j].trim().is_empty() {
+                if let Some(e) = lines[j].find(close) {
+                    end = Some(e);
+                    break;
+                }
+                body.push_str(lines[j]);
+                j += 1;
             }
+            match end {
+                Some(e) => {
+                    body.push_str(&lines[j][..e]);
+                    let rest = &lines[j][e + close.len()..];
+                    if readable(body.trim(), true) {
+                        block(&body, &mut out);
+                        inline_line(&rest[after_block(rest.as_bytes(), 0)..], &mut out, readable);
+                    } else {
+                        source(&format!("{open}{body}{close}"), &mut out);
+                        inline_line(rest, &mut out, readable);
+                    }
+                    i = j + 1;
+                }
+                // Still arriving: wait for the end
+                None if streaming && j == lines.len() => break,
+                // Never closed, or a blank line first: not a display, so the line is read again as text
+                None => not_open = i,
+            }
+            continue;
         }
+        // The line still arriving: an opener with no end yet waits for it (on this line only)
+        let line = if streaming && i + 1 == lines.len() && !line.ends_with('\n') { pending(line) } else { line };
+        inline_line(line, &mut out, readable);
+        i += 1;
     }
     out
+}
+
+/// The part of a line still arriving that can be shown now: up to a `$$`, `\[` or `\(` (outside
+/// code) whose end hasn't come yet
+fn pending(line: &str) -> &str {
+    let b = line.as_bytes();
+    let mut i = 0;
+    let mut code = false;
+    while i < b.len() {
+        match b[i] {
+            b'`' => code = !code,
+            b'\\' if !code && b.get(i + 1) == Some(&b'$') => i += 1,
+            b'\\' if !code && matches!(b.get(i + 1), Some(b'(') | Some(b'[')) => {
+                let close = if b[i + 1] == b'(' { "\\)" } else { "\\]" };
+                match line[i + 2..].find(close) {
+                    Some(e) => i += 2 + e + 1,
+                    None => return &line[..i],
+                }
+            }
+            b'$' if !code && b.get(i + 1) == Some(&b'$') => match line[i + 2..].find("$$") {
+                Some(e) => i += 2 + e + 1,
+                None => return &line[..i],
+            },
+            _ => {}
+        }
+        i += 1;
+    }
+    line
 }
 
 /// A formula that can't be typeset, as the model wrote it: a code span (on one line; a fence
@@ -110,11 +150,6 @@ fn block(body: &str, out: &mut String) {
     out.push_str("$$\n");
     out.push_str(body);
     out.push_str("\n$$\n\n");
-}
-
-/// Whether byte `at` of `line` is inside an inline code span
-fn in_code(line: &str, at: usize) -> bool {
-    line[..at].matches('`').count() % 2 == 1
 }
 
 fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
@@ -421,10 +456,42 @@ mod tests {
         assert_eq!(render("`$x$` and\n```\n$y$\n```\n", false), "`$x$` and\n```\n$y$\n```\n");
         assert_eq!(render("escaped \\$x$", false), "escaped \\$x\\$");
         assert_eq!(render("unclosed $x", false), "unclosed \\$x");
-        assert_eq!(render("a display never closed\n$$\nx^2", false), "a display never closed\n\n$$\nx^2\n$$\n\n");
+        // A display never closed is text, as written
+        assert_eq!(render("a display never closed\n$$\nx^2", false), "a display never closed\n\\$\\$\nx^2");
         // While the answer streams, a display waits for its end
         assert_eq!(render("so\n$$\nx^2 +", true), "so\n");
         assert_eq!(render("so \\[x^2 +", true), "so ");
+        assert_eq!(render("so $$x^2 +", true), "so ");
+        assert_eq!(render("so \\(x^2 +", true), "so ");
+        // but only on the line still arriving, and a price doesn't wait
+        assert_eq!(render("so \\[x^2 +\nmore", true), "so \\[x^2 +\nmore");
+        assert_eq!(render("it costs $5", true), "it costs \\$5");
+    }
+
+    /// Dollars that aren't a display never take the rest of the answer with them (VERIFY-CLEAN2 M-1)
+    #[test]
+    fn stray_dollars_never_swallow_the_answer() {
+        let md = "One: adjacent $x$$y$ here.\n\nTwo: a cite after it [p. 5](folio://page/5).\n\nThree: a price of $5, and $x$ after it.\n\nFour: an unclosed \\[ bracket and \\( paren in prose.\n\nFive: a lone $$ in prose, then a cite [p. 5](folio://page/5).";
+        let want = "One: adjacent $x$$y$ here.\n\nTwo: a cite after it [p. 5](folio://page/5).\n\nThree: a price of \\$5, and $x$ after it.\n\nFour: an unclosed \\[ bracket and \\( paren in prose.\n\nFive: a lone \\$\\$ in prose, then a cite [p. 5](folio://page/5).";
+        assert_eq!(render(md, false), want);
+        // The same, at every point while it streams: what is shown is always the start of the
+        // whole, never more held back than the line still arriving
+        for (n, _) in md.char_indices() {
+            let part = render(&md[..n], true);
+            let done_lines = md[..n].rfind('\n').map_or(0, |e| e + 1);
+            let shown = render(&md[..done_lines], true);
+            assert!(part.starts_with(&shown), "at {n}: {part:?} lost {shown:?}");
+        }
+        // A lone $$ at the start of a line, a paragraph before any end: text, and the rest too
+        assert_eq!(render("$$\nnot math\n\nTwo [p. 5](folio://page/5).", false), "\\$\\$\nnot math\n\nTwo [p. 5](folio://page/5).");
+        assert_eq!(render("$$\nnot math\n\nTwo", true), "\\$\\$\nnot math\n\nTwo");
+        // A lone $$ at the very end
+        assert_eq!(render("Ends with $$", false), "Ends with \\$\\$");
+        assert_eq!(render("Ends with\n$$", false), "Ends with\n\\$\\$");
+        // An unclosed \[ at a line's start, then prose
+        assert_eq!(render("\\[ x\n\nprose [p. 2](folio://page/2)", false), "\\[ x\n\nprose [p. 2](folio://page/2)");
+        // A real display, closed, still works after all that
+        assert_eq!(render("$x$$y$\n$$\nE\n$$\n", false), "$x$$y$\n\n$$\nE\n$$\n\n");
     }
 
     #[test]
