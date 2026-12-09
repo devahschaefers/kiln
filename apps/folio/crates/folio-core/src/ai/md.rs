@@ -42,10 +42,27 @@ pub fn walk<'a>(n: &'a Node, f: &mut impl FnMut(&'a Node)) {
 /// link as its words and, unless it is a citation, its address in brackets (N-7); a line break as
 /// one; no markers or tags of any kind.
 pub fn plain(md: &str) -> String {
-    let md = md.replace(EDGE, "").replace(WRAP, " ").replace('\u{2060}', "");
+    let md = signs(&md.replace(EDGE, "").replace(WRAP, " "));
     let Some(root) = parse(&md) else { return md };
     let blocks: Vec<String> = root.children().map_or(&[][..], |c| &c[..]).iter().filter_map(block).collect();
     blocks.join("\n\n").trim_end().to_string()
+}
+
+/// `md` with each dollar sign that isn't a formula's (`math::DOLLAR`: a dollar, then a word
+/// joiner) escaped, and the joiners gone. The view hands back a selection's source where it
+/// copies a block whole, and its words as shown (the escape gone) where it rebuilds part of one;
+/// the joiner marks the sign either way, so a price never pairs with the next dollar as a formula
+fn signs(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut chars = md.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '$' if chars.peek() == Some(&'\u{2060}') && !out.ends_with('\\') => out.push_str("\\$"),
+            '\u{2060}' => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn block(n: &Node) -> Option<String> {
@@ -170,6 +187,17 @@ mod tests {
     }
 
     /// VERIFY-CLEAN5 M-2: a formula is its TeX, delimiters and all, whatever it holds
+    #[test]
+    fn a_dollar_sign_stays_one_as_source_or_as_shown() {
+        // A price and `$$` in prose as written (source), and as the view rebuilds part of them
+        // (shown: the escapes gone)
+        let source = "Three: a price of \\$\u{2060}5, and $x$ after it, and \\$\u{2060}\\$\u{2060} alone.";
+        let shown = "Three: a price of $\u{2060}5, and $x$ after it, and $\u{2060}$\u{2060} alone.";
+        for md in [source, shown] {
+            assert_eq!(plain(md), "Three: a price of $5, and $x$ after it, and $$ alone.");
+        }
+    }
+
     #[test]
     fn a_formula_copies_as_its_tex() {
         let md = "> Quoted: the matrix $\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$ is diagonal.\n\n$$\n\\begin{aligned} x &= 1 \\\\ y &= 2 \\end{aligned}\n$$\n\n$$\nf(x) = \\begin{cases} x^2 & \\text{if } x \\ge 0 \\\\ -x & \\text{otherwise} \\end{cases}\n$$\n\nWith $N_{eff}$ and $\\sigma_8$.";

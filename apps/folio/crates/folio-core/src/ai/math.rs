@@ -221,7 +221,7 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
         if c == b'`' {
             code = !code;
         } else if !code && c == b'\\' && b.get(i + 1) == Some(&b'$') {
-            out.push_str("\\$");
+            out.push_str(DOLLAR);
             i += 2;
             continue;
         } else if !code && c == b'\\' && matches!(b.get(i + 1), Some(b'(') | Some(b'[')) {
@@ -288,7 +288,7 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
                 }
             }
             // Not math: a price, or a lone dollar
-            out.push_str(if display { DOLLARS } else { "\\$" });
+            out.push_str(if display { DOLLARS } else { DOLLAR });
             i += open;
             continue;
         }
@@ -421,10 +421,14 @@ fn prose(body: &str) -> bool {
     pairs >= 2 || (!tex && (pairs == 1 || longest >= 3))
 }
 
-/// Two dollars that aren't a display, as text: escaped, and joined so a line never breaks between
-/// them (U+2060 WORD JOINER; Unicode's line breaking allows a break between two `$`, VERIFY-CLEAN5
-/// N-6). Copying drops the joiner
-pub const DOLLARS: &str = "\\$\u{2060}\\$";
+/// A dollar sign that isn't a formula's, as text: escaped, then a word joiner (U+2060), which
+/// keeps it on the line with what follows and marks it as a sign for a copy, which reads the
+/// view's text as shown where the escape is gone (`md::plain`)
+pub const DOLLAR: &str = "\\$\u{2060}";
+
+/// Two dollars that aren't a display: two signs, never broken apart (Unicode's line breaking
+/// allows a break between two `$`, VERIFY-CLEAN5 N-6)
+pub const DOLLARS: &str = "\\$\u{2060}\\$\u{2060}";
 
 /// Whether what follows a `$` is a price's figure, so the `$` can't close a formula (Pandoc's rule)
 fn price(after: &str) -> bool {
@@ -664,6 +668,11 @@ pub fn tex(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// An expected answer: each `\$` in it is a dollar sign as Folio writes one ([`DOLLAR`])
+    fn shown(md: &str) -> String {
+        md.replace("\\$", DOLLAR)
+    }
+
     #[test]
     fn tex_becomes_readable_unicode() {
         assert!(!tex(r"\chi^2_{\rm eff}").contains("rm"), "{}", tex(r"\chi^2_{\rm eff}"));
@@ -691,15 +700,15 @@ mod tests {
     fn math_comes_out_in_the_forms_the_view_draws_and_prices_do_not() {
         assert_eq!(render("The $\\chi^2$ test.", false), "The $\\chi^2$ test.");
         assert_eq!(render("The \\(\\chi^2\\) test.", false), "The $\\chi^2$ test.");
-        assert_eq!(render("It costs $5 and $10.", false), "It costs \\$5 and \\$10.");
-        assert_eq!(render("Both $ x $ and $5$.", false), "Both \\$ x \\$ and $5$.");
+        assert_eq!(render("It costs $5 and $10.", false), shown("It costs \\$5 and \\$10."));
+        assert_eq!(render("Both $ x $ and $5$.", false), shown("Both \\$ x \\$ and $5$."));
         assert_eq!(render("So\n$$E = mc^2$$\nends", false), "So\n\n$$\nE = mc^2\n$$\n\nends");
         assert_eq!(render("So \\[E = mc^2\\] ends", false), "So \n\n$$\nE = mc^2\n$$\n\nends");
         assert_eq!(render("Over\n$$\n\\frac{a}{b}\n$$\nlines", false), "Over\n\n$$\n\\frac{a}{b}\n$$\n\nlines");
         assert_eq!(render("Over\n\\[\n\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\n\\]\n", false), "Over\n\n$$\n\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\n$$\n\n");
         assert_eq!(render("`$x$` and\n```\n$y$\n```\n", false), "`$x$` and\n```\n$y$\n```\n");
-        assert_eq!(render("escaped \\$x$", false), "escaped \\$x\\$");
-        assert_eq!(render("unclosed $x", false), "unclosed \\$x");
+        assert_eq!(render("escaped \\$x$", false), shown("escaped \\$x\\$"));
+        assert_eq!(render("unclosed $x", false), shown("unclosed \\$x"));
         // A display never closed shows as written (VERIFY-CLEAN3 L-2)
         assert_eq!(render("a display never closed\n$$\nx^2", false), "a display never closed\n`$$ x^2`");
         // While the answer streams, a display waits for its end
@@ -709,14 +718,14 @@ mod tests {
         assert_eq!(render("so \\(x^2 +", true), "so ");
         // but only on the line still arriving, and a price doesn't wait
         assert_eq!(render("so \\[x^2 +\nmore", true), "so \\[x^2 +\nmore");
-        assert_eq!(render("it costs $5", true), "it costs \\$5");
+        assert_eq!(render("it costs $5", true), shown("it costs \\$5"));
     }
 
     /// Dollars that aren't a display never take the rest of the answer with them (VERIFY-CLEAN2 M-1)
     #[test]
     fn stray_dollars_never_swallow_the_answer() {
         let md = "One: adjacent $x$$y$ here.\n\nTwo: a cite after it [p. 5](folio://page/5).\n\nThree: a price of $5, and $x$ after it.\n\nFour: an unclosed \\[ bracket and \\( paren in prose.\n\nFive: a lone $$ in prose, then a cite [p. 5](folio://page/5).";
-        let want = "One: adjacent $x y$ here.\n\nTwo: a cite after it [p. 5](folio://page/5).\n\nThree: a price of \\$5, and $x$ after it.\n\nFour: an unclosed \\[ bracket and \\( paren in prose.\n\nFive: a lone \\$\u{2060}\\$ in prose, then a cite [p. 5](folio://page/5).";
+        let want = shown("One: adjacent $x y$ here.\n\nTwo: a cite after it [p. 5](folio://page/5).\n\nThree: a price of \\$5, and $x$ after it.\n\nFour: an unclosed \\[ bracket and \\( paren in prose.\n\nFive: a lone \\$\\$ in prose, then a cite [p. 5](folio://page/5).");
         assert_eq!(render(md, false), want);
         // The same, at every point while it streams: what is shown is always the start of the
         // whole, never more held back than the line still arriving
@@ -727,11 +736,11 @@ mod tests {
             assert!(part.starts_with(&shown), "at {n}: {part:?} lost {shown:?}");
         }
         // A lone $$ at the start of a line, a paragraph before any end: text, and the rest too
-        assert_eq!(render("$$\nnot math\n\nTwo [p. 5](folio://page/5).", false), "\\$\u{2060}\\$\nnot math\n\nTwo [p. 5](folio://page/5).");
-        assert_eq!(render("$$\nnot math\n\nTwo", true), "\\$\u{2060}\\$\nnot math\n\nTwo");
+        assert_eq!(render("$$\nnot math\n\nTwo [p. 5](folio://page/5).", false), shown("\\$\\$\nnot math\n\nTwo [p. 5](folio://page/5)."));
+        assert_eq!(render("$$\nnot math\n\nTwo", true), shown("\\$\\$\nnot math\n\nTwo"));
         // A lone $$ at the very end
-        assert_eq!(render("Ends with $$", false), "Ends with \\$\u{2060}\\$");
-        assert_eq!(render("Ends with\n$$", false), "Ends with\n\\$\u{2060}\\$");
+        assert_eq!(render("Ends with $$", false), shown("Ends with \\$\\$"));
+        assert_eq!(render("Ends with\n$$", false), shown("Ends with\n\\$\\$"));
         // An unclosed \[ at a line's start, then prose: the formula as written, the prose as it was
         assert_eq!(render("\\[ x\n\nprose [p. 2](folio://page/2)", false), "`\\[ x`\n\nprose [p. 2](folio://page/2)");
         // A real display, closed, still works after all that
@@ -763,11 +772,11 @@ mod tests {
     #[test]
     fn what_isnt_a_formula_stays_as_written() {
         // L-1: "$$ twice $$" in a sentence, and a paragraph that starts with $$ and ends at a price
-        assert_eq!(render("Two: $$ twice $$ on one line, then a cite [p. 5].", false), "Two: \\$\u{2060}\\$ twice \\$\u{2060}\\$ on one line, then a cite [p. 5].");
+        assert_eq!(render("Two: $$ twice $$ on one line, then a cite [p. 5].", false), shown("Two: \\$\\$ twice \\$\\$ on one line, then a cite [p. 5]."));
         let md = "$$ starts this line in prose,\nthen a second line with a cite [p. 5],\nand a price of $$10 to close it.";
-        assert_eq!(render(md, false), "\\$\u{2060}\\$ starts this line in prose,\nthen a second line with a cite [p. 5],\nand a price of \\$\u{2060}\\$10 to close it.");
+        assert_eq!(render(md, false), shown("\\$\\$ starts this line in prose,\nthen a second line with a cite [p. 5],\nand a price of \\$\\$10 to close it."));
         // While it streams, prose after a $$ line isn't held back (VERIFY-CLEAN3 N-2)
-        assert_eq!(render("$$ starts this line in prose,\nthen more", true), "\\$\u{2060}\\$ starts this line in prose,\nthen more");
+        assert_eq!(render("$$ starts this line in prose,\nthen more", true), shown("\\$\\$ starts this line in prose,\nthen more"));
         // L-2: never closed, the TeX is kept whole: no emphasis taken from its stars, no
         // escapes eaten
         let md = "$$\nS = \\sum_i a_i b_i + \\frac{x^*}{y^*} \\cdot w_k\n\nNext paragraph [p. 5].";
@@ -855,10 +864,10 @@ mod tests {
         let last = out.lines().find(|l| l.starts_with("Prose and prices")).unwrap();
         assert_eq!(
             last,
-            "Prose and prices stay text: a sentence between stray dollars, \\$\u{2060}\\$ like this one, which is not a formula \\$\u{2060}\\$, and prices: \\$5 and \\$10, \\$5M to \\$10M, \\$3.50, \\$4.25 and \\$10, three dollars \\$\u{2060}\\$\\$ alone, and From \\$\u{2060}\\$20 to \\$\u{2060}\\$30."
+            shown("Prose and prices stay text: a sentence between stray dollars, \\$\\$ like this one, which is not a formula \\$\\$, and prices: \\$5 and \\$10, \\$5M to \\$10M, \\$3.50, \\$4.25 and \\$10, three dollars \\$\\$\\$ alone, and From \\$\\$20 to \\$\\$30.")
         );
-        assert_eq!(render("From $$20 to $$30.", false), "From \\$\u{2060}\\$20 to \\$\u{2060}\\$30.");
-        assert_eq!(render("$$20 to\n$$30 more", false), "\\$\u{2060}\\$20 to\n\\$\u{2060}\\$30 more");
+        assert_eq!(render("From $$20 to $$30.", false), shown("From \\$\\$20 to \\$\\$30."));
+        assert_eq!(render("$$20 to\n$$30 more", false), shown("\\$\\$20 to\n\\$\\$30 more"));
         // A display that starts with a figure is still one
         assert_eq!(render("$$2^n$$", false), "$$\n2^n\n$$\n\n");
         // L-3: "Area = width times height" is still prose; a named quantity isn't
