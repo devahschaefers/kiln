@@ -64,6 +64,8 @@ pub fn render_checked(md: &str, streaming: bool, readable: Readable<'_>) -> Stri
                 j += 1;
             }
             match end {
+                // Prose between stray dollars, not a formula (VERIFY-CLEAN3 L-1): text, as written
+                _ if prose(&body) => not_open = i,
                 Some(e) => {
                     body.push_str(&lines[j][..e]);
                     let rest = &lines[j][e + close.len()..];
@@ -78,8 +80,18 @@ pub fn render_checked(md: &str, streaming: bool, readable: Readable<'_>) -> Stri
                 }
                 // Still arriving: wait for the end
                 None if streaming && j == lines.len() => break,
-                // Never closed, or a blank line first: not a display, so the line is read again as text
-                None => not_open = i,
+                // A lone opener: text
+                None if body.trim().is_empty() => not_open = i,
+                // Never closed (the answer stopped or failed inside it, or a blank line came
+                // first): the formula as written, which Markdown would otherwise eat parts of
+                // (VERIFY-CLEAN3 L-2)
+                None => {
+                    source(&format!("{open}{body}"), &mut out);
+                    if lines[j - 1].ends_with('\n') {
+                        out.push('\n');
+                    }
+                    i = j;
+                }
             }
             continue;
         }
@@ -182,6 +194,13 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
             let (close, display) = if b[i + 1] == b'(' { ("\\)", false) } else { ("\\]", true) };
             if let Some(e) = line[i + 2..].find(close) {
                 let body = line[i + 2..i + 2 + e].trim();
+                // An escaped bracket ("\[1\]", as models write reference numbers in Markdown)
+                // or prose: text, as written (VERIFY-CLEAN3 L-3)
+                if display && (body.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | ',' | '-' | '\u{2013}')) || prose(body)) {
+                    out.push_str(&line[i..i + 2]);
+                    i += 2;
+                    continue;
+                }
                 if !body.is_empty() {
                     if !readable(body, display) {
                         source(&line[i..i + 2 + e + 2], out);
@@ -205,6 +224,15 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
             let open = if display { 2 } else { 1 };
             let rest = &line[i + open..];
             let close = if display { rest.find("$$") } else { find_inline_close(rest) };
+            // "$$ twice $$" in a sentence is prose, not a display (VERIFY-CLEAN3 L-1)
+            let close = close.filter(|&e| !(display && prose(&rest[..e])));
+            // A display that never closes on this line (the answer stopped inside it): as
+            // written, not eaten by Markdown (VERIFY-CLEAN3 L-2)
+            if display && close.is_none() && !rest.trim().is_empty() && !prose(rest) && !rest.contains('$') {
+                source(line[i..].trim_end_matches(['\r', '\n']), out);
+                out.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
+                return;
+            }
             if let Some(e) = close {
                 let body = &rest[..e];
                 let ok = !body.trim().is_empty() && (display || (!body.starts_with(' ') && !body.ends_with(' ')));
@@ -235,6 +263,79 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
         out.push(ch);
         i += ch.len_utf8();
     }
+}
+
+/// Whether what sits between a pair of `$$` is prose, not a formula: words of four or more
+/// letters outside any command, its arguments and scripts, two of them, or one with no TeX
+/// at all ("$$ twice $$", a sentence that happens to start with `$$`). TeX in a model's
+/// display is nearly all commands, symbols and single letters.
+fn prose(body: &str) -> bool {
+    let c: Vec<char> = body.chars().collect();
+    let tex = body.contains(['\\', '^', '_', '=', '{']);
+    let mut words = 0;
+    let mut run = 0;
+    let mut i = 0;
+    let mut end_word = |run: &mut usize| {
+        if *run >= 4 {
+            words += 1;
+        }
+        *run = 0;
+    };
+    // Past a brace group starting at `i` (balanced), or just `i`'s character
+    let skip_group = |i: usize| -> usize {
+        if c.get(i) != Some(&'{') {
+            return i + 1;
+        }
+        let mut depth = 0;
+        let mut k = i;
+        while k < c.len() {
+            match c[k] {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return k + 1;
+                    }
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        k
+    };
+    while i < c.len() {
+        match c[i] {
+            '\\' => {
+                end_word(&mut run);
+                i += 1;
+                while i < c.len() && c[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                // A command's arguments: \text{…}, \begin{aligned}, \frac{…}{…}
+                while c.get(i) == Some(&'{') {
+                    i = skip_group(i);
+                }
+            }
+            '^' | '_' => {
+                end_word(&mut run);
+                i += 1;
+                // A command as the script is skipped as a command
+                if c.get(i) != Some(&'\\') {
+                    i = skip_group(i);
+                }
+            }
+            ch if ch.is_alphabetic() => {
+                run += 1;
+                i += 1;
+            }
+            _ => {
+                end_word(&mut run);
+                i += 1;
+            }
+        }
+    }
+    end_word(&mut run);
+    words >= 2 || (words == 1 && !tex)
 }
 
 /// Past the blanks and the line end after a display (the block ends its own line)
@@ -470,8 +571,8 @@ mod tests {
         assert_eq!(render("`$x$` and\n```\n$y$\n```\n", false), "`$x$` and\n```\n$y$\n```\n");
         assert_eq!(render("escaped \\$x$", false), "escaped \\$x\\$");
         assert_eq!(render("unclosed $x", false), "unclosed \\$x");
-        // A display never closed is text, as written
-        assert_eq!(render("a display never closed\n$$\nx^2", false), "a display never closed\n\\$\\$\nx^2");
+        // A display never closed shows as written (VERIFY-CLEAN3 L-2)
+        assert_eq!(render("a display never closed\n$$\nx^2", false), "a display never closed\n`$$ x^2`");
         // While the answer streams, a display waits for its end
         assert_eq!(render("so\n$$\nx^2 +", true), "so\n");
         assert_eq!(render("so \\[x^2 +", true), "so ");
@@ -502,12 +603,48 @@ mod tests {
         // A lone $$ at the very end
         assert_eq!(render("Ends with $$", false), "Ends with \\$\\$");
         assert_eq!(render("Ends with\n$$", false), "Ends with\n\\$\\$");
-        // An unclosed \[ at a line's start, then prose
-        assert_eq!(render("\\[ x\n\nprose [p. 2](folio://page/2)", false), "\\[ x\n\nprose [p. 2](folio://page/2)");
+        // An unclosed \[ at a line's start, then prose: the formula as written, the prose as it was
+        assert_eq!(render("\\[ x\n\nprose [p. 2](folio://page/2)", false), "`\\[ x`\n\nprose [p. 2](folio://page/2)");
         // A real display, closed, still works after all that
         assert_eq!(render("$x$$y$\n$$\nE\n$$\n", false), "$x y$\n\n$$\nE\n$$\n\n");
         // Adjacent only: a space between keeps them two
         assert_eq!(render("$x$ $y$", false), "$x$ $y$");
+    }
+
+    /// VERIFY-CLEAN3 L-1..L-3: prose between `$$`s, unclosed displays and escaped brackets
+    #[test]
+    fn what_isnt_a_formula_stays_as_written() {
+        // L-1: "$$ twice $$" in a sentence, and a paragraph that starts with $$ and ends at a price
+        assert_eq!(render("Two: $$ twice $$ on one line, then a cite [p. 5].", false), "Two: \\$\\$ twice \\$\\$ on one line, then a cite [p. 5].");
+        let md = "$$ starts this line in prose,\nthen a second line with a cite [p. 5],\nand a price of $$10 to close it.";
+        assert_eq!(render(md, false), "\\$\\$ starts this line in prose,\nthen a second line with a cite [p. 5],\nand a price of \\$\\$10 to close it.");
+        // While it streams, prose after a $$ line isn't held back (VERIFY-CLEAN3 N-2)
+        assert_eq!(render("$$ starts this line in prose,\nthen more", true), "\\$\\$ starts this line in prose,\nthen more");
+        // L-2: never closed, the TeX is kept whole: no emphasis taken from its stars, no
+        // escapes eaten
+        let md = "$$\nS = \\sum_i a_i b_i + \\frac{x^*}{y^*} \\cdot w_k\n\nNext paragraph [p. 5].";
+        assert_eq!(render(md, false), "`$$ S = \\sum_i a_i b_i + \\frac{x^*}{y^*} \\cdot w_k`\n\nNext paragraph [p. 5].");
+        // Stopped inside a display, at a line's start or after words
+        assert_eq!(render("$$ \\int_0^\\infty e^{-x^2}\\,dx =", false), "`$$ \\int_0^\\infty e^{-x^2}\\,dx =`");
+        assert_eq!(render("So $$ \\int_0^\\infty e^{-x^2}\\,dx =", false), "So `$$ \\int_0^\\infty e^{-x^2}\\,dx =`");
+        // L-3: an escaped bracket stays one
+        assert_eq!(render("\\[1\\] An escaped reference number [p. 5].", false), "\\[1\\] An escaped reference number [p. 5].");
+        assert_eq!(render("See \\[2, 3\\].", false), "See \\[2, 3\\].");
+        // Real displays are untouched
+        assert_eq!(render("$$\\begin{aligned} a &= b \\end{aligned}$$", false), "$$\n\\begin{aligned} a &= b \\end{aligned}\n$$\n\n");
+        assert_eq!(render("\\[ \\text{Loss} = -\\sum_i y_i \\log p_i \\]", false), "$$\n\\text{Loss} = -\\sum_i y_i \\log p_i\n$$\n\n");
+        assert_eq!(render("$$\nf(x) = \\begin{cases} 1 & \\text{if } x > 0 \\\\ 0 & \\text{otherwise} \\end{cases}\n$$", false), "$$\nf(x) = \\begin{cases} 1 & \\text{if } x > 0 \\\\ 0 & \\text{otherwise} \\end{cases}\n$$\n\n");
+        assert_eq!(render("$$y = \\operatorname{softmax}(z)_i = e^{z_i}$$", false), "$$\ny = \\operatorname{softmax}(z)_i = e^{z_i}\n$$\n\n");
+    }
+
+    #[test]
+    fn prose_and_formulas_are_told_apart() {
+        for p in [" twice ", "starts this line in prose, then", "not math", "Area = width times height"] {
+            assert!(prose(p), "{p:?} is prose");
+        }
+        for f in ["E = mc^2", "x", "\\int_0^\\infty e^{-x^2}\\,dx", "N_{eff} = 3.04", "x_{train} + y^{test}", "Loss = -\\sum_i y_i", "\\mathrm{softmax}(z)", "\\begin{pmatrix} a & b \\end{pmatrix}", "a b c d"] {
+            assert!(!prose(f), "{f:?} is a formula");
+        }
     }
 
     #[test]

@@ -313,8 +313,15 @@ fn motion_ms(cx: &App) -> u64 {
 /// What the answer view shows: citations as links, math in the forms it typesets (while the
 /// answer streams, a display still being written waits for its end; a formula folio-math
 /// can't read shows as written)
+/// An answer as the view shows it: math in its forms, then citations as links (never inside a
+/// formula)
 fn display(md: &str, pages: usize, streaming: bool) -> String {
-    math::render_checked(&cite::link_within(md, pages), streaming, &crate::texmath::readable)
+    cite::link_within(&math::render_checked(md, streaming, &crate::texmath::readable), pages)
+}
+
+/// The answer's citation links, as `display` makes them
+fn linked(md: &str, pages: usize) -> String {
+    cite::link_within(&math::render(md, false), pages)
 }
 
 fn take_chars(s: &str, n: usize, from_end: bool) -> String {
@@ -1662,7 +1669,7 @@ impl FolioApp {
         let last = p.turns.last();
         let cites: Vec<String> = last
             .map(|t| {
-                let l = cite::link_within(&t.turn.answer, self.viewer.as_ref().map_or(usize::MAX, |v| v.pages));
+                let l = linked(&t.turn.answer, self.viewer.as_ref().map_or(usize::MAX, |v| v.pages));
                 l.match_indices("folio://page/").map(|(i, _)| l[i..].split(')').next().unwrap_or("").to_string()).collect()
             })
             .unwrap_or_default();
@@ -1797,7 +1804,7 @@ impl FolioApp {
     /// The first citation link in the last answer (dev steps follow it)
     pub fn first_citation(&self, n: usize) -> Option<String> {
         let t = self.ai.panel.turns.last()?;
-        let l = cite::link_within(&t.turn.answer, self.viewer.as_ref().map_or(usize::MAX, |v| v.pages));
+        let l = linked(&t.turn.answer, self.viewer.as_ref().map_or(usize::MAX, |v| v.pages));
         l.match_indices("folio://page/").nth(n).map(|(i, _)| l[i..].split(')').next().unwrap_or("").to_string())
     }
 

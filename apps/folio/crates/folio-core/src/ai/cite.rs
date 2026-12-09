@@ -162,7 +162,11 @@ pub fn link(md: &str) -> String {
     link_within(md, usize::MAX)
 }
 
-/// [`link`], for a document of `pages` pages: a citation of a page past its end isn't a link
+/// [`link`], for a document of `pages` pages: a citation of a page past its end isn't a link.
+///
+/// It runs on an answer whose math is already in the view's forms (`math::render`): `$…$` and
+/// `$$` blocks are left alone, so a citation never becomes a link inside a formula (VERIFY-CLEAN3
+/// L-1: Folio's own `folio://` address showed in one), and `\$` and `\[` are text.
 pub fn link_within(md: &str, pages: usize) -> String {
     let mut out = String::with_capacity(md.len() + 64);
     let mut fence: Option<&str> = None;
@@ -170,13 +174,18 @@ pub fn link_within(md: &str, pages: usize) -> String {
         let t = line.trim_start();
         if let Some(f) = fence {
             out.push_str(line);
-            if t.starts_with(f) {
+            if t.trim_end() == f || (f != "$$" && t.starts_with(f)) {
                 fence = None;
             }
             continue;
         }
         if t.starts_with("```") || t.starts_with("~~~") {
             fence = Some(&t[..3]);
+            out.push_str(line);
+            continue;
+        }
+        if t.trim_end() == "$$" {
+            fence = Some("$$");
             out.push_str(line);
             continue;
         }
@@ -189,11 +198,20 @@ fn link_line(line: &str, pages: usize, out: &mut String) {
     let mut i = 0;
     let mut code = false;
     let b = line.as_bytes();
+    let mut math = false;
     while i < line.len() {
         let c = b[i];
-        if c == b'`' {
+        if c == b'`' && !math {
             code = !code;
-        } else if !code && (c == b'[' || c == b'(') {
+        } else if c == b'\\' && !code {
+            // An escape: the next character is text ("\$", "\[")
+            let next = line[i + 1..].chars().next().map_or(0, char::len_utf8);
+            out.push_str(&line[i..i + 1 + next]);
+            i += 1 + next;
+            continue;
+        } else if c == b'$' && !code {
+            math = !math;
+        } else if !code && !math && (c == b'[' || c == b'(') {
             let close = if c == b'[' { ']' } else { ')' };
             let prev = line[..i].chars().next_back();
             if let Some(f) = (prev != Some('!') && prev != Some(']')).then(|| scan(&line[i + 1..], close)).flatten() {
@@ -226,6 +244,16 @@ fn link_line(line: &str, pages: usize, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After math is in the view's forms, a citation inside a formula stays as written, and an
+    /// escaped bracket is text (VERIFY-CLEAN3 L-1, L-3)
+    #[test]
+    fn citations_inside_math_or_escapes_stay_as_written() {
+        assert_eq!(link("$x [p. 5]$ and [p. 5]"), "$x [p. 5]$ and [p.\u{a0}5](folio://page/5)");
+        assert_eq!(link("$$\nx [p. 5]\n$$\n\nthen [p. 5]"), "$$\nx [p. 5]\n$$\n\nthen [p.\u{a0}5](folio://page/5)");
+        assert_eq!(link("costs \\$5 [p. 5] and \\$6"), "costs \\$5 [p.\u{a0}5](folio://page/5) and \\$6");
+        assert_eq!(link("\\[p. 5\\]"), "\\[p. 5\\]");
+    }
 
     #[test]
     fn the_usual_ways_of_citing_become_links() {
