@@ -752,6 +752,7 @@ impl FolioApp {
                             let max = s.max_offset().y;
                             s.set_offset(gpui_kit::point(gpui_kit::px(0.), -max * f.clamp(0., 1.)));
                             this.ai.panel.follow = f >= 1.;
+                            this.redraw_thread(cx);
                             cx.notify();
                         })
                     }

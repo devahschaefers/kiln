@@ -1960,6 +1960,14 @@ impl FolioApp {
             .into_any_element()
     }
 
+    /// Draw the thread again (it's a cached view: a change it can't see, such as its scroll set
+    /// from outside, shows only then)
+    pub fn redraw_thread(&self, cx: &mut Context<Self>) {
+        if let Some(t) = &self.ai.thread {
+            t.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     /// What decides how the thread looks, besides the answers' text (their views tell
     /// `AskThread` themselves)
     fn thread_sig(&self) -> u64 {
