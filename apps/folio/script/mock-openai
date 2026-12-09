@@ -15,7 +15,8 @@ What the question contains picks the scenario:
   #stall half an answer, then silence for two minutes (a model thinking) ·
   #keepalive half an answer, then only keep-alive comments, one a second ·
   #think no words at all, only keep-alives · #math an answer full of TeX (inline, displays,
-  matrices, a price, a broken formula) · #baseline #dollars #table #wide #hostile #unclosed #widetable answers that test the
+  matrices, a price, a broken formula) · #baseline #dollars #table #wide #hostile #unclosed #widetable #rich #words #formulas
+  #verify5 #copymath #mixedtables answers that test the
   answer view (SAMPLES) · anything else: an answer citing the selection's page
 
 It is also a stand-in for ChatGPT's sign-in (Sign in with ChatGPT for open-source apps, as
@@ -63,6 +64,7 @@ import hashlib
 import random as _random
 import secrets
 import urllib.parse
+from pathlib import Path
 import json
 import re
 import select
@@ -266,6 +268,46 @@ def _formulas():
 
 
 SAMPLES["formulas"] = _formulas()
+# VERIFY-CLEAN5: the verifier's own formula corpus (M-1, L-3, N-6), read from folio-core's tests
+SAMPLES["verify5"] = (Path(__file__).resolve().parent.parent / "crates/folio-core/src/ai/corpus/verify5.md").read_text()
+SAMPLES.update({
+    # VERIFY-CLEAN5 M-2, N-7: what a selection holding a matrix, an aligned block, cases, a link and
+    # a line break copies as
+    "copymath": r"""The fit [p. {page}]:
+
+> Quoted: the matrix $\begin{pmatrix} a & b \\ c & d \end{pmatrix}$ is diagonal.
+
+$$
+\begin{aligned} x &= 1 \\ y &= 2 \end{aligned}
+$$
+
+$$
+f(x) = \begin{cases} x^2 & \text{if } x \ge 0 \\ -x & \text{otherwise} \end{cases}
+$$
+
+See [the paper](https://example.com/planck) for more,<br>and $N_{eff}$ too.
+
+Done.""",
+    # VERIFY-CLEAN5 N-5, N-8: a table of sentences beside a wide table of short values, and a table
+    # whose delimiter row has a cell more than its header
+    "mixedtables": r"""Two tables [p. {page}]:
+
+| Step | What happens |
+|---|---|
+| 1 | The maps are cleaned of systematics with the SRoll algorithm, which fits every detector at once. |
+| 2 | The likelihood is built<br>from the cleaned maps and their noise. |
+
+| Parameter | Planck 2018 | Planck 2015 | Shift in units of sigma | Most constraining data combination |
+|---|---|---|---|---|
+| $H_0$ | 67.4 | 67.8 | 0.4 | TT,TE,EE+lowE+lensing |
+| $\sigma_8$ | 0.811 | 0.815 | 0.3 | TT,TE,EE+lowE |
+
+| Term | Value |
+|---|---|---|
+| $n_s$ | 0.965 | 0.004 |
+
+Done.""",
+})
 
 SLOW = "\n\n".join(
     " ".join(f"Sentence {i} of a long answer, streamed slowly so the panel can be measured while it grows [p. {{page}}]." for i in range(j, j + 4))

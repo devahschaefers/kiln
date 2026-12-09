@@ -3,7 +3,7 @@
 # the repo small. Each render starts with a fresh home (and so an empty store). Stops the
 # display at the end.
 #
-#   script/shots [m1|m2|m3|m4|signin|clean|clean2|clean3|clean4|clean5] [out dir]       default m1, docs/shots/<set>
+#   script/shots [m1|m2|m3|m4|signin|clean|clean2|clean3|clean4|clean5|clean6] [out dir]       default m1, docs/shots/<set>
 #   ONLY=scan,zoomed-tiles script/shots m1  just those
 #   PNG8=1 script/shots looks docs/shots/m5   256-colour PNGs (M5's sets: looks, then modes)
 set -euo pipefail
@@ -374,6 +374,40 @@ case $SET in
         # Settings with a key and no ChatGPT sign-in; the welcome
         shot d-settings-key "$p5,$key,wait:800" "${P[@]}"
         RENDER_SETTLE_MS=6000 shot d-welcome "$p5,$in,wait:800" "${P[@]}" ;;
+    clean6)
+        # VERIFY-CLEAN5's findings, one screen each: run with RENDER_BIN=<the build before> into
+        # docs/shots/clean6/before, and without into docs/shots/clean6/after
+        MOCKS=()
+        trap 'kill "${MOCKS[@]}" 2>/dev/null || true; rm -rf "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        mock() { # mock <name> [args]: sets BASE_<name>
+            python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-$1" "${@:2}" 2>/dev/null &
+            MOCKS+=($!)
+            for _ in $(seq 100); do [[ -s $OUT/.mock-$1 ]] && break; sleep 0.05; done
+            printf -v "BASE_$1" 'FOLIO_OPENAI_BASE=http://127.0.0.1:%s/v1' "$(cat "$OUT/.mock-$1")"
+        }
+        mock plain
+        key="aikey:sk-mock-shots-000000000000000000"
+        sel="seltext:5:Before summarizing:compared to 2015."
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        ask="$p5,$key,closesettings,$sel,ask"
+        P=("$BASE_plain")
+        # M-1, L-3, N-4, N-6: the verifier's own corpus, top to bottom (italic products, worded
+        # formulas, prose and prices at the end)
+        for at in 0 0.25 0.5 0.75 1; do
+            RENDER_SETTLE_MS=5000 shot "m1-corpus-${at/./}" "$ask,askq:Mine #verify5,askwait,wait:1500,askscroll:$at,wait:800" "${P[@]}" FOLIO_SIZE=1000x1400
+        done
+        # M-2, N-7: a matrix, aligned, cases, a link and a line break (what check-copy copies)
+        RENDER_SETTLE_MS=4000 shot m2-copymath "$ask,askq:Copy #copymath,askwait,wait:1500" "${P[@]}"
+        # L-1: Ask open with no provider, in a narrow window, after the sidebar button
+        shot l1-narrow-title "$p5,$sel,ask,wait:500,sidebarbutton,wait:800" "${P[@]}" FOLIO_SIZE=600x700
+        # N-1: the View menu's layouts and keys; N-2: the notice for Two Pages with Cover
+        shot n1-view-menu "$p5,viewmenu,wait:400"
+        shot n2-cover-notice "$p5,spread:cover,wait:250"
+        # N-3: the passage's quote and its ×, under the panel's header
+        shot n3-passage "$ask,wait:800" "${P[@]}"
+        # N-5, N-8: a table of sentences beside a wide table of short values; a table whose
+        # delimiter row has a cell too many
+        RENDER_SETTLE_MS=4000 shot n5-n8-tables "$ask,askq:Tables #mixedtables,askwait,wait:1500" "${P[@]}" ;;
     clean5)
         # VERIFY-CLEAN4's findings, one screen each: run with RENDER_BIN=<the build before> into
         # docs/shots/clean5/before, and without into docs/shots/clean5/after

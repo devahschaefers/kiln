@@ -170,9 +170,9 @@ pub struct Panel {
     running: Option<Arc<AtomicBool>>,
     /// Bumped by a new thread, so a stale thread's updates are dropped
     gen: u64,
-    scroll: ScrollHandle,
+    pub scroll: ScrollHandle,
     /// Keep the newest words in view (until the reader scrolls up)
-    follow: bool,
+    pub follow: bool,
     /// Its width (points, unzoomed; dragged at its left edge, remembered)
     pub w: f32,
     /// The width it has now: `w`, or less when the window is narrow (`fit_columns`)

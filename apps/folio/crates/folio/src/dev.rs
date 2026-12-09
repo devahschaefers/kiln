@@ -64,7 +64,8 @@
 //! - `ask`                  ask about the selection (as ⌘↩); `askq:<question>` type a question
 //!   in the panel and send it (no commas: they split steps); `askfocus` put the keyboard in the
 //!   Ask field (as a click; then `xtype` a question and `xkey:Return`, as a reader does);
-//!   `askstop` (writes when, `kind: "askstop"`), `asknew`, `askclose`
+//!   `askstop` (writes when, `kind: "askstop"`), `asknew`, `askclose`; `askscroll:<f>` scroll the
+//!   thread that far down (0..1); `askwidth:<pt>` the panel's width
 //! - `askwait[:<s>]`        wait for the answer to finish, then write the thread's state
 //!   (`kind: "ask"`); `askstream[:<s>]` wait for its first words; `askstate` write it now;
 //!   `retrystate` write Try Again as last painted (`kind: "retry"`: label, window px);
@@ -742,6 +743,25 @@ impl FolioApp {
                             i.update(cx, |s, cx| s.focus(window, cx));
                         }
                     }),
+                    // Scroll the thread that far down (0 the top, 1 the end), as the wheel would
+                    "askscroll" => {
+                        let f: f32 = arg.parse().unwrap_or(1.);
+                        this.update(cx, |this, cx| {
+                            let s = &this.ai.panel.scroll;
+                            let max = s.max_offset().y;
+                            s.set_offset(gpui_kit::point(gpui_kit::px(0.), -max * f.clamp(0., 1.)));
+                            this.ai.panel.follow = f >= 1.;
+                            cx.notify();
+                        })
+                    }
+                    // The Ask panel this wide (pt), as its edge dragged there
+                    "askwidth" => {
+                        let w: f32 = arg.parse().unwrap_or(380.);
+                        this.update(cx, |this, cx| {
+                            this.ai.panel.w = w;
+                            cx.notify();
+                        })
+                    }
                     "asknew" => this.update_in(cx, |this, window, cx| this.ask_new_thread(window, cx)),
                     "askclose" => this.update_in(cx, |this, window, cx| this.close_ask(window, cx)),
                     "askstate" => this.update(cx, |this, _| bench_line(this.ask_state_line())),
