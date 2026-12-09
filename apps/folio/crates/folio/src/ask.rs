@@ -2067,7 +2067,8 @@ mod fit_tests {
     /// interface), a side panel asked for shows at its least (VERIFY-CLEAN4 N-2)
     #[test]
     fn the_least_window_holds_either_panel() {
-        assert!(super::WINDOW_MIN.0 >= crate::panels::PANEL_MIN + DOC_FLOOR && super::WINDOW_MIN.0 >= ASK_FLOOR + DOC_FLOOR);
+        const { assert!(super::WINDOW_MIN.0 >= crate::panels::PANEL_MIN + DOC_FLOOR) };
+        const { assert!(super::WINDOW_MIN.0 >= ASK_FLOOR + DOC_FLOOR) };
         for w in [400., 380., 320.] {
             assert_eq!(fit_columns(w, 232., 0., false), (crate::panels::PANEL_MIN, 0.), "{w}");
             assert_eq!(fit_columns(w, 232., 384., true), (crate::panels::PANEL_MIN, 0.), "{w}");

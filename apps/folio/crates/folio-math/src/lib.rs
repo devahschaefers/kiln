@@ -11,6 +11,7 @@
 use ratex_layout::{layout, to_display_list, validate_layout, LayoutOptions};
 use ratex_svg::{render_to_svg, SvgOptions};
 use ratex_types::math_style::MathStyle;
+use std::borrow::Cow;
 
 /// SVG user units per em
 const EM: f64 = 64.0;
@@ -30,7 +31,8 @@ pub struct Formula {
 /// Whether `tex` can be typeset: it parses and lays out (no picture is made, so this is cheap
 /// enough to ask of every formula as an answer streams). One that can't shows as its source.
 pub fn readable(tex: &str, display: bool) -> bool {
-    let tex = tex.trim();
+    let tex = upright(tex.trim());
+    let tex = tex.as_ref();
     if tex.is_empty() || tex.len() > MAX_LEN {
         return false;
     }
@@ -47,7 +49,8 @@ pub fn readable(tex: &str, display: bool) -> bool {
 /// as in a sentence) or a display (centred on its own line, large operators and fractions full
 /// size). An error says why it couldn't be read; the caller then shows the source.
 pub fn render(tex: &str, display: bool) -> Result<Formula, String> {
-    let tex = tex.trim();
+    let tex = upright(tex.trim());
+    let tex = tex.as_ref();
     if tex.is_empty() {
         return Err("an empty formula".into());
     }
@@ -73,9 +76,120 @@ pub fn render(tex: &str, display: bool) -> Result<Formula, String> {
     Ok(Formula { svg, width: laid.width as f32, height: laid.height as f32, depth: laid.depth.max(0.) as f32 })
 }
 
+/// `tex` with its words set upright, as papers set a named function or quantity
+/// (`\mathrm{Attention}(Q, K, V) = \mathrm{softmax}(…)`, `d_{\mathrm{model}}`): a run of three
+/// letters or more outside any command, which TeX would set as a product of italic letters
+/// (VERIFY-CLEAN4 M-1: models write `softmax(z)`, `Precision = …`). Shorter runs stay
+/// variables (`QK`, `TP`, `dx`); what a command takes as text or a name (`\text{…}`,
+/// `\operatorname{…}`, `\begin{array}{lll}`) is left as it is.
+pub fn upright(tex: &str) -> Cow<'_, str> {
+    // Commands whose braced argument is text or a name, not mathematics
+    const NAMED: &[&str] = &[
+        "text", "textrm", "textit", "textbf", "textsf", "texttt", "textnormal", "mathrm", "mathit", "mathbf", "mathsf", "mathtt", "mathcal", "mathbb",
+        "mathfrak", "mathscr", "mathnormal", "boldsymbol", "operatorname", "begin", "end", "mbox", "hbox", "color", "textcolor", "label", "tag", "hspace",
+        "vspace", "href", "url", "unit", "mathop",
+    ];
+    let b = tex.as_bytes();
+    let skip_group = |mut i: usize| -> usize {
+        let mut depth = 0;
+        while i < b.len() {
+            match b[i] {
+                b'\\' => i += 1,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        b.len()
+    };
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => {
+                i += 1;
+                let name = i;
+                while i < b.len() && b[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                if i == name {
+                    // An escaped character (\{, \, …): past it
+                    i += 1;
+                    continue;
+                }
+                if NAMED.contains(&&tex[name..i]) {
+                    if b.get(i) == Some(&b'*') {
+                        i += 1;
+                    }
+                    // Its argument (two for \textcolor and \href; an environment's spec too)
+                    let groups = match &tex[name..i] {
+                        "textcolor" | "href" => 2,
+                        "begin" => usize::MAX,
+                        _ => 1,
+                    };
+                    let mut n = 0;
+                    while n < groups && b.get(i) == Some(&b'{') {
+                        i = skip_group(i);
+                        n += 1;
+                    }
+                }
+            }
+            c if c.is_ascii_alphabetic() => {
+                let start = i;
+                while i < b.len() && b[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                if i - start >= 3 {
+                    out.push_str(&tex[copied..start]);
+                    out.push_str("\\mathrm{");
+                    out.push_str(&tex[start..i]);
+                    out.push('}');
+                    copied = i;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    if copied == 0 {
+        return Cow::Borrowed(tex);
+    }
+    out.push_str(&tex[copied..]);
+    Cow::Owned(out)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::render;
+    use super::{render, upright};
+
+    /// VERIFY-CLEAN4 M-1: words upright, as papers set them; variables and text as they are
+    #[test]
+    fn words_are_set_upright() {
+        let cases = [
+            (r"Attention(Q, K, V) = softmax\left(\frac{QK^T}{\sqrt{d_k}}\right) V", r"\mathrm{Attention}(Q, K, V) = \mathrm{softmax}\left(\frac{QK^T}{\sqrt{d_k}}\right) V"),
+            (r"Precision = \frac{TP}{TP + FP}", r"\mathrm{Precision} = \frac{TP}{TP + FP}"),
+            (r"PE_{(pos, 2i)} = \sin(pos / 10000^{2i/d_{model}})", r"PE_{(\mathrm{pos}, 2i)} = \sin(\mathrm{pos} / 10000^{2i/d_{\mathrm{model}}})"),
+            (r"\text{if } x > 0 \text{ otherwise}", r"\text{if } x > 0 \text{ otherwise}"),
+            (r"\operatorname*{arg\,max}_\theta \mathrm{Loss}", r"\operatorname*{arg\,max}_\theta \mathrm{Loss}"),
+            (r"\begin{array}{lll} a & b & c \end{array}", r"\begin{array}{lll} a & b & c \end{array}"),
+            (r"\textcolor{red}{word} + abc", r"\textcolor{red}{word} + \mathrm{abc}"),
+            (r"E = mc^2, \; dx\,dy, \; \alpha\beta", r"E = mc^2, \; dx\,dy, \; \alpha\beta"),
+            (r"σ₈ + abc", r"σ₈ + \mathrm{abc}"),
+        ];
+        for (tex, want) in cases {
+            assert_eq!(upright(tex), want, "{tex}");
+        }
+        // It draws as the paper's own form does
+        let a = render(r"Attention(Q, K, V) = softmax(z)", true).unwrap();
+        let b = render(r"\mathrm{Attention}(Q, K, V) = \mathrm{softmax}(z)", true).unwrap();
+        assert_eq!(a, b);
+    }
 
     /// Formulas a model writes about papers like the corpus's, from plain to awkward
     pub const CORPUS: &[(&str, bool)] = &[
