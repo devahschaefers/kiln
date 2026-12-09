@@ -85,8 +85,10 @@ pub fn render_checked(md: &str, streaming: bool, readable: Readable<'_>) -> Stri
                 j += 1;
             }
             match end {
-                // Prose between stray dollars, not a formula (VERIFY-CLEAN3 L-1): text, as written
+                // Prose between stray dollars, not a formula (VERIFY-CLEAN3 L-1), or a price after
+                // the second pair: text, as written
                 _ if prose(&body) => not_open = i,
+                Some(e) if open == "$$" && price(&lines[j][e + 2..]) => not_open = i,
                 Some(e) => {
                     body.push_str(&lines[j][..e]);
                     let rest = &lines[j][e + close.len()..];
@@ -255,11 +257,12 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
             let open = if display { 2 } else { 1 };
             let rest = &line[i + open..];
             let close = if display { rest.find("$$") } else { find_inline_close(rest) };
-            // "$$ twice $$" in a sentence is prose, not a display (VERIFY-CLEAN3 L-1)
-            let close = close.filter(|&e| !(display && prose(&rest[..e])));
+            // "$$ twice $$" in a sentence is prose, not a display (VERIFY-CLEAN3 L-1); nor is
+            // "from $$20 to $$30", whose second pair is a price (VERIFY-CLEAN5 N-6)
+            let close = close.filter(|&e| !(display && (prose(&rest[..e]) || price(&rest[e + 2..]))));
             // A display that never closes on this line (the answer stopped inside it): as
             // written, not eaten by Markdown (VERIFY-CLEAN3 L-2)
-            if display && close.is_none() && !rest.trim().is_empty() && !prose(rest) && !rest.contains('$') {
+            if display && close.is_none() && !rest.trim().is_empty() && !prose(rest) && !rest.contains('$') && !price(rest) {
                 source(line[i..].trim_end_matches(['\r', '\n']), out);
                 out.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
                 return;
@@ -285,7 +288,7 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
                 }
             }
             // Not math: a price, or a lone dollar
-            out.push_str(if display { "\\$\\$" } else { "\\$" });
+            out.push_str(if display { DOLLARS } else { "\\$" });
             i += open;
             continue;
         }
@@ -299,29 +302,54 @@ fn inline_line(line: &str, out: &mut String, readable: Readable<'_>) {
 /// (VERIFY-CLEAN3 L-1, VERIFY-CLEAN4 M-1). Words are no sign of prose on their own: models name
 /// variables with them ("Attention(Q, K, V) = softmax(…)", "Precision = TP / (TP + FP)"). What
 /// gives prose away is words set apart by blanks, as a writer separates them: TeX ignores those
-/// blanks, so "width times height" would set as one run of italic letters, and no formula is
-/// written that way. Two such pairs of words (two letters or more, one of them three) are
-/// prose; so is one, or a lone word of three letters, with no TeX in sight ("$$ twice $$").
-/// Commands, their arguments and scripts are skipped (`\text{for all } x`). Whether a formula
-/// can be typeset at all is `readable`'s to say; this only keeps sentences out of it.
+/// blanks, so "width times height" would set as one run of italic letters. Two such pairs of words
+/// (two letters or more, one of them three) are prose; so is one, or a lone word of three letters,
+/// with no TeX in sight ("$$ twice $$").
+///
+/// A phrase that an operator stands beside is a quantity's name, not a sentence, when its words
+/// are capitalised ("Net Income = Revenue − Total Expenses") or the formula is plainly TeX
+/// ("tokens per second = \frac{…}{…}"), and its pairs don't count (VERIFY-CLEAN5 L-3);
+/// "Area = width times height" is still prose. Commands, their arguments and scripts are skipped
+/// (`\text{for all } x`). Whether a formula can be typeset at all is `readable`'s to say; this
+/// only keeps sentences out of it.
 fn prose(body: &str) -> bool {
     let c: Vec<char> = body.chars().collect();
     let tex = body.contains(['\\', '^', '_', '=', '{', '}', '+', '*', '/', '<', '>', '|', '(', ')', '[', ']']);
+    let strong = body.contains(['\\', '^', '_', '{']);
+    let operator = |ch: char| matches!(ch, '=' | '+' | '-' | '*' | '/' | '<' | '>' | '\\' | '−' | '×' | '·' | '≤' | '≥' | '≈');
+    /// The words since the last thing that isn't a blank or a sentence's punctuation
+    #[derive(Default)]
+    struct Phrase {
+        pairs: usize,
+        capitalised: bool,
+        after_operator: bool,
+    }
     let mut pairs = 0;
     let mut longest = 0;
     let mut run = 0;
+    let mut capital = false;
     // The word before, while only blanks and a comma or stop follow it
     let mut last: Option<usize> = None;
-    let mut end_word = |run: &mut usize, last: &mut Option<usize>| {
+    let mut phrase = Phrase { capitalised: true, ..Default::default() };
+    let mut end_word = |run: &mut usize, last: &mut Option<usize>, phrase: &mut Phrase, capital: bool| {
         if *run == 0 {
             return;
         }
         if last.is_some_and(|p| p >= 2 && *run >= 2 && p.max(*run) >= 3) {
-            pairs += 1;
+            phrase.pairs += 1;
         }
+        phrase.capitalised &= capital;
         longest = longest.max(*run);
         *last = Some(*run);
         *run = 0;
+    };
+    // The phrase ends at `next` (None: the body's end); a new one starts
+    let mut end_phrase = |phrase: &mut Phrase, next: Option<char>| {
+        let named = phrase.after_operator || next.is_some_and(operator);
+        if !(named && (phrase.capitalised || strong)) {
+            pairs += phrase.pairs;
+        }
+        *phrase = Phrase { capitalised: true, after_operator: next.is_some_and(operator), ..Default::default() };
     };
     // Past a brace group starting at `i` (balanced), or just `i`'s character
     let skip_group = |i: usize| -> usize {
@@ -349,7 +377,8 @@ fn prose(body: &str) -> bool {
     while i < c.len() {
         match c[i] {
             '\\' => {
-                end_word(&mut run, &mut last);
+                end_word(&mut run, &mut last, &mut phrase, capital);
+                end_phrase(&mut phrase, Some('\\'));
                 last = None;
                 i += 1;
                 while i < c.len() && c[i].is_ascii_alphabetic() {
@@ -361,7 +390,8 @@ fn prose(body: &str) -> bool {
                 }
             }
             '^' | '_' => {
-                end_word(&mut run, &mut last);
+                end_word(&mut run, &mut last, &mut phrase, capital);
+                end_phrase(&mut phrase, Some(c[i]));
                 last = None;
                 i += 1;
                 // A command as the script is skipped as a command
@@ -370,20 +400,35 @@ fn prose(body: &str) -> bool {
                 }
             }
             ch if ch.is_alphabetic() => {
+                if run == 0 {
+                    capital = ch.is_uppercase();
+                }
                 run += 1;
                 i += 1;
             }
             ch => {
-                end_word(&mut run, &mut last);
+                end_word(&mut run, &mut last, &mut phrase, capital);
                 if !(ch.is_whitespace() || matches!(ch, ',' | '.' | ';' | ':' | '!' | '?' | '\'')) {
+                    end_phrase(&mut phrase, Some(ch));
                     last = None;
                 }
                 i += 1;
             }
         }
     }
-    end_word(&mut run, &mut last);
+    end_word(&mut run, &mut last, &mut phrase, capital);
+    end_phrase(&mut phrase, None);
     pairs >= 2 || (!tex && (pairs == 1 || longest >= 3))
+}
+
+/// Two dollars that aren't a display, as text: escaped, and joined so a line never breaks between
+/// them (U+2060 WORD JOINER; Unicode's line breaking allows a break between two `$`, VERIFY-CLEAN5
+/// N-6). Copying drops the joiner
+pub const DOLLARS: &str = "\\$\u{2060}\\$";
+
+/// Whether what follows a `$` is a price's figure, so the `$` can't close a formula (Pandoc's rule)
+fn price(after: &str) -> bool {
+    after.starts_with(|c: char| c.is_ascii_digit())
 }
 
 /// The stop or comma that ends the sentence a display closes ("…\] ." and nothing after it on
@@ -647,7 +692,7 @@ mod tests {
     #[test]
     fn stray_dollars_never_swallow_the_answer() {
         let md = "One: adjacent $x$$y$ here.\n\nTwo: a cite after it [p. 5](folio://page/5).\n\nThree: a price of $5, and $x$ after it.\n\nFour: an unclosed \\[ bracket and \\( paren in prose.\n\nFive: a lone $$ in prose, then a cite [p. 5](folio://page/5).";
-        let want = "One: adjacent $x y$ here.\n\nTwo: a cite after it [p. 5](folio://page/5).\n\nThree: a price of \\$5, and $x$ after it.\n\nFour: an unclosed \\[ bracket and \\( paren in prose.\n\nFive: a lone \\$\\$ in prose, then a cite [p. 5](folio://page/5).";
+        let want = "One: adjacent $x y$ here.\n\nTwo: a cite after it [p. 5](folio://page/5).\n\nThree: a price of \\$5, and $x$ after it.\n\nFour: an unclosed \\[ bracket and \\( paren in prose.\n\nFive: a lone \\$\u{2060}\\$ in prose, then a cite [p. 5](folio://page/5).";
         assert_eq!(render(md, false), want);
         // The same, at every point while it streams: what is shown is always the start of the
         // whole, never more held back than the line still arriving
@@ -658,11 +703,11 @@ mod tests {
             assert!(part.starts_with(&shown), "at {n}: {part:?} lost {shown:?}");
         }
         // A lone $$ at the start of a line, a paragraph before any end: text, and the rest too
-        assert_eq!(render("$$\nnot math\n\nTwo [p. 5](folio://page/5).", false), "\\$\\$\nnot math\n\nTwo [p. 5](folio://page/5).");
-        assert_eq!(render("$$\nnot math\n\nTwo", true), "\\$\\$\nnot math\n\nTwo");
+        assert_eq!(render("$$\nnot math\n\nTwo [p. 5](folio://page/5).", false), "\\$\u{2060}\\$\nnot math\n\nTwo [p. 5](folio://page/5).");
+        assert_eq!(render("$$\nnot math\n\nTwo", true), "\\$\u{2060}\\$\nnot math\n\nTwo");
         // A lone $$ at the very end
-        assert_eq!(render("Ends with $$", false), "Ends with \\$\\$");
-        assert_eq!(render("Ends with\n$$", false), "Ends with\n\\$\\$");
+        assert_eq!(render("Ends with $$", false), "Ends with \\$\u{2060}\\$");
+        assert_eq!(render("Ends with\n$$", false), "Ends with\n\\$\u{2060}\\$");
         // An unclosed \[ at a line's start, then prose: the formula as written, the prose as it was
         assert_eq!(render("\\[ x\n\nprose [p. 2](folio://page/2)", false), "`\\[ x`\n\nprose [p. 2](folio://page/2)");
         // A real display, closed, still works after all that
@@ -694,11 +739,11 @@ mod tests {
     #[test]
     fn what_isnt_a_formula_stays_as_written() {
         // L-1: "$$ twice $$" in a sentence, and a paragraph that starts with $$ and ends at a price
-        assert_eq!(render("Two: $$ twice $$ on one line, then a cite [p. 5].", false), "Two: \\$\\$ twice \\$\\$ on one line, then a cite [p. 5].");
+        assert_eq!(render("Two: $$ twice $$ on one line, then a cite [p. 5].", false), "Two: \\$\u{2060}\\$ twice \\$\u{2060}\\$ on one line, then a cite [p. 5].");
         let md = "$$ starts this line in prose,\nthen a second line with a cite [p. 5],\nand a price of $$10 to close it.";
-        assert_eq!(render(md, false), "\\$\\$ starts this line in prose,\nthen a second line with a cite [p. 5],\nand a price of \\$\\$10 to close it.");
+        assert_eq!(render(md, false), "\\$\u{2060}\\$ starts this line in prose,\nthen a second line with a cite [p. 5],\nand a price of \\$\u{2060}\\$10 to close it.");
         // While it streams, prose after a $$ line isn't held back (VERIFY-CLEAN3 N-2)
-        assert_eq!(render("$$ starts this line in prose,\nthen more", true), "\\$\\$ starts this line in prose,\nthen more");
+        assert_eq!(render("$$ starts this line in prose,\nthen more", true), "\\$\u{2060}\\$ starts this line in prose,\nthen more");
         // L-2: never closed, the TeX is kept whole: no emphasis taken from its stars, no
         // escapes eaten
         let md = "$$\nS = \\sum_i a_i b_i + \\frac{x^*}{y^*} \\cdot w_k\n\nNext paragraph [p. 5].";
@@ -768,6 +813,34 @@ mod tests {
             render(md, false),
             "$$\nAttention(Q, K, V) = softmax\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right) V\n$$\n\n\n$$\nPrecision = \\frac{TP}{TP + FP}, \\quad Recall = \\frac{TP}{TP + FN}\n$$\n\n\nThe loss \n\n$$\nLoss = CrossEntropy(y, \\hat{y})\n$$\n\nis minimised."
         );
+    }
+
+    /// VERIFY-CLEAN5's own corpus: an answer of 22 displays from papers, inline formulas, italic
+    /// products, worded formulas (L-3), and prose and prices that must stay text (N-6)
+    pub const VERIFY5: &str = include_str!("corpus/verify5.md");
+
+    #[test]
+    fn the_verifiers_corpus_reads_as_written() {
+        let out = render(VERIFY5, false);
+        assert_eq!(out.matches("$$\n").count(), 2 * 22, "{out}");
+        // Each worded formula is one display (L-3)
+        for f in ["Net Income = Revenue - Total Expenses", "tokens per second = \\frac{batch \\cdot seq}{time}", "Learning Rate = 3 \\times 10^{-4}"] {
+            assert!(out.contains(&format!("$$\n{f}\n$$")), "{f}: {out}");
+        }
+        // Prose and prices stay text, the two dollars kept together (N-6)
+        let last = out.lines().find(|l| l.starts_with("Prose and prices")).unwrap();
+        assert_eq!(
+            last,
+            "Prose and prices stay text: a sentence between stray dollars, \\$\u{2060}\\$ like this one, which is not a formula \\$\u{2060}\\$, and prices: \\$5 and \\$10, \\$5M to \\$10M, \\$3.50, \\$4.25 and \\$10, three dollars \\$\u{2060}\\$\\$ alone, and From \\$\u{2060}\\$20 to \\$\u{2060}\\$30."
+        );
+        assert_eq!(render("From $$20 to $$30.", false), "From \\$\u{2060}\\$20 to \\$\u{2060}\\$30.");
+        assert_eq!(render("$$20 to\n$$30 more", false), "\\$\u{2060}\\$20 to\n\\$\u{2060}\\$30 more");
+        // A display that starts with a figure is still one
+        assert_eq!(render("$$2^n$$", false), "$$\n2^n\n$$\n\n");
+        // L-3: "Area = width times height" is still prose; a named quantity isn't
+        assert!(prose("Area = width times height"));
+        assert!(!prose("Net Income = Revenue - Total Expenses"));
+        assert!(!prose("tokens per second = \\frac{batch \\cdot seq}{time}"));
     }
 
     /// VERIFY-CLEAN4 N-4: the stop after a display is drawn with it, not left on its own line

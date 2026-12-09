@@ -76,12 +76,39 @@ pub fn render(tex: &str, display: bool) -> Result<Formula, String> {
     Ok(Formula { svg, width: laid.width as f32, height: laid.height as f32, depth: laid.depth.max(0.) as f32 })
 }
 
-/// `tex` with its words set upright, as papers set a named function or quantity
-/// (`\mathrm{Attention}(Q, K, V) = \mathrm{softmax}(…)`, `d_{\mathrm{model}}`): a run of three
-/// letters or more outside any command, which TeX would set as a product of italic letters
-/// (VERIFY-CLEAN4 M-1: models write `softmax(z)`, `Precision = …`). Shorter runs stay
-/// variables (`QK`, `TP`, `dx`); what a command takes as text or a name (`\text{…}`,
-/// `\operatorname{…}`, `\begin{array}{lll}`) is left as it is.
+/// TeX's own operator names, as models write them bare (`max(0, x)`, `log p`): set as the command,
+/// so they are upright and spaced as operators, and `\max_i` takes its limits below in a display
+const TEX_OPERATORS: &[&str] = &[
+    "log", "ln", "exp", "sin", "cos", "tan", "sinh", "cosh", "tanh", "arcsin", "arccos", "arctan", "max", "min", "sup", "inf", "lim",
+    "det", "arg",
+];
+/// Functions papers set as operator names
+const FUNCTIONS: &[&str] = &[
+    "softmax", "sigmoid", "softplus", "logsumexp", "ReLU", "GELU", "SiLU", "clip", "diag", "erf", "Concat", "MultiHead", "LayerNorm",
+    "BatchNorm", "Dropout", "Attention", "CrossEntropy", "FFN", "MLP", "Var", "Cov", "Corr", "KL",
+];
+/// Names of quantities, and words, that no one writes as a product of variables, whatever their case
+const NAMES: &[&str] = &[
+    "Loss", "Precision", "Recall", "Accuracy", "IoU", "ELBO", "BIC", "AIC", "MSE", "RMSE", "MAE", "NLL", "AUC", "BLEU", "ROUGE", "PSNR",
+    "SSIM", "FID", "SNR", "otherwise", "where",
+];
+
+/// `tex` with the words in it set upright, as papers set a named function or quantity
+/// (`\mathrm{Attention}(Q, K, V) = \operatorname{softmax}(…)`; VERIFY-CLEAN4 M-1), and nothing
+/// else (VERIFY-CLEAN5 M-1). Letters side by side are a product of variables in TeX (`abc`,
+/// `pV = nRT`, `PDP^{-1}`, `dxdydz`), so a run of them is set upright only when it is very likely
+/// a word:
+/// - a name from the lists above: TeX's operators (`max` → `\max`), functions papers name
+///   (`softmax`, `ReLU`, `argmax` → `\operatorname*{arg\,max}`) and named quantities (`Loss`,
+///   `BIC`, `IoU`);
+/// - a capitalised or mixed-case word of four letters or more (`Revenue`, `CrossEntropy`);
+/// - words set apart by spaces, which TeX would run together: `Net Income`, `tokens per second`
+///   become one `\text{…}`, spaces kept (VERIFY-CLEAN5 L-3).
+///
+/// Everything else stays italic, as TeX sets it: italic is never wrong in a way a reader of
+/// physics notices, a roman product is. Sub- and superscripts are never touched (`\epsilon_{ijk}`,
+/// `e^{ikx}`, `R_{abcd}`), and neither is what a command takes as text or a name (`\text{…}`,
+/// `\operatorname{…}`, `\begin{array}{lll}`).
 pub fn upright(tex: &str) -> Cow<'_, str> {
     // Commands whose braced argument is text or a name, not mathematics
     const NAMED: &[&str] = &[
@@ -108,49 +135,89 @@ pub fn upright(tex: &str) -> Cow<'_, str> {
         }
         b.len()
     };
+    let letters = |mut i: usize| -> usize {
+        while i < b.len() && b[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        i
+    };
+    // Past a command at `i` (its backslash): a named one's text arguments too
+    let command = |mut i: usize| -> usize {
+        i += 1;
+        let name = i;
+        i = letters(i);
+        if i == name {
+            // An escaped character (\{, \, …)
+            return i + tex[i..].chars().next().map_or(0, char::len_utf8);
+        }
+        if NAMED.contains(&&tex[name..i]) {
+            if b.get(i) == Some(&b'*') {
+                i += 1;
+            }
+            // Its argument (two for \textcolor and \href; an environment's spec too)
+            let groups = match &tex[name..i] {
+                "textcolor" | "href" => 2,
+                "begin" => usize::MAX,
+                _ => 1,
+            };
+            let mut n = 0;
+            while n < groups && b.get(i) == Some(&b'{') {
+                i = skip_group(i);
+                n += 1;
+            }
+        }
+        i
+    };
     let mut out = String::new();
     let mut copied = 0;
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'\\' => {
+            b'\\' => i = command(i),
+            // A script, left as it is: a group, a command and its arguments, or one character
+            b'^' | b'_' => {
                 i += 1;
-                let name = i;
-                while i < b.len() && b[i].is_ascii_alphabetic() {
+                while b.get(i) == Some(&b' ') {
                     i += 1;
                 }
-                if i == name {
-                    // An escaped character (\{, \, …): past it
-                    i += 1;
-                    continue;
-                }
-                if NAMED.contains(&&tex[name..i]) {
-                    if b.get(i) == Some(&b'*') {
-                        i += 1;
+                match b.get(i) {
+                    Some(b'{') => i = skip_group(i),
+                    Some(b'\\') => {
+                        i = command(i);
+                        while b.get(i) == Some(&b'{') {
+                            i = skip_group(i);
+                        }
                     }
-                    // Its argument (two for \textcolor and \href; an environment's spec too)
-                    let groups = match &tex[name..i] {
-                        "textcolor" | "href" => 2,
-                        "begin" => usize::MAX,
-                        _ => 1,
-                    };
-                    let mut n = 0;
-                    while n < groups && b.get(i) == Some(&b'{') {
-                        i = skip_group(i);
-                        n += 1;
-                    }
+                    Some(_) => i += tex[i..].chars().next().map_or(1, char::len_utf8),
+                    None => {}
                 }
             }
             c if c.is_ascii_alphabetic() => {
                 let start = i;
-                while i < b.len() && b[i].is_ascii_alphabetic() {
-                    i += 1;
+                i = letters(i);
+                // Words apart by spaces: one phrase
+                let mut runs = vec![&tex[start..i]];
+                let mut end = i;
+                loop {
+                    let mut k = end;
+                    while b.get(k) == Some(&b' ') {
+                        k += 1;
+                    }
+                    if k == end || !b.get(k).is_some_and(u8::is_ascii_alphabetic) {
+                        break;
+                    }
+                    end = letters(k);
+                    runs.push(&tex[k..end]);
                 }
-                if i - start >= 3 {
+                let set = if runs.len() > 1 && phrase(&runs) {
+                    i = end;
+                    Some(format!("\\text{{{}}}", &tex[start..end]))
+                } else {
+                    word(&tex[start..i])
+                };
+                if let Some(set) = set {
                     out.push_str(&tex[copied..start]);
-                    out.push_str("\\mathrm{");
-                    out.push_str(&tex[start..i]);
-                    out.push('}');
+                    out.push_str(&set);
                     copied = i;
                 }
             }
@@ -164,6 +231,40 @@ pub fn upright(tex: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// How a run of letters outside any command is set, if not as italic variables
+fn word(w: &str) -> Option<String> {
+    if TEX_OPERATORS.contains(&w) {
+        Some(format!("\\{w}"))
+    } else if let Some(op) = w.strip_prefix("arg").filter(|op| matches!(*op, "max" | "min")) {
+        Some(format!("\\operatorname*{{arg\\,{op}}}"))
+    } else if FUNCTIONS.contains(&w) {
+        Some(format!("\\operatorname{{{w}}}"))
+    } else if NAMES.contains(&w) || capitalised(w) {
+        Some(format!("\\mathrm{{{w}}}"))
+    } else {
+        None
+    }
+}
+
+/// A capitalised or mixed-case word of four letters or more (`Revenue`, `CrossEntropy`): it starts
+/// with a capital, each capital starts a part of two small letters or more, and it has a vowel.
+/// `PDP`, `nRT`, `KE` and `Abcd` are not
+fn capitalised(w: &str) -> bool {
+    w.len() >= 4
+        && w.starts_with(|c: char| c.is_ascii_uppercase())
+        && w.contains(['a', 'e', 'i', 'o', 'u', 'y'])
+        && w.split(|c: char| c.is_ascii_uppercase()).skip(1).all(|part| part.len() >= 2)
+}
+
+/// Whether runs of letters apart by spaces are words a writer separated (`Net Income`, `tokens
+/// per second`), not variables: each of two letters or more with a vowel, one a word of four
+/// letters or more. `dx dy`, `a b c` and `ab cd` are not
+fn phrase(runs: &[&str]) -> bool {
+    let vowel = |w: &str| w.contains(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']);
+    runs.iter().all(|w| w.len() >= 2 && vowel(w))
+        && runs.iter().any(|w| capitalised(w) || (w.len() >= 4 && w.bytes().all(|c| c.is_ascii_lowercase())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{render, upright};
@@ -172,23 +273,70 @@ mod tests {
     #[test]
     fn words_are_set_upright() {
         let cases = [
-            (r"Attention(Q, K, V) = softmax\left(\frac{QK^T}{\sqrt{d_k}}\right) V", r"\mathrm{Attention}(Q, K, V) = \mathrm{softmax}\left(\frac{QK^T}{\sqrt{d_k}}\right) V"),
+            (r"Attention(Q, K, V) = softmax\left(\frac{QK^T}{\sqrt{d_k}}\right) V", r"\operatorname{Attention}(Q, K, V) = \operatorname{softmax}\left(\frac{QK^T}{\sqrt{d_k}}\right) V"),
             (r"Precision = \frac{TP}{TP + FP}", r"\mathrm{Precision} = \frac{TP}{TP + FP}"),
-            (r"PE_{(pos, 2i)} = \sin(pos / 10000^{2i/d_{model}})", r"PE_{(\mathrm{pos}, 2i)} = \sin(\mathrm{pos} / 10000^{2i/d_{\mathrm{model}}})"),
+            (r"Loss = CrossEntropy(y, \hat y)", r"\mathrm{Loss} = \operatorname{CrossEntropy}(y, \hat y)"),
+            (r"Posterior \propto Likelihood \times Prior", r"\mathrm{Posterior} \propto \mathrm{Likelihood} \times \mathrm{Prior}"),
+            (r"ReLU(x) = max(0, x)", r"\operatorname{ReLU}(x) = \max(0, x)"),
+            (r"argmax_\theta log p(x)", r"\operatorname*{arg\,max}_\theta \log p(x)"),
+            (r"\begin{cases} x & x > 0 \\ 0 & otherwise \end{cases}", r"\begin{cases} x & x > 0 \\ 0 & \mathrm{otherwise} \end{cases}"),
             (r"\text{if } x > 0 \text{ otherwise}", r"\text{if } x > 0 \text{ otherwise}"),
             (r"\operatorname*{arg\,max}_\theta \mathrm{Loss}", r"\operatorname*{arg\,max}_\theta \mathrm{Loss}"),
             (r"\begin{array}{lll} a & b & c \end{array}", r"\begin{array}{lll} a & b & c \end{array}"),
-            (r"\textcolor{red}{word} + abc", r"\textcolor{red}{word} + \mathrm{abc}"),
-            (r"E = mc^2, \; dx\,dy, \; \alpha\beta", r"E = mc^2, \; dx\,dy, \; \alpha\beta"),
-            (r"σ₈ + abc", r"σ₈ + \mathrm{abc}"),
+            (r"\textcolor{red}{word} + Word", r"\textcolor{red}{word} + \mathrm{Word}"),
+            // VERIFY-CLEAN5 L-3: words apart by spaces are one phrase, its spaces kept
+            (r"Net Income = Revenue - Total Expenses", r"\text{Net Income} = \mathrm{Revenue} - \text{Total Expenses}"),
+            (r"Learning Rate = 3 \times 10^{-4}", r"\text{Learning Rate} = 3 \times 10^{-4}"),
+            (r"tokens per second = \frac{batch \cdot seq}{time}", r"\text{tokens per second} = \frac{batch \cdot seq}{time}"),
         ];
         for (tex, want) in cases {
             assert_eq!(upright(tex), want, "{tex}");
         }
         // It draws as the paper's own form does
         let a = render(r"Attention(Q, K, V) = softmax(z)", true).unwrap();
-        let b = render(r"\mathrm{Attention}(Q, K, V) = \mathrm{softmax}(z)", true).unwrap();
+        let b = render(r"\operatorname{Attention}(Q, K, V) = \operatorname{softmax}(z)", true).unwrap();
         assert_eq!(a, b);
+    }
+
+    /// VERIFY-CLEAN5 M-1: products of variables and indices stay italic, as TeX sets them. The
+    /// verifier's fifteen, then more of the same kind
+    #[test]
+    fn variables_stay_italic() {
+        for tex in [
+            r"abc",
+            r"xyz",
+            r"ijk",
+            r"\alpha\beta\gamma",
+            r"pV = nRT",
+            r"e^{ikx}",
+            r"\epsilon_{ijk}",
+            r"A = PDP^{-1}",
+            r"\psi(x) = A e^{ikx} + B e^{-ikx}",
+            r"(\mathbf{a}\times\mathbf{b})_i = \epsilon_{ijk} a_j b_k",
+            r"R_{abcd} = -R_{bacd}, \quad \sigma_{ij} = C_{ijkl}\varepsilon_{kl}",
+            r"A = PDP^{-1} = LDL^\top, \quad V = abc, \quad dV = dxdydz",
+            r"\sum_{ijk} T_{ijk} u_i v_j w_k = \det(ABC)",
+            r"KE = \frac{1}{2} m v^2",
+            r"SE = \frac{s}{\sqrt{n}}",
+            // More: index lists, products, scripts that read as words, short runs
+            r"T^{\mu\nu} = g^{\mu\alpha} g^{\nu\beta} T_{\alpha\beta}",
+            r"\Gamma^a_{bc} = \frac{1}{2} g^{ad} (\partial_b g_{dc} + \partial_c g_{bd} - \partial_d g_{bc})",
+            r"F_{\mu\nu} = \partial_\mu A_\nu - \partial_\nu A_\mu",
+            r"d_{model}, \; x_{max}, \; T_{eff}, \; L^{CLIP}, \; p_{data}",
+            r"\int f \, dxdy",
+            r"QK^T, \; TP + FP, \; dx\,dy",
+            r"x^{abc} + y_{abcd}",
+            r"e^ikx",
+            r"Abcd + ABCD + aBcD",
+            r"head_i = W_i x",
+            r"dx dy dz",
+            r"a b c d",
+            r"ab cd",
+            r"E = mc^2, \; dx\,dy, \; \alpha\beta",
+            r"σ₈ + abc",
+        ] {
+            assert_eq!(upright(tex), tex, "{tex}");
+        }
     }
 
     /// Formulas a model writes about papers like the corpus's, from plain to awkward
