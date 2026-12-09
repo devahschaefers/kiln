@@ -102,13 +102,20 @@ pub fn install(cx: &mut gpui_kit::App) {
 /// Text views (answers) in Folio's own colours. GPUI Kit's defaults derive a view's links from
 /// its container's text colour whenever that colour looks "inverted" from the kit's own theme,
 /// which stays light: in the dark looks citations came out in the text colour (VERIFY-CLEAN
-/// L-3). So the views get Folio's ink, accent links and code fill outright, and don't inherit.
+/// L-3). So the views get Folio's ink, accent links, code fill and tables outright, and don't
+/// inherit.
 fn text_views(cx: &mut gpui_kit::App) {
     use gpui_kit::base::text::{TextViewDefaults, TextViewStyle};
     use gpui_kit::{px, HighlightStyle, StyleRefinement, Styled};
     let code = alpha(ink(), if is_dark() { 0.10 } else { 0.06 });
     let mut block = StyleRefinement::default();
     block = block.rounded(px(6.));
+    // Tables sit on the panel, not on the kit's own (light) surface: in the dark looks their
+    // cells were white under light ink (VERIFY-CLEAN2 M-2). A hairline frame and the code fill
+    // on the header row carry them; a table wider than the panel scrolls sideways.
+    let mut table = StyleRefinement::default().rounded(px(6.));
+    table.background = Some(gpui_kit::transparent_black().into());
+    table.overflow.x = Some(gpui_kit::Overflow::Scroll);
     let style = TextViewStyle::default()
         .with_foreground(ink())
         .with_muted_foreground(ink_muted())
@@ -117,6 +124,7 @@ fn text_views(cx: &mut gpui_kit::App) {
         .with_code_background(code)
         .with_border(hairline())
         .with_code_block(block)
+        .with_table(table)
         .with_inline_code(HighlightStyle { background_color: Some(code), ..Default::default() })
         .with_dark(is_dark());
     TextViewDefaults::global(cx).with_style(style).with_inherit_text_color(false).install(cx);
@@ -265,7 +273,6 @@ pub fn kiln_theme() -> Theme {
         toast: ShadowSpec { color: shadow, x: 0., y: 3., blur: 10., spread: 0. },
         modal: ShadowSpec { color: shadow, x: 0., y: 14., blur: 40., spread: 0. },
     };
-    // Room for "Ask about This…  Ctrl+Enter" with the menu's own padding on the right
     // Mac controls (VERIFY-CLEAN L-1c, d): a secondary push button always shows its bezel, a
     // light fill with a hairline edge; a switch's knob is white, off and on
     {
@@ -291,6 +298,7 @@ pub fn kiln_theme() -> Theme {
             knob_color: Slot::Set(hsl(0., 0., 100.)),
         });
     }
+    // Room for "Select All  Ctrl+A" with the menu's own padding on the right
     t.set_look(kiln_ui::popover::ContextMenuLook { width: kiln_ui::theme::Slot::Set(236.), ..kiln_ui::popover::ContextMenuLook::INHERIT });
     t
 }
