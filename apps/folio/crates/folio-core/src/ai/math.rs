@@ -652,6 +652,15 @@ mod tests {
         assert_eq!(render("> $$\n> E = m", true), "");
     }
 
+    /// VERIFY-CLEAN3 N-2: prose after a stray `$$` isn't held back while the answer streams
+    #[test]
+    fn prose_after_a_stray_opener_shows_as_it_streams() {
+        let held = render("Before.\n\n$$ starts this line in prose,\nthen a second line arrives", true);
+        assert!(held.contains("then a second line arrives"), "{held}");
+        // A display being written still waits for its end
+        assert_eq!(render("Before.\n\n$$\nE = m", true), "Before.\n\n");
+    }
+
     /// VERIFY-CLEAN3 L-1..L-3: prose between `$$`s, unclosed displays and escaped brackets
     #[test]
     fn what_isnt_a_formula_stays_as_written() {
