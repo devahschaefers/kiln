@@ -3,6 +3,7 @@
 # the bench display) from 232 to ~352 points wide, and a second launch opens it that wide. Then
 # the Ask panel's left edge the same way, from 384 to ~504 (the owner's ask), remembered too;
 # with the side panel shut, since beside it at 352 the pages would be squeezed (VERIFY-CLEAN B-2).
+# Last, a side panel remembered wider than a small window can hold (VERIFY-CLEAN3 M-2).
 #
 #   script/check-panels
 source "$(dirname "$0")/common.sh"
@@ -48,8 +49,31 @@ wait "$APP" 2>/dev/null || true
 run_folio "$WORK/four.log" FOLIO_BENCH_OUT="$WORK/ask.jsonl" FOLIO_OPEN="sharp,wait:300,where,quit" -- "$CORPUS/spec.pdf"
 wait "$APP_PID" 2>/dev/null || true
 cat "$WORK/ask.jsonl" >>"$OUT"
-cat "$OUT"
-python3 -I - "$OUT" "$WORK/ask.jsonl" <<'PY'
+
+# A side panel remembered wider than a small window can hold (VERIFY-CLEAN3 M-2): 480 wide in a
+# 660 window shows narrower, beside the pages, and its toolbar button hides and shows it (two
+# real clicks)
+SIDE=$WORK/side.sqlite
+FOLIO_STORE=$SIDE run_folio "$WORK/five.log" FOLIO_OPEN="sharp,wait:300,quit" -- "$CORPUS/spec.pdf"
+wait "$APP_PID" 2>/dev/null || true
+sqlite3 "$SIDE" "INSERT OR REPLACE INTO settings VALUES ('sidebar_w', '480')"
+: >"$WORK/side.jsonl"
+FOLIO_STORE=$SIDE run_folio "$WORK/six.log" FOLIO_SIZE=660x800 FOLIO_BENCH_OUT="$WORK/side.jsonl" \
+    FOLIO_OPEN="sharp,panel:thumbs!,wait:800,where,wait:2000,where,wait:2000,where,quit" -- "$CORPUS/spec.pdf"
+APP=$APP_PID
+focus_window "$APP"
+WIN=$(DISPLAY=$DISPLAY_NUM xdotool search --onlyvisible --pid "$APP" | head -1)
+eval "$(DISPLAY=$DISPLAY_NUM xdotool getwindowgeometry --shell "$WIN")"
+for n in 1 2; do
+    for _ in $(seq 300); do [[ $(grep -c '"kind":"where"' "$WORK/side.jsonl") -ge $n ]] && break; sleep 0.02; done
+    sleep 0.2
+    say "clicking the sidebar button ($n)"
+    xd mousemove $((X + 27)) $((Y + 21)); sleep 0.1
+    xd click 1
+done
+wait "$APP" 2>/dev/null || true
+cat "$OUT" "$WORK/side.jsonl"
+python3 -I - "$OUT" "$WORK/ask.jsonl" "$WORK/side.jsonl" <<'PY'
 import json, sys
 w = [json.loads(l) for l in open(sys.argv[1]) if '"kind":"where"' in l][:3]
 a = [json.loads(l) for l in open(sys.argv[2]) if '"kind":"where"' in l]
@@ -67,5 +91,11 @@ a0, a1, a2 = (a + [{}] * 3)[:3]
 check(a0.get("ask_w") == 384, f"the Ask panel opened {a0.get('ask_w')} wide")
 check(abs(a1.get("ask_w", 0) - 504) <= 2, f"its edge dragged to {a1.get('ask_w')}")
 check(a2.get("ask_w") == a1.get("ask_w"), f"and the next launch keeps {a2.get('ask_w')}")
+s = [json.loads(l) for l in open(sys.argv[3]) if '"kind":"where"' in l]
+s0, s1, s2 = (s + [{}] * 3)[:3]
+check(s0.get("panel_w") == 480 and 160 <= s0.get("side_w", 0) <= 660 - 240,
+      f"a 480 sidebar in a 660 window shows {s0.get('side_w')} wide, beside the pages")
+check(s1.get("side_w") == 0 and s2.get("side_w") == s0.get("side_w") and s2.get("panel_w") == 480,
+      f"its button hides it and shows it again ({s0.get('side_w')} → {s1.get('side_w')} → {s2.get('side_w')}), still remembered 480 wide")
 sys.exit(0 if ok else 1)
 PY
