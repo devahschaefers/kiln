@@ -16,6 +16,7 @@ use folio_core::ai::session::{self, Sent, Update};
 use folio_core::ai::{cite, math, net, secrets};
 use gpui_kit::base::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::base::text::TextView;
+use gpui_kit::base::{SelectableText, TextSelectionCoverage, TextSelectionHandle};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -189,6 +190,8 @@ pub struct Panel {
 pub struct UiTurn {
     pub turn: Turn,
     view: Entity<TextViewState>,
+    /// The question's place in the window's selection (it can be selected with the answers)
+    question: TextSelectionHandle,
     /// The view is behind the answer (it is updated once a frame)
     dirty: bool,
     pub state: State,
@@ -485,9 +488,11 @@ impl FolioApp {
     pub fn ask(&mut self, question: String, cx: &mut Context<Self>) {
         let context = self.ai.panel.pending.take();
         let view = cx.new(|cx| TextViewState::markdown("", cx));
+        let handle = TextSelectionHandle::new(question.clone(), cx);
         self.ai.panel.turns.push(UiTurn {
             turn: Turn { question, context, answer: String::new() },
             view,
+            question: handle,
             dirty: false,
             state: State::Waiting("Reading the PDF…"),
             note: None,
@@ -1740,12 +1745,34 @@ impl FolioApp {
     /// list keeps its numbers and bullets, a table its cells a tab apart, and nothing of the
     /// markup or of Folio's table markers comes along (VERIFY-CLEAN4 M-2, N-5). Taken before the
     /// view's own Copy, which would put the source on the clipboard as it is.
+    ///
+    /// Each answer is read on its own, and the answers and the questions selected with them are a
+    /// blank line apart (VERIFY-CLEAN5 L-2): read as one, the kit's single line break between
+    /// them would join one answer's last line, item or quote to the next one's first.
     fn copy_answer_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = gpui_kit::base::TextSelection::selected_text(window, cx);
-        if text.trim().is_empty() {
+        // The window's own reading, which also brings each answer's selection up to date
+        let joined = gpui_kit::base::TextSelection::selected_text(window, cx);
+        if joined.trim().is_empty() {
             return;
         }
-        let text = folio_core::ai::md::plain(&text);
+        let mut parts: Vec<String> = Vec::new();
+        let mut before: Option<String> = None;
+        for (k, t) in self.ai.panel.turns.iter().enumerate() {
+            let answer = t.view.read(cx).selected_text();
+            let answer = (!answer.trim().is_empty()).then_some(answer);
+            if let Some(q) = t.question.snapshot(cx).and_then(|s| {
+                let after = answer.clone().or_else(|| self.ai.panel.turns.get(k + 1).map(|n| n.turn.question.clone()));
+                selected_question(&t.turn.question, s.coverage(), &joined, before.as_deref(), after.as_deref())
+            }) {
+                parts.push(q.clone());
+                before = Some(q);
+            }
+            if let Some(a) = answer {
+                parts.push(folio_core::ai::md::plain(&a));
+                before = Some(a);
+            }
+        }
+        let text = if parts.is_empty() { folio_core::ai::md::plain(&joined) } else { parts.join("\n\n") };
         cx.stop_propagation();
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         if crate::dev::requested() {
@@ -1823,7 +1850,13 @@ impl FolioApp {
             if let Some(c) = &t.turn.context {
                 turn = turn.child(quote(c));
             }
-            turn = turn.child(div().text_size(zpx(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child(t.turn.question.clone()));
+            turn = turn.child(
+                div()
+                    .text_size(zpx(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::ink())
+                    .child(SelectableText::with_handle(("ask-question", i), t.question.clone(), t.turn.question.clone())),
+            );
             if let Some(n) = &t.note {
                 turn = turn.child(div().text_size(zpx(11.5)).text_color(theme::ink_subtle()).child(n.clone()));
             }
@@ -2010,10 +2043,47 @@ fn shown_secs(until: Option<Instant>) -> u64 {
     })
 }
 
+
+/// The part of a question a selection takes in, from the window's reading of the selection
+/// (`joined`: each selected run in order, a line apart). `before` and `after` are the runs read
+/// next to it, as the window reads them, to cut a question the selection starts or ends in.
+fn selected_question(question: &str, coverage: TextSelectionCoverage, joined: &str, before: Option<&str>, after: Option<&str>) -> Option<String> {
+    let part = match coverage {
+        TextSelectionCoverage::Full => question.to_string(),
+        // Starts and ends in the question: nothing else is selected
+        TextSelectionCoverage::Bounded => joined.to_string(),
+        // Starts in it and runs on: up to what comes after
+        TextSelectionCoverage::ToEnd => after.and_then(|a| joined.find(&format!("\n{a}")).map(|e| joined[..e].to_string())).unwrap_or_else(|| question.to_string()),
+        // Ends in it: from what came before
+        TextSelectionCoverage::FromStart => {
+            before.and_then(|b| joined.rfind(&format!("{b}\n")).map(|s| joined[s + b.len() + 1..].to_string())).unwrap_or_else(|| question.to_string())
+        }
+    };
+    let part = part.trim();
+    (!part.is_empty()).then(|| part.to_string())
+}
+
 #[cfg(test)]
 mod fit_tests {
     use super::{fit_columns, retry_in, ASK_FLOOR, DOC_FLOOR, DOC_MIN, PANEL_MAX, PANEL_MIN};
     use std::time::Duration;
+
+    /// VERIFY-CLEAN5 L-2: a question selected with the answers is cut where the selection is
+    #[test]
+    fn a_selected_question_is_cut_where_the_selection_is() {
+        use super::selected_question as q;
+        use gpui_kit::base::TextSelectionCoverage as C;
+        let joined = "Done.\nAnd the second?\nSecond answer, **first** line";
+        assert_eq!(q("And the second?", C::Full, joined, Some("Done."), Some("Second answer, **first** line")).as_deref(), Some("And the second?"));
+        // Started in the question
+        assert_eq!(q("And the second?", C::ToEnd, "the second?\nSecond answer", None, Some("Second answer")).as_deref(), Some("the second?"));
+        // Ended in it
+        assert_eq!(q("And the second?", C::FromStart, "Done.\nAnd the", Some("Done."), None).as_deref(), Some("And the"));
+        // Only in it
+        assert_eq!(q("And the second?", C::Bounded, "the sec", None, None).as_deref(), Some("the sec"));
+        // What can't be found reads as the whole question
+        assert_eq!(q("And the second?", C::ToEnd, "something else", None, Some("Second")).as_deref(), Some("And the second?"));
+    }
 
     #[test]
     fn a_wait_counts_down_in_whole_seconds() {

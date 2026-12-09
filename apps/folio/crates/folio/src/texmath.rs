@@ -475,6 +475,32 @@ mod tests {
         assert!(n >= 30, "{n} formulas");
     }
 
+    /// VERIFY-CLEAN5: the verifier's own corpus (displays from papers, inline formulas, italic
+    /// products, worded formulas) typesets whole: nothing shown as source, every formula drawn
+    #[test]
+    fn the_verifiers_corpus_typesets() {
+        use folio_core::ai::{math, md};
+        let answer = include_str!("../../folio-core/src/ai/corpus/verify5.md");
+        let out = math::render_checked(answer, false, &folio_math::readable);
+        assert!(!out.contains('`'), "something shows as source: {out}");
+        let (mut displays, mut inline) = (0, 0);
+        let root = md::parse(&out).unwrap();
+        md::walk(&root, &mut |n| {
+            let (tex, display) = match n {
+                md::mdast::Node::Math(m) => (m.value.clone(), true),
+                md::mdast::Node::InlineMath(m) => (m.value.clone(), false),
+                _ => return,
+            };
+            assert!(folio_math::render(&tex, display).is_ok_and(|f| f.svg.contains("<path")), "{tex:?} isn't drawn");
+            if display {
+                displays += 1;
+            } else {
+                inline += 1;
+            }
+        });
+        assert_eq!((displays, inline), (22, 19));
+    }
+
     #[test]
     fn device_rounding_matches_gpui() {
         assert_eq!(super::device_round(2.5), 2.);
