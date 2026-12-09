@@ -22,21 +22,28 @@ shift 2
 identity="${KILN_SIGN_IDENTITY:-}"
 label="KILN_SIGN_IDENTITY"
 keychain=""
+local_keychain="$HOME/Library/Keychains/devah-local-code-signing.keychain-db"
+# Each lookup may fail (a damaged keychain, awk closing the pipe early): that only means "not
+# found", so the next choice gets its turn
 if [[ -z "$identity" ]]; then
-    identity=$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development: / { print $2; exit }')
+    identity=$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development: / { print $2; exit }' || true)
     label="Apple Development"
 fi
-local_keychain="$HOME/Library/Keychains/devah-local-code-signing.keychain-db"
 if [[ -z "$identity" && -f "$local_keychain" ]]; then
-    identity=$(security find-identity -p codesigning "$local_keychain" 2>/dev/null | awk '/"Devah Local Code Signing"/ { print $2; exit }')
-    if [[ -n "$identity" ]]; then
-        keychain="$local_keychain"
-        label="Devah Local Code Signing"
-        # Its password is empty; it locks itself after 5 minutes
-        security unlock-keychain -p '' "$local_keychain"
-    fi
+    identity=$(security find-identity -p codesigning "$local_keychain" 2>/dev/null | awk '/"Devah Local Code Signing"/ { print $2; exit }' || true)
+    label="Devah Local Code Signing"
 fi
-if [[ -z "$identity" || "$identity" == - ]]; then
+# The local identity lives in its own keychain, outside the search list: whether it was found
+# above or named in KILN_SIGN_IDENTITY, codesign has to be pointed at that keychain, unlocked
+if [[ -n "$identity" && "$identity" != - && -f "$local_keychain" ]] &&
+    security find-identity -p codesigning "$local_keychain" 2>/dev/null | grep -qF -- "$identity"; then
+    keychain="$local_keychain"
+    # Its password is empty; it locks itself after 5 minutes
+    security unlock-keychain -p '' "$local_keychain"
+fi
+if [[ "$identity" == - ]]; then
+    label="ad hoc, as KILN_SIGN_IDENTITY asks"
+elif [[ -z "$identity" ]]; then
     identity=-
     label="ad hoc: macOS asks for this app's Keychain items again after each rebuild; run script/local-code-signing once"
 fi

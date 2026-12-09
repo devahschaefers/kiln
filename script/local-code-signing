@@ -41,7 +41,8 @@ extendedKeyUsage = codeSigning
 EOF
 /usr/bin/openssl req -new -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
   -config "$scratch/cert.conf" -keyout "$scratch/key.pem" -out "$scratch/cert.pem" >/dev/null 2>&1
-export LOCAL_CODESIGN_IMPORT_PASS=$(/usr/bin/openssl rand -hex 20)
+LOCAL_CODESIGN_IMPORT_PASS=$(/usr/bin/openssl rand -hex 20)
+export LOCAL_CODESIGN_IMPORT_PASS
 /usr/bin/openssl pkcs12 -export -inkey "$scratch/key.pem" -in "$scratch/cert.pem" \
   -name "$name" -passout env:LOCAL_CODESIGN_IMPORT_PASS -out "$scratch/identity.p12"
 
