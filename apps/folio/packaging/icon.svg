@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
     <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2a2c31"/>
-      <stop offset="1" stop-color="#121315"/>
+      <stop offset="0" stop-color="#303238"/>
+      <stop offset="1" stop-color="#17181b"/>
     </linearGradient>
     <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
-      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.03"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.30"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.14"/>
     </linearGradient>
     <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
       <stop offset="0" stop-color="#9cbcf5" stop-opacity="0.45"/>
@@ -31,10 +31,11 @@
     <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
   </defs>
 
-  <!-- The tile (macOS icon grid: 824 square, 185 corners), as Flint and Markify -->
+  <!-- The tile (macOS icon grid: 824 square, 185 corners), as Flint and Markify; its rim lit enough
+       to hold the edge on a dark Dock (VERIFY-CLEAN3 N-3) -->
   <rect x="100" y="110" width="824" height="824" rx="185" fill="#000" opacity="0.45" filter="url(#blur14)"/>
   <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#ground)"/>
-  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <rect x="102" y="102" width="820" height="820" rx="183" fill="none" stroke="url(#rim)" stroke-width="4"/>
 
   <g clip-path="url(#tile)">
     <circle cx="512" cy="560" r="340" fill="url(#glow)" opacity="0.5"/>
