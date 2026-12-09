@@ -96,6 +96,30 @@ pub fn install(cx: &mut gpui_kit::App) {
         k.colors.link_hover = hover;
         k.colors.link_active = hover;
     });
+    text_views(cx);
+}
+
+/// Text views (answers) in Folio's own colours. GPUI Kit's defaults derive a view's links from
+/// its container's text colour whenever that colour looks "inverted" from the kit's own theme,
+/// which stays light: in the dark looks citations came out in the text colour (VERIFY-CLEAN
+/// L-3). So the views get Folio's ink, accent links and code fill outright, and don't inherit.
+fn text_views(cx: &mut gpui_kit::App) {
+    use gpui_kit::base::text::{TextViewDefaults, TextViewStyle};
+    use gpui_kit::{px, HighlightStyle, StyleRefinement, Styled};
+    let code = alpha(ink(), if is_dark() { 0.10 } else { 0.06 });
+    let mut block = StyleRefinement::default();
+    block = block.rounded(px(6.));
+    let style = TextViewStyle::default()
+        .with_foreground(ink())
+        .with_muted_foreground(ink_muted())
+        .with_link(accent())
+        .with_selection(alpha(accent(), 0.22))
+        .with_code_background(code)
+        .with_border(hairline())
+        .with_code_block(block)
+        .with_inline_code(HighlightStyle { background_color: Some(code), ..Default::default() })
+        .with_dark(is_dark());
+    TextViewDefaults::global(cx).with_style(style).with_inherit_text_color(false).install(cx);
 }
 
 pub fn accent() -> Hsla {
@@ -242,6 +266,31 @@ pub fn kiln_theme() -> Theme {
         modal: ShadowSpec { color: shadow, x: 0., y: 14., blur: 40., spread: 0. },
     };
     // Room for "Ask about This…  Ctrl+Enter" with the menu's own padding on the right
+    // Mac controls (VERIFY-CLEAN L-1c, d): a secondary push button always shows its bezel, a
+    // light fill with a hairline edge; a switch's knob is white, off and on
+    {
+        use kiln_ui::theme::{Paint, Slot};
+        use kiln_ui::{ButtonLook, ButtonLooks};
+        let bezel = Paint { bg: Slot::Set(pick(hsl(0., 0., 100.), hsl(30., 4., 26.))), fg: Slot::Set(ink()), border: Slot::Set(pick(hsl(36., 6., 78.), hsl(30., 4., 34.))), icon: Slot::Set(ink()) };
+        let hover = Paint { bg: Slot::Set(pick(hsl(36., 8., 96.), hsl(30., 4., 30.))), ..Paint::TOKEN };
+        let shadow = kiln_ui::theme::ShadowSpec { color: hsla(30. / 360., 0.2, 0.05, if dark { 0.4 } else { 0.10 }), x: 0., y: 0.5, blur: 1., spread: 0. };
+        t.set_look(ButtonLooks {
+            primary: ButtonLook::TOKEN,
+            secondary: ButtonLook { border_w: Slot::Set(1.), rest: bezel, hover, shadow: Slot::Set(shadow), ..ButtonLook::TOKEN },
+            ghost: ButtonLook::TOKEN,
+            outline: ButtonLook::TOKEN,
+            danger: ButtonLook::TOKEN,
+        });
+        t.set_look(kiln_ui::toggle::ToggleLook {
+            track_w: Slot::Token,
+            track_h: Slot::Token,
+            knob: Slot::Token,
+            inset: Slot::Token,
+            on: Slot::Token,
+            off: Slot::Set(pick(hsl(36., 6., 80.), hsl(30., 4., 34.))),
+            knob_color: Slot::Set(hsl(0., 0., 100.)),
+        });
+    }
     t.set_look(kiln_ui::popover::ContextMenuLook { width: kiln_ui::theme::Slot::Set(236.), ..kiln_ui::popover::ContextMenuLook::INHERIT });
     t
 }

@@ -224,6 +224,57 @@ case $SET in
             RENDER_SETTLE_MS=6000 shot "$look-settings-plan" "$p5,$in,gotit,wait:800" "${P[@]}"
             RENDER_SETTLE_MS=6000 shot "$look-settings-both" "$p5,$key,$in,gotit,wait:800" "${P[@]}"
         done ;;
+    clean2)
+        # VERIFY-CLEAN's findings, one screen each: run with RENDER_BIN=<the build before> into
+        # docs/shots/clean2/before, and without into docs/shots/clean2/after
+        MOCKS=()
+        trap 'kill "${MOCKS[@]}" 2>/dev/null || true; rm -rf "$OUT"/.mock-* "$OUT"/.state-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        mock() { # mock <name> [args]: sets BASE_<name>, AUTH_<name> and PORT_<name>
+            python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-$1" "${@:2}" 2>/dev/null &
+            MOCKS+=($!)
+            printf -v "PID_$1" '%s' "$!"
+            for _ in $(seq 100); do [[ -s $OUT/.mock-$1 ]] && break; sleep 0.05; done
+            printf -v "PORT_$1" '%s' "$(cat "$OUT/.mock-$1")"
+            printf -v "BASE_$1" 'FOLIO_OPENAI_BASE=http://127.0.0.1:%s/v1' "$(cat "$OUT/.mock-$1")"
+            printf -v "AUTH_$1" 'FOLIO_AUTH_BASE=http://127.0.0.1:%s' "$(cat "$OUT/.mock-$1")"
+        }
+        mock plain; mock limit --scenario planlimit
+        browser="FOLIO_BROWSER=python3 -I $HERE/fake-browser"
+        key="aikey:sk-mock-shots-000000000000000000"
+        sel="seltext:5:Before summarizing:compared to 2015."
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        P=("$BASE_plain" "$AUTH_plain" "$browser")
+        # B-1, L-4: single symbols, a display wider than the panel, a formula that can't be read
+        RENDER_SETTLE_MS=6000 shot b1-l4-math "$p5,$key,closesettings,$sel,ask,askq:Write it out #math,askwait,wait:1500" "${P[@]}" FOLIO_SIZE=1000x1500
+        # B-2: the Ask panel at its widest (remembered) beside the thumbnails, in the default
+        # window and the least one
+        st="$OUT/.state-wide"; mkdir -p "$st"
+        ONLY= shot .seed "wait:200" FOLIO_STORE="$st/store.sqlite" >/dev/null 2>&1 || true
+        rm -f "$OUT/.seed.png"
+        sqlite3 "$st/store.sqlite" "INSERT OR REPLACE INTO settings VALUES ('ask_w', '760')"
+        for size in 960x932 520x380; do
+            cp "$st/store.sqlite" "$st/store-$size.sqlite"
+            shot "b2-ask-wide-$size" "$p5,panel:thumbs!,$key,closesettings,$sel,ask,wait:800" "${P[@]}" FOLIO_SIZE=$size FOLIO_STORE="$st/store-$size.sqlite"
+        done
+        # M-1: signed in with ChatGPT and a key set up; ChatGPT then forgets the session (as a
+        # disconnection does); the question meets the ended sign-in (dark, as reported)
+        mock lapse --scenario forget
+        RENDER_SETTLE_MS=6000 shot m1-lapsed-dark "$p5,$key,settings:ai,signin,signinwait,gotit,closesettings,$sel,ask,askq:Write it out,askwait,wait:800" "$BASE_lapse" "$AUTH_lapse" "$browser" FOLIO_APPEARANCE=dark
+        # M-2: the model menu, opened at its button
+        shot m2-model-menu "$p5,$key,closesettings,$sel,ask,asktext:What does this mean for the noise,modelmenu,wait:500" "${P[@]}"
+        # M-3: under an answer, the field asks for a follow-up
+        RENDER_SETTLE_MS=4000 shot m3-placeholder "$p5,$key,closesettings,$sel,ask,askq:What does this passage say?,askwait,wait:1200" "${P[@]}"
+        # L-1: Settings with the plan and a key (toggles, push buttons, the key listed); the plan
+        # not shared, said once
+        RENDER_SETTLE_MS=6000 shot l1-settings-both "$p5,$key,settings:ai,signin,signinwait,gotit,settings:ai,wait:800" "${P[@]}"
+        RENDER_SETTLE_MS=6000 shot l1-settings-both-dark "$p5,$key,settings:ai,signin,signinwait,gotit,settings:ai,wait:800" "${P[@]}" FOLIO_APPEARANCE=dark
+        RENDER_SETTLE_MS=6000 shot l1-plan-not-shared "$p5,settings:ai,signin,signinwait,wait:800" "$BASE_plain" "$AUTH_plain" "FOLIO_BROWSER=python3 -I $HERE/fake-browser --mock noplan"
+        # L-2: signed in from Settings: the welcome
+        RENDER_SETTLE_MS=6000 shot l2-welcome "$p5,settings:ai,signin,signinwait,wait:800" "${P[@]}"
+        # L-3: an answer's citation in the dark look
+        RENDER_SETTLE_MS=4000 shot l3-citation-dark "$p5,$key,closesettings,$sel,ask,askq:What does this passage say?,askwait,wait:1200" "${P[@]}" FOLIO_APPEARANCE=dark
+        # L-6: the plan's limit reached: its actions, worded as everywhere else
+        RENDER_SETTLE_MS=6000 shot l6-limit "$p5,settings:ai,signin,signinwait,gotit,closesettings,$sel,ask,askq:What does this passage say?,askwait,wait:800" "$BASE_limit" "$AUTH_limit" "$browser" ;;
     *) echo "unknown set $SET" >&2; exit 2 ;;
 esac
 ls -la "$OUT"

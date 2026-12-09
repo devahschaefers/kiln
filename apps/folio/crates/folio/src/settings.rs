@@ -117,7 +117,7 @@ impl FolioApp {
                     if flag.load(std::sync::atomic::Ordering::Relaxed) {
                         weak.update(cx, |this, cx| {
                             if let Some(s) = this.ai.settings.as_mut().filter(|s| s.busy.is_some()) {
-                                s.busy = Some("Waiting for the keyring… It may be asking for its password.");
+                                s.busy = Some("Waiting for the keyring…");
                             }
                             cx.notify();
                         })
@@ -310,8 +310,11 @@ impl FolioApp {
                         .child(m.clone()),
                 );
             }
-            let key_open = self.ai.chatgpt.key_open || self.ai.connected || s.busy.is_some() || s.msg.is_some();
-            ai = ai.child(
+            // A connected key is simply listed; the fold-out is only for adding one (VERIFY-CLEAN
+            // L-1a: with a key it was a disclosure that couldn't close)
+            let connected = self.ai.connected;
+            let key_open = connected || self.ai.chatgpt.key_open || s.busy.is_some() || s.msg.is_some();
+            ai = ai.when(!connected, |ai| ai.child(
                 div()
                     .id("set-key-disclosure")
                     .tab_index(0)
@@ -338,9 +341,9 @@ impl FolioApp {
                     }))
                     .child(svg().flex_none().path(if key_open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }).size(zpx(13.)).text_color(theme::ink_subtle()))
                     .child("API key"),
-            );
+            ));
             if key_open {
-                ai = ai.child(div().pl(zpx(19.)).child(keys));
+                ai = ai.child(div().when(!connected, |d| d.pl(zpx(19.))).child(keys));
             }
             // Both set up: the reader picks who pays
             if self.ai.connected && (self.ai.chatgpt.who.is_some() || self.ai_plan_lapsed()) {

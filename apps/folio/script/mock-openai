@@ -41,7 +41,8 @@ Signed in, /v1 takes the access token ("at-mock-…") and applies the preview's 
 (store false, stream true, no Files API, no previous_response_id, only listed models, none of the
 refused fields), and the question may ask for: #planlimit (429 usage limit) · #planlimitlate (the
 limit after the stream began) · #ineligible (403) · #refuse (401 whatever the token) · #expire
-(the access token is revoked first, so the request is refused with it once).
+(the access token is revoked first, so the request is refused with it once) · #forget (ChatGPT
+forgets every session first, as a disconnection does: the sign-in has ended).
 
 While a stream is held open the mock watches its socket, and logs {"event": "client closed", "t"}
 the moment Folio closes the connection (so a check can see Stop let it go at once).
@@ -551,6 +552,10 @@ class Handler(BaseHTTPRequestHandler):
             if "#expire" in question and plan != "expired" and question not in GONE:
                 GONE.add(question)
                 plan["revoked"] = True
+                plan = "expired"
+            if "#forget" in question:
+                AUTH["refresh"].clear()
+                AUTH["access"].clear()
                 plan = "expired"
             if plan == "expired" or "#refuse" in question:
                 return self.send(401, json.dumps({"detail": "Could not validate the access token."}))

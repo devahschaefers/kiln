@@ -18,7 +18,7 @@
 #   5. A later launch is still signed in; a request refused with the token refreshes it (rotating)
 #      and asks again; the plan's limits and refusals are said calmly.
 #   6. Short-lived tokens are refreshed before they expire, each refresh rotating the token.
-#   7. ChatGPT forgot the session (a refresh refused): "Sign in to ChatGPT again".
+#   7. ChatGPT forgot the session (a refresh refused): "Signed out of ChatGPT".
 #   8. A callback with another state is refused and the sign-in waits on (then times out);
 #      Cancel ends a sign-in at once; slow local clients on the callback port stall neither the
 #      sign-in nor Cancel nor the timeout.
@@ -183,8 +183,9 @@ check(tok and all(not r["problems"] for r in tok) and all("client_secret" not in
 
 np_ = lines("noplan", "signin")[-1]
 npa = lines("noplan", "ask")[-1]
-check(np_["who"] == "reader@example.com" and not np_["plan_ok"] and np_["problem"] and npa["state"] == "failed: ChatGPT plan use is off" and not asks("noplan"),
-      f"signed in without plan use: kept, and questions say so without sending ({npa['state']})")
+# The account row says the plan isn't shared; no second line repeats it (VERIFY-CLEAN L-1b)
+check(np_["who"] == "reader@example.com" and not np_["plan_ok"] and np_["message"] is None and npa["state"] == "failed: ChatGPT plan use is off" and not asks("noplan"),
+      f"signed in without plan use: kept, said once, and questions say so without sending ({npa['state']})")
 al = auths("allow", "authorize")[0]
 check(not al["new"] and al["prompt"] == "consent" and al["id_token_hint"] and al["login_hint"] == "reader@example.com" and "agent_name_hint" not in al["params"],
       "Allow plan use signs in again: the saved client id, the ID token as a hint, prompt=consent, no agent_name_hint")
@@ -217,7 +218,7 @@ check(lines("short", "ask")[-1]["state"] == "done" and len(sh) >= 2 and all(r["s
       f"tokens about to expire are refreshed before use, each refresh with the newest token ({len(sh)} refreshes, none reused)")
 fs = lines("forgot", "signin")[-1]
 fg, fk = lines("forgot", "ask")
-check(fg["state"] == "failed: Sign in to ChatGPT again" and fs["who"] is None and fs["provider"] is None and fs["key"],
+check(fg["state"] == "failed: Signed out of ChatGPT" and fs["who"] is None and fs["provider"] is None and fs["key"],
       f"when ChatGPT has forgotten the session: “{fg['state'][8:]}”; signed out, and the key doesn't quietly take over")
 check(asks("forgot") and {r["auth"] for r in asks("forgot")} == {"key"} and fk["state"] == "done" and fk["provider"] == "key",
       "until the reader picks it (Ask with your API key)")

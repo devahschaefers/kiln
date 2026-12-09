@@ -114,7 +114,7 @@ impl AuthError {
             AuthError::PlanOff => "Allow it in Settings, or use an API key.".into(),
             AuthError::WrongAccount => "Sign out first to switch accounts.".into(),
             AuthError::Locked => "Folio keeps the ChatGPT sign-in in it. Unlock it and try again.".into(),
-            AuthError::Invalid(why) => format!("{} Nothing was saved; try again.", sentence(why)),
+            AuthError::Invalid(why) => format!("{} Nothing was saved.", sentence(why)),
             AuthError::Other(m) => sentence(m),
         }
     }
@@ -640,7 +640,7 @@ impl Pending {
             return fail(cb, AuthError::Invalid("ChatGPT's sign-in sent no ID token".into()));
         };
         let who = match http.get_json(&self.endpoints.jwks).and_then(|jwks| {
-            jwt::verify(&id_token, &jwks, issuer, &client_id, &self.nonce, now_s()).map_err(|why| AuthError::Invalid(format!("The ID token didn't check out: {why}")))
+            jwt::verify(&id_token, &jwks, issuer, &client_id, &self.nonce, now_s()).map_err(|why| AuthError::Invalid(format!("The ID token was refused ({why})")))
         }) {
             Ok(w) => w,
             Err(e) => return fail(cb, e),

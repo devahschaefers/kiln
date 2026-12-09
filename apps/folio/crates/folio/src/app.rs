@@ -2369,6 +2369,11 @@ impl Render for FolioApp {
         let failed = self.viewer.as_ref().is_some_and(|v| v.error.is_some() && !v.opened);
         let sliding = self.sidebar.animating() || self.ai.sliding();
         self.fit_columns(window);
+        // Signed in from Settings: it closes, and the welcome shows on its own, not stacked
+        // over it (VERIFY-CLEAN L-2)
+        if self.ai.chatgpt.welcome && self.ai.settings.is_some() {
+            self.close_settings(window, cx);
+        }
         let side_w = if self.viewer.is_some() && !failed { self.sidebar.width(now, cx) } else { 0. };
         let ask_w = if self.viewer.is_some() && !failed { self.ai.width(now, cx) } else { 0. };
         if sliding && !self.sidebar.animating() && !self.ai.sliding() {
@@ -2507,11 +2512,9 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 // The nearest thing first: the menu, Settings, Go to Page, the find bar, an
                 // answer coming in, the Ask panel when it has the keyboard, the selection
-                if this.text.menu.take().is_some()
-                    || this.view_menu.take().is_some()
-                    || this.ai.model_menu.take().is_some()
-                    || this.file_menu.take().is_some()
-                {
+                if this.ai.model_menu.take().is_some() {
+                    this.model_menu_dismissed(window, cx);
+                } else if this.text.menu.take().is_some() || this.view_menu.take().is_some() || this.file_menu.take().is_some() {
                 } else if this.presenting() {
                     this.toggle_present(window, cx);
                 } else if this.ai.settings.is_some() {

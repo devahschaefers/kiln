@@ -255,7 +255,7 @@ impl AskError {
             AskError::LongAnswer => "The answer was very long",
             AskError::Locked => "The keyring is locked",
             AskError::NotAllowed(_) => "Folio won't call OpenAI from here",
-            AskError::SignedOut => "Sign in to ChatGPT again",
+            AskError::SignedOut => "Signed out of ChatGPT",
             AskError::Refused { .. } => "ChatGPT refused this sign-in",
             AskError::PlanOff => "ChatGPT plan use is off",
             AskError::PlanLimit => "Your ChatGPT plan\u{2019}s limit is reached",
@@ -272,10 +272,10 @@ impl AskError {
         };
         match self {
             AskError::NoKey => "Add an OpenAI API key in Settings.".into(),
-            AskError::BadKey => "It may have been revoked or mistyped. Check it in Settings.".into(),
+            AskError::BadKey => "Check it in Settings.".into(),
             AskError::Quota => "Add credit or raise the spending limit on platform.openai.com, then ask again.".into(),
-            AskError::RateLimit { retry_after } => format!("OpenAI asked Folio to slow down. {}", wait(retry_after)),
-            AskError::Offline => "Check the connection. Your question is still here.".into(),
+            AskError::RateLimit { retry_after } => wait(retry_after),
+            AskError::Offline => "Check the connection.".into(),
             AskError::TooLarge => "Try a shorter selection.".into(),
             AskError::Model(m) => format!("This key can't use {m}. Choose another model."),
             AskError::Busy { retry_after } => wait(retry_after),
@@ -292,10 +292,10 @@ impl AskError {
             AskError::LongAnswer => "Folio kept its first part and stopped it there. Ask something narrower for the rest.".into(),
             AskError::Locked => "Folio keeps the OpenAI key in it. Unlock it to ask.".into(),
             AskError::NotAllowed(why) => why.clone(),
-            AskError::SignedOut => "The sign-in ended. Your question is still here.".into(),
-            AskError::Refused { revoked: true } => "Folio signed out and revoked its access. Sign in again to keep asking.".into(),
+            AskError::SignedOut => String::new(),
+            AskError::Refused { revoked: true } => "Folio signed out and revoked its access.".into(),
             AskError::Refused { revoked: false } => {
-                "Folio signed out, but ChatGPT didn’t confirm the revocation. Sign in again to keep asking, or disconnect Folio in ChatGPT’s settings.".into()
+                "Folio signed out, but ChatGPT didn’t confirm the revocation. To be sure, disconnect Folio in ChatGPT’s settings.".into()
             }
             AskError::PlanOff => "Allow it in Settings, or use an API key.".into(),
             AskError::PlanLimit => "Try again later, or use an API key.".into(),
@@ -567,8 +567,8 @@ mod tests {
         for e in [AskError::NoKey, AskError::RateLimit { retry_after: Some(120) }, AskError::Incomplete("content_filter".into())] {
             assert!(!e.title().is_empty() && e.detail().ends_with('.'), "{e:?}: {}", e.detail());
         }
-        assert_eq!(AskError::RateLimit { retry_after: Some(120) }.detail(), "OpenAI asked Folio to slow down. Try again in 2 minutes.");
-        assert_eq!(AskError::RateLimit { retry_after: Some(7) }.detail(), "OpenAI asked Folio to slow down. Try again in 7 seconds.");
+        assert_eq!(AskError::RateLimit { retry_after: Some(120) }.detail(), "Try again in 2 minutes.");
+        assert_eq!(AskError::RateLimit { retry_after: Some(7) }.detail(), "Try again in 7 seconds.");
     }
 
     #[test]

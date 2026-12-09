@@ -309,11 +309,9 @@ impl FolioApp {
         match r {
             Ok(creds) => {
                 let who = Who { name: creds.reg.name.clone(), email: creds.reg.email.clone(), plan_ok: creds.plan_ok() };
-                c.msg = Some(if who.plan_ok {
-                    (format!("Signed in as {}.", creds.reg.label()), false)
-                } else {
-                    ("Signed in, but Folio isn't allowed to use your ChatGPT plan, so questions can't use it yet.".into(), true)
-                });
+                // Plan use not allowed: the account row says so, with Allow Plan Use… beside it
+                // (VERIFY-CLEAN L-1b: a second line said it again)
+                c.msg = who.plan_ok.then(|| (format!("Signed in as {}.", creds.reg.label()), false));
                 // A new account's models may differ: fetched again
                 let changed = c.who.as_ref().map(|w| &w.email) != Some(&who.email);
                 if changed {
@@ -332,6 +330,7 @@ impl FolioApp {
                 self.remember_setting(SET_PROVIDER, "plan".into());
                 if who.plan_ok {
                     self.ai_fetch_models(cx);
+                    self.ask_resume(cx);
                 }
             }
             Err(AuthError::Cancelled) => c.msg = Some(("Sign-in cancelled.".into(), false)),
@@ -682,7 +681,8 @@ impl FolioApp {
 
     /// "You're using your ChatGPT plan": once, after the first sign-in that allows it
     pub fn plan_welcome(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.ai.chatgpt.welcome {
+        // Never over Settings: it closes first (`FolioApp::render`, VERIFY-CLEAN L-2)
+        if !self.ai.chatgpt.welcome || self.ai.settings.is_some() {
             return None;
         }
         let panel = kiln_ui::ModalPanel::new()
@@ -735,8 +735,6 @@ impl FolioApp {
             kiln_ui::Scrim::new("welcome-scrim")
                 .absolute()
                 .inset_0()
-                // Over Settings, its dimming is enough: one layer, not two
-                .when(self.ai.settings.is_some(), |d| d.bg(gpui::transparent_black()))
                 .flex()
                 .items_center()
                 .justify_center()

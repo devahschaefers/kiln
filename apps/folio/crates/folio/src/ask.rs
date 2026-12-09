@@ -90,8 +90,12 @@ const SET_FILE: &str = "ai_file:";
 pub struct Ai {
     pub connected: bool,
     pub model: String,
-    /// The model switcher is open, from a click here (window px)
-    pub model_menu: Option<Point<Pixels>>,
+    /// The model switcher is open, with this entry lit (the keyboard's place in it)
+    pub model_menu: Option<usize>,
+    /// Where the switcher's button is (last frame), so its menu opens against it
+    model_anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// The button's and the menu's keyboard focus
+    model_focus: Option<(FocusHandle, FocusHandle)>,
     /// The key's last characters, to recognise it in Settings
     pub hint: String,
     key: Option<String>,
@@ -178,6 +182,8 @@ impl Ai {
             connected: false,
             model: openai::default_model().to_string(),
             model_menu: None,
+            model_anchor: Default::default(),
+            model_focus: None,
             hint: String::new(),
             key: None,
             locked: false,
@@ -654,12 +660,9 @@ impl FolioApp {
                 t.state = State::Waiting("Thinking…");
                 t.note = match sent {
                     Sent::File => None,
-                    Sent::TextTooLarge(bytes) => Some(format!(
-                        "The PDF is {:.0} MB, over the 50 MB limit, so the text of the nearby pages went instead.",
-                        bytes as f64 / 1e6
-                    )),
-                    Sent::TextUploadFailed(why) => Some(format!("The PDF couldn't be sent ({why}), so the text of the nearby pages went instead.")),
-                    Sent::TextTooLong => Some("The PDF is too long for the model, so the text of the nearby pages went instead.".into()),
+                    Sent::TextTooLarge(_) => Some("Sent the nearby pages\u{2019} text: the PDF is over 50 MB.".into()),
+                    Sent::TextUploadFailed(why) => Some(format!("Sent the nearby pages\u{2019} text: the PDF couldn\u{2019}t be sent ({why}).")),
+                    Sent::TextTooLong => Some("Sent the nearby pages\u{2019} text: the PDF is too long for the model.".into()),
                 };
             }
             Update::Delta(d) => {
@@ -743,6 +746,17 @@ impl FolioApp {
             return;
         }
         self.ask_retry_any(cx);
+    }
+
+    /// A way to ask is back (signed in again, or the key chosen): the question that failed for
+    /// want of one goes again, as its card promised
+    pub fn ask_resume(&mut self, cx: &mut Context<Self>) {
+        let waiting = self.ai.panel.turns.last().is_some_and(|t| {
+            matches!(t.state, State::Failed(AskError::SignedOut | AskError::Refused { .. } | AskError::PlanOff | AskError::NoKey))
+        });
+        if waiting && self.ai_ready() {
+            self.ask_retry(cx);
+        }
     }
 
     fn ask_retry_any(&mut self, cx: &mut Context<Self>) {
@@ -984,7 +998,7 @@ impl FolioApp {
         let (left, top, kind) = self.pill_place()?;
         let (round, short) = (kind == PillKind::Round, kind == PillKind::Short);
         let fade = ((age - PILL_DELAY).as_secs_f32() / PILL_FADE.as_secs_f32()).min(1.);
-        let key = if cfg!(target_os = "macos") { "Ask (⌘↩)" } else { "Ask (Ctrl+Enter)" };
+        let key = if cfg!(target_os = "macos") { "Ask  \u{2318}\u{21a9}" } else { "Ask  Ctrl+Enter" };
         Some(
             div()
                 .id("ask-pill")
@@ -1148,9 +1162,13 @@ impl FolioApp {
                         this.ask_send(window, cx)
                     }
                 }));
-            // The model, a switcher
+            // The model, a switcher: a tab stop; a click, Return, Space or an arrow opens its menu
+            let (btn_focus, _) = self.model_focus(cx);
+            let anchor = self.ai.model_anchor.clone();
             let model = div()
                 .id("ask-model")
+                .track_focus(&btn_focus)
+                .relative()
                 .flex_none()
                 .flex()
                 .items_center()
@@ -1164,15 +1182,18 @@ impl FolioApp {
                 .text_color(theme::ink_muted())
                 .hover(|d| d.bg(theme::hover_bg()))
                 .when(self.ai.model_menu.is_some(), |d| d.bg(theme::hover_bg()))
+                .focus_visible(|st| st.shadow(theme::focus_ring().to_vec()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                    if this.ai.model_menu.take().is_none() {
-                        this.ai.model_menu = Some(ev.position());
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_model_menu(window, cx)))
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    if matches!(ev.keystroke.key.as_str(), "up" | "down") && this.ai.model_menu.is_none() {
+                        this.toggle_model_menu(window, cx);
+                        cx.stop_propagation();
                     }
-                    cx.notify();
                 }))
                 .child(model_name)
-                .child(svg().flex_none().path("icons/folio/chevron-down.svg").size(zpx(12.)).text_color(theme::ink_subtle()));
+                .child(svg().flex_none().path("icons/folio/chevron-down.svg").size(zpx(12.)).text_color(theme::ink_subtle()))
+                .child(canvas(move |b, _, _| anchor.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
             div()
                 .flex_none()
                 .px(zpx(10.))
@@ -1251,12 +1272,15 @@ impl FolioApp {
             .into_any_element()
     }
 
-    /// The model switcher: the models this way of asking offers (the ChatGPT account's own
-    /// list, or the API's), the current one checked; on the plan, the line the ChatGPT guidelines
-    /// ask for near the model selector ("Using ChatGPT plan", Manage usage)
-    pub fn model_menu_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let at = self.ai.model_menu?;
-        let plan = self.ai_provider()? == crate::signin::Provider::Plan;
+    /// The model switcher's focus handles (its button's, its menu's), made once
+    fn model_focus(&mut self, cx: &mut Context<Self>) -> (FocusHandle, FocusHandle) {
+        self.ai.model_focus.get_or_insert_with(|| (cx.focus_handle().tab_index(0).tab_stop(true), cx.focus_handle())).clone()
+    }
+
+    /// The models this way of asking offers (the ChatGPT account's own list, or the API's),
+    /// and which is chosen
+    fn model_choices(&self) -> (Vec<(String, String)>, usize) {
+        let plan = self.ai_provider() == Some(crate::signin::Provider::Plan);
         let models: Vec<(String, String)> = if plan {
             let c = &self.ai.chatgpt;
             if c.models.is_empty() {
@@ -1268,28 +1292,101 @@ impl FolioApp {
             openai::MODELS.iter().map(|(id, name, _)| (id.to_string(), name.to_string())).collect()
         };
         let current = if plan { self.ai.chatgpt.model.clone() } else { self.ai.model.clone() };
-        let row_h = 30.;
-        let h = models.len() as f32 * row_h + 12.;
-        let pos = point(px((f32::from(at.x) - 12.).max(8.)), px((f32::from(at.y) - h - 62.).max(8.)));
-        let mut list = div().flex().flex_col().occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for (i, (id, name)) in models.into_iter().enumerate() {
-            let on = id == current || (current.is_empty() && i == 0);
+        let at = models.iter().position(|m| m.0 == current).unwrap_or(0);
+        (models, at)
+    }
+
+    /// Open the model menu (the chosen model lit, the keyboard in it), or shut it
+    pub fn toggle_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (btn, menu) = self.model_focus(cx);
+        if self.ai.model_menu.take().is_some() {
+            btn.focus(window, cx);
+        } else {
+            self.ai.model_menu = Some(self.model_choices().1);
+            menu.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Choose the `i`th model in the menu, and shut it
+    fn pick_model(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai.model_menu = None;
+        let (models, _) = self.model_choices();
+        if let Some((id, _)) = models.get(i) {
+            if self.ai_provider() == Some(crate::signin::Provider::Plan) {
+                self.set_plan_model(id, cx);
+            } else {
+                self.set_model(id, cx);
+            }
+        }
+        // Back to the question
+        if let Some((i, _)) = &self.ai.panel.input {
+            i.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The model menu shut by Esc or a click elsewhere: the keyboard goes back to its button
+    pub fn model_menu_dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((btn, menu)) = &self.ai.model_focus {
+            if menu.is_focused(window) {
+                btn.focus(window, cx);
+            }
+        }
+    }
+
+    /// The model switcher's menu: opens just above its button, left edges flush, the chosen
+    /// model checked; arrows move, Return or Space chooses, Esc shuts it
+    pub fn model_menu_el(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lit = self.ai.model_menu?;
+        self.ai_provider()?;
+        let b = self.ai.model_anchor.get()?;
+        let (models, current) = self.model_choices();
+        let n = models.len();
+        let (_, menu_focus) = self.model_focus(cx);
+        let mut list = div()
+            .track_focus(&menu_focus)
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                let Some(lit) = this.ai.model_menu else { return };
+                match ev.keystroke.key.as_str() {
+                    "up" => this.ai.model_menu = Some((lit + n - 1) % n.max(1)),
+                    "down" => this.ai.model_menu = Some((lit + 1) % n.max(1)),
+                    "home" => this.ai.model_menu = Some(0),
+                    "end" => this.ai.model_menu = Some(n.saturating_sub(1)),
+                    "enter" | "space" => this.pick_model(lit, window, cx),
+                    "escape" | "tab" => {
+                        this.ai.model_menu = None;
+                        this.model_menu_dismissed(window, cx);
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        for (i, (_, name)) in models.into_iter().enumerate() {
             list = list.child(
                 kiln_ui::PopoverItem::new(SharedString::from(format!("model-pick-{i}")), false)
                     .gap(px(8.))
-                    .child(div().w(px(14.)).flex_none().when(on, |d| d.child(svg().path("icons/folio/check.svg").size(px(14.)).text_color(theme::accent()))))
+                    .when(i == lit, |d| d.bg(theme::hover_bg()))
+                    .child(div().w(px(14.)).flex_none().when(i == current, |d| d.child(svg().path("icons/folio/check.svg").size(px(14.)).text_color(theme::accent()))))
                     .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ai.model_menu = None;
-                        if plan {
-                            this.set_plan_model(&id, cx);
-                        } else {
-                            this.set_model(&id, cx);
-                        }
-                    })),
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick_model(i, window, cx))),
             );
         }
-        Some(kiln_ui::ContextMenu::new(pos, px(480.)).w(px(210.)).child(list).into_any_element())
+        Some(
+            deferred(
+                anchored()
+                    .anchor(Anchor::BottomLeft)
+                    .position(point(b.left(), b.top() - px(4.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(kiln_ui::PopoverPanel::new(210.).child(list)),
+            )
+            .with_priority(kiln_ui::popover::CONTEXT_MENU_PRIORITY)
+            .into_any_element(),
+        )
     }
 
     /// The left edge dragged to window x `x`
@@ -1321,6 +1418,8 @@ impl FolioApp {
         let c = &self.ai.chatgpt;
         // Signed out of the plan without choosing to, with a key that could pay instead
         let lapsed = self.ai_plan_lapsed() && self.ai.connected;
+        // A question just failed for it: its card above already says the sign-in ended
+        let said = self.ai.panel.turns.last().is_some_and(|t| matches!(t.state, State::Failed(AskError::SignedOut | AskError::Refused { .. })));
         let status = if c.signing_in.is_some() {
             Some(("Waiting for your browser\u{2026}".to_string(), false))
         } else {
@@ -1335,7 +1434,7 @@ impl FolioApp {
             .flex_col()
             .items_center()
             .gap(zpx(12.))
-            .when(lapsed, |d| d.child(div().text_size(zpx(13.)).text_color(theme::ink_muted()).child("Signed out of ChatGPT")))
+            .when(lapsed && !said, |d| d.child(div().text_size(zpx(13.)).text_color(theme::ink_muted()).child("Signed out of ChatGPT")))
             .child(self.chatgpt_button("ask-chatgpt", crate::signin::How::Continue, cx))
             .children(status.map(|(m, bad)| {
                 div()
@@ -1360,6 +1459,8 @@ impl FolioApp {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if lapsed {
                             this.ai_set_provider(crate::signin::Provider::Key, cx);
+                            // The question that met the ended sign-in goes again, with the key
+                            this.ask_resume(cx);
                         } else {
                             this.open_settings_key(window, cx);
                         }
@@ -1375,6 +1476,9 @@ impl FolioApp {
         let usage = e.wants_usage();
         let signed_out = matches!(e, AskError::SignedOut | AskError::Refused { .. });
         let key_too = self.ai.connected;
+        // Signed out with nothing else to ask with: the card under the thread holds the sign-in
+        // and the key, so this card only says what happened (VERIFY-CLEAN M-1: both had them)
+        let actions = last && !(signed_out && self.ai_provider().is_none());
         div()
             .p(zpx(10.))
             .rounded(zpx(8.))
@@ -1393,27 +1497,28 @@ impl FolioApp {
                     .child(svg().flex_none().path("icons/circle-alert.svg").size(zpx(13.)).text_color(theme::hsl(28., 85., 50.)))
                     .child(e.title()),
             )
-            .child(div().text_size(zpx(12.)).text_color(theme::ink_muted()).child(e.detail()))
-            .when(last, |d| {
+            .children(Some(e.detail()).filter(|d| !d.is_empty()).map(|d| div().text_size(zpx(12.)).text_color(theme::ink_muted()).child(d)))
+            .when(actions, |d| {
                 d.child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap(zpx(6.))
                         .pt(zpx(4.))
                         // A usage limit: Manage usage first, an API key second (/siwc/ui-ux-guidelines)
                         .when(usage, |d| {
                             d.child(
-                                kiln_ui::Button::new("ask-usage-limit", "Manage Usage")
+                                kiln_ui::Button::new("ask-usage-limit", "Manage usage")
                                     .variant(kiln_ui::ButtonVariant::Primary)
                                     .on_click(cx.listener(|this, _, _, cx| this.open_usage(cx))),
                             )
                             .child(if key_too {
-                                kiln_ui::Button::new("ask-use-key-now", "Ask with the API Key").on_click(cx.listener(|this, _, _, cx| {
+                                kiln_ui::Button::new("ask-use-key-now", "Ask with your API key").on_click(cx.listener(|this, _, _, cx| {
                                     this.ai_set_provider(crate::signin::Provider::Key, cx);
                                     this.ask_retry(cx);
                                 }))
                             } else {
-                                kiln_ui::Button::new("ask-add-key", "Use an API Key…").on_click(cx.listener(|this, _, window, cx| this.open_settings_key(window, cx)))
+                                kiln_ui::Button::new("ask-add-key", "Use an API key").on_click(cx.listener(|this, _, window, cx| this.open_settings_key(window, cx)))
                             })
                         })
                         .when(signed_out, |d| {
@@ -1424,7 +1529,7 @@ impl FolioApp {
                                     .on_click(cx.listener(|this, _, _, cx| this.ai_sign_in(crate::signin::How::Continue, cx))),
                             )
                             .when(key_too, |d| {
-                                d.child(kiln_ui::Button::new("ask-signed-out-key", "Ask with the API Key").on_click(cx.listener(|this, _, _, cx| {
+                                d.child(kiln_ui::Button::new("ask-signed-out-key", "Ask with your API key").on_click(cx.listener(|this, _, _, cx| {
                                     this.ai_set_provider(crate::signin::Provider::Key, cx);
                                     this.ask_retry(cx);
                                 })))
@@ -1434,7 +1539,7 @@ impl FolioApp {
                             d.child(kiln_ui::Button::new("ask-err-settings", "Open Settings…").on_click(cx.listener(|this, _, window, cx| this.open_settings(true, window, cx))))
                         })
                         .when(locked, |d| d.child(kiln_ui::Button::new("ask-unlock", "Unlock…").on_click(cx.listener(|this, _, _, cx| this.ask_unlock(cx)))))
-                        .when(!settings && !usage, |d| d.child(kiln_ui::Button::new("ask-retry", "Try Again").on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))))),
+                        .when(!settings && !usage && !signed_out, |d| d.child(kiln_ui::Button::new("ask-retry", "Try Again").on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))))),
                 )
             })
             .into_any_element()
