@@ -632,7 +632,7 @@ impl FolioApp {
                             .when(!w.name.is_empty() && !w.email.is_empty(), |d| d.child(div().text_size(zpx(12.)).text_color(theme::ink_muted()).truncate().child(w.email.clone()))),
                     )
                     // Required by the guidelines: a Manage usage link where the plan is used
-                    .when(w.plan_ok, |d| d.child(link("set-usage", "Manage usage".into()).on_click(cx.listener(|this, _, _, cx| this.open_usage(cx)))))
+                    .when(w.plan_ok, |d| d.child(link("set-usage", "Manage Usage".into()).on_click(cx.listener(|this, _, _, cx| this.open_usage(cx)))))
                     .child(
                         kiln_ui::Button::new("set-signout", "Sign Out")
                             .variant(kiln_ui::ButtonVariant::Secondary)
@@ -726,10 +726,10 @@ impl FolioApp {
                             .cursor_pointer()
                             .hover(|d| d.underline())
                             .on_click(cx.listener(|this, _, _, cx| this.open_usage(cx)))
-                            .child("Manage usage"),
+                            .child("Manage Usage"),
                     )
                     .child(div().flex_1())
-                    .child(kiln_ui::Button::new("welcome-ok", "Got it").variant(kiln_ui::ButtonVariant::Primary).on_click(cx.listener(|this, _, _, cx| this.ai_welcome_done(cx)))),
+                    .child(kiln_ui::Button::new("welcome-ok", "Got It").variant(kiln_ui::ButtonVariant::Primary).on_click(cx.listener(|this, _, _, cx| this.ai_welcome_done(cx)))),
             );
         Some(
             kiln_ui::Scrim::new("welcome-scrim")

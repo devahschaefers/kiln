@@ -298,7 +298,7 @@ impl FolioApp {
             )
             .child(PopoverDivider::new())
             .child(
-                item("ask", if can_copy { "Ask about This…" } else { "Ask…" }, true)
+                item("ask", "Ask", true)
                     .child(shortcut(if mod_key == "⌘" { "⌘↩" } else { "Ctrl+Enter" }))
                     .on_click(cx.listener(|this, _, window, cx| this.ask_about_selection(window, cx))),
             );

@@ -863,7 +863,7 @@ impl FolioApp {
                             .rounded(zpx(5.))
                             .hover(|s| s.bg(theme::hover_bg()))
                             .child(svg().path("icons/folio/x.svg").size(zpx(12.)).text_color(theme::ink_muted()))
-                            .tooltip(kiln_ui::tooltip("Remove bookmark"))
+                            .tooltip(kiln_ui::tooltip("Remove Bookmark"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.toggle_bookmark(Some(page), cx);

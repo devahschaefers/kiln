@@ -166,6 +166,9 @@ pub struct UiTurn {
     started: Instant,
     pub first_ms: Option<f64>,
     pub done_ms: Option<f64>,
+    /// Failed with a wait asked for: when Try Again may be pressed, and the countdown's ticks
+    until: Option<Instant>,
+    _tick: Option<Task<()>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -442,6 +445,8 @@ impl FolioApp {
             started: Instant::now(),
             first_ms: None,
             done_ms: None,
+            until: None,
+            _tick: None,
         });
         self.ai.panel.follow = true;
         let gen = self.ai.panel.gen;
@@ -703,9 +708,13 @@ impl FolioApp {
                 let ended = matches!(e, AskError::SignedOut | AskError::Refused { .. });
                 let refused = matches!(e, AskError::Refused { .. }).then(|| (e.detail(), e == AskError::Refused { revoked: false }));
                 let off = e == AskError::PlanOff;
+                let wait = e.retry_after();
                 t.state = State::Failed(e);
                 t.dirty = true;
                 self.ai.panel.running = None;
+                if let Some(s) = wait {
+                    self.ask_countdown(i, s, cx);
+                }
                 if ended {
                     self.ai_plan_ended(cx);
                     // Settings says so too, where the reader can act on it
@@ -718,6 +727,25 @@ impl FolioApp {
             }
         }
         cx.notify();
+    }
+
+    /// A wait OpenAI asked for (VERIFY-CLEAN2 L-3): the card counts it down, a second at a time,
+    /// and Try Again is pressable once it's over
+    fn ask_countdown(&mut self, i: usize, secs: u64, cx: &mut Context<Self>) {
+        let Some(t) = self.ai.panel.turns.get_mut(i) else { return };
+        let until = Instant::now() + Duration::from_secs(secs);
+        t.until = Some(until);
+        t._tick = Some(cx.spawn(async move |this, cx| {
+            while Instant::now() < until {
+                let left = until - Instant::now();
+                // Wake as the shown number changes
+                let step = Duration::from_millis((left.as_millis() % 1000) as u64).max(Duration::from_millis(20));
+                cx.background_executor().timer(step).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     pub(crate) fn ask_failed(&mut self, e: AskError, cx: &mut Context<Self>) {
@@ -1111,7 +1139,7 @@ impl FolioApp {
             .child(div().text_size(zpx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Ask"))
             .child(div().flex_1())
             .when(!self.ai.panel.turns.is_empty(), |d| {
-                d.child(icon_button("ask-new", "icons/folio/square-pen.svg", "New thread").on_click(cx.listener(|this, _, window, cx| this.ask_new_thread(window, cx))))
+                d.child(icon_button("ask-new", "icons/folio/square-pen.svg", "New Thread").on_click(cx.listener(|this, _, window, cx| this.ask_new_thread(window, cx))))
             })
             .child(icon_button("ask-close", "icons/folio/x.svg", "Close").on_click(cx.listener(|this, _, window, cx| this.close_ask(window, cx))));
 
@@ -1142,7 +1170,7 @@ impl FolioApp {
                             .id("ask-unpin")
                             .flex_none()
                             .cursor_pointer()
-                            .tooltip(kiln_ui::tooltip("Ask without this passage"))
+                            .tooltip(kiln_ui::tooltip("Ask Without This Passage"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ai.panel.pending = None;
                                 cx.notify();
@@ -1480,13 +1508,21 @@ impl FolioApp {
                             this.open_settings_key(window, cx);
                         }
                     }))
-                    .child(if lapsed { "Ask with your API key" } else { "Use an API key" }),
+                    .child(if lapsed { "Ask with Your API Key" } else { "Use an API Key…" }),
             )
             .into_any_element()
     }
 
-    fn error_card(&self, e: &AskError, last: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn error_card(&self, e: &AskError, until: Option<Instant>, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let settings = e.wants_settings();
+        // A wait asked for: counted down live, then gone, with Try Again pressable only after it
+        let left = until.map(|u| u.saturating_duration_since(Instant::now()));
+        let waiting = left.is_some_and(|l| !l.is_zero());
+        let detail = match left {
+            Some(l) if waiting => wait_line(l),
+            Some(_) => String::new(),
+            None => e.detail(),
+        };
         let locked = *e == AskError::Locked;
         let usage = e.wants_usage();
         let signed_out = matches!(e, AskError::SignedOut | AskError::Refused { .. });
@@ -1512,7 +1548,7 @@ impl FolioApp {
                     .child(svg().flex_none().path("icons/circle-alert.svg").size(zpx(13.)).text_color(theme::hsl(28., 85., 50.)))
                     .child(e.title()),
             )
-            .children(Some(e.detail()).filter(|d| !d.is_empty()).map(|d| div().text_size(zpx(12.)).text_color(theme::ink_muted()).child(d)))
+            .children(Some(detail).filter(|d| !d.is_empty()).map(|d| div().text_size(zpx(12.)).text_color(theme::ink_muted()).child(d)))
             .when(actions, |d| {
                 d.child(
                     div()
@@ -1523,17 +1559,17 @@ impl FolioApp {
                         // A usage limit: Manage usage first, an API key second (/siwc/ui-ux-guidelines)
                         .when(usage, |d| {
                             d.child(
-                                kiln_ui::Button::new("ask-usage-limit", "Manage usage")
+                                kiln_ui::Button::new("ask-usage-limit", "Manage Usage")
                                     .variant(kiln_ui::ButtonVariant::Primary)
                                     .on_click(cx.listener(|this, _, _, cx| this.open_usage(cx))),
                             )
                             .child(if key_too {
-                                kiln_ui::Button::new("ask-use-key-now", "Ask with your API key").on_click(cx.listener(|this, _, _, cx| {
+                                kiln_ui::Button::new("ask-use-key-now", "Ask with Your API Key").on_click(cx.listener(|this, _, _, cx| {
                                     this.ai_set_provider(crate::signin::Provider::Key, cx);
                                     this.ask_retry(cx);
                                 }))
                             } else {
-                                kiln_ui::Button::new("ask-add-key", "Use an API key").on_click(cx.listener(|this, _, window, cx| this.open_settings_key(window, cx)))
+                                kiln_ui::Button::new("ask-add-key", "Use an API Key…").on_click(cx.listener(|this, _, window, cx| this.open_settings_key(window, cx)))
                             })
                         })
                         .when(signed_out, |d| {
@@ -1544,7 +1580,7 @@ impl FolioApp {
                                     .on_click(cx.listener(|this, _, _, cx| this.ai_sign_in(crate::signin::How::Continue, cx))),
                             )
                             .when(key_too, |d| {
-                                d.child(kiln_ui::Button::new("ask-signed-out-key", "Ask with your API key").on_click(cx.listener(|this, _, _, cx| {
+                                d.child(kiln_ui::Button::new("ask-signed-out-key", "Ask with Your API Key").on_click(cx.listener(|this, _, _, cx| {
                                     this.ai_set_provider(crate::signin::Provider::Key, cx);
                                     this.ask_retry(cx);
                                 })))
@@ -1554,7 +1590,7 @@ impl FolioApp {
                             d.child(kiln_ui::Button::new("ask-err-settings", "Open Settings…").on_click(cx.listener(|this, _, window, cx| this.open_settings(true, window, cx))))
                         })
                         .when(locked, |d| d.child(kiln_ui::Button::new("ask-unlock", "Unlock…").on_click(cx.listener(|this, _, _, cx| this.ask_unlock(cx)))))
-                        .when(!settings && !usage && !signed_out, |d| d.child(kiln_ui::Button::new("ask-retry", "Try Again").on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))))),
+                        .when(!settings && !usage && !signed_out, |d| d.child(kiln_ui::Button::new("ask-retry", "Try Again").disabled(waiting).on_click(cx.listener(|this, _, _, cx| this.ask_retry(cx))))),
                 )
             })
             .into_any_element()
@@ -1667,7 +1703,7 @@ impl FolioApp {
                             }),
                     );
                 }
-                State::Failed(e) => turn = turn.child(self.error_card(e, i + 1 == self.ai.panel.turns.len(), cx)),
+                State::Failed(e) => turn = turn.child(self.error_card(e, t.until, i + 1 == self.ai.panel.turns.len(), cx)),
             }
             body = body.child(turn);
         }
@@ -1771,9 +1807,28 @@ impl Render for AskThread {
     }
 }
 
+/// A wait still to run, as the rate limit's card says it (whole seconds, rounded up)
+fn wait_line(left: Duration) -> String {
+    let s = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    if s < 90 {
+        format!("Try again in {s} second{}.", if s == 1 { "" } else { "s" })
+    } else {
+        format!("Try again in {} minutes.", s.div_ceil(60))
+    }
+}
+
 #[cfg(test)]
 mod fit_tests {
-    use super::{fit_columns, ASK_FLOOR, DOC_FLOOR, DOC_MIN, PANEL_MAX, PANEL_MIN};
+    use super::{fit_columns, wait_line, ASK_FLOOR, DOC_FLOOR, DOC_MIN, PANEL_MAX, PANEL_MIN};
+    use std::time::Duration;
+
+    #[test]
+    fn a_wait_counts_down_in_whole_seconds() {
+        assert_eq!(wait_line(Duration::from_millis(11_200)), "Try again in 12 seconds.");
+        assert_eq!(wait_line(Duration::from_millis(1_000)), "Try again in 1 second.");
+        assert_eq!(wait_line(Duration::from_millis(300)), "Try again in 1 second.");
+        assert_eq!(wait_line(Duration::from_secs(150)), "Try again in 3 minutes.");
+    }
 
     #[test]
     fn the_panels_never_overfill_the_window() {

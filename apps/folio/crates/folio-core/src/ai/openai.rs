@@ -264,6 +264,14 @@ impl AskError {
         }
     }
 
+    /// How long OpenAI asked Folio to wait before asking again (seconds), when it said
+    pub fn retry_after(&self) -> Option<u64> {
+        match self {
+            AskError::RateLimit { retry_after } | AskError::Busy { retry_after } => retry_after.filter(|s| *s > 0),
+            _ => None,
+        }
+    }
+
     /// What to do about it
     pub fn detail(&self) -> String {
         let wait = |s: &Option<u64>| match s {

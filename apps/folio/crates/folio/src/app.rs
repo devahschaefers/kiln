@@ -274,7 +274,7 @@ pub fn menus(recent: &[String]) -> Vec<Menu> {
             MenuItem::action("Find Next", FindNext),
             MenuItem::action("Find Previous", FindPrevious),
             MenuItem::separator(),
-            MenuItem::action("Ask About Selection", AskAI),
+            MenuItem::action("Ask", AskAI),
         ]),
         Menu::new("View").items(vec![
             MenuItem::action("Actual Size", ActualSize),
@@ -1437,7 +1437,7 @@ impl FolioApp {
                 .text_size(zpx(13.))
                 .text_color(theme::ink())
                 .child(page_text)
-                .tooltip(kiln_ui::tooltip(tip("Go to page", "⌥⌘G", "Ctrl+Alt+G")))
+                .tooltip(kiln_ui::tooltip(tip("Go to Page", "⌥⌘G", "Ctrl+Alt+G")))
                 .on_click(cx.listener(|this, _, window, cx| this.open_goto(window, cx)))
                 .into_any_element()
         };
@@ -1453,7 +1453,7 @@ impl FolioApp {
                 .items_center()
                 .gap(zpx(4.))
                     .child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mr(zpx(6.)))
-                    .child(icon_button("zoom-out", "icons/minus.svg").tooltip(kiln_ui::tooltip(tip("Zoom out", "⌘−", "Ctrl+−"))).on_click(cx.listener(|this, _, _, cx| {
+                    .child(icon_button("zoom-out", "icons/minus.svg").tooltip(kiln_ui::tooltip(tip("Zoom Out", "⌘−", "Ctrl+−"))).on_click(cx.listener(|this, _, _, cx| {
                     this.with_viewer(cx, |v| v.zoom_step(false));
                     this.show_zoom(cx);
                 })))
@@ -1471,11 +1471,11 @@ impl FolioApp {
                         .cursor_pointer()
                         .rounded(zpx(6.))
                         .hover(|s| s.bg(theme::hover_bg()))
-                        .tooltip(kiln_ui::tooltip(tip("Actual size", "⌘0", "Ctrl+0")))
+                        .tooltip(kiln_ui::tooltip(tip("Actual Size", "⌘0", "Ctrl+0")))
                             .child(zoom)
                         .on_click(cx.listener(|this, _, _, cx| this.with_viewer(cx, |v| v.set_mode(ZoomMode::Free)))),
                 )
-                    .child(icon_button("zoom-in", "icons/plus.svg").tooltip(kiln_ui::tooltip(tip("Zoom in", "⌘+", "Ctrl++"))).on_click(cx.listener(|this, _, _, cx| {
+                    .child(icon_button("zoom-in", "icons/plus.svg").tooltip(kiln_ui::tooltip(tip("Zoom In", "⌘+", "Ctrl++"))).on_click(cx.listener(|this, _, _, cx| {
                     this.with_viewer(cx, |v| v.zoom_step(true));
                     this.show_zoom(cx);
                 })))
@@ -1501,22 +1501,22 @@ impl FolioApp {
                 .child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mx(zpx(6.)))
                 .child(
                     toggle("night", "icons/moon.svg", self.night)
-                        .tooltip(kiln_ui::tooltip(tip("Night mode", "⇧⌘N", "Ctrl+Shift+N")))
+                        .tooltip(kiln_ui::tooltip(tip("Night Mode", "⇧⌘N", "Ctrl+Shift+N")))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_night(cx))),
                 )
                 .child(
                     toggle("fit-width", "icons/folio/fit-width.svg", mode == ZoomMode::FitWidth)
-                        .tooltip(kiln_ui::tooltip(tip("Fit width", "⌘8", "Ctrl+8")))
+                        .tooltip(kiln_ui::tooltip(tip("Fit Width", "⌘8", "Ctrl+8")))
                         .on_click(cx.listener(|this, _, _, cx| this.with_viewer(cx, |v| v.set_mode(ZoomMode::FitWidth)))),
                 )
                 .child(
                     toggle("fit-page", "icons/folio/fit-page.svg", mode == ZoomMode::FitPage)
-                        .tooltip(kiln_ui::tooltip(tip("Fit page", "⌘9", "Ctrl+9")))
+                        .tooltip(kiln_ui::tooltip(tip("Fit Page", "⌘9", "Ctrl+9")))
                         .on_click(cx.listener(|this, _, _, cx| this.with_viewer(cx, |v| v.set_mode(ZoomMode::FitPage)))),
                 )
                 .child(
                     toggle("view-menu", "icons/folio/view.svg", self.view_menu.is_some() || v.paged || v.layout.spread() != folio_core::layout::Spread::Single)
-                        .tooltip(kiln_ui::tooltip("Reading mode"))
+                        .tooltip(kiln_ui::tooltip("Reading Mode"))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                             if this.view_menu.take().is_none() {
@@ -1682,7 +1682,7 @@ impl FolioApp {
                         .invisible()
                         .group_hover("recent", |s| s.visible())
                         .child(svg().path("icons/folio/x.svg").size(zpx(11.)).text_color(theme::ink_muted()))
-                        .tooltip(kiln_ui::tooltip("Remove from recents"))
+                        .tooltip(kiln_ui::tooltip("Remove from Recents"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.forget_recent(key, cx);
