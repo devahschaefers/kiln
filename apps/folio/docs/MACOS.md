@@ -101,25 +101,22 @@ macOS ties Folio's Keychain items (the API key, the ChatGPT sign-in) to the iden
 the app. Sign every build with the same identity and "Always Allow" holds across rebuilds. An
 ad-hoc build is a new app to the Keychain each time, so macOS asks again.
 
-`script/app` uses the first of these it finds, and prints which:
+`script/app` signs through Kiln's shared `script/macos-sign`, which uses the first of these it
+finds and prints which:
 
-1. `FOLIO_SIGN_IDENTITY`: a certificate's name or hash (`-` forces ad hoc).
+1. `KILN_SIGN_IDENTITY`: a certificate's name or hash (`-` forces ad hoc).
 2. An **Apple Development** identity in your keychain (free with an Apple Account, made in
-   Xcode → Settings → Accounts → Manage Certificates). Markify's
-   [macos-signing.md](../../markify/docs/macos-signing.md) has the steps.
-3. **Devah Local Code Signing**, the self-signed identity Markify and Flint already use. No
-   Apple Account needed. Make it once (it does nothing if it already exists):
-
-   ```sh
-   ../markify/script/local-code-signing
-   ```
-
+   Xcode → Settings → Accounts → Manage Certificates; Markify's
+   [macos-signing.md](../../markify/docs/macos-signing.md) has the steps).
+3. **Devah Local Code Signing**, a self-signed identity in its own keychain. No Apple Account
+   needed. It's the same one Markify's builds use, so if you made it there, it's already here.
 4. Ad hoc.
 
-Do this once:
+Do this once, from the Kiln root:
 
-1. Run `../markify/script/local-code-signing`, unless you have an Apple Development identity.
-2. Run `script/app`. It should print `==> sign (Devah Local Code Signing)` or
+1. Run `script/local-code-signing`, unless you have an Apple Development identity. It does
+   nothing if the identity already exists.
+2. Run `apps/folio/script/app`. It should print `==> sign (Devah Local Code Signing)` or
    `==> sign (Apple Development)`.
 3. The first time Folio reads its Keychain items, macOS asks. Choose **Always Allow**. A build
    signed ad hoc before this point asks once more, since it was a different app to the Keychain.

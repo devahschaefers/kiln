@@ -1,0 +1,60 @@
+#!/bin/bash
+# Create the local code-signing identity every Kiln app signs its macOS builds with, once. No
+# Apple Account needed. Markify's copy (apps/markify/script/local-code-signing) makes the same
+# identity in the same keychain, so whichever ran first, the other finds it and does nothing.
+set +x
+set -euo pipefail
+umask 077
+
+[[ "$(uname)" == Darwin ]] || { echo "Run this on macOS." >&2; exit 1; }
+[[ $# -eq 0 ]] || { echo "Usage: script/local-code-signing" >&2; exit 2; }
+name="Devah Local Code Signing"
+keychain="$HOME/Library/Keychains/devah-local-code-signing.keychain-db"
+if [[ -e "$keychain" || -L "$keychain" ]]; then
+  echo "The local signing keychain already exists. Leaving its identity unchanged."
+  exit 0
+fi
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/local-code-signing.XXXXXXXX")
+created=0
+complete=0
+cleanup() {
+  if ((created && !complete)); then
+    /usr/bin/security delete-keychain "$keychain" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+cat > "$scratch/cert.conf" <<'EOF'
+[req]
+distinguished_name = dn
+prompt = no
+x509_extensions = codesign
+[dn]
+CN = Devah Local Code Signing
+[codesign]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = codeSigning
+EOF
+/usr/bin/openssl req -new -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+  -config "$scratch/cert.conf" -keyout "$scratch/key.pem" -out "$scratch/cert.pem" >/dev/null 2>&1
+export LOCAL_CODESIGN_IMPORT_PASS=$(/usr/bin/openssl rand -hex 20)
+/usr/bin/openssl pkcs12 -export -inkey "$scratch/key.pem" -in "$scratch/cert.pem" \
+  -name "$name" -passout env:LOCAL_CODESIGN_IMPORT_PASS -out "$scratch/identity.p12"
+
+# This keychain contains only the local signing identity. Its file is user-only
+# and it is separate from the password-protected login keychain.
+/usr/bin/security create-keychain -p '' "$keychain"
+created=1
+chmod 600 "$keychain"
+/usr/bin/security set-keychain-settings -lut 300 "$keychain"
+/usr/bin/security unlock-keychain -p '' "$keychain"
+/usr/bin/security import "$scratch/identity.p12" -k "$keychain" -f pkcs12 \
+  -P "$LOCAL_CODESIGN_IMPORT_PASS" -x -T /usr/bin/codesign >/dev/null
+unset LOCAL_CODESIGN_IMPORT_PASS
+/usr/bin/security set-key-partition-list -S apple-tool:,apple: -t private -s -k '' "$keychain" >/dev/null
+complete=1
+echo "Created $name. Kiln's apps now sign with it (script/macos-sign)."
