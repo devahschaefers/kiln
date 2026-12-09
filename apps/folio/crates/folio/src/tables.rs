@@ -7,10 +7,13 @@
 //!   painting, they note where the table's text starts and how far its rows reach. The row of actions the view draws under each table (`fade_under`) paints
 //!   just after the table, in the same frame, and lays the fade over the table's right edge when
 //!   some row's text ends past it.
-//! - **One line per row for a table of short values.** The view lets a scrolling column wrap
-//!   down to half its width, so a long header over short values (or the reverse) made one row
-//!   twice as tall as the rest. An answer whose tables hold only short values keeps every cell
-//!   on one line (`short_cells`); a table of sentences still wraps.
+//! - **Each table wraps as its cells need, on its own.** The view lets a scrolling column wrap
+//!   down to half its width, so a long header over short values made one row twice as tall as the
+//!   rest, and a cut table's hidden column made its visible rows tall. Its only switch for that
+//!   is the whole answer's (a cell style), so every answer keeps its cells to one line, and Folio
+//!   breaks a cell of sentences into lines itself (`WRAP` at a space, every [`LINE`] characters
+//!   or so): a table of short values never wraps whatever the tables beside it hold
+//!   (VERIFY-CLEAN5 N-5).
 
 use gpui_kit::component::text::{markdown_ast::Node, InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TableData};
 use gpui_kit::{canvas, fill, linear_color_stop, linear_gradient, point, px, App, Bounds, IntoElement, Styled, Window};
@@ -22,11 +25,14 @@ use std::ops::Range;
 /// never takes it: a selection is copied through `md::plain`, which drops it (VERIFY-CLEAN4 M-2)
 pub const EDGE: &str = md::EDGE;
 
-/// A value at most this long (characters) keeps to one line
-const SHORT: usize = 32;
+/// The line break Folio puts in a long cell (copying reads it as a space)
+pub const WRAP: &str = md::WRAP;
 
-/// A header at most this long keeps to one line over short values
-const HEADER: usize = 48;
+/// A cell longer than this (characters) is broken into lines
+const LONG: usize = 48;
+
+/// About how long each of a broken cell's lines is
+const LINE: usize = 40;
 
 /// The fade's width
 const FADE: f32 = 28.;
@@ -65,32 +71,73 @@ fn cell_range(md: &str, cell: &Md) -> Option<Range<usize>> {
 }
 
 /// `md` (with its math already in the view's forms) with `EDGE` at the end of every table row
-/// and the start of each header, and every table's delimiter row matched to its header
+/// and the start of each header, every table's delimiter row matched to its header, and each
+/// long cell broken into lines (`WRAP` in place of a space)
 pub fn mark(md: &str) -> String {
     let md = &repair(md);
-    let mut at: Vec<usize> = Vec::new();
+    // (where, bytes replaced, what goes there)
+    let mut edits: Vec<(usize, usize, &str)> = Vec::new();
     for rows in tables(md) {
         for (r, cells) in rows.iter().enumerate() {
             // The header also starts with one, so the table's top is known when the last header
             // cell wraps
             if let (0, Some(first)) = (r, cells.first()) {
-                at.push(first.start);
+                edits.push((first.start, 0, EDGE));
+            }
+            for c in cells {
+                edits.extend(breaks(&md[c.clone()]).into_iter().map(|b| (c.start + b, 1, WRAP)));
             }
             if let Some(last) = cells.last() {
-                at.push(last.end);
+                edits.push((last.end, 0, EDGE));
             }
         }
     }
-    at.sort_unstable();
-    at.dedup();
-    let mut out = String::with_capacity(md.len() + at.len() * EDGE.len());
+    edits.sort_unstable();
+    edits.dedup();
+    let mut out = String::with_capacity(md.len() + edits.len() * WRAP.len());
     let mut from = 0;
-    for p in at {
-        out.push_str(&md[from..p]);
-        out.push_str(EDGE);
-        from = p;
+    for (at, n, what) in edits {
+        out.push_str(&md[from..at]);
+        out.push_str(what);
+        from = at + n;
     }
     out.push_str(&md[from..]);
+    out
+}
+
+/// Where a cell's text breaks into lines (byte offsets of spaces): none when it's short; else at
+/// the spaces that keep each line near [`LINE`] characters. Never inside a formula, code or a
+/// link, whose spaces aren't the cell's to break
+fn breaks(cell: &str) -> Vec<usize> {
+    if cell.trim().chars().count() <= LONG {
+        return Vec::new();
+    }
+    // The spaces it may break at
+    let mut spaces = Vec::new();
+    let (mut math, mut code, mut link) = (false, false, 0usize);
+    let mut prev = ' ';
+    for (i, ch) in cell.char_indices() {
+        match ch {
+            '$' if prev != '\\' && !code => math = !math,
+            '`' if !math => code = !code,
+            '[' if !math && !code => link += 1,
+            ')' if !math && !code && link > 0 => link -= 1,
+            ' ' if !math && !code && link == 0 => spaces.push(i),
+            _ => {}
+        }
+        prev = ch;
+    }
+    // Greedy: break before a word that would run the line past LINE
+    let mut out = Vec::new();
+    let mut line_start = 0;
+    let width = |a: usize, b: usize| cell[a..b].chars().count();
+    for (k, &sp) in spaces.iter().enumerate() {
+        let next = spaces.get(k + 1).copied().unwrap_or(cell.len());
+        if width(line_start, sp) > 0 && width(line_start, next) > LINE && width(sp + 1, cell.len()) > 0 {
+            out.push(sp);
+            line_start = sp + 1;
+        }
+    }
     out
 }
 
@@ -165,21 +212,6 @@ fn cells(row: &str) -> usize {
         prev = c;
     }
     n
-}
-
-/// Whether every table in `md` holds only short values (then each cell keeps to one line, and a
-/// header longer than its values widens its column rather than wrapping). Tables in quotes and
-/// lists count too (VERIFY-CLEAN4 L-2).
-pub fn short_cells(md: &str) -> bool {
-    let md = &repair(md);
-    let all = tables(md);
-    !all.is_empty()
-        && all.iter().all(|rows| {
-            rows.iter().enumerate().all(|(r, cells)| {
-                let limit = if r == 0 { HEADER } else { SHORT };
-                cells.iter().all(|c| md[c.clone()].trim().chars().count() <= limit)
-            })
-        })
 }
 
 /// The marker: an invisible inline element that notes, as it paints, where its row's text ends
@@ -302,25 +334,35 @@ mod tests {
         assert_eq!(mark("| A |\n|---|\n| 1 |\n"), format!("| {EDGE}A{EDGE} |\n|---|\n| 1{EDGE} |\n"));
     }
 
-    /// VERIFY-CLEAN4 L-2: a table in a quote, or in a list, is marked like any other, and its
-    /// long cells let the answer's tables wrap
+    /// VERIFY-CLEAN4 L-2: a table in a quote, or in a list, is marked like any other
     #[test]
     fn tables_in_quotes_and_lists_are_tables() {
         let quoted = "> | Q | R |\n> |---|---|\n> | quoted | 2 |\n";
         assert_eq!(mark(quoted), format!("> | {EDGE}Q | R{EDGE} |\n> |---|---|\n> | quoted | 2{EDGE} |\n"));
         let listed = "- Bullet\n\n  | A | B |\n  |---|---|\n  | 1 | 2 |\n";
         assert_eq!(mark(listed), format!("- Bullet\n\n  | {EDGE}A | B{EDGE} |\n  |---|---|\n  | 1 | 2{EDGE} |\n"));
-        let md = "| A | B |\n|---|---|\n| 1 | 2 |\n\n> | Q | R |\n> |---|---|\n> | quoted table row that is fairly long and keeps going past the edge | 2 |\n";
-        assert!(!short_cells(md));
-        assert!(short_cells("| A | B |\n|---|---|\n| 1 | 2 |\n\n> | Q | R |\n> |---|---|\n> | short | 2 |\n"));
     }
 
+    /// VERIFY-CLEAN5 N-5: a cell of sentences is broken into lines by Folio, short ones never;
+    /// formulas, code and links are never broken inside
     #[test]
-    fn short_values_keep_to_one_line_and_sentences_wrap() {
-        assert!(short_cells("| Parameter | Planck 2018 | Most constraining data combination |\n|---|---|---|\n| $H_0$ | 67.4 | TT,TE,EE+lowE+lensing |\n"));
-        assert!(!short_cells("| Term | Meaning |\n|---|---|\n| x | The distance travelled by the probe since it left the station |\n"));
-        assert!(!short_cells("No table here."));
-        assert!(!short_cells("Use `a | b` here\n---\n"));
+    fn long_cells_break_into_lines_and_short_ones_never() {
+        let md = "| Parameter | Most constraining data combination |\n|---|---|\n| $H_0$ | TT,TE,EE+lowE+lensing |\n";
+        assert_eq!(mark(md), format!("| {EDGE}Parameter | Most constraining data combination{EDGE} |\n|---|---|\n| $H_0$ | TT,TE,EE+lowE+lensing{EDGE} |\n"));
+        let md = "| Step | What happens |\n|---|---|\n| 1 | The maps are cleaned of systematics with the SRoll algorithm, which fits every detector at once. |\n";
+        let out = mark(md);
+        let cell = out.lines().nth(2).unwrap().split(" | ").nth(1).unwrap();
+        let lines: Vec<&str> = cell.trim_end_matches(&format!("{EDGE} |")).split(WRAP).collect();
+        assert_eq!(lines, ["The maps are cleaned of systematics with", "the SRoll algorithm, which fits every", "detector at once."]);
+        assert!(lines.iter().all(|l| l.chars().count() <= LINE + 2));
+        // Still one table, with its cells, and it copies as the words with spaces
+        assert_eq!(tables(&out).len(), 1);
+        assert_eq!(md::plain(&out), "Step\tWhat happens\n1\tThe maps are cleaned of systematics with the SRoll algorithm, which fits every detector at once.");
+        // No break inside a formula, code or a link
+        let cell = "$a + b + c + d + e + f + g + h + i + j + k + l + m$ and `x y z w v u t s r q p o n m l k`";
+        for b in super::breaks(cell) {
+            assert!(cell[..b].matches('$').count() % 2 == 0 && cell[..b].matches('`').count() % 2 == 0, "broke at {b}");
+        }
     }
 
     /// What a marked answer copies as: never the marker (VERIFY-CLEAN4 M-2)

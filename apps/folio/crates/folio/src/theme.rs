@@ -109,8 +109,8 @@ fn text_views(cx: &mut gpui_kit::App) {
     TextViewDefaults::global(cx).with_style(text_view_style(false)).with_inherit_text_color(false).install(cx);
 }
 
-/// The answers' style; `one_line` keeps each table cell to one line, for an answer whose tables
-/// hold only short values (tables.rs)
+/// The answers' style; `one_line` keeps each table cell to one line (an answer's long cells are
+/// broken into lines by Folio instead: tables.rs)
 pub fn text_view_style(one_line: bool) -> gpui_kit::base::text::TextViewStyle {
     use gpui_kit::base::text::TextViewStyle;
     use gpui_kit::{px, HighlightStyle, StyleRefinement, Styled};

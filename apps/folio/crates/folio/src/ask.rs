@@ -1877,7 +1877,7 @@ impl FolioApp {
                             .plugin(crate::texmath::DisplayMath)
                             .plugin(crate::tables::Edge)
                             .table_actions(crate::tables::fade_under)
-                            .when(crate::tables::short_cells(&t.turn.answer), |v| v.style(theme::text_view_style(true)))
+                            .style(theme::text_view_style(true))
                             .selectable(true)
                             // A selection's source, which `copy_answer_selection` turns into text
                             .selection_format(gpui_kit::base::SelectionFormat::Source)

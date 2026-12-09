@@ -295,7 +295,7 @@ Done.""",
 | Step | What happens |
 |---|---|
 | 1 | The maps are cleaned of systematics with the SRoll algorithm, which fits every detector at once. |
-| 2 | The likelihood is built<br>from the cleaned maps and their noise. |
+| 2 | The likelihood is built from the cleaned maps and their noise. |
 
 | Parameter | Planck 2018 | Planck 2015 | Shift in units of sigma | Most constraining data combination |
 |---|---|---|---|---|

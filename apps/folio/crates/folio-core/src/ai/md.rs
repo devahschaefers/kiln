@@ -12,6 +12,10 @@ use markdown::mdast::Node;
 /// never reaches the clipboard
 pub const EDGE: &str = "<folio-edge/>";
 
+/// The line break Folio puts in a long table cell (`tables.rs` in the app): the view breaks the
+/// line there, and a copy reads it as the space it replaced
+pub const WRAP: &str = "<br class=\"folio-wrap\">";
+
 /// `md` parsed as the answer view parses it
 pub fn parse(md: &str) -> Option<Node> {
     let mut o = markdown::ParseOptions::gfm();
@@ -38,7 +42,7 @@ pub fn walk<'a>(n: &'a Node, f: &mut impl FnMut(&'a Node)) {
 /// link as its words and, unless it is a citation, its address in brackets (N-7); a line break as
 /// one; no markers or tags of any kind.
 pub fn plain(md: &str) -> String {
-    let md = md.replace(EDGE, "").replace('\u{2060}', "");
+    let md = md.replace(EDGE, "").replace(WRAP, " ").replace('\u{2060}', "");
     let Some(root) = parse(&md) else { return md };
     let blocks: Vec<String> = root.children().map_or(&[][..], |c| &c[..]).iter().filter_map(block).collect();
     blocks.join("\n\n").trim_end().to_string()
