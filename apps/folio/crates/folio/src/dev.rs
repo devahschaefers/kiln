@@ -71,6 +71,10 @@
 //!   `retrystate` write Try Again as last painted (`kind: "retry"`: label, window px);
 //!   `answerbox` write where the last answer was painted (`kind: "answerbox"`, window points);
 //!   `displaybox` where each display formula was (`kind: "displaybox"`)
+//! - `chats`                the Ask panel's list of chats (as its history button); `chatsq:<text>`
+//!   look through them for that; `chat:<i>` open the ith listed (as a click); `chatsstate` write
+//!   the list (`kind: "chats"`: the query, each chat's id, first question, document, turns and
+//!   snippet; the chat open in the panel)
 //! - `askcopy`              copy the last answer (as its Copy button; to `FOLIO_COPY_OUT`)
 //! - `cite[:<n>]`           follow the nth citation in the last answer
 //! - `pill`                 write whether the Ask pill shows (`kind: "pill"`)
@@ -765,6 +769,22 @@ impl FolioApp {
                         })
                     }
                     "asknew" => this.update_in(cx, |this, window, cx| this.ask_new_thread(window, cx)),
+                    "chats" => this.update_in(cx, |this, window, cx| this.open_history(window, cx)),
+                    "chatsq" => {
+                        let q = arg.to_string();
+                        this.update_in(cx, |this, window, cx| {
+                            if let Some(h) = &this.ai.panel.history {
+                                h.input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                            }
+                            // (Setting it isn't a change the field reports, as typing is)
+                            this.history_changed(cx);
+                        })
+                    }
+                    "chat" => {
+                        let i: usize = arg.parse().unwrap_or(0);
+                        this.update_in(cx, |this, window, cx| this.open_chat(i, window, cx))
+                    }
+                    "chatsstate" => this.update(cx, |this, _| bench_line(this.chats_state_line())),
                     "askclose" => this.update_in(cx, |this, window, cx| this.close_ask(window, cx)),
                     "askstate" => this.update(cx, |this, _| bench_line(this.ask_state_line())),
                     // The last answer's box, in window points (check-copy drags over it for real)

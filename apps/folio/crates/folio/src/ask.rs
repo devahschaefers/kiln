@@ -14,6 +14,7 @@ use crate::viewer::Viewer;
 use folio_core::ai::openai::{self, AskError, Context as Passage, Turn};
 use folio_core::ai::session::{self, Sent, Update};
 use folio_core::ai::{cite, math, net, secrets};
+use folio_core::store::ChatId;
 use gpui_kit::base::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::base::text::TextView;
 use gpui_kit::component::text::TextViewState;
@@ -184,6 +185,14 @@ pub struct Panel {
     hint: &'static str,
     /// The left edge held: where the pointer was (window px) and the width then
     pub drag: Option<(f32, f32)>,
+    /// The chat these turns are kept as (made when the first is kept)
+    pub chat: Option<ChatId>,
+    /// The number the next turn kept gets in it
+    pub(crate) next_n: u32,
+    /// The list of chats, shown in place of the thread
+    pub history: Option<crate::chats::History>,
+    /// A chat asked of the store, shown when it comes
+    pub loading: Option<ChatId>,
 }
 
 pub struct UiTurn {
@@ -202,6 +211,30 @@ pub struct UiTurn {
     /// Failed with a wait asked for: when Try Again may be pressed, and the countdown's ticks
     until: Option<Instant>,
     _tick: Option<Task<()>>,
+    /// Its number in the chat, once kept
+    pub(crate) n: Option<u32>,
+}
+
+impl UiTurn {
+    pub(crate) fn new(turn: Turn, state: State, cx: &mut App) -> UiTurn {
+        let view = cx.new(|cx| TextViewState::markdown("", cx));
+        let question = cx.new(|cx| TextViewState::markdown(&literal(&turn.question), cx));
+        UiTurn {
+            // A kept answer is shown at once (`ask_frame` parses it)
+            dirty: !turn.answer.is_empty(),
+            turn,
+            view,
+            question,
+            state,
+            note: None,
+            started: Instant::now(),
+            first_ms: None,
+            done_ms: None,
+            until: None,
+            _tick: None,
+            n: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -237,7 +270,7 @@ impl Ai {
             apply_timer: false,
             store: None,
             files: HashMap::new(),
-            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, w: PANEL_W, fit_w: PANEL_W, squeezed: false, max_w: PANEL_MAX, hint: "", drag: None },
+            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, w: PANEL_W, fit_w: PANEL_W, squeezed: false, max_w: PANEL_MAX, hint: "", drag: None, chat: None, next_n: 0, history: None, loading: None },
             settled: None,
             flash: None,
             settings: None,
@@ -486,21 +519,8 @@ impl FolioApp {
     /// Ask `question` (about the pending passage, if any) as the thread's next turn
     pub fn ask(&mut self, question: String, cx: &mut Context<Self>) {
         let context = self.ai.panel.pending.take();
-        let view = cx.new(|cx| TextViewState::markdown("", cx));
-        let handle = cx.new(|cx| TextViewState::markdown(&literal(&question), cx));
-        self.ai.panel.turns.push(UiTurn {
-            turn: Turn { question, context, answer: String::new() },
-            view,
-            question: handle,
-            dirty: false,
-            state: State::Waiting("Reading the PDF…"),
-            note: None,
-            started: Instant::now(),
-            first_ms: None,
-            done_ms: None,
-            until: None,
-            _tick: None,
-        });
+        let t = UiTurn::new(Turn { question, context, answer: String::new() }, State::Waiting("Reading the PDF…"), cx);
+        self.ai.panel.turns.push(t);
         self.ai.panel.follow = true;
         let gen = self.ai.panel.gen;
         let n = self.ai.panel.turns.len();
@@ -751,11 +771,13 @@ impl FolioApp {
                 t.done_ms = Some(ms);
                 t.dirty = true;
                 self.ai.panel.running = None;
+                self.keep_turn(i);
             }
             Update::Cancelled => {
                 t.state = State::Stopped;
                 t.dirty = true;
                 self.ai.panel.running = None;
+                self.keep_turn(i);
             }
             Update::Failed(e) => {
                 let ended = matches!(e, AskError::SignedOut | AskError::Refused { .. });
@@ -765,6 +787,8 @@ impl FolioApp {
                 t.state = State::Failed(e);
                 t.dirty = true;
                 self.ai.panel.running = None;
+                // What came before it failed (too long, too slow) is kept, as a stopped answer is
+                self.keep_turn(i);
                 if let Some(s) = wait {
                     self.ask_countdown(i, s, cx);
                 }
@@ -826,15 +850,39 @@ impl FolioApp {
         if let Some(t) = self.ai.panel.turns.last_mut().filter(|t| matches!(t.state, State::Waiting(_) | State::Streaming)) {
             t.state = State::Stopped;
             t.dirty = true;
+            // Kept now: a new thread or another document drops the stopped answer's last word
+            let i = self.ai.panel.turns.len() - 1;
+            self.keep_turn(i);
         }
         cx.notify();
     }
 
+    /// The thread stops and goes (it's kept, to be found among the chats)
+    pub(crate) fn ask_clear(&mut self, cx: &mut Context<Self>) {
+        self.ask_stop(cx);
+        let p = &mut self.ai.panel;
+        p.gen += 1;
+        p.turns.clear();
+        p.chat = None;
+        p.next_n = 0;
+        p.loading = None;
+        p.follow = true;
+    }
+
+    /// Another document (or none): its thread isn't about this one. The panel stays as it was,
+    /// open or shut, empty.
+    pub fn ask_leave_document(&mut self, cx: &mut Context<Self>) {
+        self.ask_clear(cx);
+        self.ai.panel.pending = None;
+        self.ai.panel.history = None;
+        self.ai.flash = None;
+        self.ai.settled = None;
+    }
+
     /// A new thread: the old one stops and goes
     pub fn ask_new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_stop(cx);
-        self.ai.panel.gen += 1;
-        self.ai.panel.turns.clear();
+        self.ask_clear(cx);
+        self.ai.panel.history = None;
         if let Some(p) = self.passage() {
             self.ai.panel.pending = Some(p);
         }
@@ -867,6 +915,10 @@ impl FolioApp {
         let Some(t) = self.ai.panel.turns.pop() else { return };
         self.ai.panel.pending = t.turn.context;
         self.ask(t.turn.question, cx);
+        // In its place in the chat, if what it got before was kept
+        if let Some(last) = self.ai.panel.turns.last_mut() {
+            last.n = t.n;
+        }
     }
 
     /// Unlock the keyring (the desktop asks for its password), then ask again
@@ -1187,6 +1239,7 @@ impl FolioApp {
             openai::MODELS.iter().find(|m| m.0 == self.ai.model).map_or(self.ai.model.clone(), |m| m.1.to_string())
         };
 
+        let listing = self.ai.panel.history.is_some();
         let header = div()
             .h(zpx(44.))
             .flex_none()
@@ -1196,11 +1249,22 @@ impl FolioApp {
             .gap(zpx(6.))
             .border_b_1()
             .border_color(theme::hairline())
-            .child(svg().flex_none().path("icons/folio/sparkles.svg").size(zpx(15.)).text_color(theme::accent()))
-            .child(div().text_size(zpx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Ask"))
+            .when(listing, |d| {
+                // The chats: back to the thread at the left, where the sparkle stands
+                d.ml(zpx(-6.))
+                    .child(icon_button("ask-back", "icons/folio/chevron-left.svg", "Back to the Chat  Esc").on_click(cx.listener(|this, _, window, cx| this.close_history(window, cx))))
+                    .child(div().text_size(zpx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Chats"))
+            })
+            .when(!listing, |d| {
+                d.child(svg().flex_none().path("icons/folio/sparkles.svg").size(zpx(15.)).text_color(theme::accent()))
+                    .child(div().text_size(zpx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Ask"))
+            })
             .child(div().flex_1())
-            .when(!self.ai.panel.turns.is_empty(), |d| {
-                d.child(icon_button("ask-new", "icons/folio/square-pen.svg", "New Thread").on_click(cx.listener(|this, _, window, cx| this.ask_new_thread(window, cx))))
+            .when(!listing, |d| {
+                d.child(icon_button("ask-history", "icons/folio/history.svg", "Chats").on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))))
+            })
+            .when(!listing && !self.ai.panel.turns.is_empty(), |d| {
+                d.child(icon_button("ask-new", "icons/folio/square-pen.svg", "New Chat").on_click(cx.listener(|this, _, window, cx| this.ask_new_thread(window, cx))))
             })
             .child(icon_button("ask-close", "icons/folio/x.svg", "Close").on_click(cx.listener(|this, _, window, cx| this.close_ask(window, cx))));
 
@@ -1385,7 +1449,10 @@ impl FolioApp {
             .border_l_1()
             .border_color(theme::hairline())
             .bg(theme::sidebar_bg())
-            .child(if self.ai_provider().is_none() && self.ai.panel.turns.is_empty() {
+            .child(if listing {
+                let list = self.history_view(cx);
+                div().w(full).h_full().flex().flex_col().child(header).child(list)
+            } else if self.ai_provider().is_none() && self.ai.panel.turns.is_empty() {
                 // Nothing to ask with yet, and nothing asked: the passage at the top, where the
                 // question about it will be, and the way to connect in the middle of the panel,
                 // not a tall empty column with everything at its foot (VERIFY-CLEAN3 design pass)
@@ -1860,19 +1927,30 @@ impl FolioApp {
                 .children(self.ai.panel.pending.as_ref().map(|c| div().px(zpx(16.)).pt(zpx(14.)).child(self.pending_quote(c, cx))))
                 .into_any_element();
         }
-        let mut body = div().flex().flex_col().gap(zpx(18.)).px(zpx(16.)).pt(zpx(14.)).pb(zpx(18.));
+        let mut body = div().flex().flex_col().gap(zpx(26.)).px(zpx(16.)).pt(zpx(14.)).pb(zpx(18.));
         for (i, t) in self.ai.panel.turns.iter().enumerate() {
-            let mut turn = div().flex().flex_col().gap(zpx(8.));
+            let mut turn = div().flex().flex_col().gap(zpx(10.));
+            // The reader's question, and the passage it's about, in a bubble at the right; the
+            // answer below is plain text across the column, so which is which shows at a glance
+            let mut asked = div()
+                .max_w(relative(0.88))
+                .flex()
+                .flex_col()
+                .gap(zpx(7.))
+                .px(zpx(12.))
+                .py(zpx(9.))
+                .rounded(zpx(14.))
+                .bg(theme::question_bg());
             if let Some(c) = &t.turn.context {
-                turn = turn.child(quote(c));
+                asked = asked.child(quote(c));
             }
-            turn = turn.child(
+            asked = asked.child(
                 div()
                     .text_size(zpx(13.5))
-                    .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::ink())
-                    .child(TextView::new(&t.question).style(theme::text_view_style(true)).selectable(true).font_weight(FontWeight::MEDIUM)),
+                    .child(TextView::new(&t.question).style(theme::text_view_style(true)).selectable(true)),
             );
+            turn = turn.child(div().flex().justify_end().child(asked));
             if let Some(n) = &t.note {
                 turn = turn.child(div().text_size(zpx(11.5)).text_color(theme::ink_subtle()).child(n.clone()));
             }

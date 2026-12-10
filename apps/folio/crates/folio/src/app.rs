@@ -367,13 +367,13 @@ pub struct FolioApp {
     pub dev: crate::dev::Dev,
     pub sidebar: Sidebar,
     /// What Folio remembers between runs, written on its own thread: nothing here waits on it
-    store: StoreThread,
+    pub(crate) store: StoreThread,
     /// Settings changed before the store answered (it can wait out another process's lock):
     /// they win over what it remembered (VERIFY-CLEAN3 M-1: a key connected meanwhile was
     /// forgotten when the remembered settings arrived)
     early_settings: Option<HashMap<String, String>>,
     /// Which lookup the open document's answer will carry
-    open_id: u64,
+    pub(crate) open_id: u64,
     /// The open document's entry in the store
     pub(crate) doc_key: Option<DocKey>,
     /// Ask AI: its settings, the key once read, the panel
@@ -433,7 +433,7 @@ fn now_ms() -> i64 {
 }
 
 /// "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago", …
-fn ago(ms: i64) -> String {
+pub(crate) fn ago(ms: i64) -> String {
     let s = ((now_ms() - ms) / 1000).max(0);
     match s {
         0..=59 => "just now".into(),
@@ -721,6 +721,8 @@ impl FolioApp {
                 }
                 crate::trace(format_args!("store answered for the document"));
             }
+            Reply::Chats { id, hits } => return self.on_chats(id, hits, cx),
+            Reply::Chat { id, chat } => return self.on_chat(id, chat, cx),
             Reply::Recents(list) => {
                 // File ▸ Open Recent follows the list
                 let here: Vec<&Recent> = list.iter().filter(|(_, here)| *here).map(|(r, _)| r).collect();
@@ -959,6 +961,10 @@ impl FolioApp {
 
     pub fn open_path(&mut self, path: PathBuf, t0: Instant, _window: &mut Window, cx: &mut Context<Self>) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        // Ask's thread was about the document left (the same one opened again keeps it)
+        if self.viewer.as_ref().is_none_or(|v| v.path != path) {
+            self.ask_leave_document(cx);
+        }
         let t = Instant::now();
         self.save_place();
         self.save_thumb(true);
@@ -982,6 +988,7 @@ impl FolioApp {
     }
 
     pub fn close_document(&mut self, cx: &mut Context<Self>) {
+        self.ask_leave_document(cx);
         self.save_place();
         self.save_thumb(true);
         self.doc_key = None;
@@ -2557,6 +2564,8 @@ impl Render for FolioApp {
                     this.focus.focus(window, cx);
                 } else if this.find.as_ref().is_some_and(|f| f.closing.is_none()) {
                     this.close_find(window, cx);
+                } else if this.ai.panel.history.is_some() && this.ai.panel.open {
+                    this.close_history(window, cx);
                 } else if this.ai.running() {
                     this.ask_stop(cx);
                 } else if this.ai.panel.open && (!this.focus.contains_focused(window, cx) || this.text.sel.is_none()) {

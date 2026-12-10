@@ -148,6 +148,8 @@ pub struct Chat {
     /// Its document's path now (where it was, if the document's entry is gone)
     pub path: PathBuf,
     pub turns: Vec<ChatTurn>,
+    /// The number the next turn kept gets (a failed question leaves a gap)
+    pub next: u32,
 }
 
 /// A chat in the list of chats
@@ -608,7 +610,8 @@ impl Store {
                 Ok(ChatTurn { turn: Turn { question: r.get(0)?, context, answer: r.get(5)? }, stopped: r.get(6)?, model: r.get(7)? })
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Some(Chat { id, doc, title, path, turns }))
+        let next: u32 = self.c.query_row("SELECT COALESCE(MAX(n) + 1, 0) FROM chat_turns WHERE chat = ?1", [id], |r| r.get(0))?;
+        Ok(Some(Chat { id, doc, title, path, turns, next }))
     }
 
     /// The chats whose questions, passages, answers or document's title hold every word of
@@ -669,8 +672,8 @@ pub fn find_folded(hay: &str, needle: &str) -> Option<std::ops::Range<usize>> {
     Some(start..end)
 }
 
-/// A line of `text` around `word` (Markdown's marks and line breaks taken out), and the word's
-/// range in it
+/// A line of `text` around `word` (Markdown's and TeX's marks and line breaks taken out), and
+/// the word's range in it
 fn snippet(text: &str, word: &str) -> Option<(String, std::ops::Range<usize>)> {
     const BEFORE: usize = 36;
     const LINE: usize = 140;
@@ -682,7 +685,7 @@ fn snippet(text: &str, word: &str) -> Option<(String, std::ops::Range<usize>)> {
                 space = !out.is_empty();
                 continue;
             }
-            if matches!(c, '*' | '#' | '`' | '>' | '|') {
+            if matches!(c, '*' | '#' | '`' | '>' | '|' | '$' | '\\') {
                 continue;
             }
             if space {
@@ -1042,6 +1045,7 @@ mod tests {
         let c = s.chat(100).unwrap().unwrap();
         assert_eq!((c.doc, c.title.as_str(), c.path.as_path()), (Some(k), "Kalman Filters", Path::new("/p/kalman.pdf")));
         assert_eq!(c.turns, vec![t0, t1b]);
+        assert_eq!(c.next, 2);
         assert_eq!(s.chat(5).unwrap(), None);
 
         let other = turn("Summarise section 3", "It covers smoothing.", None);
@@ -1069,6 +1073,9 @@ mod tests {
         let (line, at) = h.snippet.clone().unwrap();
         assert_eq!(&line[at.clone()], "transition", "{line}");
         assert!(!line.contains("**"));
+        let h = &s.search_chats("Y_n", 10).unwrap()[0];
+        let (line, _) = h.snippet.clone().unwrap();
+        assert!(!line.contains('$') && !line.contains('\\'), "{line}");
 
         s.delete_chat(200).unwrap();
         assert_eq!(ids(""), [100]);

@@ -163,6 +163,12 @@ pub fn hover_bg() -> Hsla {
     alpha(ink(), if is_dark() { 0.08 } else { 0.05 })
 }
 
+/// The reader's own question in the Ask panel: a bubble a step darker than the panel (lighter
+/// in the dark), with no accent, so a passage's blue rule and the answers' links stand out
+pub fn question_bg() -> Hsla {
+    pick(hsl(36., 10., 90.), hsl(30., 4., 19.5))
+}
+
 /// A text field's fill
 pub fn field_bg() -> Hsla {
     pick(hsl(0., 0., 100.), hsl(30., 4., 20.))
@@ -338,6 +344,8 @@ const OWN: &[(&str, &[u8])] = &[
     ("icons/folio/x.svg", include_bytes!("../assets/icons/x.svg")),
     ("icons/folio/sparkles.svg", include_bytes!("../assets/icons/sparkles.svg")),
     ("icons/folio/square-pen.svg", include_bytes!("../assets/icons/square-pen.svg")),
+    ("icons/folio/history.svg", include_bytes!("../assets/icons/history.svg")),
+    ("icons/folio/search.svg", include_bytes!("../assets/icons/search.svg")),
     ("icons/folio/shield-check.svg", include_bytes!("../assets/icons/shield-check.svg")),
     ("icons/folio/key-round.svg", include_bytes!("../assets/icons/key-round.svg")),
     ("icons/folio/spread.svg", include_bytes!("../assets/icons/spread.svg")),
@@ -468,7 +476,7 @@ mod contrast {
         for dark in [false, true] {
             set_dark(dark);
             let look = if dark { "dark/night" } else { "light" };
-            let grounds = [("desk", desk()), ("toolbar", toolbar_bg()), ("field", field_bg())];
+            let grounds = [("desk", desk()), ("toolbar", toolbar_bg()), ("field", field_bg()), ("question", question_bg())];
             for (name, fg, need) in [("ink", ink(), 4.5), ("ink_muted", ink_muted(), 4.5), ("ink_subtle", ink_subtle(), 4.5), ("accent", accent(), 3.)] {
                 for (g, bg) in grounds {
                     let r = ratio(fg, bg);

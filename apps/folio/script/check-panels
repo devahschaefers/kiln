@@ -64,7 +64,8 @@ cat "$WORK/ask.jsonl" >>"$OUT"
 # 660 window shows narrower, beside the pages, and its toolbar button hides and shows it (two
 # real clicks)
 SIDE=$WORK/side.sqlite
-FOLIO_STORE=$SIDE run_folio "$WORK/five.log" FOLIO_OPEN="sharp,wait:300,quit" -- "$CORPUS/spec.pdf"
+# (Long enough for the new store to be written before quitting: a quit gives its writes 50 ms)
+FOLIO_STORE=$SIDE run_folio "$WORK/five.log" FOLIO_OPEN="sharp,wait:2000,quit" -- "$CORPUS/spec.pdf"
 wait "$APP_PID" 2>/dev/null || true
 sqlite3 "$SIDE" "INSERT OR REPLACE INTO settings VALUES ('sidebar_w', '480')"
 : >"$WORK/side.jsonl"
