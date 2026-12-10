@@ -50,6 +50,9 @@ pub struct SpeakerState {
     /// It says it's the account's active device (Soloist's `is_active`);
     /// None until it says
     pub active: Option<bool>,
+    /// Still starting (Soloist not up and answering yet): it can't have
+    /// registered, so its absence from the cluster doesn't count yet
+    pub starting: bool,
 }
 
 /// Markify's own speaker (Soloist): its volume and whether it's ready.
@@ -369,7 +372,6 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => {
                     let due = self.guess.as_ref().is_some_and(|g| Instant::now() >= g.until)
                         || self.pending.is_some()
-                        || self.unseen_since.is_some()
                         || self.waiting.is_some()
                         || !self.edits.is_empty();
                     if due {
@@ -377,6 +379,12 @@ impl Worker {
                         self.try_pending();
                         self.pump_edits();
                         self.publish();
+                    } else if self.unseen_since.is_some() {
+                        // Only the clock for restarting the speaker: nothing
+                        // shown changes, so nothing is published (redrawn)
+                        let snap = self.snapshot();
+                        let own = self.own(snap.cluster.as_ref());
+                        self.watch_own(&snap, &own);
                     }
                 }
             }
@@ -416,7 +424,7 @@ impl Worker {
             (Own::Unseen, Some(_), None) => "Soloist hasn't said its device id: Markify can't find its own device".into(),
             (Own::Unseen, Some(c), Some(sid)) => {
                 let named = own::namesakes(c, crate::soloist::DEVICE_NAME);
-                let listed: Vec<String> = c.devices.iter().map(|d| format!("{} {:?}{}", d.id, d.name, if d.hidden { " (hidden)" } else { "" })).collect();
+                let listed: Vec<String> = c.devices.iter().map(|d| format!("{}{}", d.id, if d.hidden { " (hidden)" } else { "" })).collect();
                 if named.is_empty() {
                     format!("Markify's device isn't in the cluster yet (Soloist's id {sid:?}); the cluster has {listed:?}")
                 } else {
@@ -447,7 +455,13 @@ impl Worker {
     /// less and less often while it stays out.
     fn watch_own(&mut self, snap: &Snapshot, own: &Own) {
         let speaker = self.speaker.as_ref().map(|s| s.state());
-        let fine = speaker.as_ref().is_some_and(|s| s.problem.is_none());
+        // Up, with nothing wrong it knows of. With no id from it (its ready
+        // line went unread) a restart is tried too: it reads it afresh.
+        let fine = speaker.as_ref().is_some_and(|s| s.problem.is_none() && !s.starting);
+        // A check that's out (a play after a quiet spell) keeps the count:
+        // the cluster it has is what there was, and the play that sent it
+        // is the one that should restart the speaker at once
+        let seen = snap.online && snap.cluster.is_some();
         match own {
             Own::Found(_) => {
                 if self.revived.zip(self.unseen_since).is_some_and(|(r, u)| r >= u) {
@@ -456,8 +470,11 @@ impl Worker {
                 self.unseen_since = None;
                 self.revive_gap = STRAY;
             }
-            Own::Unseen if fine && current(snap) => {
+            Own::Unseen if fine && seen => {
                 let since = *self.unseen_since.get_or_insert_with(Instant::now);
+                if !current(snap) {
+                    return;
+                }
                 // Not while it says it's the active device (it may still be
                 // playing what it has)
                 let playing = speaker.is_some_and(|s| s.active == Some(true));

@@ -156,7 +156,13 @@ fn status_of(shared: &Shared) -> SpeakerStatus {
 impl crate::connect::player::Speaker for Speaker {
     fn state(&self) -> crate::connect::player::SpeakerState {
         let s = self.status();
-        crate::connect::player::SpeakerState { device_id: s.device_id, problem: s.problem, volume: s.volume, active: s.active }
+        crate::connect::player::SpeakerState {
+            device_id: s.device_id,
+            problem: s.problem,
+            volume: s.volume,
+            active: s.active,
+            starting: !s.connected,
+        }
     }
     fn set_volume(&mut self, volume: f32) {
         Speaker::set_volume(self, volume);

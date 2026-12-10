@@ -1325,7 +1325,7 @@ fn no_id_from_soloist_says_this_macs_speaker_isnt_found() {
     fake.remove_device(SOLOIST_ID);
     fake.add_device(UUID, crate::soloist::DEVICE_NAME);
     fake.add_device(OTHER_MAC, crate::soloist::DEVICE_NAME);
-    let speaker = FakeSpeaker::new(SpeakerState { device_id: None, volume: 0.5, active: None, problem: None });
+    let speaker = FakeSpeaker::new(SpeakerState { device_id: None, volume: 0.5, active: None, problem: None, starting: false });
     let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
     wait_state(&player, |s| !s.unknown && s.devices.len() >= 3);
     for c in [play_album(0), Command::Resume { otherwise: Some(Box::new(play_album(1))) }] {
@@ -1907,6 +1907,54 @@ fn offline_soloist_is_not_restarted() {
     player.send(play_album(0));
     let s = wait_state(&player, |s| s.error.is_some() && !s.loading);
     assert_eq!(s.error.as_deref(), Some("Not connected to Spotify Connect, so nothing played"));
+    assert_eq!(speaker.restarts(), 0);
+    player.shutdown(WAIT);
+}
+
+/// The owner's case: Soloist dropped out a while ago and nothing came
+/// through since, so the play first checks that Spotify Connect is there.
+/// The check doesn't reset how long Soloist has been missing: the play
+/// still restarts it at once.
+#[test]
+fn a_play_after_a_quiet_spell_restarts_soloist_at_once() {
+    let fake = FakeSpotify::new();
+    fake.add_context("spotify:album:a", album(6));
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    speaker.comes_back_after(Duration::from_millis(500));
+    let connect = Knobs::new(&fake).connect();
+    connect.set_timing(fast(Duration::ZERO));
+    let player = start(connect, Some(speaker.make()), || {});
+    wait_state(&player, |s| !s.unknown && picker_ours(s) == [SOLOIST_ID]);
+    fake.remove_device(SOLOIST_ID);
+    wait_state(&player, |s| picker_ours(s).is_empty());
+    std::thread::sleep(SETTLE + Duration::from_millis(200));
+    let t = Instant::now();
+    player.send(play_album(1));
+    assert_eq!(wait_commands(&fake, 1), [("play".to_string(), SOLOIST_ID.to_string())]);
+    assert_eq!(speaker.restarts(), 1);
+    assert!(t.elapsed() < Duration::from_millis(2500), "restarted at once, not SETTLE after the check: {:?}", t.elapsed());
+    player.shutdown(WAIT);
+}
+
+/// Soloist takes a while to start (Markify's own cluster is current long
+/// before): the time it spends starting doesn't count as missing, so a
+/// play pressed once it's up waits for it to register instead of
+/// restarting it
+#[test]
+fn a_soloist_still_starting_is_not_counted_missing() {
+    let fake = FakeSpotify::new();
+    fake.add_context("spotify:album:a", album(6));
+    fake.remove_device(SOLOIST_ID);
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    speaker.state.lock().unwrap().starting = true;
+    let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
+    wait_state(&player, |s| !s.unknown);
+    std::thread::sleep(SETTLE + Duration::from_millis(500));
+    speaker.state.lock().unwrap().starting = false;
+    player.send(play_album(0));
+    std::thread::sleep(Duration::from_millis(800));
+    fake.add_device(SOLOIST_ID, crate::soloist::DEVICE_NAME);
+    assert_eq!(wait_commands(&fake, 1), [("play".to_string(), SOLOIST_ID.to_string())]);
     assert_eq!(speaker.restarts(), 0);
     player.shutdown(WAIT);
 }
