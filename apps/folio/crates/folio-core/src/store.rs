@@ -1,17 +1,18 @@
 //! What Folio remembers between runs, in one SQLite file (kiln-sqlite): the documents opened
 //! (the start screen's recents, with a small picture of the first page), where the reader was in
-//! each (page, offset, zoom, open panel), bookmarks, and settings.
+//! each (page, offset, zoom, open panel), bookmarks, settings, and the Ask panel's chats.
 //!
 //! A document is known by its content and its path together (spec §3): the same file moved or
 //! renamed keeps its place (its content matches and the old path is gone), a copy elsewhere
 //! starts from the original's place, and a file edited where it is keeps its place too (the path
 //! matches; the page is clamped later if it shrank).
 
+use crate::ai::openai::{Context as Passage, Turn};
 use kiln_sqlite::rusqlite::{self, params, Connection, OptionalExtension};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-const LATEST: i64 = 3;
+const LATEST: i64 = 5;
 const SCHEMA_V1: &str = "
 CREATE TABLE docs (
     id INTEGER PRIMARY KEY,
@@ -125,6 +126,48 @@ pub struct Store {
     c: Connection,
 }
 
+/// A chat's id: chosen by the app (microseconds when it began), so a turn can be kept before
+/// the store has answered anything
+pub type ChatId = i64;
+
+/// A question and its answer as kept
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatTurn {
+    pub turn: Turn,
+    /// The reader stopped it part way
+    pub stopped: bool,
+    pub model: String,
+}
+
+/// A chat, as found again
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chat {
+    pub id: ChatId,
+    pub doc: Option<DocKey>,
+    pub title: String,
+    /// Its document's path now (where it was, if the document's entry is gone)
+    pub path: PathBuf,
+    pub turns: Vec<ChatTurn>,
+}
+
+/// A chat in the list of chats
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatHit {
+    pub id: ChatId,
+    pub doc: Option<DocKey>,
+    /// Its document's title and path
+    pub title: String,
+    pub path: PathBuf,
+    /// ms since the epoch
+    pub updated_at: i64,
+    pub turns: u32,
+    /// Its first question
+    pub first: String,
+    /// Where the query was found, when it wasn't in the first question: a line of text around
+    /// it, and the match in that (byte range)
+    pub snippet: Option<(String, std::ops::Range<usize>)>,
+}
+
 fn path_bytes(p: &Path) -> Vec<u8> {
     #[cfg(unix)]
     {
@@ -177,15 +220,54 @@ pub fn content_key(path: &Path) -> std::io::Result<String> {
     Ok(format!("{h:016x}-{len}"))
 }
 
-/// Each document's reading mode (VIEW in DocState)
-const SCHEMA_V4: &str = "ALTER TABLE docs ADD COLUMN view TEXT NOT NULL DEFAULT '';";
+/// Each document's reading mode (`view` in DocState). Added when `LATEST` was still 3, so a
+/// store made by that build has the column but says version 3, and one made before it says 3
+/// without the column (its places and lookups then failed): added only where it's missing.
+fn schema_v4(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<bool> {
+    let has: bool = tx.query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('docs') WHERE name = 'view'", [], |r| r.get(0))?;
+    if !has {
+        tx.execute_batch("ALTER TABLE docs ADD COLUMN view TEXT NOT NULL DEFAULT '';")?;
+    }
+    Ok(false)
+}
 
-fn migrations() -> [(i64, kiln_sqlite::Step<rusqlite::Error>); 4] {
+/// The Ask panel's chats, kept to be found again. A chat keeps its document's title and path
+/// of its own, so it outlives the document's entry (forgotten from the recents, or the oldest
+/// past `KEEP_DOCS`); the newest of each wins.
+const SCHEMA_V5: &str = "
+CREATE TABLE chats (
+    id INTEGER PRIMARY KEY,
+    doc INTEGER REFERENCES docs (id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    path BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX chats_updated ON chats (updated_at);
+CREATE INDEX chats_doc ON chats (doc);
+CREATE TABLE chat_turns (
+    chat INTEGER NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+    n INTEGER NOT NULL,
+    question TEXT NOT NULL,
+    selection TEXT,
+    page_a INTEGER NOT NULL DEFAULT 0,
+    page_b INTEGER NOT NULL DEFAULT 0,
+    nearby TEXT NOT NULL DEFAULT '',
+    answer TEXT NOT NULL,
+    stopped INTEGER NOT NULL DEFAULT 0,
+    model TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL,
+    PRIMARY KEY (chat, n)
+);
+";
+
+fn migrations() -> [(i64, kiln_sqlite::Step<rusqlite::Error>); 5] {
     [
         (1, kiln_sqlite::Step::Sql(SCHEMA_V1)),
         (2, kiln_sqlite::Step::Sql(SCHEMA_V2)),
         (3, kiln_sqlite::Step::Sql(SCHEMA_V3)),
-        (4, kiln_sqlite::Step::Sql(SCHEMA_V4)),
+        (4, kiln_sqlite::Step::Rust(schema_v4)),
+        (5, kiln_sqlite::Step::Sql(SCHEMA_V5)),
     ]
 }
 
@@ -353,7 +435,7 @@ impl Store {
             .transpose()?;
         tx.execute(
             "DELETE FROM docs WHERE id NOT IN (SELECT id FROM docs ORDER BY opened_at DESC LIMIT ?1)
-             AND id NOT IN (SELECT doc FROM bookmarks)",
+             AND id NOT IN (SELECT doc FROM bookmarks) AND id NOT IN (SELECT doc FROM chats WHERE doc IS NOT NULL)",
             [KEEP_DOCS],
         )?;
         tx.execute(
@@ -466,6 +548,166 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Keep a chat's turn `n` (again, if it was kept before: a retried question replaces it).
+    /// The chat is made with its first turn; its document is the one it was asked about.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_chat_turn(&mut self, chat: ChatId, doc: Option<DocKey>, title: &str, path: &Path, n: u32, t: &ChatTurn, now_ms: i64) -> rusqlite::Result<()> {
+        let tx = self.c.transaction()?;
+        // A document since forgotten isn't pointed at
+        let doc = match doc {
+            Some(d) => tx.query_row("SELECT id FROM docs WHERE id = ?1", [d], |r| r.get::<_, DocKey>(0)).optional()?,
+            None => None,
+        };
+        tx.execute(
+            "INSERT INTO chats (id, doc, title, path, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT (id) DO UPDATE SET doc = COALESCE(excluded.doc, chats.doc), title = excluded.title,
+             path = excluded.path, updated_at = excluded.updated_at",
+            params![chat, doc, title, path_bytes(path), now_ms],
+        )?;
+        let c = t.turn.context.as_ref();
+        tx.execute(
+            "INSERT OR REPLACE INTO chat_turns (chat, n, question, selection, page_a, page_b, nearby, answer, stopped, model, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                chat,
+                n,
+                t.turn.question,
+                c.map(|c| c.selection.as_str()),
+                c.map_or(0, |c| c.pages.0 as i64),
+                c.map_or(0, |c| c.pages.1 as i64),
+                c.map_or("", |c| c.nearby.as_str()),
+                t.turn.answer,
+                t.stopped,
+                t.model,
+                now_ms
+            ],
+        )?;
+        tx.commit()
+    }
+
+    /// A chat and its turns, in order
+    pub fn chat(&self, id: ChatId) -> rusqlite::Result<Option<Chat>> {
+        let head = self
+            .c
+            .query_row(
+                "SELECT c.doc, COALESCE(d.title, c.title), COALESCE(d.path, c.path) FROM chats c LEFT JOIN docs d ON d.id = c.doc WHERE c.id = ?1",
+                [id],
+                |r| Ok((r.get::<_, Option<DocKey>>(0)?, r.get::<_, String>(1)?, path_of(r.get(2)?))),
+            )
+            .optional()?;
+        let Some((doc, title, path)) = head else { return Ok(None) };
+        let mut q = self.c.prepare(
+            "SELECT question, selection, page_a, page_b, nearby, answer, stopped, model FROM chat_turns WHERE chat = ?1 ORDER BY n",
+        )?;
+        let turns = q
+            .query_map([id], |r| {
+                let selection: Option<String> = r.get(1)?;
+                let (a, b): (i64, i64) = (r.get(2)?, r.get(3)?);
+                let context = selection.map(|selection| Passage { selection, pages: (a.max(1) as usize, b.max(a).max(1) as usize), nearby: r.get(4).unwrap_or_default() });
+                Ok(ChatTurn { turn: Turn { question: r.get(0)?, context, answer: r.get(5)? }, stopped: r.get(6)?, model: r.get(7)? })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(Chat { id, doc, title, path, turns }))
+    }
+
+    /// The chats whose questions, passages, answers or document's title hold every word of
+    /// `query` (any case, for Latin letters), newest first; all of them for an empty query
+    pub fn search_chats(&self, query: &str, limit: usize) -> rusqlite::Result<Vec<ChatHit>> {
+        let words: Vec<&str> = query.split_whitespace().take(8).collect();
+        let mut sql = String::from(
+            "SELECT c.id, c.doc, COALESCE(d.title, c.title), COALESCE(d.path, c.path), c.updated_at FROM chats c LEFT JOIN docs d ON d.id = c.doc WHERE 1",
+        );
+        let mut args: Vec<String> = Vec::new();
+        for w in &words {
+            args.push(format!("%{}%", w.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+            let i = args.len();
+            sql.push_str(&format!(
+                " AND (COALESCE(d.title, c.title) LIKE ?{i} ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_turns t WHERE t.chat = c.id AND \
+                 (t.question LIKE ?{i} ESCAPE '\\' OR t.answer LIKE ?{i} ESCAPE '\\' OR t.selection LIKE ?{i} ESCAPE '\\')))"
+            ));
+        }
+        sql.push_str(&format!(" ORDER BY c.updated_at DESC, c.id DESC LIMIT {}", limit.min(500)));
+        let mut q = self.c.prepare(&sql)?;
+        let heads = q
+            .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                Ok((r.get::<_, ChatId>(0)?, r.get::<_, Option<DocKey>>(1)?, r.get::<_, String>(2)?, path_of(r.get(3)?), r.get::<_, i64>(4)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut turns = self.c.prepare("SELECT question, answer, COALESCE(selection, '') FROM chat_turns WHERE chat = ?1 ORDER BY n")?;
+        let mut out = Vec::with_capacity(heads.len());
+        for (id, doc, title, path, updated_at) in heads {
+            let ts: Vec<(String, String, String)> = turns.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+            let first = ts.first().map(|t| t.0.clone()).unwrap_or_default();
+            // Where the first word is, unless the first question shows it already
+            let snippet = words.first().filter(|w| find_folded(&first, w).is_none()).and_then(|w| {
+                ts.iter().flat_map(|(q, a, s)| [q, s, a]).find_map(|text| snippet(text, w))
+            });
+            out.push(ChatHit { id, doc, title, path, updated_at, turns: ts.len() as u32, first, snippet });
+        }
+        Ok(out)
+    }
+
+    pub fn delete_chat(&self, id: ChatId) -> rusqlite::Result<()> {
+        self.c.execute("DELETE FROM chats WHERE id = ?1", [id])?;
+        Ok(())
+    }
+}
+
+/// Where `needle` is in `hay`, any case: its byte range in `hay`
+pub fn find_folded(hay: &str, needle: &str) -> Option<std::ops::Range<usize>> {
+    let fold = |s: &str| -> Vec<(usize, char)> { s.char_indices().flat_map(|(i, c)| c.to_lowercase().map(move |l| (i, l))).collect() };
+    let h = fold(hay);
+    let n: Vec<char> = fold(needle).into_iter().map(|(_, c)| c).collect();
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    let at = (0..=h.len() - n.len()).find(|&s| h[s..s + n.len()].iter().map(|x| x.1).eq(n.iter().copied()))?;
+    let start = h[at].0;
+    let last = h[at + n.len() - 1].0;
+    let end = last + hay[last..].chars().next().map_or(0, char::len_utf8);
+    Some(start..end)
+}
+
+/// A line of `text` around `word` (Markdown's marks and line breaks taken out), and the word's
+/// range in it
+fn snippet(text: &str, word: &str) -> Option<(String, std::ops::Range<usize>)> {
+    const BEFORE: usize = 36;
+    const LINE: usize = 140;
+    let plain: String = {
+        let mut out = String::with_capacity(text.len());
+        let mut space = false;
+        for c in text.chars() {
+            if c.is_whitespace() {
+                space = !out.is_empty();
+                continue;
+            }
+            if matches!(c, '*' | '#' | '`' | '>' | '|') {
+                continue;
+            }
+            if space {
+                out.push(' ');
+                space = false;
+            }
+            out.push(c);
+        }
+        out
+    };
+    let m = find_folded(&plain, word)?;
+    let chars_before = plain[..m.start].chars().count();
+    let mut from = plain.char_indices().nth(chars_before.saturating_sub(BEFORE)).map_or(0, |x| x.0);
+    // From a word's start, not mid-word
+    if from > 0 {
+        if let Some(sp) = plain[from..m.start].find(' ') {
+            from += sp + 1;
+        }
+    }
+    let to = plain[from..].char_indices().nth(LINE).map_or(plain.len(), |x| from + x.0).max(m.end);
+    let lead = if from > 0 { "\u{2026}" } else { "" };
+    let tail = if to < plain.len() { "\u{2026}" } else { "" };
+    let line = format!("{lead}{}{tail}", &plain[from..to]);
+    let at = lead.len() + m.start - from;
+    Some((line, at..at + (m.end - m.start)))
 }
 
 #[cfg(test)]
@@ -751,5 +993,114 @@ mod tests {
         std::fs::write(&a, b"%PDF-1.4 tiny").unwrap();
         assert!(content_key(&a).unwrap().ends_with("-13"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A third-version store from before the reading mode's column (its places and lookups
+    /// failed), and one from the build that added it but still said 3: both open, and work
+    #[test]
+    fn a_third_version_store_gets_the_view_column_once() {
+        for with_view in [false, true] {
+            let db = kiln_sqlite::testing::TempDb::new("store.sqlite");
+            {
+                let c = rusqlite::Connection::open(&db.path).unwrap();
+                c.execute_batch(SCHEMA_V1).unwrap();
+                c.execute_batch(SCHEMA_V2).unwrap();
+                c.execute_batch(SCHEMA_V3).unwrap();
+                if with_view {
+                    c.execute_batch("ALTER TABLE docs ADD COLUMN view TEXT NOT NULL DEFAULT '';").unwrap();
+                }
+                c.execute_batch("PRAGMA user_version = 3; INSERT INTO docs (hash, path, title, opened_at, page) VALUES ('h', CAST('/a.pdf' AS BLOB), 'a.pdf', 5, 4);")
+                    .unwrap();
+            }
+            let mut s = Store::open(&db.path).unwrap();
+            let (k, st) = s.open_doc("h", Path::new("/a.pdf"), "a.pdf", 6, yes).unwrap();
+            assert_eq!(st.map(|s| s.page), Some(4), "with_view {with_view}");
+            s.save_state(k, &state(9)).unwrap();
+            drop(s);
+            let mut s = Store::open(&db.path).unwrap();
+            assert_eq!(s.open_doc("h", Path::new("/a.pdf"), "a.pdf", 7, yes).unwrap().1, Some(state(9)));
+        }
+    }
+
+    fn turn(q: &str, a: &str, sel: Option<&str>) -> ChatTurn {
+        let context = sel.map(|s| Passage { selection: s.into(), pages: (3, 4), nearby: format!("before {s} after") });
+        ChatTurn { turn: Turn { question: q.into(), context, answer: a.into() }, stopped: false, model: "m".into() }
+    }
+
+    #[test]
+    fn a_chat_is_kept_turn_by_turn_and_found_again() {
+        let mut s = Store::in_memory().unwrap();
+        let (k, _) = s.open_doc("h", Path::new("/p/kalman.pdf"), "Kalman Filters", 10, yes).unwrap();
+        let t0 = turn("What is the innovation?", "The **innovation** is $Y_n - C\\hat X$.", Some("the innovation sequence"));
+        s.save_chat_turn(100, Some(k), "Kalman Filters", Path::new("/p/kalman.pdf"), 0, &t0, 20).unwrap();
+        let mut t1 = turn("Where does A come from?", "From the state-transition model on p. 2.", None);
+        t1.stopped = true;
+        s.save_chat_turn(100, Some(k), "Kalman Filters", Path::new("/p/kalman.pdf"), 1, &t1, 30).unwrap();
+        // A retried question replaces its turn
+        let t1b = turn("Where does A come from?", "The state-transition model, page 2.", None);
+        s.save_chat_turn(100, Some(k), "Kalman Filters", Path::new("/p/kalman.pdf"), 1, &t1b, 40).unwrap();
+        let c = s.chat(100).unwrap().unwrap();
+        assert_eq!((c.doc, c.title.as_str(), c.path.as_path()), (Some(k), "Kalman Filters", Path::new("/p/kalman.pdf")));
+        assert_eq!(c.turns, vec![t0, t1b]);
+        assert_eq!(s.chat(5).unwrap(), None);
+
+        let other = turn("Summarise section 3", "It covers smoothing.", None);
+        s.save_chat_turn(200, None, "Notes", Path::new("/p/notes.pdf"), 0, &other, 50).unwrap();
+        let all = s.search_chats("", 10).unwrap();
+        assert_eq!(all.iter().map(|h| h.id).collect::<Vec<_>>(), [200, 100], "newest first");
+        assert_eq!((all[1].turns, all[1].first.as_str(), all[1].updated_at), (2, "What is the innovation?", 40));
+        assert_eq!(all[1].snippet, None);
+
+        // Any case, every word, in the answers, passages and titles too
+        let ids = |q: &str| s.search_chats(q, 10).unwrap().iter().map(|h| h.id).collect::<Vec<_>>();
+        assert_eq!(ids("INNOVATION"), [100]);
+        assert_eq!(ids("transition model"), [100]);
+        assert_eq!(ids("transition smoothing"), Vec::<ChatId>::new());
+        assert_eq!(ids("sequence"), [100]);
+        assert_eq!(ids("kalman"), [100]);
+        assert_eq!(ids("notes section"), [200]);
+        assert_eq!(ids("100%"), Vec::<ChatId>::new(), "a % is a percent sign, not any text");
+        assert_eq!(ids("a_b"), Vec::<ChatId>::new());
+        // Found past the first question: a line around it, the word marked
+        let h = &s.search_chats("smoothing", 10).unwrap()[0];
+        let (line, at) = h.snippet.clone().unwrap();
+        assert_eq!(&line[at], "smoothing");
+        let h = &s.search_chats("transition", 10).unwrap()[0];
+        let (line, at) = h.snippet.clone().unwrap();
+        assert_eq!(&line[at.clone()], "transition", "{line}");
+        assert!(!line.contains("**"));
+
+        s.delete_chat(200).unwrap();
+        assert_eq!(ids(""), [100]);
+    }
+
+    /// The document forgotten (off the recents, or past `KEEP_DOCS`), its chats stay, with
+    /// where the file was; chats keep their documents from being pruned meanwhile
+    #[test]
+    fn a_chat_outlives_its_documents_entry() {
+        let mut s = Store::in_memory().unwrap();
+        let (k, _) = s.open_doc("h", Path::new("/p/a.pdf"), "A Paper", 10, yes).unwrap();
+        s.save_chat_turn(1, Some(k), "A Paper", Path::new("/p/a.pdf"), 0, &turn("q", "a", None), 20).unwrap();
+        for i in 0..(KEEP_DOCS + 5) {
+            s.open_doc(&format!("x{i}"), Path::new(&format!("/x/{i}.pdf")), "x", 30 + i, yes).unwrap();
+        }
+        assert_eq!(s.chat(1).unwrap().unwrap().doc, Some(k), "kept while it has a chat");
+        s.forget(k).unwrap();
+        let c = s.chat(1).unwrap().unwrap();
+        assert_eq!((c.doc, c.title.as_str(), c.path.as_path()), (None, "A Paper", Path::new("/p/a.pdf")));
+        // Saving to a document gone doesn't fail
+        s.save_chat_turn(1, Some(k), "A Paper", Path::new("/p/a.pdf"), 1, &turn("q2", "a2", None), 40).unwrap();
+        assert_eq!(s.chat(1).unwrap().unwrap().turns.len(), 2);
+    }
+
+    #[test]
+    fn a_word_is_found_in_any_case() {
+        assert_eq!(find_folded("Straße und STRASSE", "strasse"), Some(12..19));
+        assert_eq!(find_folded("İstanbul", "i"), Some(0..2));
+        assert_eq!(find_folded("abc", ""), None);
+        assert_eq!(find_folded("ab", "abc"), None);
+        let (line, at) = snippet(&format!("{} the word here {}", "lead ".repeat(30), "tail ".repeat(60)), "WORD").unwrap();
+        assert!(line.starts_with('\u{2026}') && line.ends_with('\u{2026}'), "{line}");
+        assert_eq!(&line[at], "word");
     }
 }
