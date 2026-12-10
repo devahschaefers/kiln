@@ -717,18 +717,37 @@ pub struct FakeSpeaker {
     pub state: Arc<Mutex<super::player::SpeakerState>>,
     /// The fake account, and this speaker's id in its cluster
     tied: Option<(FakeSpotify, String)>,
+    /// Times the player asked for a restart
+    pub restarts: Arc<std::sync::atomic::AtomicUsize>,
+    /// A restart registers it in the fake's cluster again after this long
+    /// (as Soloist does); None: it stays out
+    pub comes_back: Arc<Mutex<Option<std::time::Duration>>>,
 }
 
 impl FakeSpeaker {
     pub fn new(state: super::player::SpeakerState) -> FakeSpeaker {
-        FakeSpeaker { state: Arc::new(Mutex::new(state)), tied: None }
+        FakeSpeaker { state: Arc::new(Mutex::new(state)), tied: None, restarts: Default::default(), comes_back: Default::default() }
     }
 
     /// Soloist on `fake`, listed there as `cluster_id`, saying its own id
     /// is `reported_id` (as its ready line has it)
     pub fn on(fake: &FakeSpotify, cluster_id: &str, reported_id: &str) -> FakeSpeaker {
         let state = super::player::SpeakerState { device_id: Some(reported_id.into()), volume: 0.5, ..Default::default() };
-        FakeSpeaker { state: Arc::new(Mutex::new(state)), tied: Some((fake.clone(), cluster_id.to_string())) }
+        FakeSpeaker {
+            state: Arc::new(Mutex::new(state)),
+            tied: Some((fake.clone(), cluster_id.to_string())),
+            restarts: Default::default(),
+            comes_back: Default::default(),
+        }
+    }
+
+    pub fn restarts(&self) -> usize {
+        self.restarts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A restart puts it back in the cluster after `after`
+    pub fn comes_back_after(&self, after: std::time::Duration) {
+        *self.comes_back.lock().unwrap_or_else(|e| e.into_inner()) = Some(after);
     }
 
     pub fn make(&self) -> super::player::MakeSpeaker {
@@ -747,6 +766,17 @@ impl super::player::Speaker for FakeSpeaker {
     }
     fn set_volume(&mut self, volume: f32) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).volume = volume;
+    }
+    fn restart(&mut self) -> bool {
+        self.restarts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let after = *self.comes_back.lock().unwrap_or_else(|e| e.into_inner());
+        if let (Some(after), Some((fake, id))) = (after, self.tied.clone()) {
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                fake.add_device(&id, crate::soloist::DEVICE_NAME);
+            });
+        }
+        true
     }
 }
 

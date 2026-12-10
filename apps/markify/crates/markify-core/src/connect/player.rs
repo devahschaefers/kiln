@@ -57,6 +57,11 @@ pub struct SpeakerState {
 pub trait Speaker: Send {
     fn state(&self) -> SpeakerState;
     fn set_volume(&mut self, volume: f32);
+    /// Start it again so it registers in Spotify Connect afresh, under the
+    /// same id (see [`Worker::revive`]). False if it can't be (not running).
+    fn restart(&mut self) -> bool {
+        false
+    }
 }
 
 /// Builds the speaker; it calls `changed` when its state changes
@@ -64,6 +69,19 @@ pub type MakeSpeaker = Box<dyn FnOnce(Box<dyn Fn() + Send + Sync>) -> Box<dyn Sp
 
 /// How long a play waits for Markify's speaker to show in the cluster
 const REGISTER: Duration = Duration::from_secs(5);
+
+/// Markify's speaker missing from a current cluster this long has dropped
+/// out (it isn't just registering): a play restarts it at once
+const SETTLE: Duration = Duration::from_secs(3);
+
+/// How long a play waits for Markify's speaker after restarting it (it
+/// registers within a second or two)
+const REVIVE_WAIT: Duration = Duration::from_secs(6);
+
+/// Missing this long with nothing pressed, it's restarted anyway; again
+/// after twice as long each time, up to [`STRAY_MAX`], while it stays out
+const STRAY: Duration = Duration::from_secs(20);
+const STRAY_MAX: Duration = Duration::from_secs(30 * 60);
 
 /// How long a play waits for a current cluster (Spotify Connect just
 /// starting, or reconnecting) before it says it can't
@@ -106,6 +124,9 @@ pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, on_change: impl Fn(
             running_seq: 0,
             add_landed: false,
             own_said: None,
+            unseen_since: None,
+            revived: None,
+            revive_gap: STRAY,
             played_here: false,
             _tx: tx,
         }
@@ -308,6 +329,13 @@ struct Worker {
     add_landed: bool,
     /// What was last logged about finding Markify's own device
     own_said: Option<String>,
+    /// Since when Markify's own device has been missing from a current
+    /// cluster while its speaker says it's fine
+    unseen_since: Option<Instant>,
+    /// When its speaker was last restarted (see `revive`)
+    revived: Option<Instant>,
+    /// How long after a restart nothing pressed restarts it again
+    revive_gap: Duration,
     /// Markify's own device has played since it became active
     played_here: bool,
     _tx: Sender<Input>,
@@ -341,6 +369,7 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => {
                     let due = self.guess.as_ref().is_some_and(|g| Instant::now() >= g.until)
                         || self.pending.is_some()
+                        || self.unseen_since.is_some()
                         || self.waiting.is_some()
                         || !self.edits.is_empty();
                     if due {
@@ -387,10 +416,11 @@ impl Worker {
             (Own::Unseen, Some(_), None) => "Soloist hasn't said its device id: Markify can't find its own device".into(),
             (Own::Unseen, Some(c), Some(sid)) => {
                 let named = own::namesakes(c, crate::soloist::DEVICE_NAME);
+                let listed: Vec<String> = c.devices.iter().map(|d| format!("{} {:?}{}", d.id, d.name, if d.hidden { " (hidden)" } else { "" })).collect();
                 if named.is_empty() {
-                    format!("Markify's device isn't in the cluster yet (Soloist's id {sid:?})")
+                    format!("Markify's device isn't in the cluster yet (Soloist's id {sid:?}); the cluster has {listed:?}")
                 } else {
-                    format!("Markify's device isn't in the cluster yet (Soloist's id {sid:?}); {named:?} called {:?} are other devices, left alone", crate::soloist::DEVICE_NAME)
+                    format!("Markify's device isn't in the cluster yet (Soloist's id {sid:?}); {named:?} called {:?} are other devices, left alone; the cluster has {listed:?}", crate::soloist::DEVICE_NAME)
                 }
             }
         };
@@ -409,10 +439,69 @@ impl Worker {
         self.edits.iter().fold(p.next.clone(), |next, e| e.edit.apply(&next, RESOLVE_NEXT))
     }
 
+    /// Soloist says nothing when its own connection to Spotify dies (a
+    /// network change, a Mac waking), and has no command to register
+    /// again: it just stays out of the cluster. Restarting it brings it
+    /// back under the same id within a second or two. A play that needs it
+    /// restarts it at once; otherwise it's restarted after [`STRAY`], then
+    /// less and less often while it stays out.
+    fn watch_own(&mut self, snap: &Snapshot, own: &Own) {
+        let speaker = self.speaker.as_ref().map(|s| s.state());
+        let fine = speaker.as_ref().is_some_and(|s| s.problem.is_none());
+        match own {
+            Own::Found(_) => {
+                if self.revived.zip(self.unseen_since).is_some_and(|(r, u)| r >= u) {
+                    log::info!("[connect] Markify's device is back in the cluster");
+                }
+                self.unseen_since = None;
+                self.revive_gap = STRAY;
+            }
+            Own::Unseen if fine && current(snap) => {
+                let since = *self.unseen_since.get_or_insert_with(Instant::now);
+                // Not while it says it's the active device (it may still be
+                // playing what it has)
+                let playing = speaker.is_some_and(|s| s.active == Some(true));
+                let due = self.revived.map_or(since.elapsed() >= STRAY, |t| t.elapsed() >= self.revive_gap && since.elapsed() >= STRAY);
+                if due && !playing && self.revive(&format!("not in Spotify Connect for {}s", since.elapsed().as_secs())) {
+                    self.revive_gap = (self.revive_gap * 2).min(STRAY_MAX);
+                }
+            }
+            // Offline, or the speaker has a problem of its own: nothing to tell
+            Own::Unseen => self.unseen_since = None,
+        }
+    }
+
+    /// A play is waiting for Markify's own device: if it has dropped out
+    /// (missing past [`SETTLE`]), restart its speaker now, unless that was
+    /// just done
+    fn revive_for_play(&mut self) {
+        let out = self.unseen_since.is_some_and(|t| t.elapsed() >= SETTLE);
+        if out && !self.reviving() {
+            self.revive("a play is waiting for it");
+        }
+    }
+
+    /// A restart is still within its wait
+    fn reviving(&self) -> bool {
+        self.revived.is_some_and(|t| t.elapsed() < REVIVE_WAIT)
+    }
+
+    /// Restart Markify's speaker so it registers again (see `watch_own`)
+    fn revive(&mut self, why: &str) -> bool {
+        let Some(sp) = self.speaker.as_mut() else { return false };
+        if !sp.restart() {
+            return false;
+        }
+        log::warn!("[connect] Markify's device isn't in the cluster ({why}): restarting Soloist");
+        self.revived = Some(Instant::now());
+        true
+    }
+
     fn publish(&mut self) {
         let snap = self.snapshot();
         let cluster = snap.cluster.as_ref();
         let own = self.own(cluster);
+        self.watch_own(&snap, &own);
         let own_id = own.id().map(str::to_string);
         let mut s = match view::now(&snap) {
             Some(now) => now.state,
@@ -662,9 +751,12 @@ impl Worker {
                 let waited = p.since.elapsed();
                 if !fresh && waited >= FRESH && !snap.checking {
                     self.error = Some("Not connected to Spotify Connect, so nothing played".into());
-                } else if fresh && waited >= REGISTER {
+                } else if fresh && waited >= REGISTER && !self.reviving() {
                     self.error = Some(self.no_device());
                 } else {
+                    if fresh {
+                        self.revive_for_play();
+                    }
                     self.pending = Some(p);
                 }
             }
@@ -719,8 +811,11 @@ impl Worker {
             if starts {
                 match self.gate(&snap) {
                     Gate::Go => {}
-                    Gate::Wait { .. } => {
+                    Gate::Wait { fresh } => {
                         self.error = None;
+                        if fresh {
+                            self.revive_for_play();
+                        }
                         let since = self.pending.take().map(|p| p.since).unwrap_or_else(Instant::now);
                         self.pending = Some(PendingStart { command, since });
                         return;

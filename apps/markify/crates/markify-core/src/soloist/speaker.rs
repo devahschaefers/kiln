@@ -161,6 +161,9 @@ impl crate::connect::player::Speaker for Speaker {
     fn set_volume(&mut self, volume: f32) {
         Speaker::set_volume(self, volume);
     }
+    fn restart(&mut self) -> bool {
+        self.shared.supervisor.as_ref().is_some_and(|s| s.restart())
+    }
 }
 
 impl Drop for Speaker {

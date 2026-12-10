@@ -183,7 +183,14 @@ impl Link for Knobs {
 }
 
 fn wait_state(p: &Player, what: impl Fn(&PlayerState) -> bool) -> PlayerState {
-    let until = Instant::now() + WAIT;
+    wait_state_for(p, WAIT, what)
+}
+
+/// A play that restarts Soloist waits up to [`SETTLE`] + [`REVIVE_WAIT`]
+const REVIVING: Duration = Duration::from_secs(16);
+
+fn wait_state_for(p: &Player, wait: Duration, what: impl Fn(&PlayerState) -> bool) -> PlayerState {
+    let until = Instant::now() + wait;
     loop {
         let s = p.state();
         if what(&s) {
@@ -662,9 +669,11 @@ fn the_owners_other_mac_is_never_taken_for_this_one() {
     assert!(picker_ours(&s).is_empty(), "the name proves nothing");
     let t = Instant::now();
     player.send(play_album(0));
-    let s = wait_state(&player, |s| s.error.is_some());
+    // This Mac's Soloist is restarted, and never shows
+    let s = wait_state_for(&player, REVIVING, |s| s.error.is_some());
     assert!(s.error.as_deref().unwrap().contains("Can't find this Mac's speaker"), "{:?}", s.error);
     assert!(t.elapsed() >= REGISTER, "waited for it to register");
+    assert_eq!(speaker.restarts(), 1, "restarted once for the play");
     assert!(fake.commands().is_empty(), "nothing went to the other Mac: {:?}", fake.commands());
     player.shutdown(WAIT);
 
@@ -1322,7 +1331,7 @@ fn no_id_from_soloist_says_this_macs_speaker_isnt_found() {
     for c in [play_album(0), Command::Resume { otherwise: Some(Box::new(play_album(1))) }] {
         player.send(c);
         std::thread::sleep(Duration::from_millis(50));
-        let s = wait_state(&player, |s| s.error.is_some() && !s.loading);
+        let s = wait_state_for(&player, REVIVING, |s| s.error.is_some() && !s.loading);
         assert_eq!(s.error.as_deref(), Some("Can't find this Mac's speaker in Spotify Connect, so nothing played"));
         assert!(fake.commands().is_empty(), "{:?}", fake.commands());
     }
@@ -1803,5 +1812,101 @@ fn a_future_check_answer_never_freezes_the_display() {
     let t = Instant::now();
     wait_state(&player, |s| now_playing(s) == "a8");
     assert!(t.elapsed() < Duration::from_millis(300), "{:?}", t.elapsed());
+    player.shutdown(WAIT);
+}
+
+// ---- Soloist dropped out of Spotify Connect (owner's Mac, 2026-12-10) ----
+//
+// The Mac changed networks; Markify reconnected, Soloist kept running but
+// never registered again and said nothing. A play said "Can't find this
+// Mac's speaker in Spotify Connect, so nothing played" until Markify was
+// relaunched.
+
+/// Soloist was in the cluster, then dropped out: a play restarts it at
+/// once, waits for it to register again, and plays there
+#[test]
+fn a_play_brings_back_a_soloist_that_dropped_out() {
+    let fake = FakeSpotify::new();
+    fake.add_context("spotify:album:a", album(6));
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    speaker.comes_back_after(Duration::from_millis(800));
+    let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
+    wait_state(&player, |s| !s.unknown && picker_ours(s) == [SOLOIST_ID]);
+    fake.remove_device(SOLOIST_ID);
+    wait_state(&player, |s| picker_ours(s).is_empty());
+    std::thread::sleep(SETTLE + Duration::from_millis(200));
+    assert_eq!(speaker.restarts(), 0, "nothing restarts it before STRAY unless a play needs it");
+    let t = Instant::now();
+    player.send(play_album(2));
+    let sent = wait_commands(&fake, 1);
+    assert_eq!(sent, [("play".to_string(), SOLOIST_ID.to_string())]);
+    assert_eq!(speaker.restarts(), 1);
+    assert!(t.elapsed() < Duration::from_secs(3), "restarted at once, not after the register wait: {:?}", t.elapsed());
+    let s = wait_state(&player, |s| s.device.as_ref().is_some_and(|d| d.ours) && !s.loading);
+    assert_eq!(s.error, None);
+    player.shutdown(WAIT);
+}
+
+/// Right at launch Soloist isn't in the cluster for a moment: a play
+/// waits for it to register and doesn't restart it
+#[test]
+fn a_play_at_launch_does_not_restart_a_soloist_still_registering() {
+    let fake = FakeSpotify::new();
+    fake.add_context("spotify:album:a", album(6));
+    fake.remove_device(SOLOIST_ID);
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
+    wait_state(&player, |s| !s.unknown);
+    player.send(play_album(0));
+    std::thread::sleep(Duration::from_millis(1000));
+    fake.add_device(SOLOIST_ID, crate::soloist::DEVICE_NAME);
+    assert_eq!(wait_commands(&fake, 1), [("play".to_string(), SOLOIST_ID.to_string())]);
+    assert_eq!(speaker.restarts(), 0);
+    player.shutdown(WAIT);
+}
+
+/// With nothing pressed, a Soloist out of the cluster for STRAY is
+/// restarted, and comes back; nothing is played
+#[test]
+fn a_soloist_out_of_the_cluster_is_restarted_without_a_press() {
+    let fake = FakeSpotify::new();
+    fake.add_context("spotify:album:a", album(6));
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    speaker.comes_back_after(Duration::from_millis(300));
+    let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
+    wait_state(&player, |s| !s.unknown && picker_ours(s) == [SOLOIST_ID]);
+    fake.remove_device(SOLOIST_ID);
+    let gone = Instant::now();
+    wait_state(&player, |s| picker_ours(s).is_empty());
+    while speaker.restarts() == 0 && gone.elapsed() < STRAY + Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(speaker.restarts(), 1);
+    assert!(gone.elapsed() >= STRAY, "{:?}", gone.elapsed());
+    wait_state(&player, |s| picker_ours(s) == [SOLOIST_ID]);
+    assert!(fake.commands().is_empty(), "{:?}", fake.commands());
+    player.shutdown(WAIT);
+}
+
+/// Offline, Soloist isn't restarted: what's missing is Markify's own
+/// connection, and Soloist's view isn't known
+#[test]
+fn offline_soloist_is_not_restarted() {
+    let fake = FakeSpotify::new();
+    fake.add_context("spotify:album:a", album(6));
+    let k = Knobs::new(&fake);
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    let player = start(k.connect(), Some(speaker.make()), || {});
+    wait_state(&player, |s| !s.unknown && picker_ours(s) == [SOLOIST_ID]);
+    fake.remove_device(SOLOIST_ID);
+    wait_state(&player, |s| picker_ours(s).is_empty());
+    k.dealer_down.store(true, Ordering::SeqCst);
+    fake.drop_channels();
+    wait_state(&player, |s| s.offline);
+    std::thread::sleep(SETTLE + Duration::from_secs(1));
+    player.send(play_album(0));
+    let s = wait_state(&player, |s| s.error.is_some() && !s.loading);
+    assert_eq!(s.error.as_deref(), Some("Not connected to Spotify Connect, so nothing played"));
+    assert_eq!(speaker.restarts(), 0);
     player.shutdown(WAIT);
 }

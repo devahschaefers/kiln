@@ -311,6 +311,8 @@ struct State {
     device_id: Option<String>,
     /// Bumped by retry(): start again after a stuck state
     retries: u64,
+    /// restart() asked for: stop the running Soloist and start it again
+    restart: bool,
 }
 
 struct Inner {
@@ -350,6 +352,7 @@ impl Supervisor {
                 expires_in_days: None,
                 device_id: None,
                 retries: 0,
+                restart: false,
             }),
             changed: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -420,6 +423,22 @@ impl Supervisor {
         }
         drop(s);
         self.inner().changed.notify_all();
+    }
+
+    /// Stop the running Soloist and start it again at once, on the same
+    /// data folder (so the same device id and stored sign-in). For a
+    /// Soloist that runs but has dropped out of Spotify Connect: it says
+    /// nothing when its connection to Spotify dies (a network change), and
+    /// it has no command to register again. False when it isn't running.
+    pub fn restart(&self) -> bool {
+        let mut s = self.inner().lock();
+        if !matches!(s.health, Health::Running { .. }) {
+            return false;
+        }
+        s.restart = true;
+        drop(s);
+        self.inner().changed.notify_all();
+        true
     }
 
     /// The last lines Soloist printed (no key in them: it's never on its
@@ -561,6 +580,8 @@ impl Inner {
 /// How one run of the daemon ended
 enum Ended {
     Stopping,
+    /// Stopped for restart()
+    Restart,
     Exited(Option<i32>, Vec<String>),
 }
 
@@ -616,6 +637,8 @@ fn supervise(inner: Arc<Inner>) {
                 inner.set(Health::Stopped);
                 return;
             }
+            // Asked for: not a crash, and no wait
+            Ended::Restart => {}
             Ended::Exited(code, tail) => {
                 let last = tail.last().cloned().unwrap_or_default();
                 let stuck = match code {
@@ -670,6 +693,8 @@ fn run_once(inner: &Arc<Inner>) -> Ended {
     if let Err(e) = private_dir(&c.data_dir).and_then(|_| private_dir(&c.cache_dir)) {
         return Ended::Exited(None, vec![format!("{e:#}")]);
     }
+    // A restart asked for just as the last one ended on its own is done
+    inner.lock().restart = false;
     let port_file = c.data_dir.join("ws.port");
     let _ = std::fs::remove_file(&port_file);
     let _ = std::fs::remove_file(c.data_dir.join("ws.addr"));
@@ -822,6 +847,12 @@ fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path
         if inner.stop.load(Ordering::Relaxed) {
             terminate(child);
             return Ended::Stopping;
+        }
+        if std::mem::take(&mut inner.lock().restart) {
+            log::warn!("[soloist] restarting it (asked to)");
+            terminate(child);
+            inner.lock().pid = None;
+            return Ended::Restart;
         }
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -1200,6 +1231,44 @@ while true; do sleep 0.1; done"#;
         let h = sup.wait_ready(Duration::from_secs(15));
         assert!(matches!(h, Health::Running { .. }), "{h:?} {:?}", sup.recent_log());
         assert_eq!(std::fs::read_to_string(dir.join("argv")).unwrap().lines().count(), 2);
+        sup.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// restart(): the running Soloist is stopped and started again at
+    /// once (not counted as a crash), and its id stays
+    #[test]
+    fn restart_starts_it_again_with_the_same_id() {
+        let dir = tempdir("restart");
+        let sup = Supervisor::start(config(fake(&dir, RUNS), &dir, "k"));
+        let h = sup.wait_ready(Duration::from_secs(10));
+        let Health::Running { pid: first, .. } = h else { panic!("{h:?} {:?}", sup.recent_log()) };
+        assert!(sup.restart());
+        let until = Instant::now() + Duration::from_secs(10);
+        let second = loop {
+            match sup.health() {
+                Health::Running { pid, .. } if pid != first => break pid,
+                h => assert!(Instant::now() < until, "not running again: {h:?} {:?}", sup.recent_log()),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(!alive(first), "the old one was stopped");
+        assert!(alive(second));
+        assert_eq!(std::fs::read_to_string(dir.join("argv")).unwrap().lines().count(), 2, "started twice");
+        assert_eq!(sup.device_id().as_deref(), Some("d3adb33f"));
+        sup.shutdown();
+        assert!(!alive(second));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing to restart while it isn't running
+    #[test]
+    fn restart_needs_it_running() {
+        let dir = tempdir("restart-stuck");
+        let sup = Supervisor::start(config(fake(&dir, "exit 10"), &dir, "k"));
+        let h = sup.wait_ready(Duration::from_secs(10));
+        assert!(h.is_stuck(), "{h:?}");
+        assert!(!sup.restart());
         sup.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
