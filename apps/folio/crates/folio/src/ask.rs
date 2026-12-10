@@ -1357,6 +1357,18 @@ impl FolioApp {
             // The edge let go over the panel: the window's own handler doesn't hear it through
             // the occluding panel (VERIFY-CLEAN L-5)
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_ask_drag(cx)))
+            // Nor the pointer moving over it, which is where it goes when the edge is dragged
+            // right: the panel only grew, and never shrank again
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.ai.panel.drag.is_none() {
+                    return;
+                }
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    this.end_ask_drag(cx);
+                } else {
+                    this.drag_ask_edge(f32::from(ev.position.x), cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
