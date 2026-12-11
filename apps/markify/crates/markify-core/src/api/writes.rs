@@ -188,9 +188,15 @@ impl Spclient {
         let mut headers = http::HeaderMap::new();
         headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static(req.content_type));
         if req.idempotent {
-            self.post_with_retries(&req.path, headers, req.body.clone()).map(|_| ())
+            let res = self.post_with_retries(&req.path, headers, req.body.clone()).map(|_| ());
+            match &res {
+                Ok(()) => log::info!("[write] POST {}: ok", req.path),
+                Err(e) => log::warn!("[write] POST {}: {e:#}", req.path),
+            }
+            res
         } else {
             let res = self.post_once(&req.path, headers, req.body.clone())?;
+            log::info!("[write] POST {}: HTTP {}", req.path, res.status);
             match res.status {
                 200..=299 => Ok(()),
                 404 | 410 => Err(super::NotFound(req.path.clone()).into()),
