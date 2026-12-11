@@ -8,8 +8,13 @@ Kiln is Folio's home (spec:
 `apps/folio/docs/SPEC.md`; target dir `~/Dev/.kiln-target/folio`; render display `:96`).
 
 ## Hard rules
-- Never push anywhere (including `origin`), and never create a GitHub repo, without the owner saying so. The
-  `flint` and `markify` remotes have their push URLs disabled on purpose.
+- Requested work that is ready and verified (see the last rule) is merged to `main` and pushed to
+  `origin main` at once, without asking, so nothing drifts out of sync. Only hold back when the owner
+  explicitly says so. Fast-forward pushes only (`git fetch origin main` first); never force-push.
+  Push nowhere else, and never create a GitHub repo, without the owner saying so. The `flint` and
+  `markify` remotes have their push URLs disabled on purpose.
+- Before installing an app on the owner's Mac, check what the installed copy was built from; if it
+  came from a branch not yet on `main`, merge that branch first rather than installing `main` over it.
 - Each app's own AGENTS.md, CLAUDE.md, README.md, ISSUES.md and TODO.md bind you when you touch
   that app. In short:
   - Markify: never set `MARKIFY_AUDIO`; never launch the installed app; never touch the owner's
