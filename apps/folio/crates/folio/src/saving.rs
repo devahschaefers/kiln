@@ -132,7 +132,9 @@ impl FolioApp {
     /// Save over the document's own file, first asking if that would break something
     fn save_in_place(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.viewer.as_ref().map(|v| v.path.clone()) else { return };
-        match save::concern(&path) {
+        // (A file that can't be written is said to be so first: save_over)
+        let writable = save::check_writable(&path, &save::temp_path(&path)).is_ok();
+        match save::concern(&path).filter(|_| writable) {
             Some(c) => {
                 self.markup.ask = Some(Ask::Concern(c, then));
                 cx.notify();
