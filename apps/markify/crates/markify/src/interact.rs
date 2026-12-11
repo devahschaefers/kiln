@@ -128,12 +128,18 @@ pub enum ToastAction {
 
 pub type MenuAction = Rc<dyn Fn(&mut MarkifyApp, &mut Window, &mut Context<MarkifyApp>)>;
 
+#[derive(Clone)]
 pub enum MenuEntry {
     /// Label, key hint, what it does
     Item(String, Option<&'static str>, MenuAction),
     /// One of a set of choices (a sort order): label, chosen, what it does.
     /// The chosen one carries a check in a fixed column
     Choice(String, bool, MenuAction),
+    /// A list of its own ("Add to playlist ›"): picking it shows its
+    /// entries in the menu's place, under a way back
+    Submenu(String, Vec<MenuEntry>),
+    /// The way back out of a submenu, with the submenu's name
+    Back(String),
     Separator,
 }
 
@@ -142,11 +148,36 @@ pub struct ContextMenu {
     pub entries: Vec<MenuEntry>,
     /// The entry the keyboard is on (↑↓ or j/k, ↩ runs it)
     pub selected: Option<usize>,
+    /// While a submenu shows: the menu it came from, and which entry
+    /// opened it
+    pub parent: Option<(Vec<MenuEntry>, usize)>,
 }
 
 impl ContextMenu {
     pub fn new(position: Point<Pixels>, entries: Vec<MenuEntry>) -> ContextMenu {
-        ContextMenu { position, entries, selected: None }
+        ContextMenu { position, entries, selected: None, parent: None }
+    }
+
+    /// Show entry `i`'s submenu in the menu's place (the keyboard on its
+    /// first entry when it was on the menu). False when `i` has none.
+    pub fn open(&mut self, i: usize) -> bool {
+        let Some(MenuEntry::Submenu(label, entries)) = self.entries.get(i) else { return false };
+        let mut sub = vec![MenuEntry::Back(label.clone()), MenuEntry::Separator];
+        sub.extend(entries.iter().cloned());
+        let keyed = self.selected.is_some();
+        let parent = std::mem::replace(&mut self.entries, sub);
+        self.parent = Some((parent, i));
+        self.selected = keyed.then_some(2);
+        true
+    }
+
+    /// Back from a submenu to the menu it came from, on the entry that
+    /// opened it. False when no submenu shows.
+    pub fn back(&mut self) -> bool {
+        let Some((entries, i)) = self.parent.take() else { return false };
+        self.entries = entries;
+        self.selected = Some(i);
+        true
     }
 
     /// Move the keyboard's entry, skipping separators, stopping at the ends
@@ -164,11 +195,12 @@ impl ContextMenu {
         self.selected = Some(items[next]);
     }
 
-    /// The keyboard entry's action
+    /// The keyboard entry's action (none for a submenu or the way back:
+    /// [`ContextMenu::open`] and [`ContextMenu::back`] take those)
     pub fn chosen(&self) -> Option<MenuAction> {
         match self.entries.get(self.selected?)? {
             MenuEntry::Item(_, _, a) | MenuEntry::Choice(_, _, a) => Some(a.clone()),
-            MenuEntry::Separator => None,
+            MenuEntry::Submenu(..) | MenuEntry::Back(_) | MenuEntry::Separator => None,
         }
     }
 }
@@ -677,6 +709,12 @@ impl MarkifyApp {
             MenuEntry::Item("Play next".into(), Some("⌥↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))),
             MenuEntry::Item("Add to queue".into(), Some("⇧↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))),
         ];
+        // Liked Songs and the owner's playlists, for every picked song
+        let library = self.save_entries(&tracks, Some(self.sel.indices()), false);
+        if !library.is_empty() {
+            entries.push(MenuEntry::Separator);
+            entries.extend(library);
+        }
         if !many {
             entries.push(MenuEntry::Separator);
             let album = first.album.uri.clone();
@@ -780,6 +818,11 @@ impl MarkifyApp {
         entries.push(MenuEntry::Item("Play next".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_next.clone()], Placement::Next, None, cx))));
         entries.push(MenuEntry::Item("Add to queue".into(), None, Rc::new(move |this, _, cx| this.place_tracks(vec![again_last.clone()], Placement::Last, None, cx))));
         push_separator(&mut entries);
+        let library = self.save_entries(std::slice::from_ref(&t), None, true);
+        if !library.is_empty() {
+            entries.extend(library);
+            push_separator(&mut entries);
+        }
         let album = t.album.uri.clone();
         if !album.is_empty() && context.is_some_and(|c| c != album) {
             entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(album.clone()), cx))));
@@ -921,6 +964,18 @@ impl MarkifyApp {
         // Only when there's something queued by hand to clear
         if self.now.manual > 0 {
             entries.push(MenuEntry::Item("Clear queue".into(), None, Rc::new(|this, _, cx| this.clear_queue(cx))));
+        }
+        // Liked Songs and the owner's playlists, for the picked songs
+        let picked: Vec<Track> = if editable {
+            let rows = if self.queue_sel.is_empty() { vec![i] } else { self.queue_sel.indices() };
+            rows.into_iter().filter_map(|r| self.now.upcoming.get(r).cloned()).collect()
+        } else {
+            self.now.upcoming.get(i).cloned().into_iter().collect()
+        };
+        let library = self.save_entries(&picked, None, false);
+        if !library.is_empty() {
+            push_separator(&mut entries);
+            entries.extend(library);
         }
         // Where the song lives, for one song
         if n == 1 {
@@ -1277,5 +1332,31 @@ mod menu_tests {
         let mut m = ContextMenu::new(point(px(0.), px(0.)), vec![item("A"), item("B")]);
         m.step(-1);
         assert_eq!(m.selected, Some(1), "up from nothing starts at the bottom");
+    }
+
+    #[test]
+    fn a_submenu_takes_the_menus_place_and_goes_back_where_it_was() {
+        let item = |s: &str| MenuEntry::Item(s.into(), None, Rc::new(|_, _, _| {}));
+        let sub = MenuEntry::Submenu("Add to playlist".into(), vec![item("Deep Focus"), item("Rainy Day")]);
+        let mut m = ContextMenu::new(point(px(0.), px(0.)), vec![item("Play"), MenuEntry::Separator, sub]);
+        assert!(!m.open(0), "an item has no submenu");
+        assert!(!m.back(), "nothing to go back to");
+        // Opened by the pointer: nothing picked
+        assert!(m.open(2));
+        assert_eq!(m.entries.len(), 4);
+        assert!(matches!(&m.entries[0], MenuEntry::Back(l) if l == "Add to playlist"));
+        assert_eq!(m.selected, None);
+        assert!(m.chosen().is_none());
+        assert!(m.back());
+        assert_eq!(m.entries.len(), 3);
+        assert_eq!(m.selected, Some(2), "back on the entry that opened it");
+        // Opened by the keyboard: on the first playlist
+        assert!(m.open(2));
+        assert_eq!(m.selected, Some(2));
+        assert!(m.chosen().is_some());
+        m.step(-1);
+        m.step(-1);
+        assert_eq!(m.selected, Some(0), "the way back, past the divider");
+        assert!(m.chosen().is_none(), "↩ there goes back, it runs nothing");
     }
 }

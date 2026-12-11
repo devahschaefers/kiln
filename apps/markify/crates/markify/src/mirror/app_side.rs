@@ -9,7 +9,7 @@
 use super::live_source::LiveLibrarySource;
 use markify_core::api::Live;
 use markify_core::model::{self as core, AlbumKind, Art};
-use markify_core::source::Source;
+use markify_core::source::{self as core_source, Source};
 use markify_library::{
     AlbumSort, AlbumSummary, ArtistSummary, Image, Library, LikedSort, PlaylistSummary, SortDir,
     SyncOptions, SyncProgress, SyncReport, TrackRow, TypedLibrarySource,
@@ -350,6 +350,74 @@ impl Source for MirrorSource {
             .collect())
     }
 
+    fn liked_uris(&self) -> anyhow::Result<std::collections::HashSet<String>> {
+        if !self.is_ready() {
+            return self.live.liked_uris();
+        }
+        Ok(self.library().all_liked_uris()?)
+    }
+
+    // Writes go to Spotify; once it took them, the mirror shows them at
+    // once (the next sync confirms). A mirror that can't follow forgets
+    // what it held, so it never shows the old state as current.
+
+    fn save_tracks(&self, tracks: &[core::Track]) -> anyhow::Result<()> {
+        self.live.save_tracks(tracks)?;
+        if self.is_ready() {
+            let rows: Vec<_> = tracks.iter().map(|t| super::live_source::track(&t.uri, t.clone())).collect();
+            if let Err(e) = self.library().like_tracks(&rows, markify_library::time::now_ms()) {
+                log::warn!("library: liked songs: {e:#}");
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_saved_tracks(&self, uris: &[String]) -> anyhow::Result<()> {
+        self.live.remove_saved_tracks(uris)?;
+        if self.is_ready() {
+            let uris: Vec<&str> = uris.iter().map(String::as_str).collect();
+            if let Err(e) = self.library().unlike_tracks(&uris) {
+                log::warn!("library: liked songs: {e:#}");
+            }
+        }
+        Ok(())
+    }
+
+    fn add_to_playlist(&self, playlist: &str, tracks: &[core::Track]) -> anyhow::Result<()> {
+        self.live.add_to_playlist(playlist, tracks)?;
+        if self.is_ready() {
+            let rows: Vec<_> = tracks.iter().map(|t| super::live_source::track(&t.uri, t.clone())).collect();
+            let lib = self.library();
+            let me = lib.owner_id().ok().flatten().unwrap_or_default();
+            match lib.playlist_append(playlist, &rows, &me, markify_library::time::now_ms()) {
+                Ok(_) => {}
+                Err(e) => {
+                    log::warn!("library: add to {playlist}: {e:#}");
+                    let _ = lib.forget_playlist_items(playlist);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_from_playlist(&self, playlist: &str, rows: &[core_source::PlaylistRow]) -> anyhow::Result<()> {
+        self.live.remove_from_playlist(playlist, rows)?;
+        if self.is_ready() {
+            let pairs: Vec<(String, usize)> = rows.iter().map(|r| (r.uri.clone(), r.nth)).collect();
+            let lib = self.library();
+            match lib.playlist_remove(playlist, &pairs, markify_library::time::now_ms()) {
+                Ok(true) => {}
+                done => {
+                    if let Err(e) = done {
+                        log::warn!("library: remove from {playlist}: {e:#}");
+                    }
+                    let _ = lib.forget_playlist_items(playlist);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn liked_preview(&self, limit: usize) -> anyhow::Result<(usize, Vec<core::Track>)> {
         if !self.is_ready() {
             return self.live.liked_preview(limit);
@@ -460,6 +528,7 @@ pub fn playlist(p: PlaylistSummary, tracks: Vec<core::Track>) -> core::Playlist 
         description: p.description,
         track_count: p.total_tracks,
         tracks,
+        editable: p.owned || p.collaborative,
         uri: p.uri,
         name: p.name,
     }
@@ -591,6 +660,124 @@ mod tests {
         // Not in the mirror: Spotify
         assert!(ui.album("spotify:album:notsaved").is_err());
         assert!(ui.search("x").is_err());
+    }
+
+    /// Spotify that takes every write (or refuses each, when `refuse`)
+    /// and keeps a list of them; reads fail as `NoLive`'s do
+    struct Takes {
+        refuse: bool,
+        log: Mutex<Vec<String>>,
+    }
+    impl Takes {
+        fn took(&self, what: String) -> anyhow::Result<()> {
+            if self.refuse {
+                anyhow::bail!("error trying to connect: dns error");
+            }
+            self.log.lock().unwrap().push(what);
+            Ok(())
+        }
+    }
+    impl Source for Takes {
+        fn me(&self) -> anyhow::Result<core::User> {
+            NoLive.me()
+        }
+        fn playlists(&self) -> anyhow::Result<Vec<core::Playlist>> {
+            NoLive.playlists()
+        }
+        fn saved_albums(&self) -> anyhow::Result<Vec<core::Album>> {
+            NoLive.saved_albums()
+        }
+        fn followed_artists(&self) -> anyhow::Result<Vec<core::Artist>> {
+            NoLive.followed_artists()
+        }
+        fn recently_played(&self) -> anyhow::Result<Vec<core::Track>> {
+            NoLive.recently_played()
+        }
+        fn playlist(&self, uri: &str) -> anyhow::Result<core::Playlist> {
+            NoLive.playlist(uri)
+        }
+        fn album(&self, uri: &str) -> anyhow::Result<core::Album> {
+            NoLive.album(uri)
+        }
+        fn artist(&self, uri: &str) -> anyhow::Result<core::ArtistPage> {
+            NoLive.artist(uri)
+        }
+        fn search(&self, q: &str) -> anyhow::Result<core::SearchResults> {
+            NoLive.search(q)
+        }
+        fn save_tracks(&self, tracks: &[core::Track]) -> anyhow::Result<()> {
+            self.took(format!("save {}", tracks.len()))
+        }
+        fn remove_saved_tracks(&self, uris: &[String]) -> anyhow::Result<()> {
+            self.took(format!("unsave {}", uris.len()))
+        }
+        fn add_to_playlist(&self, playlist: &str, tracks: &[core::Track]) -> anyhow::Result<()> {
+            self.took(format!("add {} to {playlist}", tracks.len()))
+        }
+        fn remove_from_playlist(&self, playlist: &str, rows: &[core_source::PlaylistRow]) -> anyhow::Result<()> {
+            self.took(format!("remove {} from {playlist}", rows.len()))
+        }
+    }
+
+    fn synced(live: Arc<dyn Source>, dir: &Path) -> MirrorSource {
+        let path = dir.join("library.sqlite3");
+        let api = FakeSpotify::new(synthetic(&SyntheticSpec { tracks: 300, playlists: 8, saved_albums: 4, plays: 5, seed: 5, ..Default::default() }));
+        let ui = MirrorSource::open(&path, live).unwrap();
+        Library::open(&path).unwrap().sync_typed(&FakeClient(&api), &SyncOptions::default(), &mut |_| {}).unwrap();
+        ui.mark_synced();
+        ui
+    }
+
+    #[test]
+    fn writes_go_to_spotify_and_show_in_the_mirror_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = Arc::new(Takes { refuse: false, log: Mutex::new(Vec::new()) });
+        let ui = synced(live.clone(), dir.path());
+        let liked = ui.liked_uris().unwrap();
+        let count = liked.len();
+        // A song from a playlist that isn't liked, and one from the catalog the mirror never saw
+        let pls = ui.playlists().unwrap();
+        let mine = pls.iter().find(|p| p.editable).expect("an owned playlist").clone();
+        let listed = ui.playlist(&mine.uri).unwrap();
+        let stored = listed.tracks.iter().find(|t| !liked.contains(&t.uri)).expect("an unliked song").clone();
+        let mut fresh = stored.clone();
+        fresh.uri = "spotify:track:fromthecatalog".into();
+        fresh.name = "From the Catalog".into();
+        ui.save_tracks(&[fresh.clone(), stored.clone()]).unwrap();
+        let (n, newest) = ui.liked_preview(2).unwrap();
+        assert_eq!(n, count + 2);
+        assert_eq!(newest.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), vec![fresh.uri.as_str(), stored.uri.as_str()]);
+        assert!(ui.liked_uris().unwrap().contains(&fresh.uri));
+        ui.remove_saved_tracks(&[fresh.uri.clone()]).unwrap();
+        assert!(!ui.liked_uris().unwrap().contains(&fresh.uri));
+        assert_eq!(ui.liked_preview(1).unwrap().0, count + 1);
+
+        ui.add_to_playlist(&mine.uri, &[fresh.clone()]).unwrap();
+        let after = ui.playlist(&mine.uri).unwrap();
+        assert_eq!(after.tracks.len(), listed.tracks.len() + 1);
+        assert_eq!(after.tracks.last().unwrap().uri, fresh.uri);
+        assert_eq!(after.track_count, mine.track_count + 1);
+        let rows = core_source::PlaylistRow::of(&after.tracks, &[0]);
+        ui.remove_from_playlist(&mine.uri, &rows).unwrap();
+        let back = ui.playlist(&mine.uri).unwrap();
+        assert_eq!(back.tracks.len(), listed.tracks.len());
+        assert_eq!(back.tracks[0].uri, listed.tracks[1].uri);
+        assert_eq!(live.log.lock().unwrap().len(), 4, "every write went to Spotify");
+    }
+
+    #[test]
+    fn a_write_spotify_refused_leaves_the_mirror_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let ui = synced(Arc::new(Takes { refuse: true, log: Mutex::new(Vec::new()) }), dir.path());
+        let before = ui.liked_uris().unwrap();
+        let mine = ui.playlists().unwrap().into_iter().find(|p| p.editable).unwrap();
+        let listed = ui.playlist(&mine.uri).unwrap();
+        let song = listed.tracks[0].clone();
+        assert!(ui.save_tracks(std::slice::from_ref(&song)).is_err());
+        assert!(ui.add_to_playlist(&mine.uri, std::slice::from_ref(&song)).is_err());
+        assert!(ui.remove_from_playlist(&mine.uri, &core_source::PlaylistRow::of(&listed.tracks, &[0])).is_err());
+        assert_eq!(ui.liked_uris().unwrap(), before);
+        assert_eq!(ui.playlist(&mine.uri).unwrap().tracks, listed.tracks);
     }
 
     #[test]

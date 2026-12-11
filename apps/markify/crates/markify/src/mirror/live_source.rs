@@ -431,7 +431,7 @@ fn artist_refs(v: &[core::ArtistRef]) -> Vec<ArtistRef> {
         .collect()
 }
 
-fn track(asked: &str, t: core::Track) -> ingest::Track {
+pub(crate) fn track(asked: &str, t: core::Track) -> ingest::Track {
     let album = (!t.album.uri.is_empty() || !t.album.name.is_empty()).then(|| ingest::AlbumRef {
         uri: t.album.uri.clone(),
         name: t.album.name.clone(),

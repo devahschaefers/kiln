@@ -783,6 +783,9 @@ impl MarkifyApp {
             }
         };
 
+        // The heart beside the song: a Spotify song only (not an episode or
+        // a local file)
+        let liked = track.as_ref().filter(|t| t.uri.starts_with("spotify:track:")).map(|t| self.is_liked(&t.uri));
         let left = div()
             .flex()
             .flex_1()
@@ -832,6 +835,16 @@ impl MarkifyApp {
                         )))
                         .children(status()),
                 )
+                .when_some(liked, |d, liked| {
+                    d.child(
+                        icon_button("bar-like", if liked { "icons/heart-fill.svg" } else { "icons/heart.svg" }, 28.)
+                            .flex_none()
+                            .ml(px(-6.))
+                            .when(liked, |b| b.icon_color(c(ACCENT)))
+                            .tooltip(tip(if liked { "Remove from Liked Songs  ⌘S" } else { "Save to Liked Songs  ⌘S" }))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_like_playing(cx))),
+                    )
+                })
             })
             // Loaded, its details on their way: where it plays still shows
             .when(!has_track && loaded, |d| d.children(status()));

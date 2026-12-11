@@ -71,6 +71,9 @@ pub struct Library {
     /// Liked songs, most recent first (up to LIKED_PREVIEW), and the total
     pub liked: Vec<Track>,
     pub liked_count: usize,
+    /// Every liked song's URI: the bar's heart, and whether a song's menu
+    /// offers to save it or to take it out
+    pub liked_uris: std::collections::HashSet<String>,
     pub loaded: bool,
     /// Why the last load (or part of it) failed
     pub problem: Option<Problem>,
@@ -619,10 +622,11 @@ impl MarkifyApp {
             let mixes = source.made_for_you();
             // A few first (the cover and the count); the rest after
             let liked = source.liked_preview(LIKED_FIRST);
-            (user, synced_at, played, playlists, albums, artists, recent, mixes, liked)
+            let liked_uris = source.liked_uris();
+            (user, synced_at, played, playlists, albums, artists, recent, mixes, liked, liked_uris)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let (user, synced_at, played, playlists, albums, artists, recent, mixes, liked) = task.await;
+            let (user, synced_at, played, playlists, albums, artists, recent, mixes, liked, liked_uris) = task.await;
             this.update(cx, |this, cx| {
                 if this.library.seq != seq {
                     return;
@@ -668,6 +672,11 @@ impl MarkifyApp {
                         lib.liked = tracks;
                     }
                     Err(e) => errors.push(("liked songs", e)),
+                }
+                // A failed read keeps the hearts as they were
+                match liked_uris {
+                    Ok(u) => lib.liked_uris = u,
+                    Err(e) => log::warn!("library: liked songs' URIs: {e:#}"),
                 }
                 for (what, e) in &errors {
                     log::warn!("library: {what}: {e:#}");

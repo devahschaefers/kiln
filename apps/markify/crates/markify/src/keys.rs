@@ -25,6 +25,7 @@
 //! | ⇧⌘F | search your library |
 //! | / | filter the library |
 //! | ⌘J | go to the playing song in its album or playlist |
+//! | ⌘S | save the playing song to Liked Songs, or remove it |
 //! | ⌘1 ⌘2 ⌘3 | home / search / library (the sidebar's order); ⌘L library |
 //! | esc | close what's open, else back |
 //! | ⌘[ ⌘] | back / forward |
@@ -80,6 +81,7 @@ gpui_kit::actions!(
         OpenMenu,
         SidebarUp,
         SidebarDown,
+        LikePlaying,
     ]
 );
 
@@ -233,6 +235,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-f", SearchLibrary, k),
         KeyBinding::new("cmd-l", GoLibrary, k),
         KeyBinding::new("cmd-j", RevealPlaying, k),
+        KeyBinding::new("cmd-s", LikePlaying, k),
         KeyBinding::new("cmd-1", GoHome, k),
         // The sidebar's order: Home, Search, Library
         KeyBinding::new("cmd-2", FocusSearch, k),
@@ -324,6 +327,11 @@ impl MarkifyApp {
                 // Like the other ways of going somewhere: the palette closes
                 this.close_overlays(w, cx);
                 this.reveal_playing(cx)
+            }
+        }));
+        let el = el.on_action(cx.listener(|this, _: &LikePlaying, w, cx| {
+            if !this.menu_holds(w, cx) {
+                this.toggle_like_playing(cx)
             }
         }));
         let el = el.on_action(cx.listener(|this, _: &FilterLibrary, w, cx| {
@@ -659,6 +667,11 @@ impl MarkifyApp {
     }
 
     fn on_back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        // A submenu steps back to its menu first
+        if self.context_menu.as_mut().is_some_and(|m| m.back()) {
+            cx.notify();
+            return;
+        }
         if self.context_menu.take().is_some() {
             cx.notify();
             return;
@@ -893,6 +906,11 @@ impl MarkifyApp {
         } else if let Some(action) = menu.chosen() {
             self.context_menu = None;
             action(self, window, cx);
+        } else if let Some(i) = menu.selected {
+            // A submenu opens; its way back goes back
+            if !menu.open(i) {
+                menu.back();
+            }
         }
         cx.notify();
         true
