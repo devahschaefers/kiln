@@ -1794,6 +1794,7 @@ dependencies = [
  "kiln-core",
  "kiln-net",
  "kiln-sqlite",
+ "libc",
  "log",
  "markdown",
  "png 0.17.16",

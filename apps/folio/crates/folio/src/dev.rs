@@ -100,8 +100,9 @@
 //!   `signmenu` the picker; `sigpick:<i>` arm the ith saved one; `place:<page>:<fx>:<fy>` put the
 //!   armed one there
 //! - Saving: `save` (⌘S), `saveas:<file>` (Save As…'s answer), `savewait[:<s>]` wait for it;
-//!   `close` and `quitask` ask about unsaved edits as ⌘W and ⌘Q do; `answer:save|dontsave|cancel|
-//!   anyway|saveas` the question's buttons; `edits` write Markup's state (`kind: "edits"`)
+//!   `close` and `quitask` ask about unsaved edits as ⌘W and ⌘Q do; `quitsys` is the system
+//!   asking Folio to quit (macOS's Dock Quit, a logout); `answer:save|dontsave|cancel|anyway|
+//!   saveas|replace` the question's buttons; `edits` write Markup's state (`kind: "edits"`)
 //! - `quit`                 quit
 //!
 //! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp
@@ -1106,10 +1107,21 @@ impl FolioApp {
                         Ok(())
                     }
                     "quitask" => this.update(cx, |this, cx| this.guard(crate::saving::Then::Quit, cx)),
-                    "answer" => this.update_in(cx, |this, window, cx| this.dev_answer(arg, window, cx)),
+                    // The system asking Folio to quit (macOS's Dock Quit or a logout come this
+                    // way): whether it may go now (`kind: "quitsys"`); if so it does
+                    "quitsys" => {
+                        let now = crate::quit::system_asks();
+                        bench_line(format!("{{\"kind\":\"quitsys\",\"now\":{now}}}"));
+                        if now {
+                            cx.update(|_, cx| cx.quit()).ok();
+                        }
+                        Ok(())
+                    }
+                    "answer" => this.update_in(cx, |this, window, cx| this.answer(arg, window, cx)),
                     "edits" => this.update(cx, |this, cx| bench_line(this.edits_line(cx))),
                     "quit" => {
                         this.update(cx, |this, _| this.save_place()).ok();
+                        crate::quit::allow();
                         cx.update(|_, cx| cx.quit()).ok();
                         Ok(())
                     }

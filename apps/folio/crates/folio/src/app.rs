@@ -589,6 +589,17 @@ impl FolioApp {
                 break;
             }
         }));
+        // The system asking Folio to quit (macOS: the Dock, logging out) asks about edits too
+        if let Some(mut rx) = crate::quit::requests() {
+            tasks.push(cx.spawn(async move |this, cx| {
+                use futures::StreamExt;
+                while rx.next().await.is_some() {
+                    if this.update(cx, |this, cx| this.guard(crate::saving::Then::Quit, cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
         // Closing the window (Folio quits with it) asks first if there are edits
         {
             let me = cx.entity().downgrade();
@@ -2515,6 +2526,9 @@ impl Render for FolioApp {
         // The window's title (task bars, window switchers): the document's, else its file's
         let title: SharedString = self.viewer.as_ref().map_or("Folio".into(), |v| v.doc_title.clone().unwrap_or_else(|| v.title.clone()));
         let title: SharedString = if self.viewer.is_some() && self.has_edits(cx) { format!("{title} \u{2014} Edited").into() } else { title };
+        // A quit from outside Folio (the Dock, a logout) waits for the question while there's
+        // something it would lose
+        crate::quit::hold(self.viewer.is_some() && (self.has_edits(cx) || self.markup.saving.is_some()));
         if title != self.win_title {
             window.set_window_title(&title);
             self.win_title = title;

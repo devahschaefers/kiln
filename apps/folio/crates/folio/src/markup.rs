@@ -85,8 +85,10 @@ pub struct MarkupUi {
     /// The new text boxes' size and colour (the last chosen)
     pub size: f32,
     pub color: u32,
-    /// The file as it was opened or last saved (a change on disk is noticed before a save)
-    pub mark: Option<folio_core::save::Mark>,
+    /// The file as it was opened or last saved, held open read-only: a change on disk is
+    /// noticed before a save, and if the file goes or is replaced, a save still starts from the
+    /// version shown
+    pub source: Option<folio_core::save::Source>,
     pub saving: Option<crate::saving::Saving>,
     /// A question about saving (Save / Don't Save / Cancel…)
     pub ask: Option<crate::saving::Ask>,
@@ -112,7 +114,7 @@ impl Default for MarkupUi {
             lift_asked: HashSet::new(),
             size: m::DEFAULT_SIZE,
             color: m::COLORS[0],
-            mark: None,
+            source: None,
             saving: None,
             ask: None,
             images: HashMap::new(),
@@ -126,7 +128,12 @@ impl MarkupUi {
         let signatures = std::mem::take(&mut self.signatures);
         let (size, color, sigs_asked) = (self.size, self.color, self.sigs_asked);
         *self = MarkupUi { signatures, size, color, sigs_asked, ..MarkupUi::default() };
-        self.mark = path.and_then(|p| folio_core::save::mark(p).ok());
+        self.source = path.and_then(|p| folio_core::save::Source::open(p).ok());
+        // What saves of it that never finished left beside it goes (in the background: a big
+        // folder takes a moment to list)
+        if let Some(p) = path.map(std::path::Path::to_path_buf) {
+            std::thread::spawn(move || folio_core::save::sweep(&p));
+        }
     }
 
     pub fn dirty(&self) -> bool {
@@ -379,7 +386,7 @@ impl FolioApp {
         for p in lifted {
             self.markup.lift_asked.remove(&p);
         }
-        if let Some(id) = self.markup.saving.as_ref().filter(|s| s.worker == worker).map(|s| s.id) {
+        if let Some(id) = self.markup.saving.as_ref().filter(|s| s.worker == Some(worker)).and_then(|s| s.id) {
             self.on_saved(id, Err((folio_engine::markup::SaveError::Other, "Folio's PDF reader stopped while saving".into())), cx);
         }
     }
@@ -1092,25 +1099,6 @@ impl FolioApp {
         cx.notify();
     }
 
-    /// One of the saving question's buttons
-    pub fn dev_answer(&mut self, which: &str, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::saving::Ask;
-        let Some(ask) = self.markup.ask.take() else { return };
-        match (ask, which) {
-            (_, "cancel") => {}
-            (Ask::Unsaved(then), "save") => self.save(Some(then), window, cx),
-            (Ask::Unsaved(then), "dontsave") => self.run_then(then, cx),
-            (Ask::Changed(then), "anyway") => {
-                if let Some(p) = self.viewer.as_ref().map(|v| v.path.clone()) {
-                    self.save_over(p, then, window, cx);
-                }
-            }
-            (Ask::Changed(then), "saveas") => self.save_as(then, window, cx),
-            (ask, _) => self.markup.ask = Some(ask),
-        }
-        cx.notify();
-    }
-
     /// Markup's state, for scripts (`kind: "edits"`)
     pub fn edits_line(&self, cx: &App) -> String {
         let m = &self.markup;
@@ -1127,11 +1115,7 @@ impl FolioApp {
                 }
             }
         }
-        let ask = match &m.ask {
-            Some(crate::saving::Ask::Unsaved(_)) => "unsaved",
-            Some(crate::saving::Ask::Changed(_)) => "changed",
-            None => "",
-        };
+        let ask = self.ask_name();
         serde_json::json!({
             "kind": "edits",
             "on": m.on,

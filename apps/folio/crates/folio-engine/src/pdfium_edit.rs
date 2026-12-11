@@ -352,6 +352,10 @@ fn load(b: B, path: &Path) -> Result<FPDF_DOCUMENT, String> {
 
 /// Write `src` with each listed page's stamps to `out` and check what was written
 pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, Vec<Stamp>)]) -> Result<Saved, (SaveError, String)> {
+    // Scripts' look at edits made while a save is written (never set in a real run)
+    if std::env::var_os("FOLIO_SAVE_FAULT").is_some_and(|v| v == "slow") {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
     let doc = load(b, src).map_err(|e| (SaveError::Open, e))?;
     // Only what this save made is ever removed
     let mut made = false;
