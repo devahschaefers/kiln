@@ -10,6 +10,8 @@ folio-engine = { path = "../folio-engine" }
 kiln-sqlite = { path = "../../../../crates/kiln-sqlite" }
 anyhow.workspace = true
 log.workspace = true
+# Saving: keeping a file's extended attributes, owner and flags across the rename (save.rs)
+libc.workspace = true
 url = "2"
 # Ask AI: HTTP (ureq through Kiln's client config and errors), JSON, the secret stores
 kiln-core = { path = "../../../../crates/kiln-core" }

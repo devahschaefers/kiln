@@ -739,9 +739,23 @@ impl Edits {
         !self.redo.is_empty()
     }
 
+    /// Where the edits stand: the last step's id (None: as opened). A save records it when it
+    /// starts and marks exactly that as saved when it's done, so edits made while it's written
+    /// stay unsaved
+    pub fn generation(&self) -> Option<u64> {
+        self.undo.last().map(|s| s.id)
+    }
+
     /// The document now holds what's here
     pub fn mark_saved(&mut self) {
-        self.saved = self.undo.last().map(|s| s.id);
+        self.saved = self.generation();
+    }
+
+    /// The document now holds the edits as they stood at `generation` (a save's start). Step
+    /// ids are never reused and a new step drops what could be redone, so a generation names
+    /// one state: undo and redo walk back to it exactly
+    pub fn mark_saved_at(&mut self, generation: Option<u64>) {
+        self.saved = generation;
     }
 
     pub fn add(&mut self, item: Item) {
@@ -1055,6 +1069,44 @@ mod tests {
         let before = e.can_redo();
         e.change(e.get(&a.nm).unwrap().clone());
         assert_eq!(e.can_redo(), before);
+    }
+
+    #[test]
+    fn a_save_marks_what_it_wrote_not_what_came_after() {
+        let mut e = Edits::default();
+        let a = text(1, "a");
+        let b = text(1, "b");
+        e.add(a.clone());
+        e.add(b.clone());
+        // A save starts with both…
+        let at = e.generation();
+        // …and an undo lands while it's written
+        e.undo();
+        e.mark_saved_at(at);
+        assert!(e.dirty(), "the file has b, the window doesn't");
+        e.redo();
+        assert!(!e.dirty(), "redo walks back to what was saved");
+        // An edit while saving, then the save ends: still unsaved
+        let at = e.generation();
+        e.add(text(1, "c"));
+        e.mark_saved_at(at);
+        assert!(e.dirty());
+        e.undo();
+        assert!(!e.dirty());
+        // Undo past the save and a new edit: that state is gone for good
+        e.undo();
+        e.add(text(1, "d"));
+        assert!(e.dirty());
+        e.undo();
+        assert!(e.dirty() && e.items(1).len() == 1, "a then b is no longer the state undo reaches");
+        // Nothing saved yet (as opened): None is a generation too
+        let mut f = Edits::default();
+        let at = f.generation();
+        f.add(text(0, "x"));
+        f.mark_saved_at(at);
+        assert!(f.dirty());
+        f.undo();
+        assert!(!f.dirty());
     }
 
     #[test]
