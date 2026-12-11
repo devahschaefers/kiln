@@ -50,10 +50,15 @@ delta). Still open, roughly in order:
   paperclip). Next:
   - ~~Sending attachments: a paperclip in the composer and drag-and-drop, files kept with the
     draft (local copy + Gmail draft / IMAP APPEND), multipart/mixed from mail-builder, size
-    check against the 25 MB limit~~ Done (2026-12-10, `outgoing.rs`, `views/compose_files.rs`).
+    check against the account's limit~~ Done (2026-12-10, `outgoing.rs`, `views/compose_files.rs`).
     Still open: forwarding keeps the original's files (there is no Forward yet); attaching
     from the reply box; a live send of a file over 4 MB (Gmail's upload endpoint is only
     tested against a mock server); images pasted from the clipboard.
+    From the verifier (not confirmed): the HTTP client's 120 s total timeout can fail an
+    18 MB upload on an uplink under ~2.4 Mbit/s every time, and a draft push re-uploads all
+    its files on every close; a Flint draft whose files were later changed in Gmail on the
+    web keeps Flint's list (Flint wrote it last); a Gmail-web draft's inline images aren't
+    carried when Flint saves it; Contacts enumeration has no autoreleasepool.
   - Trim the download cache (cap + least recently used, as the image cache does).
   - Quick Look on space over a chip; drag a chip out to Finder.
   - Search by attachment name and type (`has:attachment`, `filename:pdf`).

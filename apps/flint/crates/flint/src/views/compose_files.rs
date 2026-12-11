@@ -1,7 +1,8 @@
 //! Files in the composer: the Attach button (⌘⇧A) opens the file picker,
 //! files dropped anywhere on the composer attach too, each shows as a chip
 //! with its size and an ✕, and Send waits while the files are over the
-//! account's limit (25 MB on Gmail, 20 MB on iCloud).
+//! account's limit (18 MB of files on Gmail, 14 MB on iCloud: their 25 and
+//! 20 MB limits are on the message as sent, files base64-encoded).
 //!
 //! A reopened draft brings its files back; one made elsewhere (Gmail on the
 //! web) has its files downloaded so they go out again with it.
@@ -337,7 +338,7 @@ mod tests {
         let f = |size| OutgoingFile { size, ..Default::default() };
         assert_eq!(total_size(&[f(3), f(4)]), 7);
         assert_eq!(total_size(&[]), 0);
-        assert_eq!(limit_text(flint_core::outgoing::GMAIL_LIMIT), "25 MB");
-        assert_eq!(limit_text(flint_core::outgoing::IMAP_LIMIT), "20 MB");
+        assert_eq!(limit_text(flint_core::outgoing::limit_for(flint_core::Provider::Gmail)), "18 MB");
+        assert_eq!(limit_text(flint_core::outgoing::limit_for(flint_core::Provider::Imap)), "14 MB");
     }
 }

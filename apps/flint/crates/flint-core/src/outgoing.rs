@@ -13,10 +13,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// What Gmail accepts in attachments per message
+/// The largest message Gmail sends, as it goes out (files base64-encoded)
 pub const GMAIL_LIMIT: u64 = 25 * 1024 * 1024;
 /// iCloud Mail's limit (and a safe one for other IMAP servers)
 pub const IMAP_LIMIT: u64 = 20 * 1024 * 1024;
+/// Room left for the text, headers and MIME parts around the files
+const MESSAGE_HEADROOM: u64 = 256 * 1024;
 
 /// Copies younger than this are never swept: a save may be between copying
 /// a file and writing the row that refers to it
@@ -29,12 +31,15 @@ pub fn default_dir() -> PathBuf {
     }
 }
 
-/// The most file bytes one message may carry from this kind of account
+/// The most file bytes one message may carry from this kind of account.
+/// The servers' limits are on the message as sent, where a file is base64
+/// (every 57 bytes become a 76-character line and its CRLF).
 pub fn limit_for(provider: Provider) -> u64 {
-    match provider {
+    let message = match provider {
         Provider::Gmail => GMAIL_LIMIT,
         _ => IMAP_LIMIT,
-    }
+    };
+    (message - MESSAGE_HEADROOM) / 78 * 57
 }
 
 /// The MIME type a file name suggests ("application/octet-stream" when unknown)
@@ -162,6 +167,17 @@ mod tests {
         assert_eq!((f.filename.as_str(), f.mime_type.as_str(), f.size), ("notes.txt", "text/plain", 5));
         assert!(describe(dir.path()).is_none());
         assert!(describe(&dir.path().join("gone.txt")).is_none());
+    }
+
+    /// Files at the limit still make a message the server takes, once encoded
+    #[test]
+    fn the_limit_is_on_the_message_as_sent() {
+        for (provider, message) in [(Provider::Gmail, GMAIL_LIMIT), (Provider::Icloud, IMAP_LIMIT), (Provider::Imap, IMAP_LIMIT)] {
+            let files = limit_for(provider);
+            let encoded = files.div_ceil(57) * 78;
+            assert!(encoded + MESSAGE_HEADROOM <= message, "{provider:?}: {encoded}");
+            assert!(files > message * 7 / 10, "{provider:?}: not needlessly low ({files})");
+        }
     }
 
     #[test]
