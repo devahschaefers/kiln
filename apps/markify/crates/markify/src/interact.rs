@@ -456,7 +456,7 @@ impl MarkifyApp {
             *self.held_back.borrow_mut() = Some(Vec::new());
             self.resume(cx);
             let held = self.held_back.borrow_mut().take().unwrap_or_default();
-            let otherwise = held.into_iter().find(|c| matches!(c, Command::PlayContext { .. } | Command::PlayQueued(_)));
+            let otherwise = held.into_iter().find(|c| matches!(c, Command::PlayContext { .. } | Command::PlayIn { .. } | Command::PlayQueued(_)));
             self.send(Command::Resume { otherwise: otherwise.map(Box::new) });
         } else if !self.now.loaded() {
             self.resume(cx);
@@ -483,19 +483,21 @@ impl MarkifyApp {
     }
 
     /// The bar's "Resume …": what played last, whatever row the page's
-    /// cursor is on (that's what the button names). The account's last
-    /// song where it stopped, in its album or playlist; else the songs
-    /// played last.
+    /// cursor is on (that's what the button names). See [`resume_plan`].
     pub fn resume_recent(&mut self, cx: &mut Context<Self>) {
-        if self.now.last.is_some() {
-            if self.can_play(cx) {
-                self.send(Command::Play);
+        let lib = &self.library;
+        let Some(command) = resume_plan(self.now.last.is_some(), &lib.recent, lib.recent_context.as_deref(), &lib.liked) else { return };
+        let how = match &command {
+            Command::PlayIn { context_uri, track, liked_at } => {
+                let at = liked_at.map(|i| format!(" (Liked Songs' song {i})")).unwrap_or_default();
+                format!("{} in {}{at}", track.uri, markify_core::connect::cluster::loggable(context_uri))
             }
-            return;
-        }
-        let recent = self.library.recent.clone();
-        if !recent.is_empty() {
-            self.play_tracks(None, recent, 0, cx);
+            Command::PlayContext { tracks, .. } => format!("{} alone (where it was played from isn't known)", tracks[0].uri),
+            _ => "the session Spotify kept".to_string(),
+        };
+        if self.can_play(cx) {
+            log::info!("[resume] {how}");
+            self.send(command);
         }
     }
 
@@ -1116,8 +1118,32 @@ impl MarkifyApp {
     }
 }
 
+/// What the bar's "Resume …" sends: the session Spotify kept, where it
+/// stopped (`last`); else the song played last (`recent[0]`, the one the
+/// bar names) in the album or playlist it was played from; else that song
+/// alone. Never the recent songs as one list without a URI: that's the
+/// last song of each of up to 50 contexts, a song can be in it twice, and
+/// Soloist took it and played nothing (2026-12-10). With the song's place
+/// in the owner's Liked Songs (`liked`, newest first, as its page lists
+/// them) when it's there: if the context is Liked Songs under any of its
+/// names, the song goes by that place, as a Liked Songs row does.
+pub fn resume_plan(last: bool, recent: &[Track], context: Option<&str>, liked: &[Track]) -> Option<Command> {
+    if last {
+        return Some(Command::Play);
+    }
+    let track = recent.first()?.clone();
+    Some(match context {
+        Some(c) => {
+            let liked_at = liked.iter().position(|t| t.uri == track.uri);
+            Command::PlayIn { context_uri: c.to_string(), track: Box::new(track), liked_at }
+        }
+        None => Command::PlayContext { context_uri: None, tracks: vec![track], index: 0 },
+    })
+}
+
 #[cfg(test)]
 mod queue_start_tests {
+    use super::resume_plan;
     use markify_core::model::{AlbumRef, Art, Track};
     use markify_core::player::{Command, Player, PlayerState, SimBackend};
     use std::time::{Duration, Instant};
@@ -1134,6 +1160,44 @@ mod queue_start_tests {
             disc_number: 1,
             playable: true,
         }
+    }
+
+    /// The owner's press (2026-12-10, build 985): Markify reopened with
+    /// nothing active and no session kept in the cluster; the bar named the
+    /// song played last, in Liked Songs (which Spotify names by a playlist
+    /// URI of its own). Resume sent the 50 recent plays (38 different
+    /// songs, that one twice) as a list without a URI, and Soloist played
+    /// nothing. Now: that song in the context it was played from, with its
+    /// place in Liked Songs when it's there.
+    #[test]
+    fn resume_plays_the_named_song_where_it_was_played() {
+        // A stand-in for Spotify's name for Liked Songs
+        let liked_alias = "spotify:playlist:LikedSongsAliasForTest";
+        let recent: Vec<Track> = [70, 5, 14, 6].into_iter().map(track).collect();
+        let liked: Vec<Track> = [3, 70, 9].into_iter().map(track).collect();
+        match resume_plan(false, &recent, Some(liked_alias), &liked) {
+            Some(Command::PlayIn { context_uri, track, liked_at }) => {
+                assert_eq!(context_uri, liked_alias);
+                assert_eq!(track.uri, "spotify:track:70", "the song the bar names");
+                assert_eq!(liked_at, Some(1), "its place in Liked Songs");
+            }
+            _ => panic!("not the song in its context"),
+        }
+        // Not a liked song: found by its URI alone
+        match resume_plan(false, &recent, Some("spotify:album:x"), &liked[..1]) {
+            Some(Command::PlayIn { liked_at: None, .. }) => {}
+            _ => panic!("not by its URI"),
+        }
+        // Where it was played from isn't known: that song alone, not a list
+        match resume_plan(false, &recent, None, &liked) {
+            Some(Command::PlayContext { context_uri: None, tracks, index: 0 }) => {
+                assert_eq!(tracks.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), ["spotify:track:70"])
+            }
+            _ => panic!("not the song alone"),
+        }
+        // A session Spotify kept is picked up where it stopped
+        assert!(matches!(resume_plan(true, &recent, Some(liked_alias), &liked), Some(Command::Play)));
+        assert!(resume_plan(false, &[], Some(liked_alias), &liked).is_none(), "nothing to resume");
     }
 
     fn wait_for(player: &Player, what: impl Fn(&PlayerState) -> bool) -> PlayerState {

@@ -466,15 +466,28 @@ impl Source for Live {
 
     /// The track last played in each recent context, newest first
     fn recently_played(&self) -> Result<Vec<Track>> {
-        let mut uris: Vec<String> = Vec::new();
+        Ok(self.recently_played_from()?.into_iter().map(|(t, _)| t).collect())
+    }
+
+    fn recently_played_from(&self) -> Result<Vec<(Track, Option<String>)>> {
+        let mut played: Vec<(String, String)> = Vec::new();
         for c in self.recent_contexts()? {
             if let Some(t) = c.last_track_uri {
-                if !uris.contains(&t) {
-                    uris.push(t);
+                if !played.iter().any(|(u, _)| *u == t) {
+                    played.push((t, c.uri));
                 }
             }
         }
-        self.meta.tracks(&uris)
+        let uris: Vec<String> = played.iter().map(|(u, _)| u.clone()).collect();
+        let from: std::collections::HashMap<String, String> = played.into_iter().collect();
+        let tracks = self.meta.tracks(&uris)?;
+        Ok(tracks
+            .into_iter()
+            .map(|t| {
+                let context = from.get(&t.uri).cloned();
+                (t, context)
+            })
+            .collect())
     }
 
     fn playlist(&self, uri: &str) -> Result<Playlist> {

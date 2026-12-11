@@ -63,6 +63,9 @@ pub struct Library {
     pub albums: Vec<Album>,
     pub artists: Vec<Artist>,
     pub recent: Vec<Track>,
+    /// The album, playlist or artist `recent`'s first song was played
+    /// from, when known: where the bar's Resume plays it
+    pub recent_context: Option<String>,
     /// What those songs were played from (the mirror's plays with their
     /// context); None without a synced mirror, when Home shows albums
     pub played: Option<Vec<crate::mirror::Played>>,
@@ -623,7 +626,7 @@ impl MarkifyApp {
             let playlists = source.playlists();
             let albums = source.saved_albums();
             let artists = source.followed_artists();
-            let recent = source.recently_played();
+            let recent = source.recently_played_from();
             let mixes = source.made_for_you();
             // A few first (the cover and the count); the rest after
             let liked = source.liked_preview(LIKED_FIRST);
@@ -662,7 +665,10 @@ impl MarkifyApp {
                     lib.played = played;
                 }
                 match recent {
-                    Ok(r) => lib.recent = r,
+                    Ok(r) => {
+                        lib.recent_context = r.first().and_then(|(_, c)| c.clone());
+                        lib.recent = r.into_iter().map(|(t, _)| t).collect();
+                    }
                     Err(e) => errors.push(("recently played", e)),
                 }
                 match mixes {

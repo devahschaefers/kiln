@@ -199,6 +199,13 @@ pub struct DeviceChoice {
 pub enum Command {
     /// Play `tracks` from `index`, from the given context
     PlayContext { context_uri: Option<String>, tracks: Vec<Track>, index: usize },
+    /// Play `track` in `context_uri`, the album or playlist it was last
+    /// played from, found there by its URI (the bar's Resume when Spotify
+    /// keeps no last session). `liked_at`: where the song is in the
+    /// owner's Liked Songs, when Markify knows; if the context is Liked
+    /// Songs (under any of its names) the song goes by that place and its
+    /// URI, as a Liked Songs row does.
+    PlayIn { context_uri: String, track: Box<Track>, liked_at: Option<usize> },
     Play,
     Pause,
     Toggle,
@@ -441,6 +448,9 @@ impl Worker {
                 self.undo.clear();
                 self.queue.start(context_uri, tracks, index);
                 self.load_current(true);
+            }
+            Command::PlayIn { context_uri, track, .. } => {
+                self.command(Command::PlayContext { context_uri: Some(context_uri), tracks: vec![*track], index: 0 })
             }
             Command::Play => {
                 if self.state().track.is_some() {

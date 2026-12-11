@@ -251,6 +251,8 @@ fn live() -> Start {
         // This install's own controller id (the CLI keeps another)
         let device_id = link::install_observer_id(&markify_core::session::support_dir(), link::Role::App);
         let connect = Connect::start(Arc::new(link), Options { device_id, resolve: Some(resolve) });
+        // Spotify's own name for Liked Songs, learned once and kept
+        connect.keep_liked_alias(markify_core::session::support_dir().join("liked-songs-alias"));
         PlayerKind::Connect { connect, speaker: soloist_speaker() }
     };
     // Covers through the core's disk cache; it calls back on its fetcher
@@ -393,6 +395,9 @@ impl Source for LiveSource {
     }
     fn recently_played(&self) -> anyhow::Result<Vec<Track>> {
         self.live.get()?.recently_played()
+    }
+    fn recently_played_from(&self) -> anyhow::Result<Vec<(Track, Option<String>)>> {
+        self.live.get()?.recently_played_from()
     }
     fn playlist(&self, uri: &str) -> anyhow::Result<markify_core::Playlist> {
         self.live.get()?.playlist(uri)
@@ -801,6 +806,9 @@ impl Source for Staged {
     }
     fn recently_played(&self) -> anyhow::Result<Vec<Track>> {
         self.list(|| self.inner.recently_played())
+    }
+    fn recently_played_from(&self) -> anyhow::Result<Vec<(Track, Option<String>)>> {
+        self.list(|| self.inner.recently_played_from())
     }
     fn playlist(&self, uri: &str) -> anyhow::Result<markify_core::Playlist> {
         self.stage_page()?;

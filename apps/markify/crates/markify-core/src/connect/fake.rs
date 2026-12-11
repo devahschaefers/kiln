@@ -87,6 +87,9 @@ struct World {
     meta: HashMap<String, HashMap<String, String>>,
     /// The dealer can't be reached: channels don't open
     unreachable: bool,
+    /// Contexts Spotify reports under another name once played (Liked
+    /// Songs, played as the account's collection, shows as a playlist)
+    renamed: HashMap<String, String>,
 }
 
 /// The pretend Spotify. Cheap to clone; clones share one world.
@@ -133,6 +136,7 @@ impl FakeSpotify {
                 refuse: None,
                 meta: HashMap::new(),
                 unreachable: false,
+                renamed: HashMap::new(),
             })),
         }
     }
@@ -144,6 +148,12 @@ impl FakeSpotify {
     /// A context's songs, for `play` and the phone
     pub fn add_context(&self, uri: &str, tracks: Vec<String>) {
         self.with(|w| w.contexts.insert(uri.to_string(), tracks));
+    }
+
+    /// `uri`, once playing, shows in the cluster as `shown` (as Spotify
+    /// shows Liked Songs under a playlist URI of its own)
+    pub fn rename_context(&self, uri: &str, shown: &str) {
+        self.with(|w| w.renamed.insert(uri.to_string(), shown.to_string()));
     }
 
     pub fn set_duration(&self, uri: &str, ms: i64) {
@@ -335,7 +345,7 @@ impl World {
         let (shuffle, repeat_context, repeat_track) =
             self.play.as_ref().map(|p| (p.shuffle, p.repeat_context, p.repeat_track)).unwrap_or_default();
         self.play = tracks.get(index).map(|uri| Play {
-            context_uri: context.unwrap_or_default(),
+            context_uri: context.map(|c| self.renamed.get(&c).cloned().unwrap_or(c)).unwrap_or_default(),
             current: ctx(index, uri),
             next,
             prev: tracks.iter().enumerate().take(index).map(|(i, u)| ctx(i, u)).collect(),

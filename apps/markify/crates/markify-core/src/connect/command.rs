@@ -75,6 +75,27 @@ impl Command {
         }
     }
 
+    /// What a play asks for, for the log: the context (a URI, or how many
+    /// songs a list without one has), where to start and the seek. Empty
+    /// for other commands.
+    pub fn summary(&self) -> String {
+        let Command::Play { context, skip_to, seek_ms } = self else { return String::new() };
+        let context = match context {
+            PlayContext::Uri(uri) => super::cluster::loggable(uri),
+            PlayContext::Tracks(uris) => {
+                let distinct = uris.iter().collect::<std::collections::HashSet<_>>().len();
+                format!("a list of {} songs ({distinct} different), no URI", uris.len())
+            }
+        };
+        let at = [
+            skip_to.index.map(|i| format!("index {i}")),
+            skip_to.uri.as_ref().map(|u| format!("uri {u}")),
+            skip_to.uid.as_ref().map(|u| format!("uid {u}")),
+        ];
+        let at: Vec<String> = at.into_iter().flatten().collect();
+        format!(": {context}, from {}, seek {seek_ms} ms", if at.is_empty() { "the start".into() } else { at.join(" ") })
+    }
+
     /// Starts or resumes playback on the target device (the guard in
     /// [`super::player`] holds these back unless the owner asked)
     pub fn starts_playback(&self) -> bool {
@@ -251,6 +272,33 @@ mod tests {
         assert_eq!(play.context.uri, None, "librespot takes it as a track list");
         let uris: Vec<_> = play.context.pages[0].tracks.iter().map(|t| t.uri().to_string()).collect();
         assert_eq!(uris, ["spotify:track:1", "spotify:track:2"]);
+    }
+
+    /// The log says what a play asked for: the owner's failed Resume sent
+    /// a list of recent plays without a URI, the same song twice in it
+    #[test]
+    fn a_play_says_what_it_asked_for() {
+        let list = Command::Play {
+            context: PlayContext::Tracks(vec!["spotify:track:a".into(), "spotify:track:a".into(), "spotify:track:b".into()]),
+            skip_to: SkipTo { index: Some(0), uri: Some("spotify:track:a".into()), uid: None },
+            seek_ms: 0,
+        };
+        assert_eq!(list.summary(), ": a list of 3 songs (2 different), no URI, from index 0 uri spotify:track:a, seek 0 ms");
+        let resume = Command::Play {
+            context: PlayContext::Uri("spotify:album:x".into()),
+            skip_to: SkipTo { index: None, uri: Some("spotify:track:x3".into()), uid: None },
+            seek_ms: 42_000,
+        };
+        assert_eq!(resume.summary(), ": spotify:album:x, from uri spotify:track:x3, seek 42000 ms");
+        assert_eq!(Command::Pause.summary(), "");
+        // Liked Songs names the account: not in the log
+        let liked = Command::Play {
+            context: PlayContext::Uri("spotify:user:someone:collection".into()),
+            skip_to: SkipTo { index: Some(4), uri: Some("spotify:track:l5".into()), uid: None },
+            seek_ms: 0,
+        };
+        assert_eq!(liked.summary(), ": spotify:user:…:collection, from index 4 uri spotify:track:l5, seek 0 ms");
+        assert!(!liked.summary().contains("someone"));
     }
 
     #[test]

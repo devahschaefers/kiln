@@ -317,6 +317,15 @@ pub fn same_context(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
+/// A context URI for the log: Liked Songs' `spotify:user:<name>:collection`
+/// names the account, so the name is left out (`spotify:user:…:collection`)
+pub fn loggable(uri: &str) -> String {
+    match uri.strip_prefix("spotify:user:").and_then(|rest| rest.strip_suffix(":collection")) {
+        Some(_) => "spotify:user:…:collection".into(),
+        None => uri.to_string(),
+    }
+}
+
 /// The context as Markify spells it
 pub fn markify_context(uri: &str) -> String {
     if same_context(uri, "spotify:collection:tracks") {

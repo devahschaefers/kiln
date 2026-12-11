@@ -95,6 +95,11 @@ pub trait Source: Send + Sync {
     fn followed_artists(&self) -> Result<Vec<Artist>>;
     /// Recently played tracks, newest first
     fn recently_played(&self) -> Result<Vec<Track>>;
+    /// The same, each with the album, playlist or artist it was last
+    /// played from, when the source knows
+    fn recently_played_from(&self) -> Result<Vec<(Track, Option<String>)>> {
+        Ok(self.recently_played()?.into_iter().map(|t| (t, None)).collect())
+    }
     /// A playlist with its tracks ([`LIKED_SONGS`] for the saved tracks)
     fn playlist(&self, uri: &str) -> Result<Playlist>;
     fn album(&self, uri: &str) -> Result<Album>;

@@ -126,6 +126,30 @@ struct Inner {
     in_flight: AtomicUsize,
     /// The quit's DELETE has gone out
     bye_sent: AtomicBool,
+    liked_alias: Mutex<LikedAlias>,
+}
+
+/// Spotify's own name for the account's Liked Songs. Spotify may report
+/// Liked Songs under a playlist URI of its own (the cluster's context,
+/// recently played, Soloist's state), never `spotify:user:…:collection`,
+/// and nothing in what it sends says that playlist is Liked Songs. Markify
+/// learns it when a play it sent as the account's collection comes back
+/// under another name (see [`Connect::learn_liked_alias`]), and keeps it
+/// across launches.
+#[derive(Default)]
+struct LikedAlias {
+    uri: Option<String>,
+    /// Where it's kept (None: this run only)
+    file: Option<std::path::PathBuf>,
+}
+
+/// Spotify's name for Liked Songs as the log shows it: the playlist's id
+/// is the account's own
+const ALIAS_SHOWN: &str = "spotify:playlist:… (Liked Songs)";
+
+/// Looks like a playlist URI Spotify could use for Liked Songs
+fn alias_shaped(uri: &str) -> bool {
+    uri.strip_prefix("spotify:playlist:").is_some_and(|id| !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 /// How Markify finds out that Spotify Connect is (still) there.
@@ -217,6 +241,53 @@ impl Connect {
         self.inner.link.username().map(|u| format!("spotify:user:{u}:collection"))
     }
 
+    /// Spotify's own name for Liked Songs, once learned (see [`LikedAlias`])
+    pub fn liked_alias(&self) -> Option<String> {
+        self.inner.liked_alias.lock().unwrap_or_else(|e| e.into_inner()).uri.clone()
+    }
+
+    /// `uri` is the account's Liked Songs: Markify's spelling, Spotify's
+    /// apps' (`spotify:user:…:collection`), or Spotify's alias for it
+    pub fn is_liked(&self, uri: &str) -> bool {
+        cluster::same_context(uri, crate::model::LIKED_SONGS) || self.liked_alias().as_deref() == Some(uri)
+    }
+
+    /// Keep the alias in `file` across launches, and take up one kept there
+    pub fn keep_liked_alias(&self, file: std::path::PathBuf) {
+        let kept = std::fs::read_to_string(&file).ok().map(|s| s.trim().to_string()).filter(|u| alias_shaped(u));
+        let mut a = self.inner.liked_alias.lock().unwrap_or_else(|e| e.into_inner());
+        if a.uri.is_none() {
+            if kept.is_some() {
+                log::info!("[connect] Spotify's name for Liked Songs, kept from before: {ALIAS_SHOWN}");
+            }
+            a.uri = kept;
+        }
+        a.file = Some(file);
+    }
+
+    /// A play sent as the account's collection plays under `uri`: that's
+    /// Spotify's name for Liked Songs. True if it's news.
+    pub fn learn_liked_alias(&self, uri: &str) -> bool {
+        if !alias_shaped(uri) {
+            return false;
+        }
+        let mut a = self.inner.liked_alias.lock().unwrap_or_else(|e| e.into_inner());
+        if a.uri.as_deref() == Some(uri) {
+            return false;
+        }
+        log::info!("[connect] Spotify plays Liked Songs as {ALIAS_SHOWN}: kept as its name for Liked Songs");
+        a.uri = Some(uri.to_string());
+        if let Some(file) = &a.file {
+            let tmp = file.with_extension(format!("tmp-{}", std::process::id()));
+            let saved = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&tmp, format!("{uri}\n"))).and_then(|_| std::fs::rename(&tmp, file));
+            if let Err(e) = saved {
+                let _ = std::fs::remove_file(&tmp);
+                log::warn!("[connect] couldn't keep Spotify's name for Liked Songs in {}: {e}", file.display());
+            }
+        }
+        true
+    }
+
     pub fn start(link: Arc<dyn Link>, options: Options) -> Connect {
         let inner = Arc::new(Inner {
             link,
@@ -253,6 +324,7 @@ impl Connect {
             timing: Mutex::new(Timing::default()),
             in_flight: AtomicUsize::new(0),
             bye_sent: AtomicBool::new(false),
+            liked_alias: Mutex::new(LikedAlias::default()),
         });
         let (regs_tx, regs) = channel::<Reg>();
         *inner.regs.lock().unwrap_or_else(|e| e.into_inner()) = Some(regs_tx);
@@ -412,7 +484,11 @@ impl Inner {
     fn run(&self, job: Job) {
         let (what, result) = match &job {
             Job::Command { to, command } => {
-                log::info!("[connect] > {} to {to}", command.endpoint());
+                let mut summary = command.summary();
+                if let Some(alias) = self.liked_alias.lock().unwrap_or_else(|e| e.into_inner()).uri.as_deref() {
+                    summary = summary.replace(alias, ALIAS_SHOWN);
+                }
+                log::info!("[connect] > {} to {to}{summary}", command.endpoint());
                 (command.endpoint(), self.link.command(&self.me, to, &command.body(&command::command_id())))
             }
             Job::Transfer { to } => {

@@ -286,14 +286,22 @@ impl Source for MirrorSource {
     }
 
     fn recently_played(&self) -> anyhow::Result<Vec<core::Track>> {
+        Ok(self.recently_played_from()?.into_iter().map(|(t, _)| t).collect())
+    }
+
+    /// The mirror's plays, newest first, each song once (where it was
+    /// played last), as Spotify's own list is
+    fn recently_played_from(&self) -> anyhow::Result<Vec<(core::Track, Option<String>)>> {
         if !self.is_ready() {
-            return self.live.recently_played();
+            return self.live.recently_played_from();
         }
+        let mut seen = std::collections::HashSet::new();
         Ok(self
             .library()
             .recently_played(50)?
             .into_iter()
-            .map(|p| track(p.track))
+            .filter(|p| seen.insert(p.track.uri.clone()))
+            .map(|p| (track(p.track), p.context_uri))
             .collect())
     }
 
@@ -763,6 +771,32 @@ mod tests {
         assert_eq!(back.tracks.len(), listed.tracks.len());
         assert_eq!(back.tracks[0].uri, listed.tracks[1].uri);
         assert_eq!(live.log.lock().unwrap().len(), 4, "every write went to Spotify");
+    }
+
+    /// The mirror's plays name a song once per play: Resume and the
+    /// palette get each song once, where it was played last (the owner's
+    /// list had the song the bar named twice, 2026-12-10)
+    #[test]
+    fn recent_songs_come_once_with_where_they_were_played() {
+        let dir = tempfile::tempdir().unwrap();
+        let ui = synced(Arc::new(NoLive), dir.path());
+        let songs = ui.liked_preview(2).unwrap().1;
+        let (a, b) = (songs[0].uri.clone(), songs[1].uri.clone());
+        // A stand-in for Spotify's own name for Liked Songs
+        let liked = "spotify:playlist:LikedSongsAliasForTest";
+        let now = 4_000_000_000_000;
+        {
+            let lib = ui.library();
+            assert!(lib.record_play(&a, now - 3_000, Some("spotify:album:old")).unwrap());
+            assert!(lib.record_play(&b, now - 2_000, Some(liked)).unwrap());
+            assert!(lib.record_play(&a, now - 1_000, Some(liked)).unwrap());
+        }
+        let recent = ui.recently_played_from().unwrap();
+        let firsts: Vec<_> = recent.iter().take(2).map(|(t, c)| (t.uri.clone(), c.clone())).collect();
+        assert_eq!(firsts, [(a.clone(), Some(liked.to_string())), (b.clone(), Some(liked.to_string()))]);
+        assert_eq!(recent.iter().filter(|(t, _)| t.uri == a).count(), 1, "once");
+        let uris: Vec<_> = ui.recently_played().unwrap().into_iter().map(|t| t.uri).collect();
+        assert_eq!(uris, recent.iter().map(|(t, _)| t.uri.clone()).collect::<Vec<_>>());
     }
 
     #[test]

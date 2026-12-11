@@ -262,6 +262,8 @@ fn soloists_uuid_is_its_cluster_id() {
         fake.add_device(UUID, crate::soloist::DEVICE_NAME);
         fake.add_device(OTHER_MAC, crate::soloist::DEVICE_NAME);
         let speaker = FakeSpeaker::on(&fake, UUID, UUID);
+        // Up and running: it has said it holds nothing (a Resume waits for that)
+        speaker.state.lock().unwrap().holds = Some(None);
         let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
         let s = wait_state(&player, |s| s.devices.len() >= 4 && !s.unknown);
         assert_eq!(picker_ours(&s), [UUID], "{name}");

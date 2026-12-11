@@ -24,12 +24,12 @@
 //! cluster out of date (no push channel), it waits a moment, then says it
 //! can't.
 
-use super::cluster::{same_context, Cluster, Device, Entry, Playback, Provider};
+use super::cluster::{loggable, same_context, Cluster, Device, Entry, Playback, Provider};
 use super::command::{Command as Cc, PlayContext, SkipTo};
 use super::own::{self, Own};
 use super::queue::{self, Edit, KeyedEdit};
 use super::{view, Connect, Snapshot, RESOLVE_NEXT};
-use crate::model::Track;
+use crate::model::{Track, LIKED_SONGS};
 use crate::player::{Command, DeviceChoice, Input, Player, PlayerState};
 use crate::queue::Repeat;
 use std::collections::HashMap;
@@ -96,6 +96,16 @@ const FRESH: Duration = Duration::from_secs(3);
 /// How long a command's guess at its effect shows before the cluster says
 const OPTIMISTIC: Duration = Duration::from_secs(3);
 
+/// How long Markify's own speaker has to start a play sent to it before
+/// the log says it started nothing (and a Resume's play goes again, the
+/// song on its own). Shorter in tests.
+const STARTS: Duration = if cfg!(test) { Duration::from_millis(1500) } else { Duration::from_secs(6) };
+
+/// How long a Resume for this Mac's speaker waits for it to say what it
+/// holds (it says within a moment of starting or reconnecting) before it
+/// goes anyway. Shorter in tests.
+const READY: Duration = if cfg!(test) { Duration::from_millis(1000) } else { Duration::from_secs(5) };
+
 /// Start the player. `speaker` is None when there's no speaker on this Mac
 /// (Soloist not set up): Markify can still control other devices.
 pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, on_change: impl Fn() + Send + 'static) -> Player {
@@ -134,6 +144,10 @@ pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, on_change: impl Fn(
             revived: None,
             revive_gap: STRAY,
             played_here: false,
+            sent_play: None,
+            sent_liked: None,
+            for_speaker: None,
+            released: false,
             _tx: tx,
         }
         .run(rx);
@@ -256,6 +270,7 @@ fn needs_cluster(c: &Command) -> bool {
     matches!(
         c,
         Command::PlayContext { .. }
+            | Command::PlayIn { .. }
             | Command::Play
             | Command::Toggle
             | Command::Resume { .. }
@@ -278,13 +293,32 @@ fn current(snap: &Snapshot) -> bool {
     snap.online && snap.cluster.is_some() && !snap.checking
 }
 
+/// Picks up what played last (the bar's Resume, play, space): what it
+/// sends to this Mac's speaker depends on what that holds
+fn resumes(c: &Command) -> bool {
+    matches!(c, Command::PlayIn { .. } | Command::Play | Command::Resume { .. })
+}
+
 /// Starts or resumes playback: the last one pressed is the one that counts
 fn is_start(c: &Command) -> bool {
-    matches!(c, Command::PlayContext { .. } | Command::Play | Command::Toggle | Command::Resume { .. } | Command::PlayQueued(_))
+    matches!(
+        c,
+        Command::PlayContext { .. } | Command::PlayIn { .. } | Command::Play | Command::Toggle | Command::Resume { .. } | Command::PlayQueued(_)
+    )
 }
 
 /// How often a queue edit goes out before Markify gives up on it
 const TRIES: u8 = 3;
+
+/// How a play finds its song in the context
+#[derive(Clone, Copy, Debug)]
+enum Find {
+    /// At the index given (and its URI), as a row click
+    Index,
+    /// By its URI alone (where it is in the context isn't known), or, in
+    /// Liked Songs, at `liked_at` when known
+    Uri { liked_at: Option<usize> },
+}
 
 /// A play waiting for Markify to know where playback is
 struct PendingStart {
@@ -344,7 +378,45 @@ struct Worker {
     revive_gap: Duration,
     /// Markify's own device has played since it became active
     played_here: bool,
+    /// The last play sent: if it went to Markify's own device, its
+    /// speaker should hold its song within [`STARTS`]
+    sent_play: Option<SentPlay>,
+    /// A play sent as the account's collection (Liked Songs), to learn the
+    /// name Spotify then gives it (see [`Connect::learn_liked_alias`])
+    sent_liked: Option<SentLiked>,
+    /// A Resume held until this Mac's speaker says what it holds (see
+    /// [`Worker::speaker_unready`])
+    for_speaker: Option<PendingStart>,
+    /// The held Resume is going out now: it doesn't wait again
+    released: bool,
     _tx: Sender<Input>,
+}
+
+/// A play on its way (see [`Worker::watch_start`])
+struct SentPlay {
+    at: Instant,
+    to: String,
+    /// The song it starts
+    song: String,
+    /// It went to this Mac's speaker
+    ours: bool,
+    /// What it plays the song in, for the log
+    context: String,
+    /// A Resume's play of the song in its album or playlist: if this Mac's
+    /// speaker hasn't started the song within [`STARTS`], the song goes
+    /// again on its own, from this position (once: that play isn't retried)
+    retry: Option<u32>,
+}
+
+/// A play of Liked Songs on its way: what the cluster then names its
+/// context is Spotify's name for Liked Songs
+struct SentLiked {
+    at: Instant,
+    to: String,
+    song: String,
+    /// The active playback's context and song when it went: an answer
+    /// must differ (a push from before says nothing)
+    before: Option<(Option<String>, String)>,
 }
 
 impl Worker {
@@ -354,6 +426,13 @@ impl Worker {
             match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(Input::Command(Command::Shutdown)) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(Input::Command(c)) => {
+                    // Whatever the owner presses next is what counts: a
+                    // Resume's play isn't tried again behind it
+                    if !matches!(c, Command::Volume(_)) {
+                        if let Some(p) = self.sent_play.as_mut() {
+                            p.retry = None;
+                        }
+                    }
                     let c = self.pressed(c);
                     // After a quiet spell, a play or a queue edit first
                     // asks Spotify Connect whether it's still there, and
@@ -366,6 +445,9 @@ impl Worker {
                     self.publish();
                 }
                 Ok(Input::Wake) => {
+                    self.watch_liked();
+                    self.watch_start();
+                    self.try_for_speaker();
                     self.try_waiting();
                     self.try_pending();
                     self.pump_edits();
@@ -373,11 +455,16 @@ impl Worker {
                 }
                 Ok(Input::Backend(_)) => {}
                 Err(RecvTimeoutError::Timeout) => {
-                    let due = self.guess.as_ref().is_some_and(|g| Instant::now() >= g.until)
+                    self.watch_liked();
+                    let retried = self.watch_start();
+                    let due = retried
+                        || self.guess.as_ref().is_some_and(|g| Instant::now() >= g.until)
+                        || self.for_speaker.is_some()
                         || self.pending.is_some()
                         || self.waiting.is_some()
                         || !self.edits.is_empty();
                     if due {
+                        self.try_for_speaker();
                         self.try_waiting();
                         self.try_pending();
                         self.pump_edits();
@@ -584,6 +671,11 @@ impl Worker {
         for t in &mut s.upcoming {
             fill(t, &self.known);
         }
+        // Liked Songs under Spotify's own name for it: Markify's Liked
+        // Songs (its page knows the session as its own)
+        if s.context_uri.as_deref().is_some_and(|u| u != LIKED_SONGS && self.connect.is_liked(u)) {
+            s.context_uri = Some(LIKED_SONGS.into());
+        }
         // A list Markify started: name it as Markify does
         if let (Some((context, uris)), Some(i)) = (&self.list, &s.item) {
             let spotify_has_it = s.context_uri.as_deref().is_some_and(is_spotify_context);
@@ -611,7 +703,7 @@ impl Worker {
         s.answers_queue = true;
         let unsettled = self.edits.iter().map(|e| e.seq).chain(self.waiting.iter().flat_map(|w| w.commands.iter().filter_map(|c| c.seq))).filter(|&n| n > 0).min();
         s.queue_settled = unsettled.map_or(self.received, |n| n - 1);
-        if self.pending.is_some() || self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command))) {
+        if self.for_speaker.is_some() || self.pending.is_some() || self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command))) {
             s.loading = true;
         }
         if let Some(g) = &self.guess {
@@ -630,8 +722,94 @@ impl Worker {
     }
 
     fn send(&mut self, to: &str, c: Cc) {
+        if let Cc::Play { context, skip_to, .. } = &c {
+            let song = skip_to.uri.clone().unwrap_or_default();
+            let cluster = self.snapshot().cluster;
+            let ours = self.own(cluster.as_ref()).id() == Some(to);
+            let shown = match context {
+                PlayContext::Uri(u) => loggable(u),
+                PlayContext::Tracks(t) => format!("a list of {} songs", t.len()),
+            };
+            self.sent_play = Some(SentPlay { at: Instant::now(), to: to.to_string(), song: song.clone(), ours, context: shown, retry: None });
+            let liked = matches!(context, PlayContext::Uri(u) if same_context(u, LIKED_SONGS));
+            self.sent_liked = liked.then(|| {
+                let snap = self.snapshot();
+                let before = snap.cluster.as_ref().and_then(|c| c.active_playback()).map(|p| (p.context_uri.clone(), p.track.uri.clone()));
+                SentLiked { at: Instant::now(), to: to.to_string(), song, before }
+            });
+        }
         self.error = None;
         self.connect.send(to, c);
+    }
+
+    /// A play of Liked Songs sent as the account's collection: once the
+    /// cluster shows it playing, the context it names is Spotify's name
+    /// for Liked Songs, if that isn't one Markify knows
+    fn watch_liked(&mut self) {
+        let Some(sent) = self.sent_liked.as_ref() else { return };
+        if sent.at.elapsed() >= STARTS {
+            self.sent_liked = None;
+            return;
+        }
+        let snap = self.snapshot();
+        let Some(c) = snap.cluster.as_ref().filter(|_| snap.online) else { return };
+        let Some(p) = c.active_playback().filter(|_| c.active_device_id.as_deref() == Some(sent.to.as_str())) else { return };
+        let now = (p.context_uri.clone(), p.track.uri.clone());
+        if p.track.uri != sent.song || sent.before.as_ref() == Some(&now) {
+            return;
+        }
+        self.sent_liked = None;
+        if let Some(uri) = now.0.filter(|u| !self.connect.is_liked(u)) {
+            self.connect.learn_liked_alias(&uri);
+        }
+    }
+
+    /// A play went to Markify's own device: once its speaker holds the
+    /// song asked for, it started. If it doesn't within [`STARTS`], say so
+    /// in the log (the owner's Resume: Soloist became active and played
+    /// nothing, and nothing else said why), and a Resume's play in the
+    /// song's context goes again as the song on its own, unless another
+    /// device is active by then. True if it did.
+    fn watch_start(&mut self) -> bool {
+        let Some(sent) = self.sent_play.as_ref() else { return false };
+        let Some(sp) = self.speaker.as_ref().map(|s| s.state()).filter(|_| sent.ours) else {
+            self.sent_play = None;
+            return false;
+        };
+        if sp.holds.as_ref().is_some_and(|h| h.as_deref() == Some(sent.song.as_str())) {
+            self.sent_play = None;
+            return false;
+        }
+        if sent.at.elapsed() < STARTS {
+            return false;
+        }
+        let Some(mut sent) = self.sent_play.take() else { return false };
+        let snap = self.snapshot();
+        let cluster = snap.cluster.as_ref();
+        // Another device took over since (the owner started something on
+        // their phone): going again here would take it back from there
+        let active = cluster.and_then(|c| c.active_device_id.as_deref());
+        if sent.retry.is_some() && active.is_some_and(|a| a != sent.to) {
+            sent.retry = None;
+            log::info!("[connect] a Resume's play of {} in {} isn't tried again: another device is active now", sent.song, sent.context);
+        }
+        log::warn!(
+            "[connect] this Mac's speaker took the play of {} in {} {} s ago but hasn't started it: it says it holds {:?}, active {:?}, problem {:?}; Spotify's active device {:?}, its song {:?}{}",
+            sent.song,
+            sent.context,
+            sent.at.elapsed().as_secs(),
+            sp.holds,
+            sp.active,
+            sp.problem,
+            active,
+            cluster.and_then(|c| c.playback.as_ref()).map(|p| p.track.uri.as_str()),
+            if sent.retry.is_some() { "; playing the song on its own" } else { "" },
+        );
+        let Some(seek_ms) = sent.retry else { return false };
+        let skip_to = SkipTo { index: None, uri: Some(sent.song.clone()), uid: None };
+        self.send(&sent.to, Cc::Play { context: PlayContext::Tracks(vec![sent.song]), skip_to, seek_ms });
+        self.guess(|s| (s.playing, s.loading) = (true, true));
+        true
     }
 
     /// Why nothing can start here
@@ -698,7 +876,8 @@ impl Worker {
     /// Drop the plays that wait (for the cluster, or for Markify's own
     /// device); true if there were any
     fn take_back_starts(&mut self) -> bool {
-        let waited = self.pending.is_some() || self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command)));
+        let waited = self.for_speaker.is_some() || self.pending.is_some() || self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command)));
+        self.for_speaker = None;
         self.pending = None;
         if let Some(w) = self.waiting.as_mut() {
             w.commands.retain(|c| !is_start(&c.command));
@@ -765,6 +944,43 @@ impl Worker {
         }
     }
 
+    /// A Resume would go to this Mac's speaker (it's the active device, or
+    /// nothing is), and the speaker hasn't said what it holds since it
+    /// started or reconnected. A speaker with a problem of its own doesn't
+    /// hold anything up: the play says why it can't.
+    fn speaker_unready(&mut self, snap: &Snapshot) -> bool {
+        let Some(st) = self.speaker.as_ref().map(|s| s.state()) else { return false };
+        if st.holds.is_some() || st.problem.is_some() {
+            return false;
+        }
+        let cluster = snap.cluster.as_ref();
+        let playing_on = cluster.and_then(|c| c.active_playback()).and_then(|_| cluster.and_then(|c| c.active())).map(|d| d.id.clone());
+        match playing_on {
+            Some(id) => self.own(cluster).id() == Some(id.as_str()),
+            None => true,
+        }
+    }
+
+    /// The Resume held for this Mac's speaker: send it once the speaker
+    /// says what it holds, or after [`READY`] anyway
+    fn try_for_speaker(&mut self) {
+        let Some(p) = self.for_speaker.take() else { return };
+        let snap = self.snapshot();
+        let ready = !self.speaker_unready(&snap);
+        if !ready && p.since.elapsed() < READY {
+            self.for_speaker = Some(p);
+            return;
+        }
+        if ready {
+            log::info!("[connect] this Mac's speaker said what it holds after {} ms: the Resume goes", p.since.elapsed().as_millis());
+        } else {
+            log::warn!("[connect] this Mac's speaker hasn't said what it holds after {READY:?}: the Resume goes anyway");
+        }
+        self.released = true;
+        self.command(p.command);
+        self.released = false;
+    }
+
     /// A play that waited: send it once Markify knows enough, or say why not
     fn try_pending(&mut self) {
         let Some(p) = self.pending.take() else { return };
@@ -826,8 +1042,22 @@ impl Worker {
         if matches!(command, Command::Pause) {
             self.take_back_starts();
         }
+        // The last start pressed counts: a Resume held for the speaker
+        // gives way
+        if is_start(&command) && !self.released {
+            self.for_speaker = None;
+        }
+        // A Resume for this Mac's speaker waits until it says what it
+        // holds: what to send depends on it, and one sent to a Soloist
+        // still starting may start nothing
+        if resumes(&command) && !self.released && self.speaker_unready(&snap) {
+            log::info!("[connect] a Resume waits for this Mac's speaker to say what it holds");
+            self.error = None;
+            self.for_speaker = Some(PendingStart { command, since: Instant::now() });
+            return;
+        }
         // A play waits until Markify knows where playback is
-        if matches!(command, Command::PlayContext { .. } | Command::Play | Command::PlayQueued(_)) {
+        if matches!(command, Command::PlayContext { .. } | Command::PlayIn { .. } | Command::Play | Command::PlayQueued(_)) {
             let starts = match &command {
                 Command::PlayQueued(_) => snap.cluster.as_ref().and_then(|c| c.active_playback()).is_none(),
                 _ => true,
@@ -856,48 +1086,11 @@ impl Worker {
         let playback = cluster.as_ref().and_then(|c| c.active_playback().cloned());
         match command {
             Command::PlayContext { context_uri, tracks, index } => {
-                self.pending = None;
-                for t in &tracks {
-                    self.known.insert(t.uri.clone(), t.clone());
-                }
-                // Where playback is, as Spotify's apps do; else here
-                let own = self.own(cluster.as_ref());
-                let Some(to) = active.as_ref().map(|d| d.id.clone()).or_else(|| own.id().map(str::to_string)) else {
-                    self.error = Some(self.no_device());
-                    return;
-                };
-                let Some(track) = tracks.get(index).cloned() else { return };
-                let uris: Vec<String> = tracks.iter().map(|t| t.uri.clone()).collect();
-                // Liked Songs goes as the account's collection; without a
-                // username it's played as the list of its songs
-                let spotify_context = context_uri.as_deref().filter(|u| is_spotify_context(u)).and_then(|u| {
-                    if same_context(u, "spotify:collection:tracks") {
-                        self.connect.liked_context()
-                    } else {
-                        Some(u.to_string())
-                    }
-                });
-                let context = match spotify_context {
-                    Some(uri) => {
-                        self.list = None;
-                        PlayContext::Uri(uri)
-                    }
-                    None => {
-                        self.list = Some((context_uri.clone(), uris.clone()));
-                        PlayContext::Tracks(uris)
-                    }
-                };
-                self.held.clear();
-                self.edits.clear();
-                let skip_to = SkipTo { index: Some(index as u32), uri: Some(track.uri.clone()), uid: None };
-                self.send(&to, Cc::Play { context, skip_to, seek_ms: 0 });
-                self.guess(move |s| {
-                    s.item = Some(crate::player::Item::of(&track.uri));
-                    s.track = Some(track.clone());
-                    s.context_uri = context_uri.clone();
-                    (s.playing, s.loading) = (true, true);
-                    *s = std::mem::take(s).with_position(0, Instant::now());
-                });
+                self.play_list(context_uri, tracks, index, Find::Index, active.as_ref(), cluster.as_ref());
+            }
+            Command::PlayIn { context_uri, track, liked_at } => {
+                log::info!("[connect] resume {} in {}, where it was last played", track.uri, loggable(&context_uri));
+                self.play_list(Some(context_uri), vec![*track], 0, Find::Uri { liked_at }, active.as_ref(), cluster.as_ref());
             }
             Command::Play => match (&active, &playback) {
                 (Some(d), Some(p)) => self.resume(d, p, cluster.as_ref(), &snap),
@@ -1023,6 +1216,7 @@ impl Worker {
                 }
                 self.held.clear();
                 self.pending = None;
+                self.for_speaker = None;
                 self.waiting = None;
             }
             Command::Transfer(to) => {
@@ -1052,6 +1246,69 @@ impl Worker {
         }
     }
 
+    /// Play `tracks` from `index`, in `context_uri` when Spotify knows it
+    /// (else as the list itself), where playback is or else here. How the
+    /// song is found there: see [`Find`].
+    fn play_list(&mut self, context_uri: Option<String>, tracks: Vec<Track>, index: usize, find: Find, active: Option<&Device>, cluster: Option<&Cluster>) {
+        self.pending = None;
+        for t in &tracks {
+            self.known.insert(t.uri.clone(), t.clone());
+        }
+        // Where playback is, as Spotify's apps do; else here
+        let own = self.own(cluster);
+        let Some(to) = active.map(|d| d.id.clone()).or_else(|| own.id().map(str::to_string)) else {
+            self.error = Some(self.no_device());
+            return;
+        };
+        let Some(track) = tracks.get(index).cloned() else { return };
+        let uris: Vec<String> = tracks.iter().map(|t| t.uri.clone()).collect();
+        // Liked Songs (under any of its names) goes as the account's
+        // collection, as a Liked Songs row does; without a username it's
+        // played as the list of its songs
+        let liked = context_uri.as_deref().is_some_and(|u| self.connect.is_liked(u));
+        let spotify_context = match context_uri.as_deref() {
+            Some(_) if liked => self.connect.liked_context(),
+            Some(u) if is_spotify_context(u) => Some(u.to_string()),
+            _ => None,
+        };
+        let context = match spotify_context {
+            Some(uri) => {
+                self.list = None;
+                PlayContext::Uri(uri)
+            }
+            None => {
+                self.list = Some((context_uri.clone(), uris.clone()));
+                PlayContext::Tracks(uris)
+            }
+        };
+        self.held.clear();
+        self.edits.clear();
+        let at = match find {
+            Find::Index => Some(index as u32),
+            // In a context, by its URI unless where it is there is known
+            Find::Uri { liked_at } => match &context {
+                PlayContext::Uri(_) => liked_at.filter(|_| liked).map(|i| i as u32),
+                PlayContext::Tracks(_) => Some(index as u32),
+            },
+        };
+        let skip_to = SkipTo { index: at, uri: Some(track.uri.clone()), uid: None };
+        // A Resume in the song's context: tried again as the song alone if
+        // this Mac's speaker doesn't start it
+        let retry = matches!(find, Find::Uri { .. }) && matches!(context, PlayContext::Uri(_));
+        self.send(&to, Cc::Play { context, skip_to, seek_ms: 0 });
+        if retry {
+            self.arm_retry(0);
+        }
+        let shown = if liked { Some(LIKED_SONGS.to_string()) } else { context_uri };
+        self.guess(move |s| {
+            s.item = Some(crate::player::Item::of(&track.uri));
+            s.track = Some(track.clone());
+            s.context_uri = shown.clone();
+            (s.playing, s.loading) = (true, true);
+            *s = std::mem::take(s).with_position(0, Instant::now());
+        });
+    }
+
     /// Play with nothing active: the songs queued here, else the account's
     /// last song where it stopped, on Markify's own speaker
     fn start_here(&mut self, cluster: Option<&Cluster>, snap: &Snapshot) {
@@ -1059,7 +1316,18 @@ impl Worker {
             let tracks = std::mem::take(&mut self.held);
             return self.command(Command::PlayContext { context_uri: None, tracks, index: 0 });
         }
-        let Some(p) = cluster.and_then(|c| c.playback.clone()) else { return };
+        let Some(p) = cluster.and_then(|c| c.playback.clone()) else {
+            log::info!("[connect] play with nothing active: Spotify keeps no last session, so nothing to pick up");
+            return;
+        };
+        log::info!(
+            "[connect] play with nothing active: Spotify's last session is {} ({:?}) in {}, {} at {} ms",
+            p.track.uri,
+            p.track.provider,
+            p.context_uri.as_deref().map_or("no context".into(), loggable),
+            if p.is_running() { "playing" } else { "paused" },
+            snap.position_ms()
+        );
         let own = self.own(cluster);
         let Some(to) = own.id().map(str::to_string) else {
             self.error = Some(self.no_device());
@@ -1101,8 +1369,8 @@ impl Worker {
             Provider::Other(s) => s.is_empty(),
             Provider::Queue | Provider::Autoplay => false,
         };
-        let context = match p.context_uri.as_deref().filter(|u| from_context && is_spotify_context(u)) {
-            Some(u) if same_context(u, "spotify:collection:tracks") => match self.connect.liked_context() {
+        let context = match p.context_uri.as_deref().filter(|u| from_context && (is_spotify_context(u) || self.connect.is_liked(u))) {
+            Some(u) if self.connect.is_liked(u) => match self.connect.liked_context() {
                 Some(liked) => PlayContext::Uri(liked),
                 None => song,
             },
@@ -1110,8 +1378,21 @@ impl Worker {
             None => song,
         };
         let skip_to = SkipTo { index: None, uri: Some(p.track.uri.clone()), uid: None };
+        let retry = matches!(context, PlayContext::Uri(_));
         self.send(to, Cc::Play { context, skip_to, seek_ms });
+        if retry {
+            self.arm_retry(seek_ms);
+        }
         self.guess(|s| (s.playing, s.loading) = (true, true));
+    }
+
+    /// The play just sent resumes the owner's song in its context: if it
+    /// went to this Mac's speaker and doesn't start, the song goes again
+    /// on its own from `seek_ms` (see [`Worker::watch_start`])
+    fn arm_retry(&mut self, seek_ms: u32) {
+        if let Some(p) = self.sent_play.as_mut().filter(|p| p.ours) {
+            p.retry = Some(seek_ms);
+        }
     }
 
     /// A queue edit, made against "next" as the panel shows it (edits on

@@ -12,15 +12,22 @@ struct Rig {
     fake: FakeSpotify,
     player: Player,
     speaker: FakeSpeaker,
+    connect: Connect,
 }
 
 impl Rig {
     fn new(fake: FakeSpotify) -> Rig {
+        Rig::with(fake, |_| {})
+    }
+
+    /// With `setup` run on Spotify Connect before the player starts
+    fn with(fake: FakeSpotify, setup: impl FnOnce(&Connect)) -> Rig {
         let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
         let connect = Connect::start(Arc::new(fake.clone()), Options { device_id: link::observer_id(), resolve: Some(resolver()) });
+        setup(&connect);
         connect.wait_for(WAIT, |s| s.online).expect("online");
-        let player = start(connect, Some(speaker.make()), || {});
-        Rig { fake, player, speaker }
+        let player = start(connect.clone(), Some(speaker.make()), || {});
+        Rig { fake, player, speaker, connect }
     }
 
     fn wait(&self, what: impl Fn(&PlayerState) -> bool) -> PlayerState {
@@ -316,6 +323,7 @@ fn play_with_nothing_active_resumes_the_last_song_here() {
     fake.play_on(PHONE_ID, "spotify:album:a", 2, 42_000, false);
     fake.stop_everything();
     let rig = Rig::new(fake);
+    rig.speaker.state.lock().unwrap().holds = Some(None);
     let s = rig.wait(|s| s.devices.len() == 3);
     assert!(s.track.is_none(), "nothing active: nothing shows as playing");
     let s = rig.wait(|s| s.last.is_some());
@@ -334,6 +342,7 @@ fn play_with_nothing_active_resumes_the_last_song_here() {
 #[test]
 fn songs_queued_while_idle_wait_for_play() {
     let rig = Rig::new(fake_with_album());
+    rig.speaker.state.lock().unwrap().holds = Some(None);
     rig.wait(|s| s.devices.len() == 3);
     rig.player.send(Command::AddToQueue(vec![song("spotify:track:h1"), song("spotify:track:h2")]));
     rig.player.send(Command::PlayNext(vec![song("spotify:track:h0")]));
@@ -398,8 +407,8 @@ fn play_on_a_restarted_soloist_loads_the_song_again() {
     }
 }
 
-/// A Soloist that holds the song (or hasn't said) resumes as before, and
-/// another device is only ever resumed
+/// A Soloist that holds the song (or hasn't said within [`READY`])
+/// resumes as before, and another device is only ever resumed
 #[test]
 fn a_soloist_that_holds_the_song_or_another_device_just_resumes() {
     for (device, holds) in [
@@ -439,4 +448,286 @@ fn a_queued_song_is_loaded_again_on_its_own() {
     assert_eq!(rig.fake.commands().last().unwrap().0, "play");
     assert!(body["command"]["context"].get("uri").is_none(), "{body}");
     assert_eq!(body["command"]["context"]["pages"][0]["tracks"][0]["uri"], "spotify:track:q9");
+}
+
+/// The owner's Resume after reopening (2026-12-10, build 985): nothing
+/// active and no last session in the cluster, so the bar named the song
+/// played last. It goes in the context it was last played from, found by
+/// its URI (as a row click sends a context; not as a list without one,
+/// which Soloist took and started nothing from).
+#[test]
+fn resume_plays_the_last_song_in_its_context_by_uri() {
+    let fake = fake_with_album();
+    let rig = Rig::new(fake);
+    rig.speaker.state.lock().unwrap().holds = Some(None);
+    let s = rig.wait(|s| s.devices.len() == 3);
+    assert!(s.track.is_none() && s.last.is_none(), "nothing active, nothing kept");
+    rig.player.send(Command::PlayIn { context_uri: "spotify:album:a".into(), track: Box::new(song("spotify:track:a3")), liked_at: None });
+    assert_eq!(rig.commands(1), [("play".to_string(), SOLOIST_ID.to_string())]);
+    rig.speaker.state.lock().unwrap().holds = Some(Some("spotify:track:a3".into()));
+    let body = rig.last_body();
+    let c = &body["command"];
+    assert_eq!(c["context"]["uri"], "spotify:album:a");
+    assert!(c["context"].get("pages").is_none(), "{body}");
+    assert_eq!(c["options"]["skip_to"]["track_uri"], "spotify:track:a3");
+    assert!(c["options"]["skip_to"].get("track_index").is_none(), "where it is in the album isn't known: {body}");
+    assert!(c["options"]["skip_to"].get("track_uid").is_none());
+    assert!(c["options"].get("seek_to").is_none());
+    let s = rig.wait(|s| s.track.as_ref().is_some_and(|t| t.uri.ends_with("a3")) && s.device.is_some());
+    assert_eq!(s.context_uri.as_deref(), Some("spotify:album:a"));
+    rig.settle(|f| f.current().as_deref() == Some("spotify:track:a3") && f.is_playing());
+}
+
+/// Liked Songs goes as the account's collection; a context Spotify can't
+/// be given (an artist's popular list) plays the song alone
+#[test]
+fn resume_in_liked_songs_or_a_list_spotify_cant_play() {
+    let fake = fake_with_album();
+    fake.add_context("spotify:user:owner:collection", vec!["spotify:track:l1".into(), "spotify:track:l2".into()]);
+    let rig = Rig::new(fake);
+    rig.speaker.state.lock().unwrap().holds = Some(None);
+    rig.wait(|s| s.devices.len() == 3);
+    rig.player.send(Command::PlayIn { context_uri: "spotify:collection:tracks".into(), track: Box::new(song("spotify:track:l2")), liked_at: None });
+    rig.commands(1);
+    rig.speaker.state.lock().unwrap().holds = Some(Some("spotify:track:l2".into()));
+    let body = rig.last_body();
+    assert_eq!(body["command"]["context"]["uri"], "spotify:user:owner:collection");
+    assert_eq!(body["command"]["options"]["skip_to"]["track_uri"], "spotify:track:l2");
+    rig.settle(|f| f.current().as_deref() == Some("spotify:track:l2"));
+
+    let list = "spotify:list:popular-release-segments-main-roles:artist_x";
+    rig.player.send(Command::PlayIn { context_uri: list.into(), track: Box::new(song("spotify:track:p1")), liked_at: None });
+    rig.commands(2);
+    let body = rig.last_body();
+    let c = &body["command"];
+    assert!(c["context"].get("uri").is_none(), "{body}");
+    let page: Vec<_> = c["context"]["pages"][0]["tracks"].as_array().unwrap().iter().map(|t| t["uri"].clone()).collect();
+    assert_eq!(page, ["spotify:track:p1"], "the song alone");
+    assert_eq!(c["options"]["skip_to"]["track_index"], 0);
+    rig.settle(|f| f.current().as_deref() == Some("spotify:track:p1"));
+}
+
+/// A stand-in for Spotify's own name for the account's Liked Songs (a
+/// playlist URI; the real one is per account)
+const LIKED_ALIAS: &str = "spotify:playlist:LikedSongsAliasForTest";
+
+fn fake_with_liked() -> FakeSpotify {
+    let fake = fake_with_album();
+    let liked: Vec<String> = ["l1", "l2", "l3"].iter().map(|s| format!("spotify:track:{s}")).collect();
+    fake.add_context("spotify:user:owner:collection", liked);
+    fake.rename_context("spotify:user:owner:collection", LIKED_ALIAS);
+    fake
+}
+
+/// Spotify shows Liked Songs, played as the account's collection, under a
+/// playlist URI of its own. Markify learns that name from its own play,
+/// shows the session as Liked Songs (the page's play knows it as its own)
+/// and keeps the name for the next launch.
+#[test]
+fn spotifys_name_for_liked_songs_is_learned_and_kept() {
+    let dir = std::env::temp_dir().join(format!("markify-liked-alias-{}-{}", std::process::id(), super::super::command::command_id()));
+    let file = dir.join("liked-songs-alias");
+    let rig = Rig::with(fake_with_liked(), |c| c.keep_liked_alias(file.clone()));
+    assert_eq!(rig.connect.liked_alias(), None);
+    let liked: Vec<String> = ["l1", "l2", "l3"].iter().map(|s| format!("spotify:track:{s}")).collect();
+    rig.player.send(Command::PlayContext { context_uri: Some(LIKED_SONGS.into()), tracks: songs(&liked), index: 1 });
+    rig.settle(|f| f.current().as_deref() == Some("spotify:track:l2"));
+    rig.wait(|_| rig.connect.liked_alias().as_deref() == Some(LIKED_ALIAS));
+    let s = rig.wait(|s| s.track.as_ref().is_some_and(|t| t.uri.ends_with("l2")) && !s.loading);
+    assert_eq!(s.context_uri.as_deref(), Some(LIKED_SONGS), "shown as Markify's Liked Songs, not another playlist");
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), LIKED_ALIAS);
+    // The next launch knows it
+    let next = Connect::start(Arc::new(FakeSpotify::new()), Options { device_id: link::observer_id(), resolve: None });
+    assert!(!next.is_liked(LIKED_ALIAS));
+    next.keep_liked_alias(file.clone());
+    assert!(next.is_liked(LIKED_ALIAS) && next.is_liked(LIKED_SONGS) && next.is_liked("spotify:user:owner:collection"));
+    assert!(!next.is_liked("spotify:playlist:other"));
+    // A play of another playlist teaches nothing
+    assert!(!next.learn_liked_alias("spotify:album:a"), "not a playlist");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The owner's Resume: the song played last in Liked Songs, which recently
+/// played names by Spotify's own playlist URI. It goes as a Liked Songs row
+/// does: the account's collection, the song's place and its URI. Nobody
+/// has seen Soloist play the alias from a command.
+#[test]
+fn resume_in_liked_songs_under_its_alias_goes_as_the_collection() {
+    let rig = Rig::with(fake_with_liked(), |c| {
+        c.learn_liked_alias(LIKED_ALIAS);
+    });
+    rig.speaker.state.lock().unwrap().holds = Some(None);
+    rig.wait(|s| s.devices.len() == 3);
+    rig.player.send(Command::PlayIn { context_uri: LIKED_ALIAS.into(), track: Box::new(song("spotify:track:l2")), liked_at: Some(1) });
+    rig.commands(1);
+    let body = rig.last_body();
+    let c = &body["command"];
+    assert_eq!(c["context"]["uri"], "spotify:user:owner:collection", "{body}");
+    assert_eq!(c["options"]["skip_to"]["track_index"], 1);
+    assert_eq!(c["options"]["skip_to"]["track_uri"], "spotify:track:l2");
+    rig.settle(|f| f.current().as_deref() == Some("spotify:track:l2"));
+    let s = rig.wait(|s| s.track.as_ref().is_some_and(|t| t.uri.ends_with("l2")) && !s.loading);
+    assert_eq!(s.context_uri.as_deref(), Some(LIKED_SONGS));
+    // Its place not known: by its URI
+    rig.player.send(Command::PlayIn { context_uri: LIKED_ALIAS.into(), track: Box::new(song("spotify:track:l3")), liked_at: None });
+    rig.commands(2);
+    let body = rig.last_body();
+    assert_eq!(body["command"]["context"]["uri"], "spotify:user:owner:collection");
+    assert!(body["command"]["options"]["skip_to"].get("track_index").is_none(), "{body}");
+    assert_eq!(body["command"]["options"]["skip_to"]["track_uri"], "spotify:track:l3");
+    // A place in Liked Songs means nothing in an album
+    rig.player.send(Command::PlayIn { context_uri: "spotify:album:a".into(), track: Box::new(song("spotify:track:a3")), liked_at: Some(5) });
+    rig.commands(3);
+    let body = rig.last_body();
+    assert_eq!(body["command"]["context"]["uri"], "spotify:album:a");
+    assert!(body["command"]["options"]["skip_to"].get("track_index").is_none(), "{body}");
+}
+
+/// A Resume's play in the song's album that this Mac's speaker doesn't
+/// start (it holds nothing, or another song) goes again once, the song on
+/// its own: the owner's press never ends in silence. Once: the second play
+/// isn't tried again.
+#[test]
+fn a_resume_that_starts_nothing_here_goes_again_as_the_song_alone() {
+    for holds_after in [None, Some("spotify:track:a1")] {
+        let rig = Rig::new(fake_with_album());
+        rig.speaker.state.lock().unwrap().holds = Some(None);
+        rig.wait(|s| s.devices.len() == 3);
+        rig.player.send(Command::PlayIn { context_uri: "spotify:album:a".into(), track: Box::new(song("spotify:track:a3")), liked_at: None });
+        rig.commands(1);
+        assert_eq!(rig.last_body()["command"]["context"]["uri"], "spotify:album:a");
+        rig.speaker.state.lock().unwrap().holds = Some(holds_after.map(str::to_string));
+        let commands = rig.commands(2);
+        assert_eq!(commands[1], ("play".to_string(), SOLOIST_ID.to_string()), "{holds_after:?}");
+        let body = rig.last_body();
+        let c = &body["command"];
+        assert!(c["context"].get("uri").is_none(), "{body}");
+        let page: Vec<_> = c["context"]["pages"][0]["tracks"].as_array().unwrap().iter().map(|t| t["uri"].clone()).collect();
+        assert_eq!(page, ["spotify:track:a3"], "the song alone");
+        assert_eq!(c["options"]["skip_to"]["track_uri"], "spotify:track:a3");
+        // Still nothing held: no third try
+        std::thread::sleep(STARTS * 2);
+        assert_eq!(rig.fake.commands().len(), 2, "{holds_after:?}: tried again once");
+    }
+}
+
+/// Nothing goes again when the speaker holds the song asked for, when the
+/// play went to another device, when another device took over since, when
+/// it wasn't a Resume, or when the owner pressed something since
+#[test]
+fn a_play_goes_again_only_for_a_resume_that_started_nothing_here() {
+    let wait = STARTS + Duration::from_millis(700);
+    let resume = || Command::PlayIn { context_uri: "spotify:album:a".into(), track: Box::new(song("spotify:track:a3")), liked_at: None };
+    // Started: the speaker holds the song
+    let rig = Rig::new(fake_with_album());
+    rig.speaker.state.lock().unwrap().holds = Some(None);
+    rig.wait(|s| s.devices.len() == 3);
+    rig.player.send(resume());
+    rig.commands(1);
+    rig.speaker.state.lock().unwrap().holds = Some(Some("spotify:track:a3".into()));
+    std::thread::sleep(wait);
+    assert_eq!(rig.fake.commands().len(), 1, "it started");
+    drop(rig);
+    // Another device plays: the Resume goes there and isn't watched
+    let fake = fake_with_album();
+    fake.play_on(PHONE_ID, "spotify:album:a", 0, 0, true);
+    let rig = Rig::new(fake);
+    rig.speaker.state.lock().unwrap().holds = Some(None);
+    rig.wait(|s| s.device.as_ref().is_some_and(|d| d.id == PHONE_ID));
+    rig.player.send(resume());
+    assert_eq!(rig.commands(1)[0], ("play".to_string(), PHONE_ID.to_string()));
+    std::thread::sleep(wait);
+    assert_eq!(rig.fake.commands().len(), 1, "another device's play isn't tried again");
+    drop(rig);
+    // The phone took over meanwhile (from the phone itself: only the
+    // cluster says so): going again here would take it back
+    let rig = Rig::new(fake_with_album());
+    rig.speaker.state.lock().unwrap().holds = Some(None);
+    rig.wait(|s| s.devices.len() == 3);
+    rig.player.send(resume());
+    assert_eq!(rig.commands(1)[0], ("play".to_string(), SOLOIST_ID.to_string()));
+    rig.fake.play_on(PHONE_ID, "spotify:album:a", 0, 0, true);
+    rig.wait(|s| s.device.as_ref().is_some_and(|d| d.id == PHONE_ID));
+    std::thread::sleep(wait);
+    assert_eq!(rig.fake.commands(), [("play".to_string(), SOLOIST_ID.to_string())], "the phone keeps playing");
+    drop(rig);
+    // A row click, not a Resume: only logged
+    let rig = Rig::new(fake_with_album());
+    rig.speaker.state.lock().unwrap().holds = Some(None);
+    rig.wait(|s| s.devices.len() == 3);
+    rig.player.send(Command::PlayContext { context_uri: Some("spotify:album:a".into()), tracks: songs(&album(6)), index: 2 });
+    rig.commands(1);
+    std::thread::sleep(wait);
+    assert_eq!(rig.fake.commands().len(), 1, "a row's play isn't tried again");
+    drop(rig);
+    // The owner paused meanwhile
+    let rig = Rig::new(fake_with_album());
+    rig.speaker.state.lock().unwrap().holds = Some(None);
+    rig.wait(|s| s.devices.len() == 3);
+    rig.player.send(resume());
+    rig.settle(|f| f.is_playing());
+    rig.wait(|s| s.device.is_some() && s.playing);
+    rig.player.send(Command::Pause);
+    assert_eq!(rig.commands(2)[1].0, "pause");
+    std::thread::sleep(wait);
+    assert_eq!(rig.fake.commands().len(), 2, "the pause counts, not the Resume");
+}
+
+/// Right after Markify opens, Soloist may not have said what it holds
+/// yet. A Resume for it waits (the bar shows it loading) and goes once it
+/// says; a row click, or a Resume for another device, doesn't wait.
+#[test]
+fn a_resume_waits_for_this_macs_speaker_to_say_what_it_holds() {
+    let rig = Rig::new(fake_with_album());
+    assert_eq!(rig.speaker.state().holds, None, "not said yet");
+    rig.wait(|s| s.devices.len() == 3);
+    rig.player.send(Command::PlayIn { context_uri: "spotify:album:a".into(), track: Box::new(song("spotify:track:a3")), liked_at: None });
+    rig.wait(|s| s.loading);
+    std::thread::sleep(READY / 3);
+    assert!(rig.fake.commands().is_empty(), "nothing goes to a speaker that hasn't said");
+    assert!(rig.player.state().loading, "the bar shows it on its way");
+    let said = Instant::now();
+    rig.speaker.state.lock().unwrap().holds = Some(None);
+    assert_eq!(rig.commands(1), [("play".to_string(), SOLOIST_ID.to_string())]);
+    assert!(said.elapsed() < READY / 2, "it went when the speaker said, not after the wait");
+    assert_eq!(rig.last_body()["command"]["context"]["uri"], "spotify:album:a");
+    drop(rig);
+    // A row click goes at once
+    let rig = Rig::new(fake_with_album());
+    rig.wait(|s| s.devices.len() == 3);
+    let pressed = Instant::now();
+    rig.player.send(Command::PlayContext { context_uri: Some("spotify:album:a".into()), tracks: songs(&album(6)), index: 2 });
+    rig.commands(1);
+    assert!(pressed.elapsed() < READY / 2, "a row click doesn't wait");
+    drop(rig);
+    // So does a Resume for the phone
+    let fake = fake_with_album();
+    fake.play_on(PHONE_ID, "spotify:album:a", 2, 0, false);
+    let rig = Rig::new(fake);
+    rig.wait(|s| s.device.as_ref().is_some_and(|d| d.id == PHONE_ID));
+    let pressed = Instant::now();
+    rig.player.send(Command::Toggle);
+    assert_eq!(rig.commands(1), [("resume".to_string(), PHONE_ID.to_string())]);
+    assert!(pressed.elapsed() < READY / 2, "another device's resume doesn't wait");
+}
+
+/// A speaker that never says what it holds doesn't hold the Resume up for
+/// long: it goes after [`READY`]. A pause meanwhile takes it back.
+#[test]
+fn a_resume_goes_anyway_when_the_speaker_never_says() {
+    let rig = Rig::new(fake_with_album());
+    rig.wait(|s| s.devices.len() == 3);
+    let pressed = Instant::now();
+    rig.player.send(Command::PlayIn { context_uri: "spotify:album:a".into(), track: Box::new(song("spotify:track:a3")), liked_at: None });
+    assert_eq!(rig.commands(1), [("play".to_string(), SOLOIST_ID.to_string())]);
+    assert!(pressed.elapsed() >= READY, "it waited for the speaker first");
+    drop(rig);
+    let rig = Rig::new(fake_with_album());
+    rig.wait(|s| s.devices.len() == 3);
+    rig.player.send(Command::PlayIn { context_uri: "spotify:album:a".into(), track: Box::new(song("spotify:track:a3")), liked_at: None });
+    rig.wait(|s| s.loading);
+    rig.player.send(Command::Pause);
+    rig.wait(|s| !s.loading);
+    std::thread::sleep(READY + Duration::from_millis(300));
+    assert!(rig.fake.commands().is_empty(), "the pause took it back");
 }
