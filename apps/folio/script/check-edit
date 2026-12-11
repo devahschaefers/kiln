@@ -20,7 +20,8 @@
 #  13. Save As to a name without ".pdf" asks before replacing the "<name>.pdf" there;
 #  14. what a save that never finished left beside the file goes when it's opened (only that);
 #  15. a phone photo of a signature, stored on its side, comes in upright;
-#  16. a save keeps the file's extended attributes and mode; a hard-linked file asks first.
+#  16. a save keeps the file's extended attributes and mode; a hard-linked file asks first;
+#  17. Save As onto a symbolic link to the open file saves into the file; the link stays a link.
 # Works on copies of the corpus's files, never the files themselves.
 #
 #   FOLIO_BIN=… script/check-edit
@@ -41,7 +42,7 @@ run() { # run <name> <steps> <file> [VAR=value…]
 }
 D=$WORK/docs
 mkdir -p "$D"
-for f in a c d e f g h i j k l m n; do cp "$CORPUS/paper.pdf" "$D/$f.pdf"; done
+for f in a c d e f g h i j k l m n p; do cp "$CORPUS/paper.pdf" "$D/$f.pdf"; done
 cp "$FIX/locked.pdf" "$D/locked.pdf"
 chmod 444 "$D/d.pdf"
 sha() { sha256sum "$1" | cut -d' ' -f1; }
@@ -126,6 +127,10 @@ stat -c %a "$D/m.pdf" >"$WORK/m.mode"
 ln "$D/n.pdf" "$D/n-link.pdf"
 N0=$(sha "$D/n.pdf")
 run links "$ON,textbox:1:0.3:0.3:Linked,save,edits,answer:cancel,wait:300,edits,save,answer:anyway,savewait,edits,quit" "$D/n.pdf" "$NOBUS"
+# 17: a link chosen in Save As that leads to the open file
+ln -s p.pdf "$D/p-link.pdf"
+run selflink "$ON,textbox:1:0.3:0.3:Through the link,saveas:$D/p-link.pdf,savewait,edits,textbox:1:0.6:0.6:Again,save,savewait,edits,quit" "$D/p.pdf"
+run countp "sharp,liftwait,edits,quit" "$D/p.pdf"
 cat "$WORK"/*.log | grep -o 'told the reader: .*' >"$WORK/told.txt" || true
 # What poppler (another PDF reader) shows of the first page, before and after
 pdftoppm -r 40 -f 1 -l 1 -png "$CORPUS/paper.pdf" "$WORK/orig" && pdftoppm -r 40 -f 1 -l 1 -png "$D/a.pdf" "$WORK/edited"
@@ -280,5 +285,13 @@ check(open(w / "m.mode").read().strip() == "640" and b"/FolioEdit" in (docs / "m
 check(get("links", n=0).get("ask") == "links", "a file with another name (a hard link) asks before saving in place")
 check(get("links", n=1).get("dirty") is True, "Cancel doesn't save")
 check(get("links", n=2).get("dirty") is False and b"/FolioEdit" in (docs / "n.pdf").read_bytes() and n_link == n0, "Save Anyway saves, and the other name keeps the old version (as it said)")
+
+# 17
+import os
+p, link = docs / "p.pdf", docs / "p-link.pdf"
+s1, s2 = get("selflink", n=0), get("selflink", n=1)
+check(os.path.islink(link) and os.readlink(link) == "p.pdf", "Save As onto a link to the open file leaves the link a link")
+check(str(s1.get("file", "")).endswith("/p.pdf") and s1.get("dirty") is False and p.read_bytes().count(b"/FolioEdit") >= 1, f"and saves into the file it leads to ({s1.get('file')})")
+check(s2.get("ask") is None and s2.get("dirty") is False and len(get("countp").get("items", [])) == 2, f"the next ⌘S saves without asking whether the file changed ({s2.get('ask')}, {len(get('countp').get('items', []))})")
 sys.exit(0 if ok else 1)
 PY

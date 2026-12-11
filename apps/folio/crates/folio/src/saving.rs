@@ -215,10 +215,11 @@ impl FolioApp {
         let Some(v) = self.viewer.as_ref() else { return };
         let src = std::fs::canonicalize(&v.path).unwrap_or_else(|_| v.path.clone());
         if std::fs::canonicalize(&to).ok().as_ref() == Some(&src) {
-            // Saving as itself is Save
-            let temp = save::temp_path(&to);
-            return match save::check_writable(&to, &temp) {
-                Ok(()) => self.start_save(to, temp, false, then, cx),
+            // Saving as itself is Save, into the file itself: a link chosen that leads to it
+            // stays a link
+            let temp = save::temp_path(&src);
+            return match save::check_writable(&src, &temp) {
+                Ok(()) => self.start_save(src, temp, false, then, cx),
                 Err(_) => self.tell(format!("\u{201c}{}\u{201d} can't be written. Choose another place.", name_of(&to)), cx),
             };
         }
