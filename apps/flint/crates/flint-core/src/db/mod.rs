@@ -80,6 +80,15 @@ CREATE TABLE IF NOT EXISTS attachments (
   encoding TEXT,
   PRIMARY KEY (message_id, idx)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS outgoing_files (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  size INTEGER NOT NULL DEFAULT 0,
+  path TEXT NOT NULL,
+  PRIMARY KEY (message_id, idx)
+) WITHOUT ROWID;
 ";
 
 /// `messages` (metadata only; bodies are in `bodies`) under `table`, so the
@@ -189,6 +198,10 @@ fn schema() -> String {
         imap::IMAP_DDL
     )
 }
+
+// `outgoing_files` (files attached to local drafts and sends) came without a
+// version step: it is only a new table, made by the schema block on open, and
+// a build from before it opens the store as before and never looks at it.
 
 /// PRAGMA user_version this build writes
 pub const SCHEMA_VERSION: i64 = 6;

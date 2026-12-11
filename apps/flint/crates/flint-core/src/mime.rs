@@ -22,6 +22,8 @@ pub struct OutgoingMail {
     pub references: Vec<String>,
     /// Our own Message-ID header (`<uuid@flint.local>`)
     pub message_id: Option<String>,
+    /// Files attached: (name, MIME type, bytes)
+    pub attachments: Vec<(String, String, Vec<u8>)>,
 }
 
 /// `<id@host>` → `id@host` (mail-builder adds the brackets)
@@ -58,6 +60,10 @@ pub fn build_mime(mail: &OutgoingMail) -> Result<Vec<u8>> {
     if let Some(html) = &mail.html {
         b = b.html_body(html.clone());
     }
+    for (name, mime, bytes) in &mail.attachments {
+        let mime = if mime.trim().is_empty() { "application/octet-stream" } else { mime.as_str() };
+        b = b.attachment(mime.to_string(), name.clone(), bytes.clone());
+    }
     Ok(b.write_to_vec()?)
 }
 
@@ -76,6 +82,7 @@ mod tests {
             in_reply_to: Some("<p@x>".into()),
             references: vec!["<a@x>".into(), "<p@x>".into()],
             message_id: Some("<abc@flint.local>".into()),
+            attachments: vec![],
         }
     }
 
@@ -90,6 +97,29 @@ mod tests {
         assert!(raw.contains("hello there"));
         assert!(!raw.contains("Cc:"));
         assert!(!raw.contains("multipart/alternative"));
+    }
+
+    #[test]
+    fn attachments_make_it_multipart_mixed_and_survive_a_parse() {
+        let mut m = mail();
+        m.html = Some("<p>hello</p>".into());
+        let pdf = b"%PDF-1.4 not really".to_vec();
+        m.attachments = vec![
+            ("Résumé 2026.pdf".into(), "application/pdf".into(), pdf.clone()),
+            ("data.bin".into(), String::new(), vec![0, 1, 2, 255]),
+        ];
+        let raw = build_mime(&m).unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("multipart/mixed"), "{text}");
+        assert!(text.contains("multipart/alternative"), "{text}");
+        let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        let atts: Vec<_> = parsed.attachments().collect();
+        assert_eq!(atts.len(), 2);
+        assert_eq!(atts[0].attachment_name(), Some("Résumé 2026.pdf"));
+        assert_eq!(&*atts[0].decoded(), pdf.as_slice());
+        assert_eq!(&*atts[1].decoded(), &[0u8, 1, 2, 255][..]);
+        assert!(text.contains("application/octet-stream"));
+        assert_eq!(parsed.body_text(0).as_deref(), Some("hello there"));
     }
 
     #[test]

@@ -268,6 +268,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
         references: vec![],
         thread_id: None,
         category: None,
+        files: vec![],
     };
     let hdr = engine.save_draft(draft_input("first", None)).unwrap();
     drain();
@@ -297,6 +298,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
         references: vec!["<root@test>".into()],
         thread_id: root.thread_id.clone(),
         category: None,
+        files: vec![],
     };
     let draft_hdr = engine.save_draft(reply_input(None)).unwrap();
     drain();

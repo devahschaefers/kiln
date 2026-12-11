@@ -7,7 +7,7 @@ use crate::storage::html_to_text::best_plain_text;
 use crate::storage::search::build_match_expression;
 use crate::types::{
     text_enum, AccountId, Attachment, Category, DraftId, DraftRow, Folder, LocalMessageInput, MailAction, Mailbox, MessageId,
-    MessageState, MsgIdHeader, PrefetchCandidate, RemoteId, ThreadKey,
+    MessageState, MsgIdHeader, OutgoingFile, PrefetchCandidate, RemoteId, ThreadKey,
     SenderReads, WireMessage,
 };
 use anyhow::Result;
@@ -104,6 +104,8 @@ pub struct LocalMessage {
     pub body_html: Option<String>,
     pub state: MessageState,
     pub send_after: Option<i64>,
+    /// Files attached to it (see `outgoing_files`)
+    pub files: Vec<OutgoingFile>,
 }
 
 /// A partial update of a local row (setLocalState's patch); `None` leaves a
@@ -399,8 +401,45 @@ impl MessageRow {
             subject: self.subject,
             state: self.state,
             send_after: self.send_after,
+            files: Vec::new(),
         }
     }
+}
+
+fn outgoing_files_of(c: &Connection, id: i64) -> Result<Vec<OutgoingFile>> {
+    let mut stmt =
+        c.prepare_cached("SELECT filename, mime_type, size, path FROM outgoing_files WHERE message_id = ? ORDER BY idx")?;
+    let rows = stmt
+        .query_map([id], |r| {
+            Ok(OutgoingFile {
+                filename: r.get(0)?,
+                mime_type: r.get(1)?,
+                size: r.get::<_, i64>(2)?.max(0) as u64,
+                path: std::path::PathBuf::from(r.get::<_, String>(3)?),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Replace a local message's files; `att_count` follows them so lists show the paperclip
+fn write_outgoing_files(c: &Connection, id: i64, files: &[OutgoingFile]) -> Result<()> {
+    c.prepare_cached("DELETE FROM outgoing_files WHERE message_id = ?")?.execute([id])?;
+    let mut insert = c.prepare_cached(
+        "INSERT INTO outgoing_files (message_id, idx, filename, mime_type, size, path) VALUES (?, ?, ?, ?, ?, ?)",
+    )?;
+    for (i, f) in files.iter().enumerate() {
+        insert.execute(params![
+            id,
+            i as i64,
+            f.filename,
+            f.mime_type,
+            i64::try_from(f.size).unwrap_or(i64::MAX),
+            f.path.to_string_lossy()
+        ])?;
+    }
+    c.prepare_cached("UPDATE messages SET att_count = ? WHERE id = ?")?.execute(params![files.len() as i64, id])?;
+    Ok(())
 }
 
 fn query_messages(c: &Connection, sql_tail: &str, p: impl rusqlite::Params) -> Result<Vec<MessageRow>> {
@@ -896,10 +935,41 @@ impl Db {
 
     pub fn get_local_message(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<Option<LocalMessage>> {
         self.read(|c| {
-            Ok(query_messages(c, "WHERE account_id = ? AND message_id_hdr = ?", (account_id, hdr))?
-                .into_iter()
-                .next()
-                .map(MessageRow::into_local))
+            let Some(row) = query_messages(c, "WHERE account_id = ? AND message_id_hdr = ?", (account_id, hdr))?.into_iter().next()
+            else {
+                return Ok(None);
+            };
+            let id = row.id.get();
+            let mut local = row.into_local();
+            local.files = outgoing_files_of(c, id)?;
+            Ok(Some(local))
+        })
+    }
+
+    /// The files attached to a local message, in order
+    pub fn outgoing_files(&self, id: MessageId) -> Result<Vec<OutgoingFile>> {
+        self.read(|c| outgoing_files_of(c, id.get()))
+    }
+
+    /// Forget a message's attached files (once it is sent, Gmail's copy
+    /// describes them)
+    pub fn clear_outgoing_files(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "DELETE FROM outgoing_files WHERE message_id IN
+                   (SELECT id FROM messages WHERE account_id = ? AND message_id_hdr = ?)",
+                (account_id, hdr),
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Every file path some local message still refers to
+    pub fn outgoing_paths(&self) -> Result<HashSet<std::path::PathBuf>> {
+        self.read(|c| {
+            let mut stmt = c.prepare("SELECT path FROM outgoing_files")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows.into_iter().map(std::path::PathBuf::from).collect())
         })
     }
 
@@ -969,6 +1039,7 @@ impl Db {
                 |r| r.get(0),
             )?;
             write_bodies(tx, id, &input.text, input.html.as_deref(), BodyWrite::Replace)?;
+            write_outgoing_files(tx, id, &input.files)?;
             index_row(tx, id)
         })
     }

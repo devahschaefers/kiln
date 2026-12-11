@@ -2276,6 +2276,7 @@ dependencies = [
  "log",
  "mail-builder",
  "mail-parser",
+ "mime_guess",
  "nohash-hasher",
  "open",
  "pbkdf2",

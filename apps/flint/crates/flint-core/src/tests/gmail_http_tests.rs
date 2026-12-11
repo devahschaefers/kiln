@@ -314,3 +314,34 @@ async fn attachments_download_by_id_or_from_the_message() {
     assert_eq!(path_of(&seen[0]), "/messages/g1/attachments/ATT1");
     assert_eq!(path_of(&seen[1]), "/messages/g1?format=full");
 }
+
+#[tokio::test]
+async fn large_messages_go_through_the_upload_endpoint() {
+    let m = mock(vec![
+        (200, r#"{"id":"s1","threadId":"t1"}"#),
+        (200, r#"{"id":"d1","message":{"id":"m1","threadId":"t1"}}"#),
+        (200, r#"{"id":"d1","message":{"id":"m2","threadId":"t1"}}"#),
+        (200, r#"{"id":"s2","threadId":"t2"}"#),
+    ])
+    .await;
+    let (c, _) = client(&m);
+    let mut raw = b"Subject: big\r\n\r\n".to_vec();
+    raw.resize(INLINE_RAW_MAX + 10, b'x');
+    assert_eq!(c.send(&raw, Some("t1")).await.unwrap(), SentRef { id: "s1".into(), thread_id: "t1".into() });
+    assert_eq!(c.create_draft(&raw, None).await.unwrap().draft_id, "d1");
+    assert_eq!(c.update_draft("d1", &raw, Some("t1")).await.unwrap().message_id, "m2");
+    // Small ones keep the plain JSON form
+    c.send(b"Subject: small\r\n\r\nhi", None).await.unwrap();
+    let seen = m.seen.lock().unwrap().clone();
+    assert_eq!((seen[0].method.as_str(), seen[0].target.as_str()), ("POST", "/upload/gmail/v1/users/me/messages/send?uploadType=multipart"));
+    assert_eq!((seen[1].method.as_str(), seen[1].target.as_str()), ("POST", "/upload/gmail/v1/users/me/drafts?uploadType=multipart"));
+    assert_eq!((seen[2].method.as_str(), seen[2].target.as_str()), ("PUT", "/upload/gmail/v1/users/me/drafts/d1?uploadType=multipart"));
+    assert!(seen[0].body.contains(r#"{"threadId":"t1"}"#), "metadata part");
+    assert!(seen[0].body.contains("Content-Type: message/rfc822\r\n\r\nSubject: big"));
+    assert!(seen[0].body.len() > INLINE_RAW_MAX, "the message itself, not base64 in JSON");
+    assert!(seen[1].body.contains(r#"{"message":{}}"#));
+    assert!(seen[2].body.contains(r#"{"message":{"threadId":"t1"}}"#));
+    assert_eq!(path_of(&seen[3]), "/messages/send");
+    let small: Value = serde_json::from_str(&seen[3].body).unwrap();
+    assert!(small["raw"].is_string());
+}

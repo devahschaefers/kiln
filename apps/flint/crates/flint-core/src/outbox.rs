@@ -54,6 +54,18 @@ fn error_text(e: &anyhow::Error) -> String {
     e.to_string()
 }
 
+/// The bytes of each attached file. A file that has gone is a permanent
+/// failure (a 400, so the send stops and says which file).
+fn read_files(files: &[crate::types::OutgoingFile]) -> Result<Vec<(String, String, Vec<u8>)>> {
+    files
+        .iter()
+        .map(|f| match std::fs::read(&f.path) {
+            Ok(bytes) => Ok((f.filename.clone(), f.mime_type.clone(), bytes)),
+            Err(e) => Err(GmailError::new(400, format!("The attachment {} can't be read: {e}", f.filename)).into()),
+        })
+        .collect()
+}
+
 pub struct Outbox {
     db: Arc<Db>,
     api_for: ApiFor,
@@ -466,6 +478,8 @@ impl Outbox {
                 ..Default::default()
             },
         )?;
+        // Gmail's copy describes the files from here on; Flint's copies are swept later
+        self.db.clear_outgoing_files(&op.account_id, hdr)?;
         self.changed();
         // The Gmail draft this grew out of is now redundant; a synced draft only
         // carries its draft *message* id, which the delete op resolves
@@ -496,6 +510,7 @@ impl Outbox {
             in_reply_to: local.in_reply_to.as_ref().map(MsgIdHeader::to_string),
             references: local.references.iter().map(MsgIdHeader::to_string).collect(),
             message_id: Some(local.message_id_hdr.to_string()),
+            attachments: read_files(&local.files)?,
         })
     }
 

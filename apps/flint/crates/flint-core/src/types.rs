@@ -581,6 +581,19 @@ pub struct UnreadCount {
 
 // ---------- writes ----------
 
+/// A file going out with a draft or a message being sent
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OutgoingFile {
+    /// The name it is sent under
+    pub filename: String,
+    /// Lowercased, e.g. "application/pdf"
+    pub mime_type: String,
+    pub size: u64,
+    /// Where its bytes are: the user's own file until the message is first
+    /// saved, Flint's copy after that (see [`crate::outgoing`])
+    pub path: std::path::PathBuf,
+}
+
 /// A locally-authored message: what the UI hands the engine for drafts and sends
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LocalMessageInput {
@@ -600,6 +613,8 @@ pub struct LocalMessageInput {
     /// Gmail conversation to append to (replies)
     pub thread_id: Option<ThreadKey>,
     pub category: Option<Category>,
+    /// Files attached, in order
+    pub files: Vec<OutgoingFile>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

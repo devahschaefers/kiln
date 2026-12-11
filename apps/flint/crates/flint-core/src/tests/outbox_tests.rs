@@ -125,6 +125,50 @@ async fn sends_immediately_when_send_after_has_passed() {
 }
 
 #[tokio::test]
+async fn files_ride_along_with_drafts_and_sends_then_are_let_go() {
+    let c = setup();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan.pdf");
+    std::fs::write(&path, b"%PDF-1.4 plan").unwrap();
+    let file = OutgoingFile { filename: "plan.pdf".into(), mime_type: "application/pdf".into(), size: 13, path: path.clone() };
+    let with_file = LocalMessageInput { files: vec![file.clone()], ..input(A) };
+
+    // A draft keeps its files and shows the paperclip
+    let hdr = c.outbox.save_draft(&with_file).unwrap();
+    assert_eq!(c.local(&hdr).unwrap().files, vec![file.clone()]);
+    let row = c.wire(&hdr);
+    assert_eq!(c.db().outgoing_files(row.id).unwrap(), vec![file.clone()]);
+    c.drain().await;
+    let pushed = c.api.args_of("createDraft")[0][0].as_str().unwrap().to_string();
+    assert!(pushed.contains("multipart/mixed") && pushed.contains("plan.pdf"), "{pushed}");
+    assert!(c.db().outgoing_paths().unwrap().contains(&path));
+
+    // Saved again without it: gone from the row
+    c.outbox.save_draft(&LocalMessageInput { message_id_hdr: Some(hdr.clone()), ..input(A) }).unwrap();
+    assert!(c.local(&hdr).unwrap().files.is_empty());
+
+    // Sent with it: in the message Gmail gets, then forgotten locally
+    c.outbox.queue_send(&LocalMessageInput { message_id_hdr: Some(hdr.clone()), ..with_file }, c.now()).unwrap();
+    c.drain().await;
+    let raw = c.api.args_of("send")[0][0].as_str().unwrap().to_string();
+    assert!(raw.contains("application/pdf") && raw.contains("plan.pdf"), "{raw}");
+    assert!(c.local(&hdr).unwrap().files.is_empty());
+    assert!(c.db().outgoing_paths().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_file_that_vanished_fails_the_send_and_says_which() {
+    let c = setup();
+    let gone = OutgoingFile { filename: "gone.txt".into(), mime_type: "text/plain".into(), size: 1, path: "/nonexistent/flint/gone.txt".into() };
+    let hdr = c.outbox.queue_send(&LocalMessageInput { files: vec![gone], ..input(A) }, c.now()).unwrap();
+    c.drain().await;
+    assert_eq!(c.api.count("send"), 0);
+    let l = c.local(&hdr).unwrap();
+    assert_eq!(l.state, MessageState::Failed);
+    assert!(c.wire(&hdr).send_error.unwrap_or_default().contains("gone.txt"));
+}
+
+#[tokio::test]
 async fn sending_a_synced_draft_deletes_the_gmail_draft_by_its_message_id() {
     let c = setup();
     let h = "<synced-draft@flint.local>";

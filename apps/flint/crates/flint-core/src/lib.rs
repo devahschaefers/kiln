@@ -28,6 +28,7 @@ pub mod imap;
 pub mod mime;
 pub mod notify;
 pub mod outbox;
+pub mod outgoing;
 pub mod queries;
 pub mod secrets;
 pub mod storage;
@@ -165,6 +166,8 @@ struct EngineInner {
     store: Arc<Store>,
     /// Downloaded attachments (see `attachments::default_cache_dir`)
     attachment_dir: PathBuf,
+    /// Copies of files attached to drafts and sends (see `outgoing`)
+    outgoing_dir: PathBuf,
     runtime: Option<tokio::runtime::Runtime>,
     sync: Arc<SyncEngine>,
     outbox: Arc<Outbox>,
@@ -203,6 +206,8 @@ impl Engine {
         inner.outbox.start();
         // Compresses pre-v3 bodies in the background; a no-op once they are all done
         inner.compactor.start(&handle);
+        let sweeper = engine.clone();
+        handle.spawn_blocking(move || sweeper.sweep_outgoing());
         engine
     }
 
@@ -231,6 +236,7 @@ impl Engine {
             inner: Arc::new(EngineInner {
                 store,
                 attachment_dir: attachments::default_cache_dir(),
+                outgoing_dir: outgoing::default_dir(),
                 runtime: Some(runtime),
                 sync,
                 outbox,
@@ -283,7 +289,34 @@ impl Engine {
 
     /// Store a draft (local row + queued push to Gmail Drafts); returns its Message-ID
     pub fn save_draft(&self, input: LocalMessageInput) -> Result<MsgIdHeader> {
+        let input = self.stage_files(input)?;
         self.inner.outbox.save_draft(&input)
+    }
+
+    /// Copy newly attached files into Flint's folder (see `outgoing`)
+    fn stage_files(&self, mut input: LocalMessageInput) -> Result<LocalMessageInput> {
+        if !input.files.is_empty() {
+            input.files = outgoing::stage(&input.files, &self.inner.outgoing_dir)?;
+        }
+        Ok(input)
+    }
+
+    /// The files attached to a local message (a draft being reopened)
+    pub fn outgoing_files(&self, id: MessageId) -> Result<Vec<OutgoingFile>> {
+        self.inner.store.db.outgoing_files(id)
+    }
+
+    /// Delete copies of attached files no message refers to any more
+    pub fn sweep_outgoing(&self) {
+        match self.inner.store.db.outgoing_paths() {
+            Ok(referenced) => {
+                let n = outgoing::sweep(&self.inner.outgoing_dir, &referenced);
+                if n > 0 {
+                    log::info!("[outgoing] removed {n} unused attachment copies");
+                }
+            }
+            Err(e) => log::warn!("[outgoing] sweep skipped: {e:#}"),
+        }
     }
 
     /// Delete a local message (draft or failed send), and its Gmail draft if any
@@ -293,6 +326,7 @@ impl Engine {
 
     /// Queue a message to leave at `send_after_ms` (now, or the end of an undo window)
     pub fn queue_send(&self, input: LocalMessageInput, send_after_ms: i64) -> Result<MsgIdHeader> {
+        let input = self.stage_files(input)?;
         self.inner.outbox.queue_send(&input, send_after_ms)
     }
 

@@ -205,6 +205,15 @@ impl GmailClient {
         format!("{}{path}", self.base)
     }
 
+    /// The media-upload form of an endpoint (`/upload/gmail/v1/...?uploadType=multipart`)
+    fn upload_url(&self, path: &str) -> String {
+        let base = match self.base.split_once("/gmail/v1/") {
+            Some((host, rest)) => format!("{host}/upload/gmail/v1/{rest}"),
+            None => format!("{}/upload", self.base),
+        };
+        format!("{base}{path}?uploadType=multipart")
+    }
+
     /// One API call with backoff on transient failures, as GmailError
     async fn call<T: DeserializeOwned>(
         &self,
@@ -265,6 +274,24 @@ impl GmailClient {
             Err(e) => Err(e),
         }
     }
+}
+
+/// Messages larger than this go through the upload endpoint: the plain
+/// JSON one takes the message base64-encoded in the body, and Google turns
+/// large request bodies away there (the upload endpoint takes up to 35 MB)
+pub(crate) const INLINE_RAW_MAX: usize = 4 * 1024 * 1024;
+
+/// A `multipart/related` upload body: the JSON metadata, then the message
+/// itself. Returns the Content-Type (with its boundary) and the body.
+pub(crate) fn related_upload(metadata: &serde_json::Value, raw: &[u8]) -> (String, Vec<u8>) {
+    let boundary = format!("flint-{}", uuid::Uuid::new_v4().simple());
+    let mut body = Vec::with_capacity(raw.len() + 256);
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").as_bytes());
+    body.extend_from_slice(metadata.to_string().as_bytes());
+    body.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Type: message/rfc822\r\n\r\n").as_bytes());
+    body.extend_from_slice(raw);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (format!("multipart/related; boundary={boundary}"), body)
 }
 
 /// `threadId` only when there is one (JSON.stringify drops undefined)
@@ -464,16 +491,28 @@ impl GmailApi for GmailClient {
     }
 
     async fn send(&self, raw: &[u8], thread_id: Option<&str>) -> GResult<SentRef> {
-        let url = self.url("/messages/send");
-        let body = with_thread(json!({ "raw": b64url(raw) }), thread_id);
-        let res: SendResponse = self.call("messages.send", |h| h.post(&url).json(&body)).await?;
+        let res: SendResponse = if raw.len() > INLINE_RAW_MAX {
+            let url = self.upload_url("/messages/send");
+            let (content_type, body) = related_upload(&with_thread(json!({}), thread_id), raw);
+            self.call("messages.send", |h| h.post(&url).header("content-type", &content_type).body(body.clone())).await?
+        } else {
+            let url = self.url("/messages/send");
+            let body = with_thread(json!({ "raw": b64url(raw) }), thread_id);
+            self.call("messages.send", |h| h.post(&url).json(&body)).await?
+        };
         Ok(SentRef { id: res.id.unwrap_or_default(), thread_id: res.thread_id.unwrap_or_default() })
     }
 
     async fn create_draft(&self, raw: &[u8], thread_id: Option<&str>) -> GResult<DraftRef> {
-        let url = self.url("/drafts");
-        let body = json!({ "message": with_thread(json!({ "raw": b64url(raw) }), thread_id) });
-        let res: DraftResponse = self.call("drafts.create", |h| h.post(&url).json(&body)).await?;
+        let res: DraftResponse = if raw.len() > INLINE_RAW_MAX {
+            let url = self.upload_url("/drafts");
+            let (content_type, body) = related_upload(&json!({ "message": with_thread(json!({}), thread_id) }), raw);
+            self.call("drafts.create", |h| h.post(&url).header("content-type", &content_type).body(body.clone())).await?
+        } else {
+            let url = self.url("/drafts");
+            let body = json!({ "message": with_thread(json!({ "raw": b64url(raw) }), thread_id) });
+            self.call("drafts.create", |h| h.post(&url).json(&body)).await?
+        };
         let m = res.message.unwrap_or_default();
         Ok(DraftRef {
             draft_id: res.id.unwrap_or_default(),
@@ -483,9 +522,15 @@ impl GmailApi for GmailClient {
     }
 
     async fn update_draft(&self, draft_id: &str, raw: &[u8], thread_id: Option<&str>) -> GResult<DraftRef> {
-        let url = self.url(&format!("/drafts/{}", urlencode(draft_id)));
-        let body = json!({ "message": with_thread(json!({ "raw": b64url(raw) }), thread_id) });
-        let res: DraftResponse = self.call("drafts.update", |h| h.put(&url).json(&body)).await?;
+        let res: DraftResponse = if raw.len() > INLINE_RAW_MAX {
+            let url = self.upload_url(&format!("/drafts/{}", urlencode(draft_id)));
+            let (content_type, body) = related_upload(&json!({ "message": with_thread(json!({}), thread_id) }), raw);
+            self.call("drafts.update", |h| h.put(&url).header("content-type", &content_type).body(body.clone())).await?
+        } else {
+            let url = self.url(&format!("/drafts/{}", urlencode(draft_id)));
+            let body = json!({ "message": with_thread(json!({ "raw": b64url(raw) }), thread_id) });
+            self.call("drafts.update", |h| h.put(&url).json(&body)).await?
+        };
         let m = res.message.unwrap_or_default();
         Ok(DraftRef {
             draft_id: res.id.unwrap_or_else(|| draft_id.to_string()),
