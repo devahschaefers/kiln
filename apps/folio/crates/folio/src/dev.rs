@@ -96,6 +96,7 @@
 //!   `delete`; `liftwait` wait for the file's own edits on the pages in view
 //! - Signatures: `signsheet[:draw|type|image]` New Signature…; `sigtyped:<name>`,
 //!   `sigdrawn`, `sigimage:<file>` make one (as the sheet's Add Signature: kept and armed);
+//!   `sigstrokes` / `signame:<name>` / `sigload:<file>` fill the sheet in without adding it;
 //!   `signmenu` the picker; `sigpick:<i>` arm the ith saved one; `place:<page>:<fx>:<fy>` put the
 //!   armed one there
 //! - Saving: `save` (⌘S), `saveas:<file>` (Save As…'s answer), `savewait[:<s>]` wait for it;
@@ -1061,6 +1062,28 @@ impl FolioApp {
                             Ok(())
                         }
                     }
+                    // The sheet filled in but not added (screenshots)
+                    "sigstrokes" => this.update(cx, |this, cx| {
+                        if let Some(s) = this.markup.sheet.as_mut() {
+                            s.tab = crate::sign::Tab::Draw;
+                            s.strokes = crate::sign::sample_strokes();
+                        }
+                        cx.notify();
+                    }),
+                    "signame" => this.update_in(cx, |this, window, cx| {
+                        if let Some(s) = this.markup.sheet.as_mut() {
+                            s.tab = crate::sign::Tab::Type;
+                            let n = s.name.clone();
+                            n.update(cx, |n, cx| n.set_value(arg.to_string(), window, cx));
+                        }
+                        cx.notify();
+                    }),
+                    "sigload" => this.update_in(cx, |this, window, cx| {
+                        if this.markup.sheet.is_none() {
+                            this.new_signature(window, cx);
+                        }
+                        this.load_signature_image(PathBuf::from(arg), cx);
+                    }),
                     "signmenu" => this.update_in(cx, |this, window, cx| this.toggle_sign_menu(window, cx)),
                     "sigpick" => this.update(cx, |this, cx| {
                         let i: usize = arg.parse().unwrap_or(0);

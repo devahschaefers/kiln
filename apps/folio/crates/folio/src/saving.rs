@@ -31,6 +31,8 @@ pub enum Ask {
 /// A save under way
 pub struct Saving {
     pub id: u64,
+    /// The worker writing it (if it dies, the save failed)
+    pub worker: usize,
     pub target: PathBuf,
     pub temp: PathBuf,
     /// A new file (Save As): the document is that file from now on
@@ -188,8 +190,8 @@ impl FolioApp {
         let pages: Vec<(u32, Vec<folio_engine::markup::Stamp>)> =
             self.markup.edits.touched().collect::<Vec<_>>().into_iter().map(|p| (p, self.markup.edits.stamps(p, v.page_pt(p as usize)))).collect();
         match self.engine.save(src, temp.clone(), pages) {
-            Some(id) => {
-                self.markup.saving = Some(Saving { id, target, temp, as_new, then });
+            Some((id, worker)) => {
+                self.markup.saving = Some(Saving { id, worker, target, temp, as_new, then });
                 cx.notify();
             }
             None => self.tell("Folio couldn't save just now: its PDF reader isn't running. Try again in a moment.", cx),
@@ -217,6 +219,10 @@ impl FolioApp {
             Ok(saved) => {
                 log::info!("saved {} ({} bytes, {})", s.target.display(), saved.bytes, if saved.incremental { "incremental" } else { "whole" });
                 self.markup.edits.mark_saved();
+                // The start screen's picture of the first page shows its edits from now on
+                if self.markup.edits.is_touched(0) {
+                    self.thumb_saved = false;
+                }
                 self.markup.mark = save::mark(&s.target).ok();
                 if s.as_new {
                     let target = std::fs::canonicalize(&s.target).unwrap_or(s.target.clone());

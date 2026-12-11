@@ -415,7 +415,7 @@ pub struct FolioApp {
     /// Its place as last saved (saved again only when it changes)
     saved: Option<DocState>,
     /// Its first page's picture is in the store (for the start screen)
-    thumb_saved: bool,
+    pub(crate) thumb_saved: bool,
     pub bookmarks: Vec<Bookmark>,
     /// Night mode: the pages dimmed
     pub night: bool,
@@ -701,6 +701,7 @@ impl FolioApp {
                     self.on_saved(id, result, cx);
                     continue;
                 }
+                Event::Died { worker, .. } => self.markup_worker_died(worker, cx),
                 _ => {}
             }
             if let Some(v) = self.viewer.as_mut() {

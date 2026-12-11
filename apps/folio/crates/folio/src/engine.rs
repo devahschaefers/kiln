@@ -253,12 +253,13 @@ impl Engine {
         self.send(w, &ToWorker::Lift { doc, page })
     }
 
-    /// Write `src` with `pages`' edits to `out` (answered by `Event::Saved` with the id)
-    pub fn save(&mut self, src: PathBuf, out: PathBuf, pages: Vec<(u32, Vec<Stamp>)>) -> Option<u64> {
+    /// Write `src` with `pages`' edits to `out` (answered by `Event::Saved` with the id): the
+    /// id, and the worker doing it
+    pub fn save(&mut self, src: PathBuf, out: PathBuf, pages: Vec<(u32, Vec<Stamp>)>) -> Option<(u64, usize)> {
         let w = self.any_open_worker().or_else(|| (0..self.workers.len()).find(|&i| self.workers[i].ready))?;
         let id = self.next_save;
         self.next_save += 1;
-        self.send(w, &ToWorker::Save { id, src, out, pages }).then_some(id)
+        self.send(w, &ToWorker::Save { id, src, out, pages }).then_some((id, w))
     }
 
     /// The document is now at `path` (saved there): a worker that replaces one opens it there

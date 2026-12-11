@@ -373,6 +373,17 @@ impl FolioApp {
         }
     }
 
+    /// A worker died: what it was asked for is asked again (a save it was writing failed)
+    pub fn markup_worker_died(&mut self, worker: usize, cx: &mut Context<Self>) {
+        let lifted: Vec<u32> = self.markup.lift_asked.iter().copied().filter(|&p| !self.markup.edits.is_lifted(p)).collect();
+        for p in lifted {
+            self.markup.lift_asked.remove(&p);
+        }
+        if let Some(id) = self.markup.saving.as_ref().filter(|s| s.worker == worker).map(|s| s.id) {
+            self.on_saved(id, Err((folio_engine::markup::SaveError::Other, "Folio's PDF reader stopped while saving".into())), cx);
+        }
+    }
+
     pub fn on_lifted(&mut self, page: u32, items: Vec<folio_engine::markup::Lifted>) {
         let items = items.into_iter().map(|l| Item::lifted(page, l)).collect();
         self.markup.edits.set_lifted(page, items);
