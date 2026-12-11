@@ -65,7 +65,8 @@
 //!   in the panel and send it (no commas: they split steps); `askfocus` put the keyboard in the
 //!   Ask field (as a click; then `xtype` a question and `xkey:Return`, as a reader does);
 //!   `askstop` (writes when, `kind: "askstop"`), `asknew`, `askclose`; `askscroll:<f>` scroll the
-//!   thread that far down (0..1); `askwidth:<pt>` the panel's width
+//!   thread that far down (0..1); `askwidth:<pt>` the panel's width; `askview` write where the
+//!   thread is scrolled (`kind: "askview"`: y, max, follow)
 //! - `askwait[:<s>]`        wait for the answer to finish, then write the thread's state
 //!   (`kind: "ask"`); `askstream[:<s>]` wait for its first words; `askstate` write it now;
 //!   `retrystate` write Try Again as last painted (`kind: "retry"`: label, window px);
@@ -767,6 +768,13 @@ impl FolioApp {
                     "asknew" => this.update_in(cx, |this, window, cx| this.ask_new_thread(window, cx)),
                     "askclose" => this.update_in(cx, |this, window, cx| this.close_ask(window, cx)),
                     "askstate" => this.update(cx, |this, _| bench_line(this.ask_state_line())),
+                    // Where the thread is scrolled, as last laid out: how far down, how far it
+                    // can go, and whether it follows the newest words
+                    "askview" => this.update(cx, |this, _| {
+                        let p = &this.ai.panel;
+                        let (y, max) = (-f32::from(p.scroll.offset().y), f32::from(p.scroll.max_offset().y));
+                        bench_line(format!("{{\"kind\":\"askview\",\"y\":{y:.1},\"max\":{max:.1},\"follow\":{}}}", p.follow));
+                    }),
                     // The last answer's box, in window points (check-copy drags over it for real)
                     "answerbox" => this.update(cx, |this, _| {
                         let b = this.ai.answer_painted.borrow().as_ref().map(|(b, _)| *b);
