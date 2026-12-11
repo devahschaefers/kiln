@@ -6,7 +6,8 @@
 #   2. a second question, sent while the first answer fills the panel, is scrolled to at once;
 #   3. its streaming answer, and the finished one, stay at the end;
 #   4. scrolled up to read, a streaming answer doesn't pull the thread back down; sending the
-#      next question does.
+#      next question does;
+#   5. scrolled up, a new chat begun, then this one opened again from the list: it shows its end.
 #
 #   script/check-ask-scroll
 source "$(dirname "$0")/common.sh"
@@ -25,7 +26,7 @@ say "run"
 SIZE=1100x640
 run_folio "$WORK/run.log" FOLIO_BENCH_OUT="$OUT" FOLIO_STORE="$WORK/store.sqlite" \
     FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/mock.port")/v1" \
-    FOLIO_OPEN="sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,wait:400,ask,wait:300,askq:What is this #long,askwait,wait:600,askview,askq:Say more #long,wait:250,askview,askstream,wait:700,askview,askwait,wait:800,askview,askq:Once more #slow,askstream,wait:400,askscroll:0,wait:1500,askview,askstop,wait:200,askq:And again #long,wait:250,askview,askwait,wait:800,askview,quit" \
+    FOLIO_OPEN="sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,wait:400,ask,wait:300,askq:What is this #long,askwait,wait:600,askview,askq:Say more #long,wait:250,askview,askstream,wait:700,askview,askwait,wait:800,askview,askq:Once more #slow,askstream,wait:400,askscroll:0,wait:1500,askview,askstop,wait:200,askq:And again #long,wait:250,askview,askwait,wait:800,askview,askscroll:0,wait:400,askview,asknew,wait:300,chats,wait:500,chat:0,sharp,wait:1500,askview,quit" \
     -- "$CORPUS/paper.pdf"
 focus_window "$APP_PID"
 wait "$APP_PID" 2>/dev/null || true
@@ -36,7 +37,8 @@ import json, sys
 views = [json.loads(l) for l in open(sys.argv[1]) if '"askview"' in l]
 cases = [("first answer done", "end"), ("second question sent", "end"), ("second answer streaming", "end"),
          ("second answer done", "end"), ("scrolled up while an answer streams", "top"),
-         ("question sent after scrolling up", "end"), ("its answer done", "end")]
+         ("question sent after scrolling up", "end"), ("its answer done", "end"),
+         ("scrolled up to read it again", "top"), ("after a new chat, this one opened again from the list", "end")]
 ok = len(views) == len(cases)
 if not ok:
     print(f"FAIL: {len(views)} askview lines, expected {len(cases)}")
