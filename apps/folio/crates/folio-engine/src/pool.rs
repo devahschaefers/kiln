@@ -63,10 +63,22 @@ pub struct PoolConfig {
     pub lib: PathBuf,
 }
 
+/// Messages this big go to a worker through a thread of their own (a document's edits carry
+/// images; a write that size would wait for the worker to read, holding up the app)
+const BIG: usize = 8 << 10;
+
+/// A worker's writer thread for big messages: what's queued, and how many bytes of it are yet to
+/// be written (while any are, every message goes this way, so order is kept)
+struct Big {
+    tx: std::sync::mpsc::Sender<Vec<u8>>,
+    queued: Arc<std::sync::atomic::AtomicUsize>,
+}
+
 struct Worker {
     life: u32,
     child: Option<Child>,
     tx: Option<UnixStream>,
+    big: Option<Big>,
     control: Option<Arc<Control>>,
     spawned: Instant,
 }
@@ -82,7 +94,7 @@ impl Pool {
     pub fn spawn(cfg: PoolConfig, sink: Sink) -> io::Result<Pool> {
         let mut pool = Pool { cfg, sink, workers: Vec::new() };
         for i in 0..pool.cfg.workers {
-            pool.workers.push(Worker { life: 0, child: None, tx: None, control: None, spawned: Instant::now() });
+            pool.workers.push(Worker { life: 0, child: None, tx: None, big: None, control: None, spawned: Instant::now() });
             pool.start(i)?;
         }
         Ok(pool)
@@ -148,6 +160,20 @@ impl Pool {
         w.life += 1;
         let life = w.life;
         let reader = ours.try_clone()?;
+        let mut writer = ours.try_clone()?;
+        let (btx, brx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let q = queued.clone();
+        std::thread::Builder::new().name(format!("folio-worker-{i}-out")).spawn(move || {
+            for bytes in brx {
+                let ok = writer.write_all(&bytes).is_ok();
+                q.fetch_sub(bytes.len(), std::sync::atomic::Ordering::AcqRel);
+                if !ok {
+                    break;
+                }
+            }
+        })?;
+        w.big = Some(Big { tx: btx, queued });
         w.tx = Some(ours);
         w.child = Some(child);
         w.control = Some(control.clone());
@@ -161,8 +187,17 @@ impl Pool {
 
     /// Send to one worker; false if it's gone (its death is reported separately)
     pub fn send(&mut self, worker: usize, msg: &ToWorker) -> bool {
-        let Some(tx) = self.workers[worker].tx.as_mut() else { return false };
-        match tx.write_all(&msg.encode()) {
+        let w = &mut self.workers[worker];
+        let Some(tx) = w.tx.as_mut() else { return false };
+        let bytes = msg.encode();
+        if let Some(big) = w.big.as_ref() {
+            use std::sync::atomic::Ordering;
+            if bytes.len() >= BIG || big.queued.load(Ordering::Acquire) > 0 {
+                big.queued.fetch_add(bytes.len(), Ordering::AcqRel);
+                return big.tx.send(bytes).is_ok();
+            }
+        }
+        match tx.write_all(&bytes) {
             Ok(()) => true,
             Err(e) => {
                 log::warn!("worker {worker}: send failed: {e}");
@@ -196,6 +231,7 @@ impl Pool {
         if let Some(child) = w.child.as_mut() {
             let _ = child.kill();
         }
+        w.big = None;
         if let Some(tx) = w.tx.take() {
             let _ = tx.shutdown(std::net::Shutdown::Both);
         }
@@ -210,6 +246,7 @@ impl Pool {
     fn reap(&mut self, worker: usize) {
         let w = &mut self.workers[worker];
         w.tx = None;
+        w.big = None;
         w.control = None;
         if let Some(mut child) = w.child.take() {
             let _ = child.kill();
@@ -223,6 +260,7 @@ impl Pool {
         let deadline = Instant::now() + std::time::Duration::from_millis(300);
         for w in &mut self.workers {
             w.tx = None;
+            w.big = None;
             if let Some(mut child) = w.child.take() {
                 loop {
                     match child.try_wait() {

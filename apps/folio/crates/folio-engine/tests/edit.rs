@@ -286,3 +286,20 @@ fn save_refuses_to_write_over_a_file() {
     assert_eq!(err.0, SaveError::Write);
     assert_eq!(std::fs::read(&out).unwrap(), b"already here");
 }
+
+#[test]
+fn a_big_edit_keeps_its_place_among_small_messages() {
+    let mut h = harness!(1);
+    let path = PathBuf::from(h.file("tiny.pdf", &tiny_pdf()));
+    open(&mut h, 1, &path);
+    // 1000 x 500 opaque blue: 2 MB, far past what a socket holds
+    let img = Rgba { w: 1000, h: 500, px: Arc::new([20u8, 40, 230, 255].repeat(500_000)) };
+    let big = Stamp { image: Some(img), ..signature("folio-0000000000000009", SIG) };
+    let t = std::time::Instant::now();
+    h.pool.send(0, &ToWorker::Markup { doc: 1, page: 0, stamps: Some(vec![big]) });
+    assert!(t.elapsed() < std::time::Duration::from_millis(50), "sending doesn't wait for the worker");
+    // Sent after it, so drawn with it
+    let b = render(&mut h, 1, 0, 306, 396);
+    let right = [(SIG[0] + SIG[2]) / 2. + 0.01, SIG[1] + 0.01, SIG[2] - 0.01, SIG[3] - 0.01];
+    assert!(count(&b, right, blue) > 0);
+}
