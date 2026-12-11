@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Marking up and saving (docs/EDITING.md), end to end through the dev steps:
+#   1. a text box and two signatures (typed, drawn) are placed; undo and redo; ⌘S writes them
+#      into the file as an update (the original bytes kept), which poppler shows too;
+#   2. reopened, the edits come back from the file and can still be changed: restyled, moved,
+#      deleted; the saved signatures are still there; quitting asks, and Don't Save leaves the
+#      file as it was;
+#   3. closing with edits asks; Save saves, then closes;
+#   4. Save As writes a new file, which the document then is; the original is untouched;
+#   5. a write cut short is caught, and the original is left as it was, with no stray file;
+#   6. a read-only file is said to be read-only and isn't touched;
+#   7. a file changed on disk since it was opened: Folio asks before saving over it;
+#   8. a document whose permissions forbid changes can't be marked up, and says why;
+#   9. a picture of a signature (paper made clear) is placed and saved.
+# Works on copies of the corpus's files, never the files themselves.
+#
+#   FOLIO_BIN=… script/check-edit
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+STORE=$WORK/store.sqlite
+FIX=$APP_DIR/crates/folio-engine/tests/fixtures
+NOBUS=DBUS_SESSION_BUS_ADDRESS=unix:path=$WORK/no-bus
+run() { # run <name> <steps> <file> [VAR=value…]
+    local name=$1 steps=$2 file=$3; shift 3
+    say "run $name"
+    FOLIO_STORE=$STORE run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$WORK/$name.jsonl" "$@" FOLIO_OPEN="$steps" -- "$file"
+    wait "$APP_PID" 2>/dev/null || true
+    [[ -f $WORK/$name.jsonl ]] && sed "s/^{/{\"run\":\"$name\",/" "$WORK/$name.jsonl" >>"$OUT"
+}
+D=$WORK/docs
+mkdir -p "$D"
+for f in a c d e f; do cp "$CORPUS/paper.pdf" "$D/$f.pdf"; done
+cp "$FIX/locked.pdf" "$D/locked.pdf"
+chmod 444 "$D/d.pdf"
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+# A signature on paper, as a phone photo of one might be: grey-white paper, dark ink
+python3 -I - "$WORK/sig.png" <<'PY'
+import math, sys
+from PIL import Image, ImageDraw
+im = Image.new("RGB", (900, 300), (236, 234, 228))
+d = ImageDraw.Draw(im)
+pts = [(80 + t * 7, 170 - 60 * math.sin(t / 9) * (1 - t / 140)) for t in range(110)]
+d.line(pts, fill=(28, 30, 40), width=7, joint="curve")
+d.line([(120, 230), (760, 215)], fill=(30, 30, 45), width=5)
+im.save(sys.argv[1])
+PY
+
+ON="sharp,markup,liftwait"
+run edit "$ON,textbox:1:0.55:0.2:Signed and dated|11 December 2026,sigtyped:Ada Lovelace,place:1:0.3:0.36,sigdrawn,place:1:0.62:0.5,edits,undo,edits,redo,edits,save,savewait,edits,message,quit" "$D/a.pdf"
+A1=$(sha "$D/a.pdf")
+run reopen "$ON,edits,mselect:1:0,style:18:2,edits,mdrag:1:0.58:0.205:0.58:0.6,edits,delete,edits,quitask,edits,answer:dontsave" "$D/a.pdf"
+A2=$(sha "$D/a.pdf")
+run saveclose "$ON,sigpick:0,place:1:0.5:0.75,close,edits,answer:save,savewait,wait:300,edits,quit" "$D/a.pdf"
+run count "sharp,liftwait,edits,quit" "$D/a.pdf"
+A3=$(sha "$D/a.pdf")
+run asnew "$ON,textbox:1:0.1:0.7:A copy,saveas:$D/b.pdf,savewait,edits,quit" "$D/a.pdf"
+A4=$(sha "$D/a.pdf")
+run countb "sharp,liftwait,edits,quit" "$D/b.pdf"
+C0=$(sha "$D/c.pdf")
+run fault "$ON,textbox:1:0.3:0.3:Never saved,save,savewait,edits,message,quit" "$D/c.pdf" FOLIO_SAVE_FAULT=truncate
+D0=$(sha "$D/d.pdf")
+run readonly "$ON,textbox:1:0.3:0.3:Read only,save,wait:1500,edits,quit" "$D/d.pdf" "$NOBUS"
+# Changed on disk while open: the file is appended to once the edit is made
+(
+    for _ in $(seq 600); do
+        grep -q '"edits"' "$WORK/changed.jsonl" 2>/dev/null && { printf '\n%% changed by another app\n' >>"$D/e.pdf"; break; }
+        sleep 0.05
+    done
+) &
+run changed "$ON,textbox:1:0.3:0.3:Mine,edits,wait:2500,save,edits,answer:anyway,savewait,edits,quit" "$D/e.pdf"
+run locked "sharp,markup,wait:300,edits,quit" "$D/locked.pdf"
+run image "$ON,sigimage:$WORK/sig.png,place:1:0.5:0.5,edits,save,savewait,quit" "$D/f.pdf"
+run countf "sharp,liftwait,edits,quit" "$D/f.pdf"
+cat "$WORK"/*.log | grep -o 'told the reader: .*' >"$WORK/told.txt" || true
+# What poppler (another PDF reader) shows of the first page, before and after
+pdftoppm -r 40 -f 1 -l 1 -png "$CORPUS/paper.pdf" "$WORK/orig" && pdftoppm -r 40 -f 1 -l 1 -png "$D/a.pdf" "$WORK/edited"
+
+python3 -I - "$WORK" "$CORPUS" "$A1" "$A2" "$A3" "$A4" "$C0" "$(sha "$D/c.pdf")" "$D0" "$(sha "$D/d.pdf")" <<'PY'
+import glob, json, pathlib, subprocess, sys
+from PIL import Image, ImageChops
+w = pathlib.Path(sys.argv[1]); corpus = pathlib.Path(sys.argv[2])
+a1, a2, a3, a4, c0, c1, d0, d1 = sys.argv[3:11]
+docs = w / "docs"
+out = [json.loads(l) for l in open(w / "out.jsonl")]
+told = open(w / "told.txt").read()
+def get(run, kind="edits", n=0):
+    m = [l for l in out if l["run"] == run and l["kind"] == kind]
+    return m[n] if len(m) > n else {}
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+def kinds(e):
+    return sorted(i["kind"] for i in e.get("items", []))
+
+# 1
+e = get("edit", n=0)
+check(kinds(e) == ["sign", "sign", "text"] and e.get("dirty"), f"a text box and two signatures are placed ({kinds(e)})")
+t = [i for i in e.get("items", []) if i["kind"] == "text"]
+check(t and t[0]["body"]["text"] == "Signed and dated\n11 December 2026", "the box holds what was typed, its lines kept")
+check(len(get("edit", n=1).get("items", [])) == 2 and get("edit", n=1).get("can_redo"), "undo takes the last one back")
+check(len(get("edit", n=2).get("items", [])) == 3, "and redo puts it back")
+s = get("edit", n=3)
+check(s.get("dirty") is False and s.get("edited") is False and s.get("saving") is False, f"⌘S saves, and the document isn't edited any more ({s.get('message')})")
+orig = (corpus / "paper.pdf").read_bytes()
+saved = (docs / "a.pdf").read_bytes()
+check(len(saved) > len(orig) and saved.startswith(orig), "the edits are written as an update to the file (its bytes before kept)")
+check(b"/FolioEdit" in saved and b"/Stamp" in saved, "as stamp annotations Folio can read back")
+info = subprocess.run(["pdfinfo", str(docs / "a.pdf")], capture_output=True, text=True)
+check(info.returncode == 0 and "Pages:" in info.stdout, "another reader opens the saved file")
+before = Image.open(glob.glob(str(w / "orig*.png"))[0]).convert("L")
+after = Image.open(glob.glob(str(w / "edited*.png"))[0]).convert("L")
+diff = ImageChops.difference(before, after).point(lambda v: 255 if v > 60 else 0)
+box = diff.getbbox()
+check(box is not None and box[3] - box[1] > after.height * 0.1, f"and shows the edits on the page ({box})")
+
+# 2
+r = get("reopen", n=0)
+check(kinds(r) == ["sign", "sign", "text"], f"reopened, the edits come back from the file ({kinds(r)})")
+rt = [i for i in r.get("items", []) if i["kind"] == "text"]
+check(rt and rt[0]["body"]["text"] == "Signed and dated\n11 December 2026", "the text box with its text")
+check(r.get("dirty") is False, "and the document isn't edited")
+check(len(r.get("signatures", [])) == 2, f"the saved signatures are still there ({r.get('signatures')})")
+st = [i for i in get("reopen", n=1).get("items", []) if i["kind"] == "text"]
+check(st and st[0]["body"]["size"] == 18 and st[0]["body"]["color"] == "C02A22FF", f"the box can be restyled ({st and st[0]['body']})")
+mv = [i for i in get("reopen", n=2).get("items", []) if i["kind"] == "text"]
+check(mv and st and mv[0]["rect"][1] > st[0]["rect"][1] + 0.3, "and moved")
+check(len(get("reopen", n=3).get("items", [])) == 2, "and deleted")
+check(get("reopen", n=4).get("ask") == "unsaved", "quitting with edits asks first")
+check(a2 == a1, "Don't Save leaves the file as it was")
+
+# 3
+check(get("saveclose", n=0).get("ask") == "unsaved", "closing with edits asks first")
+check(get("saveclose", n=1).get("file") is None, "Save saves, then closes")
+c = get("count")
+check(kinds(c) == ["sign", "sign", "sign", "text"], f"and the file has the new signature ({kinds(c)})")
+
+# 4
+n = get("asnew")
+check(str(n.get("file", "")).endswith("/b.pdf") and n.get("dirty") is False, f"Save As writes a new file, which the document then is ({n.get('file')})")
+check(a4 == a3, "the original is untouched")
+check(len(get("countb").get("items", [])) == 5, f"and the new file has every edit ({len(get('countb').get('items', []))})")
+
+# 5
+f = get("fault")
+check(c1 == c0, "a write cut short leaves the original as it was")
+check(f.get("dirty") is True, "the edits are still there to save again")
+check("didn't read back correctly" in (f.get("message") or ""), f"and the reader is told ({f.get('message')!r})")
+check(not list(docs.glob(".*folio-save*")), "no half-written file is left behind")
+
+# 6
+check(d1 == d0, "a read-only file is left alone")
+check("is read-only" in told, "and the reader is told it's read-only")
+
+# 7
+ch = get("changed", n=1)
+check(ch.get("ask") == "changed", "a file changed on disk since it was opened: Folio asks before saving over it")
+check(get("changed", n=2).get("dirty") is False and b"/FolioEdit" in (docs / "e.pdf").read_bytes(), "and Save Anyway saves")
+
+# 8
+l = get("locked")
+check(l.get("on") is False and l.get("editable") is False, "a document that forbids changes can't be marked up")
+check("permissions don't allow changes" in (l.get("message") or ""), f"and says why ({l.get('message')!r})")
+
+# 9
+i = get("countf")
+imgs = [x for x in i.get("items", []) if x["kind"] == "sign" and x["body"]["image"]]
+check(len(imgs) == 1, f"a picture of a signature is placed and saved ({i.get('items')})")
+sys.exit(0 if ok else 1)
+PY
