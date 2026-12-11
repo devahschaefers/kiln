@@ -184,3 +184,33 @@ comparison per picture. Turning Markup on doesn't move the pages.
   `Save` (pdfium writes the field appearances). Page rotate/delete/reorder are document-level
   steps in the same `State` (a page order and turns), applied with `FPDFPage_SetRotation`,
   `FPDFPage_Delete` and `FPDF_MovePages` at save, and in the layout meanwhile.
+
+## As built (M1)
+
+Where the build differs from the plan above, and what's left:
+- **Menus**: Edit ▸ Undo, Redo, Markup; File ▸ Save, Save As… (Save a Copy… is gone from the
+  menus; its dev step stays for `check-files`).
+- **Text boxes**: a click with the Text tool opens a box whose first line sits on the click; the
+  tool goes back to Select. A click on a box selects it; a click on the selected box types in
+  it. One handle, bottom right, resizes (the text's size follows, 4–144 pt). Lines are 1.25 em,
+  padding 0.2 em, no kerning (`folio-core::markup::layout_text`); the editor is a GPUI textarea
+  in Inter at the same metrics, so the words stay where they were typed when the box is set.
+- **Signatures**: no ghost under the pointer: the cursor is a crosshair and a pill says "Click
+  where the signature goes". Placed signatures are 40 pt tall, centred on the click; the
+  handle resizes them with their proportions kept. Strokes are smoothed with Catmull–Rom (not
+  midpoints). Ink colours: black or blue. The pad, the picker's previews and the Type preview
+  sit on paper-coloured cards in day and night chrome (a signature is seen as it'll sit on a
+  page).
+- **Undo** is a list of steps (add / change / remove an item), not whole states; "Edited"
+  compares the last step's id with the one saved.
+- **Saving**: read-only files say so and open Save As… (no separate sheet); a file changed on
+  disk asks Save Anyway / Cancel / Save As…. Save As keeps the document open at its new path
+  (the workers keep their copies) instead of reopening it.
+- **Not in M1**: dragging an edit to another page; editing other apps' annotations; a flatten
+  option; keeping extended attributes, hard links and a foreign owner across a save (the rename
+  replaces the file: see DECISIONS.md); a text box's words selectable in Folio's own text
+  selection.
+- **To check on a Mac**: drawing a signature with the trackpad (press-drag) and a mouse; the
+  Dancing Script and Inter outlines against Preview's rendering of the saved file; the Save
+  As… and Choose Picture… choosers (NSSavePanel / NSOpenPanel); ⌘Q and the red close button
+  asking about unsaved edits; Finder tags after a save (lost, as above).

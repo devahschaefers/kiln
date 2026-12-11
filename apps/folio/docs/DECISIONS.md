@@ -705,6 +705,8 @@ with. The store resolves the id in order: its `Open` is always ahead in the queu
   Its items are a data action (`OpenRecent { index }`, `no_json`).
 - File ▸ Save a Copy… (⇧⌘S) copies the file as it is; Folio never writes to a PDF. It refuses to
   copy a file onto itself.
+  *(Superseded by "Marking up (M1)" below: Folio now writes edits into a PDF when the reader
+  saves, ⇧⌘S is Save As…, and Save a Copy… is gone from the menus.)*
 - Copy Page as Image (⇧⌘C) puts the current page on the clipboard as a PNG, at the resolution
   it's drawn (the sharp picture; the preview if that's all there is). That's crisp at scale 2.
   At scale 1 it's screen resolution: a high-resolution render for the clipboard is left for
@@ -1330,3 +1332,67 @@ no way to find an earlier chat.
   same chat, an answer cut off by another document kept); store tests for the chats and both
   kinds of v3 store; `script/check-panels`. Shots: `docs/shots/chats/before/` (e7ed50c) and
   `docs/shots/chats/after/` (`script/shots chats`).
+
+## Marking up (M1): text boxes, signatures, undo, saving
+
+The owner: "add some editing features… make sure they don't overwhelm the UI. I need to be able
+to add text and signatures most of all." Design: `docs/EDITING.md` (its "As built" section says
+where M1 differs from the plan).
+- **One toggle, one strip.** The toolbar's Markup button (Lucide `square-pen`, tinted while on;
+  ⇧⌘A, Edit ▸ Markup) shows a pill under the toolbar over the pages: Select, Text, Signature ▾ |
+  Undo, Redo. Off, nothing of it shows and reading is as before; the edits stay on the pages. The
+  toolbar's right group is 34 pt wider (title centring and the compact threshold count it). The
+  button is dimmed, and a press says why, for a document whose permissions forbid changes, a
+  turned view, presentation, or a document still opening.
+- **Every edit is a Stamp annotation**, its appearance our own page objects (paths for text and
+  strokes, an image with alpha), with `/NM (folio-…)`, `/FolioEdit (<JSON>)` and the words in
+  `/Contents`. Not FreeText: pdfium draws nothing for a FreeText it didn't build and, given a
+  `/DA`, adds a broken `/AcroForm` to the catalog. Stamps render the same in poppler.
+- **Text is written as Inter's outlines**, laid out by Folio (explicit lines, 1.25 em lines,
+  0.2 em padding, no kerning), so it looks the same in every viewer and no font is embedded.
+  Other apps can't edit or select the words (they're in `/Contents`); Folio can edit them.
+- **Signatures are annotations, not flattened.** Flattening would rewrite page content streams
+  Folio didn't author and make signatures uneditable after saving; it protects nothing (a
+  picture can be lifted either way). Preview and Acrobat's Fill & Sign do the same by default.
+- **Typed signatures** are Dancing Script (SIL OFL 1.1, `folio-core/fonts/`) outlines made when
+  the signature is; drawn ones are smoothed (Catmull–Rom as Béziers); imported pictures have
+  their paper made clear (from the 70th percentile of lightness), are cropped to the ink and
+  kept at most 1200 px long.
+- **Saved signatures live in the store** (v6, `signatures`: kind, the description, a PNG for a
+  picture, size, made and last used), newest-used first, at most 24. v3/v4/v5 stores migrate
+  with every row kept (tests dump both and compare).
+- **Drawing.** The workers draw the edits into the pages' pictures (`ToWorker::Markup`: a page's
+  whole list, which hides the file's own Folio stamps on that page in the worker's copy only),
+  so previews, thumbnails, night mode and Copy Page as Image all show them. A page's markup
+  revision makes its older pictures stale; they stay on screen until the new ones come (as night
+  mode's do), and the app draws the page's edits over a stale picture meanwhile. The app also
+  draws the item being dragged or typed in, which the workers leave out while that lasts. A big
+  message (an image signature) goes to a worker through its own writer thread, in order, so the
+  window never waits on a socket.
+- **Undo** is a list of steps (add, change, remove), each with an id; "Edited" is "the last step
+  isn't the one saved", so undoing back to the save clears it. ⌘Z / ⇧⌘Z / Delete are document
+  keys: a text box being typed in keeps its own.
+- **Saving** (⌘S): one worker opens the file afresh, replaces the Folio stamps on the touched
+  pages, writes an incremental update when the cross-reference table is valid (else the whole
+  file), fsyncs, and reads it back (page count, each page's stamps). The app then renames it over
+  the original (permissions copied, folder fsynced). The write goes to a hidden file beside the
+  original; any failure removes it and leaves the original as it was (`FOLIO_SAVE_FAULT=truncate`
+  proves it: `check-edit`, `save_fault.rs`). Before writing: a document whose permissions forbid
+  changes is refused; a read-only file or folder is said to be so and Save As… opens; a file
+  changed on disk since it was opened (size, mtime, inode) asks Save Anyway / Cancel / Save As….
+- **Save As… (⇧⌘S)** writes the same way to the chosen file, which the document then is (the
+  workers keep their copies; a respawned one opens the new path), with a new store entry.
+  Choosing the open file itself is Save.
+- **Unsaved edits ask before they'd be lost**: closing the document, quitting (⌘Q, the menu's
+  Quit), the window's close button (Folio quits with its window), and opening another document
+  ask Save / Don't Save / Cancel in Folio's own sheet. Saving first, then doing what was asked.
+- **What a rename loses**: extended attributes (Finder tags, quarantine), a hard link's other
+  names (they keep the old content), and the file's owner if it was someone else's (it becomes
+  the reader's). Preview's in-place saves keep these; it's a known gap, listed in EDITING.md.
+- **Proof:** `script/check-edit` (35 items: placing, undo/redo, saving, poppler showing the
+  edits, reopening and editing again, Don't Save, Save then close, Save As, a cut-short write, a
+  read-only file, a file changed on disk, a locked document, an imported picture); engine tests
+  (`tests/edit.rs`, `tests/save_fault.rs`: drawing, lifting, incremental and whole saves,
+  encrypted files that allow or forbid changes, never writing over an existing output, a big
+  message keeping its place); core tests (the edits and undo, layout, store v6 migrations, the
+  safe swap).

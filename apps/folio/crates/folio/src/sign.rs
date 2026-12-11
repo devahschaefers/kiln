@@ -537,12 +537,6 @@ impl FolioApp {
                             .disabled(!ready)
                             .on_click(cx.listener(|this, _, window, cx| this.add_signature(window, cx))),
                     ),
-            )
-            .child(
-                div()
-                    .text_size(zpx(11.5))
-                    .text_color(theme::ink_subtle())
-                    .child("Folio keeps your signatures on this computer, for any document."),
             );
         Some(
             Scrim::new("sign-scrim")
