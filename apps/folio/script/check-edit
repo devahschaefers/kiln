@@ -292,6 +292,6 @@ p, link = docs / "p.pdf", docs / "p-link.pdf"
 s1, s2 = get("selflink", n=0), get("selflink", n=1)
 check(os.path.islink(link) and os.readlink(link) == "p.pdf", "Save As onto a link to the open file leaves the link a link")
 check(str(s1.get("file", "")).endswith("/p.pdf") and s1.get("dirty") is False and p.read_bytes().count(b"/FolioEdit") >= 1, f"and saves into the file it leads to ({s1.get('file')})")
-check(s2.get("ask") is None and s2.get("dirty") is False and len(get("countp").get("items", [])) == 2, f"the next ⌘S saves without asking whether the file changed ({s2.get('ask')}, {len(get('countp').get('items', []))})")
+check(not s2.get("ask") and s2.get("dirty") is False and len(get("countp").get("items", [])) == 2, f"the next ⌘S saves without asking whether the file changed ({s2.get('ask')}, {len(get('countp').get('items', []))})")
 sys.exit(0 if ok else 1)
 PY
