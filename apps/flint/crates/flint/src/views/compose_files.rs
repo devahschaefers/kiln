@@ -12,7 +12,7 @@ use crate::attachments::{middle_truncate, type_badge};
 use crate::theme::*;
 use crate::zoom::px;
 use flint_core::attachments::format_size;
-use flint_core::{outgoing, MsgIdHeader, OutgoingFile, WireMessage};
+use flint_core::{outgoing, OutgoingFile, WireMessage};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -120,7 +120,8 @@ impl FlintApp {
 
     /// A reopened draft's files: Flint's own copies (read at once, so a
     /// quick close can't save the draft without them), or, for a draft made
-    /// elsewhere with files, those files downloaded. Send waits for them.
+    /// elsewhere with files, those files downloaded. Send and closing wait
+    /// for them (see `composer_save_draft`).
     pub fn load_draft_files(&mut self, draft: &WireMessage, cx: &mut Context<Self>) {
         let own = match self.engine.outgoing_files(draft.id) {
             Ok(own) => own,
@@ -160,21 +161,6 @@ impl FlintApp {
             move |this, result, cx| {
                 if let Err(e) = &result {
                     log::warn!("[compose] draft files: {e:#}");
-                }
-                let same = |h: &Option<MsgIdHeader>| h.as_ref().is_some_and(|h| Some(h) == hdr.as_ref());
-                // Closed meanwhile: save it now, with them
-                if this.draft_awaiting_files.as_ref().is_some_and(|i| same(&i.message_id_hdr)) {
-                    let mut input = this.draft_awaiting_files.take().expect("checked");
-                    match result {
-                        Ok(files) => {
-                            input.files.splice(0..0, files);
-                            this.save_draft_reporting(input, cx);
-                        }
-                        // Saving would replace the draft in Gmail without its
-                        // files; the edits go instead, and say so
-                        Err(_) => this.show_toast("Couldn't download the draft's attachments, so your changes weren't saved", None, cx),
-                    }
-                    return;
                 }
                 let Some(comp) = this.composer.as_mut() else { return };
                 if comp.draft.as_ref().map(|d| &d.message_id_hdr) != Some(&hdr) {
@@ -301,9 +287,9 @@ impl FlintApp {
                             .gap(px(10.))
                             .text_size(px(12.5))
                             .child(div().text_color(c(DANGER)).child(if n == 1 {
-                                "Couldn't download this draft's attachment. Saving now drops it".to_string()
+                                "Couldn't download this draft's attachment. Saving changes drops it".to_string()
                             } else {
-                                format!("Couldn't download this draft's {n} attachments. Saving now drops them")
+                                format!("Couldn't download this draft's {n} attachments. Saving changes drops them")
                             }))
                             .child(
                                 div()
