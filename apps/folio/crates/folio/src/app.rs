@@ -254,12 +254,25 @@ mod key_tests {
     #[test]
     fn the_pages_keep_their_keys() {
         let pages = stack(&["Folio", "FolioDoc"]);
-        for (key, action) in [("space", "PageDown"), ("pagedown", "PageDown"), ("home", "FirstPage"), ("down", "LineDown"), ("secondary-a", "SelectAll"), ("secondary-c", "Copy"), ("shift-right", "ExtendRight")] {
+        for (key, action) in [
+            ("space", "PageDown"),
+            ("pagedown", "PageDown"),
+            ("home", "FirstPage"),
+            ("down", "LineDown"),
+            ("secondary-a", "SelectAll"),
+            ("secondary-c", "Copy"),
+            ("shift-right", "ExtendRight"),
+            // Marking up's (a text box being typed in is a field: it keeps its own)
+            ("secondary-z", "Undo"),
+            ("secondary-shift-z", "Redo"),
+            ("backspace", "DeleteEdit"),
+            ("delete", "DeleteEdit"),
+        ] {
             let f = fired(key, &pages);
             assert!(f.iter().any(|f| f.ends_with(action)), "{key}: {f:?}");
         }
         // Window keys work anywhere, a field included
-        for key in ["secondary-q", "secondary-o", "escape", "secondary-,", "secondary-f"] {
+        for key in ["secondary-q", "secondary-o", "escape", "secondary-,", "secondary-f", "secondary-s", "secondary-shift-s", "secondary-shift-a"] {
             assert!(!fired(key, &stack(&["Folio", "Input"])).is_empty(), "{key}");
         }
     }

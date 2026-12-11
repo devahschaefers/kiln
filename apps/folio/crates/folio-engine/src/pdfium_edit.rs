@@ -302,6 +302,8 @@ fn image_of(b: B, doc: FPDF_DOCUMENT, page: FPDF_PAGE, annot: FPDF_ANNOTATION) -
 }
 
 /// Whether a document allows annotations: unencrypted, or its permissions say so
+// (`c_ulong`: 32 bits on Windows, 64 elsewhere)
+#[allow(clippy::unnecessary_cast)]
 pub(crate) fn editable(b: B, doc: FPDF_DOCUMENT) -> bool {
     unsafe { b.FPDF_GetSecurityHandlerRevision(doc) == -1 || (b.FPDF_GetDocPermissions(doc) as u64) & PERM_ANNOTATE != 0 }
 }

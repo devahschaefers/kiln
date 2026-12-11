@@ -288,14 +288,14 @@ fn grow(b: Bounds<Pixels>, by: f32) -> Bounds<Pixels> {
 /// An image for GPUI (BGRA), in night mode's look if `night`
 pub fn render_image(img: &folio_engine::markup::Rgba, night: bool) -> Option<Arc<RenderImage>> {
     let mut px = img.px.as_ref().clone();
-    for p in px.chunks_exact_mut(4) {
+    for p in px.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
     if night {
         // The look works on opaque pixels: alpha is kept apart
-        let alphas: Vec<u8> = px.chunks_exact(4).map(|p| p[3]).collect();
+        let alphas: Vec<u8> = px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
         folio_engine::look::night(&mut px);
-        for (p, a) in px.chunks_exact_mut(4).zip(alphas) {
+        for (p, a) in px.as_chunks_mut::<4>().0.iter_mut().zip(alphas) {
             p[3] = a;
         }
     }

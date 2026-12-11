@@ -229,7 +229,7 @@ fn pdftoppm(pdf: &Path, dir: &Path) -> Option<(u32, u32, Vec<u8>)> {
     }
     let (w, h): (u32, u32) = (fields[1].parse().ok()?, fields[2].parse().ok()?);
     let rgb = &bytes[i + 1..];
-    let px = rgb.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    let px = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
     Some((w, h, px))
 }
 

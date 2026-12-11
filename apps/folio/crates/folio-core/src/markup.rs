@@ -306,7 +306,7 @@ pub fn clear_paper(img: &Rgba) -> Option<Rgba> {
     // The paper's lightness: most of a scan is paper, so a high percentile of lightness
     let mut hist = [0u32; 256];
     let light = |px: &[u8]| ((54 * u32::from(px[0]) + 183 * u32::from(px[1]) + 19 * u32::from(px[2]) + 128) >> 8) as usize;
-    for px in img.px.chunks_exact(4) {
+    for px in img.px.as_chunks::<4>().0 {
         if px[3] > 0 {
             hist[light(px)] += 1;
         }
@@ -377,16 +377,16 @@ fn shrink(img: Rgba, max: u32) -> Rgba {
                 for sx in sx0..sx1 {
                     let i = ((sy * img.w + sx) * 4) as usize;
                     let a = u64::from(img.px[i + 3]);
-                    for c in 0..3 {
-                        acc[c] += u64::from(img.px[i + c]) * a;
+                    for (c, v) in acc.iter_mut().zip(&img.px[i..i + 3]) {
+                        *c += u64::from(*v) * a;
                     }
                     acc[3] += a;
                     n += 1;
                 }
             }
             let o = ((y * nw + x) * 4) as usize;
-            for c in 0..3 {
-                px[o + c] = if acc[3] > 0 { (acc[c] / acc[3]) as u8 } else { 0 };
+            for (p, c) in px[o..o + 3].iter_mut().zip(acc) {
+                *p = c.checked_div(acc[3]).unwrap_or(0) as u8;
             }
             px[o + 3] = (acc[3] / n.max(1)) as u8;
         }
@@ -1063,7 +1063,7 @@ mod tests {
         let mine = text(3, "from the file");
         e.set_lifted(3, vec![mine.clone()]);
         e.set_lifted(3, vec![]);
-        assert_eq!(e.items(3), &[mine.clone()]);
+        assert_eq!(e.items(3), std::slice::from_ref(&mine));
         assert!(e.editable(3) && !e.is_touched(3) && !e.dirty());
         e.remove(&mine.nm);
         assert!(e.items(3).is_empty() && e.is_touched(3));
