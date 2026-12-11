@@ -1,4 +1,5 @@
 pub mod compose;
+pub mod compose_files;
 pub mod editor;
 pub mod list;
 pub mod mailview;

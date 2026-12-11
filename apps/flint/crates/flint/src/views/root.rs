@@ -47,6 +47,7 @@ impl Render for FlintApp {
             .on_action(cx.listener(Self::on_recipient_down))
             .on_action(cx.listener(Self::on_recipient_accept))
             .on_action(cx.listener(Self::on_recipient_dismiss))
+            .on_action(cx.listener(Self::on_attach_files))
             .when(self.reply_dragging(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| this.reply_drag_move(ev.position, window, cx)))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.reply_drag_end(cx)))

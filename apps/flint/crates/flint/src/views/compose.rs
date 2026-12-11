@@ -1,6 +1,6 @@
 //! New Message: a full window with one card, opened from the strip (⌘N), a
 //! draft, or search's "Compose to …". Closing saves a draft when anything was
-//! typed, or deletes the draft when every field was cleared.
+//! typed (or attached), or deletes the draft when every field was cleared.
 
 use crate::app::*;
 use crate::theme::*;
@@ -22,6 +22,8 @@ pub struct ComposerState {
     pub body: Entity<TextareaState>,
     pub account_id: AccountId,
     pub from_menu: bool,
+    /// Files attached, in order (see views/compose_files.rs)
+    pub files: Vec<OutgoingFile>,
     pub(crate) to_text: String,
     /// Suggestions for the recipient being typed in To
     pub suggest: crate::views::recipients::SuggestState,
@@ -32,7 +34,10 @@ pub struct ComposerState {
 
 impl ComposerState {
     fn has_content(&self) -> bool {
-        !self.to_text.trim().is_empty() || !self.subject_text.trim().is_empty() || !self.body_text.trim().is_empty()
+        !self.to_text.trim().is_empty()
+            || !self.subject_text.trim().is_empty()
+            || !self.body_text.trim().is_empty()
+            || !self.files.is_empty()
     }
 
     fn recipients(&self) -> Vec<Mailbox> {
@@ -135,6 +140,7 @@ impl FlintApp {
             body_state.update(cx, |s, cx| s.focus(window, cx));
         }
 
+        let reopened = draft.clone();
         self.composer = Some(ComposerState {
             draft,
             to: to_state,
@@ -142,6 +148,7 @@ impl FlintApp {
             body: body_state,
             account_id,
             from_menu: false,
+            files: Vec::new(),
             to_text: to,
             suggest: crate::views::recipients::SuggestState { focused: to_focused, ..Default::default() },
             subject_text: subject,
@@ -149,6 +156,9 @@ impl FlintApp {
             _subs: subs,
         });
         self.ensure_recipient_index(cx);
+        if let Some(d) = &reopened {
+            self.load_draft_files(d, cx);
+        }
         cx.notify();
     }
 
@@ -196,7 +206,9 @@ impl FlintApp {
         if !comp.has_content() {
             return;
         }
-        let input = self.composed_input(&comp.to_text, &comp.subject_text, &comp.body_text, &comp.account_id, comp.draft.as_ref(), false);
+        let input = self
+            .composed_input(&comp.to_text, &comp.subject_text, &comp.body_text, &comp.account_id, comp.draft.as_ref(), false)
+            .map(|i| LocalMessageInput { files: comp.files.clone(), ..i });
         self.close_composer_ui(window, cx);
         if let Some(input) = input {
             self.run(cx, "save draft", move |engine| engine.save_draft(input).map(|_| ()));
@@ -208,7 +220,14 @@ impl FlintApp {
         if !comp.has_content() || comp.recipients().is_empty() {
             return;
         }
-        let Some(input) = self.composed_input(&comp.to_text, &comp.subject_text, &comp.body_text, &comp.account_id, comp.draft.as_ref(), true) else {
+        if !self.composer_files_fit() {
+            return;
+        }
+        let Some(comp) = &self.composer else { return };
+        let Some(input) = self
+            .composed_input(&comp.to_text, &comp.subject_text, &comp.body_text, &comp.account_id, comp.draft.as_ref(), true)
+            .map(|i| LocalMessageInput { files: comp.files.clone(), ..i })
+        else {
             return;
         };
         let toast = match input.to.first() {
@@ -226,7 +245,7 @@ impl FlintApp {
         let account = self.account(&comp.account_id).or(self.accounts.first())?.clone();
         let contacts = self.contacts.clone();
         let recipients = comp.recipients();
-        let can_send = comp.has_content() && !recipients.is_empty();
+        let can_send = comp.has_content() && !recipients.is_empty() && self.composer_files_fit();
         let has_content = comp.has_content();
         let title = comp.draft.as_ref().map(|d| d.subject.clone()).unwrap_or_else(|| "New Message".into());
         let locked_from = comp.draft.as_ref().is_some_and(|d| d.in_reply_to.is_some()) || self.accounts.len() < 2;
@@ -234,6 +253,7 @@ impl FlintApp {
         let (to, subject, body) = (comp.to.clone(), comp.subject.clone(), comp.body.clone());
         let slash = slash_active(body.read(cx));
         let suggestions = self.render_suggestions(cx);
+        let files = self.render_composer_files(cx);
         let words = self.show_word_count.then(|| editor::word_count(&comp.body_text));
 
         let field_row = |content: AnyElement| div().flex_shrink_0().border_b_1().border_color(c(LINE_STRONG)).px(px(16.)).child(content);
@@ -341,6 +361,9 @@ impl FlintApp {
             .border_1()
             .border_color(c(EDGE))
             .bg(c(PANEL))
+            // Files dragged in from Finder attach where they land
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(c(ACCENT)).bg(c(ROW)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_paths(paths.paths().to_vec(), cx)))
             .shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.55), offset: point(px(0.), px(24.)), blur_radius: px(70.), spread_radius: px(0.), inset: false, }])
             .child(
                 div()
@@ -388,6 +411,7 @@ impl FlintApp {
                     .child(div().flex_1().min_h_0().overflow_hidden().pt(px(6.)).child(editor_surface_fill(&body)))
                     .when(slash, |d| d.child(div().absolute().left(px(16.)).top(px(36.)).child(slash_menu("compose-slash", &body)))),
             )
+            .children(files)
             .child(
                 div()
                     .flex()
@@ -400,6 +424,24 @@ impl FlintApp {
                     .py(px(12.))
                     .child(primary_button("compose-send", "Send", can_send, Box::new(cx.listener(|this, _, window, cx| this.composer_send(window, cx)))).flex_none())
                     .child(quiet_button("compose-save", "Save draft", has_content, Box::new(cx.listener(|this, _, window, cx| this.composer_save_draft(window, cx)))).flex_none())
+                    .child(
+                        div()
+                            .id("compose-attach")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.))
+                            .h(px(32.))
+                            .px(px(10.))
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .text_size(px(13.5))
+                            .text_color(c(MUTED))
+                            .hover(|s| s.bg(c(HOVER_STRONG)).text_color(c(INK)))
+                            .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx)))
+                            .child(svg().path("icons/paperclip.svg").size(px(14.)).flex_shrink_0().text_color(c(META)))
+                            .child("Attach"),
+                    )
                     .child(spacer())
                     .child(key_hint(editor::hint(words)).min_w_0().truncate()),
             );

@@ -1,6 +1,7 @@
 //! Debug-build hook for screenshots: `FLINT_OPEN=<screen>` opens a screen once
 //! the first data arrives. Screens: `thread:<n>` (nth inbox row), `compose`,
-//! `compose-to:<typed>[|<keys>]`, `draft`, `search:<query>`, `settings`, `menu`, `filter`, `folder:<name>`,
+//! `compose-to:<typed>[|<keys>]`, `compose-attach[:big]`,
+//! `compose-drop[:hover]`, `draft`, `search:<query>`, `settings`, `menu`, `filter`, `folder:<name>`,
 //! `group:<category>`, `reply`, `reply-full`, `context`.
 
 use crate::app::*;
@@ -86,6 +87,66 @@ impl FlintApp {
                     .detach();
                 }
             }
+            // The composer with demo files attached (`:big` adds one over the limit)
+            "compose-attach" => {
+                self.open_compose(None, Some("Priya Raghavan <priya@example.org>".into()), window, cx);
+                let mut files = demo_files();
+                if arg == "big" {
+                    files.push(demo_file("Lisbon trip (raw video).mov", 31 * 1024 * 1024));
+                }
+                self.attach_paths(files, cx);
+            }
+            // A draft saved with files, then reopened: its files come back from the store
+            "draft-files" => {
+                let account = self.accounts.first().map(|a| a.id.clone()).unwrap_or_default();
+                let Some(input) = self.composed_input("priya@example.org", "Itinerary", "Draft with files", &account, None, false) else {
+                    return;
+                };
+                let files: Vec<_> = demo_files().iter().filter_map(|p| flint_core::outgoing::describe(p)).collect();
+                let input = flint_core::LocalMessageInput { files, ..input };
+                self.bg(
+                    cx,
+                    move |engine| {
+                        let hdr = engine.save_draft(input)?;
+                        engine.store().message_by_hdr(&account, &hdr)
+                    },
+                    |this, result, cx| match result {
+                        Ok(Some(draft)) => {
+                            this.dev_open = Some("reopen".into());
+                            this.dev_draft = Some(draft);
+                            cx.notify();
+                        }
+                        other => log::warn!("draft-files: {:?}", other.err()),
+                    },
+                );
+            }
+            "reopen" => {
+                if let Some(draft) = self.dev_draft.take() {
+                    self.open_compose(Some(draft), None, window, cx);
+                }
+            }
+            // Files dragged from the file manager onto the composer, through the
+            // window's real drop path; `:hover` stops before letting go
+            "compose-drop" => {
+                self.open_compose(None, None, window, cx);
+                let hover_only = arg == "hover";
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                    cx.update(|window, cx| {
+                        let size = window.viewport_size();
+                        let position = point(size.width / 2., size.height / 2.);
+                        let paths = ExternalPaths(demo_files().into_iter().collect());
+                        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
+                        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Pending { position }), cx);
+                        if !hover_only {
+                            window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+                        }
+                        window.refresh();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
             "draft" => self.open_folder(FolderView::Drafts, window, cx),
             "search" => {
                 self.open_search(window, cx);
@@ -121,6 +182,25 @@ impl FlintApp {
         }
         cx.notify();
     }
+}
+
+/// A file of `size` bytes (sparse: it takes no disk) in a temp folder, for the composer screens
+fn demo_file(name: &str, size: u64) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join("flint-demo-attach");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(name);
+    if let Ok(f) = std::fs::File::create(&path) {
+        let _ = f.set_len(size);
+    }
+    path
+}
+
+fn demo_files() -> Vec<std::path::PathBuf> {
+    vec![
+        demo_file("Lisbon itinerary — May 14–21 (final).pdf", 182_400),
+        demo_file("IMG_2041.jpg", 3_204_112),
+        demo_file("packing list.md", 2_150),
+    ]
 }
 
 #[cfg(feature = "screenshots")]

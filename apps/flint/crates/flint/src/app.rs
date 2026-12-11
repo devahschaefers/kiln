@@ -41,6 +41,7 @@ actions!(
         RecipientDown,
         RecipientAccept,
         RecipientDismiss,
+        AttachFiles,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -61,6 +62,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-s", GoSent, Some(KEY_CONTEXT)),
         KeyBinding::new("cmd-enter", SendMessage, Some("Compose")),
         KeyBinding::new("cmd-enter", SendMessage, Some("Compose > Input")),
+        KeyBinding::new("cmd-shift-a", AttachFiles, Some("Compose")),
+        KeyBinding::new("cmd-shift-a", AttachFiles, Some("Compose > Input")),
         KeyBinding::new("up", SearchUp, Some("Search > Input")),
         KeyBinding::new("down", SearchDown, Some("Search > Input")),
         KeyBinding::new("enter", SearchEnter, Some("Search > Input")),
@@ -284,6 +287,8 @@ pub struct FlintApp {
     pub startup_error: Option<String>,
     /// Debug builds: screen to open once data arrives (see dev.rs)
     pub dev_open: Option<String>,
+    /// Debug builds: a draft dev.rs saved, to reopen
+    pub dev_draft: Option<WireMessage>,
     #[cfg_attr(not(feature = "screenshots"), allow(dead_code))]
     pub dev_shot_scheduled: bool,
 }
@@ -353,6 +358,7 @@ impl FlintApp {
             composer: None,
             startup_error: None,
             dev_shot_scheduled: false,
+            dev_draft: None,
             dev_open: if cfg!(debug_assertions) { std::env::var("FLINT_OPEN").ok() } else { None },
         };
         app.init(cx);
@@ -1150,6 +1156,7 @@ impl FlintApp {
             references,
             thread_id: in_thread.iter().rev().find_map(|m| m.thread_id.clone()),
             category: Some(latest.category),
+            files: Vec::new(),
         };
         let send_after = now_ms() + UNDO_SEND_MS;
         self.run(cx, "send reply", move |engine| engine.queue_send(input, send_after).map(|_| ()));
@@ -1212,6 +1219,7 @@ impl FlintApp {
             references: existing.map(|m| m.references.clone()).unwrap_or_default(),
             thread_id: existing.and_then(|m| m.thread_id.clone()),
             category: Some(existing.map(|m| m.category).unwrap_or_default()),
+            files: Vec::new(),
         })
     }
 
