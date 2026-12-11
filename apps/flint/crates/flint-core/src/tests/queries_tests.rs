@@ -326,6 +326,45 @@ fn contacts_are_named_senders_then_recipients_without_own_addresses() {
 }
 
 #[test]
+fn correspondents_count_mail_both_ways_and_skip_drafts_spam_and_own_addresses() {
+    let t = setup();
+    let sent = |id: &str, to: Vec<Mailbox>, cc: Vec<Mailbox>, date: i64| ParsedMessage {
+        from_addr: ME.into(),
+        from_name: Some("Me".into()),
+        folder: Folder::Sent,
+        to,
+        cc,
+        date_ms: date,
+        ..msg(id, id)
+    };
+    t.db()
+        .upsert_messages(
+            &A.into(),
+            &[
+                sent("s1", vec![mbox(Some("Bob"), "Bob@x.com")], vec![mbox(None, "carol@x.com")], 100),
+                sent("s2", vec![mbox(Some("Robert Smith"), "bob@x.com"), mbox(Some("Me"), ME)], vec![], 300),
+                sent("s3", vec![mbox(None, "bob@x.com")], vec![], 400),
+                ParsedMessage { from_addr: "bob@x.com".into(), from_name: Some("Bobby".into()), date_ms: 200, ..msg("r1", "r1") },
+                ParsedMessage { from_addr: "news@x.com".into(), from_name: None, date_ms: 500, ..msg("r2", "r2") },
+                ParsedMessage { from_addr: "news@x.com".into(), from_name: Some("News".into()), date_ms: 50, ..msg("r3", "r3") },
+                ParsedMessage { from_addr: "spam@x.com".into(), folder: Folder::Spam, ..msg("r4", "r4") },
+                ParsedMessage { folder: Folder::Drafts, ..sent("d1", vec![mbox(None, "draftee@x.com")], vec![], 600) },
+            ],
+        )
+        .unwrap();
+    let all = t.store.correspondents().unwrap();
+    let addrs: Vec<&str> = all.iter().map(|c| c.address.as_str()).collect();
+    // Most written-to first; own address, spam and draft recipients absent
+    assert_eq!(addrs, vec!["bob@x.com", "carol@x.com", "news@x.com"]);
+    let bob = &all[0];
+    assert_eq!((bob.sent, bob.received, bob.last_ms), (3, 1, 400));
+    // The newest non-empty name wins ("Robert Smith" at 300 beats "Bobby" at 200; s3 had none)
+    assert_eq!(bob.name, "Robert Smith");
+    assert_eq!((all[1].sent, all[1].received, all[1].name.as_str()), (1, 0, ""));
+    assert_eq!((all[2].sent, all[2].received, all[2].last_ms, all[2].name.as_str()), (0, 2, 500, "News"));
+}
+
+#[test]
 fn counts_unread_inbox_messages_per_account() {
     let t = setup();
     create_account(t.db(), B, "b@example.com");

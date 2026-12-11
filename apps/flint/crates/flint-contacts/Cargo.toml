@@ -1,0 +1,14 @@
+[package]
+name = "flint-contacts"
+version.workspace = true
+edition.workspace = true
+description = "The macOS address book (Contacts framework), read-only, for Flint's recipient suggestions. Empty elsewhere."
+
+[dependencies]
+log.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSError", "NSBundle", "NSObject"] }
+objc2-contacts = { version = "0.3", default-features = false, features = ["std", "block2", "CNContact", "CNContactStore", "CNContactFetchRequest", "CNFetchRequest", "CNLabeledValue"] }

@@ -557,6 +557,22 @@ pub struct WireContact {
     pub name: String,
 }
 
+/// Someone the user has exchanged mail with, and how much: what recipient
+/// suggestions are ranked by
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Correspondent {
+    /// Lowercased
+    pub address: String,
+    /// The newest non-empty display name seen with the address; may be empty
+    pub name: String,
+    /// Messages the user sent to it (To or Cc), drafts not counted
+    pub sent: u32,
+    /// Messages received from it (spam not counted)
+    pub received: u32,
+    /// The newest of those messages, unix ms
+    pub last_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadCount {
     pub account_id: AccountId,

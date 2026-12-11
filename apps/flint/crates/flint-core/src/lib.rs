@@ -137,6 +137,11 @@ impl Store {
         self.db.list_contacts(account_id)
     }
 
+    /// Everyone written to or heard from, across all accounts (see [`Correspondent`])
+    pub fn correspondents(&self) -> Result<Vec<Correspondent>> {
+        self.db.correspondents()
+    }
+
     pub fn unread_counts(&self) -> Result<Vec<UnreadCount>> {
         self.db.unread_counts()
     }

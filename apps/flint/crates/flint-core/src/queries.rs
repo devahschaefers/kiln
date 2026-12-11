@@ -187,6 +187,30 @@ fn thread_summaries(c: &Connection, refs: &[ThreadRef]) -> Result<Vec<WireThread
 const CHIPS_PER_GROUP: usize = 6;
 
 const CONTACTS_CAP: usize = 1000;
+/// (address, name) rows read for [`Db::correspondents`]
+const CORRESPONDENT_ROWS_CAP: usize = 200_000;
+
+/// (address, name, sent, received, newest date) rows → one entry per address,
+/// named by its newest non-empty name, most written-to (then newest) first
+fn fold_correspondents(rows: Vec<(String, String, i64, i64, i64)>) -> Vec<Correspondent> {
+    let mut by_address: HashMap<String, (Correspondent, i64)> = HashMap::new();
+    for (address, name, sent, received, last) in rows {
+        let (entry, name_date) = by_address
+            .entry(address.clone())
+            .or_insert_with(|| (Correspondent { address, ..Default::default() }, i64::MIN));
+        entry.sent += sent.max(0) as u32;
+        entry.received += received.max(0) as u32;
+        entry.last_ms = entry.last_ms.max(last);
+        let name = name.trim();
+        if !name.is_empty() && last > *name_date {
+            entry.name = name.to_string();
+            *name_date = last;
+        }
+    }
+    let mut out: Vec<Correspondent> = by_address.into_values().map(|(c, _)| c).collect();
+    out.sort_by(|a, b| b.sent.cmp(&a.sent).then(b.last_ms.cmp(&a.last_ms)).then(a.address.cmp(&b.address)));
+    out
+}
 
 /// Label actions a thread-level intent resolves to
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -416,6 +440,45 @@ impl Db {
                 out.push(WireContact { address, name: name.unwrap_or_default() });
             }
             Ok(out)
+        })
+    }
+
+    /// Every address the user has sent to or received from, with counts and
+    /// the newest date, most written-to first; own addresses left out. Drafts
+    /// count for nothing, and neither does spam.
+    pub fn correspondents(&self) -> Result<Vec<Correspondent>> {
+        self.read(|c| {
+            // One row per (address, name): the name to show is the newest non-empty one
+            let mut stmt = c.prepare_cached(&format!(
+                "WITH own AS (SELECT LOWER(email) AS e FROM accounts),
+                 out_msgs AS (
+                   SELECT to_json, cc_json, date FROM messages
+                    WHERE LOWER(from_addr) IN (SELECT e FROM own)
+                      AND folder != 'drafts' AND state != 'draft'
+                 ),
+                 ev AS (
+                   SELECT LOWER(from_addr) AS address, COALESCE(from_name, '') AS name, date, 0 AS sent
+                     FROM messages
+                    WHERE LOWER(from_addr) NOT IN (SELECT e FROM own) AND folder != 'spam'
+                   UNION ALL
+                   SELECT LOWER(json_extract(j.value, '$.address')), COALESCE(json_extract(j.value, '$.name'), ''), m.date, 1
+                     FROM out_msgs m, json_each(m.to_json) j
+                   UNION ALL
+                   SELECT LOWER(json_extract(j.value, '$.address')), COALESCE(json_extract(j.value, '$.name'), ''), m.date, 1
+                     FROM out_msgs m, json_each(m.cc_json) j
+                 )
+                 SELECT address, name, SUM(sent), SUM(1 - sent), MAX(date)
+                   FROM ev
+                  WHERE address IS NOT NULL AND address != '' AND address NOT IN (SELECT e FROM own)
+                  GROUP BY address, name
+                  LIMIT {CORRESPONDENT_ROWS_CAP}"
+            ))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(fold_correspondents(rows))
         })
     }
 

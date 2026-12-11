@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 flint-core = { path = "../flint-core" }
 flint-html = { path = "../flint-html" }
+flint-contacts = { path = "../flint-contacts" }
 # Kiln's shared crates (zoom, theme, assets; logging, instance lock)
 kiln-core = { path = "../../../../crates/kiln-core", features = ["log"] }
 kiln-ui = { path = "../../../../crates/kiln-ui" }
