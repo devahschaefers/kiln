@@ -1,6 +1,6 @@
 //! Debug-build hook for screenshots: `FLINT_OPEN=<screen>` opens a screen once
 //! the first data arrives. Screens: `thread:<n>` (nth inbox row), `compose`,
-//! `compose-to:<typed>`, `draft`, `search:<query>`, `settings`, `menu`, `filter`, `folder:<name>`,
+//! `compose-to:<typed>[|<keys>]`, `draft`, `search:<query>`, `settings`, `menu`, `filter`, `folder:<name>`,
 //! `group:<category>`, `reply`, `reply-full`, `context`.
 
 use crate::app::*;
@@ -64,17 +64,27 @@ impl FlintApp {
                 .detach();
             }
             "compose" => self.open_compose(None, None, window, cx),
-            // The composer with `arg` typed into To, suggestions showing once they load
+            // The composer with `arg` typed into To, suggestions showing once they
+            // load; `compose-to:<typed>|<keys>` then presses those keys
             "compose-to" => {
+                let (typed, keys) = arg.split_once('|').unwrap_or((arg, ""));
                 self.open_compose(None, None, window, cx);
                 if let Some(comp) = self.composer.as_mut() {
                     let to = comp.to.clone();
-                    comp.to_text = arg.to_string();
+                    comp.to_text = typed.to_string();
                     comp.suggest.focused = true;
-                    let text = arg.to_string();
+                    let text = typed.to_string();
                     to.update(cx, |s, cx| s.set_value(text, window, cx));
                 }
                 self.refresh_suggestions(cx);
+                if !keys.is_empty() {
+                    let keys = keys.to_string();
+                    cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
+                        this.update_in(cx, |this, window, cx| this.dev_apply(&format!("keys:{keys}"), window, cx)).ok();
+                    })
+                    .detach();
+                }
             }
             "draft" => self.open_folder(FolderView::Drafts, window, cx),
             "search" => {
