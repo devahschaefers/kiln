@@ -401,7 +401,13 @@ fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, Vec<Stamp>)], made
     // An update appended to the file, unless pdfium had to repair the file to read it (an
     // update to a broken file would leave it broken for other readers): then the whole file
     let incremental = unsafe { b.FPDF_DocumentHasValidCrossReferenceTable(doc) } != 0;
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| (SaveError::Write, e.to_string()))?;
+    // Readable by its owner only while it's being written: the original's mode goes on just
+    // before the rename (a private document never sits open to others, nor if this is cut short)
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut file = o.open(out).map_err(|e| (SaveError::Write, e.to_string()))?;
     *made = true;
     let mut w = Writer { iface: FPDF_FILEWRITE { version: 1, WriteBlock: Some(write_block) }, file: &mut file, failed: false };
     let flags = if incremental { FPDF_INCREMENTAL } else { FPDF_NO_INCREMENTAL };
@@ -411,6 +417,10 @@ fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, Vec<Stamp>)], made
     }
     file.flush().and_then(|_| file.sync_all()).map_err(|e| (SaveError::Write, e.to_string()))?;
     drop(file);
+    // Tests' look at the file while it's written (never set in a real run)
+    if std::env::var_os("FOLIO_SAVE_FAULT").is_some_and(|v| v == "hold") {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
     // Scripts' look at a write gone wrong (never set in a real run)
     if std::env::var_os("FOLIO_SAVE_FAULT").is_some_and(|v| v == "truncate") {
         let len = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
