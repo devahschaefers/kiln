@@ -1022,7 +1022,94 @@ mod tests {
             drop(s);
             let mut s = Store::open(&db.path).unwrap();
             assert_eq!(s.open_doc("h", Path::new("/a.pdf"), "a.pdf", 7, yes).unwrap().1, Some(state(9)));
+            // On to the latest: the chats are there
+            assert_eq!(user_version(&s), LATEST);
+            s.save_chat_turn(1, Some(k), "a.pdf", Path::new("/a.pdf"), 0, &turn("q", "a", None), 8).unwrap();
+            assert_eq!(s.chat(1).unwrap().unwrap().turns.len(), 1);
         }
+    }
+
+    fn user_version(s: &Store) -> i64 {
+        s.c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+    }
+
+    /// Every table's schema and rows, in order: what a store holds
+    fn dump(c: &rusqlite::Connection) -> Vec<String> {
+        let tables: Vec<(String, String)> = {
+            let mut q = c.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap();
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap()
+        };
+        let mut out = Vec::new();
+        for (name, sql) in tables {
+            out.push(sql);
+            let mut q = c.prepare(&format!("SELECT * FROM \"{name}\" ORDER BY rowid")).unwrap();
+            let n = q.column_count();
+            let rows = q
+                .query_map([], |r| Ok((0..n).map(|i| format!("{:?}", r.get_ref(i).unwrap())).collect::<Vec<_>>().join("|")))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            out.extend(rows);
+        }
+        let mut idx = c.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name").unwrap();
+        out.extend(idx.query_map([], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap));
+        out
+    }
+
+    /// A fourth-version store (the reading mode's column, no chats yet) gets the chats
+    #[test]
+    fn a_fourth_version_store_gets_the_chats() {
+        let db = kiln_sqlite::testing::TempDb::new("store.sqlite");
+        {
+            let c = rusqlite::Connection::open(&db.path).unwrap();
+            for sql in [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, "ALTER TABLE docs ADD COLUMN view TEXT NOT NULL DEFAULT '';"] {
+                c.execute_batch(sql).unwrap();
+            }
+            c.execute_batch(
+                "PRAGMA user_version = 4; INSERT INTO docs (hash, path, title, opened_at, page) VALUES ('h', CAST('/a.pdf' AS BLOB), 'a.pdf', 5, 4);
+                 INSERT INTO settings (key, value) VALUES ('ai.provider', 'chatgpt');",
+            )
+            .unwrap();
+        }
+        let mut s = Store::open(&db.path).unwrap();
+        assert_eq!(user_version(&s), LATEST);
+        assert_eq!(s.setting("ai.provider").as_deref(), Some("chatgpt"));
+        let (k, st) = s.open_doc("h", Path::new("/a.pdf"), "a.pdf", 6, yes).unwrap();
+        assert_eq!(st.map(|s| s.page), Some(4));
+        s.save_chat_turn(1, Some(k), "a.pdf", Path::new("/a.pdf"), 0, &turn("q", "a", None), 8).unwrap();
+        assert_eq!(s.search_chats("", 10).unwrap().len(), 1);
+    }
+
+    /// A store at the latest version (a build with the chats wrote it) opens as it is: not a
+    /// thing in it changes, and everything in it is read back
+    #[test]
+    fn a_latest_version_store_opens_untouched() {
+        let db = kiln_sqlite::testing::TempDb::new("store.sqlite");
+        let k = {
+            let mut s = Store::open(&db.path).unwrap();
+            let (k, _) = s.open_doc("h", Path::new("/p/a.pdf"), "A Paper", 10, yes).unwrap();
+            s.save_state(k, &state(7)).unwrap();
+            s.set_bookmark(k, 3, "three", true, 11).unwrap();
+            s.set_setting("ai.provider", "chatgpt").unwrap();
+            s.set_setting("ai.plan", "plus").unwrap();
+            s.save_chat_turn(42, Some(k), "A Paper", Path::new("/p/a.pdf"), 0, &turn("What?", "This.", Some("a passage")), 12).unwrap();
+            s.checkpoint().unwrap();
+            k
+        };
+        let before = dump(&rusqlite::Connection::open(&db.path).unwrap());
+        {
+            let c = rusqlite::Connection::open(&db.path).unwrap();
+            assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+        }
+        let mut s = Store::open(&db.path).unwrap();
+        assert_eq!(dump(&s.c), before, "opening changed nothing");
+        assert_eq!(user_version(&s), 5);
+        assert_eq!(s.setting("ai.provider").as_deref(), Some("chatgpt"));
+        assert_eq!(s.setting("ai.plan").as_deref(), Some("plus"));
+        assert_eq!(s.recents(10).unwrap().len(), 1);
+        assert_eq!(s.bookmarks(k).unwrap().len(), 1);
+        assert_eq!(s.chat(42).unwrap().unwrap().turns, vec![turn("What?", "This.", Some("a passage"))]);
+        assert_eq!(s.open_doc("h", Path::new("/p/a.pdf"), "A Paper", 20, yes).unwrap().1, Some(state(7)));
     }
 
     fn turn(q: &str, a: &str, sel: Option<&str>) -> ChatTurn {
