@@ -105,7 +105,8 @@ fn h(hex: u32) -> kiln_ui::theme::Hsla {
 
 /// Hearth's theme for kiln-ui: the consts above mapped onto its roles, plus
 /// the looks of the widgets kiln-ui draws for Hearth. The app installs it
-/// once at startup (`kiln_ui::install(hearth::theme::kiln_theme(), cx)`).
+/// once at startup, projected onto gpui-kit's theme too
+/// (`kiln_ui::install_with(.., ProjectGpuiKit::Yes)`, docs/projection.md).
 pub fn kiln_theme() -> kiln_ui::Theme {
     use kiln_ui::theme::*;
     use kiln_ui::popover::{DividerLook, PanelLook, PopoverItemLook, PopoverLabelLook};
