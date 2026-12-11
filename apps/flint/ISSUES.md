@@ -5,6 +5,17 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Open
 
+- **Low** — Composer, a draft made in Gmail on the web with files: while its files download
+  (one after another, each up to the HTTP client's 120 s), closing waits with a toast and
+  there's no Cancel; quitting meanwhile loses the edits. A file too large to fetch in 120 s
+  on a slow link always fails, and the draft then can't be sent from Flint with it. Emptying
+  such a draft after a failed download saves it blank (without its files) instead of
+  deleting it. From the verifier of 5d333cc, 2026-12-10.
+- **Low** — `open_draft` doesn't check for an open composer, and `load_draft_files` doesn't
+  guard against two downloads for one draft: two opens landing before the store read returns
+  replace the first composer unsaved and splice the files in twice. The window is
+  milliseconds (the composer covers the list once open). Same verifier.
+
 - **Medium** — GPUI app: lists are blank for a moment at launch and on every switch between
   lists (Inbox ⇄ a group is worst going back to Inbox). Every list query (`threads_sql` in
   `queries.rs`) aggregates the whole `messages` table before filtering and limiting, and
