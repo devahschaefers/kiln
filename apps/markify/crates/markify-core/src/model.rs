@@ -150,6 +150,10 @@ pub struct Playlist {
     pub track_count: u32,
     /// Filled on the playlist's own page
     pub tracks: Vec<Track>,
+    /// The owner may add and remove its songs: they made it, or it's
+    /// collaborative. False when the source doesn't know.
+    #[serde(default)]
+    pub editable: bool,
 }
 
 /// An artist's page

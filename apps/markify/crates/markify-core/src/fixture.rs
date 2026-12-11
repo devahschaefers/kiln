@@ -2,11 +2,28 @@
 //! no sound (`MARKIFY_FIXTURE=1`): artists, albums, ~300 tracks, playlists and
 //! liked songs, all generated from one seed, with cover art drawn from
 //! gradients and shapes. Nothing here is real or copyrighted.
+//!
+//! The owner's writes (likes, playlist edits) change this run's copy in
+//! memory and are gone at quit. [`FAIL_WRITES`] makes them fail instead, to
+//! see how the app takes a failed write.
 
 use crate::model::*;
-use crate::source::Source;
+use crate::source::{PlaylistRow, Source};
 use anyhow::{anyhow, Result};
 use image::RgbaImage;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+/// Set: every write fails as if offline (the dev step `fail-writes`)
+pub static FAIL_WRITES: AtomicBool = AtomicBool::new(false);
+
+/// What the owner changed this run, over the generated library
+#[derive(Default)]
+struct Edits {
+    liked: Option<Vec<Track>>,
+    playlists: HashMap<String, Vec<Track>>,
+}
 
 /// splitmix64: small, deterministic, good enough for made-up names
 #[derive(Clone)]
@@ -134,6 +151,7 @@ pub struct Fixture {
     pub playlists: Vec<Playlist>,
     pub liked: Vec<Track>,
     pub recent: Vec<Track>,
+    edits: Mutex<Edits>,
 }
 
 impl Fixture {
@@ -251,6 +269,7 @@ impl Fixture {
                 art: Art::Generated(rng.next_u64()),
                 track_count: tracks.len() as u32,
                 tracks,
+                editable: n % 4 != 3,
             });
         }
         let mut mixes = Vec::new();
@@ -264,6 +283,7 @@ impl Fixture {
                 art: Art::Generated(rng.next_u64()),
                 track_count: tracks.len() as u32,
                 tracks,
+                editable: false,
             });
         }
         let liked = sample(&mut rng, 120);
@@ -276,18 +296,56 @@ impl Fixture {
             playlists,
             liked,
             recent,
+            edits: Mutex::new(Edits::default()),
         }
     }
 
+    fn edits(&self) -> std::sync::MutexGuard<'_, Edits> {
+        self.edits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Liked Songs as they stand (the generated ones, or as changed)
+    fn liked_now(&self) -> Vec<Track> {
+        self.edits().liked.clone().unwrap_or_else(|| self.liked.clone())
+    }
+
+    /// A playlist as it stands
+    fn playlist_now(&self, uri: &str) -> Option<Playlist> {
+        let mut p = self.playlists.iter().chain(&self.mixes).find(|p| p.uri == uri)?.clone();
+        if let Some(tracks) = self.edits().playlists.get(uri) {
+            p.tracks = tracks.clone();
+            p.track_count = tracks.len() as u32;
+        }
+        Some(p)
+    }
+
+    fn write(&self) -> Result<()> {
+        if FAIL_WRITES.load(Ordering::Relaxed) {
+            anyhow::bail!("error trying to connect: dns error");
+        }
+        Ok(())
+    }
+
+    /// One of the owner's own playlists, to change
+    fn editable(&self, uri: &str) -> Result<Playlist> {
+        let p = self.playlist_now(uri).ok_or_else(|| anyhow!("no playlist {uri}"))?;
+        if !p.editable {
+            anyhow::bail!("{} isn't yours to change", p.name);
+        }
+        Ok(p)
+    }
+
     fn liked_playlist(&self) -> Playlist {
+        let tracks = self.liked_now();
         Playlist {
             uri: LIKED_SONGS.into(),
             name: "Liked Songs".into(),
             owner: self.user.name.clone(),
             description: String::new(),
             art: Art::None,
-            track_count: self.liked.len() as u32,
-            tracks: self.liked.clone(),
+            track_count: tracks.len() as u32,
+            tracks,
+            editable: false,
         }
     }
 }
@@ -298,7 +356,7 @@ impl Source for Fixture {
     }
 
     fn playlists(&self) -> Result<Vec<Playlist>> {
-        Ok(self.playlists.iter().map(|p| Playlist { tracks: Vec::new(), ..p.clone() }).collect())
+        Ok(self.playlists.iter().filter_map(|p| self.playlist_now(&p.uri)).map(|p| Playlist { tracks: Vec::new(), ..p }).collect())
     }
 
     fn saved_albums(&self) -> Result<Vec<Album>> {
@@ -317,7 +375,7 @@ impl Source for Fixture {
         if uri == LIKED_SONGS {
             return Ok(self.liked_playlist());
         }
-        self.playlists.iter().chain(&self.mixes).find(|p| p.uri == uri).cloned().ok_or_else(|| anyhow!("no playlist {uri}"))
+        self.playlist_now(uri).ok_or_else(|| anyhow!("no playlist {uri}"))
     }
 
     fn album(&self, uri: &str) -> Result<Album> {
@@ -342,6 +400,45 @@ impl Source for Fixture {
 
     fn made_for_you(&self) -> Result<Vec<Playlist>> {
         Ok(self.mixes.iter().map(|p| Playlist { tracks: Vec::new(), ..p.clone() }).collect())
+    }
+
+    fn save_tracks(&self, tracks: &[Track]) -> Result<()> {
+        self.write()?;
+        let mut liked = self.liked_now();
+        liked.retain(|t| !tracks.iter().any(|n| n.uri == t.uri));
+        let mut fresh: Vec<Track> = Vec::new();
+        for t in tracks {
+            if !fresh.iter().any(|f| f.uri == t.uri) {
+                fresh.push(t.clone());
+            }
+        }
+        fresh.extend(liked);
+        self.edits().liked = Some(fresh);
+        Ok(())
+    }
+
+    fn remove_saved_tracks(&self, uris: &[String]) -> Result<()> {
+        self.write()?;
+        let mut liked = self.liked_now();
+        liked.retain(|t| !uris.contains(&t.uri));
+        self.edits().liked = Some(liked);
+        Ok(())
+    }
+
+    fn add_to_playlist(&self, playlist: &str, tracks: &[Track]) -> Result<()> {
+        let mut p = self.editable(playlist)?;
+        self.write()?;
+        p.tracks.extend(tracks.iter().cloned());
+        self.edits().playlists.insert(playlist.to_string(), p.tracks);
+        Ok(())
+    }
+
+    fn remove_from_playlist(&self, playlist: &str, rows: &[PlaylistRow]) -> Result<()> {
+        let mut p = self.editable(playlist)?;
+        self.write()?;
+        PlaylistRow::remove_from(rows, &mut p.tracks)?;
+        self.edits().playlists.insert(playlist.to_string(), p.tracks);
+        Ok(())
     }
 
     fn search(&self, query: &str) -> Result<SearchResults> {
@@ -371,7 +468,8 @@ impl Source for Fixture {
                 .iter()
                 .filter(|p| hit(&p.name))
                 .take(12)
-                .map(|p| Playlist { tracks: Vec::new(), ..p.clone() })
+                .filter_map(|p| self.playlist_now(&p.uri))
+                .map(|p| Playlist { tracks: Vec::new(), ..p })
                 .collect(),
         })
     }
@@ -580,6 +678,48 @@ mod tests {
         assert!(results.artists.iter().any(|a| a.name == name));
         assert!(f.search("   ").unwrap().is_empty());
         assert!(f.album("spotify:album:nope").is_err());
+    }
+
+    #[test]
+    fn writes_change_this_runs_library_only() {
+        let f = Fixture::generate(1);
+        let liked = f.playlist(LIKED_SONGS).unwrap().tracks;
+        let song = f.albums[0].tracks[0].clone();
+        let already = liked[3].clone();
+        f.save_tracks(&[song.clone(), already.clone()]).unwrap();
+        let now = f.playlist(LIKED_SONGS).unwrap().tracks;
+        assert_eq!(now.len(), liked.len() + 1 - liked.iter().any(|t| t.uri == song.uri) as usize);
+        assert_eq!((now[0].uri.as_str(), now[1].uri.as_str()), (song.uri.as_str(), already.uri.as_str()), "newest first, a song liked again moves up");
+        assert!(f.liked_uris().unwrap().contains(&song.uri));
+        f.remove_saved_tracks(std::slice::from_ref(&song.uri)).unwrap();
+        assert!(!f.liked_uris().unwrap().contains(&song.uri));
+        assert_eq!(f.liked_preview(5).unwrap().0, f.playlist(LIKED_SONGS).unwrap().tracks.len());
+
+        let mine = f.playlists().unwrap().into_iter().find(|p| p.editable).unwrap();
+        let before = f.playlist(&mine.uri).unwrap();
+        f.add_to_playlist(&mine.uri, &[song.clone(), song.clone()]).unwrap();
+        let after = f.playlist(&mine.uri).unwrap();
+        assert_eq!(after.tracks.len(), before.tracks.len() + 2);
+        assert_eq!(after.tracks.last().unwrap().uri, song.uri, "added at the end");
+        let summary = f.playlists().unwrap().into_iter().find(|p| p.uri == mine.uri).unwrap();
+        assert_eq!(summary.track_count, after.track_count, "the library list counts them too");
+        let rows = PlaylistRow::of(&after.tracks, &[0, after.tracks.len() - 1]);
+        f.remove_from_playlist(&mine.uri, &rows).unwrap();
+        let back = f.playlist(&mine.uri).unwrap();
+        assert_eq!(back.tracks.len(), before.tracks.len());
+        assert_eq!(back.tracks[0].uri, before.tracks[1].uri);
+        assert_eq!(back.tracks.last().unwrap().uri, song.uri, "one copy of the song stays");
+
+        // Someone else's playlist, or a failing network, changes nothing
+        let theirs = f.playlists().unwrap().into_iter().find(|p| !p.editable).unwrap();
+        assert!(f.add_to_playlist(&theirs.uri, std::slice::from_ref(&song)).is_err());
+        FAIL_WRITES.store(true, Ordering::Relaxed);
+        let failed = f.save_tracks(std::slice::from_ref(&song));
+        FAIL_WRITES.store(false, Ordering::Relaxed);
+        assert!(failed.is_err());
+        assert!(!f.liked_uris().unwrap().contains(&song.uri));
+        // Another run starts from the generated library again
+        assert_eq!(Fixture::generate(1).playlist(&mine.uri).unwrap().tracks.len(), before.tracks.len());
     }
 
     #[test]

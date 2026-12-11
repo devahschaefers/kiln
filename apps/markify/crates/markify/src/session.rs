@@ -410,17 +410,22 @@ impl Source for LiveSource {
         self.live.get()?.made_for_you()
     }
     fn liked_preview(&self, limit: usize) -> anyhow::Result<(usize, Vec<Track>)> {
-        let live = self.live.get()?;
-        let mut items: Vec<_> = live
-            .spclient()
-            .collection(markify_core::api::collection::SET_COLLECTION)?
-            .into_iter()
-            .filter(|i| i.uri.starts_with("spotify:track:") || i.uri.starts_with("spotify:local:"))
-            .collect();
-        items.sort_by_key(|i| std::cmp::Reverse(i.added_at));
-        let count = items.len();
-        let uris: Vec<String> = items.into_iter().take(limit).map(|i| i.uri).collect();
-        Ok((count, live.metadata().tracks(&uris)?))
+        self.live.get()?.liked_preview(limit)
+    }
+    fn liked_uris(&self) -> anyhow::Result<std::collections::HashSet<String>> {
+        self.live.get()?.liked_uris()
+    }
+    fn save_tracks(&self, tracks: &[Track]) -> anyhow::Result<()> {
+        self.live.get()?.save_tracks(tracks)
+    }
+    fn remove_saved_tracks(&self, uris: &[String]) -> anyhow::Result<()> {
+        self.live.get()?.remove_saved_tracks(uris)
+    }
+    fn add_to_playlist(&self, playlist: &str, tracks: &[Track]) -> anyhow::Result<()> {
+        self.live.get()?.add_to_playlist(playlist, tracks)
+    }
+    fn remove_from_playlist(&self, playlist: &str, rows: &[markify_core::source::PlaylistRow]) -> anyhow::Result<()> {
+        self.live.get()?.remove_from_playlist(playlist, rows)
     }
 }
 
@@ -843,6 +848,25 @@ impl Source for Staged {
             return Ok((n, all.into_iter().take(limit).collect()));
         }
         self.inner.liked_preview(limit)
+    }
+    fn liked_uris(&self) -> anyhow::Result<std::collections::HashSet<String>> {
+        self.stage()?;
+        if self.empty {
+            return Ok(Default::default());
+        }
+        self.inner.liked_uris()
+    }
+    fn save_tracks(&self, tracks: &[Track]) -> anyhow::Result<()> {
+        self.inner.save_tracks(tracks)
+    }
+    fn remove_saved_tracks(&self, uris: &[String]) -> anyhow::Result<()> {
+        self.inner.remove_saved_tracks(uris)
+    }
+    fn add_to_playlist(&self, playlist: &str, tracks: &[Track]) -> anyhow::Result<()> {
+        self.inner.add_to_playlist(playlist, tracks)
+    }
+    fn remove_from_playlist(&self, playlist: &str, rows: &[markify_core::source::PlaylistRow]) -> anyhow::Result<()> {
+        self.inner.remove_from_playlist(playlist, rows)
     }
 }
 

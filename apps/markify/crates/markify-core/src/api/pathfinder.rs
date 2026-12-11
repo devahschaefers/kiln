@@ -497,6 +497,7 @@ pub fn parse_playlist(p: &Value) -> Option<Playlist> {
         art: image,
         track_count: p["content"]["totalCount"].as_u64().unwrap_or(0) as u32,
         tracks: Vec::new(),
+        editable: false,
     })
 }
 

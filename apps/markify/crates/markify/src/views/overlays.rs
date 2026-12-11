@@ -169,6 +169,41 @@ impl MarkifyApp {
                         .children(hint.map(key_hint)),
                     )
                 }
+                // Opens in the menu's place (the menu stays open)
+                MenuEntry::Submenu(label, _) => panel.child(
+                    popover_item(
+                        ("ctx", i),
+                        on,
+                        Box::new(cx.listener(move |this, _, _, cx| {
+                            if let Some(menu) = this.context_menu.as_mut() {
+                                menu.open(i);
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .when(on, |d| d.bg(c(HOVER_STRONG)))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.menu_hovered(i, *hovered, cx)))
+                    .child(div().flex_1().child(label.clone()))
+                    .child(svg().path("icons/chevron-right.svg").flex_none().size(px(13.)).text_color(c(QUIET))),
+                ),
+                // A submenu's head: its name, and the way back
+                MenuEntry::Back(label) => panel.child(
+                    popover_item(
+                        ("ctx", i),
+                        on,
+                        Box::new(cx.listener(move |this, _, _, cx| {
+                            if let Some(menu) = this.context_menu.as_mut() {
+                                menu.back();
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .when(on, |d| d.bg(c(HOVER_STRONG)))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.menu_hovered(i, *hovered, cx)))
+                    .text_color(c(META))
+                    .child(svg().path("icons/chevron-left.svg").flex_none().size(px(13.)).text_color(c(QUIET)).mr(px(4.)))
+                    .child(div().flex_1().child(label.clone())),
+                ),
                 MenuEntry::Choice(label, chosen, action) => {
                     let action = action.clone();
                     panel.child(

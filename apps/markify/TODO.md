@@ -19,7 +19,9 @@ Features and ideas. Milestones live in PLAN.md.
 
 ## From design review round 1 (still open)
 
-- Like / unlike the playing song from the bar (⌘S), "Save to Liked Songs", "Add to playlist ▸" and "Remove from this playlist" in row menus, Follow / Following and Save / Saved on headers. These change the owner's library, so they need a write API in `Source` (core) and can't be exercised in tests (AGENTS.md). Read-only for now.
+- ~~Like / unlike the playing song from the bar (⌘S), "Save to Liked Songs", "Add to playlist ▸" and "Remove from this playlist" in row menus.~~ Done on branch `markify-library-writes` (621784e core, 4e470d4 UI; reports/2026-12-10-library-writes.md): the bar's heart, ⌘S, ⌘K, and the row, queue and bar menus, for one song or a selection. Tested on the fixture only; the first real use is a check (ISSUES.md).
+- Follow / Following and Save / Saved on headers (playlists, albums, artists). The write path is there now (`Source` in core); these need their own endpoints (collection sets `artist`, `album`, and the rootlist for playlists).
+- Adding a song a playlist already has: ask, as Spotify does ("Already added. Add anyway?"). Today it adds a second copy.
 - ~~Library: a sort (Recently added, Recently played, A–Z, Artist), a list/grid toggle, and a local filter on `/` (P1-11).~~ Done (sort per tab, grid/list, `/` filter).
 - ~~Dragging a multi-selection: a stacked ghost of up to three covers with a count badge (P0-5); it drags the right songs already, with a text label.~~ Done: a stack of up to three covers, the count on its corner, "First song and n more".
 - ~~⌘K with nothing typed: open on context ("Play next: <selected thing>"), then recent destinations, then commands (P2-6).~~ Done (selection or page, then Recent, then commands).

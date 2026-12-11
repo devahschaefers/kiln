@@ -17,7 +17,12 @@
 //!   front / back), `lyrics`, `lyrics-scroll:<end|top|points>`, `nowplaying[:<album>]` / `nowplaying-ambient` / `nowplaying-menu`
 //!   (the full-window Now Playing view, playing if nothing does), `palette[:<query>]`, `menu:<n>` (a row's
 //!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `devices` (the bar's device picker), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `zoom:<factor>`, `keys:<keystrokes>` (space-separated, through
-//!   the real key dispatcher), `recents:seed` (both search pages' Recent
+//!   the real key dispatcher), `like` (⌘S: the playing song into Liked
+//!   Songs or out), `likerow:<n>` (row n's song, the same), `addto:<i>`
+//!   (the picked rows, else row 0, to the owner's i-th playlist),
+//!   `removerow:<n>` (row n out of the playlist on screen), `submenu` (the
+//!   open menu's "Add to playlist"), `fail-writes` (every later write fails
+//!   as if offline; fixture runs), `recents:seed` (both search pages' Recent
 //!   filled from the library), `pointer:<x>/<y>` (the mouse rests there, in
 //!   points, for hover), `wait:<ms>`, `scrollbench[:<pt per frame>]`
 //!   (scroll the page down and back, timing each frame: see
@@ -319,6 +324,31 @@ impl DevApp for MarkifyApp {
                 Ok(i) => self.row_place(i, Placement::Next, cx),
                 Err(_) => self.show_toast(if arg.is_empty() { "Added to queue".into() } else { arg.to_string() }, false, cx),
             },
+            "like" => self.toggle_like_playing(cx),
+            "likerow" => {
+                if let Some((_, tracks)) = self.page_tracks() {
+                    if let Some(t) = tracks.get(n).cloned() {
+                        let like = !self.is_liked(&t.uri);
+                        self.set_liked(vec![t], like, cx);
+                    }
+                }
+            }
+            "addto" => {
+                let picked = if self.sel.is_empty() { self.page_tracks().and_then(|(_, t)| t.into_iter().next()).into_iter().collect() } else { self.selected_tracks() };
+                if let Some(p) = self.playlist_targets().get(n).cloned() {
+                    self.add_to_playlist(p, picked, cx);
+                }
+            }
+            "removerow" => self.remove_from_playlist(vec![n], cx),
+            "submenu" => {
+                if let Some(menu) = self.context_menu.as_mut() {
+                    if let Some(i) = menu.entries.iter().position(|e| matches!(e, crate::interact::MenuEntry::Submenu(..))) {
+                        menu.open(i);
+                    }
+                }
+                cx.notify();
+            }
+            "fail-writes" => markify_core::fixture::FAIL_WRITES.store(true, std::sync::atomic::Ordering::Relaxed),
             "shuffle" => self.send(Command::Shuffle(true)),
             "queue" => {
                 self.queue_open = true;

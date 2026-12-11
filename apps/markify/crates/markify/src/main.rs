@@ -13,6 +13,7 @@
 mod app;
 mod art;
 mod dev;
+mod edits;
 mod elsewhere;
 mod frame_stats;
 mod interact;
