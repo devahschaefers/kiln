@@ -76,6 +76,13 @@ impl FolioApp {
 
     /// Turn the view a quarter turn right (`by` 1) or left (-1)
     pub fn rotate(&mut self, by: i8, cx: &mut Context<Self>) {
+        if self.viewer.as_ref().is_none_or(|v| !v.opened) {
+            return;
+        }
+        // Marking up works on upright pages
+        if self.markup.on {
+            self.markup_off(cx);
+        }
         let Some(v) = self.viewer.as_mut().filter(|v| v.opened) else { return };
         let rot = (v.layout.rotation() as i8 + by).rem_euclid(4) as u8;
         let spread = v.layout.spread();
@@ -117,6 +124,10 @@ impl FolioApp {
             self.focus.focus(window, cx);
             cx.notify();
             return;
+        }
+        if self.viewer.as_ref().is_some_and(|v| v.opened) && self.markup.on {
+            self.end_text(window, cx);
+            self.markup_off(cx);
         }
         let Some(v) = self.viewer.as_mut().filter(|v| v.opened) else { return };
         let was_full = window.is_fullscreen();

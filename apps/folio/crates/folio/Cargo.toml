@@ -17,7 +17,9 @@ libc.workspace = true
 env_logger = "0.11"
 futures = "0.3"
 # GPUI's RenderImage frames are image 0.25 buffers (BGRA bytes, as pdfium renders them)
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+lyon_tessellation = "1"
+serde_json = "1"
 
 [features]
 # render.sh builds every app with this; Folio's screenshots are X grabs, so it adds nothing

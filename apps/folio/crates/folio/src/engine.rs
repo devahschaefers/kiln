@@ -2,8 +2,9 @@
 //! document open, how many requests each has in flight, and keeping them alive (a worker that
 //! dies is replaced and reopens the document; one that hangs is killed by the watchdog).
 
+use folio_engine::markup::Stamp;
 use folio_engine::{DocId, Event, Pool, PoolConfig, ReqId, RenderSpec, Sink, ToWorker};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,9 @@ pub struct Engine {
     pub doc: Option<(DocId, PathBuf)>,
     deaths: VecDeque<Instant>,
     pub respawns: u32,
+    /// The reader's edits every worker draws, by page (sent again to a worker that replaces one)
+    markup: BTreeMap<u32, Vec<Stamp>>,
+    next_save: u64,
 }
 
 pub fn worker_count() -> usize {
@@ -51,6 +55,8 @@ impl Engine {
             doc: None,
             deaths: VecDeque::new(),
             respawns: 0,
+            markup: BTreeMap::new(),
+            next_save: 1,
         };
         let Some(lib) = folio_engine::find_pdfium() else {
             e.error = Some("Folio's PDF engine (libpdfium) is missing. Run script/fetch-pdfium, or set FOLIO_PDFIUM.".into());
@@ -92,6 +98,7 @@ impl Engine {
         if let Some((old, _)) = self.doc.take() {
             self.broadcast(&ToWorker::Close { doc: old });
         }
+        self.markup.clear();
         for w in &mut self.workers {
             w.opened = None;
         }
@@ -225,6 +232,39 @@ impl Engine {
         self.respawns += 1;
         if let Some((doc, path)) = self.doc.clone() {
             pool.send(worker, &ToWorker::Open { doc, path });
+            for (&page, stamps) in &self.markup {
+                pool.send(worker, &ToWorker::Markup { doc, page, stamps: Some(stamps.clone()) });
+            }
+        }
+    }
+
+    /// Every worker draws `stamps` on `page` in place of the file's own edits there (renders
+    /// sent after this show them)
+    pub fn set_markup(&mut self, page: u32, stamps: Vec<Stamp>) {
+        let Some((doc, _)) = self.doc.clone() else { return };
+        self.broadcast(&ToWorker::Markup { doc, page, stamps: Some(stamps.clone()) });
+        self.markup.insert(page, stamps);
+    }
+
+    /// Ask for the Folio edits the file has on `page` (answered by `Event::Lifted`)
+    pub fn lift(&mut self, page: u32) -> bool {
+        let Some((doc, _)) = self.doc.clone() else { return false };
+        let Some(w) = self.any_open_worker() else { return false };
+        self.send(w, &ToWorker::Lift { doc, page })
+    }
+
+    /// Write `src` with `pages`' edits to `out` (answered by `Event::Saved` with the id)
+    pub fn save(&mut self, src: PathBuf, out: PathBuf, pages: Vec<(u32, Vec<Stamp>)>) -> Option<u64> {
+        let w = self.any_open_worker().or_else(|| (0..self.workers.len()).find(|&i| self.workers[i].ready))?;
+        let id = self.next_save;
+        self.next_save += 1;
+        self.send(w, &ToWorker::Save { id, src, out, pages }).then_some(id)
+    }
+
+    /// The document is now at `path` (saved there): a worker that replaces one opens it there
+    pub fn moved(&mut self, path: &Path) {
+        if let Some((_, p)) = self.doc.as_mut() {
+            *p = path.to_path_buf();
         }
     }
 

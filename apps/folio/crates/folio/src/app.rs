@@ -46,7 +46,13 @@ actions!(
     folio,
     [
         Open,
+        Save,
+        SaveAs,
         SaveCopy,
+        ToggleMarkup,
+        Undo,
+        Redo,
+        DeleteEdit,
         CopyPageImage,
         FocusNextControl,
         FocusPrevControl,
@@ -125,7 +131,14 @@ fn bindings() -> Vec<KeyBinding> {
     let d = Some(DOC_KEYS);
     vec![
         binding("secondary-o", Open, None),
-        binding("secondary-shift-s", SaveCopy, k),
+        binding("secondary-s", Save, k),
+        binding("secondary-shift-s", SaveAs, k),
+        binding("secondary-shift-a", ToggleMarkup, k),
+        // Marking up: never while a text field (a text box being typed in) has the keyboard
+        binding("secondary-z", Undo, d),
+        binding("secondary-shift-z", Redo, d),
+        binding("backspace", DeleteEdit, d),
+        binding("delete", DeleteEdit, d),
         binding("secondary-shift-c", CopyPageImage, d),
         binding("tab", FocusNextControl, None),
         binding("shift-tab", FocusPrevControl, None),
@@ -266,11 +279,15 @@ pub fn menus(recent: &[String]) -> Vec<Menu> {
             MenuItem::action("Open…", Open),
             MenuItem::submenu(Menu::new("Open Recent").items(open_recent)),
             MenuItem::separator(),
-            MenuItem::action("Save a Copy…", SaveCopy),
+            MenuItem::action("Save", Save),
+            MenuItem::action("Save As…", SaveAs),
             MenuItem::separator(),
             MenuItem::action("Close", CloseDocument),
         ]),
         Menu::new("Edit").items(vec![
+            MenuItem::action("Undo", Undo),
+            MenuItem::action("Redo", Redo),
+            MenuItem::separator(),
             MenuItem::action("Copy", Copy),
             MenuItem::action("Copy Page as Image", CopyPageImage),
             MenuItem::action("Select All", SelectAll),
@@ -280,6 +297,8 @@ pub fn menus(recent: &[String]) -> Vec<Menu> {
             MenuItem::action("Find Previous", FindPrevious),
             MenuItem::separator(),
             MenuItem::action("Ask", AskAI),
+            MenuItem::separator(),
+            MenuItem::action("Markup", ToggleMarkup),
         ]),
         Menu::new("View").items(vec![
             MenuItem::action("Actual Size", ActualSize),
@@ -366,6 +385,8 @@ pub struct FolioApp {
     wake: Option<(Instant, Task<()>)>,
     pub dev: crate::dev::Dev,
     pub sidebar: Sidebar,
+    /// Marking up: the toggle, the tools, the edits and saving them
+    pub markup: crate::markup::MarkupUi,
     /// What Folio remembers between runs, written on its own thread: nothing here waits on it
     pub(crate) store: StoreThread,
     /// Settings changed before the store answered (it can wait out another process's lock):
@@ -555,6 +576,21 @@ impl FolioApp {
                 break;
             }
         }));
+        // Closing the window (Folio quits with it) asks first if there are edits
+        {
+            let me = cx.entity().downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                me.update(cx, |this, cx| {
+                    if this.has_edits(cx) || this.markup.saving.is_some() {
+                        this.guard(crate::saving::Then::Quit, cx);
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .unwrap_or(true)
+            });
+        }
         let subs = {
             let mut subs = subs;
             subs.push(cx.on_app_quit(|this, _| {
@@ -594,6 +630,7 @@ impl FolioApp {
             wake: None,
             dev: crate::dev::Dev::from_env(),
             sidebar: Sidebar::default(),
+            markup: Default::default(),
             store,
             early_settings: Some(HashMap::new()),
             open_id: 0,
@@ -619,6 +656,9 @@ impl FolioApp {
             win_bounds: None,
             _subs: subs,
         };
+        if let Some(p) = app.viewer.as_ref().map(|v| v.path.clone()) {
+            app.markup.reset(Some(&p));
+        }
         if app.viewer.is_none() {
             // Started without a file: every open measured is a hand-off or a later open
             app.dev.launches = 1;
@@ -637,6 +677,19 @@ impl FolioApp {
     fn on_events(&mut self, batch: Vec<Event>, cx: &mut Context<Self>) {
         for ev in batch {
             self.engine.on_event(&ev);
+            match ev {
+                Event::Lifted { doc, page, items, .. } => {
+                    if self.viewer.as_ref().is_some_and(|v| v.doc == doc) {
+                        self.on_lifted(page, items);
+                    }
+                    continue;
+                }
+                Event::Saved { id, result, .. } => {
+                    self.on_saved(id, result, cx);
+                    continue;
+                }
+                _ => {}
+            }
             if let Some(v) = self.viewer.as_mut() {
                 v.on_event(ev, &mut self.engine);
             }
@@ -723,6 +776,7 @@ impl FolioApp {
             }
             Reply::Chats { id, hits } => return self.on_chats(id, hits, cx),
             Reply::Chat { id, chat } => return self.on_chat(id, chat, cx),
+            Reply::Signatures(list) => return self.on_signatures(list, cx),
             Reply::Recents(list) => {
                 // File ▸ Open Recent follows the list
                 let here: Vec<&Recent> = list.iter().filter(|(_, here)| *here).map(|(r, _)| r).collect();
@@ -761,7 +815,7 @@ impl FolioApp {
 
     /// A document is opening: ask the store for its entry (the answer puts the reader back where
     /// they were and shows its bookmarks)
-    fn remember_open(&mut self) {
+    pub(crate) fn remember_open(&mut self) {
         self.doc_key = None;
         self.saved = None;
         self.thumb_saved = false;
@@ -959,7 +1013,12 @@ impl FolioApp {
         self.arm(cx);
     }
 
+    /// Open `path` (asking first about unsaved edits to the document open now)
     pub fn open_path(&mut self, path: PathBuf, t0: Instant, _window: &mut Window, cx: &mut Context<Self>) {
+        self.guard(crate::saving::Then::Open(path, t0), cx);
+    }
+
+    pub fn open_path_now(&mut self, path: PathBuf, t0: Instant, cx: &mut Context<Self>) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         // Ask's thread was about the document left (the same one opened again keeps it)
         if self.viewer.as_ref().is_none_or(|v| v.path != path) {
@@ -979,6 +1038,7 @@ impl FolioApp {
         self.text = Default::default();
         self.find = None;
         let doc = self.engine.open(&path);
+        self.markup.reset(Some(&path));
         let mut v = Viewer::new(doc, path, t0);
         v.night = self.night;
         self.viewer = Some(v);
@@ -987,7 +1047,13 @@ impl FolioApp {
         cx.notify();
     }
 
+    /// Close the document (asking first about unsaved edits)
     pub fn close_document(&mut self, cx: &mut Context<Self>) {
+        self.guard(crate::saving::Then::Close, cx);
+    }
+
+    pub fn close_document_now(&mut self, cx: &mut Context<Self>) {
+        self.markup.reset(None);
         self.ask_leave_document(cx);
         self.save_place();
         self.save_thumb(true);
@@ -1339,14 +1405,16 @@ impl FolioApp {
         // left the title 43 pt short with Ask open and none)
         let ask_shown = self.ai_provider().is_some() || self.ai.panel.open;
         let ask_w = if ask_shown { 43. } else { 0. };
-        let full_right = 400. + ask_w;
+        // (with Markup's button: 34)
+        let full_right = 434. + ask_w;
         let compact = win_w < left_w + full_right + 150.;
-        let right_w = if compact { 263. + ask_w } else { full_right };
+        let right_w = if compact { 297. + ask_w } else { full_right };
         let room = win_w - left_w - right_w;
         // Padding that moves the title's middle to the window's, as far as room allows: a
         // long title gives up the centring before it's cut short (its width estimated from its
         // length; 13 px text runs about 7 px a character)
-        let shown = self.viewer.as_ref().map_or(0, |v| v.doc_title.as_ref().unwrap_or(&v.title).chars().count());
+        let edited = self.has_edits(cx);
+        let shown = self.viewer.as_ref().map_or(0, |v| v.doc_title.as_ref().unwrap_or(&v.title).chars().count()) + if edited { 9 } else { 0 };
         let title_w = (shown as f32 * 7.).min(TITLE_W) + 16.;
         let pad = (right_w - left_w).max(0.).min((room - title_w).max(0.));
         let traffic = if cfg!(target_os = "macos") { 78. } else { 12. };
@@ -1423,7 +1491,11 @@ impl FolioApp {
                         .child(v.doc_title.clone().unwrap_or_else(|| v.title.clone()))
                         // The name on disk, under the document's own title
                         .when(v.doc_title.is_some(), |d| d.tooltip(kiln_ui::tooltip(v.title.clone()))),
-                ),
+                )
+                // Unsaved edits, said quietly
+                .when(edited, |d| {
+                    d.child(div().id("doc-edited").flex_none().ml(zpx(6.)).text_size(zpx(13.)).text_color(theme::ink_subtle()).child("\u{2014} Edited"))
+                }),
         );
         if !v.opened {
             return bar;
@@ -1555,6 +1627,13 @@ impl FolioApp {
                             cx.notify();
                         })),
                 )
+                .child({
+                    let blocked = !self.markup.on && self.markup_blocked().is_some();
+                    toggle("markup", "icons/folio/square-pen.svg", self.markup.on)
+                        .when(blocked, |b| b.opacity(0.45))
+                        .tooltip(kiln_ui::tooltip(tip("Markup", "⇧⌘A", "Ctrl+Shift+A")))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_markup(window, cx)))
+                })
                 // Ask AI shows here once it's set up (hidden unless wanted), and while its panel is
                 // open: a connect card that steps aside for the sidebar in a narrow window comes
                 // back from here (VERIFY-CLEAN4 N-6)
@@ -1839,6 +1918,10 @@ impl FolioApp {
             hl: self.highlights(),
         };
         let pill = self.ask_pill(cx);
+        // Markup's: what moves under the pointer, and edits a page's picture doesn't show yet
+        let overlay = self.markup_overlay();
+        let markup_canvas = (!overlay.inks.is_empty() || overlay.selected.is_some() || overlay.hover.is_some())
+            .then(|| canvas(|_, _, _| {}, move |bounds, _, window, _| crate::markup::paint_overlay(bounds, &overlay, window)).absolute().inset_0());
         let fades = fade_layers(&draws);
         if !fades.is_empty() {
             window.request_animation_frame();
@@ -1881,6 +1964,12 @@ impl FolioApp {
             .on_pinch(cx.listener(Self::on_pinch))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 this.wake_present_chrome(cx);
+                if ev.pressed_button.is_none() {
+                    let (x, y) = this.in_pages(ev.position);
+                    if this.markup_hover(x, y) {
+                        cx.notify();
+                    }
+                }
                 this.on_pages_move(ev, cx)
             }))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -1901,8 +1990,12 @@ impl FolioApp {
                         this.step_page(if ev.modifiers.shift { -1 } else { 1 }, cx);
                         return;
                     }
-                    if this.press_link.is_none() {
+                    if this.press_link.is_none() || this.markup.on {
                         let (x, y) = this.in_pages(ev.position);
+                        if this.markup_press(x, y, window, cx) {
+                            this.press_link = None;
+                            return;
+                        }
                         this.text_press(x, y, ev.click_count, ev.modifiers.shift, cx);
                         // The pages take the keyboard (⌘C, shift-arrows) from the find bar
                         this.focus.focus(window, cx);
@@ -1930,9 +2023,13 @@ impl FolioApp {
             )
             .when(self.text.over_text || self.text.drag.is_some(), |d| d.cursor(CursorStyle::IBeam))
             .when(self.hover_link.as_ref().is_some_and(|(_, l)| link_opens(l)) && self.text.drag.is_none(), |d| d.cursor_pointer())
+            .when_some(self.markup_cursor(), |d, c| d.cursor(c))
             .child(canvas)
             .children(fades)
             .child(marks_canvas)
+            .children(markup_canvas)
+            .children(self.text_editor_el(cx))
+            .children(self.style_popover_el(cx))
             .children(pill);
         // Where the link under the pointer goes
         if let Some((_, link)) = &self.hover_link {
@@ -2144,6 +2241,9 @@ impl FolioApp {
         }
         if let Some(chrome) = self.present_chrome(cx) {
             area = area.child(chrome);
+        }
+        if let Some(strip) = self.markup_strip_el(cx) {
+            area = area.child(strip);
         }
         area.into_any_element()
     }
@@ -2400,6 +2500,7 @@ impl Render for FolioApp {
         let now = Instant::now();
         // The window's title (task bars, window switchers): the document's, else its file's
         let title: SharedString = self.viewer.as_ref().map_or("Folio".into(), |v| v.doc_title.clone().unwrap_or_else(|| v.title.clone()));
+        let title: SharedString = if self.viewer.is_some() && self.has_edits(cx) { format!("{title} \u{2014} Edited").into() } else { title };
         if title != self.win_title {
             window.set_window_title(&title);
             self.win_title = title;
@@ -2446,12 +2547,21 @@ impl Render for FolioApp {
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.prompt_open(window, cx)))
             .on_action(cx.listener(|this, _: &CloseDocument, _, cx| this.close_document(cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(None, window, cx)))
+            .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save_as(None, window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleMarkup, window, cx| this.toggle_markup(window, cx)))
+            .on_action(cx.listener(|this, _: &Undo, window, cx| this.markup_undo(false, window, cx)))
+            .on_action(cx.listener(|this, _: &Redo, window, cx| this.markup_undo(true, window, cx)))
+            .on_action(cx.listener(|this, _: &DeleteEdit, window, cx| {
+                if this.markup.on {
+                    this.markup_delete(window, cx);
+                }
+            }))
+            // The menu bar's Quit (⌘Q) asks about unsaved edits too
+            .on_action(cx.listener(|this, _: &kiln_ui::shell::Quit, _, cx| this.guard(crate::saving::Then::Quit, cx)))
             .on_action(|_: &MinimizeWindow, window: &mut Window, _: &mut App| window.minimize_window())
             .on_action(|_: &ZoomWindow, window: &mut Window, _: &mut App| window.zoom_window())
-            .on_action(cx.listener(|this, _: &QuitFolio, _, cx| {
-                this.engine.shutdown();
-                cx.quit()
-            }))
+            .on_action(cx.listener(|this, _: &QuitFolio, _, cx| this.guard(crate::saving::Then::Quit, cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 this.with_viewer(cx, |v| v.zoom_step(true));
                 this.show_zoom(cx);
@@ -2553,7 +2663,8 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 // The nearest thing first: the menu, Settings, Go to Page, the find bar, an
                 // answer coming in, the Ask panel when it has the keyboard, the selection
-                if this.ai.model_menu.take().is_some() {
+                if this.markup_dismiss(window, cx) {
+                } else if this.ai.model_menu.take().is_some() {
                     this.model_menu_dismissed(window, cx);
                 } else if this.text.menu.take().is_some() || this.view_menu.take().is_some() || this.file_menu.take().is_some() {
                 } else if this.presenting() {
@@ -2594,7 +2705,16 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &ExtendRight, _, cx| this.extend_selection(folio_core::select::Step::Right, cx)))
             .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.extend_selection(folio_core::select::Step::Up, cx)))
             .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.extend_selection(folio_core::select::Step::Down, cx)))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if this.markup.drag.is_some() {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.markup_release(window, cx);
+                    } else {
+                        let (x, y) = this.in_pages(ev.position);
+                        this.markup_drag_move(x, y, cx);
+                    }
+                    return;
+                }
                 if this.text.drag.is_some() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.text_release(cx);
@@ -2632,7 +2752,8 @@ impl Render for FolioApp {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
+                    this.markup_release(window, cx);
                     this.text_release(cx);
                     this.end_ask_drag(cx);
                     if this.sidebar.drag.is_some() {
@@ -2674,6 +2795,8 @@ impl Render for FolioApp {
             .children(self.file_menu_el(px(f32::from(window.viewport_size().height) - 16.), cx))
             .children(self.model_menu_el(cx))
             .children(self.settings_sheet(cx))
+            .children(self.sign_sheet_el(cx))
+            .children(self.ask_sheet_el(cx))
             .children(self.plan_welcome(cx));
         root
     }

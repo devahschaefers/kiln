@@ -87,6 +87,20 @@
 //! - `paged[:off]`          one page at a time (or the continuous column); `spread:single|two|cover`;
 //!   `rotate[:left]` a quarter turn; `turn[:<n>]` n pages (or spreads) on; `present` presentation
 //!   on or off; `viewmenu` open the View menu
+//! - Marking up (docs/EDITING.md): `markup` the toggle (as ⇧⌘A); `tool:select|text|sign`;
+//!   `mclick:<page>:<fx>:<fy>` a click on the pages with Markup on, at that fraction of the
+//!   page (page from 1); `mdrag:<page>:<fx0>:<fy0>:<fx1>:<fy1>` a drag there;
+//!   `textbox:<page>:<fx>:<fy>:<text>` a text box typed there (`|` is a new line);
+//!   `mtype:<text>` the box being typed in holds that; `endtext`; `mselect:<page>:<i>` select
+//!   the page's ith edit; `style:<size>[:<colour index>]` the popover's choices; `undo`, `redo`,
+//!   `delete`; `liftwait` wait for the file's own edits on the pages in view
+//! - Signatures: `signsheet[:draw|type|image]` New Signature…; `sigtyped:<name>`,
+//!   `sigdrawn`, `sigimage:<file>` make one (as the sheet's Add Signature: kept and armed);
+//!   `signmenu` the picker; `sigpick:<i>` arm the ith saved one; `place:<page>:<fx>:<fy>` put the
+//!   armed one there
+//! - Saving: `save` (⌘S), `saveas:<file>` (Save As…'s answer), `savewait[:<s>]` wait for it;
+//!   `close` and `quitask` ask about unsaved edits as ⌘W and ⌘Q do; `answer:save|dontsave|cancel|
+//!   anyway|saveas` the question's buttons; `edits` write Markup's state (`kind: "edits"`)
 //! - `quit`                 quit
 //!
 //! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp
@@ -926,6 +940,151 @@ impl FolioApp {
                         }
                     }),
                     "fields" => this.update(cx, |this, cx| bench_line(this.fields_line(cx))),
+                    "markup" => this.update_in(cx, |this, window, cx| this.toggle_markup(window, cx)),
+                    "tool" => this.update(cx, |this, cx| {
+                        this.markup.tool = match arg {
+                            "text" => crate::markup::Tool::Text,
+                            "sign" => crate::markup::Tool::Sign,
+                            _ => crate::markup::Tool::Select,
+                        };
+                        cx.notify();
+                    }),
+                    "mclick" | "place" => {
+                        let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        if name == "place" {
+                            this.update(cx, |this, _| this.markup.tool = crate::markup::Tool::Sign).ok();
+                        }
+                        this.update_in(cx, |this, window, cx| {
+                            this.dev_markup_click(n[0] as usize - 1, n[1], n[2], window, cx);
+                        })
+                    }
+                    "mdrag" => {
+                        let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        this.update_in(cx, |this, window, cx| this.dev_markup_drag(n[0] as usize - 1, (n[1], n[2]), (n[3], n[4]), window, cx))
+                    }
+                    "textbox" => {
+                        let mut parts = arg.splitn(4, ':');
+                        let page: usize = parts.next().and_then(|p| p.parse().ok()).unwrap_or(1);
+                        let fx: f64 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0.2);
+                        let fy: f64 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0.2);
+                        let text = parts.next().unwrap_or("").replace('|', "\n");
+                        this.update_in(cx, |this, window, cx| {
+                            this.markup.tool = crate::markup::Tool::Text;
+                            this.dev_markup_click(page - 1, fx, fy, window, cx);
+                            this.dev_type(&text, window, cx);
+                            this.end_text(window, cx);
+                        })
+                    }
+                    "mtype" => this.update_in(cx, |this, window, cx| this.dev_type(&arg.replace('|', "\n"), window, cx)),
+                    "endtext" => this.update_in(cx, |this, window, cx| this.end_text(window, cx)),
+                    "mselect" => {
+                        let n: Vec<usize> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        this.update(cx, |this, cx| {
+                            let nm = this.markup.edits.items(n[0] as u32 - 1).get(n.get(1).copied().unwrap_or(0)).map(|i| i.nm.clone());
+                            this.markup.selected = nm;
+                            cx.notify();
+                        })
+                    }
+                    "style" => {
+                        let n: Vec<f32> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        this.update(cx, |this, cx| {
+                            let color = n.get(1).and_then(|&i| folio_core::markup::COLORS.get(i as usize).copied());
+                            this.markup_style(n.first().copied(), color, cx)
+                        })
+                    }
+                    "undo" | "redo" => this.update_in(cx, |this, window, cx| this.markup_undo(name == "redo", window, cx)),
+                    "delete" => this.update_in(cx, |this, window, cx| this.markup_delete(window, cx)),
+                    "liftwait" => {
+                        let start = Instant::now();
+                        while start.elapsed() < Duration::from_secs(10) {
+                            let done = this
+                                .update(cx, |this, _| {
+                                    this.lift_visible();
+                                    this.viewer.as_ref().is_some_and(|v| v.opened && v.visible_pages().all(|p| this.markup.edits.is_lifted(p as u32)))
+                                })
+                                .unwrap_or(true);
+                            if done {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        Ok(())
+                    }
+                    "signsheet" => this.update_in(cx, |this, window, cx| {
+                        this.new_signature(window, cx);
+                        if let Some(s) = this.markup.sheet.as_mut() {
+                            s.tab = match arg {
+                                "type" => crate::sign::Tab::Type,
+                                "image" => crate::sign::Tab::Image,
+                                _ => crate::sign::Tab::Draw,
+                            };
+                        }
+                        cx.notify();
+                    }),
+                    "sigtyped" | "sigdrawn" | "sigimage" => {
+                        this.update_in(cx, |this, window, cx| {
+                            if this.markup.sheet.is_none() {
+                                this.new_signature(window, cx);
+                            }
+                            match name {
+                                "sigtyped" => {
+                                    if let Some(s) = this.markup.sheet.as_mut() {
+                                        s.tab = crate::sign::Tab::Type;
+                                        let n = s.name.clone();
+                                        n.update(cx, |n, cx| n.set_value(arg.to_string(), window, cx));
+                                    }
+                                }
+                                "sigdrawn" => {
+                                    if let Some(s) = this.markup.sheet.as_mut() {
+                                        s.tab = crate::sign::Tab::Draw;
+                                        s.strokes = crate::sign::sample_strokes();
+                                    }
+                                }
+                                _ => this.load_signature_image(PathBuf::from(arg), cx),
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                        // A picture is read off the window's thread
+                        let start = Instant::now();
+                        while start.elapsed() < Duration::from_secs(10) {
+                            let loading = this.update(cx, |this, _| this.markup.sheet.as_ref().is_some_and(|s| s.loading)).unwrap_or(false);
+                            if !loading {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        // (A picture Folio can't use leaves the sheet open, saying why)
+                        if this.update(cx, |this, cx| this.markup.sheet.as_ref().is_some_and(|s| s.art(cx).is_some())).unwrap_or(false) {
+                            this.update_in(cx, |this, window, cx| this.add_signature(window, cx))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    "signmenu" => this.update_in(cx, |this, window, cx| this.toggle_sign_menu(window, cx)),
+                    "sigpick" => this.update(cx, |this, cx| {
+                        let i: usize = arg.parse().unwrap_or(0);
+                        if let Some(s) = this.markup.signatures.get(i) {
+                            let (id, art) = (s.id, s.art.clone());
+                            this.arm_signature(Some(id), art, cx);
+                        }
+                    }),
+                    "save" => this.update_in(cx, |this, window, cx| this.save(None, window, cx)),
+                    "saveas" => this.update(cx, |this, cx| this.save_to(PathBuf::from(arg), None, cx)),
+                    "savewait" => {
+                        let limit = Duration::from_secs_f64(arg.parse().unwrap_or(20.));
+                        let start = Instant::now();
+                        while start.elapsed() < limit {
+                            if !this.update(cx, |this, _| this.markup.saving.is_some()).unwrap_or(false) {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        Ok(())
+                    }
+                    "quitask" => this.update(cx, |this, cx| this.guard(crate::saving::Then::Quit, cx)),
+                    "answer" => this.update_in(cx, |this, window, cx| this.dev_answer(arg, window, cx)),
+                    "edits" => this.update(cx, |this, cx| bench_line(this.edits_line(cx))),
                     "quit" => {
                         this.update(cx, |this, _| this.save_place()).ok();
                         cx.update(|_, cx| cx.quit()).ok();

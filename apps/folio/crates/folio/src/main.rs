@@ -23,6 +23,7 @@ mod find;
 mod message;
 mod handoff;
 mod hud;
+mod markup;
 mod panels;
 mod settings;
 mod signin;
@@ -32,6 +33,8 @@ mod texmath;
 mod theme;
 mod view;
 mod place;
+mod saving;
+mod sign;
 mod viewer;
 
 use app::{FolioApp, OpenRequest};
