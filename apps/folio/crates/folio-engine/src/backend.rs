@@ -2,6 +2,7 @@
 //! another engine (hayro, once it has a text API) can replace it without touching the pool,
 //! the protocol or the app.
 
+use crate::markup::{Lifted, SaveError, Saved, Stamp};
 use crate::protocol::{Link, OpenError, OutlineItem, RenderSpec};
 use crate::text::PageText;
 
@@ -22,6 +23,12 @@ pub enum Outcome {
 
 pub trait PdfBackend {
     fn open(&self, path: &str) -> Result<Box<dyn PdfDocument>, (OpenError, String)>;
+    /// Open `src` afresh, put each listed page's stamps in place of the Folio edits there,
+    /// write the result to `out` (which mustn't exist yet), and read it back to check it
+    fn save(&self, src: &std::path::Path, out: &std::path::Path, pages: &[(u32, Vec<Stamp>)]) -> Result<Saved, (SaveError, String)> {
+        let _ = (src, out, pages);
+        Err((SaveError::Other, "this engine can't save".into()))
+    }
 }
 
 pub trait PdfDocument {
@@ -46,4 +53,19 @@ pub trait PdfDocument {
     /// The characters on `page` as drawn (at most `MAX_CHARS` of them, and how many more there
     /// were), with the page's size: what `text` is laid out from
     fn glyphs(&mut self, page: u32) -> Option<(f32, f32, Vec<crate::text::Glyph>, u32)>;
+    /// Whether the document's permissions allow annotations to be added
+    fn editable(&self) -> bool {
+        true
+    }
+    /// Draw `stamps` on `page` in place of the file's own Folio edits there (`None`: the page as
+    /// the file has it). Only this copy of the document changes.
+    fn set_markup(&mut self, page: u32, stamps: Option<&[Stamp]>) -> Result<(), String> {
+        let _ = (page, stamps);
+        Ok(())
+    }
+    /// The Folio edits the file holds on `page`
+    fn lift(&mut self, page: u32) -> Vec<Lifted> {
+        let _ = page;
+        Vec::new()
+    }
 }

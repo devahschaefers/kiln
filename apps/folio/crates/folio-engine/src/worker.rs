@@ -195,6 +195,21 @@ impl Worker {
                         let text = self.docs.get_mut(&doc).map_or_else(Default::default, |d| d.text(page));
                         self.send(&FromWorker::Text { doc, page, text: Box::new(text) })?
                     }
+                    ToWorker::Markup { doc, page, stamps } => {
+                        if let Some(d) = self.docs.get_mut(&doc) {
+                            if let Err(e) = d.set_markup(page, stamps.as_deref()) {
+                                eprintln!("folio worker: page {} edits: {e}", page + 1);
+                            }
+                        }
+                    }
+                    ToWorker::Lift { doc, page } => {
+                        let items = self.docs.get_mut(&doc).map_or(Vec::new(), |d| d.lift(page));
+                        self.send(&FromWorker::Lifted { doc, page, items })?
+                    }
+                    ToWorker::Save { id, src, out, pages } => {
+                        let result = self.backend.save(&src, &out, &pages);
+                        self.send(&FromWorker::Saved { id, result })?
+                    }
                     _ => {}
                 }
                 // Find's index shares the worker with renders, a page after each (a page's text
@@ -267,13 +282,14 @@ impl Worker {
     }
 
     /// Opens and closes go first (renders depend on them), then the quick questions (outline,
-    /// links), then renders in order, then text (it never holds up a render)
+    /// links, the file's edits on a page), then renders and edits in order (a render after an
+    /// edit shows it), then text (it never holds up a render)
     fn next_job(&mut self) -> Option<ToWorker> {
         let pos = self
             .queue
             .iter()
             .position(|m| matches!(m, ToWorker::Open { .. } | ToWorker::Close { .. }))
-            .or_else(|| self.queue.iter().position(|m| matches!(m, ToWorker::Outline { .. } | ToWorker::Links { .. })))
+            .or_else(|| self.queue.iter().position(|m| matches!(m, ToWorker::Outline { .. } | ToWorker::Links { .. } | ToWorker::Lift { .. })))
             .or_else(|| self.queue.iter().position(|m| !matches!(m, ToWorker::Text { .. })))
             .unwrap_or(0);
         self.queue.remove(pos)
@@ -304,8 +320,9 @@ impl Worker {
                 let first = d.page_size(0).unwrap_or((0., 0.));
                 let pages = d.page_count();
                 let title = d.title();
+                let editable = d.editable();
                 self.docs.insert(doc, d);
-                self.send(&FromWorker::Opened { doc, pages, first, open_ms: ms(t.elapsed()), title })
+                self.send(&FromWorker::Opened { doc, pages, first, open_ms: ms(t.elapsed()), title, editable })
             }
             Err((error, message)) => self.send(&FromWorker::OpenFailed { doc, error, message }),
         }

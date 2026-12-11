@@ -1,0 +1,440 @@
+//! Marking up with pdfium (docs/EDITING.md §3–5): each edit is a Stamp annotation whose
+//! appearance pdfium builds from the page objects appended to it (paths, an image). The same
+//! code draws the reader's edits into a worker's copy of the document and writes them into a
+//! saved file; only what happens to the file's own Folio edits differs (hidden in a worker's
+//! copy, removed in a save).
+
+use crate::markup::{content_map, swap_rb, user_rect, Affine, Lifted, PathCmd, Rgba, SaveError, Saved, Stamp, NM_PREFIX};
+use pdfium_render::prelude::*;
+use std::io::Write;
+use std::path::Path;
+
+const STAMP: i32 = 13;
+const FLAG_HIDDEN: i32 = 2;
+const FLAG_PRINT: i32 = 4;
+const OBJ_IMAGE: i32 = 3;
+const FILL_WINDING: i32 = 2;
+const FPDF_INCREMENTAL: u32 = 1;
+const FPDF_NO_INCREMENTAL: u32 = 2;
+/// The permission bit that allows annotations (ISO 32000 table 22, bit 6)
+const PERM_ANNOTATE: u64 = 1 << 5;
+/// Folio's description of the edit
+const KEY_META: &str = "FolioEdit";
+/// In a worker's copy only: made by this worker (removed when the page's edits change), or a
+/// file's own edit this worker hid
+const KEY_LIVE: &str = "FolioLive";
+const KEY_HID: &str = "FolioHid";
+/// Device units for FPDF_DeviceToPage (it answers whole units)
+const UNIT: i32 = 1_000_000;
+
+type B = &'static dyn PdfiumLibraryBindings;
+
+/// Null-terminated UTF-16 (pdfium's FPDF_WIDESTRING)
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn get_str(b: B, annot: FPDF_ANNOTATION, key: &str) -> String {
+    let n = unsafe { b.FPDFAnnot_GetStringValue(annot, key, std::ptr::null_mut(), 0) } as usize;
+    if n <= 2 || n > 16 << 20 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; n / 2];
+    unsafe { b.FPDFAnnot_GetStringValue(annot, key, buf.as_mut_ptr(), n as _) };
+    let end = buf.iter().position(|u| *u == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+fn set_str(b: B, annot: FPDF_ANNOTATION, key: &str, value: &str) -> bool {
+    let w = wide(value);
+    unsafe { b.FPDFAnnot_SetStringValue(annot, key, w.as_ptr()) != 0 }
+}
+
+/// Page fractions (as shown: rotation applied, top-left origin) to the page's user space
+pub(crate) fn to_user(b: B, page: FPDF_PAGE) -> Affine {
+    let p = |dx: i32, dy: i32| {
+        let (mut x, mut y) = (0f64, 0f64);
+        unsafe { b.FPDF_DeviceToPage(page, 0, 0, UNIT, UNIT, 0, dx, dy, &mut x, &mut y) };
+        (x, y)
+    };
+    Affine::from_points(p(0, 0), p(UNIT, 0), p(0, UNIT))
+}
+
+/// One of Folio's annotations on a page
+struct Mine {
+    index: i32,
+    /// Made by this worker (a worker's copy only)
+    live: bool,
+    hid: bool,
+}
+
+/// Folio's annotations on a page, in index order
+fn mine(b: B, page: FPDF_PAGE) -> Vec<Mine> {
+    let n = unsafe { b.FPDFPage_GetAnnotCount(page) };
+    let mut out = Vec::new();
+    for i in 0..n {
+        let a = unsafe { b.FPDFPage_GetAnnot(page, i) };
+        if a.is_null() {
+            continue;
+        }
+        if unsafe { b.FPDFAnnot_GetSubtype(a) } == STAMP && get_str(b, a, "NM").starts_with(NM_PREFIX) {
+            out.push(Mine { index: i, live: !get_str(b, a, KEY_LIVE).is_empty(), hid: !get_str(b, a, KEY_HID).is_empty() });
+        }
+        unsafe { b.FPDFPage_CloseAnnot(a) };
+    }
+    out
+}
+
+/// Put `stamps` on a page in place of the Folio edits the file has there (`None`: the file's
+/// as they are). In a worker's copy (`save` false) the file's own are hidden and what this
+/// worker made before is removed; in a save the file's are removed.
+pub(crate) fn apply(b: B, doc: FPDF_DOCUMENT, page: FPDF_PAGE, size: (f32, f32), stamps: Option<&[Stamp]>, save: bool) -> Result<(), String> {
+    let found = mine(b, page);
+    // Removals from the last index down, so the others' indices hold
+    for m in found.iter().rev() {
+        if m.live || (save && stamps.is_some()) {
+            unsafe { b.FPDFPage_RemoveAnnot(page, m.index) };
+        }
+    }
+    if !save {
+        let hide = stamps.is_some();
+        for m in mine(b, page).iter().filter(|m| !m.live && m.hid != hide) {
+            let a = unsafe { b.FPDFPage_GetAnnot(page, m.index) };
+            if a.is_null() {
+                continue;
+            }
+            let flags = unsafe { b.FPDFAnnot_GetFlags(a) };
+            unsafe { b.FPDFAnnot_SetFlags(a, if hide { flags | FLAG_HIDDEN } else { flags & !FLAG_HIDDEN }) };
+            set_str(b, a, KEY_HID, if hide { "1" } else { "" });
+            unsafe { b.FPDFPage_CloseAnnot(a) };
+        }
+    }
+    let user = to_user(b, page);
+    for s in stamps.unwrap_or(&[]) {
+        create(b, doc, page, size, &user, s, !save)?;
+    }
+    Ok(())
+}
+
+fn rgba_of(c: u32) -> (u32, u32, u32, u32) {
+    (c >> 24, (c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff)
+}
+
+/// One stamp on a page whose shown size is `size` points
+fn create(b: B, doc: FPDF_DOCUMENT, page: FPDF_PAGE, size: (f32, f32), user: &Affine, s: &Stamp, live: bool) -> Result<(), String> {
+    if !s.nm.starts_with(NM_PREFIX) {
+        return Err(format!("not a Folio name: {}", s.nm));
+    }
+    let r = user_rect(s.rect, user);
+    let map = content_map(s.rect, size.0, size.1, user);
+    let annot = unsafe { b.FPDFPage_CreateAnnot(page, STAMP) };
+    if annot.is_null() {
+        return Err("pdfium couldn't make an annotation".into());
+    }
+    let rect = FS_RECTF { left: r[0] as f32, top: r[3] as f32, right: r[2] as f32, bottom: r[1] as f32 };
+    unsafe { b.FPDFAnnot_SetRect(annot, &rect) };
+    let mut ok = true;
+    for p in &s.paths {
+        let pt = |x: f32, y: f32| {
+            let (x, y) = map.apply(f64::from(x), f64::from(y));
+            (x as f32, y as f32)
+        };
+        let Some(PathCmd::Move(x0, y0)) = p.cmds.first().copied() else { continue };
+        let (x0, y0) = pt(x0, y0);
+        let obj = unsafe { b.FPDFPageObj_CreateNewPath(x0, y0) };
+        if obj.is_null() {
+            ok = false;
+            continue;
+        }
+        for c in &p.cmds[1..] {
+            unsafe {
+                match *c {
+                    PathCmd::Move(x, y) => {
+                        let (x, y) = pt(x, y);
+                        b.FPDFPath_MoveTo(obj, x, y);
+                    }
+                    PathCmd::Line(x, y) => {
+                        let (x, y) = pt(x, y);
+                        b.FPDFPath_LineTo(obj, x, y);
+                    }
+                    PathCmd::Cubic(x1, y1, x2, y2, x3, y3) => {
+                        let ((x1, y1), (x2, y2), (x3, y3)) = (pt(x1, y1), pt(x2, y2), pt(x3, y3));
+                        b.FPDFPath_BezierTo(obj, x1, y1, x2, y2, x3, y3);
+                    }
+                    PathCmd::Close => {
+                        b.FPDFPath_Close(obj);
+                    }
+                };
+            }
+        }
+        unsafe {
+            if let Some(c) = p.fill {
+                let (r, g, bl, a) = rgba_of(c);
+                b.FPDFPageObj_SetFillColor(obj, r, g, bl, a);
+            }
+            if let Some((c, w)) = p.stroke {
+                let (r, g, bl, a) = rgba_of(c);
+                b.FPDFPageObj_SetStrokeColor(obj, r, g, bl, a);
+                // Content is in points and the map keeps lengths (a turn at most)
+                b.FPDFPageObj_SetStrokeWidth(obj, w);
+                b.FPDFPageObj_SetLineCap(obj, 1);
+                b.FPDFPageObj_SetLineJoin(obj, 1);
+            }
+            b.FPDFPath_SetDrawMode(obj, if p.fill.is_some() { FILL_WINDING } else { 0 }, i32::from(p.stroke.is_some()));
+            if b.FPDFAnnot_AppendObject(annot, obj) == 0 {
+                b.FPDFPageObj_Destroy(obj);
+                ok = false;
+            }
+        }
+    }
+    if let Some(img) = s.image.as_ref().filter(|i| i.is_valid()) {
+        ok &= add_image(b, doc, page, annot, img, s, size, &map);
+    }
+    unsafe { b.FPDFAnnot_SetFlags(annot, FLAG_PRINT) };
+    let named = set_str(b, annot, "NM", &s.nm) && set_str(b, annot, "Contents", &s.contents) && set_str(b, annot, KEY_META, &s.meta);
+    if live {
+        set_str(b, annot, KEY_LIVE, "1");
+    }
+    unsafe { b.FPDFPage_CloseAnnot(annot) };
+    if ok && named {
+        Ok(())
+    } else {
+        Err(format!("pdfium couldn't draw all of {}", s.nm))
+    }
+}
+
+/// The stamp's image, filling its rect
+#[allow(clippy::too_many_arguments)]
+fn add_image(b: B, doc: FPDF_DOCUMENT, mut page: FPDF_PAGE, annot: FPDF_ANNOTATION, img: &Rgba, s: &Stamp, size: (f32, f32), map: &Affine) -> bool {
+    unsafe {
+        let bmp = b.FPDFBitmap_Create(img.w as i32, img.h as i32, 1);
+        if bmp.is_null() {
+            return false;
+        }
+        let stride = b.FPDFBitmap_GetStride(bmp) as usize;
+        let buf = b.FPDFBitmap_GetBuffer(bmp) as *mut u8;
+        let row = img.w as usize * 4;
+        for y in 0..img.h as usize {
+            let dst = std::slice::from_raw_parts_mut(buf.add(y * stride), row);
+            dst.copy_from_slice(&img.px[y * row..(y + 1) * row]);
+            swap_rb(dst);
+        }
+        let obj = b.FPDFPageObj_NewImageObj(doc);
+        let mut ok = !obj.is_null() && b.FPDFImageObj_SetBitmap(&mut page, 1, obj, bmp) != 0;
+        b.FPDFBitmap_Destroy(bmp);
+        if !ok {
+            if !obj.is_null() {
+                b.FPDFPageObj_Destroy(obj);
+            }
+            return false;
+        }
+        // The unit square (image space: y up) onto the rect (content points: y down)
+        let (rw, rh) = ((s.rect[2] - s.rect[0]) * size.0, (s.rect[3] - s.rect[1]) * size.1);
+        let unit = Affine { a: f64::from(rw), b: 0., c: 0., d: -f64::from(rh), e: 0., f: f64::from(rh) };
+        let m = unit.then(map);
+        b.FPDFPageObj_SetMatrix(obj, &FS_MATRIX { a: m.a as f32, b: m.b as f32, c: m.c as f32, d: m.d as f32, e: m.e as f32, f: m.f as f32 });
+        if b.FPDFAnnot_AppendObject(annot, obj) == 0 {
+            b.FPDFPageObj_Destroy(obj);
+            ok = false;
+        }
+        ok
+    }
+}
+
+/// The Folio edits a file holds on a page (not this worker's own)
+pub(crate) fn lift(b: B, doc: FPDF_DOCUMENT, page: FPDF_PAGE, frac: &dyn Fn(f64, f64) -> (f32, f32)) -> Vec<Lifted> {
+    let mut out = Vec::new();
+    for m in mine(b, page).into_iter().filter(|m| !m.live) {
+        let a = unsafe { b.FPDFPage_GetAnnot(page, m.index) };
+        if a.is_null() {
+            continue;
+        }
+        let nm = get_str(b, a, "NM");
+        let meta = get_str(b, a, KEY_META);
+        let mut r = FS_RECTF { left: 0., top: 0., right: 0., bottom: 0. };
+        unsafe { b.FPDFAnnot_GetRect(a, &mut r) };
+        let (ax, ay) = frac(f64::from(r.left), f64::from(r.top));
+        let (bx, by) = frac(f64::from(r.right), f64::from(r.bottom));
+        let rect = [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)];
+        let image = image_of(b, doc, page, a);
+        unsafe { b.FPDFPage_CloseAnnot(a) };
+        out.push(Lifted { nm, rect, meta, image });
+    }
+    out
+}
+
+/// A stamp's image at its own resolution, alpha kept
+fn image_of(b: B, doc: FPDF_DOCUMENT, page: FPDF_PAGE, annot: FPDF_ANNOTATION) -> Option<Rgba> {
+    unsafe {
+        let n = b.FPDFAnnot_GetObjectCount(annot);
+        let obj = (0..n).map(|i| b.FPDFAnnot_GetObject(annot, i)).find(|o| !o.is_null() && b.FPDFPageObj_GetType(*o) == OBJ_IMAGE)?;
+        let (mut pw, mut ph) = (0u32, 0u32);
+        if b.FPDFImageObj_GetImagePixelSize(obj, &mut pw, &mut ph) == 0 || pw == 0 || ph == 0 || pw > 8192 || ph > 8192 {
+            return None;
+        }
+        // Rendered with its mask at one pixel per image pixel (the rendering follows the
+        // object's matrix: set to the pixel size for the read, then put back; the annotation's
+        // appearance isn't rewritten)
+        let mut keep = FS_MATRIX { a: 0., b: 0., c: 0., d: 0., e: 0., f: 0. };
+        b.FPDFPageObj_GetMatrix(obj, &mut keep);
+        b.FPDFPageObj_SetMatrix(obj, &FS_MATRIX { a: pw as f32, b: 0., c: 0., d: ph as f32, e: 0., f: 0. });
+        let bmp = b.FPDFImageObj_GetRenderedBitmap(doc, page, obj);
+        b.FPDFPageObj_SetMatrix(obj, &keep);
+        if bmp.is_null() {
+            return None;
+        }
+        let (w, h) = (b.FPDFBitmap_GetWidth(bmp).max(0) as u32, b.FPDFBitmap_GetHeight(bmp).max(0) as u32);
+        let stride = b.FPDFBitmap_GetStride(bmp) as usize;
+        let fmt = b.FPDFBitmap_GetFormat(bmp);
+        let src = b.FPDFBitmap_GetBuffer(bmp) as *const u8;
+        let mut px = Vec::with_capacity(w as usize * h as usize * 4);
+        if fmt == 4 && !src.is_null() {
+            for y in 0..h as usize {
+                let row = std::slice::from_raw_parts(src.add(y * stride), w as usize * 4);
+                px.extend_from_slice(row);
+            }
+            swap_rb(&mut px);
+        }
+        b.FPDFBitmap_Destroy(bmp);
+        let r = Rgba { w, h, px: std::sync::Arc::new(px) };
+        r.is_valid().then_some(r)
+    }
+}
+
+/// Whether a document allows annotations: unencrypted, or its permissions say so
+pub(crate) fn editable(b: B, doc: FPDF_DOCUMENT) -> bool {
+    unsafe { b.FPDF_GetSecurityHandlerRevision(doc) == -1 || (b.FPDF_GetDocPermissions(doc) as u64) & PERM_ANNOTATE != 0 }
+}
+
+/// pdfium's file-writing interface over a `File`. `repr(C)` with the interface first, so
+/// pdfium's pointer to the interface is a pointer to this.
+#[repr(C)]
+struct Writer {
+    iface: FPDF_FILEWRITE,
+    file: *mut std::fs::File,
+    failed: bool,
+}
+
+unsafe extern "C" fn write_block(this: *mut FPDF_FILEWRITE, data: *const std::ffi::c_void, size: std::ffi::c_ulong) -> std::ffi::c_int {
+    // SAFETY: `this` is the `iface` field of a live `Writer` (save() below)
+    let w = &mut *(this as *mut Writer);
+    if size == 0 {
+        return 1;
+    }
+    let bytes = std::slice::from_raw_parts(data as *const u8, size as usize);
+    match (*w.file).write_all(bytes) {
+        Ok(()) => 1,
+        Err(_) => {
+            w.failed = true;
+            0
+        }
+    }
+}
+
+/// Open `path` (not always UTF-8) as a pdfium document
+fn load(b: B, path: &Path) -> Result<FPDF_DOCUMENT, String> {
+    use std::os::fd::AsRawFd;
+    let (doc, _keep) = match path.to_str() {
+        Some(p) => (unsafe { b.FPDF_LoadDocument(p, None) }, None),
+        None => {
+            let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            let dir = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
+            (unsafe { b.FPDF_LoadDocument(&format!("{dir}/{}", f.as_raw_fd()), None) }, Some(f))
+        }
+    };
+    if doc.is_null() {
+        return Err(format!("pdfium error {}", unsafe { b.FPDF_GetLastError() }));
+    }
+    Ok(doc)
+}
+
+/// Write `src` with each listed page's stamps to `out` and check what was written
+pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, Vec<Stamp>)]) -> Result<Saved, (SaveError, String)> {
+    let doc = load(b, src).map_err(|e| (SaveError::Open, e))?;
+    // Only what this save made is ever removed
+    let mut made = false;
+    let r = write(b, doc, out, pages, &mut made);
+    unsafe { b.FPDF_CloseDocument(doc) };
+    let (incremental, count) = match r {
+        Ok(v) => v,
+        Err(e) => {
+            if made {
+                let _ = std::fs::remove_file(out);
+            }
+            return Err(e);
+        }
+    };
+    if let Err(e) = verify(b, out, count, pages) {
+        let _ = std::fs::remove_file(out);
+        return Err((SaveError::Verify, e));
+    }
+    let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+    Ok(Saved { incremental, bytes })
+}
+
+/// The edits put in and the file written; whether incrementally, and the page count
+fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, Vec<Stamp>)], made: &mut bool) -> Result<(bool, i32), (SaveError, String)> {
+    if !editable(b, doc) {
+        return Err((SaveError::Forbidden, "the document's permissions don't allow changes".into()));
+    }
+    let count = unsafe { b.FPDF_GetPageCount(doc) };
+    for (p, stamps) in pages {
+        if *p as i32 >= count {
+            return Err((SaveError::Other, format!("page {} isn't in the document", p + 1)));
+        }
+        let page = unsafe { b.FPDF_LoadPage(doc, *p as i32) };
+        if page.is_null() {
+            return Err((SaveError::Other, format!("page {} didn't load", p + 1)));
+        }
+        let mut s = FS_SIZEF { width: 0., height: 0. };
+        unsafe { b.FPDF_GetPageSizeByIndexF(doc, *p as i32, &mut s) };
+        let r = apply(b, doc, page, (s.width, s.height), Some(stamps), true);
+        unsafe { b.FPDF_ClosePage(page) };
+        r.map_err(|e| (SaveError::Other, e))?;
+    }
+    // An update appended to the file, unless pdfium had to repair the file to read it (an
+    // update to a broken file would leave it broken for other readers): then the whole file
+    let incremental = unsafe { b.FPDF_DocumentHasValidCrossReferenceTable(doc) } != 0;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| (SaveError::Write, e.to_string()))?;
+    *made = true;
+    let mut w = Writer { iface: FPDF_FILEWRITE { version: 1, WriteBlock: Some(write_block) }, file: &mut file, failed: false };
+    let flags = if incremental { FPDF_INCREMENTAL } else { FPDF_NO_INCREMENTAL };
+    let ok = unsafe { b.FPDF_SaveAsCopy(doc, &mut w.iface, flags as _) } != 0;
+    if !ok || w.failed {
+        return Err((SaveError::Write, if w.failed { "the file couldn't be written".into() } else { "pdfium couldn't write the document".into() }));
+    }
+    file.flush().and_then(|_| file.sync_all()).map_err(|e| (SaveError::Write, e.to_string()))?;
+    drop(file);
+    // Scripts' look at a write gone wrong (never set in a real run)
+    if std::env::var_os("FOLIO_SAVE_FAULT").is_some_and(|v| v == "truncate") {
+        let len = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+        let f = std::fs::OpenOptions::new().write(true).open(out).map_err(|e| (SaveError::Write, e.to_string()))?;
+        let _ = f.set_len(len / 2);
+    }
+    Ok((incremental, count))
+}
+
+/// What was written opens, has every page, and holds exactly the stamps on each listed page
+fn verify(b: B, out: &Path, count: i32, pages: &[(u32, Vec<Stamp>)]) -> Result<(), String> {
+    let doc = load(b, out).map_err(|e| format!("what was written doesn't open ({e})"))?;
+    let r = (|| {
+        let n = unsafe { b.FPDF_GetPageCount(doc) };
+        if n != count {
+            return Err(format!("what was written has {n} pages, not {count}"));
+        }
+        for (p, stamps) in pages {
+            let page = unsafe { b.FPDF_LoadPage(doc, *p as i32) };
+            if page.is_null() {
+                return Err(format!("page {} of what was written doesn't load", p + 1));
+            }
+            let found = mine(b, page).len();
+            unsafe { b.FPDF_ClosePage(page) };
+            if found != stamps.len() {
+                return Err(format!("page {} of what was written has {found} edits, not {}", p + 1, stamps.len()));
+            }
+        }
+        Ok(())
+    })();
+    unsafe { b.FPDF_CloseDocument(doc) };
+    r
+}

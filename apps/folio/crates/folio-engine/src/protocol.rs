@@ -5,6 +5,7 @@
 //! and UTF-8 bytes). Bitmaps never travel here: a worker renders into a slot of the shared arena
 //! (see [`crate::shm`]) and says which one in [`FromWorker::Rendered`].
 
+use crate::markup::{Lifted, PathCmd, Rgba, SaveError, Saved, Stamp, VPath};
 use crate::text::{from_grid, to_grid, PageText, TChar, TLine};
 use std::io::{self, Read, Write};
 
@@ -13,8 +14,9 @@ pub type DocId = u32;
 /// A render request; unique for the life of the app, so a late reply can't be taken for another
 pub type ReqId = u64;
 
-/// The largest frame either side accepts (a sizes reply for 4096 pages is 32 KB)
-pub const MAX_FRAME: usize = 4 << 20;
+/// The largest frame either side accepts (a sizes reply for 4096 pages is 32 KB; a page's
+/// markup with signature images can be a few MB)
+pub const MAX_FRAME: usize = 64 << 20;
 
 /// Which part of a page to render. The page is drawn at `page_w` x `page_h` device pixels
 /// (its whole box, rotation applied); `Full` returns all of it, `Tile` the rectangle at
@@ -79,6 +81,14 @@ pub enum ToWorker {
     /// Report the text alone of pages `start..end`, one at a time when there's nothing else to
     /// do (the background index find searches)
     Index { doc: DocId, start: u32, end: u32 },
+    /// The reader's edits on a page, all of them: the file's own Folio edits there are hidden
+    /// and these drawn instead (`None`: the page as the file has it). In the worker's copy only.
+    Markup { doc: DocId, page: u32, stamps: Option<Vec<Stamp>> },
+    /// Report the Folio edits the file itself holds on a page
+    Lift { doc: DocId, page: u32 },
+    /// Open `src` afresh, put `pages`' stamps in place of the Folio edits there, and write the
+    /// result to `out` (a new file), then read it back to check it
+    Save { id: u64, src: std::path::PathBuf, out: std::path::PathBuf, pages: Vec<(u32, Vec<Stamp>)> },
 }
 
 /// A place in the document: a page, and how far down it (a fraction of its height from the
@@ -165,8 +175,9 @@ impl OpenError {
 pub enum FromWorker {
     /// The library is loaded; ready for work
     Ready { pid: u32, init_ms: f32 },
-    /// `pages` pages; `first` is page 0's size in points
-    Opened { doc: DocId, pages: u32, first: (f32, f32), open_ms: f32, title: String },
+    /// `pages` pages; `first` is page 0's size in points; `editable`: its permissions allow
+    /// annotations to be added
+    Opened { doc: DocId, pages: u32, first: (f32, f32), open_ms: f32, title: String, editable: bool },
     OpenFailed { doc: DocId, error: OpenError, message: String },
     /// Sizes in points of pages `start..start + sizes.len()` (0 x 0: unknown)
     Sizes { doc: DocId, start: u32, sizes: Vec<(f32, f32)> },
@@ -179,6 +190,9 @@ pub enum FromWorker {
     Text { doc: DocId, page: u32, text: Box<PageText> },
     /// A page's text for the index (what [`PageText::text`] would be)
     PageString { doc: DocId, page: u32, text: String },
+    /// The Folio edits the file holds on a page
+    Lifted { doc: DocId, page: u32, items: Vec<Lifted> },
+    Saved { id: u64, result: Result<Saved, (SaveError, String)> },
 }
 
 // --- encoding -------------------------------------------------------------------------------
@@ -261,6 +275,46 @@ impl Enc {
             }
             self.0.push(b | 0x80);
         }
+    }
+    fn rgba(&mut self, r: &Option<Rgba>) -> &mut Self {
+        match r {
+            None => self.u8(0),
+            Some(r) => self.u8(1).u32(r.w).u32(r.h).bytes(&r.px),
+        }
+    }
+    fn stamp(&mut self, s: &Stamp) -> &mut Self {
+        self.str(&s.nm);
+        for v in s.rect {
+            self.f32(v);
+        }
+        self.str(&s.contents).str(&s.meta).u32(s.paths.len() as u32);
+        for p in &s.paths {
+            self.u32(p.cmds.len() as u32);
+            for c in &p.cmds {
+                match *c {
+                    PathCmd::Move(x, y) => self.u8(0).f32(x).f32(y),
+                    PathCmd::Line(x, y) => self.u8(1).f32(x).f32(y),
+                    PathCmd::Cubic(a, b, c, d, e, f) => self.u8(2).f32(a).f32(b).f32(c).f32(d).f32(e).f32(f),
+                    PathCmd::Close => self.u8(3),
+                };
+            }
+            match p.fill {
+                None => self.u8(0),
+                Some(c) => self.u8(1).u32(c),
+            };
+            match p.stroke {
+                None => self.u8(0),
+                Some((c, w)) => self.u8(1).u32(c).f32(w),
+            };
+        }
+        self.rgba(&s.image)
+    }
+    fn stamps(&mut self, v: &[Stamp]) -> &mut Self {
+        self.u32(v.len() as u32);
+        for s in v {
+            self.stamp(s);
+        }
+        self
     }
     fn spec(&mut self, s: &RenderSpec) -> &mut Self {
         self.u32(s.page).u32(s.page_w).u32(s.page_h);
@@ -387,6 +441,58 @@ impl<'a> Dec<'a> {
         }
         Ok(PageText { w, h, chars, lines, text, offs, clipped })
     }
+    fn rgba(&mut self) -> io::Result<Option<Rgba>> {
+        Ok(match self.u8()? {
+            0 => None,
+            1 => {
+                let (w, h) = (self.u32()?, self.u32()?);
+                let px = self.bytes()?.to_vec();
+                let r = Rgba { w, h, px: std::sync::Arc::new(px) };
+                if !r.is_valid() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "bad image"));
+                }
+                Some(r)
+            }
+            t => return Err(bad_tag(t)),
+        })
+    }
+    fn stamp(&mut self) -> io::Result<Stamp> {
+        let nm = self.str()?;
+        let rect = [self.f32()?, self.f32()?, self.f32()?, self.f32()?];
+        let (contents, meta) = (self.str()?, self.str()?);
+        let n = self.count(6)?;
+        let mut paths = Vec::with_capacity(n);
+        for _ in 0..n {
+            let nc = self.count(1)?;
+            let mut cmds = Vec::with_capacity(nc);
+            for _ in 0..nc {
+                cmds.push(match self.u8()? {
+                    0 => PathCmd::Move(self.f32()?, self.f32()?),
+                    1 => PathCmd::Line(self.f32()?, self.f32()?),
+                    2 => PathCmd::Cubic(self.f32()?, self.f32()?, self.f32()?, self.f32()?, self.f32()?, self.f32()?),
+                    3 => PathCmd::Close,
+                    t => return Err(bad_tag(t)),
+                });
+            }
+            let fill = match self.u8()? {
+                0 => None,
+                1 => Some(self.u32()?),
+                t => return Err(bad_tag(t)),
+            };
+            let stroke = match self.u8()? {
+                0 => None,
+                1 => Some((self.u32()?, self.f32()?)),
+                t => return Err(bad_tag(t)),
+            };
+            paths.push(VPath { cmds, fill, stroke });
+        }
+        let image = self.rgba()?;
+        Ok(Stamp { nm, rect, contents, meta, paths, image })
+    }
+    fn stamps(&mut self) -> io::Result<Vec<Stamp>> {
+        let n = self.count(30)?;
+        (0..n).map(|_| self.stamp()).collect()
+    }
     fn spec(&mut self) -> io::Result<RenderSpec> {
         let (page, page_w, page_h) = (self.u32()?, self.u32()?, self.u32()?);
         let region = match self.u8()? {
@@ -465,6 +571,22 @@ impl Message for ToWorker {
             ToWorker::Links { doc, page } => e.u8(10).u32(*doc).u32(*page),
             ToWorker::Text { doc, page } => e.u8(11).u32(*doc).u32(*page),
             ToWorker::Index { doc, start, end } => e.u8(12).u32(*doc).u32(*start).u32(*end),
+            ToWorker::Markup { doc, page, stamps } => {
+                e.u8(13).u32(*doc).u32(*page);
+                match stamps {
+                    None => e.u8(0),
+                    Some(v) => e.u8(1).stamps(v),
+                }
+            }
+            ToWorker::Lift { doc, page } => e.u8(14).u32(*doc).u32(*page),
+            ToWorker::Save { id, src, out, pages } => {
+                e.u8(15).u64(*id).bytes(src.as_os_str().as_encoded_bytes()).bytes(out.as_os_str().as_encoded_bytes());
+                e.u32(pages.len() as u32);
+                for (p, v) in pages {
+                    e.u32(*p).stamps(v);
+                }
+                &mut e
+            }
         };
         e.0
     }
@@ -491,6 +613,27 @@ impl Message for ToWorker {
             10 => ToWorker::Links { doc: d.u32()?, page: d.u32()? },
             11 => ToWorker::Text { doc: d.u32()?, page: d.u32()? },
             12 => ToWorker::Index { doc: d.u32()?, start: d.u32()?, end: d.u32()? },
+            13 => {
+                let (doc, page) = (d.u32()?, d.u32()?);
+                let stamps = match d.u8()? {
+                    0 => None,
+                    1 => Some(d.stamps()?),
+                    t => return Err(bad_tag(t)),
+                };
+                ToWorker::Markup { doc, page, stamps }
+            }
+            14 => ToWorker::Lift { doc: d.u32()?, page: d.u32()? },
+            15 => {
+                let id = d.u64()?;
+                let src = path_of(d.bytes()?);
+                let out = path_of(d.bytes()?);
+                let n = d.count(8)?;
+                let mut pages = Vec::with_capacity(n);
+                for _ in 0..n {
+                    pages.push((d.u32()?, d.stamps()?));
+                }
+                ToWorker::Save { id, src, out, pages }
+            }
             t => return Err(bad_tag(t)),
         };
         d.end()?;
@@ -503,8 +646,8 @@ impl Message for FromWorker {
         let mut e = Enc::default();
         match self {
             FromWorker::Ready { pid, init_ms } => e.u8(1).u32(*pid).f32(*init_ms),
-            FromWorker::Opened { doc, pages, first, open_ms, title } => {
-                e.u8(2).u32(*doc).u32(*pages).f32(first.0).f32(first.1).f32(*open_ms).str(title)
+            FromWorker::Opened { doc, pages, first, open_ms, title, editable } => {
+                e.u8(2).u32(*doc).u32(*pages).f32(first.0).f32(first.1).f32(*open_ms).str(title).u8(u8::from(*editable))
             }
             FromWorker::OpenFailed { doc, error, message } => e.u8(3).u32(*doc).u8(error.code()).str(message),
             FromWorker::Sizes { doc, start, sizes } => {
@@ -539,6 +682,21 @@ impl Message for FromWorker {
             }
             FromWorker::Text { doc, page, text } => e.u8(10).u32(*doc).u32(*page).page_text(text),
             FromWorker::PageString { doc, page, text } => e.u8(11).u32(*doc).u32(*page).str(text),
+            FromWorker::Lifted { doc, page, items } => {
+                e.u8(12).u32(*doc).u32(*page).u32(items.len() as u32);
+                for it in items {
+                    e.str(&it.nm);
+                    for v in it.rect {
+                        e.f32(v);
+                    }
+                    e.str(&it.meta).rgba(&it.image);
+                }
+                &mut e
+            }
+            FromWorker::Saved { id, result } => match result {
+                Ok(s) => e.u8(13).u64(*id).u8(0).u8(u8::from(s.incremental)).u64(s.bytes),
+                Err((k, m)) => e.u8(13).u64(*id).u8(1).u8(k.code()).str(m),
+            },
         };
         e.0
     }
@@ -547,7 +705,14 @@ impl Message for FromWorker {
         let mut d = Dec { buf: body };
         let m = match d.u8()? {
             1 => FromWorker::Ready { pid: d.u32()?, init_ms: d.f32()? },
-            2 => FromWorker::Opened { doc: d.u32()?, pages: d.u32()?, first: (d.f32()?, d.f32()?), open_ms: d.f32()?, title: d.str()? },
+            2 => FromWorker::Opened {
+                doc: d.u32()?,
+                pages: d.u32()?,
+                first: (d.f32()?, d.f32()?),
+                open_ms: d.f32()?,
+                title: d.str()?,
+                editable: d.u8()? != 0,
+            },
             3 => FromWorker::OpenFailed { doc: d.u32()?, error: OpenError::from_code(d.u8()?), message: d.str()? },
             4 => {
                 let doc = d.u32()?;
@@ -592,6 +757,26 @@ impl Message for FromWorker {
             }
             10 => FromWorker::Text { doc: d.u32()?, page: d.u32()?, text: Box::new(d.page_text()?) },
             11 => FromWorker::PageString { doc: d.u32()?, page: d.u32()?, text: d.str()? },
+            12 => {
+                let (doc, page) = (d.u32()?, d.u32()?);
+                let n = d.count(26)?;
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let nm = d.str()?;
+                    let rect = [d.f32()?, d.f32()?, d.f32()?, d.f32()?];
+                    items.push(Lifted { nm, rect, meta: d.str()?, image: d.rgba()? });
+                }
+                FromWorker::Lifted { doc, page, items }
+            }
+            13 => {
+                let id = d.u64()?;
+                let result = match d.u8()? {
+                    0 => Ok(Saved { incremental: d.u8()? != 0, bytes: d.u64()? }),
+                    1 => Err((SaveError::from_code(d.u8()?), d.str()?)),
+                    t => return Err(bad_tag(t)),
+                };
+                FromWorker::Saved { id, result }
+            }
             t => return Err(bad_tag(t)),
         };
         d.end()?;
@@ -653,13 +838,41 @@ mod tests {
             ToWorker::Links { doc: 3, page: 5363 },
             ToWorker::Text { doc: 3, page: 12 },
             ToWorker::Index { doc: 3, start: 0, end: 5364 },
+            ToWorker::Markup { doc: 3, page: 0, stamps: None },
+            ToWorker::Markup { doc: 3, page: 4, stamps: Some(vec![]) },
+            ToWorker::Markup { doc: 3, page: 4, stamps: Some(vec![sample_stamp(), Stamp { image: Some(sample_rgba()), paths: vec![], ..sample_stamp() }]) },
+            ToWorker::Lift { doc: 3, page: 12 },
+            ToWorker::Save { id: 77, src: "/tmp/a b.pdf".into(), out: path_of(b"/tmp/.caf\xe9.save"), pages: vec![(0, vec![]), (5, vec![sample_stamp()])] },
         ]
+    }
+
+    fn sample_rgba() -> Rgba {
+        Rgba { w: 2, h: 1, px: std::sync::Arc::new(vec![255, 0, 0, 255, 0, 0, 0, 0]) }
+    }
+
+    fn sample_stamp() -> Stamp {
+        Stamp {
+            nm: "folio-0123456789abcdef".into(),
+            rect: [0.125, 0.5, 0.75, 0.625],
+            contents: "Ünïcode — “words”\nline two".into(),
+            meta: "{\"v\":1}".into(),
+            paths: vec![
+                VPath {
+                    cmds: vec![PathCmd::Move(0., 1.), PathCmd::Line(2., 3.), PathCmd::Cubic(1., 2., 3., 4., 5., 6.), PathCmd::Close],
+                    fill: Some(0x1a1a1aff),
+                    stroke: None,
+                },
+                VPath { cmds: vec![], fill: None, stroke: Some((0x2050c0ff, 1.5)) },
+            ],
+            image: None,
+        }
     }
 
     fn all_from() -> Vec<FromWorker> {
         vec![
             FromWorker::Ready { pid: 4242, init_ms: 1.5 },
-            FromWorker::Opened { doc: 1, pages: 5364, first: (612.0, 792.0), open_ms: 64.75, title: "Planck 2018 results — “VI”".into() },
+            FromWorker::Opened { doc: 1, pages: 5364, first: (612.0, 792.0), open_ms: 64.75, title: "Planck 2018 results — “VI”".into(), editable: true },
+            FromWorker::Opened { doc: 2, pages: 1, first: (1., 1.), open_ms: 0., title: String::new(), editable: false },
             FromWorker::OpenFailed { doc: 1, error: OpenError::Password, message: "needs a password".into() },
             FromWorker::Sizes { doc: 1, start: 10, sizes: vec![(612.0, 792.0), (0.0, 0.0), (1728.0, 2088.0)] },
             FromWorker::Sizes { doc: 1, start: 0, sizes: vec![] },
@@ -686,6 +899,17 @@ mod tests {
             FromWorker::Text { doc: 2, page: 4, text: Box::new(sample_text()) },
             FromWorker::Text { doc: 2, page: 5, text: Box::new(PageText::build(612., 792., &[])) },
             FromWorker::PageString { doc: 2, page: 6, text: "e\u{fb01}ld — “quotes”\nnext".into() },
+            FromWorker::Lifted { doc: 2, page: 3, items: vec![] },
+            FromWorker::Lifted {
+                doc: 2,
+                page: 3,
+                items: vec![
+                    crate::markup::Lifted { nm: "folio-00ff".into(), rect: [0.1, 0.2, 0.3, 0.4], meta: "{\"kind\":\"text\"}".into(), image: None },
+                    crate::markup::Lifted { nm: "folio-01".into(), rect: [0., 0., 1., 1.], meta: String::new(), image: Some(sample_rgba()) },
+                ],
+            },
+            FromWorker::Saved { id: 9, result: Ok(Saved { incremental: true, bytes: 26_732_736 }) },
+            FromWorker::Saved { id: 10, result: Err((SaveError::Forbidden, "the author doesn't allow changes".into())) },
         ]
     }
 

@@ -35,7 +35,7 @@ impl std::fmt::Debug for Bitmap {
 #[derive(Debug)]
 pub enum Event {
     Ready { worker: usize, life: u32, init_ms: f32 },
-    Opened { worker: usize, doc: DocId, pages: u32, first: (f32, f32), open_ms: f32, title: String },
+    Opened { worker: usize, doc: DocId, pages: u32, first: (f32, f32), open_ms: f32, title: String, editable: bool },
     OpenFailed { worker: usize, doc: DocId, error: OpenError, message: String },
     Sizes { worker: usize, doc: DocId, start: u32, sizes: Vec<(f32, f32)> },
     Rendered { worker: usize, id: ReqId, bitmap: Bitmap, render_ms: f32, copy_ms: f32 },
@@ -45,6 +45,10 @@ pub enum Event {
     Links { worker: usize, doc: DocId, page: u32, links: Vec<crate::protocol::Link> },
     Text { worker: usize, doc: DocId, page: u32, text: std::sync::Arc<crate::text::PageText> },
     PageString { worker: usize, doc: DocId, page: u32, text: std::sync::Arc<str> },
+    /// The Folio edits a page of the file holds
+    Lifted { worker: usize, doc: DocId, page: u32, items: Vec<crate::markup::Lifted> },
+    /// How a save went
+    Saved { worker: usize, id: u64, result: Result<crate::markup::Saved, (crate::markup::SaveError, String)> },
     /// The worker's socket closed: it exited, crashed or was killed
     Died { worker: usize, life: u32 },
 }
@@ -254,7 +258,7 @@ fn read_loop(worker: usize, life: u32, mut rx: UnixStream, control: Arc<Control>
         };
         let ev = match msg {
             FromWorker::Ready { init_ms, .. } => Event::Ready { worker, life, init_ms },
-            FromWorker::Opened { doc, pages, first, open_ms, title } => Event::Opened { worker, doc, pages, first, open_ms, title },
+            FromWorker::Opened { doc, pages, first, open_ms, title, editable } => Event::Opened { worker, doc, pages, first, open_ms, title, editable },
             FromWorker::OpenFailed { doc, error, message } => Event::OpenFailed { worker, doc, error, message },
             FromWorker::Sizes { doc, start, sizes } => Event::Sizes { worker, doc, start, sizes },
             FromWorker::Rendered { id, slot, w, h, ms } => {
@@ -283,6 +287,8 @@ fn read_loop(worker: usize, life: u32, mut rx: UnixStream, control: Arc<Control>
             FromWorker::Links { doc, page, links } => Event::Links { worker, doc, page, links },
             FromWorker::Text { doc, page, text } => Event::Text { worker, doc, page, text: std::sync::Arc::from(text) },
             FromWorker::PageString { doc, page, text } => Event::PageString { worker, doc, page, text: std::sync::Arc::from(text) },
+            FromWorker::Lifted { doc, page, items } => Event::Lifted { worker, doc, page, items },
+            FromWorker::Saved { id, result } => Event::Saved { worker, id, result },
         };
         sink(ev);
     }
