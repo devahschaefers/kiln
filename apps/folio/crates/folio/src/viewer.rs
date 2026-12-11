@@ -1452,11 +1452,6 @@ impl Viewer {
         self.paged = paged;
     }
 
-    /// Back to a remembered place (the document has just opened)
-    /// Put the reader back at a remembered place, now or once the page sizes are known. The
-    /// store answers on its own time, so a view the reader has already moved stays where it is.
-    /// True if the place was (or will be) put back.
-    /// Night mode's look on or off: what's on screen stays until pictures in the new look come
     /// A page's edits changed (they're at revision `rev`): its pictures are asked for again,
     /// and shown until the new ones come
     pub fn set_rev(&mut self, page: u32, rev: u32, engine: &mut Engine) {
@@ -1491,6 +1486,7 @@ impl Viewer {
         base && tiles
     }
 
+    /// Night mode's look on or off: what's on screen stays until pictures in the new look come
     pub fn set_night(&mut self, on: bool, engine: &mut Engine) {
         if self.night != on {
             self.night = on;
@@ -1535,6 +1531,9 @@ impl Viewer {
         self.pump(engine);
     }
 
+    /// Put the reader back at a remembered place (the document has just opened), now or once
+    /// the page sizes are known. The store answers on its own time, so a view the reader has
+    /// already moved stays where it is. True if the place was (or will be) put back.
     pub fn restore_place(&mut self, r: DocState) -> bool {
         if !self.opened {
             self.restore = Some(r);
