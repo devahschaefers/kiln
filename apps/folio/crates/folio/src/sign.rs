@@ -181,12 +181,7 @@ impl FolioApp {
         s.loading = true;
         s.tab = Tab::Image;
         let job = cx.background_executor().spawn(async move {
-            let img = image::ImageReader::open(&path)
-                .and_then(|r| r.with_guessed_format())
-                .map_err(|e| e.to_string())?
-                .decode()
-                .map_err(|_| "That file isn't a PNG or JPEG picture Folio can read.".to_string())?
-                .into_rgba8();
+            let img = decode_upright(&path)?;
             let (w, h) = img.dimensions();
             let rgba = folio_engine::markup::Rgba { w, h, px: Arc::new(img.into_raw()) };
             let art = Art::image(&rgba).ok_or_else(|| "Folio couldn't find a signature in that picture: it looks blank.".to_string())?;
@@ -568,4 +563,56 @@ pub fn sample_strokes() -> Vec<Vec<(f32, f32)>> {
     }
     let c = vec![(60., 112.), (200., 108.), (360., 104.)];
     vec![a, b, c]
+}
+
+/// A picture file the right way up: a phone's photo is stored as the sensor saw it, with a note
+/// (EXIF orientation) of how to turn it
+fn decode_upright(path: &std::path::Path) -> Result<image::RgbaImage, String> {
+    use image::ImageDecoder;
+    let unreadable = || "That file isn't a PNG or JPEG picture Folio can read.".to_string();
+    let mut dec = image::ImageReader::open(path)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| e.to_string())?
+        .into_decoder()
+        .map_err(|_| unreadable())?;
+    let turn = dec.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(dec).map_err(|_| unreadable())?;
+    img.apply_orientation(turn);
+    Ok(img.into_rgba8())
+}
+
+#[cfg(test)]
+mod tests {
+    /// A JPEG of `w`×`h` with an EXIF orientation note
+    fn jpeg_with_orientation(w: u32, h: u32, orientation: u8) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgb([20, 20, 30]) } else { image::Rgb([240, 240, 235]) });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&img).unwrap();
+        // APP1 "Exif": a big-endian TIFF header and one IFD entry, 0x0112 (Orientation) SHORT
+        let mut tiff = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
+        tiff.extend([orientation, 0, 0, 0, 0, 0, 0]);
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend(tiff);
+        let len = (app1.len() + 2) as u16;
+        let mut out = jpeg[..2].to_vec();
+        out.extend([0xFF, 0xE1]);
+        out.extend(len.to_be_bytes());
+        out.extend(app1);
+        out.extend(&jpeg[2..]);
+        out
+    }
+
+    #[test]
+    fn a_photo_stored_on_its_side_comes_in_upright() {
+        let d = std::env::temp_dir().join(format!("folio-sign-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // Stored 40×100 (as a phone held sideways saw it), to be shown turned a quarter: 100×40
+        let p = d.join("turned.jpg");
+        std::fs::write(&p, jpeg_with_orientation(40, 100, 6)).unwrap();
+        assert_eq!(super::decode_upright(&p).unwrap().dimensions(), (100, 40));
+        let p = d.join("upright.jpg");
+        std::fs::write(&p, jpeg_with_orientation(40, 100, 1)).unwrap();
+        assert_eq!(super::decode_upright(&p).unwrap().dimensions(), (40, 100));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
