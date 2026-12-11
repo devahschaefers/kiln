@@ -4,7 +4,7 @@
 //! write that finds the store locked is tried again later. Quitting flushes with a deadline and
 //! gives up past it.
 
-use crate::store::{content_key, Bookmark, DocKey, DocState, OpenError, Recent, Store, Thumb};
+use crate::store::{content_key, Bookmark, Chat, ChatHit, ChatId, ChatTurn, DocKey, DocState, OpenError, Recent, Store, Thumb};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -28,6 +28,14 @@ pub enum Cmd {
     Forget { key: DocKey },
     Bookmark { key: DocKey, page: u32, label: String, on: bool },
     Setting { name: String, value: String },
+    /// Keep a chat's turn `n`. Its document by key, or before the store has answered for it,
+    /// by the id it was asked for with (`open_id`)
+    ChatTurn { chat: ChatId, doc: Option<DocKey>, open_id: u64, title: String, path: PathBuf, n: u32, turn: ChatTurn },
+    /// Answered by [`Reply::Chats`] with `id`
+    Chats { id: u64, query: String, limit: usize },
+    /// Answered by [`Reply::Chat`]
+    Chat { chat: ChatId },
+    DeleteChat { chat: ChatId },
     /// Answered on the channel once everything sent before it is written
     Flush(mpsc::Sender<()>),
 }
@@ -39,6 +47,10 @@ pub enum Reply {
     Opened { id: u64, key: DocKey, state: Option<DocState>, bookmarks: Vec<Bookmark>, has_thumb: bool },
     /// Newest first, each with whether its file is still there
     Recents(Vec<(Recent, bool)>),
+    /// The chats found for `Cmd::Chats { id, .. }`, newest first
+    Chats { id: u64, hits: Vec<ChatHit> },
+    /// A chat asked for (none: it's gone)
+    Chat { id: ChatId, chat: Option<Chat> },
 }
 
 pub struct StoreThread {
@@ -204,6 +216,27 @@ fn apply(store: &mut Store, cmd: Cmd, ids: &mut HashMap<u64, DocKey>, reply: &dy
             let _ = done.send(());
             return None;
         }
+        Cmd::Chats { id, query, limit } => {
+            let hits = store.search_chats(query, *limit).unwrap_or_else(|e| {
+                log::warn!("store: looking through the chats: {e}");
+                Vec::new()
+            });
+            reply(Reply::Chats { id: *id, hits });
+            return None;
+        }
+        Cmd::Chat { chat } => {
+            let found = store.chat(*chat).unwrap_or_else(|e| {
+                log::warn!("store: reading a chat: {e}");
+                None
+            });
+            reply(Reply::Chat { id: *chat, chat: found });
+            return None;
+        }
+        Cmd::ChatTurn { chat, doc, open_id, title, path, n, turn } => {
+            let doc = doc.or_else(|| ids.get(open_id).copied());
+            store.save_chat_turn(*chat, doc, title, path, *n, turn, now_ms())
+        }
+        Cmd::DeleteChat { chat } => store.delete_chat(*chat),
         Cmd::Save { key, state } => store.save_state(*key, state),
         Cmd::Pages { key, pages } => store.set_pages(*key, *pages),
         Cmd::Thumb { .. } => {
@@ -372,6 +405,34 @@ mod tests {
             _ => None,
         });
         assert_eq!(marks, Some(1));
+    }
+
+    /// A turn kept before the store answered for its document still belongs to it; chats are
+    /// looked through and read back on the thread
+    #[test]
+    fn a_chat_is_kept_and_found_through_the_thread() {
+        let db = kiln_sqlite::testing::TempDb::new("folio.sqlite");
+        let dir = db.path.parent().unwrap().to_path_buf();
+        let a = pdf(&dir, "a.pdf", b"%PDF-1.4 a");
+        let (t, got) = started(&db.path);
+        let turn = ChatTurn { turn: crate::ai::openai::Turn { question: "Why?".into(), context: None, answer: "Because.".into() }, stopped: false, model: String::new() };
+        t.send(Cmd::Open { id: 3, path: a.clone(), title: "A".into() });
+        t.send(Cmd::ChatTurn { chat: 42, doc: None, open_id: 3, title: "A".into(), path: a.clone(), n: 0, turn: turn.clone() });
+        t.send(Cmd::Chats { id: 1, query: "because".into(), limit: 10 });
+        t.send(Cmd::Chat { chat: 42 });
+        assert!(t.flush(Duration::from_secs(5)));
+        let (key, _) = opened(&got, 3).unwrap();
+        let g = got.lock().unwrap();
+        let hits = g.iter().find_map(|r| match r {
+            Reply::Chats { id: 1, hits } => Some(hits.clone()),
+            _ => None,
+        });
+        assert_eq!(hits.map(|h| h.iter().map(|h| (h.id, h.doc)).collect::<Vec<_>>()), Some(vec![(42, Some(key))]));
+        let chat = g.iter().find_map(|r| match r {
+            Reply::Chat { id: 42, chat } => chat.clone(),
+            _ => None,
+        });
+        assert_eq!(chat.map(|c| (c.path, c.turns)), Some((a, vec![turn])));
     }
 
     #[test]

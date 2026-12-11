@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The side panel by real input (VERIFY-M2 UX): its edge is dragged with the pointer (xdotool on
 # the bench display) from 232 to ~352 points wide, and a second launch opens it that wide. Then
-# the Ask panel's left edge the same way, from 384 to ~504 (the owner's ask), remembered too;
+# the Ask panel's left edge the same way, from 384 to ~504 (the owner's ask), and back right to
+# ~344 (the pointer is over the panel then, which once kept it from shrinking), remembered too;
 # with the side panel shut, since beside it at 352 the pages would be squeezed (VERIFY-CLEAN B-2).
 # Last, a side panel remembered wider than a small window can hold (VERIFY-CLEAN3 M-2).
 #
@@ -32,7 +33,7 @@ wait "$APP_PID" 2>/dev/null || true
 
 # The Ask panel's left edge, dragged left
 : >"$WORK/ask.jsonl"
-run_folio "$WORK/three.log" FOLIO_BENCH_OUT="$WORK/ask.jsonl" FOLIO_OPEN="sharp,panel:none!,ask,wait:800,where,wait:2500,where,quit" -- "$CORPUS/spec.pdf"
+run_folio "$WORK/three.log" FOLIO_BENCH_OUT="$WORK/ask.jsonl" FOLIO_OPEN="sharp,panel:none!,ask,wait:800,where,wait:2500,where,wait:2500,where,quit" -- "$CORPUS/spec.pdf"
 APP=$APP_PID
 focus_window "$APP"
 for _ in $(seq 200); do grep -q '"kind":"where"' "$WORK/ask.jsonl" && break; sleep 0.02; done
@@ -45,6 +46,15 @@ xd mousedown 1; sleep 0.05
 for dx in 20 40 60 80 100 120; do xd mousemove $((x - dx)) "$y"; sleep 0.03; done
 xd mouseup 1
 xd mousemove $((X + 200)) "$y"
+# Then narrower: the edge (now 120 further left) dragged right, over the panel
+for _ in $(seq 300); do [[ $(grep -c '"kind":"where"' "$WORK/ask.jsonl") -ge 2 ]] && break; sleep 0.02; done
+x=$((x - 120))
+say "dragging it back from $x,$y"
+xd mousemove "$x" "$y"; sleep 0.1
+xd mousedown 1; sleep 0.05
+for dx in 20 40 60 80 100 120 140 160; do xd mousemove $((x + dx)) "$y"; sleep 0.03; done
+xd mouseup 1
+xd mousemove $((X + 200)) "$y"
 wait "$APP" 2>/dev/null || true
 run_folio "$WORK/four.log" FOLIO_BENCH_OUT="$WORK/ask.jsonl" FOLIO_OPEN="sharp,wait:300,where,quit" -- "$CORPUS/spec.pdf"
 wait "$APP_PID" 2>/dev/null || true
@@ -54,7 +64,8 @@ cat "$WORK/ask.jsonl" >>"$OUT"
 # 660 window shows narrower, beside the pages, and its toolbar button hides and shows it (two
 # real clicks)
 SIDE=$WORK/side.sqlite
-FOLIO_STORE=$SIDE run_folio "$WORK/five.log" FOLIO_OPEN="sharp,wait:300,quit" -- "$CORPUS/spec.pdf"
+# (Long enough for the new store to be written before quitting: a quit gives its writes 50 ms)
+FOLIO_STORE=$SIDE run_folio "$WORK/five.log" FOLIO_OPEN="sharp,wait:2000,quit" -- "$CORPUS/spec.pdf"
 wait "$APP_PID" 2>/dev/null || true
 sqlite3 "$SIDE" "INSERT OR REPLACE INTO settings VALUES ('sidebar_w', '480')"
 : >"$WORK/side.jsonl"
@@ -87,10 +98,11 @@ before, after, again = (w + [{}] * 3)[:3]
 check(before.get("panel_w") == 232, f"the panel opened {before.get('panel_w')} wide")
 check(abs(after.get("panel_w", 0) - 352) <= 2, f"dragged to {after.get('panel_w')}")
 check(again.get("panel") == "outline" and again.get("panel_w") == after.get("panel_w"), f"reopened {again.get('panel_w')} wide with the outline")
-a0, a1, a2 = (a + [{}] * 3)[:3]
+a0, a1, a2, a3 = (a + [{}] * 4)[:4]
 check(a0.get("ask_w") == 384, f"the Ask panel opened {a0.get('ask_w')} wide")
 check(abs(a1.get("ask_w", 0) - 504) <= 2, f"its edge dragged to {a1.get('ask_w')}")
-check(a2.get("ask_w") == a1.get("ask_w"), f"and the next launch keeps {a2.get('ask_w')}")
+check(abs(a2.get("ask_w", 0) - 344) <= 2, f"and back, over the panel, to {a2.get('ask_w')}")
+check(a3.get("ask_w") == a2.get("ask_w"), f"and the next launch keeps {a3.get('ask_w')}")
 s = [json.loads(l) for l in open(sys.argv[3]) if '"kind":"where"' in l]
 s0, s1, s2 = (s + [{}] * 3)[:3]
 check(s0.get("panel_w") == 480 and 160 <= s0.get("side_w", 0) <= 660 - 240,

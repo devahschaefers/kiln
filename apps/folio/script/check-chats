@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# The Ask panel's chats, end to end against script/mock-openai (never OpenAI), two launches
+# sharing one store:
+#
+#   1. Two questions about paper.pdf; another document opened: the panel is empty (no turns, no
+#      passage) and stays open. A question there makes a second chat. The list has both, newest
+#      first; a search finds words in answers (with a line around them) and finds nothing for a
+#      word in none. The paper's chat opened from the list: paper.pdf opens with its two turns,
+#      and a follow-up is kept in that same chat.
+#   2. Next launch: the chats are still there, the paper's with three questions. An answer still
+#      coming when another document is opened stops, and what came of it is kept.
+#
+#   script/check-chats
+source "$(dirname "$0")/common.sh"
+build
+display
+export FOLIO_STORE=$WORK/store.sqlite
+KEY=sk-mock-0123456789abcdefghijklmn
+SEL="sharp,page:5,sharp,seltext:5:Before summarizing:compared to 2015."
+
+rm -f "$WORK/mock.port"
+python3 -I "$HERE/mock-openai" --port-file "$WORK/mock.port" --log "$WORK/mock.jsonl" 2>>"$WORK/mock.log" &
+PIDS+=($!)
+for _ in $(seq 100); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
+BASE=FOLIO_OPENAI_BASE=http://127.0.0.1:$(cat "$WORK/mock.port")/v1
+
+launch() { # launch <name> <steps>
+    : >"$WORK/$1.jsonl"
+    say "run $1"
+    # (The first open: step is the file opened at launch)
+    run_folio "$WORK/$1.log" "$BASE" FOLIO_BENCH_OUT="$WORK/$1.jsonl" FOLIO_OPEN="open:$CORPUS/paper.pdf,$2,quit" -- "$CORPUS/paper.pdf"
+    wait "$APP_PID" 2>/dev/null || true
+}
+
+launch one "$SEL,aikey:$KEY,closesettings,$SEL,ask,askq:What does this paragraph conclude?,askwait,askq:Where is the method set out?,askwait,\
+open:$CORPUS/spec.pdf,sharp,askstate,askq:What is this document for?,askwait,\
+chats,wait:500,chatsstate,chatsq:confidence,wait:500,chatsstate,chatsq:zebra,wait:500,chatsstate,\
+chatsq:paragraph,wait:500,chatsstate,chat:0,sharp,wait:800,where,askstate,askq:And the result?,askwait,chatsstate"
+launch two "sharp,chats,wait:800,chatsstate,chatsq:,wait:300,\
+askclose,$SEL,ask,askq:Say it slowly #slow,askstream,open:$CORPUS/spec.pdf,sharp,askstate,wait:300,chats,wait:800,chatsstate"
+cat "$WORK/one.jsonl" "$WORK/two.jsonl"
+python3 -I - "$WORK/one.jsonl" "$WORK/two.jsonl" <<'PY'
+import json, sys
+def lines(p, kind):
+    return [json.loads(l) for l in open(p) if f'"kind":"{kind}"' in l]
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= cond
+asks, chats, where = lines(sys.argv[1], "ask"), lines(sys.argv[1], "chats"), lines(sys.argv[1], "where")
+check(len(asks) >= 5, f"{len(asks)} Ask reports")
+# askwait reports: q1, q2; askstate after opening spec; q3; askstate after the chat opened; q4
+switched = asks[2] if len(asks) > 2 else {}
+check(switched.get("open") is True and switched.get("turns") == 0 and switched.get("pending") is None,
+      f"another document: the panel is open and empty ({switched.get('turns')} turns, pending {switched.get('pending')})")
+c = (chats + [{}] * 5)[:5]
+ids = [h["id"] for h in c[0].get("hits", [])]
+check(len(ids) == 2 and c[0]["hits"][0]["title"] == "spec.pdf" and c[0]["hits"][1]["turns"] == 2,
+      f"the list: {[(h['title'], h['turns']) for h in c[0].get('hits', [])]}")
+check(len(c[1].get("hits", [])) == 2 and all(h["snippet"] and "[confidence]" in h["snippet"] for h in c[1]["hits"]),
+      f"'confidence' found in both answers: {[h['snippet'] for h in c[1].get('hits', [])]}")
+check(c[2].get("hits") == [] and c[2].get("answered"), "'zebra' in none")
+check([h["first"] for h in c[3].get("hits", [])] == ["What does this paragraph conclude?"], f"'paragraph': {[h['first'] for h in c[3].get('hits', [])]}")
+reopened = asks[4] if len(asks) > 4 else {}
+check(bool(where) and where[-1].get("file", "").endswith("paper.pdf"), f"the chat opened its document ({where[-1].get('file') if where else None})")
+check(reopened.get("turns") == 2 and reopened.get("state") == "done", f"with its two turns ({reopened.get('turns')}, {reopened.get('state')})")
+paper = ids[1] if len(ids) == 2 else None
+check(c[4].get("chat") == paper and c[4].get("turns") == 3, f"a follow-up goes on in the same chat ({c[4].get('chat')} {paper}, {c[4].get('turns')} turns)")
+
+asks2, chats2 = lines(sys.argv[2], "ask"), lines(sys.argv[2], "chats")
+c2 = (chats2 + [{}] * 2)[:2]
+hits = c2[0].get("hits", [])
+check(len(hits) == 2 and {h["id"]: h["turns"] for h in hits}.get(paper) == 3, f"next launch: {[(h['title'], h['turns']) for h in hits]}")
+# (askstream writes one as the first words come; the last is after the other document opened)
+stopped = asks2[-1] if asks2 else {}
+check(stopped.get("turns") == 0 and stopped.get("state") == "none", f"an answer coming, another document: the panel empty ({stopped.get('turns')}, {stopped.get('state')})")
+hits = c2[1].get("hits", [])
+check(len(hits) == 3 and hits[0]["first"] == "Say it slowly #slow" and hits[0]["turns"] == 1,
+      f"what came of it is kept: {[(h['first'], h['turns']) for h in hits]}")
+sys.exit(0 if ok else 1)
+PY

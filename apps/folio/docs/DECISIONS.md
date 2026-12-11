@@ -1288,3 +1288,45 @@ Ask panel's width is dragged at its left edge (300–760 pt) and remembered, lik
 - **Shots:** `docs/shots/clean6/before/` (e655670 plus the `askscroll` dev step) and
   `docs/shots/clean6/after/` (`script/shots clean6`). `askscroll` redraws the cached thread
   view; without it a scroll set from a dev step showed only when something else redrew.
+
+## Ask: questions as bubbles, a new document's empty panel, chats kept and searched
+
+The owner, from the Mac: a question and its answer ran together; the Ask panel couldn't be made
+narrower once widened; opening another document still showed the old one's thread; and there was
+no way to find an earlier chat.
+- **The reader's question is a bubble.** The question (with its passage's quote) sits at the
+  right in a bubble a step darker than the panel (`theme::question_bg`, in the contrast test's
+  grounds), at most 88% of the column and as narrow as a short question; the answer stays plain
+  text across the column, and turns are further apart (26 pt). No accent on the bubble: the
+  passage's blue rule and the citations stay the only blue.
+- **The panel shrinks again.** The window's mouse-move handler only hears the pointer over it,
+  and the panel occludes it, so a drag to the right, over the panel, was never heard. The panel
+  hears moves during a drag itself, as it already did the release (VERIFY-CLEAN L-5).
+  `check-panels` drags the edge back right, over the panel (504 → 344): the build before fails
+  there, stuck at 504.
+- **Another document, an empty panel.** Opening another file (or closing the document) stops an
+  answer still coming, keeps what came of it, and empties the thread, the passage, the citation
+  glow and the list of chats. The panel stays open or shut as it was. The same file opened again
+  keeps its thread.
+- **Chats are kept.** Each answer is kept as it finishes, stops or fails part way (an empty one
+  isn't), with its question, passage (selection, pages, nearby text) and model: store v5,
+  `chats` and `chat_turns`. A chat's id is its start in µs, chosen by the app, so a turn is kept
+  before the store has answered anything; a turn before the document's key is known goes by the
+  open request's id, as a place does. A chat keeps its document's title and path of its own, so
+  it outlives the document's entry (forgotten from the recents, or past `KEEP_DOCS`); documents
+  with chats aren't pruned. A retried question replaces its turn.
+- **The list and its search.** The header's history button (Lucide `history`) shows the chats in
+  place of the thread, newest first: first question, a line around the match, the document and
+  how long ago. Every word of the query must be in a question, passage, answer or the document's
+  title (`LIKE`, any case for Latin letters; `%` and `_` are literal). ↑ ↓ and Return pick one;
+  Esc or the back arrow return to the thread. A chat about the open document opens in the panel;
+  one about another opens that document first; one whose file is gone says so. A follow-up goes
+  on in the same chat. Delete is in the store (`delete_chat`) but not yet in the list.
+- **Store v4 fixed on the way.** v4 (`docs.view`) was added while `LATEST` stayed 3: a store made
+  before it said 3 without the column, so every place save and lookup failed on it, and one made
+  after said 3 with it. `LATEST` is 5; step 4 adds the column only where it's missing.
+- **Proof:** `script/check-chats` (two launches on one store against the mock: an empty panel on
+  another document, the list, searches, a chat reopened with its document, a follow-up in the
+  same chat, an answer cut off by another document kept); store tests for the chats and both
+  kinds of v3 store; `script/check-panels`. Shots: `docs/shots/chats/before/` (e7ed50c) and
+  `docs/shots/chats/after/` (`script/shots chats`).

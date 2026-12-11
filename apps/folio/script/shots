@@ -3,7 +3,7 @@
 # the repo small. Each render starts with a fresh home (and so an empty store). Stops the
 # display at the end.
 #
-#   script/shots [m1|m2|m3|m4|signin|clean|clean2|clean3|clean4|clean5|clean6] [out dir]       default m1, docs/shots/<set>
+#   script/shots [m1|m2|m3|m4|signin|clean|clean2|clean3|clean4|clean5|clean6|chats] [out dir]       default m1, docs/shots/<set>
 #   ONLY=scan,zoomed-tiles script/shots m1  just those
 #   PNG8=1 script/shots looks docs/shots/m5   256-colour PNGs (M5's sets: looks, then modes)
 set -euo pipefail
@@ -374,6 +374,34 @@ case $SET in
         # Settings with a key and no ChatGPT sign-in; the welcome
         shot d-settings-key "$p5,$key,wait:800" "${P[@]}"
         RENDER_SETTLE_MS=6000 shot d-welcome "$p5,$in,wait:800" "${P[@]}" ;;
+    chats)
+        # The Ask panel's chats: questions as bubbles, a new document's empty panel, the list of
+        # chats, a search, and a chat about another document opened again. Run with
+        # RENDER_BIN=<the build before> into docs/shots/chats/before for the thread's old look.
+        MOCKS=()
+        trap 'kill "${MOCKS[@]}" 2>/dev/null || true; rm -rf "$OUT"/.mock-*; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        mock() { # mock <name> [args]: sets BASE_<name>
+            python3 -I "$HERE/mock-openai" --port-file "$OUT/.mock-$1" "${@:2}" 2>/dev/null &
+            MOCKS+=($!)
+            for _ in $(seq 100); do [[ -s $OUT/.mock-$1 ]] && break; sleep 0.05; done
+            printf -v "BASE_$1" 'FOLIO_OPENAI_BASE=http://127.0.0.1:%s/v1' "$(cat "$OUT/.mock-$1")"
+        }
+        mock plain
+        key="aikey:sk-mock-shots-000000000000000000"
+        sel="seltext:5:Before summarizing:compared to 2015."
+        p5="open:$CORPUS/paper.pdf,sharp,page:5,sharp"
+        thread="$p5,$key,closesettings,$sel,ask,askq:What does this paragraph conclude?,askwait,askq:Where is the method set out?,askwait"
+        spec="open:$CORPUS/spec.pdf,sharp,wait:500"
+        two="$thread,$spec,askq:What is this document for?,askwait"
+        P=("$BASE_plain")
+        RENDER_SETTLE_MS=4000 shot thread "$thread,wait:1500" "${P[@]}"
+        RENDER_SETTLE_MS=4000 shot thread-top "$thread,wait:1500,askscroll:0,wait:800" "${P[@]}"
+        RENDER_SETTLE_MS=4000 shot thread-dark "$thread,wait:1500,askscroll:0,wait:800" "${P[@]}" FOLIO_APPEARANCE=dark
+        shot new-document "$thread,$spec,wait:800" "${P[@]}"
+        shot list "$two,chats,wait:800" "${P[@]}"
+        shot search "$two,chats,wait:500,chatsq:confidence,wait:800" "${P[@]}"
+        shot search-none "$two,chats,wait:500,chatsq:zebra,wait:800" "${P[@]}"
+        RENDER_SETTLE_MS=4000 shot reopened "$two,chats,wait:500,chat:1,sharp,wait:1500" "${P[@]}" ;;
     clean6)
         # VERIFY-CLEAN5's findings, one screen each: run with RENDER_BIN=<the build before> into
         # docs/shots/clean6/before, and without into docs/shots/clean6/after
