@@ -1325,7 +1325,7 @@ fn no_id_from_soloist_says_this_macs_speaker_isnt_found() {
     fake.remove_device(SOLOIST_ID);
     fake.add_device(UUID, crate::soloist::DEVICE_NAME);
     fake.add_device(OTHER_MAC, crate::soloist::DEVICE_NAME);
-    let speaker = FakeSpeaker::new(SpeakerState { device_id: None, volume: 0.5, active: None, problem: None, starting: false });
+    let speaker = FakeSpeaker::new(SpeakerState { device_id: None, volume: 0.5, active: None, holds: None, problem: None, starting: false });
     let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
     wait_state(&player, |s| !s.unknown && s.devices.len() >= 3);
     for c in [play_album(0), Command::Resume { otherwise: Some(Box::new(play_album(1))) }] {

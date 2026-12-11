@@ -842,7 +842,7 @@ impl MarkifyApp {
         let resume = match () {
             _ if loaded => None,
             _ if queued => self.now.upcoming.first().cloned(),
-            _ => self.library.recent.first().cloned(),
+            _ => self.resumes().cloned(),
         };
         let left = match resume.clone() {
             Some(t) => {
