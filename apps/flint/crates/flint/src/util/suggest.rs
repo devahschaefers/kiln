@@ -87,6 +87,10 @@ fn token_quality(token: &str, c: &Candidate) -> f64 {
     if words(local).iter().any(|w| w.starts_with(token)) {
         return 0.8;
     }
+    // One letter only matches where a word starts; anything more may match a domain or inside a word
+    if token.chars().count() < 2 {
+        return 0.0;
+    }
     if domain.starts_with(token) {
         return 0.5;
     }
@@ -159,9 +163,6 @@ impl RecipientIndex {
         self.items.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
 
     /// The best `limit` matches for `query`, leaving out `exclude`
     /// (lowercased addresses already on the message). Every word typed must
@@ -280,6 +281,9 @@ mod tests {
     fn a_prefix_beats_the_middle_of_a_word_unless_the_gap_in_use_is_large() {
         let idx = RecipientIndex::build(&[corr("anna@x.com", "Anna", 0, 1, 30), corr("hannah@x.com", "Hannah", 0, 1, 30)], &[], NOW);
         assert_eq!(addrs(&idx.suggest("ann", &none(), 6)), vec!["anna@x.com", "hannah@x.com"]);
+        // A single letter matches word starts only
+        assert_eq!(addrs(&idx.suggest("h", &none(), 6)), vec!["hannah@x.com"]);
+        assert_eq!(addrs(&idx.suggest("x", &none(), 6)), Vec::<&str>::new());
     }
 
     #[test]

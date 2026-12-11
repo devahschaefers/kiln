@@ -22,7 +22,9 @@ pub struct ComposerState {
     pub body: Entity<TextareaState>,
     pub account_id: AccountId,
     pub from_menu: bool,
-    to_text: String,
+    pub(crate) to_text: String,
+    /// Suggestions for the recipient being typed in To
+    pub suggest: crate::views::recipients::SuggestState,
     subject_text: String,
     body_text: String,
     _subs: Vec<Subscription>,
@@ -96,19 +98,26 @@ impl FlintApp {
         });
 
         let mut subs = Vec::new();
-        for (state, field) in [(to_state.clone(), 0u8), (subject_state.clone(), 1u8)] {
-            subs.push(cx.subscribe_in(&state, window, move |this: &mut FlintApp, s, ev: &InputEvent, _, cx| {
-                if let (InputEvent::Change, Some(comp)) = (ev, this.composer.as_mut()) {
-                    let v = s.read(cx).value().to_string();
-                    if field == 0 {
-                        comp.to_text = v;
-                    } else {
-                        comp.subject_text = v;
-                    }
-                    cx.notify();
+        subs.push(cx.subscribe_in(&to_state, window, |this: &mut FlintApp, s, ev: &InputEvent, _, cx| {
+            let Some(comp) = this.composer.as_mut() else { return };
+            match ev {
+                InputEvent::Change => {
+                    comp.to_text = s.read(cx).value().to_string();
+                    comp.suggest.dismissed = false;
+                    this.refresh_suggestions(cx);
                 }
-            }));
-        }
+                InputEvent::Focus => comp.suggest.focused = true,
+                InputEvent::Blur => comp.suggest.focused = false,
+                _ => return,
+            }
+            cx.notify();
+        }));
+        subs.push(cx.subscribe_in(&subject_state, window, |this: &mut FlintApp, s, ev: &InputEvent, _, cx| {
+            if let (InputEvent::Change, Some(comp)) = (ev, this.composer.as_mut()) {
+                comp.subject_text = s.read(cx).value().to_string();
+                cx.notify();
+            }
+        }));
         subs.push(cx.subscribe_in(&body_state, window, |this: &mut FlintApp, s, ev: &InputEvent, _, cx| {
             if let (InputEvent::Change, Some(comp)) = (ev, this.composer.as_mut()) {
                 comp.body_text = s.read(cx).value().to_string();
@@ -117,6 +126,7 @@ impl FlintApp {
         }));
 
         // Focus the first empty field
+        let to_focused = to.is_empty();
         if to.is_empty() {
             to_state.update(cx, |s, cx| s.focus(window, cx));
         } else if subject.is_empty() {
@@ -133,10 +143,12 @@ impl FlintApp {
             account_id,
             from_menu: false,
             to_text: to,
+            suggest: crate::views::recipients::SuggestState { focused: to_focused, ..Default::default() },
             subject_text: subject,
             body_text: body,
             _subs: subs,
         });
+        self.ensure_recipient_index(cx);
         cx.notify();
     }
 
@@ -221,6 +233,7 @@ impl FlintApp {
         let from_menu = comp.from_menu;
         let (to, subject, body) = (comp.to.clone(), comp.subject.clone(), comp.body.clone());
         let slash = slash_active(body.read(cx));
+        let suggestions = self.render_suggestions(cx);
         let words = self.show_word_count.then(|| editor::word_count(&comp.body_text));
 
         let field_row = |content: AnyElement| div().flex_shrink_0().border_b_1().border_color(c(LINE_STRONG)).px(px(16.)).child(content);
@@ -357,7 +370,12 @@ impl FlintApp {
                     ),
             )
             .child(from_row)
-            .child(field_row(div().child(input_box(&to)).children(chips).into_any_element()))
+            .child(field_row(
+                div()
+                    .child(div().relative().key_context("Recipients").child(input_box(&to)).children(suggestions))
+                    .children(chips)
+                    .into_any_element(),
+            ))
             .child(field_row(input_box(&subject).into_any_element()))
             .child(div().flex_shrink_0().border_b_1().border_color(c(LINE_STRONG)).px(px(10.)).py(px(5.)).child(toolbar("compose-tb", &body)))
             .child(

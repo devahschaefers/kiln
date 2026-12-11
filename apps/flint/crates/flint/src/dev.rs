@@ -1,6 +1,6 @@
 //! Debug-build hook for screenshots: `FLINT_OPEN=<screen>` opens a screen once
 //! the first data arrives. Screens: `thread:<n>` (nth inbox row), `compose`,
-//! `draft`, `search:<query>`, `settings`, `menu`, `filter`, `folder:<name>`,
+//! `compose-to:<typed>`, `draft`, `search:<query>`, `settings`, `menu`, `filter`, `folder:<name>`,
 //! `group:<category>`, `reply`, `reply-full`, `context`.
 
 use crate::app::*;
@@ -64,6 +64,18 @@ impl FlintApp {
                 .detach();
             }
             "compose" => self.open_compose(None, None, window, cx),
+            // The composer with `arg` typed into To, suggestions showing once they load
+            "compose-to" => {
+                self.open_compose(None, None, window, cx);
+                if let Some(comp) = self.composer.as_mut() {
+                    let to = comp.to.clone();
+                    comp.to_text = arg.to_string();
+                    comp.suggest.focused = true;
+                    let text = arg.to_string();
+                    to.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
+                self.refresh_suggestions(cx);
+            }
             "draft" => self.open_folder(FolderView::Drafts, window, cx),
             "search" => {
                 self.open_search(window, cx);

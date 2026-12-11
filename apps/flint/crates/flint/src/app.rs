@@ -37,6 +37,10 @@ actions!(
         SearchUp,
         SearchDown,
         SearchEnter,
+        RecipientUp,
+        RecipientDown,
+        RecipientAccept,
+        RecipientDismiss,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -60,6 +64,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SearchUp, Some("Search > Input")),
         KeyBinding::new("down", SearchDown, Some("Search > Input")),
         KeyBinding::new("enter", SearchEnter, Some("Search > Input")),
+        // The To field's suggestions; each passes the key on when none show
+        KeyBinding::new("up", RecipientUp, Some("Recipients > Input")),
+        KeyBinding::new("down", RecipientDown, Some("Recipients > Input")),
+        KeyBinding::new("enter", RecipientAccept, Some("Recipients > Input")),
+        KeyBinding::new("tab", RecipientAccept, Some("Recipients > Input")),
+        KeyBinding::new("escape", RecipientDismiss, Some("Recipients > Input")),
     ]);
     // Zoom: ⌘ on macOS, Super on Linux (both are GPUI's `cmd`), Ctrl on Windows.
     // Global (no context) so it works inside text fields too.
@@ -228,6 +238,8 @@ pub struct FlintApp {
     pub accounts: Vec<WireAccount>,
     pub mail_version: u64,
     pub contacts: Rc<Contacts>,
+    /// Recipient suggestions for the composer (see views/recipients.rs)
+    pub recipient_book: crate::views::recipients::RecipientBook,
     pub outbox: Vec<WireOp>,
     pub unread: Vec<UnreadCount>,
     /// `load_shared` is under way / was asked for again meanwhile
@@ -314,6 +326,7 @@ impl FlintApp {
             accounts: Vec::new(),
             mail_version: 0,
             contacts: Rc::new(Contacts::default()),
+            recipient_book: Default::default(),
             outbox: Vec::new(),
             unread: Vec::new(),
             shared_loading: false,
