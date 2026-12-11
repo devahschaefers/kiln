@@ -226,6 +226,20 @@ impl Art {
         Art { w: self.w * k, h, paths: self.paths.iter().map(|p| scale_path(p, k)).collect(), image: self.image }
     }
 
+    /// How the store keeps it: its description (as an edit's) and its picture as PNG
+    pub fn to_saved(&self) -> (String, Option<Vec<u8>>) {
+        (art_json(self).to_string(), self.image.as_ref().and_then(encode_png))
+    }
+
+    /// As the store kept it
+    pub fn from_saved(meta: &str, png: Option<&[u8]>) -> Option<Art> {
+        let v: Value = serde_json::from_str(meta).ok()?;
+        match parse_art(&v, png.and_then(decode_png))? {
+            Body::Sign(a) => Some(a),
+            _ => None,
+        }
+    }
+
     /// The paths scaled by `k` (stroke widths too)
     pub fn scaled_paths(&self, k: f32) -> Vec<VPath> {
         self.paths.iter().map(|p| scale_path(p, k)).collect()
@@ -492,24 +506,7 @@ impl Item {
     pub fn meta(&self) -> String {
         match &self.body {
             Body::Text { text, size, color } => json!({"v": META_V, "kind": "text", "text": text, "size": size, "color": hex(*color)}).to_string(),
-            Body::Sign(art) => {
-                let paths: Vec<Value> = art
-                    .paths
-                    .iter()
-                    .map(|p| {
-                        let mut v = json!({"d": path_data(&p.cmds)});
-                        if let Some(f) = p.fill {
-                            v["fill"] = hex(f).into();
-                        }
-                        if let Some((c, w)) = p.stroke {
-                            v["stroke"] = hex(c).into();
-                            v["sw"] = round2(w).into();
-                        }
-                        v
-                    })
-                    .collect();
-                json!({"v": META_V, "kind": "sign", "w": round2(art.w), "h": round2(art.h), "paths": paths, "image": art.image.is_some()}).to_string()
-            }
+            Body::Sign(art) => art_json(art).to_string(),
             Body::Foreign => String::new(),
         }
     }
@@ -529,6 +526,65 @@ fn hex(c: u32) -> String {
     format!("{c:08x}")
 }
 
+fn art_json(art: &Art) -> Value {
+    let paths: Vec<Value> = art
+        .paths
+        .iter()
+        .map(|p| {
+            let mut v = json!({"d": path_data(&p.cmds)});
+            if let Some(f) = p.fill {
+                v["fill"] = hex(f).into();
+            }
+            if let Some((c, w)) = p.stroke {
+                v["stroke"] = hex(c).into();
+                v["sw"] = round2(w).into();
+            }
+            v
+        })
+        .collect();
+    json!({"v": META_V, "kind": "sign", "w": round2(art.w), "h": round2(art.h), "paths": paths, "image": art.image.is_some()})
+}
+
+fn parse_art(v: &Value, image: Option<Rgba>) -> Option<Body> {
+    let color = |v: &Value| v.as_str().and_then(|s| u32::from_str_radix(s, 16).ok());
+    let mut paths = Vec::new();
+    for p in v["paths"].as_array()? {
+        let cmds = parse_path_data(p["d"].as_str()?)?;
+        let fill = color(&p["fill"]);
+        let stroke = color(&p["stroke"]).map(|c| (c, p["sw"].as_f64().unwrap_or(1.) as f32));
+        paths.push(VPath { cmds, fill, stroke });
+    }
+    let wants_image = v["image"].as_bool().unwrap_or(false);
+    if wants_image && image.is_none() {
+        return None;
+    }
+    let (w, h) = (v["w"].as_f64()? as f32, v["h"].as_f64()? as f32);
+    (w > 0. && h > 0.).then_some(Body::Sign(Art { w, h, paths, image: image.filter(|_| wants_image) }))
+}
+
+fn encode_png(img: &Rgba) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, img.w, img.h);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    e.write_header().ok()?.write_image_data(&img.px).ok()?;
+    Some(out)
+}
+
+fn decode_png(bytes: &[u8]) -> Option<Rgba> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
+    d.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    let mut r = d.read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()];
+    let info = r.next_frame(&mut buf).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight || info.width > 8192 || info.height > 8192 {
+        return None;
+    }
+    buf.truncate(info.buffer_size());
+    let img = Rgba { w: info.width, h: info.height, px: Arc::new(buf) };
+    img.is_valid().then_some(img)
+}
+
 fn parse_meta(meta: &str, image: Option<Rgba>) -> Option<Body> {
     let v: Value = serde_json::from_str(meta).ok()?;
     if v["v"].as_i64()? > META_V {
@@ -541,21 +597,7 @@ fn parse_meta(meta: &str, image: Option<Rgba>) -> Option<Body> {
             size: (v["size"].as_f64()? as f32).clamp(MIN_SIZE, MAX_SIZE),
             color: color(&v["color"])?,
         }),
-        "sign" => {
-            let mut paths = Vec::new();
-            for p in v["paths"].as_array()? {
-                let cmds = parse_path_data(p["d"].as_str()?)?;
-                let fill = color(&p["fill"]);
-                let stroke = color(&p["stroke"]).map(|c| (c, p["sw"].as_f64().unwrap_or(1.) as f32));
-                paths.push(VPath { cmds, fill, stroke });
-            }
-            let wants_image = v["image"].as_bool().unwrap_or(false);
-            if wants_image && image.is_none() {
-                return None;
-            }
-            let (w, h) = (v["w"].as_f64()? as f32, v["h"].as_f64()? as f32);
-            (w > 0. && h > 0.).then_some(Body::Sign(Art { w, h, paths, image: image.filter(|_| wants_image) }))
-        }
+        "sign" => parse_art(&v, image),
         _ => None,
     }
 }
@@ -887,6 +929,24 @@ mod tests {
         let later = r#"{"v":9,"kind":"text","text":"x","size":10,"color":"000000ff"}"#;
         assert_eq!(Item::lifted(0, Lifted { nm: "folio-1".into(), rect: [0.; 4], meta: later.into(), image: None }).body, Body::Foreign);
         assert_eq!(Item::lifted(0, Lifted { nm: "folio-1".into(), rect: [0.; 4], meta: "nonsense".into(), image: None }).body, Body::Foreign);
+    }
+
+    #[test]
+    fn saved_signatures_round_trip() {
+        let typed = Art::typed("Ada", SIGN_COLORS[0]).unwrap();
+        let (meta, png) = typed.to_saved();
+        assert!(png.is_none());
+        let back = Art::from_saved(&meta, None).unwrap();
+        assert_eq!(back.paths.len(), 1);
+        assert!((back.w - typed.w).abs() < 0.01);
+        let img = Rgba { w: 3, h: 2, px: Arc::new((0..24).map(|i| (i * 10) as u8).collect()) };
+        let pic = Art { w: 60., h: 40., paths: vec![], image: Some(img.clone()) };
+        let (meta, png) = pic.to_saved();
+        let back = Art::from_saved(&meta, png.as_deref()).unwrap();
+        assert_eq!(back.image, Some(img));
+        assert!(Art::from_saved(&meta, None).is_none(), "its picture is part of it");
+        assert!(Art::from_saved("{", None).is_none());
+        assert!(Art::from_saved(&meta, Some(b"not a png")).is_none());
     }
 
     #[test]

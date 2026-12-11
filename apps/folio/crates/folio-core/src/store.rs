@@ -12,7 +12,7 @@ use kiln_sqlite::rusqlite::{self, params, Connection, OptionalExtension};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-const LATEST: i64 = 5;
+const LATEST: i64 = 6;
 const SCHEMA_V1: &str = "
 CREATE TABLE docs (
     id INTEGER PRIMARY KEY,
@@ -170,6 +170,17 @@ pub struct ChatHit {
     pub snippet: Option<(String, std::ops::Range<usize>)>,
 }
 
+/// A signature kept to sign with again
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedSignature {
+    pub id: i64,
+    pub kind: String,
+    pub meta: String,
+    pub png: Option<Vec<u8>>,
+    pub w: f32,
+    pub h: f32,
+}
+
 fn path_bytes(p: &Path) -> Vec<u8> {
     #[cfg(unix)]
     {
@@ -263,13 +274,35 @@ CREATE TABLE chat_turns (
 );
 ";
 
-fn migrations() -> [(i64, kiln_sqlite::Step<rusqlite::Error>); 5] {
+/// The reader's saved signatures (docs/EDITING.md), to sign any document with: newest used
+/// first, at most `KEEP_SIGNATURES`. `kind` is how it was made (drawn, typed, image); `meta`
+/// its paths as Folio describes them; `png` its picture, if it is one; `w` x `h` its natural
+/// size in points.
+const SCHEMA_V6: &str = "
+CREATE TABLE signatures (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    meta TEXT NOT NULL,
+    png BLOB,
+    w REAL NOT NULL,
+    h REAL NOT NULL,
+    created_at INTEGER NOT NULL,
+    used_at INTEGER NOT NULL
+);
+CREATE INDEX signatures_used ON signatures (used_at);
+";
+
+/// Saved signatures kept (the least recently used go past this)
+pub const KEEP_SIGNATURES: usize = 24;
+
+fn migrations() -> [(i64, kiln_sqlite::Step<rusqlite::Error>); 6] {
     [
         (1, kiln_sqlite::Step::Sql(SCHEMA_V1)),
         (2, kiln_sqlite::Step::Sql(SCHEMA_V2)),
         (3, kiln_sqlite::Step::Sql(SCHEMA_V3)),
         (4, kiln_sqlite::Step::Rust(schema_v4)),
         (5, kiln_sqlite::Step::Sql(SCHEMA_V5)),
+        (6, kiln_sqlite::Step::Sql(SCHEMA_V6)),
     ]
 }
 
@@ -586,6 +619,40 @@ impl Store {
             ],
         )?;
         tx.commit()
+    }
+
+    /// The saved signatures, most recently used first
+    pub fn signatures(&self) -> rusqlite::Result<Vec<SavedSignature>> {
+        let mut q = self.c.prepare("SELECT id, kind, meta, png, w, h FROM signatures ORDER BY used_at DESC, id DESC")?;
+        let rows = q.query_map([], |r| {
+            Ok(SavedSignature { id: r.get(0)?, kind: r.get(1)?, meta: r.get(2)?, png: r.get(3)?, w: r.get::<_, f64>(4)? as f32, h: r.get::<_, f64>(5)? as f32 })
+        })?;
+        rows.collect()
+    }
+
+    /// Keep a new signature (the least recently used beyond `KEEP_SIGNATURES` go); its id
+    pub fn add_signature(&mut self, kind: &str, meta: &str, png: Option<&[u8]>, w: f32, h: f32, now_ms: i64) -> rusqlite::Result<i64> {
+        let tx = self.c.transaction()?;
+        tx.execute(
+            "INSERT INTO signatures (kind, meta, png, w, h, created_at, used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![kind, meta, png, f64::from(w), f64::from(h), now_ms],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "DELETE FROM signatures WHERE id NOT IN (SELECT id FROM signatures ORDER BY used_at DESC, id DESC LIMIT ?1)",
+            [KEEP_SIGNATURES as i64],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// A signature was placed: it goes to the front
+    pub fn use_signature(&self, id: i64, now_ms: i64) -> rusqlite::Result<()> {
+        self.c.execute("UPDATE signatures SET used_at = ?2 WHERE id = ?1", params![id, now_ms]).map(|_| ())
+    }
+
+    pub fn delete_signature(&self, id: i64) -> rusqlite::Result<()> {
+        self.c.execute("DELETE FROM signatures WHERE id = ?1", [id]).map(|_| ())
     }
 
     /// A chat and its turns, in order
@@ -1026,6 +1093,8 @@ mod tests {
             assert_eq!(user_version(&s), LATEST);
             s.save_chat_turn(1, Some(k), "a.pdf", Path::new("/a.pdf"), 0, &turn("q", "a", None), 8).unwrap();
             assert_eq!(s.chat(1).unwrap().unwrap().turns.len(), 1);
+            s.add_signature("drawn", "{}", None, 90., 40., 9).unwrap();
+            assert_eq!(s.signatures().unwrap().len(), 1);
         }
     }
 
@@ -1078,6 +1147,70 @@ mod tests {
         assert_eq!(st.map(|s| s.page), Some(4));
         s.save_chat_turn(1, Some(k), "a.pdf", Path::new("/a.pdf"), 0, &turn("q", "a", None), 8).unwrap();
         assert_eq!(s.search_chats("", 10).unwrap().len(), 1);
+        // And on to the signatures
+        assert!(s.signatures().unwrap().is_empty());
+        s.add_signature("typed", "{}", None, 90., 40., 9).unwrap();
+    }
+
+    /// A fifth-version store (the chats; what the owner's Folio has today) gets the signatures
+    /// table, and nothing it holds changes: every other table, row and index is as it was
+    #[test]
+    fn a_fifth_version_store_gets_the_signatures_and_loses_nothing() {
+        let db = kiln_sqlite::testing::TempDb::new("store.sqlite");
+        let k = {
+            let c = rusqlite::Connection::open(&db.path).unwrap();
+            for sql in [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, "ALTER TABLE docs ADD COLUMN view TEXT NOT NULL DEFAULT '';", SCHEMA_V5] {
+                c.execute_batch(sql).unwrap();
+            }
+            c.execute_batch(
+                "PRAGMA user_version = 5;
+                 INSERT INTO docs (hash, path, title, opened_at, page, view) VALUES ('h', CAST('/p/a.pdf' AS BLOB), 'A Paper', 5, 4, 'paged');
+                 INSERT INTO bookmarks (doc, page, label, created_at) VALUES (1, 3, 'three', 6);
+                 INSERT INTO settings (key, value) VALUES ('ai.provider', 'chatgpt');
+                 INSERT INTO chats (id, doc, title, path, created_at, updated_at) VALUES (42, 1, 'A Paper', CAST('/p/a.pdf' AS BLOB), 7, 7);
+                 INSERT INTO chat_turns (chat, n, question, answer, at) VALUES (42, 0, 'What?', 'This.', 7);",
+            )
+            .unwrap();
+            1
+        };
+        let mut before = dump(&rusqlite::Connection::open(&db.path).unwrap());
+        let mut s = Store::open(&db.path).unwrap();
+        assert_eq!(user_version(&s), LATEST);
+        let mut after = dump(&s.c);
+        // The new table and its index, nothing else
+        after.retain(|l| !l.contains("signatures"));
+        before.sort();
+        after.sort();
+        assert_eq!(after, before);
+        assert_eq!(s.bookmarks(k).unwrap().len(), 1);
+        assert_eq!(s.chat(42).unwrap().unwrap().turns.len(), 1);
+        assert_eq!(s.open_doc("h", Path::new("/p/a.pdf"), "A Paper", 8, yes).unwrap().1.map(|s| s.page), Some(4));
+        assert!(s.signatures().unwrap().is_empty());
+        s.add_signature("drawn", "{\"w\":1}", None, 100., 40., 9).unwrap();
+        drop(s);
+        // Reopened at the latest version: as it was left
+        let s = Store::open(&db.path).unwrap();
+        assert_eq!(s.signatures().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn signatures_are_kept_newest_used_first_and_pruned() {
+        let mut s = Store::in_memory().unwrap();
+        let a = s.add_signature("typed", "a", None, 90., 40., 1).unwrap();
+        let b = s.add_signature("image", "b", Some(&[9, 9]), 60., 40., 2).unwrap();
+        assert_eq!(s.signatures().unwrap().iter().map(|x| x.id).collect::<Vec<_>>(), [b, a]);
+        s.use_signature(a, 3).unwrap();
+        let list = s.signatures().unwrap();
+        assert_eq!(list[0], SavedSignature { id: a, kind: "typed".into(), meta: "a".into(), png: None, w: 90., h: 40. });
+        assert_eq!(list[1].png.as_deref(), Some(&[9u8, 9][..]));
+        s.delete_signature(a).unwrap();
+        assert_eq!(s.signatures().unwrap().len(), 1);
+        for i in 0..KEEP_SIGNATURES as i64 + 5 {
+            s.add_signature("drawn", "x", None, 1., 1., 10 + i).unwrap();
+        }
+        let list = s.signatures().unwrap();
+        assert_eq!(list.len(), KEEP_SIGNATURES);
+        assert!(list.iter().all(|x| x.id != b), "the least recently used went");
     }
 
     /// A store at the latest version (a build with the chats wrote it) opens as it is: not a
@@ -1093,17 +1226,19 @@ mod tests {
             s.set_setting("ai.provider", "chatgpt").unwrap();
             s.set_setting("ai.plan", "plus").unwrap();
             s.save_chat_turn(42, Some(k), "A Paper", Path::new("/p/a.pdf"), 0, &turn("What?", "This.", Some("a passage")), 12).unwrap();
+            s.add_signature("typed", "{}", Some(&[1, 2, 3]), 90., 40., 13).unwrap();
             s.checkpoint().unwrap();
             k
         };
         let before = dump(&rusqlite::Connection::open(&db.path).unwrap());
         {
             let c = rusqlite::Connection::open(&db.path).unwrap();
-            assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+            assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), LATEST);
         }
         let mut s = Store::open(&db.path).unwrap();
         assert_eq!(dump(&s.c), before, "opening changed nothing");
-        assert_eq!(user_version(&s), 5);
+        assert_eq!(user_version(&s), LATEST);
+        assert_eq!(s.signatures().unwrap().len(), 1);
         assert_eq!(s.setting("ai.provider").as_deref(), Some("chatgpt"));
         assert_eq!(s.setting("ai.plan").as_deref(), Some("plus"));
         assert_eq!(s.recents(10).unwrap().len(), 1);

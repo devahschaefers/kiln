@@ -11,6 +11,7 @@ pub mod layout;
 pub mod links;
 pub mod markup;
 pub mod perf;
+pub mod save;
 pub mod scheduler;
 pub mod scroll;
 pub mod search;
