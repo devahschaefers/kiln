@@ -16,6 +16,7 @@ kiln-core = { path = "../../../../crates/kiln-core" }
 kiln-net = { path = "../../../../crates/kiln-net" }
 ureq = "3"
 serde_json = "1"
+ttf-parser = "0.25"
 base64 = "0.22"
 # SHA-256 and the sealed-file cipher; already in the tree through rustls
 ring = "0.17"

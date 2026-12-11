@@ -9,6 +9,7 @@ pub mod history;
 pub mod index;
 pub mod layout;
 pub mod links;
+pub mod markup;
 pub mod perf;
 pub mod scheduler;
 pub mod scroll;
