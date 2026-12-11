@@ -264,8 +264,7 @@ impl MarkifyApp {
             out.push(cmd("icons/disc-3.svg", "Go to the playing song", Some("⌘J"), Rc::new(|this, _, cx| this.reveal_playing(cx))));
         }
         // ⌘S's entry: the playing song into Liked Songs, or out
-        if let Some(t) = self.now.track.as_ref().filter(|t| t.uri.starts_with("spotify:track:")) {
-            let liked = self.is_liked(&t.uri);
+        if let Some(liked) = self.now.track.as_ref().filter(|t| t.uri.starts_with("spotify:track:")).and_then(|t| self.liked_state(&t.uri)) {
             let title = if liked { "Remove playing song from Liked Songs" } else { "Save playing song to Liked Songs" };
             out.push(cmd(if liked { "icons/heart-fill.svg" } else { "icons/heart.svg" }, title, Some("⌘S"), Rc::new(|this, _, cx| this.toggle_like_playing(cx))));
         }

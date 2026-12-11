@@ -57,6 +57,23 @@ impl MarkifyApp {
         self.library.liked_uris.contains(uri)
     }
 
+    /// Whether a song is in Liked Songs, once that's known
+    pub fn liked_state(&self, uri: &str) -> Option<bool> {
+        self.library.liked_known.then(|| self.is_liked(uri))
+    }
+
+    /// Changes to the library only come from the owner: a development run
+    /// (steps or a screenshot) changes the fixture's, never a real account's
+    fn writes_allowed(&mut self, cx: &mut Context<Self>) -> bool {
+        let dev = crate::dev::open_request().is_some() || crate::dev::shot_requested();
+        if dev && !crate::session::fixture_requested() {
+            log::warn!("[write] refused: a development run changes the library only with MARKIFY_FIXTURE=1");
+            self.show_toast("Library changes are off in a development run".into(), false, cx);
+            return false;
+        }
+        true
+    }
+
     /// ⌘S and the bar's heart: the playing song into Liked Songs, or out
     pub fn toggle_like_playing(&mut self, cx: &mut Context<Self>) {
         let Some(t) = self.now.track.clone() else { return };
@@ -64,19 +81,29 @@ impl MarkifyApp {
         if !t.uri.starts_with("spotify:track:") {
             return;
         }
-        let like = !self.is_liked(&t.uri);
-        self.set_liked(vec![t], like, cx);
+        let Some(liked) = self.liked_state(&t.uri) else { return };
+        self.set_liked(vec![t], !liked, cx);
     }
 
     /// Save songs to Liked Songs (`like`), or take them out. Songs already
     /// where they're meant to be are left as they are.
+    /// A song whose last change is still on its way is left out: two in
+    /// flight could land in either order.
     pub fn set_liked(&mut self, tracks: Vec<Track>, like: bool, cx: &mut Context<Self>) {
-        let mut tracks: Vec<Track> = tracks.into_iter().filter(|t| t.uri.starts_with("spotify:track:") && self.is_liked(&t.uri) != like).collect();
+        if !self.library.liked_known || !self.writes_allowed(cx) {
+            return;
+        }
+        let liking = &self.library.liking;
+        let mut tracks: Vec<Track> = tracks
+            .into_iter()
+            .filter(|t| t.uri.starts_with("spotify:track:") && self.is_liked(&t.uri) != like && !liking.contains(&t.uri))
+            .collect();
         let mut seen = std::collections::HashSet::new();
         tracks.retain(|t| seen.insert(t.uri.clone()));
         if tracks.is_empty() {
             return;
         }
+        self.library.liking.extend(tracks.iter().map(|t| t.uri.clone()));
         self.show_liked(&tracks, like);
         cx.notify();
         let source = self.source.clone();
@@ -92,6 +119,9 @@ impl MarkifyApp {
         self.push_task(cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
+                for t in &tracks {
+                    this.library.liking.remove(&t.uri);
+                }
                 match result {
                     Ok(()) => this.show_toast(done_note(what, &tracks, "Liked Songs"), false, cx),
                     Err(e) => {
@@ -149,6 +179,9 @@ impl MarkifyApp {
 
     /// Add songs to the end of one of the owner's playlists
     pub fn add_to_playlist(&mut self, playlist: Playlist, tracks: Vec<Track>, cx: &mut Context<Self>) {
+        if !self.writes_allowed(cx) {
+            return;
+        }
         let tracks: Vec<Track> = tracks.into_iter().filter(|t| t.uri.starts_with("spotify:track:")).collect();
         if tracks.is_empty() {
             return;
@@ -209,10 +242,19 @@ impl MarkifyApp {
         }
     }
 
-    /// Take the picked rows (`rows`, indices into the page's songs) out of
-    /// the playlist on screen
-    pub fn remove_from_playlist(&mut self, rows: Vec<usize>, cx: &mut Context<Self>) {
+    /// Take the picked rows (`rows`, indices into `on`'s songs) out of the
+    /// playlist on screen. Refused if the page changed since the rows were
+    /// picked (a sync reloaded it, another remove came back): the rows
+    /// could name other songs now.
+    pub fn remove_from_playlist(&mut self, on: Rc<Playlist>, rows: Vec<usize>, cx: &mut Context<Self>) {
         let Some(playlist) = self.editable_page() else { return };
+        if !Rc::ptr_eq(&playlist, &on) {
+            self.show_toast(format!("{} changed. Try again", playlist.name), false, cx);
+            return;
+        }
+        if !self.writes_allowed(cx) {
+            return;
+        }
         let picked = PlaylistRow::of(&playlist.tracks, &rows);
         if picked.is_empty() {
             return;
@@ -291,14 +333,17 @@ impl MarkifyApp {
             return Vec::new();
         }
         let mut entries = Vec::new();
-        let all_liked = tracks.iter().all(|t| self.is_liked(&t.uri));
-        let key = like_key.then_some("⌘S");
-        let liked = tracks.clone();
-        entries.push(if all_liked {
-            MenuEntry::Item("Remove from Liked Songs".into(), key, Rc::new(move |this, _, cx| this.set_liked(liked.clone(), false, cx)))
-        } else {
-            MenuEntry::Item("Save to Liked Songs".into(), key, Rc::new(move |this, _, cx| this.set_liked(liked.clone(), true, cx)))
-        });
+        // Not before Liked Songs is known: a song already there would move
+        if self.library.liked_known {
+            let all_liked = tracks.iter().all(|t| self.is_liked(&t.uri));
+            let key = like_key.then_some("⌘S");
+            let liked = tracks.clone();
+            entries.push(if all_liked {
+                MenuEntry::Item("Remove from Liked Songs".into(), key, Rc::new(move |this, _, cx| this.set_liked(liked.clone(), false, cx)))
+            } else {
+                MenuEntry::Item("Save to Liked Songs".into(), key, Rc::new(move |this, _, cx| this.set_liked(liked.clone(), true, cx)))
+            });
+        }
         let targets = self.playlist_targets();
         if !targets.is_empty() {
             let list = targets
@@ -310,8 +355,12 @@ impl MarkifyApp {
                 .collect();
             entries.push(MenuEntry::Submenu("Add to playlist".into(), list));
         }
-        if let Some(rows) = rows.filter(|_| self.editable_page().is_some()) {
-            entries.push(MenuEntry::Item("Remove from this playlist".into(), None, Rc::new(move |this, _, cx| this.remove_from_playlist(rows.clone(), cx))));
+        if let (Some(rows), Some(on)) = (rows, self.editable_page()) {
+            entries.push(MenuEntry::Item(
+                "Remove from this playlist".into(),
+                None,
+                Rc::new(move |this, _, cx| this.remove_from_playlist(on.clone(), rows.clone(), cx)),
+            ));
         }
         entries
     }
