@@ -135,8 +135,12 @@ impl FlintApp {
         let Some(r) = self.search.as_ref().and_then(|s| s.results.get(ix)).map(|r| r.thread.thread_ref()) else { return };
         self.close_search(window, cx);
         // The composer fills the window, so it has to go for the thread to show
+        // (it stays when it can't be saved yet, and says why)
         if self.composer_put_away(window, cx) {
             self.show_toast("Saved to Drafts", None, cx);
+        }
+        if self.composer.is_some() {
+            return;
         }
         self.open_thread(r, window, cx);
     }

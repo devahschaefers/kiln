@@ -28,6 +28,8 @@ pub struct ComposerState {
     pub files_loading: bool,
     /// ...or couldn't be downloaded (how many)
     pub files_failed: usize,
+    /// To, subject and body as opened (a draft left as it was needn't be saved)
+    opened_as: (String, String, String),
     pub(crate) to_text: String,
     /// Suggestions for the recipient being typed in To
     pub suggest: crate::views::recipients::SuggestState,
@@ -42,6 +44,15 @@ impl ComposerState {
             || !self.subject_text.trim().is_empty()
             || !self.body_text.trim().is_empty()
             || !self.files.is_empty()
+            // A draft whose own files aren't here (yet) is never empty: closing
+            // must not delete it, and its files with it
+            || self.files_loading
+            || self.files_failed > 0
+    }
+
+    /// To, subject and body still as opened, and nothing attached
+    fn unchanged(&self) -> bool {
+        self.files.is_empty() && (&self.to_text, &self.subject_text, &self.body_text) == (&self.opened_as.0, &self.opened_as.1, &self.opened_as.2)
     }
 
     fn recipients(&self) -> Vec<Mailbox> {
@@ -155,6 +166,7 @@ impl FlintApp {
             files: Vec::new(),
             files_loading: false,
             files_failed: 0,
+            opened_as: (to.clone(), subject.clone(), body.clone()),
             to_text: to,
             suggest: crate::views::recipients::SuggestState { focused: to_focused, ..Default::default() },
             subject_text: subject,
@@ -193,7 +205,8 @@ impl FlintApp {
     }
 
     /// Close the composer now: saved as a draft if anything was typed, a draft
-    /// deleted if it was emptied. True when a draft was saved.
+    /// deleted if it was emptied. True when a draft was saved; the composer
+    /// may also stay open (see `composer_save_draft`).
     pub fn composer_put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(comp) = &self.composer else { return false };
         if comp.has_content() {
@@ -206,25 +219,34 @@ impl FlintApp {
         false
     }
 
-    /// Save and close. A file that can no longer be read keeps the composer
-    /// open, saying which. True when the composer closed.
+    /// Save and close. True when the composer closed. It stays open while a
+    /// file can't be read (naming it) and while a draft's own files are
+    /// still downloading: saved then, the draft would go back to Gmail
+    /// without them.
     pub fn composer_save_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(comp) = &self.composer else { return false };
-        if !comp.has_content() || !self.composer_files_readable(cx) {
+        if !comp.has_content() {
+            return false;
+        }
+        if comp.files_loading {
+            self.show_toast("This draft's attachments are still downloading", None, cx);
+            return false;
+        }
+        // Its files couldn't be downloaded, and nothing changed: left as it was
+        if comp.files_failed > 0 && comp.unchanged() {
+            self.close_composer_ui(window, cx);
+            return true;
+        }
+        if !self.composer_files_readable(cx) {
             return false;
         }
         let Some(comp) = &self.composer else { return false };
-        let loading = comp.files_loading;
         let input = self
             .composed_input(&comp.to_text, &comp.subject_text, &comp.body_text, &comp.account_id, comp.draft.as_ref(), false)
             .map(|i| LocalMessageInput { files: comp.files.clone(), ..i });
         self.close_composer_ui(window, cx);
-        match input {
-            // Saved once the draft's own files are here, so it doesn't go
-            // back to Gmail without them
-            Some(input) if loading => self.draft_awaiting_files = Some(input),
-            Some(input) => self.save_draft_reporting(input, cx),
-            None => {}
+        if let Some(input) = input {
+            self.save_draft_reporting(input, cx);
         }
         true
     }
