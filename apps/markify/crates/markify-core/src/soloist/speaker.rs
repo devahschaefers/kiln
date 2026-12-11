@@ -37,6 +37,8 @@ pub struct SpeakerStatus {
     pub connected: bool,
     /// Soloist says it's the account's active device
     pub active: Option<bool>,
+    /// What Soloist holds, once it has said: the item loaded, or None
+    pub holds: Option<Option<String>>,
 }
 
 pub struct Speaker {
@@ -136,9 +138,9 @@ fn foreign_ws_id(shared: &Shared) -> Option<String> {
 }
 
 fn status_of(shared: &Shared) -> SpeakerStatus {
-    let (logged_in, volume, active) = {
+    let (logged_in, volume, active, holds) = {
         let t = shared.tracker();
-        (t.signed_in(), t.volume(), t.active())
+        (t.signed_in(), t.volume(), t.active(), t.holds().map(|h| h.map(str::to_string)))
     };
     let device_id = own_id(shared);
     let problem = shared.health_problem().or_else(|| (logged_in == Some(false)).then(|| NOT_PAIRED.to_string()));
@@ -149,6 +151,7 @@ fn status_of(shared: &Shared) -> SpeakerStatus {
         volume: volume.map_or(0., |v| f32::from(v) / 100.),
         connected: shared.connected(),
         active,
+        holds,
     }
 }
 
@@ -161,6 +164,7 @@ impl crate::connect::player::Speaker for Speaker {
             problem: s.problem,
             volume: s.volume,
             active: s.active,
+            holds: s.holds,
             starting: !s.connected,
         }
     }

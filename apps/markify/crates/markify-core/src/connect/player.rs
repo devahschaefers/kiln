@@ -50,6 +50,9 @@ pub struct SpeakerState {
     /// It says it's the account's active device (Soloist's `is_active`);
     /// None until it says
     pub active: Option<bool>,
+    /// What it holds, once it has said since it (re)connected: the item it
+    /// has loaded, or None (a Soloist that just started holds nothing)
+    pub holds: Option<Option<String>>,
     /// Still starting (Soloist not up and answering yet): it can't have
     /// registered, so its absence from the cluster doesn't count yet
     pub starting: bool,
@@ -526,6 +529,10 @@ impl Worker {
                 let mut s = PlayerState::default();
                 s.upcoming = self.held.clone();
                 (s.manual, s.editable) = (self.held.len(), self.held.len());
+                s.last = view::last(&snap).map(|mut t| {
+                    fill(&mut t, &self.known);
+                    t
+                });
                 s
             }
         };
@@ -893,10 +900,7 @@ impl Worker {
                 });
             }
             Command::Play => match (&active, &playback) {
-                (Some(d), Some(_)) => {
-                    self.send(&d.id.clone(), Cc::Resume);
-                    self.guess(|s| s.playing = true);
-                }
+                (Some(d), Some(p)) => self.resume(d, p, cluster.as_ref(), &snap),
                 _ => self.start_here(cluster.as_ref(), &snap),
             },
             Command::Pause => {
@@ -1029,8 +1033,7 @@ impl Worker {
             Command::Resume { otherwise } => match (&active, &playback) {
                 (Some(d), Some(p)) => {
                     if !p.is_running() {
-                        self.send(&d.id.clone(), Cc::Resume);
-                        self.guess(|s| s.playing = true);
+                        self.resume(d, p, cluster.as_ref(), &snap);
                     }
                 }
                 _ => match otherwise.filter(|_| self.held.is_empty()) {
@@ -1062,16 +1065,47 @@ impl Worker {
             self.error = Some(self.no_device());
             return;
         };
-        let context = match p.context_uri.as_deref().filter(|u| is_spotify_context(u)) {
+        self.load_again(&to, &p, snap.position_ms());
+    }
+
+    /// Resume the paused session on the active device `d`. Spotify keeps
+    /// Markify's own device active, paused, through a Soloist restart (the
+    /// app quit and opened again, or [`Worker::revive`]), but the new
+    /// Soloist holds nothing, and a resume makes it play nothing. Then the
+    /// session is loaded on it again, where it stopped.
+    fn resume(&mut self, d: &Device, p: &Playback, cluster: Option<&Cluster>, snap: &Snapshot) {
+        if self.holds_nothing(d, cluster) {
+            log::info!("[connect] Markify's device is active but Soloist holds nothing (it restarted): loading {} again", p.track.uri);
+            self.load_again(&d.id, p, snap.position_ms());
+        } else {
+            self.send(&d.id, Cc::Resume);
+            self.guess(|s| s.playing = true);
+        }
+    }
+
+    /// `d` is Markify's own device, and its Soloist says it holds nothing
+    fn holds_nothing(&mut self, d: &Device, cluster: Option<&Cluster>) -> bool {
+        let empty = self.speaker.as_ref().is_some_and(|s| s.state().holds == Some(None));
+        empty && self.own(cluster).id() == Some(d.id.as_str())
+    }
+
+    /// Play `p`'s song on `to` from `seek_ms`, in its album or playlist
+    /// when it's from one. By URI, not the entry's uid: a uid is the old
+    /// session's, and may name nothing in the context loaded afresh.
+    fn load_again(&mut self, to: &str, p: &Playback, seek_ms: u32) {
+        let song = PlayContext::Tracks(vec![p.track.uri.clone()]);
+        // A song queued by hand or by autoplay isn't in the context
+        let from_context = p.track.provider == Provider::Context;
+        let context = match p.context_uri.as_deref().filter(|u| from_context && is_spotify_context(u)) {
             Some(u) if same_context(u, "spotify:collection:tracks") => match self.connect.liked_context() {
                 Some(liked) => PlayContext::Uri(liked),
-                None => PlayContext::Tracks(vec![p.track.uri.clone()]),
+                None => song,
             },
             Some(u) => PlayContext::Uri(u.to_string()),
-            None => PlayContext::Tracks(vec![p.track.uri.clone()]),
+            None => song,
         };
-        let skip_to = SkipTo { index: None, uri: Some(p.track.uri.clone()), uid: Some(p.track.uid.clone()).filter(|u| !u.is_empty()) };
-        self.send(&to, Cc::Play { context, skip_to, seek_ms: snap.position_ms() });
+        let skip_to = SkipTo { index: None, uri: Some(p.track.uri.clone()), uid: None };
+        self.send(to, Cc::Play { context, skip_to, seek_ms });
         self.guess(|s| (s.playing, s.loading) = (true, true));
     }
 

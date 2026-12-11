@@ -63,6 +63,9 @@ pub struct Tracker {
     /// Soloist says it's the account's active device (`is_active`)
     active: Option<bool>,
     status: Status,
+    /// Soloist has said what it holds (a `playback_state`), on this
+    /// connection
+    state_known: bool,
     item: Option<String>,
     item_duration: Option<u32>,
     anchor: Option<Position>,
@@ -122,6 +125,12 @@ impl Tracker {
         self.active
     }
 
+    /// What Soloist holds, once it has said on this connection: the item
+    /// it has loaded, or None when it's idle (a Soloist that just started)
+    pub fn holds(&self) -> Option<Option<&str>> {
+        self.state_known.then(|| self.item.as_deref().filter(|_| self.status != Status::Idle))
+    }
+
     /// The track Markify wants playing
     pub fn wanted(&self) -> Option<&str> {
         self.want.as_ref().map(|w| w.uri.as_str())
@@ -177,6 +186,7 @@ impl Tracker {
         self.active = None;
         self.signed_out_since = None;
         self.status = Status::Idle;
+        self.state_known = false;
         self.item = None;
         self.item_duration = None;
         self.anchor = None;
@@ -385,6 +395,7 @@ impl Tracker {
             Event::PlaybackState { status, item, position, volume, is_active, .. } => {
                 self.active = Some(is_active);
                 self.status = status;
+                self.state_known = true;
                 self.anchor = position;
                 self.set_item(item);
                 self.arrived();
@@ -538,6 +549,20 @@ mod tests {
     const A: &str = "spotify:track:a";
     const B: &str = "spotify:track:b";
     const X: &str = "spotify:track:x";
+
+    /// What Soloist holds: unknown until it says, after each (re)connect;
+    /// nothing when it's idle (a Soloist that just started)
+    #[test]
+    fn says_what_soloist_holds() {
+        let mut t = logged_in();
+        assert_eq!(t.holds(), None, "not said yet");
+        t.event(state(Status::Idle, None, 0.), 0.);
+        assert_eq!(t.holds(), Some(None), "a fresh Soloist holds nothing");
+        t.event(state(Status::Paused, Some((A, 200_000)), 5_000.), 0.);
+        assert_eq!(t.holds(), Some(Some(A)));
+        t.disconnected(10.);
+        assert_eq!(t.holds(), None, "a new connection says again");
+    }
 
     #[test]
     fn plays_a_track_and_reports_it() {

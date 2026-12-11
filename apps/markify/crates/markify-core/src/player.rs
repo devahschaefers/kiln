@@ -109,6 +109,10 @@ pub struct PlayerState {
     /// How many queue edits ([`Command::is_queue_edit`]) are settled, counted
     /// from the start: shown in Spotify's queue, or dropped (an error says so)
     pub queue_settled: u64,
+    /// Nothing active: the account's last song, which Spotify keeps and
+    /// [`Command::Play`] picks up where it stopped, in its album or
+    /// playlist. The local player: never.
+    pub last: Option<Track>,
 }
 
 /// What's loaded, as Spotify names it

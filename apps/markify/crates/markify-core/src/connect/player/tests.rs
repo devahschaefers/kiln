@@ -318,6 +318,8 @@ fn play_with_nothing_active_resumes_the_last_song_here() {
     let rig = Rig::new(fake);
     let s = rig.wait(|s| s.devices.len() == 3);
     assert!(s.track.is_none(), "nothing active: nothing shows as playing");
+    let s = rig.wait(|s| s.last.is_some());
+    assert_eq!(s.last.unwrap().uri, "spotify:track:a3", "the bar's Resume names the account's last song");
     rig.player.send(Command::Play);
     rig.commands(1);
     let body = rig.last_body();
@@ -325,6 +327,8 @@ fn play_with_nothing_active_resumes_the_last_song_here() {
     assert_eq!(body["command"]["context"]["uri"], "spotify:album:a");
     assert_eq!(body["command"]["options"]["skip_to"]["track_uri"], "spotify:track:a3");
     assert_eq!(body["command"]["options"]["seek_to"], 42_000);
+    let s = rig.wait(|s| s.track.is_some());
+    assert!(s.last.is_none(), "something's active: nothing to pick up");
 }
 
 #[test]
@@ -365,4 +369,74 @@ fn volume_is_the_speakers() {
     rig.wait(|s| (s.volume - 0.25).abs() < 1e-6);
     assert_eq!(rig.speaker.state().volume, 0.25);
     assert!(rig.fake.commands().is_empty());
+}
+
+/// Spotify keeps Markify's own device active, paused, through a Soloist
+/// restart (the app quit and opened again), but the new Soloist holds
+/// nothing: a resume played nothing. Play loads the session again where it
+/// stopped, in its album; the page's play (a toggle) does the same.
+#[test]
+fn play_on_a_restarted_soloist_loads_the_song_again() {
+    type Press = (&'static str, fn() -> Command);
+    let presses: [Press; 3] = [("play", || Command::Play), ("toggle", || Command::Toggle), ("resume", || Command::Resume { otherwise: None })];
+    for (name, command) in presses {
+        let fake = fake_with_album();
+        fake.play_on(SOLOIST_ID, "spotify:album:a", 2, 42_000, false);
+        let rig = Rig::new(fake);
+        rig.speaker.state.lock().unwrap().holds = Some(None);
+        rig.wait(|s| s.track.as_ref().is_some_and(|t| t.uri.ends_with("a3")) && !s.playing);
+        rig.player.send(command());
+        rig.commands(1);
+        assert_eq!(rig.fake.commands(), [("play".to_string(), SOLOIST_ID.to_string())], "{name}: not a resume");
+        let body = rig.last_body();
+        let c = &body["command"];
+        assert_eq!(c["context"]["uri"], "spotify:album:a", "{name}");
+        assert_eq!(c["options"]["skip_to"]["track_uri"], "spotify:track:a3");
+        assert!(c["options"]["skip_to"].get("track_uid").is_none(), "the old session's uid may name nothing");
+        assert_eq!(c["options"]["seek_to"], 42_000);
+        rig.settle(|f| f.is_playing());
+    }
+}
+
+/// A Soloist that holds the song (or hasn't said) resumes as before, and
+/// another device is only ever resumed
+#[test]
+fn a_soloist_that_holds_the_song_or_another_device_just_resumes() {
+    for (device, holds) in [
+        (SOLOIST_ID, Some(Some("spotify:track:a3".to_string()))),
+        (SOLOIST_ID, None),
+        (PHONE_ID, Some(None)),
+    ] {
+        let fake = fake_with_album();
+        fake.play_on(device, "spotify:album:a", 2, 42_000, false);
+        let rig = Rig::new(fake);
+        rig.speaker.state.lock().unwrap().holds = holds.clone();
+        rig.wait(|s| s.track.is_some() && !s.playing);
+        rig.player.send(Command::Toggle);
+        rig.commands(1);
+        assert_eq!(rig.fake.commands(), [("resume".to_string(), device.to_string())], "{device} {holds:?}");
+    }
+}
+
+/// A song queued by hand isn't in the album: it's loaded on its own
+#[test]
+fn a_queued_song_is_loaded_again_on_its_own() {
+    let fake = fake_with_album();
+    fake.play_on(SOLOIST_ID, "spotify:album:a", 0, 0, true);
+    fake.queue_from_outside("spotify:track:q9");
+    let rig = Rig::new(fake);
+    rig.wait(|s| s.upcoming.first().is_some_and(|t| t.uri.ends_with("q9")));
+    rig.player.send(Command::Next);
+    rig.settle(|f| f.current().as_deref() == Some("spotify:track:q9"));
+    rig.player.send(Command::Pause);
+    rig.settle(|f| !f.is_playing());
+    rig.wait(|s| s.track.as_ref().is_some_and(|t| t.uri.ends_with("q9")) && !s.playing);
+    rig.speaker.state.lock().unwrap().holds = Some(None);
+    let before = rig.fake.commands().len();
+    rig.player.send(Command::Play);
+    rig.commands(before + 1);
+    let body = rig.last_body();
+    assert_eq!(rig.fake.commands().last().unwrap().0, "play");
+    assert!(body["command"]["context"].get("uri").is_none(), "{body}");
+    assert_eq!(body["command"]["context"]["pages"][0]["tracks"][0]["uri"], "spotify:track:q9");
 }

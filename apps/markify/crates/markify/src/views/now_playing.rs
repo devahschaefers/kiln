@@ -998,7 +998,7 @@ impl MarkifyApp {
 
         // The queue ran out with the view open: the last cover stays, and
         // the bar's Resume comes up here (the bar is covered)
-        let resume = self.library.recent.first().filter(|_| empty).map(|t| {
+        let resume = self.resumes().filter(|_| empty).map(|t| {
             div().mt(px(GAP_TITLE + 12.)).flex().opacity(words).child(primary_button(
                 "np-resume",
                 format!("Resume “{}”", t.name),

@@ -466,7 +466,7 @@ impl MarkifyApp {
     }
 
     /// Play with nothing loaded: the songs queued, else the page's cursor
-    /// row if there is one, else pick up the songs played last
+    /// row if there is one, else pick up what played last
     pub fn resume(&mut self, cx: &mut Context<Self>) {
         // Songs queued come first: that's what "next" promised
         if self.now.manual > 0 {
@@ -479,19 +479,29 @@ impl MarkifyApp {
             self.play_row(i, cx);
             return;
         }
+        self.resume_recent(cx);
+    }
+
+    /// The bar's "Resume …": what played last, whatever row the page's
+    /// cursor is on (that's what the button names). The account's last
+    /// song where it stopped, in its album or playlist; else the songs
+    /// played last.
+    pub fn resume_recent(&mut self, cx: &mut Context<Self>) {
+        if self.now.last.is_some() {
+            if self.can_play(cx) {
+                self.send(Command::Play);
+            }
+            return;
+        }
         let recent = self.library.recent.clone();
         if !recent.is_empty() {
             self.play_tracks(None, recent, 0, cx);
         }
     }
 
-    /// The bar's "Resume …": always the songs played last, whatever row the
-    /// page's cursor is on (that's what the button names)
-    pub fn resume_recent(&mut self, cx: &mut Context<Self>) {
-        let recent = self.library.recent.clone();
-        if !recent.is_empty() {
-            self.play_tracks(None, recent, 0, cx);
-        }
+    /// The song the bar's "Resume …" names
+    pub fn resumes(&self) -> Option<&Track> {
+        self.now.last.as_ref().or(self.library.recent.first())
     }
 
     /// Press or drag on one of the bar's sliders. Volume follows the

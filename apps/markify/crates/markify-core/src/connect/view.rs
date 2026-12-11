@@ -52,6 +52,20 @@ pub fn now(s: &Snapshot) -> Option<Now> {
     Some(Now { device, state })
 }
 
+/// Nothing active: the last session's song, which Spotify keeps (what
+/// [`crate::player::Command::Play`] picks up)
+pub fn last(s: &Snapshot) -> Option<Track> {
+    let cluster = s.cluster.as_ref()?;
+    if cluster.active_playback().is_some() {
+        return None;
+    }
+    let p = cluster.playback.as_ref()?;
+    match Item::of(&p.track.uri).kind {
+        ItemKind::Episode => Some(episode(&p.track, p.duration_ms)),
+        _ => song(s, &p.track, p.duration_ms),
+    }
+}
+
 pub fn repeat(p: &Playback) -> Repeat {
     if p.repeat_track {
         Repeat::One
