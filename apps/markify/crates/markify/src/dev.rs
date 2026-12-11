@@ -328,8 +328,9 @@ impl DevApp for MarkifyApp {
             "likerow" => {
                 if let Some((_, tracks)) = self.page_tracks() {
                     if let Some(t) = tracks.get(n).cloned() {
-                        let like = !self.is_liked(&t.uri);
-                        self.set_liked(vec![t], like, cx);
+                        if let Some(liked) = self.liked_state(&t.uri) {
+                            self.set_liked(vec![t], !liked, cx);
+                        }
                     }
                 }
             }
@@ -339,7 +340,11 @@ impl DevApp for MarkifyApp {
                     self.add_to_playlist(p, picked, cx);
                 }
             }
-            "removerow" => self.remove_from_playlist(vec![n], cx),
+            "removerow" => {
+                if let Some(on) = self.editable_page() {
+                    self.remove_from_playlist(on, vec![n], cx);
+                }
+            }
             "submenu" => {
                 if let Some(menu) = self.context_menu.as_mut() {
                     if let Some(i) = menu.entries.iter().position(|e| matches!(e, crate::interact::MenuEntry::Submenu(..))) {

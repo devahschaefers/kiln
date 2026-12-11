@@ -74,6 +74,11 @@ pub struct Library {
     /// Every liked song's URI: the bar's heart, and whether a song's menu
     /// offers to save it or to take it out
     pub liked_uris: std::collections::HashSet<String>,
+    /// `liked_uris` has been read: until then a song's heart says nothing
+    /// (a save then would move an already liked song to the top)
+    pub liked_known: bool,
+    /// Songs whose like or unlike is still on its way: another waits
+    pub liking: std::collections::HashSet<String>,
     pub loaded: bool,
     /// Why the last load (or part of it) failed
     pub problem: Option<Problem>,
@@ -675,7 +680,10 @@ impl MarkifyApp {
                 }
                 // A failed read keeps the hearts as they were
                 match liked_uris {
-                    Ok(u) => lib.liked_uris = u,
+                    Ok(u) => {
+                        lib.liked_uris = u;
+                        lib.liked_known = true;
+                    }
                     Err(e) => log::warn!("library: liked songs' URIs: {e:#}"),
                 }
                 for (what, e) in &errors {

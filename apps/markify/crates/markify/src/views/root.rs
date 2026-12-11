@@ -785,7 +785,7 @@ impl MarkifyApp {
 
         // The heart beside the song: a Spotify song only (not an episode or
         // a local file)
-        let liked = track.as_ref().filter(|t| t.uri.starts_with("spotify:track:")).map(|t| self.is_liked(&t.uri));
+        let liked = track.as_ref().filter(|t| t.uri.starts_with("spotify:track:")).and_then(|t| self.liked_state(&t.uri));
         let left = div()
             .flex()
             .flex_1()
