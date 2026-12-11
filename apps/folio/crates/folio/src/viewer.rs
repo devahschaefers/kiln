@@ -1386,7 +1386,6 @@ impl Viewer {
         Rect { x: r.x - self.sx, y: r.y - self.sy, w: r.w, h: r.h }
     }
 
-    /// The pages in view
     /// Page `p`'s box on the canvas (logical px: x, y, w, h)
     pub fn page_box(&self, p: usize) -> (f64, f64, f64, f64) {
         let (cw, _) = self.content_size();
@@ -1401,6 +1400,7 @@ impl Viewer {
         if self.layout.rotation() % 2 == 1 { (h as f32, w as f32) } else { (w as f32, h as f32) }
     }
 
+    /// The pages in view
     pub fn visible_pages(&self) -> std::ops::Range<usize> {
         if self.paged {
             return self.layout.row_pages(self.row);
