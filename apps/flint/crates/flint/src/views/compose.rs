@@ -28,8 +28,8 @@ pub struct ComposerState {
     pub files_loading: bool,
     /// ...or couldn't be downloaded (how many)
     pub files_failed: usize,
-    /// To, subject and body as opened (a draft left as it was needn't be saved)
-    opened_as: (String, String, String),
+    /// From, To, subject and body as opened (a draft left as it was needn't be saved)
+    opened_as: (AccountId, String, String, String),
     pub(crate) to_text: String,
     /// Suggestions for the recipient being typed in To
     pub suggest: crate::views::recipients::SuggestState,
@@ -50,9 +50,10 @@ impl ComposerState {
             || self.files_failed > 0
     }
 
-    /// To, subject and body still as opened, and nothing attached
+    /// From, To, subject and body still as opened, and nothing attached
     fn unchanged(&self) -> bool {
-        self.files.is_empty() && (&self.to_text, &self.subject_text, &self.body_text) == (&self.opened_as.0, &self.opened_as.1, &self.opened_as.2)
+        let (account, to, subject, body) = &self.opened_as;
+        self.files.is_empty() && (&self.account_id, &self.to_text, &self.subject_text, &self.body_text) == (account, to, subject, body)
     }
 
     fn recipients(&self) -> Vec<Mailbox> {
@@ -156,6 +157,7 @@ impl FlintApp {
         }
 
         let reopened = draft.clone();
+        let opened_as = (account_id.clone(), to.clone(), subject.clone(), body.clone());
         self.composer = Some(ComposerState {
             draft,
             to: to_state,
@@ -166,7 +168,7 @@ impl FlintApp {
             files: Vec::new(),
             files_loading: false,
             files_failed: 0,
-            opened_as: (to.clone(), subject.clone(), body.clone()),
+            opened_as,
             to_text: to,
             suggest: crate::views::recipients::SuggestState { focused: to_focused, ..Default::default() },
             subject_text: subject,
@@ -219,7 +221,7 @@ impl FlintApp {
         false
     }
 
-    /// Save and close. True when the composer closed. It stays open while a
+    /// Save and close. True when a draft was saved. It stays open while a
     /// file can't be read (naming it) and while a draft's own files are
     /// still downloading: saved then, the draft would go back to Gmail
     /// without them.
@@ -235,7 +237,7 @@ impl FlintApp {
         // Its files couldn't be downloaded, and nothing changed: left as it was
         if comp.files_failed > 0 && comp.unchanged() {
             self.close_composer_ui(window, cx);
-            return true;
+            return false;
         }
         if !self.composer_files_readable(cx) {
             return false;
