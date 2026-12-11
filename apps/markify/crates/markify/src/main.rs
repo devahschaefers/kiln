@@ -38,13 +38,17 @@ fn main() {
 
     gpui_kit::application().with_assets(hearth::assets::ASSETS).run(move |cx: &mut App| {
         gpui_kit::init(cx);
-        kiln_ui::install(hearth::theme::kiln_theme(), cx);
-        // Dev runs: carets a capture can always see
+        // Projected onto gpui-kit's theme too: its inputs' placeholder and
+        // selection, and the blink hearth's caret follows (docs/projection.md)
+        let mut theme = hearth::theme::kiln_theme();
+        // Dev runs: carets a capture can always see, held still (through the
+        // projection, which owns gpui-base's theme)
+        if dev::still_caret() {
+            theme.motion.caret_blink = false;
+        }
+        kiln_ui::install_with(theme, kiln_ui::theme::InstallOptions { project_gpui_kit: kiln_ui::theme::ProjectGpuiKit::Yes }, cx);
         if dev::shot_requested() || dev::open_request().is_some() {
             hearth::caret::show_in_inactive_windows(true);
-        }
-        if dev::still_caret() {
-            gpui_kit::base::Theme::global_mut(cx).cursor_blink = gpui_kit::base::input::CursorBlink::steady();
         }
         app::bind_keys(cx);
         shell::quit_when_last_window_closes(cx);
