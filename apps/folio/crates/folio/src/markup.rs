@@ -918,6 +918,8 @@ impl FolioApp {
                                 .size(zpx(14.))
                                 .rounded_full()
                                 .bg(hsla_of(c, false))
+                                // (A hairline, so the black one shows on dark chrome)
+                                .when(!on, |d| d.border_1().border_color(theme::hairline()))
                                 .when(on, |d| d.border_2().border_color(theme::toolbar_bg()).shadow(vec![BoxShadow { color: theme::accent(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.5), inset: false }])),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| this.markup_style(None, Some(c), cx))),

@@ -487,7 +487,7 @@ impl FolioApp {
                         .cursor_pointer()
                         .hover(|d| d.bg(theme::hover_bg()))
                         .tooltip(kiln_ui::tooltip(["Black", "Blue"][i]))
-                        .child(div().size(zpx(14.)).rounded_full().bg(hsla_of(c, false)).when(on, |d| {
+                        .child(div().size(zpx(14.)).rounded_full().bg(hsla_of(c, false)).when(!on, |d| d.border_1().border_color(theme::hairline())).when(on, |d| {
                             d.border_2().border_color(theme::toolbar_bg()).shadow(vec![BoxShadow {
                                 color: theme::accent(),
                                 offset: point(px(0.), px(0.)),
