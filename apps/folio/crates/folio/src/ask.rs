@@ -501,7 +501,9 @@ impl FolioApp {
             until: None,
             _tick: None,
         });
+        // The question shows at once, under the thread, wherever it was scrolled to
         self.ai.panel.follow = true;
+        self.ai.panel.scroll.scroll_to_bottom();
         let gen = self.ai.panel.gen;
         let n = self.ai.panel.turns.len();
         self.with_auth(cx, move |this, auth, cx| {
@@ -935,7 +937,6 @@ impl FolioApp {
     /// Once a frame: answer views catch up, a citation's words are found once its page's text
     /// is here
     pub fn ask_frame(&mut self, cx: &mut Context<Self>) {
-        let mut grew = false;
         let pages = self.viewer.as_ref().map_or(usize::MAX, |v| v.pages);
         // New words reach the answer's view a few times a second, not per token, and wait while
         // the pages are flung: each time, the whole answer is parsed and laid out again, and
@@ -964,11 +965,8 @@ impl FolioApp {
             t.dirty = false;
             let md = display(&t.turn.answer, pages, t.state == State::Streaming);
             t.view.update(cx, |v, cx| v.set_text(&md, cx));
-            grew = true;
         }
-        if grew && self.ai.panel.follow {
-            self.ai.panel.scroll.scroll_to_bottom();
-        }
+        // Following, the thread is kept at its end each time it's drawn (`ask_thread`)
         let sig = self.thread_sig();
         if sig != self.ai.thread_sig {
             self.ai.thread_sig = sig;
@@ -1847,6 +1845,12 @@ impl FolioApp {
                 .size_full()
                 .children(self.ai.panel.pending.as_ref().map(|c| div().px(zpx(16.)).pt(zpx(14.)).child(self.pending_quote(c, cx))))
                 .into_any_element();
+        }
+        // Following the newest words: at the end, as laid out this time. Asked for on every
+        // drawing, not once when words arrive: an answer's text settles its height over the
+        // next frames (wrapping, formulas), and a scroll measured before that falls short.
+        if self.ai.panel.follow {
+            self.ai.panel.scroll.scroll_to_bottom();
         }
         let mut body = div().flex().flex_col().gap(zpx(18.)).px(zpx(16.)).pt(zpx(14.)).pb(zpx(18.));
         for (i, t) in self.ai.panel.turns.iter().enumerate() {

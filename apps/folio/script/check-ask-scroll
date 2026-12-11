@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# The Ask thread follows the conversation, against script/mock-openai (never OpenAI): a question
+# sent shows at once, scrolled into view under the thread, and its answer stays in view as it
+# streams in and when it ends. A window short enough that two turns overflow the panel.
+#   1. after the first answer, the thread is at its end;
+#   2. a second question, sent while the first answer fills the panel, is scrolled to at once;
+#   3. its streaming answer, and the finished one, stay at the end;
+#   4. scrolled up to read, a streaming answer doesn't pull the thread back down; sending the
+#      next question does.
+#
+#   script/check-ask-scroll
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+rm -f "$WORK/mock.port"
+python3 -I "$HERE/mock-openai" --port-file "$WORK/mock.port" 2>>"$WORK/mock.log" &
+MOCK=$!
+PIDS+=("$MOCK")
+for _ in $(seq 100); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
+KEY=sk-mock-0123456789abcdefghijklmn
+
+say "run"
+SIZE=1100x640
+run_folio "$WORK/run.log" FOLIO_BENCH_OUT="$OUT" FOLIO_STORE="$WORK/store.sqlite" \
+    FOLIO_OPENAI_BASE="http://127.0.0.1:$(cat "$WORK/mock.port")/v1" \
+    FOLIO_OPEN="sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,wait:400,ask,wait:300,askq:What is this #long,askwait,wait:600,askview,askq:Say more #long,wait:250,askview,askstream,wait:700,askview,askwait,wait:800,askview,askq:Once more #slow,askstream,wait:400,askscroll:0,wait:1500,askview,askstop,wait:200,askq:And again #long,wait:250,askview,askwait,wait:800,askview,quit" \
+    -- "$CORPUS/paper.pdf"
+focus_window "$APP_PID"
+wait "$APP_PID" 2>/dev/null || true
+
+[[ -n ${VERBOSE:-} ]] && { cat "$OUT" >&2; tail -20 "$WORK/run.log" >&2; }
+python3 -I - "$OUT" <<'PY'
+import json, sys
+views = [json.loads(l) for l in open(sys.argv[1]) if '"askview"' in l]
+cases = [("first answer done", "end"), ("second question sent", "end"), ("second answer streaming", "end"),
+         ("second answer done", "end"), ("scrolled up while an answer streams", "top"),
+         ("question sent after scrolling up", "end"), ("its answer done", "end")]
+ok = len(views) == len(cases)
+if not ok:
+    print(f"FAIL: {len(views)} askview lines, expected {len(cases)}")
+for v, (name, where) in zip(views, cases):
+    if where == "end":
+        good = v["max"] > 0 and v["max"] - v["y"] < 2 and v["follow"]
+    else:
+        good = v["y"] < 2 and not v["follow"]
+    print(f"{'ok  ' if good else 'FAIL'} {name}: y {v['y']} of {v['max']}, follow {v['follow']}")
+    ok &= good
+print("PASS" if ok else "FAIL")
+sys.exit(0 if ok else 1)
+PY
