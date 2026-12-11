@@ -161,7 +161,7 @@ pub fn rows_at(rows: &[PlaylistRow], items: &[String]) -> Result<Vec<(usize, Str
 
 /// Hex (as `PlaylistContents::revision` holds it) back to bytes
 pub fn unhex(s: &str) -> Result<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err(anyhow!("revision: odd length"));
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| anyhow!("revision: {e}"))).collect()

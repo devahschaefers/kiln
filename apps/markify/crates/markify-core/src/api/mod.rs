@@ -138,8 +138,11 @@ pub struct Live {
     /// The Liked Songs items last paged through, and when: a library load
     /// asks for the preview and the URIs back to back, one paging serves
     /// both. A write here forgets them.
-    liked: Arc<Mutex<Option<(std::time::Instant, Vec<CollectionItem>)>>>,
+    liked: Arc<Mutex<Option<LikedPage>>>,
 }
+
+/// One paging of Liked Songs and when it was taken
+type LikedPage = (std::time::Instant, Vec<CollectionItem>);
 
 /// How long one paging of Liked Songs answers for
 const LIKED_FRESH: Duration = Duration::from_secs(60);

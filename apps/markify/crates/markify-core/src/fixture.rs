@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(now.len(), liked.len() + 1 - liked.iter().any(|t| t.uri == song.uri) as usize);
         assert_eq!((now[0].uri.as_str(), now[1].uri.as_str()), (song.uri.as_str(), already.uri.as_str()), "newest first, a song liked again moves up");
         assert!(f.liked_uris().unwrap().contains(&song.uri));
-        f.remove_saved_tracks(&[song.uri.clone()]).unwrap();
+        f.remove_saved_tracks(std::slice::from_ref(&song.uri)).unwrap();
         assert!(!f.liked_uris().unwrap().contains(&song.uri));
         assert_eq!(f.liked_preview(5).unwrap().0, f.playlist(LIKED_SONGS).unwrap().tracks.len());
 
@@ -712,9 +712,9 @@ mod tests {
 
         // Someone else's playlist, or a failing network, changes nothing
         let theirs = f.playlists().unwrap().into_iter().find(|p| !p.editable).unwrap();
-        assert!(f.add_to_playlist(&theirs.uri, &[song.clone()]).is_err());
+        assert!(f.add_to_playlist(&theirs.uri, std::slice::from_ref(&song)).is_err());
         FAIL_WRITES.store(true, Ordering::Relaxed);
-        let failed = f.save_tracks(&[song.clone()]);
+        let failed = f.save_tracks(std::slice::from_ref(&song));
         FAIL_WRITES.store(false, Ordering::Relaxed);
         assert!(failed.is_err());
         assert!(!f.liked_uris().unwrap().contains(&song.uri));
