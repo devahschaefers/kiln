@@ -1094,8 +1094,9 @@ impl Worker {
     /// session's, and may name nothing in the context loaded afresh.
     fn load_again(&mut self, to: &str, p: &Playback, seek_ms: u32) {
         let song = PlayContext::Tracks(vec![p.track.uri.clone()]);
-        // A song queued by hand or by autoplay isn't in the context
-        let from_context = p.track.provider == Provider::Context;
+        // A song queued by hand or by autoplay isn't in the context (one
+        // Spotify names no provider for is taken to be)
+        let from_context = !matches!(p.track.provider, Provider::Queue | Provider::Autoplay);
         let context = match p.context_uri.as_deref().filter(|u| from_context && is_spotify_context(u)) {
             Some(u) if same_context(u, "spotify:collection:tracks") => match self.connect.liked_context() {
                 Some(liked) => PlayContext::Uri(liked),
