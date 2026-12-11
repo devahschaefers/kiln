@@ -51,7 +51,15 @@ fn main() {
         .with_http_client(std::sync::Arc::new(http::ImageFetcher::new()))
         .run(move |cx: &mut App| {
         gpui_kit::init(cx);
-        kiln_ui::install(theme::kiln_theme(), cx);
+        // Projected onto gpui-kit's theme too: its inputs' caret, placeholder
+        // and selection, and its textareas' scrollbars (docs/projection.md)
+        let mut theme = theme::kiln_theme();
+        // Dev runs (FLINT_OPEN, FLINT_SHOT): carets hold still, so a capture
+        // never lands in the blink's hidden half
+        if cfg!(debug_assertions) && (std::env::var_os("FLINT_OPEN").is_some() || std::env::var_os("FLINT_SHOT").is_some()) {
+            theme.motion.caret_blink = false;
+        }
+        kiln_ui::install_with(theme, kiln_ui::theme::InstallOptions { project_gpui_kit: kiln_ui::theme::ProjectGpuiKit::Yes }, cx);
         app::bind_keys(cx);
         menus::install(cx);
         shell::quit_when_last_window_closes(cx);

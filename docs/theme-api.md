@@ -67,8 +67,9 @@ pub trait ThemeExt { fn kiln_theme(&self) -> Arc<Theme>; }       // Arc: no borr
   - It never writes `gpui_base::Theme` directly, because `sync_base` overwrites it.
   - Input caret and selection follow `colors.foreground` and `accent` at 0.4, or are set per
     input through `InputEditorStyle`.
-  - Flint and Markify install with projection off at first, so nothing changes; turning it on
-    is its own visible step for the owner to see.
+  - Flint and Markify installed with projection off at first, so nothing changed; turning it
+    on was its own visible step for the owner to see (docs/projection.md). Both now install
+    with `ProjectGpuiKit::Yes`.
 
 ## 3. Looks: per-component defaults, resolved against tokens
 
@@ -349,7 +350,8 @@ pub struct BuiltAt                   // here(), render(|| ..): the scope a compo
    (extract-4). Each step is checked by the baseline render diff
    plus clippy and tests in all three workspaces. Hover states are checked with dev `mouse:`
    steps (Markify) where possible.
-4. gpui-kit projection is turned on in its own step, as an intended, visible change.
+4. gpui-kit projection is turned on in its own step, as an intended, visible change
+   (done: docs/projection.md).
 5. App view code (`c(CONST)` at about 470 sites) stays as it is. It belongs to the apps, and
    moving it onto tokens is only needed for live theme switching.
 

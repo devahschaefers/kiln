@@ -72,18 +72,22 @@ pub fn row_range(n: usize, h: f32, over: f32, y: f32, view_h: f32, top: Option<f
     if n == 0 || h <= 0. {
         return 0..0;
     }
+    // `as usize` saturates (∞ → usize::MAX, NaN → 0), and the sums below
+    // saturate too, so a huge or infinite view or overscan means "every row"
+    // instead of an overflow; for any finite size layout gives, nothing
+    // reaches usize::MAX and the result is the plain sum's
     let row_at = |at: f32| (at / h).floor().max(0.) as usize;
     let (mut lo, mut hi) = match (reveal, top) {
         (Some(r), _) => {
             let at = r.top_row().unwrap_or(0);
-            (at.saturating_sub(row_at(over) + 1), at + row_at(view_h + over) + 2)
+            (at.saturating_sub(row_at(over).saturating_add(1)), at.saturating_add(row_at(view_h + over)).saturating_add(2))
         }
-        (None, Some(top)) => (row_at(y - top - over), row_at(y - top + view_h + over) + 1),
-        (None, None) => (0, row_at(y + view_h + over) + 1),
+        (None, Some(top)) => (row_at(y - top - over), row_at(y - top + view_h + over).saturating_add(1)),
+        (None, None) => (0, row_at(y + view_h + over).saturating_add(1)),
     };
     if let Some(i) = near.filter(|i| *i < lo || *i >= hi) {
-        let reach = row_at(view_h + over) + 1;
-        (lo, hi) = (i.saturating_sub(reach), i + reach + 1);
+        let reach = row_at(view_h + over).saturating_add(1);
+        (lo, hi) = (i.saturating_sub(reach), i.saturating_add(reach).saturating_add(1));
     }
     let hi = hi.min(n);
     lo.min(hi)..hi
@@ -317,6 +321,79 @@ mod tests {
         let none = RowRuns::new(4, |_| false);
         assert_eq!(none.runs(), &[Run::Gap { start: 0, len: 4 }]);
         assert_eq!(RowRuns::new(0, |_| true).runs(), &[]);
+    }
+
+    /// verify-5 #2: a huge or infinite view or overscan used to overflow
+    /// (`usize::MAX + 1`); it now means every row
+    #[test]
+    fn a_huge_or_infinite_view_or_overscan_builds_every_row_instead_of_overflowing() {
+        let big = [1e30_f32, f32::MAX, f32::INFINITY];
+        for v in big {
+            for (view_h, over) in [(v, 0.), (800., v), (v, v)] {
+                for top in [None, Some(400.)] {
+                    for rev in [None, reveal(2000), reveal(3)] {
+                        for near in [None, Some(0), Some(2999), Some(usize::MAX)] {
+                            let r = row_range(3000, 56., over, 0., view_h, top, rev, near);
+                            assert_eq!(r.end, 3000, "{view_h} {over} {top:?} {rev:?} {near:?}");
+                        }
+                    }
+                }
+            }
+            // A far scroll, or a keyboard row at the very end of usize
+            assert_eq!(row_range(3000, 56., 600., v, 800., Some(400.), None, None), 3000..3000);
+            assert_eq!(row_range(3000, 56., 600., 0., 800., Some(400.), None, Some(usize::MAX)), 3000..3000);
+        }
+        // NaN counts as no rows above or below (as `as usize` makes it 0)
+        assert_eq!(row_range(3000, 56., f32::NAN, 0., f32::NAN, None, None, None), 0..1);
+    }
+
+    /// The saturating sums give exactly the plain sums' result on every
+    /// input that didn't overflow before: main's arithmetic, side by side
+    /// with today's, on random ordinary inputs
+    #[test]
+    fn saturating_row_range_equals_the_plain_sums_for_ordinary_sizes() {
+        #[allow(clippy::too_many_arguments)]
+        fn plain(n: usize, h: f32, over: f32, y: f32, view_h: f32, top: Option<f32>, reveal: Option<Reveal>, near: Option<usize>) -> Range<usize> {
+            if n == 0 || h <= 0. {
+                return 0..0;
+            }
+            let row_at = |at: f32| (at / h).floor().max(0.) as usize;
+            let (mut lo, mut hi) = match (reveal, top) {
+                (Some(r), _) => {
+                    let at = r.top_row().unwrap_or(0);
+                    (at.saturating_sub(row_at(over) + 1), at + row_at(view_h + over) + 2)
+                }
+                (None, Some(top)) => (row_at(y - top - over), row_at(y - top + view_h + over) + 1),
+                (None, None) => (0, row_at(y + view_h + over) + 1),
+            };
+            if let Some(i) = near.filter(|i| *i < lo || *i >= hi) {
+                let reach = row_at(view_h + over) + 1;
+                (lo, hi) = (i.saturating_sub(reach), i + reach + 1);
+            }
+            let hi = hi.min(n);
+            lo.min(hi)..hi
+        }
+        // xorshift64*: deterministic, no dev-dependency
+        let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            s.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let mut unit = || (next() >> 11) as f32 / (1u64 << 53) as f32;
+        for _ in 0..300_000 {
+            let n = (unit() * 20_000.) as usize;
+            let h = match (unit() * 10.) as u32 { 0 => 0., 1 => -unit() * 50., 2 => unit() * 0.01, _ => 1. + unit() * 120. };
+            let over = unit() * 3000. - 200.;
+            let y = unit() * 2_000_000. - 1000.;
+            let view_h = unit() * 4000. - 100.;
+            let top = (unit() < 0.7).then(|| unit() * 2000. - 500.);
+            let row = (unit() * 25_000.) as usize;
+            let rev = (unit() < 0.3).then(|| Reveal { row, lead: (unit() * 5.) as usize, home_below: (unit() * 8.) as usize });
+            let near = (unit() < 0.4).then(|| (unit() * 25_000.) as usize);
+            assert_eq!(row_range(n, h, over, y, view_h, top, rev, near), plain(n, h, over, y, view_h, top, rev, near), "{n} {h} {over} {y} {view_h} {top:?} {rev:?} {near:?}");
+        }
     }
 
     /// Real GPUI layout: a header, 1000 rows windowed in one scroll container
