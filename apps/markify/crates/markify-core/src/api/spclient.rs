@@ -1,10 +1,11 @@
 //! Spotify's internal API ("spclient"), the one the official clients use,
 //! through the librespot session. Only reads: a fixed set of endpoints that
 //! fetch things (some of them take their query as a POST body, like the
-//! batched metadata lookup and the collection pager). The one exception is
+//! batched metadata lookup and the collection pager). The exceptions are
 //! [`Spclient::connect_state`], Spotify Connect's state service, which
 //! `crate::connect` uses to register its hidden controller and send the
-//! owner's player commands.
+//! owner's player commands, and [`Spclient::library_write`] (`writes.rs`),
+//! which saves to Liked Songs and edits the owner's playlists when they ask.
 
 use crate::session::Session;
 use anyhow::{anyhow, Result};
@@ -40,6 +41,16 @@ impl Spclient {
         headers.insert(http::header::CONTENT_TYPE, kind.clone());
         headers.insert(http::header::ACCEPT, kind);
         self.send(http::Method::POST, endpoint.path(), headers, body)
+    }
+
+    /// POST a library write with the retry rules below (idempotent writes only)
+    pub(super) fn post_with_retries(&self, endpoint: &str, headers: http::HeaderMap, body: Vec<u8>) -> Result<Vec<u8>> {
+        self.send(http::Method::POST, endpoint, headers, body)
+    }
+
+    /// POST once, the status as it came (writes that mustn't be sent twice)
+    pub(super) fn post_once(&self, endpoint: &str, headers: http::HeaderMap, body: Vec<u8>) -> Result<super::http::Response> {
+        self.raw(http::Method::POST, endpoint, headers, body)
     }
 
     /// One request with Spotify's retry rules ([`next_step`]): 429 waits

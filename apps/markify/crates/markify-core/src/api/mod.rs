@@ -16,9 +16,12 @@
 //! no such limit for a logged-in user, and the Web API no longer returns
 //! Spotify's algorithmic playlists anyway.
 //!
-//! Nothing here writes: the transports only GET, or POST a query to a
-//! fixed list of read endpoints ([`spclient::ReadEndpoint`]) and only
-//! persisted GraphQL *queries* (never mutations).
+//! Reads only, but for the owner's own asks: the transports GET, or POST a
+//! query to a fixed list of read endpoints ([`spclient::ReadEndpoint`]) and
+//! only persisted GraphQL *queries* (never mutations). The one write path
+//! is [`writes`]: Liked Songs (`/collection/v2/write`) and the owner's
+//! playlists (`/playlist/v2/playlist/{id}/changes`), sent only when the
+//! owner saves, adds or removes something in the UI.
 
 pub mod collection;
 pub mod covers;
@@ -28,6 +31,7 @@ pub mod pathfinder;
 pub mod playlists;
 pub(crate) mod proto;
 pub mod spclient;
+pub mod writes;
 
 pub use metadata::{ArtistMeta, Metadata};
 pub use covers::Cover;
@@ -131,7 +135,14 @@ pub struct Live {
     pathfinder: Pathfinder,
     me: Arc<Mutex<Option<User>>>,
     covers: Arc<covers::CoverCache>,
+    /// The Liked Songs items last paged through, and when: a library load
+    /// asks for the preview and the URIs back to back, one paging serves
+    /// both. A write here forgets them.
+    liked: Arc<Mutex<Option<(std::time::Instant, Vec<CollectionItem>)>>>,
 }
+
+/// How long one paging of Liked Songs answers for
+const LIKED_FRESH: Duration = Duration::from_secs(60);
 
 impl Live {
     /// Log in with the cached credentials
@@ -149,6 +160,7 @@ impl Live {
             session,
             me: Arc::new(Mutex::new(None)),
             covers: Arc::new(covers::CoverCache::new(Some(covers::CoverCache::default_path()))),
+            liked: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -195,6 +207,13 @@ impl Live {
     }
 
     fn collection_items(&self, kind: &str) -> Result<Vec<CollectionItem>> {
+        if kind == "track" {
+            if let Some((at, items)) = self.liked.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                if at.elapsed() < LIKED_FRESH {
+                    return Ok(items.clone());
+                }
+            }
+        }
         let set = if kind == "artist" { SET_ARTISTS } else { SET_COLLECTION };
         let prefixes: &[&str] = match kind {
             "track" => &["spotify:track:", "spotify:local:"],
@@ -205,7 +224,29 @@ impl Live {
             self.sp.collection(set)?.into_iter().filter(|i| prefixes.iter().any(|p| i.uri.starts_with(p))).collect();
         // Newest first, as the official clients show them
         items.sort_by_key(|i| std::cmp::Reverse(i.added_at));
+        if kind == "track" {
+            *self.liked.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), items.clone()));
+        }
         Ok(items)
+    }
+
+    /// Every liked song's URI (no metadata)
+    pub fn liked_uris(&self) -> Result<std::collections::HashSet<String>> {
+        Ok(self.collection_items("track")?.into_iter().map(|i| i.uri).collect())
+    }
+
+    /// Send a library write ([`writes`]); Liked Songs are read afresh after
+    fn write(&self, req: writes::WriteRequest) -> Result<()> {
+        let result = self.sp.library_write(&req);
+        *self.liked.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        result
+    }
+
+    /// Whether the owner may add to and take from a playlist they hold:
+    /// theirs, or collaborative
+    fn mark_editable(&self, p: &mut Playlist, owner_id: &str) -> Result<()> {
+        p.editable = p.editable || owner_id == self.me()?.id;
+        Ok(())
     }
 
     fn saved<T>(items: &[CollectionItem], found: Vec<T>, uri: impl Fn(&T) -> &str) -> Vec<Saved<T>> {
@@ -266,6 +307,7 @@ impl Live {
         for e in &mut entries {
             if e.owner_id == me.id {
                 e.playlist.owner = me.name.clone();
+                e.playlist.editable = true;
             }
         }
         Ok(entries)
@@ -443,6 +485,7 @@ impl Source for Live {
                 art: Art::None,
                 track_count: tracks.len() as u32,
                 tracks,
+                editable: false,
             });
         }
         let (contents, entries) = self.playlist_entries(uri)?;
@@ -450,6 +493,7 @@ impl Source for Live {
         if contents.owner_id == self.me()?.id {
             playlist.owner = self.me()?.name;
         }
+        self.mark_editable(&mut playlist, &contents.owner_id)?;
         playlist.tracks = entries.into_iter().map(|e| e.track).collect();
         if playlist.art.is_none() {
             playlist.art = playlists::mosaic(&playlist.tracks);
@@ -490,6 +534,34 @@ impl Source for Live {
 
     fn liked_preview(&self, limit: usize) -> Result<(usize, Vec<Track>)> {
         Live::liked_preview(self, limit)
+    }
+
+    fn liked_uris(&self) -> Result<std::collections::HashSet<String>> {
+        Live::liked_uris(self)
+    }
+
+    fn save_tracks(&self, tracks: &[Track]) -> Result<()> {
+        let uris: Vec<String> = tracks.iter().map(|t| t.uri.clone()).collect();
+        self.write(writes::collection_write(&self.session.username(), &uris, false, writes::now_secs(), &writes::update_id()))
+    }
+
+    fn remove_saved_tracks(&self, uris: &[String]) -> Result<()> {
+        self.write(writes::collection_write(&self.session.username(), uris, true, writes::now_secs(), &writes::update_id()))
+    }
+
+    fn add_to_playlist(&self, playlist: &str, tracks: &[Track]) -> Result<()> {
+        let uris: Vec<String> = tracks.iter().map(|t| t.uri.clone()).collect();
+        self.write(writes::playlist_add(playlist, &uris, writes::now_secs() * 1000))
+    }
+
+    /// Read the playlist afresh, find the rows in it, and take them out
+    /// against that revision (a playlist changed meanwhile refuses)
+    fn remove_from_playlist(&self, playlist: &str, rows: &[crate::source::PlaylistRow]) -> Result<()> {
+        let contents = self.sp.playlist_contents(playlist)?;
+        let items: Vec<String> = contents.items.iter().map(|i| i.uri.clone()).collect();
+        let at = writes::rows_at(rows, &items)?;
+        let revision = writes::unhex(&contents.revision)?;
+        self.write(writes::playlist_remove(playlist, revision, &at, writes::now_secs() * 1000))
     }
 }
 
