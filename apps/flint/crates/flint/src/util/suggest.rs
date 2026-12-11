@@ -179,7 +179,7 @@ impl RecipientIndex {
             .filter(|c| !exclude.contains(&c.address))
             .filter_map(|c| {
                 let quality = tokens.iter().map(|t| token_quality(t, c)).fold(f64::INFINITY, f64::min);
-                (quality > 0.0).then(|| (6.0 * quality + c.score, c))
+                (quality > 0.0).then_some((6.0 * quality + c.score, c))
             })
             .collect();
         hits.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.address.cmp(&b.1.address)));
