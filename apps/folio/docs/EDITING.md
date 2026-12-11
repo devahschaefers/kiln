@@ -47,7 +47,8 @@ M3 slot in without rework; how is said at the end.
   which GPUI can't set separately). ⌘S saves in place; ⇧⌘S "Save As…" (it was Save a Copy…:
   with edits it now writes them, and the window follows the new file). Close, quit, the window's
   close button and opening another file with unsaved edits ask: **Save / Don't Save / Cancel**,
-  in a Folio sheet (same on every platform, so scripts can drive it).
+  in a Folio sheet (same on every platform, so scripts can drive it). So do the system's own
+  quits on macOS (the Dock's Quit, logging out, restarting): see "As built".
 - **When editing isn't possible**, the Markup button says why in its tooltip and a press tells
   the reader plainly: a PDF whose author forbids changes ("The author of this PDF doesn't allow
   changes to it."), pages turned in Folio's view (rotation is the view's; marking up turned
@@ -139,13 +140,14 @@ other apps aren't touched: they render as before and M1 doesn't edit them.
    page holds exactly the stamps sent. Only then does it answer `Saved { ok }`.
 
 The app writes into `<dir>/.<name>.folio-save-<pid>-<n>.pdf` (same directory, so the rename is
-atomic), copies the original's permission bits, checks that the original hasn't changed on disk
-since it was opened (size, mtime, inode; if it has: "“x.pdf” changed on disk since you opened
-it." Save As… / Overwrite / Cancel), renames over it and fsyncs the directory. Any failure
+atomic), gives it what the original has that a new file wouldn't (attributes, owner, mode: "As
+built"), checks that the original hasn't changed on disk since it was opened (device, inode,
+size, mtime; if it has, it asks, and a save reads the version shown), renames over it and
+fsyncs the directory. Any failure
 removes the temporary file and leaves the original untouched. A read-only file or folder is
 found before anything is written ("You can't save changes to “x.pdf”: it's read-only." Save
 As… / Cancel). After a save the workers keep their copies (already showing the edits); the
-saved state becomes `saved`, the store's entry follows the new content (its path matches, so
+state the save started from becomes `saved`, the store's entry follows the new content (its path matches, so
 the place, bookmarks and chats stay), and undo history is kept.
 
 Save As writes the same way to the chosen path (never over the open file) and then reopens the
@@ -203,14 +205,50 @@ Where the build differs from the plan above, and what's left:
   page).
 - **Undo** is a list of steps (add / change / remove an item), not whole states; "Edited"
   compares the last step's id with the one saved.
-- **Saving**: read-only files say so and open Save As… (no separate sheet); a file changed on
-  disk asks Save Anyway / Cancel / Save As…. Save As keeps the document open at its new path
-  (the workers keep their copies) instead of reopening it.
+- **Saving**: read-only files say so and open Save As… (no separate sheet). Save As keeps the
+  document open at its new path (the workers keep their copies) instead of reopening it.
+- **Saving what was asked for, from what's shown** (after the M1 verification):
+  - A save records the undo step it starts from and, when it's done, marks exactly that step
+    saved: an edit or an undo made while it's written stays "Edited", and quitting asks.
+  - The document is kept open read-only from the moment it's opened (`save::Source`, its
+    device, inode, size and time noted). Before a save Folio looks at the name: the same file →
+    it's read as before; **gone** (moved, renamed, deleted) → "“x.pdf” was moved or deleted"
+    and Save As…; **replaced** by another app's save → Save Anyway / Cancel / Save As…, and
+    either way the save reads the version shown, copied from the handle to a private file in
+    the temporary folder (`0600`, removed when the save ends; portable to the worker process,
+    which opens by name, on every platform); **written in place** (the handle itself changed,
+    so the version shown is gone) → the same question, saying the edits go onto the file as it
+    is now. Messages name the document's file, not the one being written, when it's the
+    document that can't be read.
+  - Save As to a name without an extension adds ".pdf"; GPUI's chooser takes no file types, so
+    it can't add the extension itself or ask about the file that then names: if that file is
+    there, Folio asks "“report.pdf” already exists" Replace / Cancel.
+  - The rename keeps what it would lose (`save::commit`): on macOS the extended attributes and
+    ACL (`copyfile` with `COPYFILE_XATTR | COPYFILE_ACL`, not `COPYFILE_STAT`, which would copy
+    the old modification time and hide the change from backups, sync and Folio's own check),
+    the creation date (`setattrlist`, `ATTR_CMN_CRTIME`) and the BSD flags (not immutable or
+    append-only); on Linux the `user.` attributes; everywhere the owner and group where
+    `chown` allows (EPERM ignored) and the mode. A file with other names (hard links) or
+    another user's file asks first (Save Anyway / Cancel / Save As…): the rename would leave
+    the other names on the old version, or make the file the reader's.
+  - What a save that never finished left (`.x.pdf.folio-save-<pid>-<n>.pdf` beside it, or a
+    private copy) is removed when the document is opened or saved: only those names, only when
+    the Folio that made it is no longer running and it's ten minutes old.
+- **Quitting**: ⌘Q, File ▸ Quit and the close button reach Folio and ask. On macOS the Dock's
+  Quit, logging out, restarting and shutting down send `terminate:`, which GPUI lets through
+  (no `applicationShouldTerminate:`; `applicationWillTerminate:` can't refuse). Folio adds
+  `applicationShouldTerminate:` to GPUI's delegate class before the app runs (`quit.rs`):
+  with edits or a save under way it answers Cancel (a logout is then stopped, and macOS says
+  so) and asks in the window; once answered Folio quits itself and is let through. Not
+  guardable: Force Quit, SIGKILL, and on Linux a session that ends by SIGTERM or by closing
+  the display connection (GPUI has no hook).
+- **Signature pictures** follow their EXIF orientation (a phone photo held sideways).
 - **Not in M1**: dragging an edit to another page; editing other apps' annotations; a flatten
-  option; keeping extended attributes, hard links and a foreign owner across a save (the rename
-  replaces the file: see DECISIONS.md); a text box's words selectable in Folio's own text
-  selection.
+  option; keeping a hard link's other names or a foreign owner across a save (asked about
+  instead); a text box's words selectable in Folio's own text selection.
 - **To check on a Mac**: drawing a signature with the trackpad (press-drag) and a mouse; the
   Dancing Script and Inter outlines against Preview's rendering of the saved file; the Save
-  As… and Choose Picture… choosers (NSSavePanel / NSOpenPanel); ⌘Q and the red close button
-  asking about unsaved edits; Finder tags after a save (lost, as above).
+  As… and Choose Picture… choosers (NSSavePanel / NSOpenPanel); ⌘Q, the red close button, the
+  Dock's Quit and a logout asking about unsaved edits (the macOS code is type-checked for
+  aarch64-apple-darwin but has never run); Finder tags, comments, the hidden extension, the
+  creation date and an ACL kept after a save.

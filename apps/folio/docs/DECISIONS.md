@@ -1386,9 +1386,7 @@ where M1 differs from the plan).
 - **Unsaved edits ask before they'd be lost**: closing the document, quitting (⌘Q, the menu's
   Quit), the window's close button (Folio quits with its window), and opening another document
   ask Save / Don't Save / Cancel in Folio's own sheet. Saving first, then doing what was asked.
-- **What a rename loses**: extended attributes (Finder tags, quarantine), a hard link's other
-  names (they keep the old content), and the file's owner if it was someone else's (it becomes
-  the reader's). Preview's in-place saves keep these; it's a known gap, listed in EDITING.md.
+- **What a rename loses** is put back or asked about (after the verification, below).
 - **Proof:** `script/check-edit` (35 items: placing, undo/redo, saving, poppler showing the
   edits, reopening and editing again, Don't Save, Save then close, Save As, a cut-short write, a
   read-only file, a file changed on disk, a locked document, an imported picture); engine tests
@@ -1396,3 +1394,53 @@ where M1 differs from the plan).
   encrypted files that allow or forbid changes, never writing over an existing output, a big
   message keeping its place); core tests (the edits and undo, layout, store v6 migrations, the
   safe swap).
+
+## Marking up (M1): after the verification
+
+- **A save marks what it wrote.** It records the undo step it starts from and marks that step
+  saved when it's done (`Edits::generation`, `mark_saved_at`). Step ids are never reused and a
+  new step drops the redo list, so one id names one state: an undo made while the file was
+  written stays "Edited", redo walks back to "saved", and quitting asks. What was to follow the
+  save (close, quit, open) asks again if there are such edits.
+- **The document is held open from the start** (`save::Source`, read-only). A file moved,
+  renamed or deleted while open is saved with Save As from the version shown; one replaced by
+  another app's save asks Save Anyway / Cancel / Save As…, and both save the version shown,
+  not the other app's (whose pages the edits weren't placed on). The worker opens by name, so
+  the version shown is copied from the handle to a private `0600` file in the temporary folder
+  first (on a background thread; removed when the save ends). `/proc/self/fd` would spare the
+  copy on Linux, but not on macOS. A file written in place (the handle's own size or time
+  changed) has no version shown left anywhere: the question says the edits go onto the file
+  as it is now. Messages about a document that can't be read name it, not the new file.
+- **Save As without ".pdf"**: GPUI's `prompt_for_new_path` takes no file types, so the panel
+  can't add the extension or ask about the file it then names; Folio adds ".pdf" and, if that
+  file exists, asks Replace / Cancel itself.
+- **Metadata across the rename** (kept: temp + rename stays, for crash safety). Chosen: Folio
+  puts it on the new file itself before the rename rather than `NSFileManager
+  replaceItemAtURL`: one code path on both platforms, testable on Linux, no Objective-C
+  bridging, and the rename and fsyncs stay Folio's (replaceItemAtURL's handling of the
+  modification time and of other volumes is less pinned down). macOS: `copyfile(orig, temp,
+  NULL, COPYFILE_XATTR | COPYFILE_ACL)` (not `COPYFILE_STAT`: it would copy the old
+  modification time, hiding the change from Time Machine, sync and Folio's own check), the
+  creation date with `setattrlist(ATTR_CMN_CRTIME)`, BSD flags (`chflags`, never immutable or
+  append-only). Linux: `user.*` attributes. Both: owner and group via `chown` (EPERM ignored;
+  then the group alone), then the mode. A hard-linked file or another user's file asks first
+  (Save Anyway / Cancel / Save As…), since the rename can't keep the link or the owner.
+- **Left-overs**: a save cut short by a crash leaves `.x.pdf.folio-save-<pid>-<n>.pdf`. Opening
+  or saving the document removes those for its own name only, only when that pid isn't running
+  and the file is ten minutes old (a Folio still running may be writing it); private copies in
+  the temporary folder likewise.
+- **The system's quit asks.** GPUI's macOS delegate has no `applicationShouldTerminate:` and
+  its `applicationWillTerminate:` can't refuse, so the Dock's Quit and a logout went straight
+  through `on_app_quit`. Folio adds `applicationShouldTerminate:` to GPUI's delegate class
+  (`class_addMethod`, before the app runs: AppKit reads the delegate's methods when it's set):
+  with edits it answers Cancel and asks in the window, then quits itself once answered. The
+  same entry is the dev step `quitsys`. Can't be guarded: Force Quit, SIGKILL, and on Linux a
+  session ending by SIGTERM or a lost display connection.
+- **Signature photos** follow their EXIF orientation (`image`'s `apply_orientation`).
+- **Proof:** `check-edit` grows to 59 items (an undo during a slow save, `FOLIO_SAVE_FAULT=slow`;
+  the system's quit; a moved, a deleted and a replaced file; Save As without ".pdf"; left-overs;
+  a turned photo; xattrs and mode kept; a hard link asking); core tests (`a_save_marks_what_it_
+  wrote_not_what_came_after`, `the_version_opened_is_kept_when_its_file_goes`,
+  `a_save_keeps_the_files_attributes_and_mode_but_not_its_time`, `hard_links_are_asked_about`,
+  `only_folios_own_stale_leftovers_are_swept`) and `sign::tests`. The macOS code is
+  type-checked for aarch64-apple-darwin only; it has never run.
