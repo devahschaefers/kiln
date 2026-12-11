@@ -3,8 +3,13 @@
 ## 1. Sending UI (recipients, cc/bcc, contacts)
 - Recipient fields as editable token chips: typing + comma/enter/blur commits a chip,
   backspace edits/removes, invalid input flagged.
-- Contact autocomplete dropdown while typing (seed + collected contacts, ranked), keyboard
-  navigable.
+- ~~Contact autocomplete dropdown while typing (seed + collected contacts, ranked), keyboard
+  navigable.~~ Done (2026-12-10): everyone written to or heard from plus the macOS address
+  book, ranked by mail sent, received and recency (`util/suggest.rs`, `views/recipients.rs`).
+  Follow-ups: check the Contacts prompt and import on the Mac (written and type-checked for
+  aarch64-apple-darwin on Linux, never run: `flint-contacts`); refresh the address book when
+  Contacts changes (CNContactStoreDidChangeNotification) instead of once per launch; the same
+  suggestions for Cc/Bcc once those rows exist.
 - Cc and Bcc rows (collapsed behind "Cc Bcc" affordances like real clients); Bcc kept as
   client-side metadata — never rendered as a visible header on the message.
 - Reply composer shows/edit its recipients too (currently invisible until sent).
@@ -43,9 +48,12 @@ delta). Still open, roughly in order:
 - Attachments, received: landed (part metadata per message, background fill for older mail,
   chips with on-demand download, Save to Downloads, Show in Finder, inline `cid:` images, list
   paperclip). Next:
-  - Sending attachments: a paperclip in the composer and drag-and-drop, files kept with the
+  - ~~Sending attachments: a paperclip in the composer and drag-and-drop, files kept with the
     draft (local copy + Gmail draft / IMAP APPEND), multipart/mixed from mail-builder, size
-    check against the 25 MB limit; forwarding keeps the original's files.
+    check against the 25 MB limit~~ Done (2026-12-10, `outgoing.rs`, `views/compose_files.rs`).
+    Still open: forwarding keeps the original's files (there is no Forward yet); attaching
+    from the reply box; a live send of a file over 4 MB (Gmail's upload endpoint is only
+    tested against a mock server); images pasted from the clipboard.
   - Trim the download cache (cap + least recently used, as the image cache does).
   - Quick Look on space over a chip; drag a chip out to Finder.
   - Search by attachment name and type (`has:attachment`, `filename:pdf`).
