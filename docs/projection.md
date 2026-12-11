@@ -27,8 +27,9 @@ This step turns it on in both apps (two commits, one per app).
   runs only: each app holds its caret still through `motion.caret_blink = false` (Markify
   used to write `gpui_base::Theme` directly for this; Flint had no still caret, and now that
   its caret is visible a blinking one makes focused captures non-deterministic).
-- **Baseline:** 4 of the 16 screens change, all placeholders only: Flint `compose`, Markify
-  `library`, `library-albums`, `palette`. The other 12 are identical.
+- **Baseline** (re-run 2026-12-10 against main `260818a`): 8 of the 32 manifest screens change,
+  all placeholders only: Flint `compose`, Markify `library`, `library-albums`, `library-300`,
+  `liblist-portrait-300`, `palette`, `palette-300`, `palette-900x600`. The other 24 are identical.
 
 ## Where gpui-kit's theme reaches (both apps)
 
@@ -99,7 +100,7 @@ So what each surface shows:
 | screen / state | gpui-kit widget | fields | change under projection |
 |---|---|---|---|
 | Search sheet field (`search.rs`) | `Input` | placeholder, caret, selection, blink | caret visible; selection blue; placeholder "Search mail…" brighter |
-| Compose To, Subject (`compose.rs`) | `Input` | same | same |
+| Compose To, Subject (`compose.rs`), incl. To with contact suggestions open, files attached or dragged over | `Input` | same | same |
 | Compose body (`editor.rs` `editor_surface_fill`) | `Textarea` | same + scrollbar | same; thumb darker |
 | Thread reply (`thread.rs`, `editor_surface`) | `Textarea` (auto-grow 4–18 lines) | same + scrollbar | same |
 | Settings account form (`settings.rs`) | `Input` (one masked) | placeholder, caret, selection | same |
@@ -148,36 +149,45 @@ So what each surface shows:
 
 ## Renders
 
-Main (31d97c2) against `projection`, each built once and rendered back to back on a private
-display (`:98`, `RENDER_SCALE=2`, so pixel coordinates are twice the points). States with a
-focused field were driven with xdotool (`windowfocus`, typing, `shift+Left`/`shift+Home`
-for a selection, a hover over the textarea's scrollbar track); xdotool focus makes the
-window active, which gpui-base needs before it paints a selection or a blinking caret.
+Re-run on 2026-12-10, after `projection` was merged with main (branch `projection-update`):
+main `260818a` against `projection-update`. Each was built once and rendered back to back on a
+private display (`:93`, `RENDER_SCALE=2`, so pixel coordinates are twice the points). States
+with a focused field were driven with xdotool: `windowfocus`, typing, `shift+Left` or
+`shift+Home` for a selection, and a hover over the textarea's scrollbar track. xdotool focus
+makes the window active, which gpui-base needs before it paints a selection or a blinking
+caret. The first run (main `31d97c2`, 2026-12-06) found the same changes on the screens that
+existed then.
 
-PNGs, one pair per state: `~/.local/share/kiln-render/projection/<state>.{main,proj}.png`,
-plus `<state>.sbs.png` (main left, projection right, cropped to the change with an 80 px
-margin) and `<state>.diff.png` (changed pixels in red) for every pair that differs. The
-scripts and state list are in `/mnt/hdd/devah-home/kiln-render/projection/`
-(`states.sh`, `states.tsv`, `run.sh`, `collect.py`).
+The PNGs and `index.md` (every screen, one line each) are in
+`/mnt/hdd/devah-home/kiln-review/projection/`:
+- `baseline/` and `states/` hold `<screen>.{main,proj}.png`, plus `<screen>.sbs.png` (main
+  left, projection right, cropped to the change) and `<screen>.diff.png` (changed pixels in
+  red), for every pair that differs.
+- `overview-*.png` are contact sheets of all the side-by-sides.
+- `work/` holds the scripts (`states.sh`, `run.sh`, `collect.py`), the lists (`baseline.tsv`,
+  `states.tsv`) and the raw renders.
 
 Main's Flint caret blinks in dev runs, so its focused states never held still (render.sh
-exit 8, last frame kept): in those frames main's caret is `#0a0a0a` either way, on or off.
+exit 8; the last frame is kept). In those frames main's caret is `#0a0a0a`, whether it was on
+or off.
 
-### Baseline (16 screens, baseline.sh)
+### Baseline (32 screens in docs/baseline/screens.tsv, plus 5 newer Flint screens)
 
-12 identical. 4 differ, all placeholders only (`#737373` → `#999999`, max channel delta 38):
+24 of the 32 are identical. 8 differ, all placeholders only (`#737373` → `#999999`, max
+channel delta 38):
 
 | screen | what changed |
 |---|---|
 | flint `compose` | "To", "Subject", "Write something..." placeholders |
-| markify `library`, `library-albums` | the "Filter" placeholder |
-| markify `palette` | "Go to, play, queue…" placeholder (hearth's caret unchanged) |
+| markify `library`, `library-albums`, `library-300`, `liblist-portrait-300` | the "Filter" placeholder |
+| markify `palette`, `palette-300`, `palette-900x600` | "Go to, play, queue…" placeholder (hearth's caret unchanged) |
 
-Identical: flint `list`, `thread`, `search` (the field holds "garden"; the window isn't
-active, so no caret), `settings` (the signature holds "— Alex"), `context`; markify `home`,
-`album`, `liked`, `artist`, `search` ("tide"), `menu`, `queue`.
+Flint screens added since 2026-12-06 that are not in the manifest: `compose-attach`,
+`compose-attach:big` and `compose-drop:hover` differ the same way (placeholders only).
+`compose-to:da` (the contact suggestions cover the placeholders) and `draft-files` (every
+field is filled) are identical.
 
-### Focused fields, selections, scrollbars (25 states)
+### Focused fields, selections, scrollbars (31 states)
 
 Every pair that changed, and why:
 
@@ -188,9 +198,13 @@ Every pair that changed, and why:
 | flint `search-selection` ("party" selected) | selection grey → blue; caret appears | `accent` 0.4; `fg` |
 | flint `compose-to-caret` | To caret appears; three placeholders brighter | as above |
 | flint `compose-to-selection` | To selection grey → blue; Subject/body placeholders brighter | as above |
+| flint `compose-to-typed` ("da", contact suggestions open) | To caret appears | caret `fg` |
+| flint `compose-to-typed-selection` ("dana" selected, suggestions open) | selection grey → blue; placeholders brighter | as above |
 | flint `compose-body-selection` | body selection grey → blue; To/Subject placeholders brighter | as above |
-| flint `compose-body-scroll-z1` | scrollbar thumb `#a3a3a3` → `#525252`; caret; placeholders | gpui-kit dark scrollbar; as above |
-| flint `compose-body-scroll-z2` (zoom ×2.0) | same at zoom 2 (the thumb keeps its unzoomed width: gpui-kit sizes it, not kiln zoom) | same |
+| flint `compose-body-scroll-z1` | caret; To/Subject placeholders brighter (no scrollbar on screen at this zoom) | as above |
+| flint `compose-body-scroll-z2` (zoom ×2.0) | scrollbar thumb `#a3a3a3` → `#525252`; caret; placeholders | gpui-kit dark scrollbar; as above |
+| flint `compose-attach` (focused), `compose-attach-big`, `compose-drop-hover` | Subject caret (focused one); placeholders brighter | as above |
+| flint `draft-files` (focused) | body caret appears | caret `fg` |
 | flint `settings-signature-selection` | selection grey → blue; caret appears | as above |
 | flint `settings-signature-scroll-z1` | thumb darker; caret appears | as above |
 | flint `settings-account-form` (Add iCloud account) | email caret appears; the three placeholders brighter (incl. the masked password's) | as above |
@@ -205,14 +219,8 @@ Every pair that changed, and why:
 | markify `libfilter-selection` | selection grey → blue | `accent` 0.4 |
 
 Identical: markify `liked-scrolled-z1` and `liked-scrolled-z2` (wheel-scrolled with the
-pointer over the list: Markify has no gpui-kit scrollbar). In every Markify pair the caret
+pointer over the list; Markify has no gpui-kit scrollbar). In every Markify pair the caret
 (hearth's, ACCENT, 2 pt) is pixel-identical.
 
-No change was found that projection doesn't explain: in each diff image the red pixels are
+No change was found that projection doesn't explain. In each diff image the red pixels are
 only placeholders, carets, selections and the textarea scrollbar thumb.
-
-Most telling pairs:
-- Flint: `flint-search-selection`, `flint-compose-to-caret`, `flint-compose-body-scroll-z2`,
-  `flint-settings-account-form`, `flint-reply-selection` (`.sbs.png`).
-- Markify: `markify-search-selection`, `markify-search-empty-focus`,
-  `markify-libfilter-selection`, `markify-palette-focus` (`.sbs.png`).
