@@ -11,7 +11,7 @@ use crate::attachments::{middle_truncate, type_badge};
 use crate::theme::*;
 use crate::zoom::px;
 use flint_core::attachments::format_size;
-use flint_core::{outgoing, OutgoingFile, WireMessage};
+use flint_core::{outgoing, MsgIdHeader, OutgoingFile, WireMessage};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -41,6 +41,26 @@ impl FlintApp {
     /// Whether the composer's files fit its account's limit
     pub fn composer_files_fit(&self) -> bool {
         self.composer.as_ref().is_none_or(|c| total_size(&c.files) <= self.composer_file_limit())
+    }
+
+    /// Send waits for the files to fit, and for a reopened draft's files to
+    /// be here (a send without them would drop them)
+    pub fn composer_can_send_files(&self) -> bool {
+        self.composer_files_fit() && self.composer.as_ref().is_none_or(|c| !c.files_loading && c.files_failed == 0)
+    }
+
+    /// Every attached file can still be read (moved, deleted, a drive gone:
+    /// the message would go without it). If not, a toast names it.
+    pub fn composer_files_readable(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(comp) = &self.composer else { return true };
+        let gone: Vec<String> = comp.files.iter().filter(|f| std::fs::File::open(&f.path).is_err()).map(|f| f.filename.clone()).collect();
+        if gone.is_empty() {
+            return true;
+        }
+        let what = outgoing::name_files(&gone);
+        let it = if gone.len() == 1 { "it" } else { "them" };
+        self.show_toast(format!("Can't read {what}: remove {it} or attach {it} again"), None, cx);
+        false
     }
 
     /// Add files from disk (the picker or a drop); folders and unreadable
@@ -97,22 +117,36 @@ impl FlintApp {
         self.pick_files(window, cx);
     }
 
-    /// A reopened draft's files: Flint's own copies, or, for a draft that
-    /// came from the server with files, those files downloaded
+    /// A reopened draft's files: Flint's own copies (read at once, so a
+    /// quick close can't save the draft without them), or, for a draft made
+    /// elsewhere with files, those files downloaded. Send waits for them.
     pub fn load_draft_files(&mut self, draft: &WireMessage, cx: &mut Context<Self>) {
-        let id = draft.id;
-        let hdr = draft.message_id_hdr.clone();
+        let own = match self.engine.outgoing_files(draft.id) {
+            Ok(own) => own,
+            Err(e) => {
+                log::warn!("[compose] draft files: {e:#}");
+                None
+            }
+        };
+        let Some(comp) = self.composer.as_mut() else { return };
+        if let Some(own) = own {
+            comp.files = own;
+            return;
+        }
         let remote: Vec<_> = match &draft.gmail_id {
             Some(g) => draft.file_attachments().map(|a| (draft.account_id.clone(), g.clone(), a.clone())).collect(),
             None => Vec::new(),
         };
+        if remote.is_empty() {
+            return;
+        }
+        comp.files_loading = true;
+        comp.files_failed = 0;
+        let hdr = draft.message_id_hdr.clone();
+        let count = remote.len();
         self.bg(
             cx,
             move |engine| {
-                let own = engine.outgoing_files(id)?;
-                if !own.is_empty() || remote.is_empty() {
-                    return Ok::<_, anyhow::Error>(own);
-                }
                 remote
                     .iter()
                     .map(|(account, gmail_id, att)| {
@@ -120,35 +154,55 @@ impl FlintApp {
                         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(att.size);
                         Ok(OutgoingFile { filename: att.display_name(), mime_type: att.mime_type.clone(), size, path })
                     })
-                    .collect()
+                    .collect::<anyhow::Result<Vec<_>>>()
             },
             move |this, result, cx| {
+                if let Err(e) = &result {
+                    log::warn!("[compose] draft files: {e:#}");
+                }
+                let same = |h: &Option<MsgIdHeader>| h.as_ref().is_some_and(|h| Some(h) == hdr.as_ref());
+                // Closed meanwhile: save it now, with them
+                if this.draft_awaiting_files.as_ref().is_some_and(|i| same(&i.message_id_hdr)) {
+                    let mut input = this.draft_awaiting_files.take().expect("checked");
+                    match result {
+                        Ok(files) => {
+                            input.files.splice(0..0, files);
+                            this.save_draft_reporting(input, cx);
+                        }
+                        // Saving would replace the draft in Gmail without its
+                        // files; the edits go instead, and say so
+                        Err(_) => this.show_toast("Couldn't download the draft's attachments, so your changes weren't saved", None, cx),
+                    }
+                    return;
+                }
                 let Some(comp) = this.composer.as_mut() else { return };
-                // Still the same draft?
                 if comp.draft.as_ref().map(|d| &d.message_id_hdr) != Some(&hdr) {
                     return;
                 }
+                comp.files_loading = false;
                 match result {
+                    // Files the user attached meanwhile stay, after the draft's own
                     Ok(files) => {
-                        // Files the user attached meanwhile stay, after the draft's own
-                        let added = std::mem::take(&mut comp.files);
-                        comp.files = files;
-                        comp.files.extend(added);
+                        comp.files.splice(0..0, files);
                     }
-                    Err(e) => {
-                        log::warn!("[compose] draft files: {e:#}");
-                        this.show_toast("Couldn't load this draft's attachments", None, cx);
-                    }
+                    Err(_) => comp.files_failed = count,
                 }
                 cx.notify();
             },
         );
     }
 
+    /// Try the draft's files again after a failed download
+    fn retry_draft_files(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.composer.as_ref().and_then(|c| c.draft.clone()) else { return };
+        self.load_draft_files(&draft, cx);
+        cx.notify();
+    }
+
     /// The composer's file chips (and the over-limit line), or nothing
     pub fn render_composer_files(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let comp = self.composer.as_ref()?;
-        if comp.files.is_empty() {
+        if comp.files.is_empty() && !comp.files_loading && comp.files_failed == 0 {
             return None;
         }
         let limit = self.composer_file_limit();
@@ -233,7 +287,34 @@ impl FlintApp {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(row)
+                .when(!comp.files.is_empty(), |d| d.child(row))
+                .when(comp.files_loading, |d| {
+                    d.child(div().text_size(px(12.5)).text_color(c(META)).child("Downloading this draft's attachments…"))
+                })
+                .when(comp.files_failed > 0, |d| {
+                    let n = comp.files_failed;
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .text_size(px(12.5))
+                            .child(div().text_color(c(DANGER)).child(if n == 1 {
+                                "Couldn't download this draft's attachment. Saving now drops it".to_string()
+                            } else {
+                                format!("Couldn't download this draft's {n} attachments. Saving now drops them")
+                            }))
+                            .child(
+                                div()
+                                    .id("compose-files-retry")
+                                    .cursor_pointer()
+                                    .text_color(c(ACCENT))
+                                    .hover(|s| s.underline())
+                                    .on_click(cx.listener(|this, _, _, cx| this.retry_draft_files(cx)))
+                                    .child("Try again"),
+                            ),
+                    )
+                })
                 .when(over, |d| {
                     d.child(div().text_size(px(12.5)).text_color(c(DANGER)).child(format!(
                         "{} attached; this account sends up to {}",

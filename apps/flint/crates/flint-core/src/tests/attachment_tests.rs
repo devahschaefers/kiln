@@ -438,3 +438,29 @@ fn downloads_land_in_the_cache_once_and_are_reused() {
     assert!(engine.download_attachment(&A.into(), &"g1".into(), &b).is_err());
     assert!(!engine.attachment_path(&A.into(), &"g1".into(), &b).exists());
 }
+
+/// A file that can't be read any more (moved, deleted) never costs the
+/// message: a draft is saved without it, a send stays in Drafts, and the
+/// error names the file
+#[test]
+fn a_file_that_cant_be_read_keeps_the_message() {
+    let t = setup();
+    let engine = Engine::build_with_attachment_dir(t.store.clone(), t.dir.path().join("cache"));
+    let ok = t.dir.path().join("ok.txt");
+    std::fs::write(&ok, b"fine").unwrap();
+    let gone = OutgoingFile { filename: "gone.pdf".into(), path: t.dir.path().join("gone.pdf"), ..Default::default() };
+    let files = vec![crate::outgoing::describe(&ok).unwrap(), gone];
+    let hdr: MsgIdHeader = "<keep@flint.local>".into();
+    let message = LocalMessageInput { message_id_hdr: Some(hdr.clone()), files, ..input(A) };
+
+    let err = engine.queue_send(message.clone(), 0).unwrap_err().to_string();
+    assert!(err.contains("“gone.pdf”") && err.contains("wasn't sent") && err.contains("Drafts"), "{err}");
+    let local = t.db().get_local_message(&A.into(), &hdr).unwrap().expect("kept");
+    assert_eq!(local.state, MessageState::Draft);
+    assert_eq!(local.files.iter().map(|f| f.filename.as_str()).collect::<Vec<_>>(), ["ok.txt"]);
+    assert_eq!(std::fs::read(&local.files[0].path).unwrap(), b"fine", "a copy Flint keeps");
+
+    let err = engine.save_draft(message).unwrap_err().to_string();
+    assert!(err.contains("“gone.pdf”") && err.contains("saved without it"), "{err}");
+    assert_eq!(t.db().get_local_message(&A.into(), &hdr).unwrap().unwrap().files.len(), 1);
+}

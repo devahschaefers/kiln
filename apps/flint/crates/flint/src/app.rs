@@ -243,6 +243,9 @@ pub struct FlintApp {
     pub contacts: Rc<Contacts>,
     /// Recipient suggestions for the composer (see views/recipients.rs)
     pub recipient_book: crate::views::recipients::RecipientBook,
+    /// A draft closed while its files were still downloading: saved once
+    /// they arrive (see views/compose_files.rs)
+    pub draft_awaiting_files: Option<LocalMessageInput>,
     pub outbox: Vec<WireOp>,
     pub unread: Vec<UnreadCount>,
     /// `load_shared` is under way / was asked for again meanwhile
@@ -332,6 +335,7 @@ impl FlintApp {
             mail_version: 0,
             contacts: Rc::new(Contacts::default()),
             recipient_book: Default::default(),
+            draft_awaiting_files: None,
             outbox: Vec::new(),
             unread: Vec::new(),
             shared_loading: false,

@@ -438,6 +438,7 @@ fn write_outgoing_files(c: &Connection, id: i64, files: &[OutgoingFile]) -> Resu
             f.path.to_string_lossy()
         ])?;
     }
+    c.prepare_cached("INSERT OR IGNORE INTO outgoing_known (message_id) VALUES (?)")?.execute([id])?;
     c.prepare_cached("UPDATE messages SET att_count = ? WHERE id = ?")?.execute(params![files.len() as i64, id])?;
     Ok(())
 }
@@ -946,9 +947,17 @@ impl Db {
         })
     }
 
-    /// The files attached to a local message, in order
-    pub fn outgoing_files(&self, id: MessageId) -> Result<Vec<OutgoingFile>> {
-        self.read(|c| outgoing_files_of(c, id.get()))
+    /// The files Flint attached to a local message, in order; None when
+    /// Flint never wrote its file list (a draft made elsewhere, whose files
+    /// are Gmail's)
+    pub fn outgoing_files(&self, id: MessageId) -> Result<Option<Vec<OutgoingFile>>> {
+        self.read(|c| {
+            let files = outgoing_files_of(c, id.get())?;
+            let known: bool = c
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM outgoing_known WHERE message_id = ?)")?
+                .query_row([id.get()], |r| r.get(0))?;
+            Ok((known || !files.is_empty()).then_some(files))
+        })
     }
 
     /// Forget a message's attached files (once it is sent, Gmail's copy

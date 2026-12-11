@@ -437,6 +437,7 @@ impl Outbox {
             return Ok(()); // deleted meanwhile
         };
         if local.state == MessageState::Sent || local.state == MessageState::Synced {
+            self.db.clear_outgoing_files(&op.account_id, hdr)?;
             return Ok(());
         }
         self.db.set_local_state(&op.account_id, hdr, &LocalPatch { state: Some(MessageState::Sending), ..Default::default() })?;
@@ -456,6 +457,7 @@ impl Outbox {
                         ..Default::default()
                     },
                 )?;
+                self.db.clear_outgoing_files(&op.account_id, hdr)?;
                 self.read_back(&op.account_id, &already.into()).await;
                 return Ok(());
             }
@@ -692,6 +694,7 @@ impl Executor for Outbox {
                         ..Default::default()
                     },
                 )?;
+                self.db.clear_outgoing_files(&op.account_id, &hdr)?;
                 self.db.delete_op(op.id)?;
                 self.read_back(&op.account_id, &gmail_id).await;
             }

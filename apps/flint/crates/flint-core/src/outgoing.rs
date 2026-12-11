@@ -9,7 +9,6 @@
 //! `outgoing/` in the app's data folder (not the cache: drafts need them).
 
 use crate::types::{Provider, OutgoingFile};
-use anyhow::{Context, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -63,28 +62,47 @@ fn safe_name(name: &str) -> String {
     if cleaned.is_empty() { "file".into() } else { cleaned }
 }
 
+/// Files copied into Flint's folder, and the names of those that couldn't be
+#[derive(Debug, Default)]
+pub struct Staged {
+    pub files: Vec<OutgoingFile>,
+    pub unreadable: Vec<String>,
+}
+
 /// Copy every file not already in `dir` into it, pointing the list at the
-/// copies. A file that can't be read fails the whole save, naming it.
-pub fn stage(files: &[OutgoingFile], dir: &Path) -> Result<Vec<OutgoingFile>> {
-    files
-        .iter()
-        .map(|f| {
-            if f.path.starts_with(dir) {
-                return Ok(f.clone());
-            }
-            let folder = dir.join(uuid::Uuid::new_v4().simple().to_string());
-            std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
+/// copies. A file that can't be read is left out and named, so the message
+/// itself is never lost to it.
+pub fn stage(files: &[OutgoingFile], dir: &Path) -> Staged {
+    let mut out = Staged::default();
+    for f in files {
+        if f.path.starts_with(dir) {
+            out.files.push(f.clone());
+            continue;
+        }
+        let folder = dir.join(uuid::Uuid::new_v4().simple().to_string());
+        let copied = std::fs::create_dir_all(&folder).and_then(|()| {
             let target = folder.join(safe_name(&f.filename));
-            let size = match std::fs::copy(&f.path, &target) {
-                Ok(size) => size,
-                Err(e) => {
-                    let _ = std::fs::remove_dir_all(&folder);
-                    return Err(anyhow::Error::new(e).context(format!("attaching {}", f.filename)));
-                }
-            };
-            Ok(OutgoingFile { path: target, size, ..f.clone() })
-        })
-        .collect()
+            std::fs::copy(&f.path, &target).map(|size| (target, size))
+        });
+        match copied {
+            Ok((path, size)) => out.files.push(OutgoingFile { path, size, ..f.clone() }),
+            Err(e) => {
+                log::warn!("[outgoing] can't attach {}: {e}", f.path.display());
+                let _ = std::fs::remove_dir_all(&folder);
+                out.unreadable.push(f.filename.clone());
+            }
+        }
+    }
+    out
+}
+
+/// "“a.pdf”" or "“a.pdf” and 2 more"
+pub fn name_files(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => format!("“{one}”"),
+        [first, rest @ ..] => format!("“{first}” and {} more", rest.len()),
+    }
 }
 
 /// Delete the copies in `dir` that no message refers to (and are older than
@@ -153,16 +171,22 @@ mod tests {
         let a = src.path().join("a.txt");
         std::fs::write(&a, b"aaa").unwrap();
         let picked = vec![describe(&a).unwrap()];
-        let staged = stage(&picked, store.path()).unwrap();
+        let staged = stage(&picked, store.path()).files;
         assert!(staged[0].path.starts_with(store.path()));
         assert_eq!(std::fs::read(&staged[0].path).unwrap(), b"aaa");
         // The original can go; the copy stays
         std::fs::remove_file(&a).unwrap();
         // Saving again doesn't copy again
-        assert_eq!(stage(&staged, store.path()).unwrap(), staged);
-        // A missing original fails, naming it
-        let err = stage(&picked, store.path()).unwrap_err();
-        assert!(format!("{err:#}").contains("a.txt"), "{err:#}");
+        assert_eq!(stage(&staged, store.path()).files, staged);
+        // A missing original is left out and named; the others still go
+        let b = src.path().join("b.txt");
+        std::fs::write(&b, b"bb").unwrap();
+        let again = stage(&[picked[0].clone(), describe(&b).unwrap()], store.path());
+        assert_eq!(again.unreadable, ["a.txt"]);
+        assert_eq!(again.files.len(), 1);
+        assert_eq!(std::fs::read(&again.files[0].path).unwrap(), b"bb");
+        assert_eq!(name_files(&again.unreadable), "“a.txt”");
+        assert_eq!(name_files(&["x".into(), "y".into(), "z".into()]), "“x” and 2 more");
 
         // Young copies are never swept, referenced or not
         assert_eq!(sweep(store.path(), &HashSet::new()), 0);
@@ -171,10 +195,10 @@ mod tests {
             let old = SystemTime::now() - SWEEP_GRACE - Duration::from_secs(60);
             std::fs::File::open(e.path()).unwrap().set_modified(old).unwrap();
         }
-        let referenced: HashSet<PathBuf> = [staged[0].path.clone()].into();
+        let referenced: HashSet<PathBuf> = [staged[0].path.clone(), again.files[0].path.clone()].into();
         assert_eq!(sweep(store.path(), &referenced), 0);
         assert!(staged[0].path.exists());
-        assert_eq!(sweep(store.path(), &HashSet::new()), 1);
+        assert_eq!(sweep(store.path(), &HashSet::new()), 2);
         assert!(!staged[0].path.exists());
         assert_eq!(sweep(&store.path().join("nope"), &HashSet::new()), 0);
     }

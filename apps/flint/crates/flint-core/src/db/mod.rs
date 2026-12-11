@@ -89,6 +89,12 @@ CREATE TABLE IF NOT EXISTS outgoing_files (
   path TEXT NOT NULL,
   PRIMARY KEY (message_id, idx)
 ) WITHOUT ROWID;
+-- Local messages whose file list Flint wrote (possibly empty): a draft
+-- listed here has exactly its outgoing_files, one that isn't came from
+-- elsewhere and its files are Gmail's
+CREATE TABLE IF NOT EXISTS outgoing_known (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+);
 ";
 
 /// `messages` (metadata only; bodies are in `bodies`) under `table`, so the
@@ -199,8 +205,8 @@ fn schema() -> String {
     )
 }
 
-// `outgoing_files` (files attached to local drafts and sends) came without a
-// version step: it is only a new table, made by the schema block on open, and
+// `outgoing_files` and `outgoing_known` (files attached to local drafts and
+// sends) came without a version step: they are only new tables, made by the schema block on open, and
 // a build from before it opens the store as before and never looks at it.
 
 /// PRAGMA user_version this build writes

@@ -24,6 +24,10 @@ pub struct ComposerState {
     pub from_menu: bool,
     /// Files attached, in order (see views/compose_files.rs)
     pub files: Vec<OutgoingFile>,
+    /// A draft made elsewhere: its files are still downloading
+    pub files_loading: bool,
+    /// ...or couldn't be downloaded (how many)
+    pub files_failed: usize,
     pub(crate) to_text: String,
     /// Suggestions for the recipient being typed in To
     pub suggest: crate::views::recipients::SuggestState,
@@ -149,6 +153,8 @@ impl FlintApp {
             account_id,
             from_menu: false,
             files: Vec::new(),
+            files_loading: false,
+            files_failed: 0,
             to_text: to,
             suggest: crate::views::recipients::SuggestState { focused: to_focused, ..Default::default() },
             subject_text: subject,
@@ -191,8 +197,7 @@ impl FlintApp {
     pub fn composer_put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(comp) = &self.composer else { return false };
         if comp.has_content() {
-            self.composer_save_draft(window, cx);
-            return true;
+            return self.composer_save_draft(window, cx);
         }
         if let Some(d) = &comp.draft {
             self.delete_draft(d.account_id.clone(), d.message_id_hdr.clone().unwrap_or_default(), cx);
@@ -201,18 +206,37 @@ impl FlintApp {
         false
     }
 
-    pub fn composer_save_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(comp) = &self.composer else { return };
-        if !comp.has_content() {
-            return;
+    /// Save and close. A file that can no longer be read keeps the composer
+    /// open, saying which. True when the composer closed.
+    pub fn composer_save_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(comp) = &self.composer else { return false };
+        if !comp.has_content() || !self.composer_files_readable(cx) {
+            return false;
         }
+        let Some(comp) = &self.composer else { return false };
+        let loading = comp.files_loading;
         let input = self
             .composed_input(&comp.to_text, &comp.subject_text, &comp.body_text, &comp.account_id, comp.draft.as_ref(), false)
             .map(|i| LocalMessageInput { files: comp.files.clone(), ..i });
         self.close_composer_ui(window, cx);
-        if let Some(input) = input {
-            self.run(cx, "save draft", move |engine| engine.save_draft(input).map(|_| ()));
+        match input {
+            // Saved once the draft's own files are here, so it doesn't go
+            // back to Gmail without them
+            Some(input) if loading => self.draft_awaiting_files = Some(input),
+            Some(input) => self.save_draft_reporting(input, cx),
+            None => {}
         }
+        true
+    }
+
+    /// Save a draft off the UI thread; a file left out says so
+    pub fn save_draft_reporting(&mut self, input: LocalMessageInput, cx: &mut Context<Self>) {
+        self.bg(cx, move |engine| engine.save_draft(input), |this, result, cx| {
+            if let Err(e) = result {
+                log::error!("save draft failed: {e:#}");
+                this.show_toast(e.to_string(), None, cx);
+            }
+        });
     }
 
     pub fn composer_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -220,7 +244,7 @@ impl FlintApp {
         if !comp.has_content() || comp.recipients().is_empty() {
             return;
         }
-        if !self.composer_files_fit() {
+        if !self.composer_can_send_files() || !self.composer_files_readable(cx) {
             return;
         }
         let Some(comp) = &self.composer else { return };
@@ -236,8 +260,13 @@ impl FlintApp {
         };
         self.close_composer_ui(window, cx);
         // Composer sends go out immediately (the reply toast's Undo is the delayed path)
-        self.run(cx, "send", move |engine| engine.queue_send(input, now_ms()).map(|_| ()));
         self.show_toast(toast, None, cx);
+        self.bg(cx, move |engine| engine.queue_send(input, now_ms()), |this, result, cx| {
+            if let Err(e) = result {
+                log::error!("send failed: {e:#}");
+                this.show_toast(e.to_string(), None, cx);
+            }
+        });
     }
 
     pub fn render_composer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -245,7 +274,7 @@ impl FlintApp {
         let account = self.account(&comp.account_id).or(self.accounts.first())?.clone();
         let contacts = self.contacts.clone();
         let recipients = comp.recipients();
-        let can_send = comp.has_content() && !recipients.is_empty() && self.composer_files_fit();
+        let can_send = comp.has_content() && !recipients.is_empty() && self.composer_can_send_files();
         let has_content = comp.has_content();
         let title = comp.draft.as_ref().map(|d| d.subject.clone()).unwrap_or_else(|| "New Message".into());
         let locked_from = comp.draft.as_ref().is_some_and(|d| d.in_reply_to.is_some()) || self.accounts.len() < 2;
@@ -423,7 +452,9 @@ impl FlintApp {
                     .px(px(16.))
                     .py(px(12.))
                     .child(primary_button("compose-send", "Send", can_send, Box::new(cx.listener(|this, _, window, cx| this.composer_send(window, cx)))).flex_none())
-                    .child(quiet_button("compose-save", "Save draft", has_content, Box::new(cx.listener(|this, _, window, cx| this.composer_save_draft(window, cx)))).flex_none())
+                    .child(quiet_button("compose-save", "Save draft", has_content, Box::new(cx.listener(|this, _, window, cx| {
+                        this.composer_save_draft(window, cx);
+                    }))).flex_none())
                     .child(
                         div()
                             .id("compose-attach")

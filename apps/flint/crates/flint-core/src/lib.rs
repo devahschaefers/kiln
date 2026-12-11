@@ -245,11 +245,14 @@ impl Engine {
         }
     }
 
-    /// [`Engine::build`] with downloads kept in `dir` (tests)
+    /// [`Engine::build`] with downloads kept in `dir`, and attached files
+    /// copied beside it (tests)
     #[cfg(test)]
     pub(crate) fn build_with_attachment_dir(store: Arc<Store>, dir: PathBuf) -> Engine {
         let mut engine = Engine::build(store, || {});
-        Arc::get_mut(&mut engine.inner).expect("sole owner").attachment_dir = dir;
+        let inner = Arc::get_mut(&mut engine.inner).expect("sole owner");
+        inner.outgoing_dir = dir.with_extension("outgoing");
+        inner.attachment_dir = dir;
         engine
     }
 
@@ -288,21 +291,31 @@ impl Engine {
     }
 
     /// Store a draft (local row + queued push to Gmail Drafts); returns its Message-ID
+    /// Save a draft. A file that can't be read is left out: the draft is
+    /// saved without it, and the error names it.
     pub fn save_draft(&self, input: LocalMessageInput) -> Result<MsgIdHeader> {
-        let input = self.stage_files(input)?;
-        self.inner.outbox.save_draft(&input)
-    }
-
-    /// Copy newly attached files into Flint's folder (see `outgoing`)
-    fn stage_files(&self, mut input: LocalMessageInput) -> Result<LocalMessageInput> {
-        if !input.files.is_empty() {
-            input.files = outgoing::stage(&input.files, &self.inner.outgoing_dir)?;
+        let (input, unreadable) = self.stage_files(input);
+        let hdr = self.inner.outbox.save_draft(&input)?;
+        if !unreadable.is_empty() {
+            anyhow::bail!("Couldn't read {}, so the draft was saved without it", outgoing::name_files(&unreadable));
         }
-        Ok(input)
+        Ok(hdr)
     }
 
-    /// The files attached to a local message (a draft being reopened)
-    pub fn outgoing_files(&self, id: MessageId) -> Result<Vec<OutgoingFile>> {
+    /// Copy newly attached files into Flint's folder (see `outgoing`); the
+    /// names of those that couldn't be read
+    fn stage_files(&self, mut input: LocalMessageInput) -> (LocalMessageInput, Vec<String>) {
+        if input.files.is_empty() {
+            return (input, Vec::new());
+        }
+        let staged = outgoing::stage(&input.files, &self.inner.outgoing_dir);
+        input.files = staged.files;
+        (input, staged.unreadable)
+    }
+
+    /// The files Flint attached to a local message (a draft being
+    /// reopened); None for a draft made elsewhere, whose files are Gmail's
+    pub fn outgoing_files(&self, id: MessageId) -> Result<Option<Vec<OutgoingFile>>> {
         self.inner.store.db.outgoing_files(id)
     }
 
@@ -325,8 +338,14 @@ impl Engine {
     }
 
     /// Queue a message to leave at `send_after_ms` (now, or the end of an undo window)
+    /// A file that can't be read keeps the message from going: it's saved
+    /// as a draft (without that file) and the error says so.
     pub fn queue_send(&self, input: LocalMessageInput, send_after_ms: i64) -> Result<MsgIdHeader> {
-        let input = self.stage_files(input)?;
+        let (input, unreadable) = self.stage_files(input);
+        if !unreadable.is_empty() {
+            self.inner.outbox.save_draft(&input)?;
+            anyhow::bail!("Couldn't read {}, so the message wasn't sent. It's in Drafts", outgoing::name_files(&unreadable));
+        }
         self.inner.outbox.queue_send(&input, send_after_ms)
     }
 

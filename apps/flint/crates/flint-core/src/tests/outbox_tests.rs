@@ -137,7 +137,7 @@ async fn files_ride_along_with_drafts_and_sends_then_are_let_go() {
     let hdr = c.outbox.save_draft(&with_file).unwrap();
     assert_eq!(c.local(&hdr).unwrap().files, vec![file.clone()]);
     let row = c.wire(&hdr);
-    assert_eq!(c.db().outgoing_files(row.id).unwrap(), vec![file.clone()]);
+    assert_eq!(c.db().outgoing_files(row.id).unwrap(), Some(vec![file.clone()]));
     c.drain().await;
     let pushed = c.api.args_of("createDraft")[0][0].as_str().unwrap().to_string();
     assert!(pushed.contains("multipart/mixed") && pushed.contains("plan.pdf"), "{pushed}");
@@ -146,6 +146,8 @@ async fn files_ride_along_with_drafts_and_sends_then_are_let_go() {
     // Saved again without it: gone from the row
     c.outbox.save_draft(&LocalMessageInput { message_id_hdr: Some(hdr.clone()), ..input(A) }).unwrap();
     assert!(c.local(&hdr).unwrap().files.is_empty());
+    // ...and Flint knows it has none (a reopen mustn't fetch Gmail's copy back)
+    assert_eq!(c.db().outgoing_files(row.id).unwrap(), Some(vec![]));
 
     // Sent with it: in the message Gmail gets, then forgotten locally
     c.outbox.queue_send(&LocalMessageInput { message_id_hdr: Some(hdr.clone()), ..with_file }, c.now()).unwrap();
@@ -176,6 +178,8 @@ async fn sending_a_synced_draft_deletes_the_gmail_draft_by_its_message_id() {
         .upsert_messages(&A.into(), &[ParsedMessage { message_id_hdr: Some(h.into()), folder: Folder::Drafts, ..rec("draft-msg") }])
         .unwrap();
     c.db().set_local_state(&A.into(), &h.into(), &LocalPatch { state: Some(MessageState::Draft), ..Default::default() }).unwrap();
+    // Flint never wrote its file list: its files are Gmail's
+    assert_eq!(c.db().outgoing_files(c.wire(h).id).unwrap(), None);
     let hdr = c.outbox.queue_send(&LocalMessageInput { message_id_hdr: Some(h.into()), ..input(A) }, c.now()).unwrap();
     c.api.script(|s| s.find_draft_id_for_message = Some(Box::new(|_| Ok(Some("r-draft".into())))));
     c.drain().await;
@@ -276,7 +280,11 @@ async fn folds_the_synced_copy_onto_the_same_row() {
 async fn asks_gmail_for_the_message_id_before_retrying_and_never_sends_twice() {
     let c = setup();
     c.api.script(|s| s.send = reject(503, "status 503"));
-    let hdr = c.outbox.queue_send(&input(A), c.now()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, b"a").unwrap();
+    let file = OutgoingFile { filename: "a.txt".into(), mime_type: "text/plain".into(), size: 1, path };
+    let hdr = c.outbox.queue_send(&LocalMessageInput { files: vec![file], ..input(A) }, c.now()).unwrap();
     c.drain().await;
     assert_eq!(c.ops()[0].attempts, 1);
     c.api.script(|s| s.find_by_message_id = Some(Box::new(|_| Ok(Some("gm-9".into())))));
@@ -289,6 +297,8 @@ async fn asks_gmail_for_the_message_id_before_retrying_and_never_sends_twice() {
     let l = c.local(&hdr).unwrap();
     assert_eq!((l.state, l.gmail_id.as_deref()), (MessageState::Sent, Some("gm-9")));
     assert!(c.ops().is_empty());
+    // Found already sent: Flint's copies of its files are let go too
+    assert!(c.db().outgoing_paths().unwrap().is_empty());
 }
 
 #[tokio::test]
