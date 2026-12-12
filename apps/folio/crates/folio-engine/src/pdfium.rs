@@ -3,6 +3,7 @@
 //! and parallelism comes from several workers.
 
 use crate::backend::{Outcome, PdfBackend, PdfDocument, Target};
+use crate::markup::{Lifted, SaveError, Saved, Stamp};
 use crate::protocol::{Dest, Link, LinkTarget, OpenError, OutlineItem, Region, RenderSpec};
 use crate::text::{Glyph, PageText, GENERATED, MAX_CHARS, ROTATED, SOFT_HYPHEN};
 use pdfium_render::prelude::*;
@@ -61,6 +62,10 @@ impl PdfBackend for Pdfium {
         }
         let pages = unsafe { b.FPDF_GetPageCount(doc) }.max(0) as u32;
         Ok(Box::new(Doc { b, doc, pages, loaded: Vec::new(), walk: None }))
+    }
+
+    fn save(&self, src: &Path, out: &Path, pages: &[(u32, Vec<Stamp>)]) -> Result<Saved, (SaveError, String)> {
+        crate::pdfium_edit::save(self.b, src, out, pages)
     }
 }
 
@@ -215,6 +220,28 @@ impl PdfDocument for Doc {
 
     fn page_count(&self) -> u32 {
         self.pages
+    }
+
+    fn editable(&self) -> bool {
+        crate::pdfium_edit::editable(self.b, self.doc)
+    }
+
+    fn set_markup(&mut self, page: u32, stamps: Option<&[Stamp]>) -> Result<(), String> {
+        let size = self.page_size(page).ok_or_else(|| format!("page {} has no size", page + 1))?;
+        let p = self.page(page).ok_or_else(|| format!("page {} didn't load", page + 1))?;
+        let r = crate::pdfium_edit::apply(self.b, self.doc, p, size, stamps, false);
+        // Reloaded for its next render, so nothing parsed before the change is reused
+        if let Some(pos) = self.loaded.iter().position(|(i, _)| *i == page) {
+            let (_, p) = self.loaded.remove(pos);
+            unsafe { self.b.FPDF_ClosePage(p) };
+        }
+        r
+    }
+
+    fn lift(&mut self, page: u32) -> Vec<Lifted> {
+        let Some(p) = self.page(page) else { return Vec::new() };
+        let frac = |x: f64, y: f64| self.to_fraction(p, x, y);
+        crate::pdfium_edit::lift(self.b, self.doc, p, &frac)
     }
 
     fn page_size(&self, page: u32) -> Option<(f32, f32)> {

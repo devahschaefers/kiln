@@ -1780,6 +1780,8 @@ dependencies = [
  "kiln-ui",
  "libc",
  "log",
+ "lyon_tessellation",
+ "serde_json",
 ]
 
 [[package]]
@@ -1792,10 +1794,13 @@ dependencies = [
  "kiln-core",
  "kiln-net",
  "kiln-sqlite",
+ "libc",
  "log",
  "markdown",
+ "png 0.17.16",
  "ring",
  "serde_json",
+ "ttf-parser",
  "ureq",
  "url",
  "zbus 5.19.0",

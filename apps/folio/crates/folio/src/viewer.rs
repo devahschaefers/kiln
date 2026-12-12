@@ -71,6 +71,9 @@ pub struct Pic {
     pub h: u32,
     /// In night mode's look: drawn until a picture in the current look replaces it
     pub night: bool,
+    /// The page's edits as they were when it was asked for (see `Viewer::set_rev`): drawn until
+    /// a picture of the current ones replaces it
+    pub rev: u32,
     /// When it arrived, and whether it fades in over what was there (a first sharp picture over
     /// the preview, a tile over the stretched page)
     pub born: Instant,
@@ -85,7 +88,7 @@ impl Pic {
         let (w, h) = (b.w, b.h);
         let buf = image::RgbaImage::from_raw(w, h, b.data)?;
         let img = Arc::new(RenderImage::new([image::Frame::new(buf)]));
-        Some(Pic { img, w, h, night, born: Instant::now(), fade: false })
+        Some(Pic { img, w, h, night, rev: 0, born: Instant::now(), fade: false })
     }
 
     /// How far it has faded in, 0–1
@@ -110,6 +113,8 @@ struct Flight {
     night: bool,
     /// Asked for turned this many quarter turns (a picture of another turn is thrown away)
     rot: u8,
+    /// The page's edits' revision when asked for
+    rev: u32,
     worker: usize,
     sent: Instant,
     cancelled: Option<Instant>,
@@ -258,6 +263,11 @@ pub struct Viewer {
     pub turned: Option<(Instant, i8)>,
     /// A zoom under way (fit, steps, actual size): eased instead of a jump
     zooming: Option<ZoomAnim>,
+    /// Each edited page's revision (the reader's edits, drawn by the workers): pictures of an
+    /// older one are shown until they're replaced
+    revs: HashMap<u32, u32>,
+    /// The document's permissions allow edits (it says so as it opens)
+    pub editable: bool,
 }
 
 /// An animated zoom: from `z0` to `z1` around a point of the view, the scroll offsets corrected
@@ -354,6 +364,8 @@ impl Viewer {
             push: 0.,
             turned: None,
             zooming: None,
+            revs: HashMap::new(),
+            editable: false,
         }
     }
 
@@ -877,7 +889,8 @@ impl Viewer {
         if self.flying.contains_key(k) || self.failures.get(k).is_some_and(|f| f.given_up() || now < f.retry_at) {
             return true;
         }
-        let look = |p: &Pic| p.night == self.night;
+        let rev = self.rev(k.page());
+        let look = |p: &Pic| p.night == self.night && p.rev == rev;
         match *k {
             Key::Preview { page, .. } => self.previews.peek(&page).is_some_and(look),
             Key::Sharp { page, w, h } => self.sharp.peek(&page).is_some_and(|p| p.w == w && p.h == h && look(p)),
@@ -901,8 +914,8 @@ impl Viewer {
         }
         let planner = Planner::new(&self.layout, self.view_desc(Instant::now()), &self.cfg);
         planner.visible().all(|p| match planner.sharp(p) {
-            Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h && s.night == self.night),
-            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.peek(k).is_some_and(|t| t.night == self.night) || self.gave_up(k)),
+            Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h && s.night == self.night && s.rev == self.rev(p as u32)),
+            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.peek(k).is_some_and(|t| t.night == self.night && t.rev == self.rev(p as u32)) || self.gave_up(k)),
         })
     }
 
@@ -926,8 +939,8 @@ impl Viewer {
         let planner = Planner::new(&self.layout, self.view_desc(Instant::now()), &self.cfg);
         let Some(p) = planner.visible().next() else { return false };
         match planner.sharp(p) {
-            Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h && s.night == self.night),
-            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.peek(k).is_some_and(|t| t.night == self.night) || self.gave_up(k)),
+            Sharp::Full { w, h } => self.sharp.peek(&(p as u32)).is_some_and(|s| s.w == w && s.h == h && s.night == self.night && s.rev == self.rev(p as u32)),
+            Sharp::Tiled { .. } => planner.tiles(p, 0.).iter().all(|k| self.tiles.peek(k).is_some_and(|t| t.night == self.night && t.rev == self.rev(p as u32)) || self.gave_up(k)),
         }
     }
 
@@ -949,8 +962,9 @@ impl Viewer {
 
     pub fn on_event(&mut self, ev: Event, engine: &mut Engine) {
         match ev {
-            Event::Opened { worker, doc, pages, first, open_ms, title } if doc == self.doc => {
+            Event::Opened { worker, doc, pages, first, open_ms, title, editable } if doc == self.doc => {
                 crate::trace(format_args!("worker {worker} opened ({open_ms:.1} ms in pdfium)"));
+                self.editable = editable;
                 if !title.is_empty() {
                     self.doc_title = Some(title.into());
                 }
@@ -989,7 +1003,7 @@ impl Viewer {
                 if f.rot != self.layout.rotation() {
                     return;
                 }
-                match Pic::new(bitmap, f.night) {
+                match Pic::new(bitmap, f.night).map(|p| Pic { rev: f.rev, ..p }) {
                     Some(pic) => {
                         self.failures.remove(&f.key);
                         self.insert(f.key, pic, total);
@@ -1073,7 +1087,7 @@ impl Viewer {
             let (w, h) = folio_engine::protocol::fit_first(first, g.view_w, self.layout.pad_x, g.scale);
             let key = Key::Sharp { page: 0, w, h };
             if (w as u64) * (h as u64) <= self.cfg.sharp_max_px && self.mode == ZoomMode::FitWidth {
-                self.flights.insert(g.id, Flight { key, night: false, rot: 0, worker: g.worker, sent: Instant::now(), cancelled: None });
+                self.flights.insert(g.id, Flight { key, night: false, rot: 0, rev: 0, worker: g.worker, sent: Instant::now(), cancelled: None });
                 self.flying.insert(key, g.id);
             } else {
                 engine.cancel(g.worker, g.id);
@@ -1244,7 +1258,7 @@ impl Viewer {
                     crate::trace(format_args!("asked worker {w} for {key:?}"));
                 }
                 self.requests += 1;
-                self.flights.insert(id, Flight { key, night: self.night, rot: self.layout.rotation(), worker: w, sent: now, cancelled: None });
+                self.flights.insert(id, Flight { key, night: self.night, rot: self.layout.rotation(), rev: self.rev(key.page()), worker: w, sent: now, cancelled: None });
                 self.flying.insert(key, id);
             }
         }
@@ -1372,6 +1386,20 @@ impl Viewer {
         Rect { x: r.x - self.sx, y: r.y - self.sy, w: r.w, h: r.h }
     }
 
+    /// Page `p`'s box on the canvas (logical px: x, y, w, h)
+    pub fn page_box(&self, p: usize) -> (f64, f64, f64, f64) {
+        let (cw, _) = self.content_size();
+        let r = self.layout.page_rect(p, cw);
+        (r.x - self.sx, r.y - self.sy, r.w, r.h)
+    }
+
+    /// Page `p`'s size in points with its own rotation, not the view's (what the edits are
+    /// measured against)
+    pub fn page_pt(&self, p: usize) -> (f32, f32) {
+        let (w, h) = self.layout.size_pt(p);
+        if self.layout.rotation() % 2 == 1 { (h as f32, w as f32) } else { (w as f32, h as f32) }
+    }
+
     /// The pages in view
     pub fn visible_pages(&self) -> std::ops::Range<usize> {
         if self.paged {
@@ -1424,10 +1452,40 @@ impl Viewer {
         self.paged = paged;
     }
 
-    /// Back to a remembered place (the document has just opened)
-    /// Put the reader back at a remembered place, now or once the page sizes are known. The
-    /// store answers on its own time, so a view the reader has already moved stays where it is.
-    /// True if the place was (or will be) put back.
+    /// A page's edits changed (they're at revision `rev`): its pictures are asked for again,
+    /// and shown until the new ones come
+    pub fn set_rev(&mut self, page: u32, rev: u32, engine: &mut Engine) {
+        if self.rev(page) != rev {
+            self.revs.insert(page, rev);
+            self.pump(engine);
+        }
+    }
+
+    pub fn rev(&self, page: u32) -> u32 {
+        self.revs.get(&page).copied().unwrap_or(0)
+    }
+
+    /// Whether what's drawn of a page shows its current edits (else the app draws what changed
+    /// over it until it does)
+    pub fn fresh(&self, page: usize) -> bool {
+        let p = page as u32;
+        let rev = self.rev(p);
+        if rev == 0 {
+            return true;
+        }
+        let base = match (self.sharp.peek(&p), self.previews.peek(&p)) {
+            (Some(s), _) => s.rev == rev,
+            (None, Some(pv)) => pv.rev == rev,
+            (None, None) => true,
+        };
+        // The current zoom's tiles (older ones are under them, and never asked for again)
+        let tiles = match sharp_for(&self.layout, page, self.scale, &self.cfg) {
+            Sharp::Tiled { page: (tw, _), .. } => self.tiles.iter().all(|(k, t)| !matches!(k, Key::Tile { page: kp, page_w, .. } if *kp == p && *page_w == tw) || t.rev == rev),
+            _ => true,
+        };
+        base && tiles
+    }
+
     /// Night mode's look on or off: what's on screen stays until pictures in the new look come
     pub fn set_night(&mut self, on: bool, engine: &mut Engine) {
         if self.night != on {
@@ -1473,6 +1531,9 @@ impl Viewer {
         self.pump(engine);
     }
 
+    /// Put the reader back at a remembered place (the document has just opened), now or once
+    /// the page sizes are known. The store answers on its own time, so a view the reader has
+    /// already moved stays where it is. True if the place was (or will be) put back.
     pub fn restore_place(&mut self, r: DocState) -> bool {
         if !self.opened {
             self.restore = Some(r);
@@ -1780,7 +1841,7 @@ mod tests {
         let mut v = open_viewer();
         let now = Instant::now();
         let key = Key::Preview { page: 3, w: 192, h: 248 };
-        v.flights.insert(7, Flight { key, night: false, rot: 0, worker: 0, sent: now, cancelled: None });
+        v.flights.insert(7, Flight { key, night: false, rot: 0, rev: 0, worker: 0, sent: now, cancelled: None });
         let wake = v.next_wake(now).unwrap();
         assert!(wake >= now + RENDER_LIMIT, "a running render gets the render limit");
         // Cancelled and not back: due after the grace

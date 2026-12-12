@@ -23,6 +23,7 @@ mod find;
 mod message;
 mod handoff;
 mod hud;
+mod markup;
 mod panels;
 mod settings;
 mod signin;
@@ -32,6 +33,9 @@ mod texmath;
 mod theme;
 mod view;
 mod place;
+mod quit;
+mod saving;
+mod sign;
 mod viewer;
 
 use app::{FolioApp, OpenRequest};
@@ -156,6 +160,8 @@ fn main() {
             let _ = os_open.unbounded_send(OpenRequest { path, t0: Instant::now() });
         }
     });
+    // Before the app runs: macOS reads its delegate's answers as it starts
+    quit::install();
     application.run(move |cx: &mut App| {
         trace(format_args!("gpui running"));
         gpui_kit::init(cx);

@@ -4,7 +4,7 @@
 //! write that finds the store locked is tried again later. Quitting flushes with a deadline and
 //! gives up past it.
 
-use crate::store::{content_key, Bookmark, Chat, ChatHit, ChatId, ChatTurn, DocKey, DocState, OpenError, Recent, Store, Thumb};
+use crate::store::{content_key, Bookmark, Chat, ChatHit, ChatId, ChatTurn, DocKey, DocState, OpenError, Recent, SavedSignature, Store, Thumb};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -36,6 +36,11 @@ pub enum Cmd {
     /// Answered by [`Reply::Chat`]
     Chat { chat: ChatId },
     DeleteChat { chat: ChatId },
+    /// The saved signatures: answered by [`Reply::Signatures`] (as are adding and deleting one)
+    Signatures,
+    AddSignature { kind: String, meta: String, png: Option<Vec<u8>>, w: f32, h: f32 },
+    UseSignature { id: i64 },
+    DeleteSignature { id: i64 },
     /// Answered on the channel once everything sent before it is written
     Flush(mpsc::Sender<()>),
 }
@@ -51,6 +56,8 @@ pub enum Reply {
     Chats { id: u64, hits: Vec<ChatHit> },
     /// A chat asked for (none: it's gone)
     Chat { id: ChatId, chat: Option<Chat> },
+    /// The saved signatures, most recently used first
+    Signatures(Vec<SavedSignature>),
 }
 
 pub struct StoreThread {
@@ -237,6 +244,17 @@ fn apply(store: &mut Store, cmd: Cmd, ids: &mut HashMap<u64, DocKey>, reply: &dy
             store.save_chat_turn(*chat, doc, title, path, *n, turn, now_ms())
         }
         Cmd::DeleteChat { chat } => store.delete_chat(*chat),
+        Cmd::Signatures => {
+            reply(Reply::Signatures(signatures(store)));
+            return None;
+        }
+        Cmd::AddSignature { kind, meta, png, w, h } => store.add_signature(kind, meta, png.as_deref(), *w, *h, now_ms()).map(|_| {
+            reply(Reply::Signatures(signatures(store)));
+        }),
+        Cmd::UseSignature { id } => store.use_signature(*id, now_ms()),
+        Cmd::DeleteSignature { id } => store.delete_signature(*id).map(|_| {
+            reply(Reply::Signatures(signatures(store)));
+        }),
         Cmd::Save { key, state } => store.save_state(*key, state),
         Cmd::Pages { key, pages } => store.set_pages(*key, *pages),
         Cmd::Thumb { .. } => {
@@ -266,6 +284,13 @@ fn apply(store: &mut Store, cmd: Cmd, ids: &mut HashMap<u64, DocKey>, reply: &dy
         }
         Ok(()) => None,
     }
+}
+
+fn signatures(store: &Store) -> Vec<SavedSignature> {
+    store.signatures().unwrap_or_else(|e| {
+        log::warn!("store: reading the signatures: {e}");
+        Vec::new()
+    })
 }
 
 /// How long quitting waits for the last writes (a locked store: they're given up)

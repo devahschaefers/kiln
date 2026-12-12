@@ -705,6 +705,8 @@ with. The store resolves the id in order: its `Open` is always ahead in the queu
   Its items are a data action (`OpenRecent { index }`, `no_json`).
 - File ▸ Save a Copy… (⇧⌘S) copies the file as it is; Folio never writes to a PDF. It refuses to
   copy a file onto itself.
+  *(Superseded by "Marking up (M1)" below: Folio now writes edits into a PDF when the reader
+  saves, ⇧⌘S is Save As…, and Save a Copy… is gone from the menus.)*
 - Copy Page as Image (⇧⌘C) puts the current page on the clipboard as a PNG, at the resolution
   it's drawn (the sharp picture; the preview if that's all there is). That's crisp at scale 2.
   At scale 1 it's screen resolution: a high-resolution render for the clipboard is left for
@@ -1330,3 +1332,115 @@ no way to find an earlier chat.
   same chat, an answer cut off by another document kept); store tests for the chats and both
   kinds of v3 store; `script/check-panels`. Shots: `docs/shots/chats/before/` (e7ed50c) and
   `docs/shots/chats/after/` (`script/shots chats`).
+
+## Marking up (M1): text boxes, signatures, undo, saving
+
+The owner: "add some editing features… make sure they don't overwhelm the UI. I need to be able
+to add text and signatures most of all." Design: `docs/EDITING.md` (its "As built" section says
+where M1 differs from the plan).
+- **One toggle, one strip.** The toolbar's Markup button (Lucide `square-pen`, tinted while on;
+  ⇧⌘A, Edit ▸ Markup) shows a pill under the toolbar over the pages: Select, Text, Signature ▾ |
+  Undo, Redo. Off, nothing of it shows and reading is as before; the edits stay on the pages. The
+  toolbar's right group is 34 pt wider (title centring and the compact threshold count it). The
+  button is dimmed, and a press says why, for a document whose permissions forbid changes, a
+  turned view, presentation, or a document still opening.
+- **Every edit is a Stamp annotation**, its appearance our own page objects (paths for text and
+  strokes, an image with alpha), with `/NM (folio-…)`, `/FolioEdit (<JSON>)` and the words in
+  `/Contents`. Not FreeText: pdfium draws nothing for a FreeText it didn't build and, given a
+  `/DA`, adds a broken `/AcroForm` to the catalog. Stamps render the same in poppler.
+- **Text is written as Inter's outlines**, laid out by Folio (explicit lines, 1.25 em lines,
+  0.2 em padding, no kerning), so it looks the same in every viewer and no font is embedded.
+  Other apps can't edit or select the words (they're in `/Contents`); Folio can edit them.
+- **Signatures are annotations, not flattened.** Flattening would rewrite page content streams
+  Folio didn't author and make signatures uneditable after saving; it protects nothing (a
+  picture can be lifted either way). Preview and Acrobat's Fill & Sign do the same by default.
+- **Typed signatures** are Dancing Script (SIL OFL 1.1, `folio-core/fonts/`) outlines made when
+  the signature is; drawn ones are smoothed (Catmull–Rom as Béziers); imported pictures have
+  their paper made clear (from the 70th percentile of lightness), are cropped to the ink and
+  kept at most 1200 px long.
+- **Saved signatures live in the store** (v6, `signatures`: kind, the description, a PNG for a
+  picture, size, made and last used), newest-used first, at most 24. v3/v4/v5 stores migrate
+  with every row kept (tests dump both and compare).
+- **Drawing.** The workers draw the edits into the pages' pictures (`ToWorker::Markup`: a page's
+  whole list, which hides the file's own Folio stamps on that page in the worker's copy only),
+  so previews, thumbnails, night mode and Copy Page as Image all show them. A page's markup
+  revision makes its older pictures stale; they stay on screen until the new ones come (as night
+  mode's do), and the app draws the page's edits over a stale picture meanwhile. The app also
+  draws the item being dragged or typed in, which the workers leave out while that lasts. A big
+  message (an image signature) goes to a worker through its own writer thread, in order, so the
+  window never waits on a socket.
+- **Undo** is a list of steps (add, change, remove), each with an id; "Edited" is "the last step
+  isn't the one saved", so undoing back to the save clears it. ⌘Z / ⇧⌘Z / Delete are document
+  keys: a text box being typed in keeps its own.
+- **Saving** (⌘S): one worker opens the file afresh, replaces the Folio stamps on the touched
+  pages, writes an incremental update when the cross-reference table is valid (else the whole
+  file), fsyncs, and reads it back (page count, each page's stamps). The app then renames it over
+  the original (permissions copied, folder fsynced). The write goes to a hidden file beside the
+  original; any failure removes it and leaves the original as it was (`FOLIO_SAVE_FAULT=truncate`
+  proves it: `check-edit`, `save_fault.rs`). Before writing: a document whose permissions forbid
+  changes is refused; a read-only file or folder is said to be so and Save As… opens; a file
+  changed on disk since it was opened (size, mtime, inode) asks Save Anyway / Cancel / Save As….
+- **Save As… (⇧⌘S)** writes the same way to the chosen file, which the document then is (the
+  workers keep their copies; a respawned one opens the new path), with a new store entry.
+  Choosing the open file itself is Save.
+- **Unsaved edits ask before they'd be lost**: closing the document, quitting (⌘Q, the menu's
+  Quit), the window's close button (Folio quits with its window), and opening another document
+  ask Save / Don't Save / Cancel in Folio's own sheet. Saving first, then doing what was asked.
+- **What a rename loses** is put back or asked about (after the verification, below).
+- **Proof:** `script/check-edit` (35 items: placing, undo/redo, saving, poppler showing the
+  edits, reopening and editing again, Don't Save, Save then close, Save As, a cut-short write, a
+  read-only file, a file changed on disk, a locked document, an imported picture); engine tests
+  (`tests/edit.rs`, `tests/save_fault.rs`: drawing, lifting, incremental and whole saves,
+  encrypted files that allow or forbid changes, never writing over an existing output, a big
+  message keeping its place); core tests (the edits and undo, layout, store v6 migrations, the
+  safe swap).
+
+## Marking up (M1): after the verification
+
+- **A save marks what it wrote.** It records the undo step it starts from and marks that step
+  saved when it's done (`Edits::generation`, `mark_saved_at`). Step ids are never reused and a
+  new step drops the redo list, so one id names one state: an undo made while the file was
+  written stays "Edited", redo walks back to "saved", and quitting asks. What was to follow the
+  save (close, quit, open) asks again if there are such edits.
+- **The document is held open from the start** (`save::Source`, read-only). A file moved,
+  renamed or deleted while open is saved with Save As from the version shown; one replaced by
+  another app's save asks Save Anyway / Cancel / Save As…, and both save the version shown,
+  not the other app's (whose pages the edits weren't placed on). The worker opens by name, so
+  the version shown is copied from the handle to a private `0600` file in the temporary folder
+  first (on a background thread; removed when the save ends). `/proc/self/fd` would spare the
+  copy on Linux, but not on macOS. A file written in place (the handle's own size or time
+  changed) has no version shown left anywhere: the question says the edits go onto the file
+  as it is now. Messages about a document that can't be read name it, not the new file.
+- **Save As without ".pdf"**: GPUI's `prompt_for_new_path` takes no file types, so the panel
+  can't add the extension or ask about the file it then names; Folio adds ".pdf" and, if that
+  file exists, asks Replace / Cancel itself.
+- **Metadata across the rename** (kept: temp + rename stays, for crash safety). Chosen: Folio
+  puts it on the new file itself before the rename rather than `NSFileManager
+  replaceItemAtURL`: one code path on both platforms, testable on Linux, no Objective-C
+  bridging, and the rename and fsyncs stay Folio's (replaceItemAtURL's handling of the
+  modification time and of other volumes is less pinned down). macOS: `copyfile(orig, temp,
+  NULL, COPYFILE_XATTR | COPYFILE_ACL)` (not `COPYFILE_STAT`: it would copy the old
+  modification time, hiding the change from Time Machine, sync and Folio's own check), the
+  creation date with `setattrlist(ATTR_CMN_CRTIME)`, BSD flags (`chflags`, never immutable or
+  append-only). Linux: `user.*` attributes. Both: owner and group via `chown` (EPERM ignored;
+  then the group alone), then the mode. A hard-linked file or another user's file asks first
+  (Save Anyway / Cancel / Save As…), since the rename can't keep the link or the owner.
+- **Left-overs**: a save cut short by a crash leaves `.x.pdf.folio-save-<pid>-<n>.pdf`. Opening
+  or saving the document removes those for its own name only, only when that pid isn't running
+  and the file is ten minutes old (a Folio still running may be writing it); private copies in
+  the temporary folder likewise.
+- **The system's quit asks.** GPUI's macOS delegate has no `applicationShouldTerminate:` and
+  its `applicationWillTerminate:` can't refuse, so the Dock's Quit and a logout went straight
+  through `on_app_quit`. Folio adds `applicationShouldTerminate:` to GPUI's delegate class
+  (`class_addMethod`, before the app runs: AppKit reads the delegate's methods when it's set):
+  with edits it answers Cancel and asks in the window, then quits itself once answered. The
+  same entry is the dev step `quitsys`. Can't be guarded: Force Quit, SIGKILL, and on Linux a
+  session ending by SIGTERM or a lost display connection.
+- **Signature photos** follow their EXIF orientation (`image`'s `apply_orientation`).
+- **Proof:** `check-edit` grows to 59 items (an undo during a slow save, `FOLIO_SAVE_FAULT=slow`;
+  the system's quit; a moved, a deleted and a replaced file; Save As without ".pdf"; left-overs;
+  a turned photo; xattrs and mode kept; a hard link asking); core tests (`a_save_marks_what_it_
+  wrote_not_what_came_after`, `the_version_opened_is_kept_when_its_file_goes`,
+  `a_save_keeps_the_files_attributes_and_mode_but_not_its_time`, `hard_links_are_asked_about`,
+  `only_folios_own_stale_leftovers_are_swept`) and `sign::tests`. The macOS code is
+  type-checked for aarch64-apple-darwin only; it has never run.

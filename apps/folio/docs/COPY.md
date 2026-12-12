@@ -223,3 +223,21 @@ Screens before and after: `docs/shots/clean5/before/`, `docs/shots/clean5/after/
 
 Screens before and after: `docs/shots/clean6/before/`, `docs/shots/clean6/after/`
 (`script/shots clean6`).
+
+## Marking up (M1)
+
+| Where | Text |
+|---|---|
+| Toolbar | Markup button, tooltip "Markup  ⇧⌘A" / "Markup  Ctrl+Shift+A" |
+| Tool strip tooltips | "Select", "Text", "Signature", "Undo  ⌘Z", "Redo  ⇧⌘Z" |
+| Placing a signature | "Click where the signature goes" |
+| Text box popover tooltips | "9 pt" … "24 pt", "Black", "Blue", "Red", "Green", "Grey", "Delete  ⌫" |
+| Title | "— Edited" after the document's name while edits aren't saved |
+| Signature picker | the saved signatures ("Remove Signature" on ×), "New Signature…" |
+| New Signature sheet | "New Signature"; tabs "Draw", "Type", "Image"; "Sign here with the trackpad or mouse" (Mac) / "Sign here with the mouse"; "Clear"; "Your name"; "A photo or scan of your signature on white paper (PNG or JPEG)"; "Choose Picture…"; "Reading the picture…"; "Ink"; "Cancel", "Add Signature" |
+| Picture errors | "That file isn't a PNG or JPEG picture Folio can read." / "Folio couldn't find a signature in that picture: it looks blank." |
+| Markup unavailable | "This document's permissions don't allow changes." / "Turn the pages upright to mark them up." / "Markup is off while presenting." / "The document is still opening." |
+| Unsaved edits | "Save your edits to “x.pdf”?" / "If you don't save, your edits will be lost." — "Don't Save", "Cancel", "Save" |
+| Changed on disk | "“x.pdf” changed on disk" / "Another app changed the file since Folio opened it. Saving over it replaces those changes with this document and your edits." — "Save Anyway", "Cancel", "Save As…" |
+| Saving | notice "Saved"; "“x.pdf” is read-only, so Folio can't save over it. Choose where to save a copy with your edits."; "Folio can't write in the folder “x.pdf” is in. Choose where to save a copy with your edits."; "“x.pdf” was moved or deleted. Save As… keeps your edits in a new file."; "The saved copy of “x.pdf” didn't read back correctly, so Folio kept the original as it was."; "Folio couldn't write “x.pdf” (…). Nothing was changed."; "No file chooser could open, so nothing was saved." |
+| Menus | File ▸ "Save", "Save As…" (in place of "Save a Copy…"); Edit ▸ "Undo", "Redo", "Markup" |

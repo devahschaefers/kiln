@@ -5,7 +5,9 @@
 
 pub mod backend;
 pub mod look;
+pub mod markup;
 pub mod pdfium;
+mod pdfium_edit;
 pub mod pool;
 pub mod protocol;
 pub mod shm;

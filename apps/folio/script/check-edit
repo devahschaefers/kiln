@@ -1,0 +1,297 @@
+#!/usr/bin/env bash
+# Marking up and saving (docs/EDITING.md), end to end through the dev steps:
+#   1. a text box and two signatures (typed, drawn) are placed; undo and redo; ⌘S writes them
+#      into the file as an update (the original bytes kept), which poppler shows too;
+#   2. reopened, the edits come back from the file and can still be changed: restyled, moved,
+#      deleted; the saved signatures are still there; quitting asks, and Don't Save leaves the
+#      file as it was;
+#   3. closing with edits asks; Save saves, then closes;
+#   4. Save As writes a new file, which the document then is; the original is untouched;
+#   5. a write cut short is caught, and the original is left as it was, with no stray file;
+#   6. a read-only file is said to be read-only and isn't touched;
+#   7. a file changed on disk since it was opened: Folio asks before saving over it;
+#   8. a document whose permissions forbid changes can't be marked up, and says why;
+#   9. a picture of a signature (paper made clear) is placed and saved;
+#  10. an edit undone while a save is written stays unsaved (the file has what was saved), and
+#      quitting asks, from the keys and from the system (macOS's Dock Quit, a logout);
+#  11. a file moved or deleted while open is saved with Save As (from the version shown), and the
+#      reader is told the name of the file that went;
+#  12. a file another app replaced: Save Anyway saves the version shown, with the edits;
+#  13. Save As to a name without ".pdf" asks before replacing the "<name>.pdf" there;
+#  14. what a save that never finished left beside the file goes when it's opened (only that);
+#  15. a phone photo of a signature, stored on its side, comes in upright;
+#  16. a save keeps the file's extended attributes and mode; a hard-linked file asks first;
+#  17. Save As onto a symbolic link to the open file saves into the file; the link stays a link.
+# Works on copies of the corpus's files, never the files themselves.
+#
+#   FOLIO_BIN=… script/check-edit
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+STORE=$WORK/store.sqlite
+FIX=$APP_DIR/crates/folio-engine/tests/fixtures
+NOBUS=DBUS_SESSION_BUS_ADDRESS=unix:path=$WORK/no-bus
+run() { # run <name> <steps> <file> [VAR=value…]
+    local name=$1 steps=$2 file=$3; shift 3
+    say "run $name"
+    FOLIO_STORE=$STORE run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$WORK/$name.jsonl" "$@" FOLIO_OPEN="$steps" -- "$file"
+    wait "$APP_PID" 2>/dev/null || true
+    [[ -f $WORK/$name.jsonl ]] && sed "s/^{/{\"run\":\"$name\",/" "$WORK/$name.jsonl" >>"$OUT"
+}
+D=$WORK/docs
+mkdir -p "$D"
+for f in a c d e f g h i j k l m n p; do cp "$CORPUS/paper.pdf" "$D/$f.pdf"; done
+cp "$FIX/locked.pdf" "$D/locked.pdf"
+chmod 444 "$D/d.pdf"
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+# A signature on paper, as a phone photo of one might be: grey-white paper, dark ink
+python3 -I - "$WORK/sig.png" <<'PY'
+import math, sys
+from PIL import Image, ImageDraw
+im = Image.new("RGB", (900, 300), (236, 234, 228))
+d = ImageDraw.Draw(im)
+pts = [(80 + t * 7, 170 - 60 * math.sin(t / 9) * (1 - t / 140)) for t in range(110)]
+d.line(pts, fill=(28, 30, 40), width=7, joint="curve")
+d.line([(120, 230), (760, 215)], fill=(30, 30, 45), width=5)
+im.save(sys.argv[1])
+# The same picture as a phone held sideways stores it: turned, with a note to turn it back
+im.rotate(90, expand=True).save(sys.argv[1].replace(".png", "-turned.jpg"), exif=b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0")
+PY
+
+ON="sharp,markup,liftwait"
+run edit "$ON,textbox:1:0.55:0.2:Signed and dated|11 December 2026,sigtyped:Ada Lovelace,place:1:0.3:0.36,sigdrawn,place:1:0.62:0.5,edits,undo,edits,redo,edits,save,savewait,edits,message,quit" "$D/a.pdf"
+A1=$(sha "$D/a.pdf")
+run reopen "$ON,edits,mselect:1:0,style:18:2,edits,mdrag:1:0.58:0.205:0.58:0.6,edits,delete,edits,quitask,edits,answer:dontsave" "$D/a.pdf"
+A2=$(sha "$D/a.pdf")
+run saveclose "$ON,sigpick:0,place:1:0.5:0.75,close,edits,answer:save,savewait,wait:300,edits,quit" "$D/a.pdf"
+run count "sharp,liftwait,edits,quit" "$D/a.pdf"
+A3=$(sha "$D/a.pdf")
+run asnew "$ON,textbox:1:0.1:0.7:A copy,saveas:$D/b.pdf,savewait,edits,quit" "$D/a.pdf"
+A4=$(sha "$D/a.pdf")
+run countb "sharp,liftwait,edits,quit" "$D/b.pdf"
+C0=$(sha "$D/c.pdf")
+run fault "$ON,textbox:1:0.3:0.3:Never saved,save,savewait,edits,message,quit" "$D/c.pdf" FOLIO_SAVE_FAULT=truncate
+D0=$(sha "$D/d.pdf")
+run readonly "$ON,textbox:1:0.3:0.3:Read only,save,wait:1500,edits,quit" "$D/d.pdf" "$NOBUS"
+# Changed on disk while open: the file is appended to once the edit is made
+(
+    for _ in $(seq 600); do
+        grep -q '"edits"' "$WORK/changed.jsonl" 2>/dev/null && { printf '\n%% changed by another app\n' >>"$D/e.pdf"; break; }
+        sleep 0.05
+    done
+) &
+run changed "$ON,textbox:1:0.3:0.3:Mine,edits,wait:2500,save,edits,answer:anyway,savewait,edits,quit" "$D/e.pdf"
+run locked "sharp,markup,wait:300,edits,quit" "$D/locked.pdf"
+run image "$ON,sigimage:$WORK/sig.png,place:1:0.5:0.5,edits,save,savewait,quit" "$D/f.pdf"
+run countf "sharp,liftwait,edits,quit" "$D/f.pdf"
+# 10: an undo lands while the save is being written (the worker takes 1.5 s)
+run inflight "$ON,textbox:1:0.55:0.2:Kept,sigtyped:Ada Lovelace,place:1:0.3:0.36,edits,save,undo,edits,savewait,edits,quitask,edits,answer:cancel,quitsys,wait:300,edits,answer:dontsave" "$D/g.pdf" FOLIO_SAVE_FAULT=slow
+run inflightcount "sharp,liftwait,edits,quitsys" "$D/g.pdf"
+# 11: moved away, and deleted, once the edit is made
+when_edits() { # when_edits <run> <command…>: run it once the run has written its first edits line
+    local run=$1; shift
+    (
+        for _ in $(seq 600); do
+            grep -q '"edits"' "$WORK/$run.jsonl" 2>/dev/null && { "$@"; break; }
+            sleep 0.05
+        done
+    ) &
+}
+when_edits moved mv "$D/h.pdf" "$D/h-moved.pdf"
+mkdir -p "$WORK/tmp"
+run moved "$ON,textbox:1:0.3:0.3:Moved,edits,wait:1500,save,wait:300,saveas:$D/h-new.pdf,savewait,edits,quit" "$D/h.pdf" "$NOBUS" "TMPDIR=$WORK/tmp"
+when_edits deleted rm "$D/i.pdf"
+run deleted "$ON,textbox:1:0.3:0.3:Deleted,edits,wait:1500,save,wait:300,saveas:$D/i-new.pdf,savewait,edits,quit" "$D/i.pdf" "$NOBUS" "TMPDIR=$WORK/tmp"
+# 12: another app saves another document in its place
+when_edits replaced sh -c "cp '$CORPUS/tricky-pagetree.pdf' '$D/.j.tmp' && mv '$D/.j.tmp' '$D/j.pdf'"
+run replaced "$ON,textbox:1:0.3:0.3:Mine,edits,wait:1500,save,edits,answer:anyway,savewait,edits,quit" "$D/j.pdf" "TMPDIR=$WORK/tmp"
+# 13: "report" chosen where report.pdf is
+echo "precious" >"$D/report.pdf"
+run noext "$ON,textbox:1:0.3:0.3:Report,saveas:$D/report,edits,answer:cancel,saveas:$D/report,edits,answer:replace,savewait,edits,quit" "$D/k.pdf"
+# 14: a stale left-over (its Folio long gone), one a running Folio may still be writing, and
+# another document's
+touch -d '1 hour ago' "$D/.l.pdf.folio-save-2000000000-3.pdf" "$D/.l.pdf.folio-save-$$-0.pdf" "$D/.a.pdf.folio-save-2000000000-0.pdf"
+run sweep "sharp,wait:1500,quit" "$D/l.pdf"
+ls -a "$D" >"$WORK/sweep.ls"
+rm -f "$D/.l.pdf.folio-save-$$-0.pdf" "$D/.a.pdf.folio-save-2000000000-0.pdf"
+# 15
+run turned "$ON,sigimage:$WORK/sig-turned.jpg,place:1:0.5:0.5,edits,quit" "$D/a.pdf"
+# 16: tags and an unusual mode; then a second name for a file
+chmod 640 "$D/m.pdf"
+XATTR=no; python3 -I -c 'import os, sys; os.setxattr(sys.argv[1], "user.xdg.tags", b"red")' "$D/m.pdf" 2>/dev/null && XATTR=yes
+run keep "$ON,textbox:1:0.3:0.3:Tagged,save,savewait,quit" "$D/m.pdf"
+python3 -I -c 'import os, sys; sys.stdout.buffer.write(os.getxattr(sys.argv[1], "user.xdg.tags"))' "$D/m.pdf" >"$WORK/m.tags" 2>/dev/null || true
+stat -c %a "$D/m.pdf" >"$WORK/m.mode"
+ln "$D/n.pdf" "$D/n-link.pdf"
+N0=$(sha "$D/n.pdf")
+run links "$ON,textbox:1:0.3:0.3:Linked,save,edits,answer:cancel,wait:300,edits,save,answer:anyway,savewait,edits,quit" "$D/n.pdf" "$NOBUS"
+# 17: a link chosen in Save As that leads to the open file
+ln -s p.pdf "$D/p-link.pdf"
+run selflink "$ON,textbox:1:0.3:0.3:Through the link,saveas:$D/p-link.pdf,savewait,edits,textbox:1:0.6:0.6:Again,save,savewait,edits,quit" "$D/p.pdf"
+run countp "sharp,liftwait,edits,quit" "$D/p.pdf"
+cat "$WORK"/*.log | grep -o 'told the reader: .*' >"$WORK/told.txt" || true
+# What poppler (another PDF reader) shows of the first page, before and after
+pdftoppm -r 40 -f 1 -l 1 -png "$CORPUS/paper.pdf" "$WORK/orig" && pdftoppm -r 40 -f 1 -l 1 -png "$D/a.pdf" "$WORK/edited"
+
+python3 -I - "$WORK" "$CORPUS" "$A1" "$A2" "$A3" "$A4" "$C0" "$(sha "$D/c.pdf")" "$D0" "$(sha "$D/d.pdf")" "$XATTR" "$N0" "$(sha "$D/n-link.pdf")" <<'PY'
+import glob, json, pathlib, subprocess, sys
+from PIL import Image, ImageChops
+w = pathlib.Path(sys.argv[1]); corpus = pathlib.Path(sys.argv[2])
+a1, a2, a3, a4, c0, c1, d0, d1, xattr, n0, n_link = sys.argv[3:14]
+docs = w / "docs"
+out = [json.loads(l) for l in open(w / "out.jsonl")]
+told = open(w / "told.txt").read()
+def get(run, kind="edits", n=0):
+    m = [l for l in out if l["run"] == run and l["kind"] == kind]
+    return m[n] if len(m) > n else {}
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+def kinds(e):
+    return sorted(i["kind"] for i in e.get("items", []))
+
+# 1
+e = get("edit", n=0)
+check(kinds(e) == ["sign", "sign", "text"] and e.get("dirty"), f"a text box and two signatures are placed ({kinds(e)})")
+t = [i for i in e.get("items", []) if i["kind"] == "text"]
+check(t and t[0]["body"]["text"] == "Signed and dated\n11 December 2026", "the box holds what was typed, its lines kept")
+check(len(get("edit", n=1).get("items", [])) == 2 and get("edit", n=1).get("can_redo"), "undo takes the last one back")
+check(len(get("edit", n=2).get("items", [])) == 3, "and redo puts it back")
+s = get("edit", n=3)
+check(s.get("dirty") is False and s.get("edited") is False and s.get("saving") is False, f"⌘S saves, and the document isn't edited any more ({s.get('message')})")
+orig = (corpus / "paper.pdf").read_bytes()
+saved = (docs / "a.pdf").read_bytes()
+check(len(saved) > len(orig) and saved.startswith(orig), "the edits are written as an update to the file (its bytes before kept)")
+check(b"/FolioEdit" in saved and b"/Stamp" in saved, "as stamp annotations Folio can read back")
+info = subprocess.run(["pdfinfo", str(docs / "a.pdf")], capture_output=True, text=True)
+check(info.returncode == 0 and "Pages:" in info.stdout, "another reader opens the saved file")
+before = Image.open(glob.glob(str(w / "orig*.png"))[0]).convert("L")
+after = Image.open(glob.glob(str(w / "edited*.png"))[0]).convert("L")
+diff = ImageChops.difference(before, after).point(lambda v: 255 if v > 60 else 0)
+box = diff.getbbox()
+check(box is not None and box[3] - box[1] > after.height * 0.1, f"and shows the edits on the page ({box})")
+
+# 2
+r = get("reopen", n=0)
+check(kinds(r) == ["sign", "sign", "text"], f"reopened, the edits come back from the file ({kinds(r)})")
+rt = [i for i in r.get("items", []) if i["kind"] == "text"]
+check(rt and rt[0]["body"]["text"] == "Signed and dated\n11 December 2026", "the text box with its text")
+check(r.get("dirty") is False, "and the document isn't edited")
+check(len(r.get("signatures", [])) == 2, f"the saved signatures are still there ({r.get('signatures')})")
+st = [i for i in get("reopen", n=1).get("items", []) if i["kind"] == "text"]
+check(st and st[0]["body"]["size"] == 18 and st[0]["body"]["color"] == "C02A22FF", f"the box can be restyled ({st and st[0]['body']})")
+mv = [i for i in get("reopen", n=2).get("items", []) if i["kind"] == "text"]
+check(mv and st and mv[0]["rect"][1] > st[0]["rect"][1] + 0.3, "and moved")
+check(len(get("reopen", n=3).get("items", [])) == 2, "and deleted")
+check(get("reopen", n=4).get("ask") == "unsaved", "quitting with edits asks first")
+check(a2 == a1, "Don't Save leaves the file as it was")
+
+# 3
+check(get("saveclose", n=0).get("ask") == "unsaved", "closing with edits asks first")
+check(get("saveclose", n=1).get("file") is None, "Save saves, then closes")
+c = get("count")
+check(kinds(c) == ["sign", "sign", "sign", "text"], f"and the file has the new signature ({kinds(c)})")
+
+# 4
+n = get("asnew")
+check(str(n.get("file", "")).endswith("/b.pdf") and n.get("dirty") is False, f"Save As writes a new file, which the document then is ({n.get('file')})")
+check(a4 == a3, "the original is untouched")
+check(len(get("countb").get("items", [])) == 5, f"and the new file has every edit ({len(get('countb').get('items', []))})")
+
+# 5
+f = get("fault")
+check(c1 == c0, "a write cut short leaves the original as it was")
+check(f.get("dirty") is True, "the edits are still there to save again")
+check("didn't read back correctly" in (f.get("message") or ""), f"and the reader is told ({f.get('message')!r})")
+check(not list(docs.glob(".*folio-save*")), "no half-written file is left behind")
+
+# 6
+check(d1 == d0, "a read-only file is left alone")
+check("is read-only" in told, "and the reader is told it's read-only")
+
+# 7
+ch = get("changed", n=1)
+check(ch.get("ask") == "changed-in-place", f"a file changed on disk since it was opened: Folio asks before saving over it ({ch.get('ask')})")
+check(get("changed", n=2).get("dirty") is False and b"/FolioEdit" in (docs / "e.pdf").read_bytes(), "and Save Anyway saves")
+
+# 8
+l = get("locked")
+check(l.get("on") is False and l.get("editable") is False, "a document that forbids changes can't be marked up")
+check("permissions don't allow changes" in (l.get("message") or ""), f"and says why ({l.get('message')!r})")
+
+# 9
+i = get("countf")
+imgs = [x for x in i.get("items", []) if x["kind"] == "sign" and x["body"]["image"]]
+check(len(imgs) == 1, f"a picture of a signature is placed and saved ({i.get('items')})")
+# 10
+e = [get("inflight", n=k) for k in range(6)]
+check(kinds(e[0]) == ["sign", "text"] and kinds(e[1]) == ["text"], "a save starts with a text box and a signature; an undo lands while it's written")
+check(e[2].get("dirty") is True and e[2].get("saving") is False, f"when the save ends, the undone signature is still an unsaved change ({e[2].get('dirty')})")
+check(kinds(get("inflightcount")) == ["sign", "text"], f"the file has what the save started with ({kinds(get('inflightcount'))})")
+check(e[3].get("ask") == "unsaved", "quitting asks about the change")
+q = [l for l in out if l["run"] == "inflight" and l["kind"] == "quitsys"]
+check(q and q[0]["now"] is False and e[4].get("ask") == "unsaved", f"and so does the system asking Folio to quit (the Dock, a logout): it waits for the answer ({q})")
+q = [l for l in out if l["run"] == "inflightcount" and l["kind"] == "quitsys"]
+check(q and q[0]["now"] is True, "with nothing unsaved, the system's quit goes straight through")
+
+# 11
+told_moved = [l.split("told the reader: ", 1)[1] for l in open(w / "moved.log", errors="replace") if "told the reader: " in l]
+check(told_moved and told_moved[0].startswith("\u201ch.pdf\u201d was moved or deleted"), f"a file moved while open: the reader is told the name of the file that went ({told_moved[:1]})")
+check(not any("h-new.pdf" in t and "couldn't" in t for t in told_moved), f"and no message names the new file for the old one ({told_moved})")
+mv = get("moved", n=1)
+new = docs / "h-new.pdf"
+check(new.exists() and new.read_bytes().startswith(orig) and b"/FolioEdit" in new.read_bytes() and mv.get("dirty") is False, f"Save As saves the version shown with the edits ({mv.get('file')})")
+dl = get("deleted", n=1)
+new = docs / "i-new.pdf"
+check(new.exists() and new.read_bytes().startswith(orig) and b"/FolioEdit" in new.read_bytes() and dl.get("dirty") is False, "a file deleted while open is saved with Save As too")
+check(not list((w / "tmp").glob("folio-source-*")), "the private copy it was read from is gone")
+
+# 12
+check(get("replaced", n=1).get("ask") == "changed", "a file another app replaced: Folio asks before saving over it")
+j = (docs / "j.pdf").read_bytes()
+pages = lambda p: next((l.split()[-1] for l in subprocess.run(["pdfinfo", str(p)], capture_output=True, text=True).stdout.splitlines() if l.startswith("Pages:")), None)
+check(j.startswith(orig) and b"/FolioEdit" in j and pages(docs / "j.pdf") == pages(corpus / "paper.pdf") and get("replaced", n=2).get("dirty") is False,
+      "Save Anyway saves the version shown (not the other app's), with the edits")
+
+# 13
+check(get("noext", n=0).get("ask") == "replace", "Save As to a name without .pdf asks before replacing the .pdf of that name")
+check(get("noext", n=1).get("dirty") is True, "Cancel leaves it")
+rp = (docs / "report.pdf").read_bytes()
+check(rp.startswith(b"%PDF") and b"/FolioEdit" in rp and get("noext", n=2).get("dirty") is False, "Replace saves there")
+
+# 14
+ls = open(w / "sweep.ls").read().split()
+check(".l.pdf.folio-save-2000000000-3.pdf" not in ls, "a save's stale left-over is removed when its document is opened")
+check(any(n.startswith(".l.pdf.folio-save-") for n in ls) and ".a.pdf.folio-save-2000000000-0.pdf" in ls, "one a running Folio may be writing, and another document's, are not")
+
+# 15
+def aspect(run):
+    i = [x for x in get(run).get("items", []) if x["kind"] == "sign" and x["body"]["image"]]
+    return (i[0]["rect"][2] - i[0]["rect"][0]) / (i[0]["rect"][3] - i[0]["rect"][1]) if i else 0
+up = [x for x in get("countf").get("items", []) if x["kind"] == "sign" and x["body"]["image"]]
+a_up = (up[0]["rect"][2] - up[0]["rect"][0]) / (up[0]["rect"][3] - up[0]["rect"][1]) if up else 0
+check(a_up > 0 and abs(aspect("turned") / a_up - 1) < 0.2, f"a photo stored on its side comes in upright ({aspect('turned'):.2f} wide, as {a_up:.2f})")
+
+# 16
+if xattr == "yes":
+    check(open(w / "m.tags").read() == "red", "a save keeps the file's extended attributes (its tags)")
+else:
+    print("skip a save keeps the file's extended attributes (this file system has none)")
+check(open(w / "m.mode").read().strip() == "640" and b"/FolioEdit" in (docs / "m.pdf").read_bytes(), "and its mode")
+check(get("links", n=0).get("ask") == "links", "a file with another name (a hard link) asks before saving in place")
+check(get("links", n=1).get("dirty") is True, "Cancel doesn't save")
+check(get("links", n=2).get("dirty") is False and b"/FolioEdit" in (docs / "n.pdf").read_bytes() and n_link == n0, "Save Anyway saves, and the other name keeps the old version (as it said)")
+
+# 17
+import os
+p, link = docs / "p.pdf", docs / "p-link.pdf"
+s1, s2 = get("selflink", n=0), get("selflink", n=1)
+check(os.path.islink(link) and os.readlink(link) == "p.pdf", "Save As onto a link to the open file leaves the link a link")
+check(str(s1.get("file", "")).endswith("/p.pdf") and s1.get("dirty") is False and p.read_bytes().count(b"/FolioEdit") >= 1, f"and saves into the file it leads to ({s1.get('file')})")
+check(not s2.get("ask") and s2.get("dirty") is False and len(get("countp").get("items", [])) == 2, f"the next ⌘S saves without asking whether the file changed ({s2.get('ask')}, {len(get('countp').get('items', []))})")
+sys.exit(0 if ok else 1)
+PY
