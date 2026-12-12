@@ -223,14 +223,24 @@ Where the build differs from the plan above, and what's left:
   - Save As to a name without an extension adds ".pdf"; GPUI's chooser takes no file types, so
     it can't add the extension itself or ask about the file that then names: if that file is
     there, Folio asks "“report.pdf” already exists" Replace / Cancel.
-  - The rename keeps what it would lose (`save::commit`): on macOS the extended attributes and
-    ACL (`copyfile` with `COPYFILE_XATTR | COPYFILE_ACL`, not `COPYFILE_STAT`, which would copy
-    the old modification time and hide the change from backups, sync and Folio's own check),
-    the creation date (`setattrlist`, `ATTR_CMN_CRTIME`) and the BSD flags (not immutable or
-    append-only); on Linux the `user.` attributes; everywhere the owner and group where
-    `chown` allows (EPERM ignored) and the mode. A file with other names (hard links) or
-    another user's file asks first (Save Anyway / Cancel / Save As…): the rename would leave
-    the other names on the old version, or make the file the reader's.
+  - The rename keeps what it would lose (`save::commit`): on macOS the extended attributes
+    (`fcopyfile` with `COPYFILE_XATTR`, not `COPYFILE_STAT`, which would copy the old
+    modification time and hide the change from backups, sync and Folio's own check), the
+    creation date (`fsetattrlist`, `ATTR_CMN_CRTIME`), the BSD flags (not immutable or
+    append-only) and, last, the ACL (`COPYFILE_ACL`: it may forbid what comes after it); on
+    Linux the `user.` attributes; everywhere the owner and group where `chown` allows (EPERM
+    ignored) and the mode. All of it goes onto the new file *opened*, never by name: by name
+    `copyfile` made the new file when it was missing, and the rename then put an empty file
+    over the original. The new file must also be the length the worker wrote and checked
+    (`Saved::bytes`, never 0) and still be under its name, or nothing is renamed. If the rename
+    fails, the ACL is taken off the new file again (its owner always may) so it can be removed.
+    A file with other names (hard links) or another user's file asks first (Save Anyway /
+    Cancel / Save As…): the rename would leave the other names on the old version, or make the
+    file the reader's.
+  - A file whose ACL forbids deleting it (`chmod +a "everyone deny delete"`) can't be replaced
+    either: a rename over it is a delete, on macOS. It's found before saving (`access` with
+    `_DELETE_OK`): "“x.pdf” is protected from being replaced, so Folio can't save over it." and
+    Save As…. If it's protected after that check, the rename's EACCES says the same.
   - What a save that never finished left (`.x.pdf.folio-save-<pid>-<n>.pdf` beside it, or a
     private copy) is removed when the document is opened or saved: only those names, only when
     the Folio that made it is no longer running and it's ten minutes old.

@@ -155,6 +155,7 @@ impl FolioApp {
                         Blocked::ReadOnly => format!("\u{201c}{name}\u{201d} is read-only, so Folio can't save over it. Choose where to save a copy with your edits."),
                         Blocked::Folder => format!("Folio can't write in the folder \u{201c}{name}\u{201d} is in. Choose where to save a copy with your edits."),
                         Blocked::Missing => format!("\u{201c}{name}\u{201d} was moved or deleted. Choose where to save your edits."),
+                        Blocked::Protected => format!("\u{201c}{name}\u{201d} is protected from being replaced, so Folio can't save over it. Choose where to save a copy with your edits."),
                     },
                     cx,
                 );
@@ -325,7 +326,14 @@ impl FolioApp {
             }
         });
         let done = done.and_then(|saved| {
-            save::commit(&s.temp, &s.target).map(|()| saved).map_err(|e| format!("Folio couldn't put the saved \u{201c}{name}\u{201d} in place: {e}. The original is as it was."))
+            save::commit(&s.temp, &s.target, saved.bytes).map(|()| saved).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    // (A lock or ACL put on it since the save was checked)
+                    format!("\u{201c}{name}\u{201d} is protected from being replaced, so Folio couldn't save over it. Use Save As\u{2026} to keep your edits in a new file. The original is as it was.")
+                } else {
+                    format!("Folio couldn't put the saved \u{201c}{name}\u{201d} in place: {e}. The original is as it was.")
+                }
+            })
         });
         match done {
             Ok(saved) => {

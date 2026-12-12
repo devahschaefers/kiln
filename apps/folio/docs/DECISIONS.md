@@ -1418,11 +1418,16 @@ where M1 differs from the plan).
   puts it on the new file itself before the rename rather than `NSFileManager
   replaceItemAtURL`: one code path on both platforms, testable on Linux, no Objective-C
   bridging, and the rename and fsyncs stay Folio's (replaceItemAtURL's handling of the
-  modification time and of other volumes is less pinned down). macOS: `copyfile(orig, temp,
-  NULL, COPYFILE_XATTR | COPYFILE_ACL)` (not `COPYFILE_STAT`: it would copy the old
-  modification time, hiding the change from Time Machine, sync and Folio's own check), the
-  creation date with `setattrlist(ATTR_CMN_CRTIME)`, BSD flags (`chflags`, never immutable or
-  append-only). Linux: `user.*` attributes. Both: owner and group via `chown` (EPERM ignored;
+  modification time and of other volumes is less pinned down). macOS: `fcopyfile(orig_fd,
+  temp_fd, NULL, COPYFILE_XATTR)` onto the new file opened (not `copyfile` by name: it creates
+  a missing destination, and a save whose new file had gone put an empty file over the
+  original; not `COPYFILE_STAT`: it would copy the old modification time, hiding the change
+  from Time Machine, sync and Folio's own check), the creation date with
+  `fsetattrlist(ATTR_CMN_CRTIME)`, BSD flags (`fchflags`, never immutable or append-only), and
+  the ACL last (`COPYFILE_ACL`; on failure `acl_set_fd` with an empty ACL takes it off so the
+  new file can be removed). Before the rename the new file must be the length written and still
+  under its name. A deny-delete ACL forbids the rename over the file on macOS, so such a file is
+  treated like a read-only one (Save As…). Linux: `user.*` attributes. Both: owner and group via `chown` (EPERM ignored;
   then the group alone), then the mode. A hard-linked file or another user's file asks first
   (Save Anyway / Cancel / Save As…), since the rename can't keep the link or the owner.
 - **Left-overs**: a save cut short by a crash leaves `.x.pdf.folio-save-<pid>-<n>.pdf`. Opening

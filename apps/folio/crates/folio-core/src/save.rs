@@ -150,6 +150,9 @@ pub enum Blocked {
     Folder,
     /// It's gone
     Missing,
+    /// It may be written but not replaced: an ACL (macOS) forbids deleting it, which a save's
+    /// rename over it is
+    Protected,
 }
 
 /// What saving in place would break, to ask about first: the save makes a new file and gives
@@ -252,8 +255,8 @@ pub fn sweep(target: &Path) -> usize {
     sweep_dir(dir, &temp_prefix(target)) + sweep_dir(&std::env::temp_dir(), PRIVATE_PREFIX)
 }
 
-/// Whether `target` can be saved over in place: it's writable, and a file can be made beside it
-/// (`temp` is made and removed again to find out)
+/// Whether `target` can be saved over in place: it's writable, a file can be made beside it
+/// (`temp` is made and removed again to find out), and it may be replaced
 pub fn check_writable(target: &Path, temp: &Path) -> Result<(), Blocked> {
     let m = std::fs::metadata(target).map_err(|_| Blocked::Missing)?;
     if m.permissions().readonly() {
@@ -266,10 +269,16 @@ pub fn check_writable(target: &Path, temp: &Path) -> Result<(), Blocked> {
     match std::fs::OpenOptions::new().write(true).create_new(true).open(temp) {
         Ok(_) => {
             let _ = std::fs::remove_file(temp);
-            Ok(())
         }
-        Err(_) => Err(Blocked::Folder),
+        Err(_) => return Err(Blocked::Folder),
     }
+    #[cfg(target_os = "macos")]
+    if let Ok(p) = cpath(target) {
+        if unsafe { libc::access(p.as_ptr(), DELETE_OK) } != 0 && io::Error::last_os_error().kind() == io::ErrorKind::PermissionDenied {
+            return Err(Blocked::Protected);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -277,11 +286,12 @@ fn cpath(p: &Path) -> io::Result<std::ffi::CString> {
     std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str())).map_err(|_| io::Error::other("a path with a NUL in it"))
 }
 
-/// The `user.` extended attributes of `from` onto `to` (Linux: Finder-like tags, the desktop's
-/// notes; the others are the system's)
+/// The `user.` extended attributes of `from` onto the open file `to` (Linux: Finder-like tags,
+/// the desktop's notes; the others are the system's)
 #[cfg(target_os = "linux")]
-fn copy_xattrs(from: &Path, to: &Path) -> io::Result<()> {
-    let (f, t) = (cpath(from)?, cpath(to)?);
+fn copy_xattrs(from: &Path, to: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let f = cpath(from)?;
     let size = unsafe { libc::listxattr(f.as_ptr(), std::ptr::null_mut(), 0) };
     if size <= 0 {
         // None, or a file system without them
@@ -304,50 +314,78 @@ fn copy_xattrs(from: &Path, to: &Path) -> io::Result<()> {
         if len < 0 {
             continue;
         }
-        if unsafe { libc::setxattr(t.as_ptr(), n.as_ptr(), v.as_ptr().cast(), len as usize, 0) } != 0 {
+        if unsafe { libc::fsetxattr(to.as_raw_fd(), n.as_ptr(), v.as_ptr().cast(), len as usize, 0) } != 0 {
             return Err(io::Error::last_os_error());
         }
     }
     Ok(())
 }
 
-/// What `target` has that a new file in its place wouldn't, onto `temp`: on macOS its extended
-/// attributes (Finder tags and comments, the hidden extension, quarantine) and ACL, creation
-/// date and flags; on Linux its `user.` attributes; everywhere its owner and group (when that's
-/// allowed) and mode. Its modification time is not copied: the file did change, and backups,
-/// sync and Folio's own changed-on-disk check must see that. Best effort but for the mode: a
-/// file system without attributes can't lose them.
-fn keep(target: &Path, temp: &Path, m: &std::fs::Metadata) -> io::Result<()> {
+/// macOS's ACL calls (libSystem; the libc crate doesn't declare them)
+#[cfg(target_os = "macos")]
+mod acl {
+    pub type Acl = *mut std::ffi::c_void;
+    extern "C" {
+        pub fn acl_init(count: std::ffi::c_int) -> Acl;
+        pub fn acl_set_fd(fd: std::ffi::c_int, acl: Acl) -> std::ffi::c_int;
+        pub fn acl_free(obj: *mut std::ffi::c_void) -> std::ffi::c_int;
+    }
+}
+
+/// `access()`'s "may it be deleted" check (sys/unistd.h)
+#[cfg(target_os = "macos")]
+const DELETE_OK: libc::c_int = 1 << 12;
+
+/// What `target` has that a new file in its place wouldn't, onto `out` (the new file, open: never
+/// by name, so nothing here can make a file or put anything but metadata on one): on macOS its
+/// extended attributes (Finder tags and comments, where it came from, the hidden extension,
+/// quarantine), creation date and flags; on Linux its `user.` attributes; everywhere its owner and
+/// group (when that's allowed) and mode. Its ACL goes on last, separately (keep_acl): it may
+/// forbid what comes after it. Its modification time is not copied: the file did change, and
+/// backups, sync and Folio's own changed-on-disk check must see that. Best effort but for the
+/// mode: a file system without attributes can't lose them.
+fn keep(target: &Path, out: &File, m: &std::fs::Metadata) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let (f, t) = (cpath(target)?, cpath(temp)?);
-        // Not COPYFILE_STAT: it would copy the old modification time too
-        if unsafe { libc::copyfile(f.as_ptr(), t.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_XATTR | libc::COPYFILE_ACL) } != 0 {
-            log::warn!("save: the attributes of {} weren't copied: {}", target.display(), io::Error::last_os_error());
-        }
-        if let Ok(created) = m.created() {
-            if let Ok(d) = created.duration_since(std::time::UNIX_EPOCH) {
-                let mut ts = libc::timespec { tv_sec: d.as_secs() as libc::time_t, tv_nsec: d.subsec_nanos() as _ };
-                let mut list = libc::attrlist {
-                    bitmapcount: libc::ATTR_BIT_MAP_COUNT,
-                    reserved: 0,
-                    commonattr: libc::ATTR_CMN_CRTIME,
-                    volattr: 0,
-                    dirattr: 0,
-                    fileattr: 0,
-                    forkattr: 0,
-                };
-                let r = unsafe {
-                    libc::setattrlist(t.as_ptr(), (&mut list as *mut libc::attrlist).cast(), (&mut ts as *mut libc::timespec).cast(), std::mem::size_of::<libc::timespec>(), 0)
-                };
-                if r != 0 {
-                    log::warn!("save: the creation date of {} wasn't kept: {}", target.display(), io::Error::last_os_error());
+        use std::os::fd::AsRawFd;
+        // Onto the open file: copyfile() by name would make the new file if it were missing
+        // (and a rename would then put an empty file over the original). Not COPYFILE_STAT: it
+        // would copy the old modification time too
+        match File::open(target) {
+            Ok(src) => {
+                if unsafe { libc::fcopyfile(src.as_raw_fd(), out.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_XATTR) } != 0 {
+                    log::warn!("save: the attributes of {} weren't copied: {}", target.display(), io::Error::last_os_error());
                 }
+            }
+            Err(e) => log::warn!("save: the attributes of {} weren't copied: {e}", target.display()),
+        }
+        if let Some(d) = m.created().ok().and_then(|c| c.duration_since(std::time::UNIX_EPOCH).ok()) {
+            let mut ts = libc::timespec { tv_sec: d.as_secs() as libc::time_t, tv_nsec: d.subsec_nanos() as _ };
+            let mut list = libc::attrlist {
+                bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+                reserved: 0,
+                commonattr: libc::ATTR_CMN_CRTIME,
+                volattr: 0,
+                dirattr: 0,
+                fileattr: 0,
+                forkattr: 0,
+            };
+            let r = unsafe {
+                libc::fsetattrlist(
+                    out.as_raw_fd(),
+                    (&mut list as *mut libc::attrlist).cast(),
+                    (&mut ts as *mut libc::timespec).cast(),
+                    std::mem::size_of::<libc::timespec>(),
+                    0,
+                )
+            };
+            if r != 0 {
+                log::warn!("save: the creation date of {} wasn't kept: {}", target.display(), io::Error::last_os_error());
             }
         }
     }
     #[cfg(target_os = "linux")]
-    if let Err(e) = copy_xattrs(target, temp) {
+    if let Err(e) = copy_xattrs(target, out) {
         log::warn!("save: the attributes of {} weren't copied: {e}", target.display());
     }
     #[cfg(unix)]
@@ -356,47 +394,110 @@ fn keep(target: &Path, temp: &Path, m: &std::fs::Metadata) -> io::Result<()> {
         // Owner first (a change of owner clears set-id bits the mode then puts back). Only root
         // may give a file away; a group the reader is in is allowed
         let (uid, gid) = (m.uid(), m.gid());
-        let tm = std::fs::metadata(temp)?;
-        if (tm.uid(), tm.gid()) != (uid, gid) && std::os::unix::fs::chown(temp, Some(uid), Some(gid)).is_err() {
-            let _ = std::os::unix::fs::chown(temp, None, Some(gid));
+        let tm = out.metadata()?;
+        if (tm.uid(), tm.gid()) != (uid, gid) && std::os::unix::fs::fchown(out, Some(uid), Some(gid)).is_err() {
+            let _ = std::os::unix::fs::fchown(out, None, Some(gid));
         }
     }
-    std::fs::set_permissions(temp, m.permissions())?;
+    out.set_permissions(m.permissions())?;
     #[cfg(target_os = "macos")]
     {
+        use std::os::fd::AsRawFd;
         use std::os::macos::fs::MetadataExt;
         // Flags such as hidden; never the ones that would stop the rename or later saves
         let flags = m.st_flags() & !(libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND);
-        if flags != 0 {
-            let t = cpath(temp)?;
-            if unsafe { libc::chflags(t.as_ptr(), flags) } != 0 {
-                log::warn!("save: the flags of {} weren't kept: {}", target.display(), io::Error::last_os_error());
-            }
+        if flags != 0 && unsafe { libc::fchflags(out.as_raw_fd(), flags) } != 0 {
+            log::warn!("save: the flags of {} weren't kept: {}", target.display(), io::Error::last_os_error());
         }
     }
     Ok(())
 }
 
-/// Put the new file `temp` in `target`'s place (taking what `target` has that the rename would
-/// lose, if it exists), and make the rename durable. `temp` is removed if this fails.
-pub fn commit(temp: &Path, target: &Path) -> io::Result<()> {
-    let r = (|| {
-        if let Ok(m) = std::fs::metadata(target) {
-            keep(target, temp, &m)?;
-        }
-        std::fs::rename(temp, target)?;
-        // The rename itself is in the folder: sync it too (not possible everywhere; harmless)
-        if let Some(dir) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-            if let Ok(d) = std::fs::File::open(dir) {
-                let _ = d.sync_all();
-            }
+/// `target`'s ACL onto `out`, the last thing before the rename: an ACL can forbid changing the
+/// file further, or deleting it (then unprotect() takes it off again if the rename fails)
+#[cfg(target_os = "macos")]
+fn keep_acl(target: &Path, out: &File) {
+    use std::os::fd::AsRawFd;
+    let r = File::open(target).and_then(|src| {
+        if unsafe { libc::fcopyfile(src.as_raw_fd(), out.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_ACL) } != 0 {
+            return Err(io::Error::last_os_error());
         }
         Ok(())
-    })();
+    });
+    if let Err(e) = r {
+        log::warn!("save: the access list of {} wasn't kept: {e}", target.display());
+    }
+}
+
+/// Take any ACL off `out` (a file's owner may always), so the new file can be removed
+#[cfg(target_os = "macos")]
+fn unprotect(out: &File) {
+    use std::os::fd::AsRawFd;
+    unsafe {
+        let empty = acl::acl_init(0);
+        if empty.is_null() {
+            return;
+        }
+        if acl::acl_set_fd(out.as_raw_fd(), empty) != 0 {
+            log::warn!("save: the new file's access list couldn't be cleared: {}", io::Error::last_os_error());
+        }
+        acl::acl_free(empty);
+    }
+}
+
+/// Put the new file `temp` in `target`'s place (taking what `target` has that the rename would
+/// lose, if it exists), and make the rename durable. `len` is how long the file written is: a
+/// `temp` that's missing, isn't a file, or isn't that long is never put in place. `temp` is
+/// removed if this fails, and `target` is then as it was.
+pub fn commit(temp: &Path, target: &Path, len: u64) -> io::Result<()> {
+    // Opened, never made: a missing file fails here, before anything is copied or renamed
+    let out = match File::options().read(true).write(true).open(temp) {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = std::fs::remove_file(temp);
+            return Err(e);
+        }
+    };
+    let r = put(&out, temp, target, len);
     if r.is_err() {
+        #[cfg(target_os = "macos")]
+        unprotect(&out);
         let _ = std::fs::remove_file(temp);
     }
     r
+}
+
+/// The file identity and length (dev, ino, len) of `m`
+fn ident(m: &std::fs::Metadata) -> (u64, u64, u64) {
+    let k = Mark::of(m);
+    (k.dev, k.ino, k.len)
+}
+
+fn put(out: &File, temp: &Path, target: &Path, len: u64) -> io::Result<()> {
+    let om = out.metadata()?;
+    if !om.is_file() {
+        return Err(io::Error::other("what was written isn't a file"));
+    }
+    if len == 0 || om.len() != len {
+        return Err(io::Error::other(format!("what was written is {} bytes, not the {len} saved", om.len())));
+    }
+    if let Ok(m) = std::fs::metadata(target) {
+        keep(target, out, &m)?;
+        #[cfg(target_os = "macos")]
+        keep_acl(target, out);
+    }
+    // Its name still holds the file checked, whole
+    if std::fs::symlink_metadata(temp).map(|m| ident(&m)).ok() != Some(ident(&out.metadata()?)) {
+        return Err(io::Error::other("what was written was moved or changed before it could be put in place"));
+    }
+    std::fs::rename(temp, target)?;
+    // The rename itself is in the folder: sync it too (not possible everywhere; harmless)
+    if let Some(dir) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -427,7 +528,7 @@ mod tests {
         assert_eq!(check_writable(&target, &temp), Ok(()));
         assert!(!temp.exists());
         std::fs::write(&temp, b"new").unwrap();
-        commit(&temp, &target).unwrap();
+        commit(&temp, &target, 3).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         assert!(!temp.exists());
         #[cfg(unix)]
@@ -469,14 +570,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The names in `d`
+    fn names(d: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
     #[test]
     fn a_failed_commit_leaves_the_original_and_no_temp() {
         let d = dir("fail");
         let target = d.join("a.pdf");
         std::fs::write(&target, b"old").unwrap();
-        // A temp that isn't there: the rename fails
+        // A temp that isn't there: nothing is made in its place (macOS's copyfile() would have
+        // made an empty one, and the rename put it over the original)
         let temp = temp_path(&target);
-        assert!(commit(&temp, &target).is_err());
+        assert_eq!(commit(&temp, &target, 3).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert!(!temp.exists());
+        assert_eq!(names(&d), ["a.pdf"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_short_or_empty_temp_is_never_put_in_place() {
+        let d = dir("short");
+        let target = d.join("a.pdf");
+        std::fs::write(&target, b"old").unwrap();
+        // Cut short after it was written and checked
+        let temp = temp_path(&target);
+        std::fs::write(&temp, b"ne").unwrap();
+        assert!(commit(&temp, &target, 3).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert!(!temp.exists());
+        // Empty, whatever length is claimed
+        std::fs::write(&temp, b"").unwrap();
+        assert!(commit(&temp, &target, 0).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert_eq!(names(&d), ["a.pdf"]);
+        // Not a file
+        std::fs::create_dir(&temp).unwrap();
+        assert!(commit(&temp, &target, 3).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -528,13 +662,150 @@ mod tests {
         File::options().write(true).open(&target).unwrap().set_modified(old).unwrap();
         let temp = temp_path(&target);
         std::fs::write(&temp, b"new").unwrap();
-        commit(&temp, &target).unwrap();
+        commit(&temp, &target, 3).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         assert_eq!(xattr(&target, "user.xdg.tags").as_deref(), Some(&v[..]), "the tags are kept");
         assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777, 0o604, "and the mode");
         let m = std::fs::metadata(&target).unwrap().modified().unwrap();
         assert!(m > old + Duration::from_secs(60), "the time says it changed");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(target_os = "macos")]
+    mod mac {
+        use super::super::*;
+        use super::{dir, names};
+        use std::ffi::{c_char, c_int, c_void, CStr, CString};
+
+        extern "C" {
+            fn acl_get_file(path: *const c_char, ty: c_int) -> *mut c_void;
+            fn acl_to_text(acl: *mut c_void, len: *mut isize) -> *mut c_char;
+            fn acl_free(obj: *mut c_void) -> c_int;
+        }
+        const ACL_TYPE_EXTENDED: c_int = 0x100;
+
+        fn set_xattr(p: &Path, name: &str, v: &[u8]) {
+            let (p, n) = (cpath(p).unwrap(), CString::new(name).unwrap());
+            assert_eq!(unsafe { libc::setxattr(p.as_ptr(), n.as_ptr(), v.as_ptr().cast(), v.len(), 0, 0) }, 0, "{name}: {}", io::Error::last_os_error());
+        }
+
+        fn xattr(p: &Path, name: &str) -> Option<Vec<u8>> {
+            let (p, n) = (cpath(p).unwrap(), CString::new(name).unwrap());
+            let mut v = vec![0u8; 1024];
+            let len = unsafe { libc::getxattr(p.as_ptr(), n.as_ptr(), v.as_mut_ptr().cast(), v.len(), 0, 0) };
+            (len >= 0).then(|| {
+                v.truncate(len as usize);
+                v
+            })
+        }
+
+        /// The file's ACL as text (`None`: it has none)
+        fn acl(p: &Path) -> Option<String> {
+            let p = cpath(p).unwrap();
+            unsafe {
+                let a = acl_get_file(p.as_ptr(), ACL_TYPE_EXTENDED);
+                if a.is_null() {
+                    return None;
+                }
+                let t = acl_to_text(a, std::ptr::null_mut());
+                let s = CStr::from_ptr(t).to_string_lossy().into_owned();
+                acl_free(t.cast());
+                acl_free(a);
+                Some(s)
+            }
+        }
+
+        fn chmod(args: &[&str], p: &Path) {
+            assert!(std::process::Command::new("/bin/chmod").args(args).arg(p).status().unwrap().success(), "chmod {args:?}");
+        }
+
+        fn set_created(p: &Path, t: SystemTime) {
+            let d = t.duration_since(std::time::UNIX_EPOCH).unwrap();
+            let mut ts = libc::timespec { tv_sec: d.as_secs() as libc::time_t, tv_nsec: d.subsec_nanos() as _ };
+            let mut list = libc::attrlist {
+                bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+                reserved: 0,
+                commonattr: libc::ATTR_CMN_CRTIME,
+                volattr: 0,
+                dirattr: 0,
+                fileattr: 0,
+                forkattr: 0,
+            };
+            let p = cpath(p).unwrap();
+            let r = unsafe { libc::setattrlist(p.as_ptr(), (&mut list as *mut libc::attrlist).cast(), (&mut ts as *mut libc::timespec).cast(), std::mem::size_of::<libc::timespec>(), 0) };
+            assert_eq!(r, 0, "{}", io::Error::last_os_error());
+        }
+
+        #[test]
+        fn a_save_keeps_the_files_attributes_and_mode_but_not_its_time() {
+            use std::os::macos::fs::MetadataExt;
+            use std::os::unix::fs::PermissionsExt;
+            let d = dir("keep-mac");
+            let target = d.join("tagged.pdf");
+            std::fs::write(&target, b"old").unwrap();
+            // Its time an hour ago, then its creation long before (a time set before the
+            // creation date would move that back too)
+            let old = SystemTime::now() - Duration::from_secs(3600);
+            File::options().write(true).open(&target).unwrap().set_modified(old).unwrap();
+            let born = std::time::UNIX_EPOCH + Duration::from_secs(978_307_200);
+            set_created(&target, born);
+            // Finder tags and where it was downloaded from (binary plists, kept as bytes)
+            let tags = b"bplist00\xa1\x01UWork\n6\x08\x0a\x00\x00\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x12";
+            let from = b"bplist00\xa1\x01_\x10\x13https://example.org/\x08\x0a\x00\x00\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x20";
+            set_xattr(&target, "com.apple.metadata:_kMDItemUserTags", tags);
+            set_xattr(&target, "com.apple.metadata:kMDItemWhereFroms", from);
+            // The hidden extension: Finder's flags (bytes 8-9 of FinderInfo), kExtensionHidden
+            let mut finder = [0u8; 32];
+            finder[8..10].copy_from_slice(&0x0010u16.to_be_bytes());
+            set_xattr(&target, "com.apple.FinderInfo", &finder);
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o604)).unwrap();
+            let p = cpath(&target).unwrap();
+            assert_eq!(unsafe { libc::chflags(p.as_ptr(), libc::UF_HIDDEN) }, 0);
+            // An ACL that would stop attributes being written: it must go on last
+            chmod(&["+a", "everyone deny writeextattr"], &target);
+            let had_acl = acl(&target);
+            assert!(had_acl.as_deref().is_some_and(|a| a.contains("deny")), "{had_acl:?}");
+            let had = std::fs::metadata(&target).unwrap();
+            assert!(had.created().unwrap() == born, "the creation date was set");
+
+            let temp = temp_path(&target);
+            std::fs::write(&temp, b"new").unwrap();
+            commit(&temp, &target, 3).unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+            assert!(!temp.exists());
+            assert_eq!(xattr(&target, "com.apple.metadata:_kMDItemUserTags").as_deref(), Some(&tags[..]), "the tags are kept");
+            assert_eq!(xattr(&target, "com.apple.metadata:kMDItemWhereFroms").as_deref(), Some(&from[..]), "where it came from");
+            assert_eq!(xattr(&target, "com.apple.FinderInfo").as_deref(), Some(&finder[..]), "its extension stays hidden");
+            assert_eq!(acl(&target), had_acl, "the access list is kept");
+            let m = std::fs::metadata(&target).unwrap();
+            assert_ne!(m.st_flags() & libc::UF_HIDDEN, 0, "it stays hidden");
+            assert_eq!(m.created().unwrap(), born, "the creation date is kept");
+            assert_eq!(m.permissions().mode() & 0o7777, 0o604, "and the mode");
+            assert!(m.modified().unwrap() > old + Duration::from_secs(60), "the time says it changed");
+            assert_eq!(names(&d), ["tagged.pdf"]);
+            chmod(&["-N"], &target);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn a_file_protected_from_deletion_isnt_replaced_and_nothing_is_left() {
+            let d = dir("protected");
+            let target = d.join("x.pdf");
+            std::fs::write(&target, b"old").unwrap();
+            chmod(&["+a", "everyone deny delete"], &target);
+            // Found out before saving
+            assert_eq!(check_writable(&target, &temp_path(&target)), Err(Blocked::Protected));
+            // And if it's protected after that check: the rename is refused, the new file (which
+            // took the ACL just before) is removed all the same
+            let temp = temp_path(&target);
+            std::fs::write(&temp, b"new").unwrap();
+            assert_eq!(commit(&temp, &target, 3).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(std::fs::read(&target).unwrap(), b"old");
+            assert!(!temp.exists(), "the new file is gone");
+            assert_eq!(names(&d), ["x.pdf"]);
+            chmod(&["-N"], &target);
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[cfg(unix)]

@@ -10,7 +10,8 @@
 #[derive(Debug, PartialEq, Eq)]
 pub enum Copied {
     Done,
-    /// There is no tool to hand the image to (Linux)
+    /// There is no tool to hand the image to (Linux: elsewhere the system takes the image)
+    #[cfg(target_os = "linux")]
     NoTool,
     Failed(String),
 }
@@ -76,6 +77,7 @@ fn on_path(name: &str) -> Option<std::path::PathBuf> {
 pub fn said(c: &Copied) -> String {
     match c {
         Copied::Done => "Page copied as an image".into(),
+        #[cfg(target_os = "linux")]
         Copied::NoTool => "Nothing was copied: install wl-copy or xclip to copy images.".into(),
         Copied::Failed(why) => format!("Nothing was copied: {why}."),
     }
