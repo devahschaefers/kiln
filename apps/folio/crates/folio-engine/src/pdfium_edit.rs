@@ -374,7 +374,14 @@ pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, Vec<Stamp>)]) ->
         let _ = std::fs::remove_file(out);
         return Err((SaveError::Verify, e));
     }
-    let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+    // How long it is, checked again just before it's put in place (save::commit)
+    let bytes = match std::fs::metadata(out) {
+        Ok(m) if m.len() > 0 => m.len(),
+        r => {
+            let _ = std::fs::remove_file(out);
+            return Err((SaveError::Verify, r.map_or_else(|e| e.to_string(), |_| "what was written is empty".into())));
+        }
+    };
     Ok(Saved { incremental, bytes })
 }
 
