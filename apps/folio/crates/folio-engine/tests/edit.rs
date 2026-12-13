@@ -396,7 +396,7 @@ fn m2_stamps() -> Vec<Stamp> {
         nm: nm(7),
         rect: NOTE,
         contents: "A note — “for later”".into(),
-        meta: "{\"kind\":\"note\"}".into(),
+        meta: r#"{"v":1,"kind":"note","text":"stale"}"#.into(),
         paths: vec![VPath { cmds: box_path(NOTE, NOTE, p), fill: Some(YELLOW), stroke: None }],
         sub: Sub::Note,
         color: YELLOW,
@@ -459,6 +459,8 @@ fn m2_kinds_draw_save_lift_and_show_in_poppler() {
     let items = lift(&mut h, 2, 0);
     assert_eq!(items.len(), 7, "all read back as Folio's");
     assert!(items.iter().all(|i| i.theirs.is_none() && i.nm.starts_with("folio-") && i.image.is_none()));
+    let note = items.iter().find(|i| i.meta.contains("\"note\"")).unwrap();
+    assert!(note.meta.contains("A note — “for later”") && !note.meta.contains("stale"));
     let ink = items.iter().find(|i| i.meta.contains("\"ink\"")).unwrap();
     for (got, want) in ink.rect.iter().zip(INK) {
         assert!((got - want).abs() < 1e-3, "{:?}", ink.rect);

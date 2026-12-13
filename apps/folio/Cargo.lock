@@ -1813,6 +1813,7 @@ dependencies = [
  "libc",
  "log",
  "pdfium-render",
+ "serde_json",
 ]
 
 [[package]]

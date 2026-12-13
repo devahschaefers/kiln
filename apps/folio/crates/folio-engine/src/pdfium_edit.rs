@@ -385,7 +385,17 @@ pub(crate) fn lift(b: B, doc: FPDF_DOCUMENT, page: FPDF_PAGE, frac: &dyn Fn(f64,
         let rect = [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)];
         let item = if f.folio {
             let image = if f.subtype == crate::markup::Sub::Stamp.subtype() { image_of(b, doc, page, a) } else { None };
-            Lifted { nm: get_str(b, a, "NM"), rect, meta: get_str(b, a, KEY_META), image, theirs: None }
+            let mut meta = get_str(b, a, KEY_META);
+            // Other editors update the standard note text without knowing Folio's metadata.
+            if f.subtype == crate::markup::Sub::Note.subtype() {
+                if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&meta) {
+                    if value["kind"] == "note" && value["v"] == 1 && value["text"].is_string() {
+                        value["text"] = get_str(b, a, "Contents").into();
+                        meta = value.to_string();
+                    }
+                }
+            }
+            Lifted { nm: get_str(b, a, "NM"), rect, meta, image, theirs: None }
         } else {
             let key = AnnotKey { index: f.index as u32, subtype: f.subtype, rect: f.rect };
             Lifted { nm: String::new(), rect, meta: String::new(), image: None, theirs: Some(Theirs { key, contents: get_str(b, a, "Contents") }) }
