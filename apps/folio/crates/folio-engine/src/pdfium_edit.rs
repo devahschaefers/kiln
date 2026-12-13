@@ -1,17 +1,29 @@
-//! Marking up with pdfium (docs/EDITING.md §3–5): each edit is a Stamp annotation whose
-//! appearance pdfium builds from the page objects appended to it (paths, an image). The same
-//! code draws the reader's edits into a worker's copy of the document and writes them into a
-//! saved file; only what happens to the file's own Folio edits differs (hidden in a worker's
-//! copy, removed in a save).
+//! Marking up with pdfium (docs/EDITING.md §3–5): each edit is a standard annotation (a Stamp
+//! for text boxes and signatures; Highlight, Underline, StrikeOut, Ink, Square, Circle and Text
+//! for the rest) with an appearance Folio makes: pdfium builds it from page objects appended to
+//! the annotation (Stamp, Ink), or Folio writes it as content (the others). The same code draws
+//! the reader's edits into a worker's copy of the document and writes them into a saved file;
+//! only what happens to the file's own annotations differs (hidden in a worker's copy, removed
+//! in a save). Other apps' annotations are only ever touched when the reader took one off.
 
-use crate::markup::{content_map, swap_rb, user_rect, Affine, Lifted, PathCmd, Rgba, SaveError, Saved, Stamp, NM_PREFIX};
+use crate::markup::{
+    appearance, content_map, quad, swap_rb, user_rect, Affine, AnnotKey, Lifted, PageMarks, PathCmd, Rgba, SaveError, Saved, Stamp, Theirs, NM_PREFIX,
+    THEIRS,
+};
+use std::collections::BTreeSet;
 use pdfium_render::prelude::*;
 use std::io::Write;
 use std::path::Path;
 
-const STAMP: i32 = 13;
+const POPUP: i32 = 16;
 const FLAG_HIDDEN: i32 = 2;
 const FLAG_PRINT: i32 = 4;
+const FLAG_NOVIEW: i32 = 32;
+/// FPDFANNOT_COLORTYPE_*
+const COLOR: u32 = 0;
+const INTERIOR: u32 = 1;
+/// FPDF_ANNOT_APPEARANCEMODE_NORMAL
+const AP_NORMAL: i32 = 0;
 const OBJ_IMAGE: i32 = 3;
 const FILL_WINDING: i32 = 2;
 const FPDF_INCREMENTAL: u32 = 1;
@@ -60,16 +72,24 @@ pub(crate) fn to_user(b: B, page: FPDF_PAGE) -> Affine {
     Affine::from_points(p(0, 0), p(UNIT, 0), p(0, UNIT))
 }
 
-/// One of Folio's annotations on a page
-struct Mine {
+/// An annotation on a page, as far as Folio cares
+struct Found {
     index: i32,
+    subtype: i32,
+    /// Its `/Rect` as the file has it: left, bottom, right, top
+    rect: [f32; 4],
+    /// One of Folio's edits (its kind and name say so)
+    folio: bool,
     /// Made by this worker (a worker's copy only)
     live: bool,
+    /// Hidden by this worker (a worker's copy only)
     hid: bool,
+    /// Hidden or not to be shown by its own flags
+    unseen: bool,
 }
 
-/// Folio's annotations on a page, in index order
-fn mine(b: B, page: FPDF_PAGE) -> Vec<Mine> {
+/// Every annotation on a page, in index order
+fn scan(b: B, page: FPDF_PAGE) -> Vec<Found> {
     let n = unsafe { b.FPDFPage_GetAnnotCount(page) };
     let mut out = Vec::new();
     for i in 0..n {
@@ -77,43 +97,115 @@ fn mine(b: B, page: FPDF_PAGE) -> Vec<Mine> {
         if a.is_null() {
             continue;
         }
-        if unsafe { b.FPDFAnnot_GetSubtype(a) } == STAMP && get_str(b, a, "NM").starts_with(NM_PREFIX) {
-            out.push(Mine { index: i, live: !get_str(b, a, KEY_LIVE).is_empty(), hid: !get_str(b, a, KEY_HID).is_empty() });
-        }
+        let subtype = unsafe { b.FPDFAnnot_GetSubtype(a) };
+        let mut r = FS_RECTF { left: 0., top: 0., right: 0., bottom: 0. };
+        unsafe { b.FPDFAnnot_GetRect(a, &mut r) };
+        let hid = !get_str(b, a, KEY_HID).is_empty();
+        let flags = unsafe { b.FPDFAnnot_GetFlags(a) };
+        out.push(Found {
+            index: i,
+            subtype,
+            rect: [r.left, r.bottom, r.right, r.top],
+            folio: crate::markup::Sub::of_subtype(subtype).is_some() && get_str(b, a, "NM").starts_with(NM_PREFIX),
+            live: !get_str(b, a, KEY_LIVE).is_empty(),
+            hid,
+            // (What this worker hid counts as shown: it's the file's)
+            unseen: !hid && flags & (FLAG_HIDDEN | FLAG_NOVIEW) != 0,
+        });
         unsafe { b.FPDFPage_CloseAnnot(a) };
     }
     out
 }
 
-/// Put `stamps` on a page in place of the Folio edits the file has there (`None`: the file's
-/// as they are). In a worker's copy (`save` false) the file's own are hidden and what this
-/// worker made before is removed; in a save the file's are removed.
-pub(crate) fn apply(b: B, doc: FPDF_DOCUMENT, page: FPDF_PAGE, size: (f32, f32), stamps: Option<&[Stamp]>, save: bool) -> Result<(), String> {
-    let found = mine(b, page);
-    // Removals from the last index down, so the others' indices hold
-    for m in found.iter().rev() {
-        if m.live || (save && stamps.is_some()) {
-            unsafe { b.FPDFPage_RemoveAnnot(page, m.index) };
+/// Folio's annotations on a page, in index order
+fn mine(b: B, page: FPDF_PAGE) -> Vec<Found> {
+    scan(b, page).into_iter().filter(|f| f.folio).collect()
+}
+
+/// Another app's annotation Folio lists, and may take off
+fn is_theirs(f: &Found) -> bool {
+    !f.folio && !f.live && !f.unseen && THEIRS.contains(&f.subtype)
+}
+
+fn set_hidden(b: B, page: FPDF_PAGE, index: i32, hide: bool) {
+    let a = unsafe { b.FPDFPage_GetAnnot(page, index) };
+    if a.is_null() {
+        return;
+    }
+    let flags = unsafe { b.FPDFAnnot_GetFlags(a) };
+    unsafe { b.FPDFAnnot_SetFlags(a, if hide { flags | FLAG_HIDDEN } else { flags & !FLAG_HIDDEN }) };
+    set_str(b, a, KEY_HID, if hide { "1" } else { "" });
+    unsafe { b.FPDFPage_CloseAnnot(a) };
+}
+
+/// The index of the popup an annotation has (its `/Popup`), if it's on the page
+fn popup_of(b: B, page: FPDF_PAGE, index: i32) -> Option<i32> {
+    let a = unsafe { b.FPDFPage_GetAnnot(page, index) };
+    if a.is_null() {
+        return None;
+    }
+    let p = unsafe { b.FPDFAnnot_GetLinkedAnnot(a, "Popup") };
+    unsafe { b.FPDFPage_CloseAnnot(a) };
+    if p.is_null() {
+        return None;
+    }
+    let i = (unsafe { b.FPDFAnnot_GetSubtype(p) } == POPUP).then(|| unsafe { b.FPDFPage_GetAnnotIndex(page, p) }).filter(|&i| i >= 0);
+    unsafe { b.FPDFPage_CloseAnnot(p) };
+    i
+}
+
+/// Put `marks` on a page in place of the Folio edits the file has there (`None`: the file's
+/// as they are). In a worker's copy (`save` false) the file's own are hidden, as are the other
+/// apps' annotations `marks` drops, and what this worker made before is removed; in a save the
+/// file's own and the dropped ones (with their popups) are removed. Answers how many
+/// annotations the page should then have.
+pub(crate) fn apply(b: B, doc: FPDF_DOCUMENT, page: FPDF_PAGE, size: (f32, f32), marks: Option<&PageMarks>, save: bool) -> Result<i32, String> {
+    let found = scan(b, page);
+    let mut remove: BTreeSet<i32> = BTreeSet::new();
+    let mut hide: BTreeSet<i32> = BTreeSet::new();
+    for f in &found {
+        if f.live || (save && f.folio && marks.is_some()) {
+            remove.insert(f.index);
+        }
+        if !save && f.folio && !f.live && marks.is_some() {
+            hide.insert(f.index);
+        }
+    }
+    for k in marks.map_or(&[][..], |m| m.drop.as_slice()) {
+        match found.iter().find(|f| f.index == k.index as i32 && is_theirs(f) && k.matches(f.subtype, f.rect)) {
+            Some(f) if save => {
+                remove.insert(f.index);
+                if let Some(p) = popup_of(b, page, f.index) {
+                    remove.insert(p);
+                }
+            }
+            Some(f) => {
+                hide.insert(f.index);
+            }
+            // Never another annotation in its place: the save stops
+            None if save => return Err(format!("an annotation to take off (#{}) isn't on the page as it was", k.index)),
+            None => {}
         }
     }
     if !save {
-        let hide = stamps.is_some();
-        for m in mine(b, page).iter().filter(|m| !m.live && m.hid != hide) {
-            let a = unsafe { b.FPDFPage_GetAnnot(page, m.index) };
-            if a.is_null() {
-                continue;
+        // Shown again: what this worker hid that's no longer to be hidden
+        for f in found.iter().filter(|f| !f.live) {
+            let want = hide.contains(&f.index);
+            if want != f.hid {
+                set_hidden(b, page, f.index, want);
             }
-            let flags = unsafe { b.FPDFAnnot_GetFlags(a) };
-            unsafe { b.FPDFAnnot_SetFlags(a, if hide { flags | FLAG_HIDDEN } else { flags & !FLAG_HIDDEN }) };
-            set_str(b, a, KEY_HID, if hide { "1" } else { "" });
-            unsafe { b.FPDFPage_CloseAnnot(a) };
         }
     }
+    // From the last index down, so the others' indices hold
+    for &i in remove.iter().rev() {
+        unsafe { b.FPDFPage_RemoveAnnot(page, i) };
+    }
     let user = to_user(b, page);
-    for s in stamps.unwrap_or(&[]) {
+    let stamps = marks.map_or(&[][..], |m| m.stamps.as_slice());
+    for s in stamps {
         create(b, doc, page, size, &user, s, !save)?;
     }
-    Ok(())
+    Ok(found.len() as i32 - remove.len() as i32 + stamps.len() as i32)
 }
 
 fn rgba_of(c: u32) -> (u32, u32, u32, u32) {
@@ -127,14 +219,51 @@ fn create(b: B, doc: FPDF_DOCUMENT, page: FPDF_PAGE, size: (f32, f32), user: &Af
     }
     let r = user_rect(s.rect, user);
     let map = content_map(s.rect, size.0, size.1, user);
-    let annot = unsafe { b.FPDFPage_CreateAnnot(page, STAMP) };
+    let annot = unsafe { b.FPDFPage_CreateAnnot(page, s.sub.subtype()) };
     if annot.is_null() {
         return Err("pdfium couldn't make an annotation".into());
     }
     let rect = FS_RECTF { left: r[0] as f32, top: r[3] as f32, right: r[2] as f32, bottom: r[1] as f32 };
     unsafe { b.FPDFAnnot_SetRect(annot, &rect) };
     let mut ok = true;
-    for p in &s.paths {
+    // What other apps read the annotation by: its colours and border, then its geometry. All
+    // before its appearance (pdfium won't set a colour once there is one).
+    unsafe {
+        if let Some(c) = s.fill {
+            let (r, g, bl, _) = rgba_of(c);
+            ok &= b.FPDFAnnot_SetColor(annot, INTERIOR, r, g, bl, rgba_of(s.color).3) != 0;
+        }
+        if s.color != 0 {
+            let (r, g, bl, a) = rgba_of(s.color);
+            ok &= b.FPDFAnnot_SetColor(annot, COLOR, r, g, bl, a) != 0;
+        }
+        if s.width > 0. {
+            ok &= b.FPDFAnnot_SetBorder(annot, 0., 0., s.width) != 0;
+        }
+    }
+    for q in &s.quads {
+        let q = quad(*q, user);
+        let qp = FS_QUADPOINTSF { x1: q[0], y1: q[1], x2: q[2], y2: q[3], x3: q[4], y3: q[5], x4: q[6], y4: q[7] };
+        ok &= unsafe { b.FPDFAnnot_AppendAttachmentPoints(annot, &qp) } != 0;
+    }
+    for stroke in s.ink.iter().filter(|k| !k.is_empty()) {
+        let pts: Vec<FS_POINTF> = stroke
+            .iter()
+            .map(|&(x, y)| {
+                let (x, y) = map.apply(f64::from(x), f64::from(y));
+                FS_POINTF { x: x as f32, y: y as f32 }
+            })
+            .collect();
+        ok &= unsafe { b.FPDFAnnot_AddInkStroke(annot, pts.as_ptr(), pts.len()) } >= 0;
+    }
+    if !s.sub.takes_objects() {
+        // The look written as content (pdfium gives the form the annotation's rect as its box
+        // and a graphics state `GS` with `/CA` when that's under 1)
+        let gs = s.color != 0 && rgba_of(s.color).3 < 255;
+        let ap = wide(&appearance(&s.paths, &map, gs));
+        ok &= unsafe { b.FPDFAnnot_SetAP(annot, AP_NORMAL, ap.as_ptr()) } != 0;
+    }
+    for p in s.paths.iter().filter(|_| s.sub.takes_objects()) {
         let pt = |x: f32, y: f32| {
             let (x, y) = map.apply(f64::from(x), f64::from(y));
             (x as f32, y as f32)
@@ -187,7 +316,7 @@ fn create(b: B, doc: FPDF_DOCUMENT, page: FPDF_PAGE, size: (f32, f32), user: &Af
             }
         }
     }
-    if let Some(img) = s.image.as_ref().filter(|i| i.is_valid()) {
+    if let Some(img) = s.image.as_ref().filter(|i| i.is_valid() && s.sub.takes_objects()) {
         ok &= add_image(b, doc, page, annot, img, s, size, &map);
     }
     unsafe { b.FPDFAnnot_SetFlags(annot, FLAG_PRINT) };
@@ -241,24 +370,28 @@ fn add_image(b: B, doc: FPDF_DOCUMENT, mut page: FPDF_PAGE, annot: FPDF_ANNOTATI
     }
 }
 
-/// The Folio edits a file holds on a page (not this worker's own)
+/// The Folio edits a file holds on a page (not this worker's own), and the other apps'
+/// annotations Folio lists (shown, of the kinds in [`THEIRS`])
 pub(crate) fn lift(b: B, doc: FPDF_DOCUMENT, page: FPDF_PAGE, frac: &dyn Fn(f64, f64) -> (f32, f32)) -> Vec<Lifted> {
     let mut out = Vec::new();
-    for m in mine(b, page).into_iter().filter(|m| !m.live) {
-        let a = unsafe { b.FPDFPage_GetAnnot(page, m.index) };
+    for f in scan(b, page).into_iter().filter(|f| (f.folio && !f.live) || is_theirs(f)) {
+        let a = unsafe { b.FPDFPage_GetAnnot(page, f.index) };
         if a.is_null() {
             continue;
         }
-        let nm = get_str(b, a, "NM");
-        let meta = get_str(b, a, KEY_META);
-        let mut r = FS_RECTF { left: 0., top: 0., right: 0., bottom: 0. };
-        unsafe { b.FPDFAnnot_GetRect(a, &mut r) };
-        let (ax, ay) = frac(f64::from(r.left), f64::from(r.top));
-        let (bx, by) = frac(f64::from(r.right), f64::from(r.bottom));
+        let r = f.rect;
+        let (ax, ay) = frac(f64::from(r[0]), f64::from(r[3]));
+        let (bx, by) = frac(f64::from(r[2]), f64::from(r[1]));
         let rect = [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)];
-        let image = image_of(b, doc, page, a);
+        let item = if f.folio {
+            let image = if f.subtype == crate::markup::Sub::Stamp.subtype() { image_of(b, doc, page, a) } else { None };
+            Lifted { nm: get_str(b, a, "NM"), rect, meta: get_str(b, a, KEY_META), image, theirs: None }
+        } else {
+            let key = AnnotKey { index: f.index as u32, subtype: f.subtype, rect: f.rect };
+            Lifted { nm: String::new(), rect, meta: String::new(), image: None, theirs: Some(Theirs { key, contents: get_str(b, a, "Contents") }) }
+        };
         unsafe { b.FPDFPage_CloseAnnot(a) };
-        out.push(Lifted { nm, rect, meta, image });
+        out.push(item);
     }
     out
 }
@@ -351,7 +484,7 @@ fn load(b: B, path: &Path) -> Result<FPDF_DOCUMENT, String> {
 }
 
 /// Write `src` with each listed page's stamps to `out` and check what was written
-pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, Vec<Stamp>)]) -> Result<Saved, (SaveError, String)> {
+pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, PageMarks)]) -> Result<Saved, (SaveError, String)> {
     // Scripts' look at edits made while a save is written (never set in a real run)
     if std::env::var_os("FOLIO_SAVE_FAULT").is_some_and(|v| v == "slow") {
         std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -361,7 +494,7 @@ pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, Vec<Stamp>)]) ->
     let mut made = false;
     let r = write(b, doc, out, pages, &mut made);
     unsafe { b.FPDF_CloseDocument(doc) };
-    let (incremental, count) = match r {
+    let (incremental, count, expect) = match r {
         Ok(v) => v,
         Err(e) => {
             if made {
@@ -370,7 +503,7 @@ pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, Vec<Stamp>)]) ->
             return Err(e);
         }
     };
-    if let Err(e) = verify(b, out, count, pages) {
+    if let Err(e) = verify(b, out, count, pages, &expect) {
         let _ = std::fs::remove_file(out);
         return Err((SaveError::Verify, e));
     }
@@ -385,13 +518,15 @@ pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, Vec<Stamp>)]) ->
     Ok(Saved { incremental, bytes })
 }
 
-/// The edits put in and the file written; whether incrementally, and the page count
-fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, Vec<Stamp>)], made: &mut bool) -> Result<(bool, i32), (SaveError, String)> {
+/// The edits put in and the file written; whether incrementally, the page count, and how many
+/// annotations each listed page should have
+fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, PageMarks)], made: &mut bool) -> Result<(bool, i32, Vec<i32>), (SaveError, String)> {
     if !editable(b, doc) {
         return Err((SaveError::Forbidden, "the document's permissions don't allow changes".into()));
     }
     let count = unsafe { b.FPDF_GetPageCount(doc) };
-    for (p, stamps) in pages {
+    let mut expect = Vec::with_capacity(pages.len());
+    for (p, marks) in pages {
         if *p as i32 >= count {
             return Err((SaveError::Other, format!("page {} isn't in the document", p + 1)));
         }
@@ -401,9 +536,9 @@ fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, Vec<Stamp>)], made
         }
         let mut s = FS_SIZEF { width: 0., height: 0. };
         unsafe { b.FPDF_GetPageSizeByIndexF(doc, *p as i32, &mut s) };
-        let r = apply(b, doc, page, (s.width, s.height), Some(stamps), true);
+        let r = apply(b, doc, page, (s.width, s.height), Some(marks), true);
         unsafe { b.FPDF_ClosePage(page) };
-        r.map_err(|e| (SaveError::Other, e))?;
+        expect.push(r.map_err(|e| (SaveError::Other, e))?);
     }
     // An update appended to the file, unless pdfium had to repair the file to read it (an
     // update to a broken file would leave it broken for other readers): then the whole file
@@ -434,26 +569,31 @@ fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, Vec<Stamp>)], made
         let f = std::fs::OpenOptions::new().write(true).open(out).map_err(|e| (SaveError::Write, e.to_string()))?;
         let _ = f.set_len(len / 2);
     }
-    Ok((incremental, count))
+    Ok((incremental, count, expect))
 }
 
 /// What was written opens, has every page, and holds exactly the stamps on each listed page
-fn verify(b: B, out: &Path, count: i32, pages: &[(u32, Vec<Stamp>)]) -> Result<(), String> {
+/// (and as many annotations in all as there should be: none lost, none left that was taken off)
+fn verify(b: B, out: &Path, count: i32, pages: &[(u32, PageMarks)], expect: &[i32]) -> Result<(), String> {
     let doc = load(b, out).map_err(|e| format!("what was written doesn't open ({e})"))?;
     let r = (|| {
         let n = unsafe { b.FPDF_GetPageCount(doc) };
         if n != count {
             return Err(format!("what was written has {n} pages, not {count}"));
         }
-        for (p, stamps) in pages {
+        for ((p, marks), want) in pages.iter().zip(expect) {
             let page = unsafe { b.FPDF_LoadPage(doc, *p as i32) };
             if page.is_null() {
                 return Err(format!("page {} of what was written doesn't load", p + 1));
             }
             let found = mine(b, page).len();
+            let all = unsafe { b.FPDFPage_GetAnnotCount(page) };
             unsafe { b.FPDF_ClosePage(page) };
-            if found != stamps.len() {
-                return Err(format!("page {} of what was written has {found} edits, not {}", p + 1, stamps.len()));
+            if found != marks.stamps.len() {
+                return Err(format!("page {} of what was written has {found} edits, not {}", p + 1, marks.stamps.len()));
+            }
+            if all != *want {
+                return Err(format!("page {} of what was written has {all} annotations, not {want}", p + 1));
             }
         }
         Ok(())

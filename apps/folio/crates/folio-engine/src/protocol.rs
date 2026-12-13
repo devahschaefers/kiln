@@ -5,7 +5,7 @@
 //! and UTF-8 bytes). Bitmaps never travel here: a worker renders into a slot of the shared arena
 //! (see [`crate::shm`]) and says which one in [`FromWorker::Rendered`].
 
-use crate::markup::{Lifted, PathCmd, Rgba, SaveError, Saved, Stamp, VPath};
+use crate::markup::{AnnotKey, Lifted, PageMarks, PathCmd, Rgba, SaveError, Saved, Stamp, Sub, Theirs, VPath};
 use crate::text::{from_grid, to_grid, PageText, TChar, TLine};
 use std::io::{self, Read, Write};
 
@@ -82,13 +82,15 @@ pub enum ToWorker {
     /// do (the background index find searches)
     Index { doc: DocId, start: u32, end: u32 },
     /// The reader's edits on a page, all of them: the file's own Folio edits there are hidden
-    /// and these drawn instead (`None`: the page as the file has it). In the worker's copy only.
-    Markup { doc: DocId, page: u32, stamps: Option<Vec<Stamp>> },
+    /// and these drawn instead, and other apps' annotations in `drop` hidden (`None`: the page
+    /// as the file has it). In the worker's copy only.
+    Markup { doc: DocId, page: u32, marks: Option<PageMarks> },
     /// Report the Folio edits the file itself holds on a page
     Lift { doc: DocId, page: u32 },
-    /// Open `src` afresh, put `pages`' stamps in place of the Folio edits there, and write the
-    /// result to `out` (a new file), then read it back to check it
-    Save { id: u64, src: std::path::PathBuf, out: std::path::PathBuf, pages: Vec<(u32, Vec<Stamp>)> },
+    /// Open `src` afresh, put `pages`' stamps in place of the Folio edits there (and take off
+    /// the other apps' annotations they drop), and write the result to `out` (a new file), then
+    /// read it back to check it
+    Save { id: u64, src: std::path::PathBuf, out: std::path::PathBuf, pages: Vec<(u32, PageMarks)> },
 }
 
 /// A place in the document: a page, and how far down it (a fraction of its height from the
@@ -307,12 +309,41 @@ impl Enc {
                 Some((c, w)) => self.u8(1).u32(c).f32(w),
             };
         }
-        self.rgba(&s.image)
+        self.rgba(&s.image).u8(s.sub.code()).u32(s.quads.len() as u32);
+        for q in &s.quads {
+            for v in q {
+                self.f32(*v);
+            }
+        }
+        self.u32(s.ink.len() as u32);
+        for stroke in &s.ink {
+            self.u32(stroke.len() as u32);
+            for &(x, y) in stroke {
+                self.f32(x).f32(y);
+            }
+        }
+        self.u32(s.color);
+        match s.fill {
+            None => self.u8(0),
+            Some(c) => self.u8(1).u32(c),
+        };
+        self.f32(s.width)
     }
-    fn stamps(&mut self, v: &[Stamp]) -> &mut Self {
-        self.u32(v.len() as u32);
-        for s in v {
+    fn key(&mut self, k: &AnnotKey) -> &mut Self {
+        self.u32(k.index).i32(k.subtype);
+        for v in k.rect {
+            self.f32(v);
+        }
+        self
+    }
+    fn marks(&mut self, m: &PageMarks) -> &mut Self {
+        self.u32(m.stamps.len() as u32);
+        for s in &m.stamps {
             self.stamp(s);
+        }
+        self.u32(m.drop.len() as u32);
+        for k in &m.drop {
+            self.key(k);
         }
         self
     }
@@ -487,11 +518,41 @@ impl<'a> Dec<'a> {
             paths.push(VPath { cmds, fill, stroke });
         }
         let image = self.rgba()?;
-        Ok(Stamp { nm, rect, contents, meta, paths, image })
+        let t = self.u8()?;
+        let sub = Sub::from_code(t).ok_or_else(|| bad_tag(t))?;
+        let n = self.count(16)?;
+        let mut quads = Vec::with_capacity(n);
+        for _ in 0..n {
+            quads.push([self.f32()?, self.f32()?, self.f32()?, self.f32()?]);
+        }
+        let n = self.count(4)?;
+        let mut ink = Vec::with_capacity(n);
+        for _ in 0..n {
+            let k = self.count(8)?;
+            let mut stroke = Vec::with_capacity(k);
+            for _ in 0..k {
+                stroke.push((self.f32()?, self.f32()?));
+            }
+            ink.push(stroke);
+        }
+        let color = self.u32()?;
+        let fill = match self.u8()? {
+            0 => None,
+            1 => Some(self.u32()?),
+            t => return Err(bad_tag(t)),
+        };
+        let width = self.f32()?;
+        Ok(Stamp { nm, rect, contents, meta, paths, image, sub, quads, ink, color, fill, width })
     }
-    fn stamps(&mut self) -> io::Result<Vec<Stamp>> {
+    fn key(&mut self) -> io::Result<AnnotKey> {
+        Ok(AnnotKey { index: self.u32()?, subtype: self.i32()?, rect: [self.f32()?, self.f32()?, self.f32()?, self.f32()?] })
+    }
+    fn marks(&mut self) -> io::Result<PageMarks> {
         let n = self.count(30)?;
-        (0..n).map(|_| self.stamp()).collect()
+        let stamps = (0..n).map(|_| self.stamp()).collect::<io::Result<_>>()?;
+        let n = self.count(24)?;
+        let drop = (0..n).map(|_| self.key()).collect::<io::Result<_>>()?;
+        Ok(PageMarks { stamps, drop })
     }
     fn spec(&mut self) -> io::Result<RenderSpec> {
         let (page, page_w, page_h) = (self.u32()?, self.u32()?, self.u32()?);
@@ -571,19 +632,19 @@ impl Message for ToWorker {
             ToWorker::Links { doc, page } => e.u8(10).u32(*doc).u32(*page),
             ToWorker::Text { doc, page } => e.u8(11).u32(*doc).u32(*page),
             ToWorker::Index { doc, start, end } => e.u8(12).u32(*doc).u32(*start).u32(*end),
-            ToWorker::Markup { doc, page, stamps } => {
+            ToWorker::Markup { doc, page, marks } => {
                 e.u8(13).u32(*doc).u32(*page);
-                match stamps {
+                match marks {
                     None => e.u8(0),
-                    Some(v) => e.u8(1).stamps(v),
+                    Some(m) => e.u8(1).marks(m),
                 }
             }
             ToWorker::Lift { doc, page } => e.u8(14).u32(*doc).u32(*page),
             ToWorker::Save { id, src, out, pages } => {
                 e.u8(15).u64(*id).bytes(src.as_os_str().as_encoded_bytes()).bytes(out.as_os_str().as_encoded_bytes());
                 e.u32(pages.len() as u32);
-                for (p, v) in pages {
-                    e.u32(*p).stamps(v);
+                for (p, m) in pages {
+                    e.u32(*p).marks(m);
                 }
                 &mut e
             }
@@ -615,12 +676,12 @@ impl Message for ToWorker {
             12 => ToWorker::Index { doc: d.u32()?, start: d.u32()?, end: d.u32()? },
             13 => {
                 let (doc, page) = (d.u32()?, d.u32()?);
-                let stamps = match d.u8()? {
+                let marks = match d.u8()? {
                     0 => None,
-                    1 => Some(d.stamps()?),
+                    1 => Some(d.marks()?),
                     t => return Err(bad_tag(t)),
                 };
-                ToWorker::Markup { doc, page, stamps }
+                ToWorker::Markup { doc, page, marks }
             }
             14 => ToWorker::Lift { doc: d.u32()?, page: d.u32()? },
             15 => {
@@ -630,7 +691,7 @@ impl Message for ToWorker {
                 let n = d.count(8)?;
                 let mut pages = Vec::with_capacity(n);
                 for _ in 0..n {
-                    pages.push((d.u32()?, d.stamps()?));
+                    pages.push((d.u32()?, d.marks()?));
                 }
                 ToWorker::Save { id, src, out, pages }
             }
@@ -690,6 +751,10 @@ impl Message for FromWorker {
                         e.f32(v);
                     }
                     e.str(&it.meta).rgba(&it.image);
+                    match &it.theirs {
+                        None => e.u8(0),
+                        Some(t) => e.u8(1).key(&t.key).str(&t.contents),
+                    };
                 }
                 &mut e
             }
@@ -764,7 +829,13 @@ impl Message for FromWorker {
                 for _ in 0..n {
                     let nm = d.str()?;
                     let rect = [d.f32()?, d.f32()?, d.f32()?, d.f32()?];
-                    items.push(Lifted { nm, rect, meta: d.str()?, image: d.rgba()? });
+                    let (meta, image) = (d.str()?, d.rgba()?);
+                    let theirs = match d.u8()? {
+                        0 => None,
+                        1 => Some(Theirs { key: d.key()?, contents: d.str()? }),
+                        t => return Err(bad_tag(t)),
+                    };
+                    items.push(Lifted { nm, rect, meta, image, theirs });
                 }
                 FromWorker::Lifted { doc, page, items }
             }
@@ -838,11 +909,18 @@ mod tests {
             ToWorker::Links { doc: 3, page: 5363 },
             ToWorker::Text { doc: 3, page: 12 },
             ToWorker::Index { doc: 3, start: 0, end: 5364 },
-            ToWorker::Markup { doc: 3, page: 0, stamps: None },
-            ToWorker::Markup { doc: 3, page: 4, stamps: Some(vec![]) },
-            ToWorker::Markup { doc: 3, page: 4, stamps: Some(vec![sample_stamp(), Stamp { image: Some(sample_rgba()), paths: vec![], ..sample_stamp() }]) },
+            ToWorker::Markup { doc: 3, page: 0, marks: None },
+            ToWorker::Markup { doc: 3, page: 4, marks: Some(PageMarks::default()) },
+            ToWorker::Markup {
+                doc: 3,
+                page: 4,
+                marks: Some(PageMarks {
+                    stamps: vec![sample_stamp(), Stamp { image: Some(sample_rgba()), paths: vec![], ..sample_stamp() }, sample_ink()],
+                    drop: vec![AnnotKey { index: 7, subtype: 9, rect: [1., 2.5, 300., -4.] }],
+                }),
+            },
             ToWorker::Lift { doc: 3, page: 12 },
-            ToWorker::Save { id: 77, src: "/tmp/a b.pdf".into(), out: path_of(b"/tmp/.caf\xe9.save"), pages: vec![(0, vec![]), (5, vec![sample_stamp()])] },
+            ToWorker::Save { id: 77, src: "/tmp/a b.pdf".into(), out: path_of(b"/tmp/.caf\xe9.save"), pages: vec![(0, PageMarks::default()), (5, PageMarks { stamps: vec![sample_stamp()], drop: vec![] })] },
         ]
     }
 
@@ -865,6 +943,19 @@ mod tests {
                 VPath { cmds: vec![], fill: None, stroke: Some((0x2050c0ff, 1.5)) },
             ],
             image: None,
+            ..Stamp::default()
+        }
+    }
+
+    fn sample_ink() -> Stamp {
+        Stamp {
+            sub: Sub::Highlight,
+            quads: vec![[0.1, 0.2, 0.3, 0.4], [0., 0.5, 1., 0.55]],
+            ink: vec![vec![(1., 2.), (3., 4.5)], vec![], vec![(0., 0.)]],
+            color: 0xFFD4_0066,
+            fill: Some(0x1020_30FF),
+            width: 2.25,
+            ..sample_stamp()
         }
     }
 
@@ -904,8 +995,15 @@ mod tests {
                 doc: 2,
                 page: 3,
                 items: vec![
-                    crate::markup::Lifted { nm: "folio-00ff".into(), rect: [0.1, 0.2, 0.3, 0.4], meta: "{\"kind\":\"text\"}".into(), image: None },
-                    crate::markup::Lifted { nm: "folio-01".into(), rect: [0., 0., 1., 1.], meta: String::new(), image: Some(sample_rgba()) },
+                    crate::markup::Lifted { nm: "folio-00ff".into(), rect: [0.1, 0.2, 0.3, 0.4], meta: "{\"kind\":\"text\"}".into(), image: None, theirs: None },
+                    crate::markup::Lifted { nm: "folio-01".into(), rect: [0., 0., 1., 1.], meta: String::new(), image: Some(sample_rgba()), theirs: None },
+                    crate::markup::Lifted {
+                        nm: String::new(),
+                        rect: [0., 0., 1., 1.],
+                        meta: String::new(),
+                        image: None,
+                        theirs: Some(Theirs { key: AnnotKey { index: 2, subtype: 1, rect: [10., 20., 30., 40.] }, contents: "A note — “hi”".into() }),
+                    },
                 ],
             },
             FromWorker::Saved { id: 9, result: Ok(Saved { incremental: true, bytes: 26_732_736 }) },
