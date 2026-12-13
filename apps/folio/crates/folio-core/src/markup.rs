@@ -496,6 +496,7 @@ impl Item {
     }
 
     /// A shape dragged out from `a` to `b` (fractions of the page)
+    #[allow(clippy::too_many_arguments)]
     pub fn shape(page: u32, kind: ShapeKind, a: (f32, f32), b: (f32, f32), color: u32, width: f32, fill: bool, page_pt: (f32, f32)) -> Item {
         let mut it = Item { nm: new_nm(), page, rect: [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)], body: Body::Shape { kind, color, width, fill: fill && !kind.is_line(), ends: [a.0, a.1, b.0, b.1] } };
         it.fit(page_pt);
@@ -723,7 +724,7 @@ fn points_data(pts: &[(f32, f32)]) -> String {
 
 fn parse_points(d: &str) -> Option<Vec<(f32, f32)>> {
     let v: Vec<f32> = d.split_whitespace().map(|t| t.parse::<f32>().ok().filter(|v| v.is_finite())).collect::<Option<_>>()?;
-    (v.len() % 2 == 0).then(|| v.chunks(2).map(|c| (c[0], c[1])).collect())
+    v.len().is_multiple_of(2).then(|| v.chunks(2).map(|c| (c[0], c[1])).collect())
 }
 
 fn round2(v: f32) -> f64 {
@@ -807,7 +808,7 @@ fn parse_meta(meta: &str, image: Option<Rgba>) -> Option<Body> {
         }),
         "sign" => parse_art(&v, image),
         "mark" => {
-            let quads: Vec<[f32; 4]> = v["quads"].as_array()?.iter().map(|q| frac4(q)).collect::<Option<_>>()?;
+            let quads: Vec<[f32; 4]> = v["quads"].as_array()?.iter().map(frac4).collect::<Option<_>>()?;
             (!quads.is_empty()).then_some(())?;
             Some(Body::Mark { kind: MarkKind::parse(v["mark"].as_str()?)?, color: color(&v["color"])?, quads, text: v["text"].as_str().unwrap_or("").to_string() })
         }
@@ -1441,7 +1442,7 @@ mod tests {
         assert_eq!(r.handles(), Handles::Corner);
         let st = r.stretched((0.4, 0.15), LETTER);
         assert_eq!(st.rect, [0.1, 0.1, 0.4, 0.15]);
-        assert_eq!(r.stretched((0., 0.), LETTER).rect[2] > 0.1, true, "never inside out");
+        assert!(r.stretched((0., 0.), LETTER).rect[2] > 0.1, "never inside out");
         assert!(Item::mark(0, MarkKind::Strike, 0, vec![[0., 0., 1., 1.]], "").unwrap().is_fixed());
     }
 

@@ -23,6 +23,7 @@ mod find;
 mod message;
 mod handoff;
 mod hud;
+mod marking;
 mod markup;
 mod panels;
 mod settings;

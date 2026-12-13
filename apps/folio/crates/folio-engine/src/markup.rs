@@ -430,7 +430,7 @@ mod tests {
     fn appearances_are_content_in_user_space() {
         let m = content_map([0.1, 0.1, 0.5, 0.2], 612., 792., &letter());
         let p = VPath { cmds: vec![PathCmd::Move(0., 0.), PathCmd::Line(10., 0.), PathCmd::Close], fill: Some(0xFF00_0080), stroke: None };
-        let s = appearance(&[p.clone()], &m, true);
+        let s = appearance(std::slice::from_ref(&p), &m, true);
         assert_eq!(s, "/GS gs\nq 1 0 0 rg 61.2 712.8 m 71.2 712.8 l h f Q\n");
         let st = VPath { stroke: Some((0x0000_FFFF, 2.5)), fill: None, ..p.clone() };
         let s = appearance(&[st], &m, false);

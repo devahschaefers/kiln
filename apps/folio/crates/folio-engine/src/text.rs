@@ -1012,6 +1012,23 @@ impl PageText {
 
     /// The boxes to highlight for characters `a..b`: one per line they touch
     pub fn rects(&self, a: usize, b: usize) -> Vec<[f32; 4]> {
+        let mut out = self.line_boxes(a, b);
+        // Lines of one block meet: the white between them (less than about half a line) is
+        // filled, so a selection is one shape at any zoom, not stripes
+        for k in 1..out.len() {
+            let (a, b) = (out[k - 1], out[k]);
+            let gap = b[1] - a[3];
+            let level = a[2] > a[0] && b[2] > b[0] && a[0] < b[2] && b[0] < a[2];
+            if level && gap > 0. && gap < 0.6 * (a[3] - a[1]).min(b[3] - b[1]) {
+                out[k - 1][3] = b[1];
+            }
+        }
+        out
+    }
+
+    /// Each line's own box for characters `a..b` (what a mark on the words covers: an underline
+    /// goes under each line, not in the gap below it)
+    pub fn line_boxes(&self, a: usize, b: usize) -> Vec<[f32; 4]> {
         let b = b.min(self.chars.len());
         if a >= b {
             return Vec::new();
@@ -1029,16 +1046,6 @@ impl PageText {
             let r = self.chars[s..e].iter().fold(self.chars[s].r, |acc, c| union(acc, c.r));
             // The line's full height, so a selection reads as one band
             out.push(if line.vertical { [line.r[0], r[1], line.r[2], r[3]] } else { [r[0], line.r[1], r[2], line.r[3]] });
-        }
-        // Lines of one block meet: the white between them (less than about half a line) is
-        // filled, so a selection is one shape at any zoom, not stripes
-        for k in 1..out.len() {
-            let (a, b) = (out[k - 1], out[k]);
-            let gap = b[1] - a[3];
-            let level = a[2] > a[0] && b[2] > b[0] && a[0] < b[2] && b[0] < a[2];
-            if level && gap > 0. && gap < 0.6 * (a[3] - a[1]).min(b[3] - b[1]) {
-                out[k - 1][3] = b[1];
-            }
         }
         out
     }

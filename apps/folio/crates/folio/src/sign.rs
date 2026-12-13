@@ -87,6 +87,8 @@ impl FolioApp {
     /// The strip's Signature button: the picker, or straight to making one if none is saved
     pub fn toggle_sign_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(cx);
+        self.commit_note(cx);
+        self.markup.menu = None;
         if self.markup.sign_menu {
             self.markup.sign_menu = false;
         } else if self.markup.signatures.is_empty() {

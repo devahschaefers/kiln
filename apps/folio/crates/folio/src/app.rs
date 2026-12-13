@@ -30,10 +30,20 @@ const DOC_CONTEXT: &str = "FolioDoc";
 /// The reading keys' scope: the pages' column, unless a text field inside it (the find bar) has
 /// the keyboard. GPUI's `!` looks at the whole focus path, so any field anywhere wins.
 const DOC_KEYS: &str = "FolioDoc && !Input";
+/// The pages' column while Markup is on: the tools' one-letter keys
+const MARKUP_CONTEXT: &str = "FolioDoc FolioMarkup";
+const MARKUP_KEYS: &str = "FolioMarkup && !Input";
 /// Logical px per wheel line
 const LINE: f64 = 48.;
 /// Arrow keys scroll this far
 const ARROW: f64 = 64.;
+
+/// Markup's tool `index` of `markup::Tool::KEYED` (its one-letter key)
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = folio, no_json)]
+pub struct MarkupTool {
+    pub index: usize,
+}
 
 /// File ▸ Open Recent's `index`th document
 #[derive(Clone, PartialEq, gpui_kit::Action)]
@@ -129,7 +139,22 @@ fn bindings() -> Vec<KeyBinding> {
     // gets every key typed into it (VERIFY-M4 H-1: Space in the Ask field paged the document).
     let k = Some(KEY_CONTEXT);
     let d = Some(DOC_KEYS);
+    let mk = Some(MARKUP_KEYS);
     vec![
+        // Markup's tools, one letter each, as in other editors (only while Markup is on and no
+        // field has the keyboard): Select, Text, Highlight, Underline, Strike, Pen, Rectangle,
+        // Oval, Line, Arrow, Note
+        binding("v", MarkupTool { index: 0 }, mk),
+        binding("t", MarkupTool { index: 1 }, mk),
+        binding("h", MarkupTool { index: 2 }, mk),
+        binding("u", MarkupTool { index: 3 }, mk),
+        binding("s", MarkupTool { index: 4 }, mk),
+        binding("p", MarkupTool { index: 5 }, mk),
+        binding("r", MarkupTool { index: 6 }, mk),
+        binding("o", MarkupTool { index: 7 }, mk),
+        binding("l", MarkupTool { index: 8 }, mk),
+        binding("a", MarkupTool { index: 9 }, mk),
+        binding("n", MarkupTool { index: 10 }, mk),
         binding("secondary-o", Open, None),
         binding("secondary-s", Save, k),
         binding("secondary-shift-s", SaveAs, k),
@@ -239,11 +264,13 @@ mod key_tests {
             "left", "right", "up", "down", "home", "end", "pageup", "pagedown", "shift-left", "shift-right", "shift-up",
             "shift-down", "shift-home", "shift-end", "alt-left", "alt-right", "secondary-a", "secondary-c", "secondary-v",
             "secondary-x", "secondary-z", "secondary-left", "secondary-right", "secondary-up", "secondary-down",
-            "secondary-[", "secondary-]", "secondary-enter", "secondary-0",
+            "secondary-[", "secondary-]", "secondary-enter", "secondary-0", "v", "t", "h", "u", "s", "p", "r", "o", "l",
+            "n",
         ];
         for fields in [
             &["Folio", "Input"][..],                      // the Ask field, Settings, Go to Page
             &["Folio", "FolioDoc", "Input"][..],          // the find bar, drawn on the pages
+            &["Folio", "FolioDoc FolioMarkup", "Input"][..], // …with Markup on; a text box, a note
         ] {
             let fired: Vec<String> = keys.iter().flat_map(|k| fired(k, &stack(fields))).collect();
             assert!(fired.is_empty(), "with {fields:?} focused: {fired:?}");
@@ -270,6 +297,18 @@ mod key_tests {
         ] {
             let f = fired(key, &pages);
             assert!(f.iter().any(|f| f.ends_with(action)), "{key}: {f:?}");
+        }
+        // Markup's tool letters: only with Markup on (reading keeps every letter free), and
+        // the reading keys still work then
+        let marking = stack(&["Folio", "FolioDoc FolioMarkup"]);
+        for key in ["v", "t", "h", "u", "s", "p", "r", "o", "l", "a", "n"] {
+            assert!(fired(key, &pages).is_empty(), "{key} while reading");
+            let f = fired(key, &marking);
+            assert_eq!(f.len(), 1, "{key}: {f:?}");
+            assert!(f[0].ends_with("MarkupTool"), "{key}: {f:?}");
+        }
+        for (key, action) in [("space", "PageDown"), ("secondary-z", "Undo"), ("backspace", "DeleteEdit"), ("secondary-c", "Copy")] {
+            assert!(fired(key, &marking).iter().any(|f| f.ends_with(action)), "{key} with Markup on");
         }
         // Window keys work anywhere, a field included
         for key in ["secondary-q", "secondary-o", "escape", "secondary-,", "secondary-f", "secondary-s", "secondary-shift-s", "secondary-shift-a"] {
@@ -1942,7 +1981,8 @@ impl FolioApp {
             link: self.hover_link.as_ref().filter(|(_, l)| link_opens(l)).map(|(p, l)| (*p, l.rect)),
             hl: self.highlights(),
         };
-        let pill = self.ask_pill(cx);
+        // (With Markup on, a selection's bar offers its marks instead; Ask is still ⌘↩)
+        let pill = if self.mark_bar_shown() { None } else { self.ask_pill(cx) };
         // Markup's: what moves under the pointer, and edits a page's picture doesn't show yet
         let overlay = self.markup_overlay();
         let markup_canvas = (!overlay.inks.is_empty() || overlay.selected.is_some() || overlay.hover.is_some())
@@ -2055,6 +2095,8 @@ impl FolioApp {
             .children(markup_canvas)
             .children(self.text_editor_el(cx))
             .children(self.style_popover_el(cx))
+            .children(self.mark_bar_el(cx))
+            .children(self.note_el())
             .children(pill);
         // Where the link under the pointer goes
         if let Some((_, link)) = &self.hover_link {
@@ -2578,6 +2620,11 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(None, window, cx)))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save_as(None, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleMarkup, window, cx| this.toggle_markup(window, cx)))
+            .on_action(cx.listener(|this, a: &MarkupTool, window, cx| {
+                if let Some(t) = crate::markup::Tool::KEYED.get(a.index) {
+                    this.key_tool(*t, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.markup_undo(false, window, cx)))
             .on_action(cx.listener(|this, _: &Redo, window, cx| this.markup_undo(true, window, cx)))
             .on_action(cx.listener(|this, _: &DeleteEdit, window, cx| {
@@ -2734,7 +2781,7 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.extend_selection(folio_core::select::Step::Up, cx)))
             .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.extend_selection(folio_core::select::Step::Down, cx)))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                if this.markup.drag.is_some() {
+                if this.markup.drag.is_some() || this.markup.drawing.is_some() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.markup_release(window, cx);
                     } else {
@@ -2813,7 +2860,7 @@ impl Render for FolioApp {
                     .min_h_0()
                     .children(side)
                     // The pages' column has the keyboard focus and the reading keys (`bind_keys`)
-                    .child(div().flex_1().min_w_0().flex().flex_col().min_h_0().key_context(DOC_CONTEXT).track_focus(&self.focus).tab_index(0).child(content))
+                    .child(div().flex_1().min_w_0().flex().flex_col().min_h_0().key_context(if self.markup.on { MARKUP_CONTEXT } else { DOC_CONTEXT }).track_focus(&self.focus).tab_index(0).child(content))
                     .children(ask),
             )
             .children(self.message_card(cx))

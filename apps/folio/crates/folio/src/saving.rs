@@ -240,8 +240,8 @@ impl FolioApp {
         let Some(v) = self.viewer.as_ref() else { return };
         let path = v.path.clone();
         let generation = self.markup.edits.generation();
-        let pages: Vec<(u32, Vec<folio_engine::markup::Stamp>)> =
-            self.markup.edits.touched().collect::<Vec<_>>().into_iter().map(|p| (p, self.markup.edits.stamps(p, v.page_pt(p as usize)))).collect();
+        let pages: Vec<(u32, folio_engine::markup::PageMarks)> =
+            self.markup.edits.touched().collect::<Vec<_>>().into_iter().map(|p| (p, self.markup.edits.marks(p, v.page_pt(p as usize)))).collect();
         // What a save that never finished left beside the file goes now (in the background:
         // a big folder takes a moment to list)
         let t = target.clone();
@@ -282,7 +282,7 @@ impl FolioApp {
     }
 
     /// Hand the save started to a worker: `src` is what it reads
-    fn send_save(&mut self, src: std::io::Result<PathBuf>, pages: Vec<(u32, Vec<folio_engine::markup::Stamp>)>, cx: &mut Context<Self>) {
+    fn send_save(&mut self, src: std::io::Result<PathBuf>, pages: Vec<(u32, folio_engine::markup::PageMarks)>, cx: &mut Context<Self>) {
         let Some(s) = self.markup.saving.as_ref() else { return };
         let (temp, doc_name) = (s.temp.clone(), s.doc_name.clone());
         let failed = match src {
