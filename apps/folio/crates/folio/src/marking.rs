@@ -144,6 +144,19 @@ pub struct NoteEdit {
     _sub: Option<Subscription>,
 }
 
+impl NoteEdit {
+    /// Whether its words differ from the note's (a new one: whether it has any)
+    pub fn changed(&self, cx: &App) -> bool {
+        let Some(input) = self.input.as_ref() else { return false };
+        let typed = input.read(cx).value();
+        let typed = typed.trim_end();
+        match &self.item.body {
+            Body::Note { text, .. } if !self.new => typed != text.as_str(),
+            _ => !typed.trim().is_empty(),
+        }
+    }
+}
+
 /// Strokes drawn within this of the last one (and on its page) go into the same ink
 const INK_JOIN: Duration = Duration::from_millis(1500);
 
@@ -542,7 +555,13 @@ impl FolioApp {
                 self.markup.edits.add(it);
                 self.push_page(n.page, None);
             }
-            (false, _) => {
+            (false, true) => {
+                // Emptied: it goes, as an emptied text box does
+                self.markup.edits.remove(&n.nm);
+                self.markup.selected = None;
+                self.push_page(n.page, None);
+            }
+            (false, false) => {
                 if it != n.item {
                     self.markup.edits.change(it);
                     self.push_page(n.page, None);

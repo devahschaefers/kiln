@@ -789,6 +789,7 @@ impl FolioApp {
 
     pub fn markup_undo(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.end_text(window, cx);
+        self.end_note(window, cx);
         let page = if redo { self.markup.edits.redo() } else { self.markup.edits.undo() };
         if let Some(p) = page {
             self.push_page(p, None);

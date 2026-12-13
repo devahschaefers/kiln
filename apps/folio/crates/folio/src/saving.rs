@@ -65,6 +65,7 @@ impl FolioApp {
     /// Whether there's anything a save would write (the box being typed in counts)
     pub fn has_edits(&self, cx: &App) -> bool {
         self.markup.dirty() || self.markup.editing.as_ref().is_some_and(|e| !e.input.read(cx).value().trim().is_empty())
+            || self.markup.note.as_ref().is_some_and(|n| n.changed(cx))
     }
 
     /// Do `then`, first asking Save / Don't Save / Cancel if there are edits
@@ -78,6 +79,7 @@ impl FolioApp {
         }
         if self.has_edits(cx) {
             self.commit_text(cx);
+            self.commit_note(cx);
             self.markup.ask = Some(Ask::Unsaved(then));
             cx.notify();
         } else {
@@ -101,6 +103,7 @@ impl FolioApp {
     /// File ▸ Save (⌘S): the edits into the file itself
     pub fn save(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(cx);
+        self.commit_note(cx);
         let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
         if self.markup.saving.is_some() {
             return;
@@ -167,6 +170,7 @@ impl FolioApp {
     /// File ▸ Save As… (⇧⌘S): the document with its edits as a new file, which it then is
     pub fn save_as(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(cx);
+        self.commit_note(cx);
         let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
         if self.markup.saving.is_some() {
             return;
