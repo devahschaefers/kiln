@@ -28,7 +28,7 @@ pub struct Sheet {
     pub tab: Tab,
     /// Drawn strokes, in the pad's px
     pub strokes: Vec<Vec<(f32, f32)>>,
-    pub drawing: bool,
+    drawing: Option<SignatureDrag>,
     pad_origin: Rc<Cell<(f32, f32)>>,
     pub name: Entity<InputState>,
     _sub: Subscription,
@@ -43,6 +43,34 @@ const PAD_W: f32 = 440.;
 const PAD_H: f32 = 150.;
 /// A drawn line's thickness, pad px
 const PEN: f32 = 2.4;
+
+/// Ask AppKit for individual drag events only while the pen is down.
+/// Dropping the sheet mid-stroke also restores the previous setting.
+struct SignatureDrag {
+    #[cfg(target_os = "macos")]
+    coalescing: bool,
+}
+
+impl SignatureDrag {
+    fn begin() -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            coalescing: {
+                use objc2_app_kit::NSEvent;
+                let previous = NSEvent::isMouseCoalescingEnabled();
+                NSEvent::setMouseCoalescingEnabled(false);
+                previous
+            },
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for SignatureDrag {
+    fn drop(&mut self) {
+        objc2_app_kit::NSEvent::setMouseCoalescingEnabled(self.coalescing);
+    }
+}
 
 impl Sheet {
     fn draw_to(&mut self, position: Point<Pixels>) {
@@ -131,7 +159,7 @@ impl FolioApp {
         self.markup.sheet = Some(Sheet {
             tab: Tab::Draw,
             strokes: Vec::new(),
-            drawing: false,
+            drawing: None,
             pad_origin: Rc::new(Cell::new((0., 0.))),
             name,
             _sub: sub,
@@ -384,15 +412,15 @@ impl FolioApp {
                             if let Some(s) = this.markup.sheet.as_mut() {
                                 let (ox, oy) = s.pad_origin.get();
                                 s.strokes.push(vec![(f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy)]);
-                                s.drawing = true;
+                                s.drawing.get_or_insert_with(SignatureDrag::begin);
                                 cx.notify();
                             }
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                        let Some(s) = this.markup.sheet.as_mut().filter(|s| s.drawing) else { return };
+                        let Some(s) = this.markup.sheet.as_mut().filter(|s| s.drawing.is_some()) else { return };
                         if ev.pressed_button != Some(MouseButton::Left) {
-                            s.drawing = false;
+                            s.drawing = None;
                             return;
                         }
                         s.draw_to(ev.position);
@@ -401,11 +429,19 @@ impl FolioApp {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseUpEvent, _, cx| {
-                            if let Some(s) = this.markup.sheet.as_mut().filter(|s| s.drawing) {
+                            if let Some(s) = this.markup.sheet.as_mut().filter(|s| s.drawing.is_some()) {
                                 s.draw_to(ev.position);
-                                s.drawing = false;
+                                s.drawing = None;
                             }
                             cx.notify();
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            if let Some(s) = this.markup.sheet.as_mut() {
+                                s.drawing = None;
+                            }
                         }),
                     )
                     .into_any_element()
@@ -575,6 +611,17 @@ fn decode_upright(path: &std::path::Path) -> Result<image::RgbaImage, String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn signature_drag_restores_event_delivery() {
+        use objc2_app_kit::NSEvent;
+        let before = NSEvent::isMouseCoalescingEnabled();
+        let drag = super::SignatureDrag::begin();
+        assert!(!NSEvent::isMouseCoalescingEnabled());
+        drop(drag);
+        assert_eq!(NSEvent::isMouseCoalescingEnabled(), before);
+    }
+
     /// A JPEG of `w`×`h` with an EXIF orientation note
     fn jpeg_with_orientation(w: u32, h: u32, orientation: u8) -> Vec<u8> {
         let img = image::RgbImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgb([20, 20, 30]) } else { image::Rgb([240, 240, 235]) });

@@ -192,7 +192,7 @@ impl Art {
         Some(Art { w: b[2] - b[0] + 2. * m, h: b[3] - b[1] + 2. * m, paths, image: None }.at_height(SIGN_HEIGHT))
     }
 
-    /// Strokes drawn by hand (each a list of points, any unit, y down), smoothed, `width` thick
+    /// Strokes drawn by hand (each a list of points, any unit, y down), `width` thick
     /// in the same unit
     pub fn drawn(strokes: &[Vec<(f32, f32)>], color: u32, width: f32) -> Option<Art> {
         let pts = strokes.iter().flatten();
@@ -275,7 +275,20 @@ fn scale_path(p: &VPath, k: f32) -> VPath {
 pub fn signature_path(strokes: &[Vec<(f32, f32)>], color: u32, width: f32) -> VPath {
     let mut cmds = Vec::new();
     for stroke in strokes {
-        interpolate(&filter_stroke(stroke, 1.), &mut cmds);
+        let Some((&first, rest)) = stroke.split_first() else { continue };
+        cmds.push(PathCmd::Move(first.0, first.1));
+        let start = cmds.len();
+        let mut prev = first;
+        for &pt in rest {
+            if pt != prev {
+                cmds.push(PathCmd::Line(pt.0, pt.1));
+                prev = pt;
+            }
+        }
+        // A round-capped segment gives a stationary tap a visible dot.
+        if cmds.len() == start {
+            cmds.push(PathCmd::Line(first.0 + 0.01, first.1));
+        }
     }
     VPath { cmds, fill: None, stroke: Some((color, width)) }
 }
@@ -346,8 +359,7 @@ pub(crate) fn smooth(pts: &[(f32, f32)], out: &mut Vec<PathCmd>) {
     interpolate(&p, out);
 }
 
-// Both tools use the same cubics. Only signatures are sampled in fixed pad
-// pixels. Page ink may be drawn at any zoom and is stored in PDF points.
+// Page pen only. A signature must pass through every recorded cursor position.
 fn interpolate(p: &[(f32, f32)], out: &mut Vec<PathCmd>) {
     let Some(&first) = p.first() else { return };
     out.push(PathCmd::Move(first.0, first.1));
@@ -1184,28 +1196,15 @@ mod tests {
     }
 
     #[test]
-    fn signature_softens_stairs_and_keeps_pen_lifts() {
-        // Alternating horizontal and vertical moves on a six-pixel grid.
-        let steps = vec![(0., 0.), (6., 0.), (6., 6.), (12., 6.), (12., 12.), (18., 12.), (18., 18.)];
-        let mut held = steps.clone();
-        held.splice(2..2, [(6., 0.); 20]);
-        let path = signature_path(&[steps, vec![(30., 9.)]], 0, 2.);
-        assert_eq!(path.cmds, signature_path(&[held, vec![(30., 9.)]], 0, 2.).cmds);
-        let (stroke, dot) = path.cmds.split_at(path.cmds.len() - 2);
-        assert_eq!(stroke[0], PathCmd::Move(0., 0.));
-        assert!(matches!(stroke.last(), Some(PathCmd::Cubic(_, _, _, _, 18., 18.))));
-        for cmd in &stroke[1..] {
-            let PathCmd::Cubic(_, _, _, _, x, y) = *cmd else { panic!("expected a curve") };
-            assert!((x - y).abs() < 4., "still following the steps at {x}, {y}");
-        }
-        assert_eq!(dot, [PathCmd::Move(30., 9.), PathCmd::Line(30.01, 9.)]);
-    }
-
-    #[test]
-    fn a_short_flick_back_to_the_start_keeps_its_tip() {
-        let path = signature_path(&[vec![(0., 0.), (3., 0.), (0., 0.)]], 0, 2.);
-        assert!(matches!(path.cmds[1], PathCmd::Cubic(_, _, _, _, 3., 0.)));
-        assert!(matches!(path.cmds[2], PathCmd::Cubic(_, _, _, _, 0., 0.)));
+    fn signature_follows_every_sample_without_revising_earlier_segments() {
+        use PathCmd::{Line, Move};
+        let mut stroke = vec![(0., 0.), (0.125, 0.), (0.125, 0.), (3., 0.), (0., 0.)];
+        let before = signature_path(std::slice::from_ref(&stroke), 0, 2.);
+        assert_eq!(before.cmds, [Move(0., 0.), Line(0.125, 0.), Line(3., 0.), Line(0., 0.)]);
+        stroke.extend([(0., 26.), (45., 26.), (45., 25.9)]);
+        let path = signature_path(&[stroke, vec![], vec![(30., 9.); 3]], 0, 2.);
+        assert!(path.cmds.starts_with(&before.cmds));
+        assert_eq!(&path.cmds[4..], &[Line(0., 26.), Line(45., 26.), Line(45., 25.9), Move(30., 9.), Line(30.01, 9.)]);
     }
 
     #[test]

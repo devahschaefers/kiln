@@ -76,7 +76,7 @@ Body::Sign(Sig)   Sig::Vector { w, h, paths } (drawn: strokes; typed: filled gly
   placement and the glyph outlines written to the PDF, so they agree.
 - Typed signatures become outlines when made (Dancing Script, SIL OFL 1.1, shipped in
   `folio-core/fonts/`): the PDF never needs the font, and the result is the same everywhere.
-- Drawn strokes are smoothed (midpoint quadratic → cubic Béziers) once, at the end of a stroke.
+- Drawn signatures connect consecutive cursor positions directly in the pad and in the PDF.
 
 ## 3. pdfium: what's written, and how it's drawn while editing
 
@@ -199,8 +199,8 @@ Where the build differs from the plan above, and what's left:
   in Inter at the same metrics, so the words stay where they were typed when the box is set.
 - **Signatures**: no ghost under the pointer: the cursor is a crosshair and a pill says "Click
   where the signature goes". Placed signatures are 40 pt tall, centred on the click; the
-  handle resizes them with their proportions kept. Strokes are smoothed with Catmull–Rom (not
-  midpoints). Ink colours: black or blue. The pad, the picker's previews and the Type preview
+  handle resizes them with their proportions kept. On macOS, the pad requests individual drag events while
+  signing. Ink colours: black or blue. The pad, the picker's previews and the Type preview
   sit on paper-coloured cards in day and night chrome (a signature is seen as it'll sit on a
   page).
 - **Undo** is a list of steps (add / change / remove an item), not whole states; "Edited"
@@ -293,7 +293,7 @@ from §8's plan:
     the public API.
   - Marks don't move or resize (they belong to their words); a press on one selects it and
     still starts a text selection, so the words under a highlight can be selected and copied.
-- **The pen** draws a stroke (Catmull–Rom smoothed, as signatures); strokes begun within
+- **The pen** draws a stroke (Catmull–Rom smoothed); strokes begun within
   1.5 s of the last, on the same page, join the same ink (a word written, a letter and its
   dot), as one undo step each. An **Ink** annotation with `/InkList` (the smoothed points) and
   our appearance. Resized by its corner, proportions kept; its width scales with it.

@@ -1781,6 +1781,7 @@ dependencies = [
  "libc",
  "log",
  "lyon_tessellation",
+ "objc2-app-kit 0.3.2",
  "serde_json",
 ]
 
