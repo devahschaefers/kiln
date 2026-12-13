@@ -10,6 +10,7 @@ pub mod index;
 pub mod layout;
 pub mod links;
 pub mod markup;
+pub mod marks;
 pub mod perf;
 pub mod save;
 pub mod scheduler;
