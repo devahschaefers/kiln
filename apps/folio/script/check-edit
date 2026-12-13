@@ -184,6 +184,9 @@ for o in offs:
 out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
 open(sys.argv[1], "wb").write(out)
 PY
+# Make the note unreadable to this Folio without moving the xref offsets.
+sed 's|/Contents (Their note)|/NM (folio-unreadable)|' "$D/t.pdf" >"$D/mixed.pdf"
+run mixed "$ON,mselect:1:0,delete,edits,quit" "$D/mixed.pdf"
 cp "$D/t.pdf" "$D/repeat.pdf"
 cp "$D/t.pdf" "$D/restore.pdf"
 run repeat "$ON,mselect:1:0,delete,save,savewait,textbox:1:0.3:0.3:Mine,save,savewait,edits,quit" "$D/repeat.pdf"
@@ -459,6 +462,8 @@ def last_annots(path):
     pages = re.findall(rb"\n3 0 obj\s*<<(.*?)\nendobj", path.read_bytes(), re.S)
     a = re.search(rb"/Annots\s*\[([^\]]*)\]", pages[-1]) if pages else None
     return [int(x) for x in re.findall(rb"(\d+) 0 R", a.group(1))] if a else []
+mixed = get("mixed")
+check(not mixed["dirty"] and len(items(mixed, "foreign")) == 1 and len(items(mixed, "theirs")) == 1, "a page with an unreadable edit protects the other app's highlight too")
 check(get("repeat").get("dirty") is False and len(items(get("repeated"), "text")) == 1 and len(items(get("repeated"), "theirs")) == 1, "a second save after deleting a highlight keeps the next edit")
 check(get("restore").get("dirty") is False and len(items(get("restored"), "theirs")) == 2 and last_annots(docs / "restore.pdf") == [4, 5, 6, 7], "undo after saving restores the original highlight and popup on disk")
 ub = (docs / "u.pdf").read_bytes()
