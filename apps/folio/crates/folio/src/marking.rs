@@ -439,6 +439,7 @@ impl FolioApp {
         match d {
             Drawing::Stroke { page, pts } => {
                 let pt = v.page_pt(page as usize);
+                let pts = m::filter_stroke(&pts, PageGeom::of(v, page as usize).k());
                 // Strokes in quick succession are one drawing (a word written, a mark and its dot)
                 let join = self
                     .markup
@@ -486,16 +487,10 @@ impl FolioApp {
         match d {
             Drawing::Stroke { page, pts } => {
                 let g = PageGeom::of(v, *page as usize);
-                let mut cmds = Vec::new();
-                for (i, &(x, y)) in pts.iter().enumerate() {
-                    cmds.push(if i == 0 { folio_engine::markup::PathCmd::Move(x, y) } else { folio_engine::markup::PathCmd::Line(x, y) });
-                }
-                if pts.len() == 1 {
-                    cmds.push(folio_engine::markup::PathCmd::Line(pts[0].0 + 0.01, pts[0].1));
-                }
-                let paths = vec![folio_engine::markup::VPath { cmds, fill: None, stroke: Some((p.draw_color | 0xFF, p.width)) }];
-                let r = g.rect([0., 0., 1., 1.]);
-                Some(crate::markup::Ink { origin: r.origin, k: g.k(), rect: r, paths, image: None })
+                let stroke = m::filter_stroke(pts, g.k());
+                let it = Item::ink(*page, &[stroke], p.draw_color, p.width, g.pt)?;
+                let r = g.rect(it.rect);
+                Some(crate::markup::Ink { origin: r.origin, k: g.k(), rect: r, paths: it.stamp(g.pt).paths, image: None })
             }
             Drawing::Shape { page, kind, a, b, .. } => {
                 let g = PageGeom::of(v, *page as usize);

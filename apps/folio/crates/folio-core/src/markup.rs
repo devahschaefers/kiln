@@ -275,18 +275,20 @@ fn scale_path(p: &VPath, k: f32) -> VPath {
 pub fn signature_path(strokes: &[Vec<(f32, f32)>], color: u32, width: f32) -> VPath {
     let mut cmds = Vec::new();
     for stroke in strokes {
-        smooth_signature(stroke, &mut cmds);
+        interpolate(&filter_stroke(stroke, 1.), &mut cmds);
     }
     VPath { cmds, fill: None, stroke: Some((color, width)) }
 }
 
-fn smooth_signature(pts: &[(f32, f32)], out: &mut Vec<PathCmd>) {
-    let Some(&first) = pts.first() else { return };
+/// Filter newly captured points once, at the drawing scale. Saved ink is
+/// already filtered and must not change when the reader zooms or reopens it.
+pub fn filter_stroke(pts: &[(f32, f32)], pixels_per_unit: f32) -> Vec<(f32, f32)> {
+    let Some(&first) = pts.first() else { return Vec::new() };
     // Sample by distance so slow drawing and repeated events don't weight the
     // corners of a stair-stepped pointer trace more heavily than the rest.
-    const STEP: f32 = 5.;
+    let step = 5. / pixels_per_unit.clamp(0.01, 100.);
     let mut p = vec![first];
-    let mut next = STEP;
+    let mut next = step;
     for pair in pts.windows(2) {
         let ((x, y), (u, v)) = (pair[0], pair[1]);
         let (dx, dy) = (u - x, v - y);
@@ -294,12 +296,12 @@ fn smooth_signature(pts: &[(f32, f32)], out: &mut Vec<PathCmd>) {
         while next <= len {
             let t = next / len;
             p.push((x + t * dx, y + t * dy));
-            next += STEP;
+            next += step;
         }
         next -= len;
     }
     let last = pts[pts.len() - 1];
-    if p.len() > 1 && next > STEP / 2. {
+    if p.len() > 1 && next > step / 2. {
         p.pop();
     }
     // A short pen flick can double back before the first regular sample.
@@ -329,7 +331,7 @@ fn smooth_signature(pts: &[(f32, f32)], out: &mut Vec<PathCmd>) {
         }
     }
 
-    interpolate(&p, out);
+    p
 }
 
 /// A stroke through `pts` as a smooth curve (Catmull–Rom as Béziers); a dot if it never moved
@@ -1199,6 +1201,14 @@ mod tests {
         let path = signature_path(&[vec![(0., 0.), (3., 0.), (0., 0.)]], 0, 2.);
         assert!(matches!(path.cmds[1], PathCmd::Cubic(_, _, _, _, 3., 0.)));
         assert!(matches!(path.cmds[2], PathCmd::Cubic(_, _, _, _, 0., 0.)));
+    }
+
+    #[test]
+    fn pen_filters_the_same_screen_motion_at_different_zooms() {
+        let pad = [(0., 0.), (6., 0.), (6., 6.), (12., 6.), (12., 12.)];
+        let page = pad.map(|(x, y)| (x / 2., y / 2.));
+        let zoomed: Vec<_> = filter_stroke(&page, 2.).into_iter().map(|(x, y)| (x * 2., y * 2.)).collect();
+        assert_eq!(zoomed, filter_stroke(&pad, 1.));
     }
 
     #[test]
