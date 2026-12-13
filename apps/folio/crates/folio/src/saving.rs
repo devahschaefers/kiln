@@ -65,6 +65,7 @@ impl FolioApp {
     /// Whether there's anything a save would write (the box being typed in counts)
     pub fn has_edits(&self, cx: &App) -> bool {
         self.markup.dirty() || self.markup.editing.as_ref().is_some_and(|e| !e.input.read(cx).value().trim().is_empty())
+            || self.markup.note.as_ref().is_some_and(|n| n.changed(cx))
     }
 
     /// Do `then`, first asking Save / Don't Save / Cancel if there are edits
@@ -78,6 +79,7 @@ impl FolioApp {
         }
         if self.has_edits(cx) {
             self.commit_text(cx);
+            self.commit_note(cx);
             self.markup.ask = Some(Ask::Unsaved(then));
             cx.notify();
         } else {
@@ -101,6 +103,7 @@ impl FolioApp {
     /// File ▸ Save (⌘S): the edits into the file itself
     pub fn save(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(cx);
+        self.commit_note(cx);
         let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
         if self.markup.saving.is_some() {
             return;
@@ -167,6 +170,7 @@ impl FolioApp {
     /// File ▸ Save As… (⇧⌘S): the document with its edits as a new file, which it then is
     pub fn save_as(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(cx);
+        self.commit_note(cx);
         let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
         if self.markup.saving.is_some() {
             return;
@@ -240,8 +244,8 @@ impl FolioApp {
         let Some(v) = self.viewer.as_ref() else { return };
         let path = v.path.clone();
         let generation = self.markup.edits.generation();
-        let pages: Vec<(u32, Vec<folio_engine::markup::Stamp>)> =
-            self.markup.edits.touched().collect::<Vec<_>>().into_iter().map(|p| (p, self.markup.edits.stamps(p, v.page_pt(p as usize)))).collect();
+        let pages: Vec<(u32, folio_engine::markup::PageMarks)> =
+            self.markup.edits.touched().collect::<Vec<_>>().into_iter().map(|p| (p, self.markup.edits.marks(p, v.page_pt(p as usize)))).collect();
         // What a save that never finished left beside the file goes now (in the background:
         // a big folder takes a moment to list)
         let t = target.clone();
@@ -282,7 +286,7 @@ impl FolioApp {
     }
 
     /// Hand the save started to a worker: `src` is what it reads
-    fn send_save(&mut self, src: std::io::Result<PathBuf>, pages: Vec<(u32, Vec<folio_engine::markup::Stamp>)>, cx: &mut Context<Self>) {
+    fn send_save(&mut self, src: std::io::Result<PathBuf>, pages: Vec<(u32, folio_engine::markup::PageMarks)>, cx: &mut Context<Self>) {
         let Some(s) = self.markup.saving.as_ref() else { return };
         let (temp, doc_name) = (s.temp.clone(), s.doc_name.clone());
         let failed = match src {

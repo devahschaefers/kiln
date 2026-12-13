@@ -1,11 +1,14 @@
-//! The reader's edits to a document (docs/EDITING.md): text boxes and signatures, each page's
-//! list of them, and undo. No GPUI here: the app draws and drives these, the workers get each
-//! changed page as [`Stamp`]s.
+//! The reader's edits to a document (docs/EDITING.md): text boxes and signatures (M1); marks on
+//! words, ink, shapes and notes (M2, their looks in [`crate::marks`]); other apps' annotations
+//! the reader can take off; each page's list of them, and undo. No GPUI here: the app draws and
+//! drives these, the workers get each changed page as [`PageMarks`].
 //!
 //! Positions are fractions of the page as shown (its own rotation applied, top-left origin), so
 //! zoom never touches the model. Sizes in points are the page's points.
 
-use folio_engine::markup::{Lifted, PathCmd, Rgba, Stamp, VPath, NM_PREFIX};
+pub use crate::marks::{InkArt, MarkKind, ShapeKind};
+use crate::marks::{self as mk};
+use folio_engine::markup::{AnnotKey, Lifted, PageMarks, PathCmd, Rgba, Stamp, Sub, Theirs, VPath, NM_PREFIX};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -272,12 +275,12 @@ fn scale_path(p: &VPath, k: f32) -> VPath {
 pub fn signature_path(strokes: &[Vec<(f32, f32)>], color: u32, width: f32) -> VPath {
     let mut cmds = Vec::new();
     for stroke in strokes {
-        smooth(stroke, &mut cmds);
+        smooth_signature(stroke, &mut cmds);
     }
     VPath { cmds, fill: None, stroke: Some((color, width)) }
 }
 
-fn smooth(pts: &[(f32, f32)], out: &mut Vec<PathCmd>) {
+fn smooth_signature(pts: &[(f32, f32)], out: &mut Vec<PathCmd>) {
     let Some(&first) = pts.first() else { return };
     // Sample by distance so slow drawing and repeated events don't weight the
     // corners of a stair-stepped pointer trace more heavily than the rest.
@@ -326,7 +329,25 @@ fn smooth(pts: &[(f32, f32)], out: &mut Vec<PathCmd>) {
         }
     }
 
-    // Interpolate the filtered points with Catmull–Rom cubics.
+    interpolate(&p, out);
+}
+
+/// A stroke through `pts` as a smooth curve (Catmull–Rom as Béziers); a dot if it never moved
+pub(crate) fn smooth(pts: &[(f32, f32)], out: &mut Vec<PathCmd>) {
+    // Points closer than this to the last kept one add only jitter
+    let mut p: Vec<(f32, f32)> = Vec::with_capacity(pts.len());
+    for &q in pts {
+        if p.last().is_none_or(|l: &(f32, f32)| (l.0 - q.0).hypot(l.1 - q.1) > 0.6) {
+            p.push(q);
+        }
+    }
+    interpolate(&p, out);
+}
+
+// Both tools use the same cubics. Only signatures are sampled in fixed pad
+// pixels. Page ink may be drawn at any zoom and is stored in PDF points.
+fn interpolate(p: &[(f32, f32)], out: &mut Vec<PathCmd>) {
+    let Some(&first) = p.first() else { return };
     out.push(PathCmd::Move(first.0, first.1));
     if p.len() == 1 {
         out.push(PathCmd::Line(first.0 + 0.01, first.1));
@@ -447,6 +468,15 @@ fn shrink(img: Rgba, max: u32) -> Rgba {
 pub enum Body {
     Text { text: String, size: f32, color: u32 },
     Sign(Art),
+    /// Words marked: each line's box (`quads`, fractions of the page), the words themselves
+    Mark { kind: MarkKind, color: u32, quads: Vec<[f32; 4]>, text: String },
+    Ink(InkArt),
+    /// A shape in the item's box; a line's two ends are `ends` (x0, y0, x1, y1, fractions of
+    /// the page), its box their bounds and room for its width and arrowhead
+    Shape { kind: ShapeKind, color: u32, width: f32, fill: bool, ends: [f32; 4] },
+    Note { text: String, color: u32 },
+    /// Another app's annotation: shown as the file has it; it can be taken off, nothing more
+    Theirs(Theirs),
     /// A Folio edit this version can't read (a later Folio's): kept as the file has it, and its
     /// page can't be edited
     Foreign,
@@ -460,6 +490,16 @@ pub struct Item {
     /// Fractions of the page as shown: x0, y0, x1, y1
     pub rect: [f32; 4],
     pub body: Body,
+}
+
+/// How an item is resized
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handles {
+    /// By its bottom-right corner
+    Corner,
+    /// By either end (a line)
+    Ends,
+    None,
 }
 
 /// A fresh annotation name: "folio-" and 16 random hex digits
@@ -494,12 +534,129 @@ impl Item {
         matches!(self.body, Body::Text { .. })
     }
 
-    /// A text box's rectangle made to fit its words again (top-left kept)
+    /// Words marked on lines' boxes (`quads`, fractions of the page)
+    pub fn mark(page: u32, kind: MarkKind, color: u32, quads: Vec<[f32; 4]>, text: &str) -> Option<Item> {
+        let r = quads.iter().copied().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
+        Some(Item { nm: new_nm(), page, rect: r, body: Body::Mark { kind, color, quads, text: text.into() } })
+    }
+
+    /// Ink from strokes in page points
+    pub fn ink(page: u32, strokes: &[Vec<(f32, f32)>], color: u32, width: f32, page_pt: (f32, f32)) -> Option<Item> {
+        let (art, at) = InkArt::new(strokes, color, width)?;
+        let (pw, ph) = (page_pt.0.max(1.), page_pt.1.max(1.));
+        let rect = [at.0 / pw, at.1 / ph, (at.0 + art.w) / pw, (at.1 + art.h) / ph];
+        Some(Item { nm: new_nm(), page, rect, body: Body::Ink(art) })
+    }
+
+    /// This ink with another stroke (page points) drawn into it
+    pub fn with_stroke(&self, stroke: &[(f32, f32)], page_pt: (f32, f32)) -> Option<Item> {
+        let Body::Ink(art) = &self.body else { return None };
+        let k = (self.rect[2] - self.rect[0]) * page_pt.0 / art.w.max(1e-3);
+        let mut strokes = art.page_strokes((self.rect[0] * page_pt.0, self.rect[1] * page_pt.1), k);
+        strokes.push(stroke.to_vec());
+        let mut it = Item::ink(self.page, &strokes, art.color, art.width * k, page_pt)?;
+        it.nm = self.nm.clone();
+        Some(it)
+    }
+
+    /// A shape dragged out from `a` to `b` (fractions of the page)
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape(page: u32, kind: ShapeKind, a: (f32, f32), b: (f32, f32), color: u32, width: f32, fill: bool, page_pt: (f32, f32)) -> Item {
+        let mut it = Item { nm: new_nm(), page, rect: [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)], body: Body::Shape { kind, color, width, fill: fill && !kind.is_line(), ends: [a.0, a.1, b.0, b.1] } };
+        it.fit(page_pt);
+        it
+    }
+
+    /// A note with its icon's top-left at `at`
+    pub fn note(page: u32, at: (f32, f32), text: &str, color: u32, page_pt: (f32, f32)) -> Item {
+        let (w, h) = (mk::NOTE_SIZE / page_pt.0.max(1.), mk::NOTE_SIZE / page_pt.1.max(1.));
+        let (x, y) = (at.0.clamp(0., (1. - w).max(0.)), at.1.clamp(0., (1. - h).max(0.)));
+        Item { nm: new_nm(), page, rect: [x, y, x + w, y + h], body: Body::Note { text: text.into(), color } }
+    }
+
+    /// Another app's annotation, or one the reader can't edit: it stays where it is
+    pub fn is_fixed(&self) -> bool {
+        matches!(self.body, Body::Mark { .. } | Body::Theirs(_) | Body::Foreign)
+    }
+
+    /// How it's resized: its corner (text, signature, ink: scaled; a box shape: stretched), a
+    /// line's ends, or not at all
+    pub fn handles(&self) -> Handles {
+        match &self.body {
+            Body::Text { .. } | Body::Sign(_) | Body::Ink(_) => Handles::Corner,
+            Body::Shape { kind, .. } if kind.is_line() => Handles::Ends,
+            Body::Shape { .. } => Handles::Corner,
+            _ => Handles::None,
+        }
+    }
+
+    /// A line's ends, fractions of the page
+    pub fn ends(&self) -> Option<[(f32, f32); 2]> {
+        match &self.body {
+            Body::Shape { kind, ends, .. } if kind.is_line() => Some([(ends[0], ends[1]), (ends[2], ends[3])]),
+            _ => None,
+        }
+    }
+
+    /// The line with end `i` at `p` (fractions of the page)
+    pub fn with_end(&self, i: usize, p: (f32, f32), page_pt: (f32, f32)) -> Item {
+        let mut it = self.clone();
+        if let Body::Shape { ends, .. } = &mut it.body {
+            ends[2 * i.min(1)] = p.0.clamp(0., 1.);
+            ends[2 * i.min(1) + 1] = p.1.clamp(0., 1.);
+        }
+        it.fit(page_pt);
+        it
+    }
+
+    /// A box shape stretched so its bottom-right corner is at `p` (fractions of the page)
+    pub fn stretched(&self, p: (f32, f32), page_pt: (f32, f32)) -> Item {
+        let mut it = self.clone();
+        let min = (6. / page_pt.0.max(1.), 6. / page_pt.1.max(1.));
+        it.rect[2] = p.0.max(it.rect[0] + min.0).min(1.);
+        it.rect[3] = p.1.max(it.rect[1] + min.1).min(1.);
+        it
+    }
+
+    /// Whether (x, y) (fractions of the page) is on it, or within `tol` points of it
+    pub fn hit(&self, x: f32, y: f32, tol: f32, page_pt: (f32, f32)) -> bool {
+        let (pw, ph) = (page_pt.0.max(1.), page_pt.1.max(1.));
+        let p = (x * pw, y * ph);
+        let near = |r: [f32; 4], t: f32| p.0 >= r[0] * pw - t && p.0 <= r[2] * pw + t && p.1 >= r[1] * ph - t && p.1 <= r[3] * ph + t;
+        if !near(self.rect, tol) {
+            return false;
+        }
+        match &self.body {
+            Body::Mark { quads, .. } => quads.iter().any(|q| near(*q, tol)),
+            Body::Ink(art) => {
+                let k = (self.rect[2] - self.rect[0]) * pw / art.w.max(1e-3);
+                art.page_strokes((self.rect[0] * pw, self.rect[1] * ph), k).iter().any(|s| mk::poly_dist(p, s) <= tol + art.width * k / 2.)
+            }
+            Body::Shape { kind, width, ends, .. } if kind.is_line() => mk::seg_dist(p, (ends[0] * pw, ends[1] * ph), (ends[2] * pw, ends[3] * ph)) <= tol + width / 2.,
+            // An empty box is grabbed by its border, so the words inside it can still be selected
+            Body::Shape { fill: false, width, .. } => {
+                let t = tol + width;
+                !(p.0 > self.rect[0] * pw + t && p.0 < self.rect[2] * pw - t && p.1 > self.rect[1] * ph + t && p.1 < self.rect[3] * ph - t)
+            }
+            _ => true,
+        }
+    }
+
+    /// A text box's rectangle made to fit its words again (top-left kept); a line's, its ends
     pub fn fit(&mut self, page_pt: (f32, f32)) {
-        if let Body::Text { text, size, .. } = &self.body {
-            let (w, h) = text_size(text, *size);
-            self.rect[2] = self.rect[0] + w / page_pt.0.max(1.);
-            self.rect[3] = self.rect[1] + h / page_pt.1.max(1.);
+        let (pw, ph) = (page_pt.0.max(1.), page_pt.1.max(1.));
+        match &self.body {
+            Body::Text { text, size, .. } => {
+                let (w, h) = text_size(text, *size);
+                self.rect[2] = self.rect[0] + w / pw;
+                self.rect[3] = self.rect[1] + h / ph;
+            }
+            Body::Shape { kind, width, ends, .. } if kind.is_line() => {
+                let pad = mk::line_pad(*kind, *width);
+                let (px, py) = (pad / pw, pad / ph);
+                self.rect = [ends[0].min(ends[2]) - px, ends[1].min(ends[3]) - py, ends[0].max(ends[2]) + px, ends[1].max(ends[3]) + py];
+            }
+            _ => {}
         }
     }
 
@@ -508,7 +665,12 @@ impl Item {
         let (w, h) = (self.rect[2] - self.rect[0], self.rect[3] - self.rect[1]);
         let x0 = (self.rect[0] + dx).clamp(-w * 0.5, 1. - w * 0.5);
         let y0 = (self.rect[1] + dy).clamp(-h * 0.5, 1. - h * 0.5);
-        Item { rect: [x0, y0, x0 + w, y0 + h], ..self.clone() }
+        let mut it = Item { rect: [x0, y0, x0 + w, y0 + h], ..self.clone() };
+        let (ddx, ddy) = (x0 - self.rect[0], y0 - self.rect[1]);
+        if let Body::Shape { ends, .. } = &mut it.body {
+            *ends = [ends[0] + ddx, ends[1] + ddy, ends[2] + ddx, ends[3] + ddy];
+        }
+        it
     }
 
     /// Scaled by `k` around its top-left corner (text: its size; signature: its box, proportions
@@ -520,13 +682,13 @@ impl Item {
                 *size = (*size * k).clamp(MIN_SIZE, MAX_SIZE);
                 it.fit(page_pt);
             }
-            Body::Sign(_) => {
+            Body::Sign(_) | Body::Ink(_) => {
                 let (w, h) = (self.rect[2] - self.rect[0], self.rect[3] - self.rect[1]);
                 let hp = h * page_pt.1;
                 let k = (k * hp).clamp(8., 600.) / hp.max(1e-3);
                 it.rect = [self.rect[0], self.rect[1], self.rect[0] + w * k, self.rect[1] + h * k];
             }
-            Body::Foreign => {}
+            _ => {}
         }
         it
     }
@@ -534,18 +696,47 @@ impl Item {
     /// As the workers draw and save it, on a page `page_pt` points in size
     pub fn stamp(&self, page_pt: (f32, f32)) -> Stamp {
         let rw = (self.rect[2] - self.rect[0]) * page_pt.0;
-        let (contents, paths, image) = match &self.body {
+        let rh = (self.rect[3] - self.rect[1]) * page_pt.1;
+        let base = Stamp { nm: self.nm.clone(), rect: self.rect, meta: self.meta(), ..Stamp::default() };
+        match &self.body {
             Body::Text { text, size, color } => {
                 let l = layout_text(text, *size);
                 // The box was fitted at this size; scale to the box should the page's size differ
                 let k = if l.w > 0. { rw / l.w } else { 1. };
                 let p = VPath { cmds: l.path, fill: Some(*color), stroke: None };
-                (text.clone(), vec![if (k - 1.).abs() > 1e-3 { scale_path(&p, k) } else { p }], None)
+                Stamp { contents: text.clone(), paths: vec![if (k - 1.).abs() > 1e-3 { scale_path(&p, k) } else { p }], ..base }
             }
-            Body::Sign(art) => ("Signature".to_string(), art.scaled_paths(rw / art.w.max(1e-3)), art.image.clone()),
-            Body::Foreign => (String::new(), Vec::new(), None),
-        };
-        Stamp { nm: self.nm.clone(), rect: self.rect, contents, meta: self.meta(), paths, image }
+            Body::Sign(art) => Stamp { contents: "Signature".into(), paths: art.scaled_paths(rw / art.w.max(1e-3)), image: art.image.clone(), ..base },
+            Body::Mark { kind, color, quads, text } => Stamp {
+                contents: text.clone(),
+                paths: mk::mark_paths(*kind, *color, quads, self.rect, page_pt),
+                sub: match kind {
+                    MarkKind::Highlight => Sub::Highlight,
+                    MarkKind::Underline => Sub::Underline,
+                    MarkKind::Strike => Sub::StrikeOut,
+                },
+                quads: quads.clone(),
+                color: if *kind == MarkKind::Highlight { mk::highlight_color(*color) } else { *color | 0xFF },
+                ..base
+            },
+            Body::Ink(art) => {
+                let k = rw / art.w.max(1e-3);
+                let (paths, ink) = art.look(k);
+                Stamp { paths, sub: Sub::Ink, ink, color: art.color | 0xFF, width: art.width * k, ..base }
+            }
+            Body::Shape { kind, color, width, fill, ends } => {
+                let pt = |x: f32, y: f32| ((x - self.rect[0]) * page_pt.0, (y - self.rect[1]) * page_pt.1);
+                let (paths, ink) = mk::shape_look(*kind, *color, *width, *fill, rw, rh, [pt(ends[0], ends[1]), pt(ends[2], ends[3])]);
+                let sub = match kind {
+                    ShapeKind::Rect => Sub::Square,
+                    ShapeKind::Oval => Sub::Circle,
+                    ShapeKind::Line | ShapeKind::Arrow => Sub::Ink,
+                };
+                Stamp { paths, sub, ink, color: *color | 0xFF, fill: fill.then(|| mk::tint(*color)), width: *width, ..base }
+            }
+            Body::Note { text, color } => Stamp { contents: text.clone(), paths: mk::note_look(*color, rw.min(rh)), sub: Sub::Note, color: *color | 0xFF, ..base },
+            Body::Theirs(_) | Body::Foreign => base,
+        }
     }
 
     /// Folio's description of the edit, kept in the annotation (`/FolioEdit`) to edit it later
@@ -553,15 +744,51 @@ impl Item {
         match &self.body {
             Body::Text { text, size, color } => json!({"v": META_V, "kind": "text", "text": text, "size": size, "color": hex(*color)}).to_string(),
             Body::Sign(art) => art_json(art).to_string(),
-            Body::Foreign => String::new(),
+            Body::Mark { kind, color, quads, text } => {
+                let quads: Vec<Vec<f64>> = quads.iter().map(|q| q.iter().map(|v| round5(*v)).collect()).collect();
+                json!({"v": META_V, "kind": "mark", "mark": kind.name(), "color": hex(*color), "quads": quads, "text": text}).to_string()
+            }
+            Body::Ink(a) => {
+                let strokes: Vec<String> = a.strokes.iter().map(|s| points_data(s)).collect();
+                json!({"v": META_V, "kind": "ink", "w": round2(a.w), "h": round2(a.h), "color": hex(a.color), "sw": round2(a.width), "strokes": strokes}).to_string()
+            }
+            Body::Shape { kind, color, width, fill, ends } => {
+                let ends: Vec<f64> = ends.iter().map(|v| round5(*v)).collect();
+                json!({"v": META_V, "kind": "shape", "shape": kind.name(), "color": hex(*color), "sw": round2(*width), "fill": fill, "ends": ends}).to_string()
+            }
+            Body::Note { text, color } => json!({"v": META_V, "kind": "note", "text": text, "color": hex(*color)}).to_string(),
+            Body::Theirs(_) | Body::Foreign => String::new(),
         }
     }
 
-    /// An edit read back from a file
+    /// An edit read back from a file (or another app's annotation)
     pub fn lifted(page: u32, l: Lifted) -> Item {
+        if let Some(t) = l.theirs {
+            return Item { nm: theirs_nm(page, &t.key), page, rect: l.rect, body: Body::Theirs(t) };
+        }
         let body = parse_meta(&l.meta, l.image).unwrap_or(Body::Foreign);
         Item { nm: l.nm, page, rect: l.rect, body }
     }
+}
+
+/// The name another app's annotation goes by here (never written anywhere)
+fn theirs_nm(page: u32, k: &AnnotKey) -> String {
+    format!("theirs-{page}-{}", k.index)
+}
+
+fn round5(v: f32) -> f64 {
+    (f64::from(v) * 1e5).round() / 1e5
+}
+
+/// Points as compact text: "x y x y …", to 0.01
+fn points_data(pts: &[(f32, f32)]) -> String {
+    let cmds: Vec<PathCmd> = pts.iter().map(|&(x, y)| PathCmd::Line(x, y)).collect();
+    path_data(&cmds).replace('L', "").trim().to_string()
+}
+
+fn parse_points(d: &str) -> Option<Vec<(f32, f32)>> {
+    let v: Vec<f32> = d.split_whitespace().map(|t| t.parse::<f32>().ok().filter(|v| v.is_finite())).collect::<Option<_>>()?;
+    v.len().is_multiple_of(2).then(|| v.chunks(2).map(|c| (c[0], c[1])).collect())
 }
 
 fn round2(v: f32) -> f64 {
@@ -644,8 +871,33 @@ fn parse_meta(meta: &str, image: Option<Rgba>) -> Option<Body> {
             color: color(&v["color"])?,
         }),
         "sign" => parse_art(&v, image),
+        "mark" => {
+            let quads: Vec<[f32; 4]> = v["quads"].as_array()?.iter().map(frac4).collect::<Option<_>>()?;
+            (!quads.is_empty()).then_some(())?;
+            Some(Body::Mark { kind: MarkKind::parse(v["mark"].as_str()?)?, color: color(&v["color"])?, quads, text: v["text"].as_str().unwrap_or("").to_string() })
+        }
+        "ink" => {
+            let strokes: Vec<Vec<(f32, f32)>> = v["strokes"].as_array()?.iter().map(|s| parse_points(s.as_str()?)).collect::<Option<_>>()?;
+            let (w, h) = (v["w"].as_f64()? as f32, v["h"].as_f64()? as f32);
+            let width = v["sw"].as_f64()? as f32;
+            (w > 0. && h > 0. && width > 0.).then_some(Body::Ink(InkArt { w, h, strokes, color: color(&v["color"])?, width }))
+        }
+        "shape" => {
+            let width = v["sw"].as_f64()? as f32;
+            (width > 0.).then_some(())?;
+            let kind = ShapeKind::parse(v["shape"].as_str()?)?;
+            Some(Body::Shape { kind, color: color(&v["color"])?, width, fill: v["fill"].as_bool().unwrap_or(false) && !kind.is_line(), ends: frac4(&v["ends"])? })
+        }
+        "note" => Some(Body::Note { text: v["text"].as_str()?.to_string(), color: color(&v["color"])? }),
         _ => None,
     }
+}
+
+/// Four finite numbers
+fn frac4(v: &Value) -> Option<[f32; 4]> {
+    let a = v.as_array().filter(|a| a.len() == 4)?;
+    let n = |i: usize| a[i].as_f64().map(|x| x as f32).filter(|x| x.is_finite());
+    Some([n(0)?, n(1)?, n(2)?, n(3)?])
 }
 
 /// Path commands as compact text: "M x y L x y C x y x y x y Z", numbers to 0.01
@@ -723,6 +975,8 @@ pub struct Edits {
     pages: BTreeMap<u32, Vec<Item>>,
     /// Pages whose own Folio edits (in the file) have been read
     lifted: HashSet<u32>,
+    /// Other apps' annotations each page has in the file (the reader may take them off)
+    theirs: HashMap<u32, Vec<(String, AnnotKey)>>,
     /// Pages the workers draw from here (their file's edits hidden): every page ever changed
     touched: BTreeSet<u32>,
     undo: Vec<Step>,
@@ -742,6 +996,8 @@ impl Edits {
     /// The file's own edits on a page, read back (the first answer counts)
     pub fn set_lifted(&mut self, page: u32, items: Vec<Item>) {
         if self.lifted.insert(page) {
+            let theirs = items.iter().filter_map(|i| if let Body::Theirs(t) = &i.body { Some((i.nm.clone(), t.key)) } else { None }).collect();
+            self.theirs.insert(page, theirs);
             self.pages.insert(page, items);
         }
     }
@@ -842,9 +1098,18 @@ impl Edits {
         Some(page)
     }
 
-    /// What the workers draw on a page `page_pt` points in size
-    pub fn stamps(&self, page: u32, page_pt: (f32, f32)) -> Vec<Stamp> {
-        self.items(page).iter().map(|i| i.stamp(page_pt)).collect()
+    /// What the workers draw on a page `page_pt` points in size: Folio's edits, and the other
+    /// apps' annotations the reader took off
+    pub fn marks(&self, page: u32, page_pt: (f32, f32)) -> PageMarks {
+        self.marks_except(page, page_pt, None)
+    }
+
+    /// The same, leaving out the item named `except` (the app draws it while it's moved)
+    pub fn marks_except(&self, page: u32, page_pt: (f32, f32), except: Option<&str>) -> PageMarks {
+        let items = self.items(page);
+        let stamps = items.iter().filter(|i| !matches!(i.body, Body::Theirs(_)) && Some(i.nm.as_str()) != except).map(|i| i.stamp(page_pt)).collect();
+        let drop = self.theirs.get(&page).map_or(Vec::new(), |t| t.iter().filter(|(nm, _)| !items.iter().any(|i| &i.nm == nm)).map(|(_, k)| *k).collect());
+        PageMarks { stamps, drop }
     }
 
     fn find(&self, nm: &str) -> Option<(usize, &Item)> {
@@ -1003,12 +1268,12 @@ mod tests {
     #[test]
     fn descriptions_round_trip() {
         let t = Item::text(2, (0.1, 0.2), "Paid in full\n— D.", 14., COLORS[2], LETTER);
-        let back = Item::lifted(2, Lifted { nm: t.nm.clone(), rect: t.rect, meta: t.meta(), image: None });
+        let back = Item::lifted(2, Lifted { nm: t.nm.clone(), rect: t.rect, meta: t.meta(), image: None, theirs: None });
         assert_eq!(back, t);
 
         let art = Art::typed("Ada", SIGN_COLORS[1]).unwrap();
         let s = Item::sign(0, (0.5, 0.5), art, SIGN_HEIGHT, LETTER);
-        let back = Item::lifted(0, Lifted { nm: s.nm.clone(), rect: s.rect, meta: s.meta(), image: None });
+        let back = Item::lifted(0, Lifted { nm: s.nm.clone(), rect: s.rect, meta: s.meta(), image: None, theirs: None });
         let (Body::Sign(a), Body::Sign(b)) = (&back.body, &s.body) else { panic!() };
         assert!((a.w - b.w).abs() < 0.01 && a.paths.len() == b.paths.len());
         assert_eq!(a.paths[0].fill, b.paths[0].fill);
@@ -1017,12 +1282,12 @@ mod tests {
         let img = Rgba { w: 2, h: 1, px: Arc::new(vec![0, 0, 0, 255, 0, 0, 0, 0]) };
         let s = Item::sign(0, (0.5, 0.5), Art { w: 20., h: 10., paths: vec![], image: Some(img.clone()) }, 10., LETTER);
         let meta = s.meta();
-        assert!(matches!(Item::lifted(0, Lifted { nm: s.nm.clone(), rect: s.rect, meta: meta.clone(), image: Some(img) }).body, Body::Sign(Art { image: Some(_), .. })));
+        assert!(matches!(Item::lifted(0, Lifted { nm: s.nm.clone(), rect: s.rect, meta: meta.clone(), image: Some(img), theirs: None }).body, Body::Sign(Art { image: Some(_), .. })));
         // Its image missing, or a later version's, or not Folio's at all: kept as foreign
-        assert_eq!(Item::lifted(0, Lifted { nm: s.nm.clone(), rect: s.rect, meta, image: None }).body, Body::Foreign);
+        assert_eq!(Item::lifted(0, Lifted { nm: s.nm.clone(), rect: s.rect, meta, image: None, theirs: None }).body, Body::Foreign);
         let later = r#"{"v":9,"kind":"text","text":"x","size":10,"color":"000000ff"}"#;
-        assert_eq!(Item::lifted(0, Lifted { nm: "folio-1".into(), rect: [0.; 4], meta: later.into(), image: None }).body, Body::Foreign);
-        assert_eq!(Item::lifted(0, Lifted { nm: "folio-1".into(), rect: [0.; 4], meta: "nonsense".into(), image: None }).body, Body::Foreign);
+        assert_eq!(Item::lifted(0, Lifted { nm: "folio-1".into(), rect: [0.; 4], meta: later.into(), image: None, theirs: None }).body, Body::Foreign);
+        assert_eq!(Item::lifted(0, Lifted { nm: "folio-1".into(), rect: [0.; 4], meta: "nonsense".into(), image: None, theirs: None }).body, Body::Foreign);
     }
 
     #[test]
@@ -1211,5 +1476,124 @@ mod tests {
         let (a, b) = (new_nm(), new_nm());
         assert!(a.starts_with(NM_PREFIX) && a.len() == NM_PREFIX.len() + 16);
         assert_ne!(a, b);
+    }
+
+    fn lift_back(it: &Item) -> Item {
+        Item::lifted(it.page, Lifted { nm: it.nm.clone(), rect: it.rect, meta: it.meta(), image: None, theirs: None })
+    }
+
+    #[test]
+    fn m2_kinds_round_trip_their_descriptions() {
+        let quads = vec![[0.1, 0.1, 0.5, 0.12], [0.1, 0.12, 0.3, 0.14]];
+        let m = Item::mark(1, MarkKind::Underline, mk::MARK_COLORS[4], quads.clone(), "two lines\nof words").unwrap();
+        assert_eq!(m.rect, [0.1, 0.1, 0.5, 0.14]);
+        assert_eq!(lift_back(&m), m);
+        let ink = Item::ink(0, &[vec![(100., 100.), (140., 130.), (180., 90.)]], COLORS[1], 2., LETTER).unwrap();
+        let back = lift_back(&ink);
+        let (Body::Ink(a), Body::Ink(b)) = (&back.body, &ink.body) else { panic!() };
+        assert!((a.w - b.w).abs() < 0.01 && a.strokes.len() == 1 && a.strokes[0].len() == 3 && a.color == b.color);
+        for kind in ShapeKind::ALL {
+            let s = Item::shape(2, kind, (0.2, 0.3), (0.6, 0.5), COLORS[2], 4., true, LETTER);
+            let back = lift_back(&s);
+            let (Body::Shape { ends: e1, fill: f1, .. }, Body::Shape { ends: e2, fill: f2, .. }) = (&back.body, &s.body) else { panic!() };
+            assert!(e1.iter().zip(e2).all(|(a, b)| (a - b).abs() < 1e-4) && f1 == f2);
+            assert_eq!(*f1, !kind.is_line(), "only boxes are filled");
+        }
+        let n = Item::note(0, (0.98, 0.5), "Check — this", mk::NOTE_COLORS[0], LETTER);
+        assert!(n.rect[2] <= 1. + 1e-6, "kept on the page");
+        assert_eq!(lift_back(&n), n);
+        // Damaged descriptions are foreign, never half read
+        for bad in [r#"{"v":1,"kind":"mark","mark":"wiggle","color":"ff0000ff","quads":[[0,0,1,1]]}"#, r#"{"v":1,"kind":"mark","mark":"strike","color":"ff0000ff","quads":[]}"#, r#"{"v":1,"kind":"ink","w":10,"h":10,"color":"ff0000ff","sw":1,"strokes":["1 2 3"]}"#, r#"{"v":1,"kind":"shape","shape":"line","color":"ff0000ff","sw":2,"ends":[0,0,1]}"#] {
+            assert_eq!(Item::lifted(0, Lifted { nm: "folio-9".into(), rect: [0.; 4], meta: bad.into(), image: None, theirs: None }).body, Body::Foreign, "{bad}");
+        }
+    }
+
+    #[test]
+    fn m2_stamps_are_their_kinds() {
+        let m = Item::mark(0, MarkKind::Highlight, mk::MARK_COLORS[0], vec![[0.1, 0.1, 0.5, 0.12]], "words").unwrap();
+        let s = m.stamp(LETTER);
+        assert_eq!((s.sub, s.color, s.contents.as_str(), s.quads.len()), (Sub::Highlight, 0xFFCC_0066, "words", 1));
+        let ink = Item::ink(0, &[vec![(100., 100.), (140., 130.)]], COLORS[1], 2., LETTER).unwrap();
+        let s = ink.stamp(LETTER);
+        assert_eq!((s.sub, s.ink.len()), (Sub::Ink, 1));
+        assert!((s.width - 2.).abs() < 1e-4);
+        let r = Item::shape(0, ShapeKind::Rect, (0.1, 0.1), (0.3, 0.2), COLORS[0], 2., true, LETTER).stamp(LETTER);
+        assert_eq!((r.sub, r.fill.is_some()), (Sub::Square, true));
+        assert_eq!(Item::shape(0, ShapeKind::Oval, (0.1, 0.1), (0.3, 0.2), COLORS[0], 2., false, LETTER).stamp(LETTER).sub, Sub::Circle);
+        let a = Item::shape(0, ShapeKind::Arrow, (0.1, 0.1), (0.3, 0.2), COLORS[0], 2., false, LETTER).stamp(LETTER);
+        assert_eq!((a.sub, a.ink.len()), (Sub::Ink, 2), "a line is ink: the line, then its head");
+        let n = Item::note(0, (0.5, 0.5), "hi", mk::NOTE_COLORS[1], LETTER).stamp(LETTER);
+        assert_eq!((n.sub, n.contents.as_str()), (Sub::Note, "hi"));
+    }
+
+    #[test]
+    fn lines_follow_their_ends_and_boxes_their_corner() {
+        let l = Item::shape(0, ShapeKind::Arrow, (0.1, 0.1), (0.3, 0.2), COLORS[0], 2., false, LETTER);
+        assert!(l.rect[0] < 0.1 && l.rect[2] > 0.3, "room for the head and width");
+        assert_eq!(l.handles(), Handles::Ends);
+        let m = l.with_end(1, (0.5, 0.6), LETTER);
+        assert_eq!(m.ends().unwrap()[1], (0.5, 0.6));
+        assert!(m.rect[3] > 0.6);
+        let moved = m.moved(0.1, 0.);
+        assert!((moved.ends().unwrap()[0].0 - 0.2).abs() < 1e-5, "its ends move with it");
+        let r = Item::shape(0, ShapeKind::Rect, (0.1, 0.1), (0.3, 0.2), COLORS[0], 2., false, LETTER);
+        assert_eq!(r.handles(), Handles::Corner);
+        let st = r.stretched((0.4, 0.15), LETTER);
+        assert_eq!(st.rect, [0.1, 0.1, 0.4, 0.15]);
+        assert!(r.stretched((0., 0.), LETTER).rect[2] > 0.1, "never inside out");
+        assert!(Item::mark(0, MarkKind::Strike, 0, vec![[0., 0., 1., 1.]], "").unwrap().is_fixed());
+    }
+
+    #[test]
+    fn hits_are_on_what_is_drawn() {
+        let tol = 4.;
+        // A diagonal line: on it, not off in its box's empty corner
+        let l = Item::shape(0, ShapeKind::Line, (0.1, 0.1), (0.5, 0.5), COLORS[0], 2., false, LETTER);
+        assert!(l.hit(0.3, 0.3, tol, LETTER) && !l.hit(0.45, 0.15, tol, LETTER));
+        // An empty box by its border; a filled one anywhere
+        let r = Item::shape(0, ShapeKind::Rect, (0.1, 0.1), (0.5, 0.5), COLORS[0], 2., false, LETTER);
+        assert!(r.hit(0.1, 0.3, tol, LETTER) && !r.hit(0.3, 0.3, tol, LETTER));
+        let f = Item::shape(0, ShapeKind::Rect, (0.1, 0.1), (0.5, 0.5), COLORS[0], 2., true, LETTER);
+        assert!(f.hit(0.3, 0.3, tol, LETTER));
+        // Marks on their lines, not between a short last line's end and the box's edge
+        let m = Item::mark(0, MarkKind::Highlight, 0, vec![[0.1, 0.1, 0.5, 0.12], [0.1, 0.12, 0.2, 0.14]], "").unwrap();
+        assert!(m.hit(0.4, 0.11, tol, LETTER) && !m.hit(0.4, 0.135, tol, LETTER));
+        let ink = Item::ink(0, &[vec![(100., 100.), (300., 100.)]], COLORS[1], 2., LETTER).unwrap();
+        assert!(ink.hit(200. / 612., 101. / 792., tol, LETTER) && !ink.hit(200. / 612., 140. / 792., tol, LETTER));
+    }
+
+    #[test]
+    fn strokes_drawn_one_after_another_make_one_ink() {
+        let a = Item::ink(0, &[vec![(100., 100.), (140., 130.)]], COLORS[1], 2., LETTER).unwrap();
+        let b = a.with_stroke(&[(200., 200.), (220., 260.)], LETTER).unwrap();
+        assert_eq!(b.nm, a.nm);
+        let Body::Ink(art) = &b.body else { panic!() };
+        assert_eq!(art.strokes.len(), 2);
+        assert!(b.rect[3] * 792. > 260. && b.rect[0] * 612. < 100.);
+        // Scaled up first, then drawn on: the first stroke stays where it's shown
+        let big = a.scaled(2., LETTER);
+        let c = big.with_stroke(&[(400., 400.)], LETTER).unwrap();
+        let Body::Ink(art) = &c.body else { panic!() };
+        assert!((art.width - 4.).abs() < 1e-3, "drawn as thick as it's shown");
+        assert!((c.rect[0] - big.rect[0]).abs() < 1e-4 && (c.rect[1] - big.rect[1]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn other_apps_annotations_are_dropped_by_taking_them_off() {
+        let key = AnnotKey { index: 4, subtype: 9, rect: [1., 2., 3., 4.] };
+        let theirs = Item::lifted(2, Lifted { nm: String::new(), rect: [0.1, 0.1, 0.2, 0.2], meta: String::new(), image: None, theirs: Some(Theirs { key, contents: "x".into() }) });
+        assert_eq!(theirs.nm, "theirs-2-4");
+        assert!(theirs.is_fixed());
+        let mut e = Edits::default();
+        e.set_lifted(2, vec![theirs.clone(), text(2, "mine")]);
+        assert!(e.editable(2));
+        let m = e.marks(2, LETTER);
+        assert_eq!((m.stamps.len(), m.drop.len()), (1, 0), "theirs is never a stamp");
+        e.remove(&theirs.nm);
+        assert_eq!(e.marks(2, LETTER).drop, vec![key]);
+        assert!(e.dirty() && e.is_touched(2));
+        e.undo();
+        assert!(e.marks(2, LETTER).drop.is_empty() && !e.dirty());
+        assert_eq!(e.marks_except(2, LETTER, Some(&e.items(2)[1].nm.clone())).stamps.len(), 0);
     }
 }

@@ -2,7 +2,7 @@
 //! document open, how many requests each has in flight, and keeping them alive (a worker that
 //! dies is replaced and reopens the document; one that hangs is killed by the watchdog).
 
-use folio_engine::markup::Stamp;
+use folio_engine::markup::PageMarks;
 use folio_engine::{DocId, Event, Pool, PoolConfig, ReqId, RenderSpec, Sink, ToWorker};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ pub struct Engine {
     deaths: VecDeque<Instant>,
     pub respawns: u32,
     /// The reader's edits every worker draws, by page (sent again to a worker that replaces one)
-    markup: BTreeMap<u32, Vec<Stamp>>,
+    markup: BTreeMap<u32, PageMarks>,
     next_save: u64,
 }
 
@@ -232,18 +232,18 @@ impl Engine {
         self.respawns += 1;
         if let Some((doc, path)) = self.doc.clone() {
             pool.send(worker, &ToWorker::Open { doc, path });
-            for (&page, stamps) in &self.markup {
-                pool.send(worker, &ToWorker::Markup { doc, page, stamps: Some(stamps.clone()) });
+            for (&page, marks) in &self.markup {
+                pool.send(worker, &ToWorker::Markup { doc, page, marks: Some(marks.clone()) });
             }
         }
     }
 
     /// Every worker draws `stamps` on `page` in place of the file's own edits there (renders
     /// sent after this show them)
-    pub fn set_markup(&mut self, page: u32, stamps: Vec<Stamp>) {
+    pub fn set_markup(&mut self, page: u32, marks: PageMarks) {
         let Some((doc, _)) = self.doc.clone() else { return };
-        self.broadcast(&ToWorker::Markup { doc, page, stamps: Some(stamps.clone()) });
-        self.markup.insert(page, stamps);
+        self.broadcast(&ToWorker::Markup { doc, page, marks: Some(marks.clone()) });
+        self.markup.insert(page, marks);
     }
 
     /// Ask for the Folio edits the file has on `page` (answered by `Event::Lifted`)
@@ -255,7 +255,7 @@ impl Engine {
 
     /// Write `src` with `pages`' edits to `out` (answered by `Event::Saved` with the id): the
     /// id, and the worker doing it
-    pub fn save(&mut self, src: PathBuf, out: PathBuf, pages: Vec<(u32, Vec<Stamp>)>) -> Option<(u64, usize)> {
+    pub fn save(&mut self, src: PathBuf, out: PathBuf, pages: Vec<(u32, PageMarks)>) -> Option<(u64, usize)> {
         let w = self.any_open_worker().or_else(|| (0..self.workers.len()).find(|&i| self.workers[i].ready))?;
         let id = self.next_save;
         self.next_save += 1;

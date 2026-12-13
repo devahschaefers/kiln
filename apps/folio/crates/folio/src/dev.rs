@@ -87,13 +87,22 @@
 //! - `paged[:off]`          one page at a time (or the continuous column); `spread:single|two|cover`;
 //!   `rotate[:left]` a quarter turn; `turn[:<n>]` n pages (or spreads) on; `present` presentation
 //!   on or off; `viewmenu` open the View menu
-//! - Marking up (docs/EDITING.md): `markup` the toggle (as ⇧⌘A); `tool:select|text|sign`;
+//! - Marking up (docs/EDITING.md): `markup` the toggle (as ⇧⌘A); `tool:select|text|sign|
+//!   highlight|underline|strike|pen|rect|oval|line|arrow|note` (as the strip or the tool's key);
 //!   `mclick:<page>:<fx>:<fy>` a click on the pages with Markup on, at that fraction of the
 //!   page (page from 1); `mdrag:<page>:<fx0>:<fy0>:<fx1>:<fy1>` a drag there;
 //!   `textbox:<page>:<fx>:<fy>:<text>` a text box typed there (`|` is a new line);
 //!   `mtype:<text>` the box being typed in holds that; `endtext`; `mselect:<page>:<i>` select
 //!   the page's ith edit; `style:<size>[:<colour index>]` the popover's choices; `undo`, `redo`,
-//!   `delete`; `liftwait` wait for the file's own edits on the pages in view
+//!   `delete`; `liftwait` wait for the file's own edits on the pages in view. With Markup on,
+//!   `seltext` goes through Markup's press first (so a mark tool marks the words dragged across)
+//! - Markup's M2 tools: `mark:highlight|underline|strike` the selection's mark bar's buttons;
+//!   `ink:<page>:<fx>:<fy>:<fx>:<fy>…` a pen stroke through those points (the Pen chosen);
+//!   shapes are `tool:rect` then `mdrag`; `note:<page>:<fx>:<fy>:<text>` a note placed there
+//!   and typed in; `notetype:<text>` the open note holds that; `endnote` close it;
+//!   `restyle:color:<i>|width:<pt>|fill|kind:<mark>` the selected item's popover (colour i of
+//!   its palette: marks' and notes' five, else the pen's); `stripmenu:mark|draw|none` the
+//!   Highlight or Draw group's button (its menu)
 //! - Signatures: `signsheet[:draw|type|image]` New Signature…; `sigtyped:<name>`,
 //!   `sigdrawn`, `sigimage:<file>` make one (as the sheet's Add Signature: kept and armed);
 //!   `sigstrokes` / `signame:<name>` / `sigload:<file>` fill the sheet in without adding it;
@@ -486,11 +495,15 @@ impl FolioApp {
                         let from = parts.next().unwrap_or("").to_string();
                         let to = parts.next().map(str::to_string);
                         if wait_text(&this, cx, page).await {
-                            this.update(cx, |this, cx| {
+                            this.update_in(cx, |this, window, cx| {
                                 let a = text_point(this, page, &from, false);
                                 let b = text_point(this, page, to.as_deref().unwrap_or(&from), true);
                                 match (a, b) {
                                     (Some(a), Some(b)) => {
+                                        if this.markup_press(a.0, a.1, window, cx) {
+                                            this.markup_release(window, cx);
+                                            return;
+                                        }
                                         this.text_press(a.0, a.1, 1, false, cx);
                                         this.text_drag((a.0 + b.0) / 2., (a.1 + b.1) / 2., cx);
                                         this.text_drag(b.0, b.1, cx);
@@ -944,12 +957,65 @@ impl FolioApp {
                     "fields" => this.update(cx, |this, cx| bench_line(this.fields_line(cx))),
                     "markup" => this.update_in(cx, |this, window, cx| this.toggle_markup(window, cx)),
                     "tool" => this.update(cx, |this, cx| {
-                        this.markup.tool = match arg {
-                            "text" => crate::markup::Tool::Text,
-                            "sign" => crate::markup::Tool::Sign,
-                            _ => crate::markup::Tool::Select,
+                        use crate::marking::DrawKind;
+                        use crate::markup::Tool;
+                        use folio_core::marks::{MarkKind, ShapeKind};
+                        let tool = match arg {
+                            "text" => Tool::Text,
+                            "sign" => Tool::Sign,
+                            "highlight" => Tool::Mark(MarkKind::Highlight),
+                            "underline" => Tool::Mark(MarkKind::Underline),
+                            "strike" => Tool::Mark(MarkKind::Strike),
+                            "pen" => Tool::Draw(DrawKind::Pen),
+                            "rect" => Tool::Draw(DrawKind::Shape(ShapeKind::Rect)),
+                            "oval" => Tool::Draw(DrawKind::Shape(ShapeKind::Oval)),
+                            "line" => Tool::Draw(DrawKind::Shape(ShapeKind::Line)),
+                            "arrow" => Tool::Draw(DrawKind::Shape(ShapeKind::Arrow)),
+                            "note" => Tool::Note,
+                            _ => Tool::Select,
                         };
-                        cx.notify();
+                        this.markup.menu = None;
+                        this.set_tool(tool, cx);
+                    }),
+                    "mark" => this.update(cx, |this, cx| {
+                        if let Some(k) = folio_core::marks::MarkKind::parse(arg) {
+                            this.mark_selection(k, None, cx);
+                        }
+                    }),
+                    "ink" => {
+                        let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
+                        this.update_in(cx, |this, window, cx| {
+                            let page = n[0] as usize - 1;
+                            let pts: Vec<(f64, f64)> = n[1..].chunks(2).filter(|c| c.len() == 2).map(|c| (c[0], c[1])).collect();
+                            this.markup.menu = None;
+                            this.set_tool(crate::markup::Tool::Draw(crate::marking::DrawKind::Pen), cx);
+                            this.dev_stroke(page, &pts, window, cx);
+                        })
+                    }
+                    "note" => {
+                        let mut parts = arg.splitn(4, ':');
+                        let page: usize = parts.next().and_then(|p| p.parse().ok()).unwrap_or(1);
+                        let fx: f64 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0.2);
+                        let fy: f64 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0.2);
+                        let text = parts.next().unwrap_or("").replace('|', "\n");
+                        this.update_in(cx, |this, window, cx| {
+                            this.markup.menu = None;
+                            this.set_tool(crate::markup::Tool::Note, cx);
+                            this.dev_markup_click(page - 1, fx, fy, window, cx);
+                            this.dev_note_type(&text, window, cx);
+                            this.end_note(window, cx);
+                        })
+                    }
+                    "notetype" => this.update_in(cx, |this, window, cx| this.dev_note_type(&arg.replace('|', "\n"), window, cx)),
+                    "endnote" => this.update_in(cx, |this, window, cx| this.end_note(window, cx)),
+                    "restyle" => this.update(cx, |this, cx| this.dev_restyle(arg, cx)),
+                    "stripmenu" => this.update(cx, |this, cx| match arg {
+                        "mark" => this.mark_button(cx),
+                        "draw" => this.draw_button(cx),
+                        _ => {
+                            this.markup.menu = None;
+                            cx.notify();
+                        }
                     }),
                     "mclick" | "place" => {
                         let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();

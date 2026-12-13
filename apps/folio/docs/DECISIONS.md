@@ -1449,3 +1449,29 @@ where M1 differs from the plan).
   `a_save_keeps_the_files_attributes_and_mode_but_not_its_time`, `hard_links_are_asked_about`,
   `only_folios_own_stale_leftovers_are_swept`) and `sign::tests`. The macOS code is
   type-checked for aarch64-apple-darwin only; it has never run.
+
+## Marking up (M2): marks on words, the pen and shapes, notes
+
+Design and as-built details: `docs/EDITING.md` ("As built (M2)").
+- **Three grouped buttons, not eight.** Highlight ▾, Draw ▾, Note; the kinds, colours and widths
+  are in each group's menu and in the selected item's popover. The strip stays one short row.
+- **Real annotation types**, not stamps, for everything M2 adds (Highlight, Underline,
+  StrikeOut, Ink, Square, Circle, Text): other readers list them as the reader's highlights and
+  notes. Folio writes their appearances itself (pdfium's `GenerateAnnotAP` isn't public), so
+  they look the same everywhere. `/FolioEdit` keeps what Folio needs to edit them again.
+- **Lines and arrows are Ink**: pdfium 8179 can't create `/Line` annotations.
+- **No `/Popup` for notes**: pdfium can't link one; readers make their own from `/Contents`.
+- **Highlights blend Normal at 40 %**, not Multiply: pdfium's appearance `/GS` has no blend
+  mode setting. Dark text under them stays dark enough to read in day and night.
+- **Fills are an opaque tint** (30 % of the colour on white), so a filled shape reads the same
+  in every reader, whatever its blending support.
+- **Other apps' annotations can only be deleted.** Changing them would mean rewriting
+  appearances Folio didn't author; deleting is what's most needed (a stray highlight), and a
+  save that doesn't delete them leaves them as they were. Their key (index, subtype, rect) is
+  checked again before deleting, and the save's verify counts every annotation on the page.
+- **A press on a mark still selects text**: marks belong to their words, so they don't move,
+  and the words stay selectable and copyable through them.
+- **A mark across pages is one item per page** (one undo step per page), as each page's
+  annotations are its own.
+- **Tool keys only with Markup on** (V T H U S P R O L A N, in a `FolioMarkup` key context):
+  reading keeps every letter free, and fields always get their keys.

@@ -107,6 +107,8 @@ impl FolioApp {
             self.selection_settled(cx);
             cx.notify();
         }
+        // A mark tool's drag: the words go marked
+        self.markup_marked(cx);
     }
 
     /// While a drag is near or past the top or bottom of the canvas, scroll towards it (each

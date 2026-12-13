@@ -262,3 +262,85 @@ Where the build differs from the plan above, and what's left:
   Dock's Quit and a logout asking about unsaved edits (the macOS code is type-checked for
   aarch64-apple-darwin but has never run); Finder tags, comments, the hidden extension, the
   creation date and an ACL kept after a save.
+
+## As built (M2)
+
+Marks on words, the pen and shapes, notes, and other apps' annotations. Where the build differs
+from §8's plan:
+- **The strip** grows by three grouped buttons between Signature and Undo: **Highlight ▾**
+  (its icon is the last mark kind used), **Draw ▾** (the last of pen, rectangle, oval, line,
+  arrow) and **Note**. The first press on a group picks its tool and opens its menu under the
+  strip: Highlight's has the three kinds and five colours (each kind remembers its own:
+  yellow, red, red to start); Draw's has the five tools, five ink colours, three widths (1, 2,
+  4 pt) and Fill (for rectangles and ovals). A second press closes the menu. A pill names what
+  the tool does ("Drag across the words to mark", "Draw on the page", "Click where the note
+  goes"). Choices are remembered while Folio runs (a new document keeps them).
+- **Marks on words, two ways.** Select words with Markup on (Select tool) and a small bar
+  under them offers Highlight, Underline, Strike Through (each in its last colour); the new
+  mark is selected, so its popover offers the colours and the other kinds. Or pick a mark tool
+  and drag across the words: they're marked when the button comes up. The Highlight button
+  with words selected marks them at once. The H/U/S keys with words selected mark them too.
+  While the bar shows, the Ask pill doesn't (Ask is still ⌘↩ and the context menu).
+  - The quads are each line's own box (`PageText::line_boxes`: `rects` without the gap
+    filling between lines), so an underline sits under each line and a multi-line highlight
+    has gaps like Preview's. A mark spanning pages is one item per page (one undo step each).
+  - Written as real **Highlight / Underline / StrikeOut** annotations with `/QuadPoints`
+    (TL, TR, BL, BR as the reader sees the line), `/C`, `/Contents` (the words) and an
+    appearance stream Folio writes (`FPDFAnnot_SetAP`): a highlight is the box filled at 40 %
+    (`/CA 0.4`; pdfium's `/GS` is Normal blend, not Multiply, so dark text under it stays
+    readable rather than darkened), an underline a band at 86 % of the line's height, a strike
+    at 56 %, 7 % of the line thick. pdfium's own `GenerateAnnotAP` wasn't used: it isn't in
+    the public API.
+  - Marks don't move or resize (they belong to their words); a press on one selects it and
+    still starts a text selection, so the words under a highlight can be selected and copied.
+- **The pen** draws a stroke (Catmull–Rom smoothed, as signatures); strokes begun within
+  1.5 s of the last, on the same page, join the same ink (a word written, a letter and its
+  dot), as one undo step each. An **Ink** annotation with `/InkList` (the smoothed points) and
+  our appearance. Resized by its corner, proportions kept; its width scales with it.
+- **Shapes** are dragged out (a click makes one 96 × 64 pt, or a 96 pt line); the tool then
+  goes back to Select with the shape selected. Rectangles and ovals are **Square / Circle**
+  (`/IC` when filled: the colour at 30 % on white, opaque, so it reads as a tint and stays
+  readable in night mode); rectangles and ovals stretch by their corner. **Lines and arrows are
+  Ink annotations**: pdfium can't create a Line annotation (`FPDFPage_CreateAnnot` refuses
+  `/Line`), and an Ink with one stroke (plus the head's two strokes) shows and prints the same
+  everywhere. A line has a handle at each end. Folio's `/FolioEdit` keeps the ends, so it
+  reopens as a line.
+- **Notes**: the Note tool places a sticky-note icon (20 pt, a rounded square in the note's
+  colour, yellow to start, with lines of writing in a darker shade) centred on the click and opens its popup to type in; closing
+  it (a click elsewhere, Escape) keeps the words, or removes a note left empty. A click on a
+  note opens it again. A **Text** annotation with the words in `/Contents` and our appearance;
+  Preview and Acrobat show their own popup from `/Contents`. No `/Popup` annotation is
+  written: pdfium's API can't link one (no way to set `/Popup` or `/Parent`), and readers
+  make their own. `/Name` stays pdfium's default (`Note`).
+- **Restyling**: each kind's popover (above it, as for text boxes) has only what fits it: marks
+  their kinds and colours; ink and shapes colours, widths, and Fill for rectangles and ovals;
+  notes colours; signatures, and other apps' annotations, Delete only. A choice is also kept
+  for the next item of that kind.
+- **Keys** (only while Markup is on and no text field has the keyboard; reading keeps every
+  letter): V Select, T Text, H Highlight, U Underline, S Strike, P Pen, R Rectangle, O Oval,
+  L Line, A Arrow, N Note; pressing a tool's key again goes back to Select; Escape closes a
+  popup or menu, then drops the selection, then goes back to Select. None of them collide:
+  the reading keys are all modified or non-letters, and fields (find, Ask, a text box, a
+  note) take every key typed (the key tests cover the Markup scope too).
+- **Hit testing** is on what's drawn (`Item::hit`): a line or ink within 6 px of its stroke,
+  an unfilled box by its border only (so the words inside it can still be selected), a mark
+  by its line boxes.
+- **Other apps' annotations** (Text, FreeText, Line, Square, Circle, Polygon, PolyLine,
+  Highlight, Underline, Squiggly, StrikeOut, Stamp, Ink, not hidden) are listed when a page is
+  lifted, keyed by their place in `/Annots`, subtype and `/Rect`. They show as the file has
+  them; with Markup on they can be selected (outlined) and **deleted**, nothing more; their
+  notes open read-only ("From another app"). Links, widgets, popups and the rest aren't
+  listed. A save that keeps them never touches them; one that deletes one removes it and its
+  `/Popup`, after checking the key still matches (else the save fails and nothing is written),
+  and the verify step checks the page's annotation count. In the worker's copy a deleted one
+  is hidden (`/F` NoView, marked so it's shown again on undo).
+- **Night mode**: marks, ink and shapes are drawn into the page's picture, which night mode
+  inverts with the hue kept, so a yellow highlight stays yellow-ish and red ink stays red.
+- **Not in M2**: editing other apps' annotations (moving, recolouring, their notes' words);
+  squiggly underlines; free-form polygons; a note's popup linked in the file; marks that
+  follow text across columns better than the text selection does; dragging an item to another
+  page.
+- **To check on a Mac**: drawing with the trackpad and a mouse (pen, shapes, a line's ends);
+  the tool keys on a Mac keyboard layout; a saved file's highlights, ink, shapes and notes in
+  Preview (and its note popups from `/Contents`), and Preview's own highlights and notes
+  showing in Folio, deletable, and kept byte for byte by a save that doesn't delete them.

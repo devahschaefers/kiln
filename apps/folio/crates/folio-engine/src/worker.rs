@@ -195,9 +195,9 @@ impl Worker {
                         let text = self.docs.get_mut(&doc).map_or_else(Default::default, |d| d.text(page));
                         self.send(&FromWorker::Text { doc, page, text: Box::new(text) })?
                     }
-                    ToWorker::Markup { doc, page, stamps } => {
+                    ToWorker::Markup { doc, page, marks } => {
                         if let Some(d) = self.docs.get_mut(&doc) {
-                            if let Err(e) = d.set_markup(page, stamps.as_deref()) {
+                            if let Err(e) = d.set_markup(page, marks.as_ref()) {
                                 eprintln!("folio worker: page {} edits: {e}", page + 1);
                             }
                         }
