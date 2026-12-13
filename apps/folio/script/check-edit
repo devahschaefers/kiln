@@ -22,6 +22,18 @@
 #  15. a phone photo of a signature, stored on its side, comes in upright;
 #  16. a save keeps the file's extended attributes and mode; a hard-linked file asks first;
 #  17. Save As onto a symbolic link to the open file saves into the file; the link stays a link.
+# M2 (marks, the pen and shapes, notes, other apps' annotations):
+#  18. words are highlighted and underlined (from the selection's bar and with the tool), undone
+#      and redone, recoloured; saved as Highlight / Underline annotations with QuadPoints, which
+#      poppler shows; the words can still be selected, copied and found;
+#  19. reopened, the marks come back and can be changed again (kind) and deleted;
+#  20. pen strokes (two drawn in a row are one ink), a filled rectangle, a line and an arrow;
+#      moved, a line's end dragged, undone and redone; saved (Ink, Square), reopened, poppler;
+#  21. a note typed in (an empty one goes); reopened, opened and changed; a Text annotation
+#      with the words in /Contents;
+#  22. other apps' annotations: listed, their note opened to read; kept byte for byte by a save;
+#      their highlight deleted (with its popup) and the rest kept;
+#  23. the tools' keys work only while Markup is on.
 # Works on copies of the corpus's files, never the files themselves.
 #
 #   FOLIO_BIN=… script/check-edit
@@ -42,7 +54,7 @@ run() { # run <name> <steps> <file> [VAR=value…]
 }
 D=$WORK/docs
 mkdir -p "$D"
-for f in a c d e f g h i j k l m n p; do cp "$CORPUS/paper.pdf" "$D/$f.pdf"; done
+for f in a c d e f g h i j k l m n p q r s; do cp "$CORPUS/paper.pdf" "$D/$f.pdf"; done
 cp "$FIX/locked.pdf" "$D/locked.pdf"
 chmod 444 "$D/d.pdf"
 sha() { sha256sum "$1" | cut -d' ' -f1; }
@@ -131,6 +143,57 @@ run links "$ON,textbox:1:0.3:0.3:Linked,save,edits,answer:cancel,wait:300,edits,
 ln -s p.pdf "$D/p-link.pdf"
 run selflink "$ON,textbox:1:0.3:0.3:Through the link,saveas:$D/p-link.pdf,savewait,edits,textbox:1:0.6:0.6:Again,save,savewait,edits,quit" "$D/p.pdf"
 run countp "sharp,liftwait,edits,quit" "$D/p.pdf"
+# 18-19: marks on words
+run marks "$ON,seltext:1:Planck 2018 results,mark:highlight,edits,tool:underline,seltext:1:Cosmological parameters,edits,undo,edits,redo,edits,mselect:1:0,restyle:color:2,edits,save,savewait,edits,markup,seltext:1:Planck 2018 results,copy,find:Cosmological parameters,findwait,quit" "$D/q.pdf" "FOLIO_COPY_OUT=$WORK/marks.copy"
+run marks2 "$ON,edits,mselect:1:1,restyle:kind:strike,edits,mselect:1:0,delete,edits,save,savewait,quit" "$D/q.pdf"
+run marks3 "sharp,liftwait,edits,quit" "$D/q.pdf"
+cp "$D/q.pdf" "$WORK/q-marks2.pdf"
+# 20: the pen and shapes
+run ink "$ON,ink:1:0.1:0.9:0.2:0.85:0.3:0.9,ink:1:0.35:0.9:0.4:0.85,edits,tool:rect,mdrag:1:0.6:0.8:0.9:0.92,restyle:fill,restyle:width:4,tool:line,mdrag:1:0.1:0.7:0.4:0.75,tool:arrow,mdrag:1:0.5:0.95:0.3:0.88,edits,mdrag:1:0.75:0.86:0.65:0.86,edits,mselect:1:2,mdrag:1:0.4:0.75:0.45:0.6,edits,undo,edits,redo,edits,save,savewait,edits,quit" "$D/r.pdf"
+run ink2 "$ON,edits,mselect:1:1,mdrag:1:0.8:0.92:0.85:0.97,edits,quitask,answer:dontsave" "$D/r.pdf"
+# 21: notes
+run notes "$ON,note:1:0.85:0.05:Check this|and this,edits,tool:note,mclick:1:0.5:0.5,endnote,edits,save,savewait,quit" "$D/s.pdf"
+run notes2 "$ON,edits,mclick:1:0.85:0.05,edits,notetype:Changed,endnote,edits,save,savewait,quit" "$D/s.pdf"
+run notes3 "sharp,liftwait,edits,quit" "$D/s.pdf"
+# 22: another app's annotations: a highlight with its popup, a note, a link
+python3 -I - "$D/t.pdf" <<'PY'
+import sys
+ap = b"0 0.8 0 rg 50 700 200 20 re f"
+text = b"BT /F1 18 Tf 52 704 Td (Their words here) Tj ET BT /F1 12 Tf 50 400 Td (A page of another app's notes) Tj ET"
+objs = [
+    b"<< /Type /Catalog /Pages 2 0 R >>",
+    b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 10 0 R /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>",
+    b"<< /Type /Annot /Subtype /Highlight /Rect [50 700 250 720] /QuadPoints [50 720 250 720 50 700 250 700] /C [0 0.8 0] /Contents (Their words) /T (Someone) /Popup 5 0 R /AP << /N 8 0 R >> >>",
+    b"<< /Type /Annot /Subtype /Popup /Rect [300 600 500 700] /Parent 4 0 R >>",
+    b"<< /Type /Annot /Subtype /Text /Rect [400 740 420 760] /Contents (Their note) /T (Someone) /C [1 0.85 0] >>",
+    b"<< /Type /Annot /Subtype /Link /Rect [50 50 150 70] /Border [0 0 0] /A << /S /URI /URI (https://example.com) >> >>",
+    b"<< /Type /XObject /Subtype /Form /BBox [50 700 250 720] /Length %d >>\nstream\n" % len(ap) + ap + b"\nendstream",
+    b"<< >>",
+    b"<< /Length %d >>\nstream\n" % len(text) + text + b"\nendstream",
+]
+out = bytearray(b"%PDF-1.7\n")
+offs = []
+for i, o in enumerate(objs):
+    offs.append(len(out))
+    out += b"%d 0 obj\n" % (i + 1) + o + b"\nendobj\n"
+x = len(out)
+out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+for o in offs:
+    out += b"%010d 00000 n \n" % o
+out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+open(sys.argv[1], "wb").write(out)
+PY
+cp "$D/t.pdf" "$D/u.pdf"
+cp "$D/t.pdf" "$WORK/theirs-orig.pdf"
+run theirskeep "$ON,edits,mclick:1:0.67:0.053,edits,endnote,textbox:1:0.3:0.3:Mine,save,savewait,quit" "$D/u.pdf"
+run theirskeep2 "sharp,liftwait,edits,quit" "$D/u.pdf"
+run theirs "$ON,mselect:1:0,delete,edits,undo,edits,redo,textbox:1:0.3:0.3:Mine,save,savewait,edits,quit" "$D/t.pdf"
+run theirs2 "sharp,liftwait,edits,quit" "$D/t.pdf"
+# 23: the tools' keys
+run keys "sharp,xkey:h,edits,markup,xkey:r,edits,xkey:h,edits,xkey:Escape,edits,quit" "$D/q.pdf"
+for f in q r s t; do pdftoppm -r 40 -f 1 -l 1 -png "$D/$f.pdf" "$WORK/m2-$f"; done
+pdftoppm -r 40 -f 1 -l 1 -png "$WORK/theirs-orig.pdf" "$WORK/m2-torig"
 cat "$WORK"/*.log | grep -o 'told the reader: .*' >"$WORK/told.txt" || true
 # What poppler (another PDF reader) shows of the first page, before and after
 pdftoppm -r 40 -f 1 -l 1 -png "$CORPUS/paper.pdf" "$WORK/orig" && pdftoppm -r 40 -f 1 -l 1 -png "$D/a.pdf" "$WORK/edited"
@@ -293,5 +356,125 @@ s1, s2 = get("selflink", n=0), get("selflink", n=1)
 check(os.path.islink(link) and os.readlink(link) == "p.pdf", "Save As onto a link to the open file leaves the link a link")
 check(str(s1.get("file", "")).endswith("/p.pdf") and s1.get("dirty") is False and p.read_bytes().count(b"/FolioEdit") >= 1, f"and saves into the file it leads to ({s1.get('file')})")
 check(not s2.get("ask") and s2.get("dirty") is False and len(get("countp").get("items", [])) == 2, f"the next ⌘S saves without asking whether the file changed ({s2.get('ask')}, {len(get('countp').get('items', []))})")
+
+# --- M2 ---
+def items(e, kind):
+    return [i for i in e.get("items", []) if i["kind"] == kind]
+def annots(path):
+    b = path.read_bytes()
+    import re
+    return {k: len(re.findall(rb"/Subtype\s*/" + k.encode() + rb"\b", b)) for k in ("Highlight", "Underline", "StrikeOut", "Ink", "Square", "Circle", "Text", "Popup", "Link", "Stamp")}
+def png(prefix):
+    return Image.open(glob.glob(str(w / (prefix + "*.png")))[0]).convert("RGB")
+def coloured(img, box, test):
+    W, H = img.size
+    x0, y0, x1, y1 = int(box[0] * W), int(box[1] * H), int(box[2] * W), int(box[3] * H)
+    return sum(1 for x in range(x0, x1) for y in range(y0, y1) if test(img.getpixel((x, y))))
+yellowish = lambda p: p[0] > 180 and p[1] > 150 and p[2] < 150
+reddish = lambda p: p[0] > 150 and p[1] < 110 and p[2] < 110
+greenish = lambda p: p[1] > 150 and p[0] < 120 and p[2] < 120
+
+# 18
+m = [get("marks", n=k) for k in range(6)]
+hl = items(m[0], "mark")
+check(len(hl) == 1 and hl[0]["body"]["mark"] == "highlight" and hl[0]["body"]["text"] == "Planck 2018 results" and hl[0]["body"]["color"] == "FFCC00FF", f"the selection's bar highlights the words ({hl and hl[0]['body']})")
+ul = [i for i in items(m[1], "mark") if i["body"]["mark"] == "underline"]
+check(len(ul) == 1 and "Cosmological parameters" in ul[0]["body"]["text"], f"the Underline tool marks the words dragged across ({[i['body'] for i in items(m[1], 'mark')]})")
+check(len(items(m[2], "mark")) == 1 and len(items(m[3], "mark")) == 2, "undo and redo take the mark back and put it back")
+check(items(m[4], "mark") and items(m[4], "mark")[0]["body"]["color"] == "3D8BF2FF", "a mark can be recoloured from its popover")
+check(m[5].get("dirty") is False, "and saved")
+a = annots(docs / "q.pdf")
+qb = (docs / "q.pdf").read_bytes()
+check(qb.startswith(orig) and b"/QuadPoints" in qb and b"/AP" in qb, "as an update to the file, with QuadPoints and appearances")
+copied = (w / "marks.copy").read_text() if (w / "marks.copy").exists() else ""
+check("Planck 2018 results" in copied, f"the marked words can still be selected and copied ({copied!r})")
+fd = [l for l in out if l["run"] == "marks" and l["kind"] == "find"]
+check(fd and fd[-1].get("matches", 0) >= 1, f"and found ({fd[-1:]})")
+# 19
+r = get("marks2", n=0)
+check(sorted(i["body"]["mark"] for i in items(r, "mark")) == ["highlight", "underline"] and r.get("dirty") is False, f"reopened, the marks come back ({[i['body'] for i in items(r, 'mark')]})")
+r1 = get("marks2", n=1)
+check(any(i["body"]["mark"] == "strike" for i in items(r1, "mark")), "a mark's kind can be changed")
+check(len(items(get("marks2", n=2), "mark")) == 1, "and one deleted")
+left = [i["body"]["mark"] for i in items(get("marks3"), "mark")]
+check(left == ["strike"], f"the file has what's left, and only that ({left})")
+
+# 20
+k = [get("ink", n=i) for i in range(8)]
+ink = items(k[0], "ink")
+check(len(ink) == 1 and ink[0]["body"]["strokes"] == 2, f"two strokes drawn one after another are one ink ({[i['body'] for i in ink]})")
+sh = items(k[1], "shape")
+check(sorted(i["body"]["shape"] for i in sh) == ["arrow", "line", "rect"], f"a rectangle, a line and an arrow ({[i['body']['shape'] for i in sh]})")
+rect = [i for i in sh if i["body"]["shape"] == "rect"]
+check(rect and rect[0]["body"]["fill"] is True and rect[0]["body"]["width"] == 4, f"the rectangle filled and thicker, from its popover ({rect and rect[0]['body']})")
+moved = [i for i in items(k[2], "shape") if i["body"]["shape"] == "rect"]
+check(moved and rect and moved[0]["rect"][0] < rect[0]["rect"][0] - 0.05, "a shape is moved by dragging it")
+line = [i for i in items(k[3], "shape") if i["body"]["shape"] == "line"]
+check(line and line[0]["body"]["ends"][3] < 0.65 and abs(line[0]["body"]["ends"][1] - 0.7) < 0.01, f"a line's end is dragged, the other end stays ({line and line[0]['body']['ends']})")
+l4 = [i for i in items(k[4], "shape") if i["body"]["shape"] == "line"]
+l5 = [i for i in items(k[5], "shape") if i["body"]["shape"] == "line"]
+check(l4 and l4[0]["body"]["ends"][3] > 0.7 and l5 and l5[0]["body"]["ends"][3] < 0.65, "undo puts the end back, redo moves it again")
+check(k[6].get("dirty") is False, "saved")
+a = annots(docs / "r.pdf")
+check(a["Ink"] == 3 and a["Square"] == 1, f"as Ink (the pen, the line, the arrow) and Square annotations ({a})")
+k2 = get("ink2", n=0)
+check(sorted(i["kind"] for i in k2.get("items", [])) == ["ink", "shape", "shape", "shape"], f"reopened, they come back ({kinds(k2)})")
+r2 = [i for i in items(k2, "shape") if i["body"]["shape"] == "rect"]
+check(r2 and r2[0]["body"]["fill"] is True and abs(r2[0]["body"]["width"] - 4) < 0.01, "as they were")
+r3 = [i for i in items(get("ink2", n=1), "shape") if i["body"]["shape"] == "rect"]
+check(r3 and r2 and r3[0]["rect"][2] > r2[0]["rect"][2] + 0.03, f"and can be changed again (stretched by its corner)")
+img = png("m2-r")
+check(coloured(img, (0.5, 0.78, 0.8, 0.94), reddish) > 20 and coloured(img, (0.08, 0.82, 0.45, 0.93), reddish) > 5, "poppler shows the shapes and the ink")
+
+# 21
+n0, n1 = get("notes", n=0), get("notes", n=1)
+nt = items(n0, "note")
+check(len(nt) == 1 and nt[0]["body"]["text"] == "Check this\nand this", f"a note is placed and typed in ({nt and nt[0]['body']})")
+check(len(items(n1, "note")) == 1 and n1.get("note") is None, "a note left empty goes")
+check(annots(docs / "s.pdf")["Text"] >= 1 and b"(Changed)" in (docs / "s.pdf").read_bytes(), "saved as a Text annotation with its words in /Contents")
+r = get("notes2", n=0)
+check([i["body"]["text"] for i in items(r, "note")] == ["Check this\nand this"], "reopened, the note comes back")
+op = get("notes2", n=1).get("note") or {}
+check(op.get("text") == "Check this\nand this" and op.get("new") is False, f"a click opens it ({op})")
+check([i["body"]["text"] for i in items(get("notes3"), "note")] == ["Changed"], "and its words can be changed")
+img = png("m2-s")
+check(coloured(img, (0.82, 0.02, 0.9, 0.08), yellowish) > 4, "poppler shows the note")
+
+# 22
+tk = get("theirskeep", n=0)
+th = items(tk, "theirs")
+check(sorted(i["body"]["subtype"] for i in th) == [1, 9], f"another app's highlight and note are listed (not its popup or link) ({[i['body'] for i in th]})")
+op = get("theirskeep", n=1).get("note") or {}
+check(op and op.get("text") is None, f"its note opens to read ({op})")
+torig = (w / "theirs-orig.pdf").read_bytes()
+import re
+def last_annots(path):
+    # The page's /Annots in the file's last update (the fixture's page is object 3)
+    pages = re.findall(rb"\n3 0 obj\s*<<(.*?)\nendobj", path.read_bytes(), re.S)
+    a = re.search(rb"/Annots\s*\[([^\]]*)\]", pages[-1]) if pages else None
+    return [int(x) for x in re.findall(rb"(\d+) 0 R", a.group(1))] if a else []
+ub = (docs / "u.pdf").read_bytes()
+ua = last_annots(docs / "u.pdf")
+check(ub.startswith(torig) and ua[:4] == [4, 5, 6, 7] and len(ua) == 5 and b"/FolioEdit" in ub, f"a save with an edit of Folio's keeps every other app's annotation, its popup too ({ua})")
+check(sorted(i["body"]["subtype"] for i in items(get("theirskeep2"), "theirs")) == [1, 9], "and reads them back")
+t = [get("theirs", n=i) for i in range(3)]
+check(len(items(t[0], "theirs")) == 1 and len(items(t[1], "theirs")) == 2, "their highlight is deleted, and undo brings it back")
+check(t[2].get("dirty") is False and len(items(t[2], "theirs")) == 1 and len(items(t[2], "text")) == 1, "redone and saved")
+ta = last_annots(docs / "t.pdf")
+check(4 not in ta and 5 not in ta and 6 in ta and 7 in ta, f"the file's page no longer lists their highlight or its popup, and keeps their note and link ({ta})")
+check(sorted(i["body"]["subtype"] for i in items(get("theirs2"), "theirs")) == [1], f"the file has their note and not their highlight ({[i['body'] for i in items(get('theirs2'), 'theirs')]})")
+tb = (docs / "t.pdf").read_bytes()
+check(tb.startswith(torig), "written as an update (their original bytes kept)")
+before, after = png("m2-torig"), png("m2-t-")
+check(coloured(before, (0.08, 0.08, 0.41, 0.12), greenish) > 20 and coloured(after, (0.08, 0.08, 0.41, 0.12), greenish) == 0, "poppler no longer shows their highlight")
+info = subprocess.run(["pdfinfo", str(docs / "t.pdf")], capture_output=True, text=True)
+check(info.returncode == 0, "and opens the file")
+
+# 23
+kk = [get("keys", n=i) for i in range(4)]
+check(kk[0].get("on") is False and kk[0].get("tool") == "Select", "with Markup off, H does nothing")
+check(kk[1].get("tool") == "Draw(Shape(Rect))", f"with Markup on, R is the rectangle ({kk[1].get('tool')})")
+check(kk[2].get("tool") == "Mark(Highlight)", f"H the highlighter ({kk[2].get('tool')})")
+check(kk[3].get("tool") == "Select", f"Escape back to Select ({kk[3].get('tool')})")
 sys.exit(0 if ok else 1)
 PY

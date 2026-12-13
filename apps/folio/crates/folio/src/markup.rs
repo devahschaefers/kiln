@@ -577,14 +577,16 @@ impl FolioApp {
             }
             Some((item, _)) if item.is_fixed() => {
                 // Words marked and other apps' annotations stay where they are: selected (to
-                // restyle or delete), another app's note opened to read
+                // restyle or delete), another app's note opened to read. The press still
+                // selects the words under a mark, as it would without it.
                 self.markup.selected = Some(item.nm.clone());
+                cx.notify();
                 if matches!(&item.body, Body::Theirs(t) if t.key.subtype == folio_engine::markup::Sub::Note.subtype()) {
                     self.open_note(item, false, window, cx);
+                    self.focus.focus(window, cx);
+                    return true;
                 }
-                self.focus.focus(window, cx);
-                cx.notify();
-                true
+                false
             }
             Some((item, grab)) => {
                 if !self.page_editable(page, cx) {

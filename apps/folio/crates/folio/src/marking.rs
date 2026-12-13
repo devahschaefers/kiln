@@ -331,6 +331,11 @@ impl FolioApp {
 
     /// The button came up after a press with a mark tool: the words dragged across are marked
     pub fn markup_marked(&mut self, cx: &mut Context<Self>) {
+        // Words selected from a press on a mark: the words' bar shows, not the mark's popover
+        if self.text.sel.is_some_and(|s| !s.is_empty()) && self.markup.selected.as_ref().and_then(|nm| self.markup.edits.get(nm)).is_some_and(Item::is_fixed) {
+            self.markup.selected = None;
+            cx.notify();
+        }
         if !std::mem::take(&mut self.markup.marking) {
             return;
         }
