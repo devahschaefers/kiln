@@ -45,6 +45,16 @@ const PAD_H: f32 = 150.;
 const PEN: f32 = 2.4;
 
 impl Sheet {
+    fn draw_to(&mut self, position: Point<Pixels>) {
+        let (ox, oy) = self.pad_origin.get();
+        let p = ((f32::from(position.x) - ox).clamp(0., PAD_W), (f32::from(position.y) - oy).clamp(0., PAD_H));
+        if let Some(st) = self.strokes.last_mut() {
+            if st.last() != Some(&p) {
+                st.push(p);
+            }
+        }
+    }
+
     /// The signature as it stands, if there is one
     pub fn art(&self, cx: &App) -> Option<(&'static str, Art)> {
         match self.tab {
@@ -313,31 +323,14 @@ impl FolioApp {
         let ink = hsla_of(s.color, false);
         let body = match s.tab {
             Tab::Draw => {
-                let strokes = s.strokes.clone();
+                let path = m::signature_path(&s.strokes, s.color, PEN);
                 let origin = s.pad_origin.clone();
                 let pad = canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
                         origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
-                        let o = bounds.origin;
-                        for st in &strokes {
-                            let mut b = PathBuilder::stroke(px(PEN)).with_style(PathStyle::Stroke(
-                                lyon_tessellation::StrokeOptions::default()
-                                    .with_line_width(PEN)
-                                    .with_line_cap(lyon_tessellation::LineCap::Round)
-                                    .with_line_join(lyon_tessellation::LineJoin::Round),
-                            ));
-                            let Some(&(x0, y0)) = st.first() else { continue };
-                            b.move_to(point(o.x + px(x0), o.y + px(y0)));
-                            if st.len() == 1 {
-                                b.line_to(point(o.x + px(x0 + 0.01), o.y + px(y0)));
-                            }
-                            for &(x, y) in &st[1..] {
-                                b.line_to(point(o.x + px(x), o.y + px(y)));
-                            }
-                            if let Ok(p) = b.build() {
-                                window.paint_path(p, ink);
-                            }
+                        if let Some(p) = crate::markup::gpui_path(&path, bounds.origin, 1., true) {
+                            window.paint_path(p, ink);
                         }
                     },
                 )
@@ -400,17 +393,14 @@ impl FolioApp {
                             s.drawing = false;
                             return;
                         }
-                        let (ox, oy) = s.pad_origin.get();
-                        let p = ((f32::from(ev.position.x) - ox).clamp(0., PAD_W), (f32::from(ev.position.y) - oy).clamp(0., PAD_H));
-                        if let Some(st) = s.strokes.last_mut() {
-                            st.push(p);
-                        }
+                        s.draw_to(ev.position);
                         cx.notify();
                     }))
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                            if let Some(s) = this.markup.sheet.as_mut() {
+                        cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                            if let Some(s) = this.markup.sheet.as_mut().filter(|s| s.drawing) {
+                                s.draw_to(ev.position);
                                 s.drawing = false;
                             }
                             cx.notify();

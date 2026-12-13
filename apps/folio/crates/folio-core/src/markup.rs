@@ -204,12 +204,9 @@ impl Art {
             return None;
         }
         let m = width;
-        let mut cmds = Vec::new();
-        for s in strokes.iter().filter(|s| !s.is_empty()) {
-            let s: Vec<(f32, f32)> = s.iter().map(|&(x, y)| (x - x0 + m, y - y0 + m)).collect();
-            smooth(&s, &mut cmds);
-        }
-        let paths = vec![VPath { cmds, fill: None, stroke: Some((color, width)) }];
+        let mut path = signature_path(strokes, color, width);
+        path.cmds = translate(&path.cmds, m - x0, m - y0);
+        let paths = vec![path];
         Some(Art { w: (x1 - x0) + 2. * m, h: (y1 - y0) + 2. * m, paths, image: None }.at_height(SIGN_HEIGHT))
     }
 
@@ -271,16 +268,65 @@ fn scale_path(p: &VPath, k: f32) -> VPath {
     VPath { cmds, fill: p.fill, stroke: p.stroke.map(|(c, w)| (c, w * k)) }
 }
 
-/// A stroke through `pts` as a smooth curve (Catmull–Rom as Béziers); a dot if it never moved
+/// The same ink in pad coordinates for the live preview and the saved signature.
+pub fn signature_path(strokes: &[Vec<(f32, f32)>], color: u32, width: f32) -> VPath {
+    let mut cmds = Vec::new();
+    for stroke in strokes {
+        smooth(stroke, &mut cmds);
+    }
+    VPath { cmds, fill: None, stroke: Some((color, width)) }
+}
+
 fn smooth(pts: &[(f32, f32)], out: &mut Vec<PathCmd>) {
-    // Points closer than this to the last kept one add only jitter
-    let mut p: Vec<(f32, f32)> = Vec::with_capacity(pts.len());
-    for &q in pts {
-        if p.last().is_none_or(|l: &(f32, f32)| (l.0 - q.0).hypot(l.1 - q.1) > 0.6) {
-            p.push(q);
+    let Some(&first) = pts.first() else { return };
+    // Sample by distance so slow drawing and repeated events don't weight the
+    // corners of a stair-stepped pointer trace more heavily than the rest.
+    const STEP: f32 = 5.;
+    let mut p = vec![first];
+    let mut next = STEP;
+    for pair in pts.windows(2) {
+        let ((x, y), (u, v)) = (pair[0], pair[1]);
+        let (dx, dy) = (u - x, v - y);
+        let len = dx.hypot(dy);
+        while next <= len {
+            let t = next / len;
+            p.push((x + t * dx, y + t * dy));
+            next += STEP;
+        }
+        next -= len;
+    }
+    let last = pts[pts.len() - 1];
+    if p.len() > 1 && next > STEP / 2. {
+        p.pop();
+    }
+    // A short pen flick can double back before the first regular sample.
+    // Keep its tip so it doesn't collapse to a dot.
+    if p.len() == 1 {
+        let distance = |&(x, y): &(f32, f32)| (x - first.0).hypot(y - first.1);
+        if let Some(&tip) = pts.iter().max_by(|a, b| distance(a).total_cmp(&distance(b))) {
+            if distance(&tip) > distance(&last) {
+                p.push(tip);
+            }
         }
     }
-    let Some(&first) = p.first() else { return };
+    if p.last() != Some(&last) {
+        p.push(last);
+    }
+
+    // Symmetric passes soften small steps without shifting the stroke
+    // forward or pulling either end away from the pointer.
+    let passes = (p.len() / 4).min(5);
+    for _ in 0..passes {
+        let mut prev = first;
+        for i in 1..p.len() - 1 {
+            let (x, y) = p[i];
+            let (u, v) = p[i + 1];
+            p[i] = ((prev.0 + 2. * x + u) / 4., (prev.1 + 2. * y + v) / 4.);
+            prev = (x, y);
+        }
+    }
+
+    // Interpolate the filtered points with Catmull–Rom cubics.
     out.push(PathCmd::Move(first.0, first.1));
     if p.len() == 1 {
         out.push(PathCmd::Line(first.0 + 0.01, first.1));
@@ -863,6 +909,40 @@ mod tests {
         // An empty box still has room for a caret
         let (w, h) = text_size("", 11.);
         assert!(w > 0. && h > 0.);
+    }
+
+    #[test]
+    fn signature_softens_stairs_and_keeps_pen_lifts() {
+        // Alternating horizontal and vertical moves on a six-pixel grid.
+        let steps = vec![(0., 0.), (6., 0.), (6., 6.), (12., 6.), (12., 12.), (18., 12.), (18., 18.)];
+        let mut held = steps.clone();
+        held.splice(2..2, [(6., 0.); 20]);
+        let path = signature_path(&[steps, vec![(30., 9.)]], 0, 2.);
+        assert_eq!(path.cmds, signature_path(&[held, vec![(30., 9.)]], 0, 2.).cmds);
+        let (stroke, dot) = path.cmds.split_at(path.cmds.len() - 2);
+        assert_eq!(stroke[0], PathCmd::Move(0., 0.));
+        assert!(matches!(stroke.last(), Some(PathCmd::Cubic(_, _, _, _, 18., 18.))));
+        for cmd in &stroke[1..] {
+            let PathCmd::Cubic(_, _, _, _, x, y) = *cmd else { panic!("expected a curve") };
+            assert!((x - y).abs() < 4., "still following the steps at {x}, {y}");
+        }
+        assert_eq!(dot, [PathCmd::Move(30., 9.), PathCmd::Line(30.01, 9.)]);
+    }
+
+    #[test]
+    fn a_short_flick_back_to_the_start_keeps_its_tip() {
+        let path = signature_path(&[vec![(0., 0.), (3., 0.), (0., 0.)]], 0, 2.);
+        assert!(matches!(path.cmds[1], PathCmd::Cubic(_, _, _, _, 3., 0.)));
+        assert!(matches!(path.cmds[2], PathCmd::Cubic(_, _, _, _, 0., 0.)));
+    }
+
+    #[test]
+    fn saved_signature_uses_the_pad_curve() {
+        let strokes = [vec![(2., 2.), (6., 28.), (24., 38.), (45., 30.)]];
+        // Two units of padding and a height of 40 make the transform the identity.
+        let pad = signature_path(&strokes, SIGN_COLORS[1], 2.);
+        let art = Art::drawn(&strokes, SIGN_COLORS[1], 2.).unwrap();
+        assert_eq!(art.paths[0].cmds, pad.cmds);
     }
 
     #[test]

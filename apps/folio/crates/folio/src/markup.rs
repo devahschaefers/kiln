@@ -222,7 +222,7 @@ pub struct Overlay {
 }
 
 /// A path in canvas px
-fn gpui_path(p: &VPath, origin: Point<Pixels>, k: f32, stroke: bool) -> Option<Path<Pixels>> {
+pub(crate) fn gpui_path(p: &VPath, origin: Point<Pixels>, k: f32, stroke: bool) -> Option<Path<Pixels>> {
     let at = |x: f32, y: f32| point(origin.x + px(x * k), origin.y + px(y * k));
     let mut b = if stroke {
         let w = p.stroke.map_or(1., |s| s.1) * k;
