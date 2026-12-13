@@ -47,6 +47,7 @@ const PEN: f32 = 2.4;
 /// Ask AppKit for individual drag events only while the pen is down.
 /// Dropping the sheet mid-stroke also restores the previous setting.
 struct SignatureDrag {
+    outside: bool,
     #[cfg(target_os = "macos")]
     coalescing: bool,
 }
@@ -54,6 +55,7 @@ struct SignatureDrag {
 impl SignatureDrag {
     fn begin() -> Self {
         Self {
+            outside: false,
             #[cfg(target_os = "macos")]
             coalescing: {
                 use objc2_app_kit::NSEvent;
@@ -76,6 +78,12 @@ impl Sheet {
     fn draw_to(&mut self, position: Point<Pixels>) {
         let (ox, oy) = self.pad_origin.get();
         let p = ((f32::from(position.x) - ox).clamp(0., PAD_W), (f32::from(position.y) - oy).clamp(0., PAD_H));
+        if let Some(drag) = self.drawing.as_mut() {
+            if std::mem::take(&mut drag.outside) {
+                self.strokes.push(vec![p]);
+                return;
+            }
+        }
         if let Some(st) = self.strokes.last_mut() {
             if st.last() != Some(&p) {
                 st.push(p);
@@ -355,9 +363,25 @@ impl FolioApp {
             Tab::Draw => {
                 let path = m::signature_path(&s.strokes, s.color, PEN);
                 let origin = s.pad_origin.clone();
+                // A pad listener only sees moves inside it. Break the line on exit so
+                // returning with the button held cannot draw a chord across the pad.
+                let outside = cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+                    if let Some(s) = this.markup.sheet.as_mut() {
+                        if ev.pressed_button != Some(MouseButton::Left) {
+                            s.drawing = None;
+                        } else if let Some(drag) = s.drawing.as_mut() {
+                            drag.outside = true;
+                        }
+                    }
+                });
                 let pad = canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture && !bounds.contains(&ev.position) {
+                                outside(ev, window, cx);
+                            }
+                        });
                         origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
                         if let Some(p) = crate::markup::gpui_path(&path, bounds.origin, 1., true) {
                             window.paint_path(p, ink);
@@ -412,7 +436,7 @@ impl FolioApp {
                             if let Some(s) = this.markup.sheet.as_mut() {
                                 let (ox, oy) = s.pad_origin.get();
                                 s.strokes.push(vec![(f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy)]);
-                                s.drawing.get_or_insert_with(SignatureDrag::begin);
+                                s.drawing.get_or_insert_with(SignatureDrag::begin).outside = false;
                                 cx.notify();
                             }
                         }),
@@ -529,7 +553,7 @@ impl FolioApp {
             }
             row
         });
-        let ready = s.art(cx).is_some();
+        let ready = if s.tab == Tab::Draw { !s.strokes.is_empty() } else { s.art(cx).is_some() };
         let panel = ModalPanel::new()
             .w(zpx(PAD_W + 40.))
             .rounded(zpx(12.))
