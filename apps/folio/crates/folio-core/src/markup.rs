@@ -1026,6 +1026,11 @@ impl Edits {
         self.touched.iter().copied()
     }
 
+    /// External annotation indices and undo refer to the file before this page's first save.
+    pub fn needs_annotation_base(&self) -> bool {
+        self.touched().any(|p| self.theirs.get(&p).is_some_and(|items| !items.is_empty()))
+    }
+
     pub fn is_touched(&self, page: u32) -> bool {
         self.touched.contains(&page)
     }

@@ -122,6 +122,8 @@ pub struct MarkupUi {
     /// noticed before a save, and if the file goes or is replaced, a save still starts from the
     /// version shown
     pub source: Option<folio_core::save::Source>,
+    /// File before rewriting any external annotation page. Undo needs its original objects.
+    pub annotation_base: Option<folio_core::save::Source>,
     pub saving: Option<crate::saving::Saving>,
     /// A question about saving (Save / Don't Save / Cancel…)
     pub ask: Option<crate::saving::Ask>,
@@ -160,6 +162,7 @@ impl Default for MarkupUi {
             size: m::DEFAULT_SIZE,
             color: m::COLORS[0],
             source: None,
+            annotation_base: None,
             saving: None,
             ask: None,
             images: HashMap::new(),
@@ -812,6 +815,9 @@ impl FolioApp {
             self.focus.focus(window, cx);
         } else if let Some(nm) = self.markup.selected.take() {
             if let Some(page) = self.markup.edits.get(&nm).map(|i| i.page) {
+                if !self.page_editable(page, cx) {
+                    return;
+                }
                 self.markup.edits.remove(&nm);
                 self.push_page(page, None);
             }

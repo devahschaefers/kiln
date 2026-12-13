@@ -628,6 +628,9 @@ impl FolioApp {
             }
             return;
         };
+        if !self.page_editable(it.page, cx) {
+            return;
+        }
         let Some(pt) = self.viewer.as_ref().map(|v| v.page_pt(it.page as usize)) else { return };
         let p = &mut self.markup.prefs;
         let mut n = it.clone();

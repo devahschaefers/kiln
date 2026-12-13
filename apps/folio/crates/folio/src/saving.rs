@@ -243,6 +243,10 @@ impl FolioApp {
     fn start_save(&mut self, target: PathBuf, temp: PathBuf, as_new: bool, then: Option<Then>, cx: &mut Context<Self>) {
         let Some(v) = self.viewer.as_ref() else { return };
         let path = v.path.clone();
+        if self.markup.edits.touched().any(|page| !self.markup.edits.editable(page)) {
+            self.tell("A changed page contains edits Folio cannot read. Nothing was saved.", cx);
+            return;
+        }
         let generation = self.markup.edits.generation();
         let pages: Vec<(u32, folio_engine::markup::PageMarks)> =
             self.markup.edits.touched().collect::<Vec<_>>().into_iter().map(|p| (p, self.markup.edits.marks(p, v.page_pt(p as usize)))).collect();
@@ -254,8 +258,11 @@ impl FolioApp {
         // The version shown is read: the document's file while it's still that, else the copy
         // the handle held since it was opened reads (a file written in place has only the
         // version on disk: the question before the save said so)
-        let copy = match self.markup.source.as_ref() {
-            Some(s) if matches!(s.now(&path), Now::Replaced | Now::Gone) => match s.try_clone() {
+        // Replay every touched page against the same annotation indices, including after
+        // undo. The current target handle is still used for external-change detection.
+        let base = self.markup.annotation_base.as_ref();
+        let copy = match base.or(self.markup.source.as_ref()) {
+            Some(s) if base.is_some() || matches!(s.now(&path), Now::Replaced | Now::Gone) => match s.try_clone() {
                 Ok(c) => Some(c),
                 Err(e) => {
                     self.tell(format!("Folio couldn't read \u{201c}{doc_name}\u{201d} again to save it ({e}). Nothing was changed."), cx);
@@ -350,6 +357,9 @@ impl FolioApp {
                     self.thumb_saved = false;
                 }
                 // The document is what was just written (the version shown, with the edits)
+                if self.markup.annotation_base.is_none() && self.markup.edits.needs_annotation_base() {
+                    self.markup.annotation_base = self.markup.source.take();
+                }
                 self.markup.source = save::Source::open(&s.target).ok();
                 if s.as_new {
                     let target = std::fs::canonicalize(&s.target).unwrap_or(s.target.clone());

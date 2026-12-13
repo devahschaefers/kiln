@@ -184,6 +184,12 @@ for o in offs:
 out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
 open(sys.argv[1], "wb").write(out)
 PY
+cp "$D/t.pdf" "$D/repeat.pdf"
+cp "$D/t.pdf" "$D/restore.pdf"
+run repeat "$ON,mselect:1:0,delete,save,savewait,textbox:1:0.3:0.3:Mine,save,savewait,edits,quit" "$D/repeat.pdf"
+run repeated "sharp,liftwait,edits,quit" "$D/repeat.pdf"
+run restore "$ON,mselect:1:0,delete,save,savewait,undo,save,savewait,edits,quit" "$D/restore.pdf"
+run restored "sharp,liftwait,edits,quit" "$D/restore.pdf"
 cp "$D/t.pdf" "$D/u.pdf"
 cp "$D/t.pdf" "$WORK/theirs-orig.pdf"
 run theirskeep "$ON,edits,mclick:1:0.67:0.053,edits,endnote,textbox:1:0.3:0.3:Mine,save,savewait,quit" "$D/u.pdf"
@@ -453,6 +459,8 @@ def last_annots(path):
     pages = re.findall(rb"\n3 0 obj\s*<<(.*?)\nendobj", path.read_bytes(), re.S)
     a = re.search(rb"/Annots\s*\[([^\]]*)\]", pages[-1]) if pages else None
     return [int(x) for x in re.findall(rb"(\d+) 0 R", a.group(1))] if a else []
+check(get("repeat").get("dirty") is False and len(items(get("repeated"), "text")) == 1 and len(items(get("repeated"), "theirs")) == 1, "a second save after deleting a highlight keeps the next edit")
+check(get("restore").get("dirty") is False and len(items(get("restored"), "theirs")) == 2 and last_annots(docs / "restore.pdf") == [4, 5, 6, 7], "undo after saving restores the original highlight and popup on disk")
 ub = (docs / "u.pdf").read_bytes()
 ua = last_annots(docs / "u.pdf")
 check(ub.startswith(torig) and ua[:4] == [4, 5, 6, 7] and len(ua) == 5 and b"/FolioEdit" in ub, f"a save with an edit of Folio's keeps every other app's annotation, its popup too ({ua})")
