@@ -305,8 +305,8 @@ from §8's plan:
   `/Line`), and an Ink with one stroke (plus the head's two strokes) shows and prints the same
   everywhere. A line has a handle at each end. Folio's `/FolioEdit` keeps the ends, so it
   reopens as a line.
-- **Notes**: the Note tool places a sticky-note icon (20 pt, a page-coloured square with lines
-  of writing in a darker shade) centred on the click and opens its popup to type in; closing
+- **Notes**: the Note tool places a sticky-note icon (20 pt, a rounded square in the note's
+  colour, yellow to start, with lines of writing in a darker shade) centred on the click and opens its popup to type in; closing
   it (a click elsewhere, Escape) keeps the words, or removes a note left empty. A click on a
   note opens it again. A **Text** annotation with the words in `/Contents` and our appearance;
   Preview and Acrobat show their own popup from `/Contents`. No `/Popup` annotation is
