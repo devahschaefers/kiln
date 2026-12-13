@@ -1243,6 +1243,54 @@ impl FolioApp {
         self.markup_release(window, cx);
     }
 
+    /// A pen stroke through `pts` (fractions of the page), as the pointer would draw it
+    pub fn dev_stroke(&mut self, page: usize, pts: &[(f64, f64)], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&first) = pts.first() else { return };
+        let Some(a) = self.dev_point(page, first.0, first.1) else { return };
+        if !self.markup_press(a.0, a.1, window, cx) {
+            return;
+        }
+        for w in pts.windows(2) {
+            for i in 1..=6 {
+                let t = f64::from(i) / 6.;
+                let (fx, fy) = (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t);
+                if let Some(p) = self.dev_point(page, fx, fy) {
+                    self.markup_drag_move(p.0, p.1, cx);
+                }
+            }
+        }
+        self.markup_release(window, cx);
+    }
+
+    /// The open note holds `text`
+    pub fn dev_note_type(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.markup.note.as_ref().and_then(|n| n.input.clone()) else { return };
+        input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+        cx.notify();
+    }
+
+    /// The selected item's popover's choice (`restyle:` step)
+    pub fn dev_restyle(&mut self, arg: &str, cx: &mut Context<Self>) {
+        use crate::marking::Restyle;
+        let mut parts = arg.splitn(2, ':');
+        let (what, val) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        let marky = self.markup.selected.as_ref().and_then(|nm| self.markup.edits.get(nm)).is_some_and(|i| matches!(i.body, Body::Mark { .. } | Body::Note { .. }));
+        let r = match what {
+            "color" => {
+                let i: usize = val.parse().unwrap_or(0);
+                let list: &[u32] = if marky { &folio_core::marks::MARK_COLORS } else { &m::COLORS };
+                list.get(i).copied().map(Restyle::Color)
+            }
+            "width" => val.parse().ok().map(Restyle::Width),
+            "fill" => Some(Restyle::Fill),
+            "kind" => MarkKind::parse(val).map(Restyle::Mark),
+            _ => None,
+        };
+        if let Some(r) = r {
+            self.restyle(r, cx);
+        }
+    }
+
     /// The box being typed in holds `text`
     pub fn dev_type(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.markup.editing.as_ref() else { return };
