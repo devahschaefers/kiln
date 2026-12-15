@@ -7,6 +7,7 @@ use crate::markup::{Lifted, PageMarks, SaveError, Saved};
 use crate::protocol::{Dest, Link, LinkTarget, OpenError, OutlineItem, Region, RenderSpec};
 use crate::text::{Glyph, PageText, GENERATED, MAX_CHARS, ROTATED, SOFT_HYPHEN};
 use pdfium_render::prelude::*;
+use std::io::Read;
 use std::path::Path;
 
 const FPDF_ANNOT: i32 = 0x01;
@@ -19,6 +20,24 @@ const FPDF_ERR_PASSWORD: u64 = 4;
 const FPDF_ERR_SECURITY: u64 = 5;
 /// Loaded pages a document keeps (tiles of one page reuse its parse)
 const PAGE_CACHE: usize = 6;
+
+/// PDFium reads objects lazily. A compiler rewriting the file in place can leave
+/// the old cross-reference table pointing into unrelated bytes on a later render.
+/// Keep small documents intact, but don't read an entire textbook per worker.
+const SNAPSHOT_LIMIT: u64 = 8 << 20;
+
+fn snapshot(path: &Path) -> Option<Vec<u8>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || !(1..=SNAPSHOT_LIMIT).contains(&meta.len()) {
+        return None;
+    }
+    // Bound the read even if the file grows between metadata and read.
+    let mut bytes = vec![0; meta.len() as usize];
+    file.read_exact(&mut bytes).ok()?;
+    let after = file.metadata().ok()?;
+    (meta.len() == after.len() && meta.modified().ok() == after.modified().ok()).then_some(bytes)
+}
 
 pub struct Pdfium {
     b: &'static dyn PdfiumLibraryBindings,
@@ -42,7 +61,12 @@ impl Pdfium {
 impl PdfBackend for Pdfium {
     fn open(&self, path: &str) -> Result<Box<dyn PdfDocument>, (OpenError, String)> {
         let b = self.b;
-        let doc = unsafe { b.FPDF_LoadDocument(path, None) };
+        let bytes = snapshot(Path::new(path));
+        let doc = match &bytes {
+            // SAFETY: Doc owns the allocation until after Drop closes the PDFium document.
+            Some(data) => unsafe { b.FPDF_LoadMemDocument64(data, None) },
+            None => unsafe { b.FPDF_LoadDocument(path, None) },
+        };
         if doc.is_null() {
             let code = unsafe { b.FPDF_GetLastError() };
             let e = match code {
@@ -61,7 +85,7 @@ impl PdfBackend for Pdfium {
             return Err((e, format!("pdfium error {code}")));
         }
         let pages = unsafe { b.FPDF_GetPageCount(doc) }.max(0) as u32;
-        Ok(Box::new(Doc { b, doc, pages, loaded: Vec::new(), walk: None }))
+        Ok(Box::new(Doc { b, doc, _bytes: bytes, pages, loaded: Vec::new(), walk: None }))
     }
 
     fn save(&self, src: &Path, out: &Path, pages: &[(u32, PageMarks)]) -> Result<Saved, (SaveError, String)> {
@@ -72,6 +96,7 @@ impl PdfBackend for Pdfium {
 struct Doc {
     b: &'static dyn PdfiumLibraryBindings,
     doc: FPDF_DOCUMENT,
+    _bytes: Option<Vec<u8>>,
     pages: u32,
     /// Most recently used last
     loaded: Vec<(u32, FPDF_PAGE)>,

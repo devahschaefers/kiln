@@ -21,6 +21,13 @@ and streamed back in chunks; until a page's size is known it is assumed to be pa
 the view keeps its anchor (page + fraction) when real sizes arrive. Each worker holds at most two
 requests (one rendering, one queued) so the queue never goes stale.
 
+**PDFs rebuilt in place.** For a regular file up to 8 MiB, each worker keeps the bytes it
+opened until it closes the PDFium document. This costs at most 32 MiB across the default four
+workers. A later render can still use the original object offsets if a compiler overwrites
+the PDF after its preview appeared. Reopening shows the new version. Larger files keep
+streaming from disk so that opening a book doesn't read the whole file four times. The
+snapshot is for rendering and text extraction only. Saving still checks for external changes.
+
 **Shared memory.** One memfd per worker: a control block and two 64 MiB bitmap slots. The app's
 reader thread copies a finished bitmap out of the slot (≈5 ms for a 2048 px page, into a
 huge-page-backed buffer) and frees the slot, so GPUI owns plain memory. The first slot is
