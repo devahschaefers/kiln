@@ -229,3 +229,41 @@ fn a_render_asked_for_while_a_long_outline_is_read_comes_back_first() {
     }
     assert_eq!(order, ["render", "outline"]);
 }
+
+#[test]
+fn a_late_render_uses_the_open_pdf_after_an_in_place_rewrite() {
+    let mut h = harness!(2);
+    let content = "0 0 0 rg 0 0 100 100 re f";
+    // Keep the last page and its stream out of the initial read buffer. The worker
+    // asked for the sharp render hasn't seen that page when the file is rebuilt.
+    let original = pdf(vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".into(),
+        format!("({})", "x".repeat(128 * 1024)),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 6 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+    ]);
+    let path = h.dir.join("rebuilt.pdf");
+    std::fs::write(&path, original).unwrap();
+    h.pool.broadcast(&ToWorker::Open { doc: 1, path: path.clone() });
+    let mut opened = 0;
+    while opened < 2 {
+        match h.next() {
+            Event::Ready { .. } => {}
+            Event::Opened { pages: 2, .. } => opened += 1,
+            e => panic!("unexpected {e:?}"),
+        }
+    }
+    let spec = |side| RenderSpec { page: 1, page_w: side, page_h: side, region: Region::Full, night: false, rotation: 0 };
+    h.pool.send(0, &ToWorker::Render { id: 1, doc: 1, spec: spec(24) });
+    assert!(matches!(h.next(), Event::Rendered { id: 1, .. }));
+    std::fs::write(&path, tiny_pdf()).unwrap();
+    h.pool.send(1, &ToWorker::Render { id: 2, doc: 1, spec: spec(400) });
+    let Event::Rendered { id: 2, bitmap, .. } = h.next() else { panic!("the sharp render failed") };
+    assert_eq!(&bitmap.data[4 * (200 * 400 + 200)..][..4], &[0, 0, 0, 255], "the original black page");
+
+    h.pool.broadcast(&ToWorker::Close { doc: 1 });
+    h.pool.send(1, &ToWorker::Open { doc: 2, path });
+    assert!(matches!(h.next(), Event::Opened { doc: 2, pages: 3, .. }), "a fresh open sees the rebuilt PDF");
+}
