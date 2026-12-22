@@ -1,7 +1,9 @@
 //! Display identity and addresses.
 //!
-//! Names resolve as real clients do: contact name > the display name on the
-//! message > the bare address (never a name made up from the address).
+//! Names resolve as: the display name on the message > the newest name seen
+//! with the address > the bare address (never a name made up from the
+//! address). The message comes first because one address can send for many
+//! people (every Google Drive share is from drive-shares-dm-noreply@google.com).
 //! Avatar color is hashed from the address so a person keeps their color.
 
 use flint_core::{Mailbox, WireContact};
@@ -50,7 +52,8 @@ pub struct Identity {
     pub is_bare_address: bool,
 }
 
-/// The address book, keyed by lowercase address
+/// The newest name seen with each address (`Db::list_contacts`), keyed by
+/// lowercase address
 #[derive(Default, Clone)]
 pub struct Contacts {
     by_address: HashMap<String, String>,
@@ -66,8 +69,9 @@ impl Contacts {
     }
 
     pub fn resolve(&self, m: &Mailbox) -> Identity {
-        let contact = self.by_address.get(&m.address.to_lowercase());
-        let name = contact.cloned().or_else(|| m.name.clone().filter(|n| !n.is_empty()));
+        // A name that only repeats the address says nothing a contact can't better
+        let own = m.name.as_deref().map(str::trim).filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&m.address));
+        let name = own.map(str::to_string).or_else(|| self.by_address.get(&m.address.to_lowercase()).cloned());
         let bare = name.is_none();
         let display = name.unwrap_or_else(|| m.address.clone());
         Identity {
@@ -185,13 +189,25 @@ mod tests {
     #[test]
     fn resolves_names_and_initials() {
         let contacts = Contacts::new(&[WireContact { address: "mom@x.com".into(), name: "Mom".into() }]);
-        let id = contacts.resolve(&Mailbox::new(Some("Linda Smith".into()), "Mom@x.com"));
-        assert_eq!((id.name.as_str(), id.initials.as_str()), ("Mom", "M"));
+        for name in [None, Some(" ".into()), Some("mom@x.com".into())] {
+            let id = contacts.resolve(&Mailbox::new(name, "Mom@x.com"));
+            assert_eq!((id.name.as_str(), id.initials.as_str()), ("Mom", "M"));
+        }
         let id = contacts.resolve(&Mailbox::new(Some("Priya Raghavan".into()), "p@x.com"));
         assert_eq!(id.initials, "PR");
         let id = contacts.resolve(&Mailbox::new(None, "zed@x.com"));
         assert!(id.is_bare_address);
         assert_eq!((id.name.as_str(), id.initials.as_str()), ("zed@x.com", "Z"));
+    }
+
+    #[test]
+    fn a_shared_address_keeps_each_messages_sender() {
+        // Google Drive sends every share from one address; the newest sharer
+        // must not rename the others' mail
+        let drive = "drive-shares-dm-noreply@google.com";
+        let contacts = Contacts::new(&[WireContact { address: drive.into(), name: "Bo Chen (via Google Drive)".into() }]);
+        let id = contacts.resolve(&Mailbox::new(Some("Ana Ruiz (via Google Docs)".into()), drive));
+        assert_eq!((id.name.as_str(), id.initials.as_str()), ("Ana Ruiz (via Google Docs)", "AR"));
     }
 
     #[test]
