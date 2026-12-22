@@ -200,6 +200,12 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Fixed
 
+- ~~**Medium** — GPUI app: a sender's name came from the newest mail with that address, over
+  the name on the message itself (`Contacts::resolve`), so one address that sends for many
+  people named them all after the latest: after a Google Drive share from one person, every
+  older share (`drive-shares-dm-noreply@google.com`) showed that person as its sender, in the
+  lists and the open message.~~ The message's own name wins; the newest name seen only fills
+  in when it has none. `dd5ee1c`
 - ~~**Medium** — GPUI app: the thread view keyed each message by its Message-ID header, else
   its Gmail id, else the empty string (`message_key` in `views/thread.rs`), so two messages in
   one conversation with neither shared a key: expanding one expanded both, and they could
