@@ -33,6 +33,10 @@ pub const END_SLACK: u32 = 3_000;
 pub const SIGN_IN_GRACE_MS: f64 = 10_000.;
 pub const NOT_PAIRED: &str = "Soloist isn't signed in yet: in the Spotify app, open the device picker and choose \"Markify\" (run `markify-cli playback setup`)";
 
+/// Paired, but Soloist's sign-in failed (often: the network was down when it
+/// started). Markify restarts it, so nothing needs doing in a Spotify app.
+pub const LOGIN_FAILED: &str = "Spotify didn't sign Markify's player in, so nothing played. Markify keeps trying";
+
 /// The track Markify wants Soloist to play
 #[derive(Clone, Debug, PartialEq)]
 struct Want {

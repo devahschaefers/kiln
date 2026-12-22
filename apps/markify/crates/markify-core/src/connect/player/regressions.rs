@@ -1327,7 +1327,7 @@ fn no_id_from_soloist_says_this_macs_speaker_isnt_found() {
     fake.remove_device(SOLOIST_ID);
     fake.add_device(UUID, crate::soloist::DEVICE_NAME);
     fake.add_device(OTHER_MAC, crate::soloist::DEVICE_NAME);
-    let speaker = FakeSpeaker::new(SpeakerState { device_id: None, volume: 0.5, active: None, holds: None, problem: None, starting: false });
+    let speaker = FakeSpeaker::new(SpeakerState { device_id: None, volume: 0.5, active: None, holds: None, problem: None, signed_out: false, starting: false });
     let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
     wait_state(&player, |s| !s.unknown && s.devices.len() >= 3);
     for c in [play_album(0), Command::Resume { otherwise: Some(Box::new(play_album(1))) }] {
@@ -1935,6 +1935,80 @@ fn a_play_after_a_quiet_spell_restarts_soloist_at_once() {
     assert_eq!(wait_commands(&fake, 1), [("play".to_string(), SOLOIST_ID.to_string())]);
     assert_eq!(speaker.restarts(), 1);
     assert!(t.elapsed() < Duration::from_millis(2500), "restarted at once, not SETTLE after the check: {:?}", t.elapsed());
+    player.shutdown(WAIT);
+}
+
+// ---- Soloist signed out (owner's Mac, 2026-12-15 to 22) ----
+//
+// The restart above came while the network was still down: Soloist's one
+// login failed, and signed out counted as a problem only the owner could
+// fix, so nothing restarted it again and nothing played for a week.
+
+fn sign_out(speaker: &FakeSpeaker) {
+    let mut s = speaker.state.lock().unwrap();
+    s.problem = Some(crate::soloist::tracker::LOGIN_FAILED.into());
+    s.signed_out = true;
+}
+
+/// A play restarts a signed-out Soloist at once, and plays there
+#[test]
+fn a_play_brings_back_a_signed_out_soloist() {
+    let fake = FakeSpotify::new();
+    fake.add_context("spotify:album:a", album(6));
+    fake.remove_device(SOLOIST_ID);
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    sign_out(&speaker);
+    speaker.comes_back_after(Duration::from_millis(800));
+    let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
+    wait_state(&player, |s| !s.unknown);
+    std::thread::sleep(SETTLE + Duration::from_millis(200));
+    assert_eq!(speaker.restarts(), 0);
+    player.send(play_album(2));
+    assert_eq!(wait_commands(&fake, 1), [("play".to_string(), SOLOIST_ID.to_string())]);
+    assert_eq!(speaker.restarts(), 1);
+    let s = wait_state(&player, |s| s.device.as_ref().is_some_and(|d| d.ours) && !s.loading);
+    assert_eq!(s.error, None);
+    player.shutdown(WAIT);
+}
+
+/// With nothing pressed it's restarted too. If it stays signed out, a play
+/// says why instead of waiting for good.
+#[test]
+fn a_signed_out_soloist_is_restarted_without_a_press() {
+    let fake = FakeSpotify::new();
+    fake.add_context("spotify:album:a", album(6));
+    fake.remove_device(SOLOIST_ID);
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    sign_out(&speaker);
+    let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
+    wait_state(&player, |s| !s.unknown);
+    let t = Instant::now();
+    while speaker.restarts() == 0 && t.elapsed() < STRAY + Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(speaker.restarts(), 1);
+    player.send(play_album(0));
+    let s = wait_state(&player, |s| s.error.is_some() && !s.loading);
+    assert_eq!(s.error.as_deref(), Some(crate::soloist::tracker::LOGIN_FAILED));
+    assert!(fake.commands().is_empty(), "{:?}", fake.commands());
+    player.shutdown(WAIT);
+}
+
+/// A problem a restart can't fix (expired, no key) still fails at once
+#[test]
+fn a_soloist_with_a_real_problem_is_not_restarted() {
+    let fake = FakeSpotify::new();
+    fake.add_context("spotify:album:a", album(6));
+    fake.remove_device(SOLOIST_ID);
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    speaker.state.lock().unwrap().problem = Some("expired".into());
+    let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
+    wait_state(&player, |s| !s.unknown);
+    std::thread::sleep(SETTLE + Duration::from_millis(200));
+    player.send(play_album(0));
+    let s = wait_state(&player, |s| s.error.is_some());
+    assert_eq!(s.error.as_deref(), Some("expired"));
+    assert_eq!(speaker.restarts(), 0);
     player.shutdown(WAIT);
 }
 

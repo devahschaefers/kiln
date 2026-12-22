@@ -45,6 +45,10 @@ pub struct SpeakerState {
     pub device_id: Option<String>,
     /// Why it can't play (not set up, not paired, expired), if so
     pub problem: Option<String>,
+    /// `problem` is only that it's signed out. Soloist tries its stored
+    /// sign-in once, as it starts, so a restart may well fix it (it started
+    /// while the network was down).
+    pub signed_out: bool,
     /// 0..=1
     pub volume: f32,
     /// It says it's the account's active device (Soloist's `is_active`);
@@ -56,6 +60,13 @@ pub struct SpeakerState {
     /// Still starting (Soloist not up and answering yet): it can't have
     /// registered, so its absence from the cluster doesn't count yet
     pub starting: bool,
+}
+
+impl SpeakerState {
+    /// Nothing wrong that restarting it couldn't fix
+    fn restartable(&self) -> bool {
+        self.problem.is_none() || self.signed_out
+    }
 }
 
 /// Markify's own speaker (Soloist): its volume and whether it's ready.
@@ -545,9 +556,11 @@ impl Worker {
     /// less and less often while it stays out.
     fn watch_own(&mut self, snap: &Snapshot, own: &Own) {
         let speaker = self.speaker.as_ref().map(|s| s.state());
-        // Up, with nothing wrong it knows of. With no id from it (its ready
-        // line went unread) a restart is tried too: it reads it afresh.
-        let fine = speaker.as_ref().is_some_and(|s| s.problem.is_none() && !s.starting);
+        // Up, with nothing wrong it knows of but being signed out (its one
+        // try failed, perhaps offline: it never tries again). With no id
+        // from it (its ready line went unread) a restart is tried too: it
+        // reads it afresh.
+        let fine = speaker.as_ref().is_some_and(|s| s.restartable() && !s.starting);
         // A check that's out (a play after a quiet spell) keeps the count:
         // the cluster it has is what there was, and the play that sent it
         // is the one that should restart the speaker at once
@@ -837,7 +850,7 @@ impl Worker {
         }
         match self.own(cluster) {
             Own::Found { .. } => Gate::Go,
-            Own::Unseen if self.speaker.as_ref().is_some_and(|s| s.state().problem.is_none()) => Gate::Wait { fresh: true },
+            Own::Unseen if self.speaker.as_ref().is_some_and(|s| s.state().restartable()) => Gate::Wait { fresh: true },
             Own::Unseen => Gate::Fail(self.no_device()),
         }
     }

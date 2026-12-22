@@ -12,7 +12,7 @@
 //! **Drop the speaker when the app quits**: dropping it stops Soloist.
 
 use super::backend::{OnChange, Shared, SoloistOptions};
-use super::tracker::{now, NOT_PAIRED};
+use super::tracker::{now, LOGIN_FAILED, NOT_PAIRED};
 use crate::player::BackendEvent;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -29,8 +29,11 @@ pub struct SpeakerStatus {
     /// None until Soloist answers (signed out counts after the grace)
     pub logged_in: Option<bool>,
     /// Why it can't play: Soloist is stuck (no key, expired, failing), or
-    /// it's still signed out past the grace ([`NOT_PAIRED`])
+    /// its sign-in failed ([`LOGIN_FAILED`]), or it's still signed out past
+    /// the grace ([`NOT_PAIRED`])
     pub problem: Option<String>,
+    /// The problem is only that it's signed out: a restart may sign it in
+    pub signed_out: bool,
     /// 0..=1, as last set or reported
     pub volume: f32,
     /// The local WebSocket is up
@@ -137,17 +140,32 @@ fn foreign_ws_id(shared: &Shared) -> Option<String> {
     }
 }
 
+/// What's wrong, and whether it's only that Soloist is signed out. A failed
+/// login counts at once: Soloist doesn't try again, so there's no grace to
+/// wait out.
+fn problem_of(health: Option<String>, logged_in: Option<bool>, login_failed: bool) -> (Option<String>, bool) {
+    match (health, logged_in) {
+        (Some(h), _) => (Some(h), false),
+        (None, Some(true)) => (None, false),
+        (None, _) if login_failed => (Some(LOGIN_FAILED.into()), true),
+        (None, Some(false)) => (Some(NOT_PAIRED.into()), true),
+        (None, None) => (None, false),
+    }
+}
+
 fn status_of(shared: &Shared) -> SpeakerStatus {
     let (logged_in, volume, active, holds) = {
         let t = shared.tracker();
         (t.signed_in(), t.volume(), t.active(), t.holds().map(|h| h.map(str::to_string)))
     };
     let device_id = own_id(shared);
-    let problem = shared.health_problem().or_else(|| (logged_in == Some(false)).then(|| NOT_PAIRED.to_string()));
+    let login_failed = shared.supervisor.as_ref().is_some_and(|s| s.login_failed());
+    let (problem, signed_out) = problem_of(shared.health_problem(), logged_in, login_failed);
     SpeakerStatus {
         device_id,
         logged_in,
         problem,
+        signed_out,
         volume: volume.map_or(0., |v| f32::from(v) / 100.),
         connected: shared.connected(),
         active,
@@ -162,6 +180,7 @@ impl crate::connect::player::Speaker for Speaker {
         crate::connect::player::SpeakerState {
             device_id: s.device_id,
             problem: s.problem,
+            signed_out: s.signed_out,
             volume: s.volume,
             active: s.active,
             holds: s.holds,
@@ -233,6 +252,17 @@ mod tests {
         assert!(!cmds.iter().any(|c| ["play", "pause", "seek"].contains(&c.as_str())), "{cmds:?}");
         drop(s);
         std::thread::sleep(Duration::from_millis(100));
+    }
+
+    #[test]
+    fn signed_out_is_told_apart_from_what_a_restart_cant_fix() {
+        let stuck = || Some("expired".to_string());
+        assert_eq!(problem_of(stuck(), Some(false), true), (stuck(), false));
+        assert_eq!(problem_of(None, None, false), (None, false), "within the grace");
+        assert_eq!(problem_of(None, None, true), (Some(LOGIN_FAILED.into()), true));
+        assert_eq!(problem_of(None, Some(false), true), (Some(LOGIN_FAILED.into()), true));
+        assert_eq!(problem_of(None, Some(false), false), (Some(NOT_PAIRED.into()), true));
+        assert_eq!(problem_of(None, Some(true), true), (None, false), "signed in after all, from a Spotify app");
     }
 
     /// A WebSocket event naming another device (the phone) never makes it
@@ -321,6 +351,7 @@ mod tests {
         assert_eq!((s.status().logged_in, s.status().problem), (None, None));
         wait("not paired", || s.status().logged_in == Some(false), || format!("{:?}", s.status()));
         assert_eq!(s.status().problem.as_deref(), Some(NOT_PAIRED));
+        assert!(s.status().signed_out);
         let seen = changes.load(Ordering::SeqCst);
         // Chosen in the Spotify app: signed in, the volume goes out
         mock.log_in();

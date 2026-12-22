@@ -309,6 +309,8 @@ struct State {
     expires_in_days: Option<i64>,
     /// Soloist's Spotify Connect device id, from its "ready" line
     device_id: Option<String>,
+    /// This run said its login failed (see [`login_failed`])
+    login_failed: bool,
     /// Bumped by retry(): start again after a stuck state
     retries: u64,
     /// restart() asked for: stop the running Soloist and start it again
@@ -353,6 +355,7 @@ impl Supervisor {
                 device_id: None,
                 retries: 0,
                 restart: false,
+                login_failed: false,
             }),
             changed: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -458,6 +461,13 @@ impl Supervisor {
         self.inner().lock().device_id.clone()
     }
 
+    /// The running Soloist tried to sign in with its stored session and
+    /// failed. It blames the API key, but says the same when the network
+    /// was down, and it never tries again by itself.
+    pub fn login_failed(&self) -> bool {
+        self.inner().lock().login_failed
+    }
+
     pub fn shutdown(&self) {
         self.inner().shutdown();
     }
@@ -489,6 +499,16 @@ pub fn parse_device_id(line: &str) -> Option<String> {
     let name_ok = !name.is_empty() && !name.contains('=');
     let id_ok = id.chars().all(id_char) && id.chars().any(|c| c.is_ascii_alphanumeric());
     (name_ok && id_ok).then(|| id.to_string())
+}
+
+/// Soloist's line when its sign-in failed (the owner's Mac, 2026-12-15,
+/// with the network down):
+///
+/// ```text
+/// 2026-12-15 11:17:04.287: login failed: make sure the API key is valid
+/// ```
+fn login_failed(line: &str) -> bool {
+    line.split_once(": ").is_some_and(|(stamp, rest)| is_timestamp(stamp) && rest.starts_with("login failed"))
 }
 
 /// `2026-12-06 00:28:24.524` (the fraction optional)
@@ -694,7 +714,11 @@ fn run_once(inner: &Arc<Inner>) -> Ended {
         return Ended::Exited(None, vec![format!("{e:#}")]);
     }
     // A restart asked for just as the last one ended on its own is done
-    inner.lock().restart = false;
+    {
+        let mut s = inner.lock();
+        s.restart = false;
+        s.login_failed = false;
+    }
     let port_file = c.data_dir.join("ws.port");
     let _ = std::fs::remove_file(&port_file);
     let _ = std::fs::remove_file(c.data_dir.join("ws.addr"));
@@ -800,6 +824,12 @@ fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path
                 {
                     if let Some(i) = weak.upgrade() {
                         i.lock().expires_in_days = Some(days);
+                    }
+                }
+                if login_failed(&line) {
+                    log::warn!("[soloist] it couldn't sign in to Spotify: {line}");
+                    if let Some(i) = weak.upgrade() {
+                        i.lock().login_failed = true;
                     }
                 }
                 if let Some(id) = parse_device_id(&line) {
@@ -1258,6 +1288,33 @@ while true; do sleep 0.1; done"#;
         assert_eq!(sup.device_id().as_deref(), Some("d3adb33f"));
         sup.shutdown();
         assert!(!alive(second));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A failed login is noted for that run only: the next one starts clean
+    #[test]
+    fn a_failed_login_is_noted_until_the_next_run() {
+        let dir = tempdir("login");
+        let fails_once = format!(
+            "if [ ! -f \"{m}\" ]; then touch \"{m}\"; echo '2026-12-15 11:17:04.287: login failed: make sure the API key is valid' >&2; fi\n{RUNS}",
+            m = dir.join("failed").display()
+        );
+        let sup = Supervisor::start(config(fake(&dir, &fails_once), &dir, "k"));
+        let h = sup.wait_ready(Duration::from_secs(10));
+        let Health::Running { pid: first, .. } = h else { panic!("{h:?} {:?}", sup.recent_log()) };
+        let until = Instant::now() + Duration::from_secs(5);
+        while !sup.login_failed() {
+            assert!(Instant::now() < until, "{:?}", sup.recent_log());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(sup.restart());
+        let until = Instant::now() + Duration::from_secs(10);
+        while !matches!(sup.health(), Health::Running { pid, .. } if pid != first) {
+            assert!(Instant::now() < until, "{:?} {:?}", sup.health(), sup.recent_log());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!sup.login_failed());
+        sup.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

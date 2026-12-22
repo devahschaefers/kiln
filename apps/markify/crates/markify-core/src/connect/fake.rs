@@ -779,6 +779,14 @@ impl super::player::Speaker for FakeSpeaker {
     }
     fn restart(&mut self) -> bool {
         self.restarts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // As Soloist does, it signs in again as it starts (or it doesn't:
+        // the test says whether it comes back)
+        if self.comes_back.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if s.signed_out {
+                (s.problem, s.signed_out) = (None, false);
+            }
+        }
         let after = *self.comes_back.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(after), Some((fake, id))) = (after, self.tied.clone()) {
             std::thread::spawn(move || {
