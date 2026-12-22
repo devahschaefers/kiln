@@ -32,7 +32,9 @@ pub struct SpeakerStatus {
     /// its sign-in failed ([`LOGIN_FAILED`]), or it's still signed out past
     /// the grace ([`NOT_PAIRED`])
     pub problem: Option<String>,
-    /// The problem is only that it's signed out: a restart may sign it in
+    /// The problem is only that it's signed out, with a sign-in to restore:
+    /// a restart may sign it in. Never while it's still to be paired, where
+    /// a restart could cut off the pairing.
     pub signed_out: bool,
     /// 0..=1, as last set or reported
     pub volume: f32,
@@ -140,15 +142,15 @@ fn foreign_ws_id(shared: &Shared) -> Option<String> {
     }
 }
 
-/// What's wrong, and whether it's only that Soloist is signed out. A failed
-/// login counts at once: Soloist doesn't try again, so there's no grace to
-/// wait out.
-fn problem_of(health: Option<String>, logged_in: Option<bool>, login_failed: bool) -> (Option<String>, bool) {
+/// What's wrong, and whether a restart may sign Soloist in (it has a sign-in
+/// to restore: it tried one, or was `paired`). A failed login counts at
+/// once: Soloist doesn't try again, so there's no grace to wait out.
+fn problem_of(health: Option<String>, logged_in: Option<bool>, login_failed: bool, paired: impl Fn() -> bool) -> (Option<String>, bool) {
     match (health, logged_in) {
         (Some(h), _) => (Some(h), false),
         (None, Some(true)) => (None, false),
         (None, _) if login_failed => (Some(LOGIN_FAILED.into()), true),
-        (None, Some(false)) => (Some(NOT_PAIRED.into()), true),
+        (None, Some(false)) => (Some(NOT_PAIRED.into()), paired()),
         (None, None) => (None, false),
     }
 }
@@ -160,7 +162,7 @@ fn status_of(shared: &Shared) -> SpeakerStatus {
     };
     let device_id = own_id(shared);
     let login_failed = shared.supervisor.as_ref().is_some_and(|s| s.login_failed());
-    let (problem, signed_out) = problem_of(shared.health_problem(), logged_in, login_failed);
+    let (problem, signed_out) = problem_of(shared.health_problem(), logged_in, login_failed, || crate::engine::paired_marker().exists());
     SpeakerStatus {
         device_id,
         logged_in,
@@ -257,12 +259,14 @@ mod tests {
     #[test]
     fn signed_out_is_told_apart_from_what_a_restart_cant_fix() {
         let stuck = || Some("expired".to_string());
-        assert_eq!(problem_of(stuck(), Some(false), true), (stuck(), false));
-        assert_eq!(problem_of(None, None, false), (None, false), "within the grace");
-        assert_eq!(problem_of(None, None, true), (Some(LOGIN_FAILED.into()), true));
-        assert_eq!(problem_of(None, Some(false), true), (Some(LOGIN_FAILED.into()), true));
-        assert_eq!(problem_of(None, Some(false), false), (Some(NOT_PAIRED.into()), true));
-        assert_eq!(problem_of(None, Some(true), true), (None, false), "signed in after all, from a Spotify app");
+        let (yes, no) = (|| true, || false);
+        assert_eq!(problem_of(stuck(), Some(false), true, yes), (stuck(), false));
+        assert_eq!(problem_of(None, None, false, yes), (None, false), "within the grace");
+        assert_eq!(problem_of(None, None, true, no), (Some(LOGIN_FAILED.into()), true));
+        assert_eq!(problem_of(None, Some(false), true, yes), (Some(LOGIN_FAILED.into()), true));
+        assert_eq!(problem_of(None, Some(false), false, yes), (Some(NOT_PAIRED.into()), true));
+        assert_eq!(problem_of(None, Some(false), false, no), (Some(NOT_PAIRED.into()), false), "still to be paired: left alone");
+        assert_eq!(problem_of(None, Some(true), true, yes), (None, false), "signed in after all, from a Spotify app");
     }
 
     /// A WebSocket event naming another device (the phone) never makes it
@@ -351,7 +355,6 @@ mod tests {
         assert_eq!((s.status().logged_in, s.status().problem), (None, None));
         wait("not paired", || s.status().logged_in == Some(false), || format!("{:?}", s.status()));
         assert_eq!(s.status().problem.as_deref(), Some(NOT_PAIRED));
-        assert!(s.status().signed_out);
         let seen = changes.load(Ordering::SeqCst);
         // Chosen in the Spotify app: signed in, the volume goes out
         mock.log_in();

@@ -663,7 +663,9 @@ fn supervise(inner: Arc<Inner>) {
                 let last = tail.last().cloned().unwrap_or_default();
                 let stuck = match code {
                     Some(EXIT_EXPIRED) => Some(Health::Expired),
-                    Some(1) if tail.iter().any(|l| l.to_ascii_lowercase().contains("api key")) => {
+                    // A failed login blames the key whatever the cause (the
+                    // network down): that's not a rejected key
+                    Some(1) if tail.iter().any(|l| !login_failed(l) && l.to_ascii_lowercase().contains("api key")) => {
                         Some(Health::NeedsKey(format!("Soloist didn't accept the API key ({last})")))
                     }
                     Some(1) if tail.iter().any(|l| l.contains("already") || l.contains("in use")) => {
@@ -1314,6 +1316,22 @@ while true; do sleep 0.1; done"#;
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!sup.login_failed());
+        sup.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Soloist that ends after a failed login is started again: the line
+    /// names the API key, but the key may be fine
+    #[test]
+    fn an_exit_after_a_failed_login_is_not_a_key_problem() {
+        let dir = tempdir("login-exit");
+        let exits_once = format!(
+            "if [ ! -f \"{m}\" ]; then touch \"{m}\"; echo '2026-12-15 11:17:04.287: login failed: make sure the API key is valid' >&2; exit 1; fi\n{RUNS}",
+            m = dir.join("exited").display()
+        );
+        let sup = Supervisor::start(config(fake(&dir, &exits_once), &dir, "k"));
+        let h = sup.wait_ready(Duration::from_secs(15));
+        assert!(matches!(h, Health::Running { .. }), "{h:?} {:?}", sup.recent_log());
         sup.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
