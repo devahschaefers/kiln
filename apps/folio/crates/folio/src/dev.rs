@@ -377,6 +377,13 @@ impl FolioApp {
                         this.open_paths(arg.split('|').map(PathBuf::from).collect(), Instant::now(), cx)
                     }),
                     "password" | "passwordgo" => {
+                        // Once it's asked for
+                        for _ in 0..1000 {
+                            if this.update(cx, |this, _| this.doc.unlock.is_some()).unwrap_or(true) {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(10)).await;
+                        }
                         let typed = this.update_in(cx, |this, window, cx| {
                             let input = this.doc.unlock.as_ref().map(|u| u.input.clone());
                             if let Some(i) = &input {

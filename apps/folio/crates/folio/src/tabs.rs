@@ -17,7 +17,7 @@ use crate::viewer::Viewer;
 use folio_core::save::Now;
 use folio_core::store::{Bookmark, DocKey, DocState};
 use folio_engine::markup::PageMarks;
-use folio_engine::{DocId, Password};
+use folio_engine::{DocId, OpenError, Password};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use kiln_ui::px as zpx;
@@ -314,8 +314,9 @@ impl FolioApp {
             }
             match after {
                 None => {
-                    // A document that didn't open gives up its tab
-                    let failed = self.doc.viewer.as_ref().is_some_and(|v| v.error.is_some() && !v.opened) && self.doc.unlock.is_none();
+                    // A document that didn't open gives up its tab (not one that needs a password,
+                    // which may not have its question yet: it's made with the next frame)
+                    let failed = self.doc.viewer.as_ref().is_some_and(|v| !v.opened && v.error.as_ref().is_some_and(|e| e.0 != OpenError::Password));
                     if self.doc.viewer.is_some() && !failed {
                         self.new_tab(cx);
                     }
