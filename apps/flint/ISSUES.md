@@ -269,7 +269,7 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   two addresses in it; one with a stray `<` or `>` was sent without it, to someone other than
   the card showed.~~ Both are refused. `08e1e12`
 - ~~**Medium** — `[t](<data:…>)` was sent as a live link, `![x](javascript:…)` as an image, and
-  thousands of bad links in one another took minutes to read.~~ They go as typed, read in one
+  3,000 bad links in one another took over 12 s to read.~~ They go as typed, read in one
   pass. `148faa2`
 - ~~**High** — While a reply was open but its text had lost the keys (after resizing it,
   selecting text above, clicking a blank part of the card, or switching accounts), the next
