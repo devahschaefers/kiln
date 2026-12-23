@@ -1,10 +1,11 @@
 //! Making a playlist, which takes Spotify two steps: it's made, then put in
 //! the owner's library. When the second fails there's a playlist nobody
 //! sees. It's kept in mind, and making a playlist again puts that one in the
-//! library instead of making another.
+//! library instead of making another. If it can't be given another name,
+//! it's let go.
 
 use super::RateLimited;
-use crate::deadline::NoAnswer;
+use crate::deadline;
 use crate::source::PlaylistEdit;
 use anyhow::Result;
 use std::sync::Mutex;
@@ -53,17 +54,23 @@ impl Unlisted {
 
     /// A playlist called `name`, first in the library: its URI
     pub fn create(&self, spotify: &dyn Maker, name: &str, description: &str) -> Result<String> {
+        let new = || -> Result<Made> { Ok(Made { uri: spotify.make(name, description)?, name: name.into(), description: description.into() }) };
         let left = self.made().take();
         let made = match left {
             Some(made) => match self.take_up(spotify, &made, name, description) {
                 Ok(Some(made)) => made,
                 Ok(None) => return Ok(made.uri),
-                Err(e) => {
+                // The same one again: made anew, there could be two
+                Err(e) if made.name == name => {
                     *self.made() = Some(made);
                     return Err(e);
                 }
+                Err(e) => {
+                    log::warn!("[write] a playlist that isn't in the library is left there: {e:#}");
+                    new()?
+                }
             },
-            None => Made { uri: spotify.make(name, description)?, name: name.into(), description: description.into() },
+            None => new()?,
         };
         match list(spotify, &made.uri) {
             Ok(()) => Ok(made.uri),
@@ -99,7 +106,7 @@ fn list(spotify: &dyn Maker, uri: &str) -> Result<()> {
         match &answer {
             Ok(()) => break,
             // Spotify said when; or there's no time left
-            Err(e) if e.is::<RateLimited>() || e.is::<NoAnswer>() => break,
+            Err(e) if e.is::<RateLimited>() || deadline::is_over() => break,
             Err(_) => {}
         }
         spotify.wait(wait);
@@ -116,6 +123,7 @@ fn list(spotify: &dyn Maker, uri: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deadline::NoAnswer;
     use anyhow::anyhow;
     use std::cell::{Cell, RefCell};
 
@@ -129,6 +137,8 @@ mod tests {
         lands: Cell<bool>,
         error: Cell<Option<fn() -> anyhow::Error>>,
         blind: Cell<bool>,
+        /// No playlist can be renamed
+        fixed: Cell<bool>,
     }
 
     impl Maker for Fake {
@@ -138,6 +148,9 @@ mod tests {
             Ok(format!("p{}", made.len()))
         }
         fn describe(&self, uri: &str, edit: &PlaylistEdit) -> Result<()> {
+            if self.fixed.get() {
+                return Err(anyhow!("HTTP 400"));
+            }
             let n: usize = uri[1..].parse().unwrap();
             self.made.borrow_mut()[n - 1] = (edit.name.clone().unwrap(), edit.description.clone().unwrap());
             Ok(())
@@ -204,7 +217,8 @@ mod tests {
         s.error.set(Some(|| NoAnswer.into()));
         s.lands.set(true);
         s.fails.set(1);
-        assert!(left.create(&s, "Mix", "").unwrap_err().is::<NoAnswer>(), "no time to look");
+        let late = deadline::within(Duration::ZERO, || left.create(&s, "Mix", ""));
+        assert!(late.unwrap_err().is::<NoAnswer>(), "no time to look");
         s.blind.set(true);
         assert!(left.create(&s, "Mix", "").is_err(), "nor known now: nothing is made or added");
         s.blind.set(false);
@@ -216,6 +230,18 @@ mod tests {
         assert!(left.create(&s, "One", "").is_err());
         assert_eq!(left.create(&s, "Two", "").unwrap(), "p3");
         assert_eq!(s.made.borrow()[1..], [named("One"), named("Two")]);
+    }
+
+    #[test]
+    fn one_that_cannot_be_renamed_is_let_go() {
+        let (s, left) = (Fake::default(), Unlisted::default());
+        s.fails.set(3);
+        s.fixed.set(true);
+        assert!(left.create(&s, "One", "").is_err());
+        assert_eq!(left.create(&s, "Two", "").unwrap(), "p2");
+        assert_eq!(left.create(&s, "Three", "").unwrap(), "p3");
+        assert_eq!(s.library.borrow().clone(), ["p3", "p2"]);
+        assert_eq!(s.made.borrow().clone(), [named("One"), named("Two"), named("Three")]);
     }
 
     #[test]
