@@ -5,6 +5,7 @@
 pub mod api;
 pub mod artwork;
 pub mod connect;
+pub mod deadline;
 pub mod engine;
 pub mod fixture;
 pub mod live_player;
