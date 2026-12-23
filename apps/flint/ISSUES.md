@@ -10,7 +10,7 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - **Low** — A reply left unsent in a conversation is kept only while the app runs: quitting
   forgets it. The composer's drafts are saved. (Before this branch too.)
 - **Low** — Undo Send, and opening the "Draft" pill, put the caret before the text, not after it
-  (`MarkdownEditor::set_value`).
+  (`BodyEditor::set_value`).
 - **Low** — Dragging a docked reply's top edge up over the message above also selects that
   message's text.
 
