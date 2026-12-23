@@ -273,6 +273,10 @@ impl Enc {
             self.varint(o.wrapping_sub(prev));
             prev = o;
         }
+        // There's always one more offset than characters: a page that couldn't be read has neither
+        if t.offs.is_empty() {
+            self.varint(0);
+        }
         self.str(&t.text)
     }
     fn varint(&mut self, mut v: u32) -> &mut Self {
@@ -432,7 +436,6 @@ impl<'a> Dec<'a> {
             t => return Err(bad_tag(t)),
         })
     }
-    /// A count of items each at least `min` bytes long, checked against what's left
     fn varint(&mut self) -> io::Result<u32> {
         let mut v = 0u32;
         for shift in (0..35).step_by(7) {
@@ -444,6 +447,7 @@ impl<'a> Dec<'a> {
         }
         Err(io::Error::new(io::ErrorKind::InvalidData, "bad varint"))
     }
+    /// A count of items each at least `min` bytes long, checked against what's left
     fn count(&mut self, min: usize) -> io::Result<usize> {
         let n = self.u32()? as usize;
         if n.saturating_mul(min) > self.buf.len() {
@@ -1055,6 +1059,15 @@ mod tests {
         for m in all_from() {
             let bytes = m.encode();
             assert_eq!(FromWorker::read_from(&mut bytes.as_slice()).unwrap(), Some(m));
+        }
+    }
+
+    #[test]
+    fn the_text_of_a_page_that_couldnt_be_read_is_empty_not_a_broken_message() {
+        let bytes = FromWorker::Text { doc: 2, page: 6, text: Box::default() }.encode();
+        match FromWorker::read_from(&mut bytes.as_slice()).unwrap() {
+            Some(FromWorker::Text { doc: 2, page: 6, text }) => assert!(text.chars.is_empty() && text.text.is_empty()),
+            m => panic!("{m:?}"),
         }
     }
 
