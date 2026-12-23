@@ -889,6 +889,13 @@ impl FlintApp {
         self.popover = None;
         self.saved_list = None; // its rows belong to the previous account
         self.load_shared(cx);
+        // An open conversation is the same in every account, and a reply being
+        // written in it stays open with the keys still going to it
+        if matches!(self.page, PageState::Thread(_)) {
+            self.keep_writing(window, cx);
+            cx.notify();
+            return;
+        }
         let view = self.view.clone();
         let prev = self.prev_view.clone();
         self.enter(view, window, cx);

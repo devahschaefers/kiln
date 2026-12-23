@@ -745,7 +745,7 @@ impl FlintApp {
     }
 
     /// Focus the text of the draft on screen, if nothing in it has the focus
-    fn keep_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn keep_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing(window, cx) {
             return;
         }
