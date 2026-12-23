@@ -426,6 +426,66 @@ impl Source for MirrorSource {
         Ok(())
     }
 
+    fn move_in_playlist(&self, playlist: &str, rows: &[core_source::PlaylistRow], before: Option<&core_source::PlaylistRow>) -> anyhow::Result<()> {
+        self.live.move_in_playlist(playlist, rows, before)?;
+        if self.is_ready() {
+            let lib = self.library();
+            let order = |uris: &[String]| core_source::PlaylistRow::moved_order(rows, before, uris.iter().map(String::as_str)).ok();
+            match lib.playlist_reorder(playlist, order, markify_library::time::now_ms()) {
+                Ok(true) => {}
+                done => {
+                    if let Err(e) = done {
+                        log::warn!("library: reorder {playlist}: {e:#}");
+                    }
+                    let _ = lib.forget_playlist_items(playlist);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn create_playlist(&self, name: &str, description: &str) -> anyhow::Result<core::Playlist> {
+        let p = self.live.create_playlist(name, description)?;
+        if self.is_ready() {
+            let lib = self.library();
+            let me = lib.owner_id().ok().flatten().unwrap_or_default();
+            if let Err(e) = lib.playlist_created(&p.uri, &p.name, &p.description, (&me, &p.owner), markify_library::time::now_ms()) {
+                log::warn!("library: new playlist: {e:#}");
+            }
+        }
+        Ok(p)
+    }
+
+    fn edit_playlist(&self, playlist: &str, edit: &core_source::PlaylistEdit) -> anyhow::Result<()> {
+        self.live.edit_playlist(playlist, edit)?;
+        if self.is_ready() {
+            if let Err(e) = self.library().playlist_described(playlist, edit.name.as_deref(), edit.description.as_deref()) {
+                log::warn!("library: details of {playlist}: {e:#}");
+            }
+        }
+        Ok(())
+    }
+
+    fn set_playlist_cover(&self, playlist: &str, jpeg: &[u8]) -> anyhow::Result<Art> {
+        let art = self.live.set_playlist_cover(playlist, jpeg)?;
+        if self.is_ready() {
+            if let Err(e) = self.library().playlist_covered(playlist, &super::live_source::images(&art)) {
+                log::warn!("library: cover of {playlist}: {e:#}");
+            }
+        }
+        Ok(art)
+    }
+
+    fn delete_playlist(&self, playlist: &str) -> anyhow::Result<()> {
+        self.live.delete_playlist(playlist)?;
+        if self.is_ready() {
+            if let Err(e) = self.library().playlist_deleted(playlist) {
+                log::warn!("library: delete {playlist}: {e:#}");
+            }
+        }
+        Ok(())
+    }
+
     fn liked_preview(&self, limit: usize) -> anyhow::Result<(usize, Vec<core::Track>)> {
         if !self.is_ready() {
             return self.live.liked_preview(limit);
@@ -537,6 +597,8 @@ pub fn playlist(p: PlaylistSummary, tracks: Vec<core::Track>) -> core::Playlist 
         track_count: p.total_tracks,
         tracks,
         editable: p.owned || p.collaborative,
+        owned: p.owned,
+        folders: p.folders,
         uri: p.uri,
         name: p.name,
     }
@@ -725,6 +787,31 @@ mod tests {
         fn remove_from_playlist(&self, playlist: &str, rows: &[core_source::PlaylistRow]) -> anyhow::Result<()> {
             self.took(format!("remove {} from {playlist}", rows.len()))
         }
+        fn move_in_playlist(&self, playlist: &str, rows: &[core_source::PlaylistRow], _: Option<&core_source::PlaylistRow>) -> anyhow::Result<()> {
+            self.took(format!("move {} in {playlist}", rows.len()))
+        }
+        fn create_playlist(&self, name: &str, description: &str) -> anyhow::Result<core::Playlist> {
+            self.took(format!("create {name}"))?;
+            Ok(core::Playlist {
+                uri: "spotify:playlist:made".into(),
+                name: name.into(),
+                owner: "Me".into(),
+                description: description.into(),
+                editable: true,
+                owned: true,
+                ..Default::default()
+            })
+        }
+        fn edit_playlist(&self, playlist: &str, _: &core_source::PlaylistEdit) -> anyhow::Result<()> {
+            self.took(format!("edit {playlist}"))
+        }
+        fn set_playlist_cover(&self, playlist: &str, _: &[u8]) -> anyhow::Result<Art> {
+            self.took(format!("cover {playlist}"))?;
+            Ok(Art::Urls(vec![("https://example.invalid/cover".into(), 0)]))
+        }
+        fn delete_playlist(&self, playlist: &str) -> anyhow::Result<()> {
+            self.took(format!("delete {playlist}"))
+        }
     }
 
     fn synced(live: Arc<dyn Source>, dir: &Path) -> MirrorSource {
@@ -773,6 +860,35 @@ mod tests {
         assert_eq!(live.log.lock().unwrap().len(), 4, "every write went to Spotify");
     }
 
+    #[test]
+    fn playlists_are_managed_through_the_mirror_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = Arc::new(Takes { refuse: false, log: Mutex::new(Vec::new()) });
+        let ui = synced(live.clone(), dir.path());
+        let mine = ui.playlists().unwrap().into_iter().find(|p| p.owned && p.track_count > 3).unwrap();
+        let listed = ui.playlist(&mine.uri).unwrap().tracks;
+        // The first and third songs before the last one
+        let rows = core_source::PlaylistRow::of(&listed, &[0, 2]);
+        let last = listed.len() - 1;
+        let before = core_source::PlaylistRow::of(&listed, &[last]).remove(0);
+        ui.move_in_playlist(&mine.uri, &rows, Some(&before)).unwrap();
+        let want: Vec<&core::Track> = core_source::moved(listed.len(), &[0, 2], last).into_iter().map(|i| &listed[i]).collect();
+        assert_eq!(ui.playlist(&mine.uri).unwrap().tracks.iter().collect::<Vec<_>>(), want);
+
+        let new = ui.create_playlist("Night Drive", "").unwrap();
+        ui.add_to_playlist(&new.uri, &listed[..2]).unwrap();
+        ui.edit_playlist(&new.uri, &core_source::PlaylistEdit { name: Some("Night Drives".into()), description: Some("Late.".into()) }).unwrap();
+        let art = ui.set_playlist_cover(&new.uri, b"jpeg").unwrap();
+        let first = ui.playlists().unwrap().remove(0);
+        assert_eq!((first.uri.as_str(), first.name.as_str(), first.description.as_str()), (new.uri.as_str(), "Night Drives", "Late."));
+        assert!(first.owned && first.editable && first.track_count == 2 && first.art == art);
+        // Read from the mirror: `Takes` has no playlist to give
+        assert_eq!(ui.playlist(&new.uri).unwrap().tracks, listed[..2]);
+        ui.delete_playlist(&new.uri).unwrap();
+        assert!(!ui.playlists().unwrap().iter().any(|p| p.uri == new.uri));
+        assert_eq!(live.log.lock().unwrap().len(), 6, "every write went to Spotify");
+    }
+
     /// The mirror's plays name a song once per play: Resume and the
     /// palette get each song once, where it was played last (the owner's
     /// list had the song the bar named twice, 2026-12-10)
@@ -804,12 +920,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ui = synced(Arc::new(Takes { refuse: true, log: Mutex::new(Vec::new()) }), dir.path());
         let before = ui.liked_uris().unwrap();
-        let mine = ui.playlists().unwrap().into_iter().find(|p| p.editable).unwrap();
+        let library = ui.playlists().unwrap();
+        let mine = library.iter().find(|p| p.editable).unwrap().clone();
         let listed = ui.playlist(&mine.uri).unwrap();
         let song = listed.tracks[0].clone();
         assert!(ui.save_tracks(std::slice::from_ref(&song)).is_err());
         assert!(ui.add_to_playlist(&mine.uri, std::slice::from_ref(&song)).is_err());
         assert!(ui.remove_from_playlist(&mine.uri, &core_source::PlaylistRow::of(&listed.tracks, &[0])).is_err());
+        assert!(ui.move_in_playlist(&mine.uri, &core_source::PlaylistRow::of(&listed.tracks, &[0]), None).is_err());
+        assert!(ui.create_playlist("Night Drive", "").is_err());
+        let rename = core_source::PlaylistEdit { name: Some("Other".into()), description: None };
+        assert!(ui.edit_playlist(&mine.uri, &rename).is_err());
+        assert!(ui.set_playlist_cover(&mine.uri, b"jpeg").is_err());
+        assert!(ui.delete_playlist(&mine.uri).is_err());
+        assert_eq!(ui.playlists().unwrap(), library, "same playlists, names and covers");
         assert_eq!(ui.liked_uris().unwrap(), before);
         assert_eq!(ui.playlist(&mine.uri).unwrap().tracks, listed.tracks);
     }
