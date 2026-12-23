@@ -118,7 +118,7 @@ impl Engine {
     }
 
     /// `doc` is the one in front now: a worker that starts opens it first
-    pub fn to_front(&mut self, doc: DocId) {
+    pub fn bring_front(&mut self, doc: DocId) {
         if let Some(i) = self.docs.iter().position(|d| d.id == doc) {
             let d = self.docs.remove(i);
             self.docs.push(d);

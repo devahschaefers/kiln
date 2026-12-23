@@ -583,7 +583,7 @@ impl FolioApp {
             v.set_night(night, &mut self.engine);
             // Pictures it still holds were to be let go at the next frame, which draws them
             self.perf.borrow_mut().drops.retain(|img| !v.holds(img));
-            self.engine.to_front(v.doc);
+            self.engine.bring_front(v.doc);
         }
         self.unpark(cx);
         self.trim_behind();
