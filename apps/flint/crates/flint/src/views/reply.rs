@@ -7,8 +7,8 @@
 //! else. Without a message chosen, both act on the newest one.
 
 use crate::app::*;
-use crate::util::chips::Chips;
-use crate::util::replying::{self, forward_quote, forward_subject, reply_quote, reply_recipients, switch_recipients, Recipients, ReplyKind, ThreadLink};
+use crate::util::chips::{chips_of, refilled, Chips};
+use crate::util::replying::{self, forward_quote, forward_subject, reply_quote, reply_recipients, Recipients, ReplyKind, ThreadLink};
 use crate::views::compose::Opening;
 use crate::views::quote::QuoteState;
 use crate::views::thread::{ReplyMode, ThreadState};
@@ -16,15 +16,80 @@ use flint_core::*;
 use gpui_kit::*;
 use std::rc::Rc;
 
-/// A reply put aside: what is needed to take it up again as it was
+/// A reply as far as it has been written. Also what is kept of one put aside,
+/// to take it up again as it was.
 #[derive(Clone)]
 pub struct ReplyDraft {
     pub text: String,
+    /// Reply or Reply all
     pub kind: ReplyKind,
+    /// The message answered; None until a reply is started
     pub target: Option<MessageId>,
     pub chips: Chips,
-    pub touched: bool,
     pub quote: QuoteState,
+}
+
+/// What was pressed to get to a reply
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Press {
+    /// The pill under the conversation
+    Pill,
+    /// Reply, Reply all or Forward, on the message chosen if one was
+    Button(ReplyKind, Option<MessageId>),
+}
+
+/// What pressing that does
+#[derive(Debug, PartialEq)]
+struct Start {
+    kind: ReplyKind,
+    message: MessageId,
+    /// Who the reply now goes to; None leaves the fields alone
+    chips: Option<Chips>,
+    /// It answers something else than it did, or starts over
+    quote_anew: bool,
+}
+
+impl ReplyDraft {
+    pub fn blank() -> Self {
+        ReplyDraft { text: String::new(), kind: ReplyKind::Reply, target: None, chips: Default::default(), quote: QuoteState::default() }
+    }
+
+    fn written(&self) -> bool {
+        !self.text.trim().is_empty()
+    }
+
+    /// The message a reply acts on: the one asked for, the one this answers
+    /// while it is open or has something in it, or the newest
+    fn answers<'a>(&self, thread: &'a [WireMessage], chosen: Option<MessageId>, open: bool, is_own: impl Fn(&str) -> bool) -> Option<&'a WireMessage> {
+        let begun = open || self.written() || self.chips.iter().flatten().any(|c| c.by_hand);
+        chosen
+            .or(self.target.filter(|_| begun))
+            .and_then(|id| thread.iter().find(|m| m.id == id))
+            .or_else(|| replying::default_target(thread, is_own))
+    }
+
+    /// What a press leads to; `open` when the reply's card is on screen.
+    ///
+    /// A button always gives the people it names, plus those added by hand to
+    /// a reply to the same message. Only a card already open for just that,
+    /// and the pill of a reply with something written (which says "Draft",
+    /// not whom it goes to), leave the fields as they are.
+    fn press(&self, press: Press, thread: &[WireMessage], open: bool, is_own: impl Fn(&str) -> bool + Copy) -> Option<Start> {
+        let (kind, chosen) = match press {
+            Press::Button(kind, chosen) => (kind, chosen),
+            Press::Pill => match self.target {
+                Some(message) if self.written() => return Some(Start { kind: self.kind, message, chips: None, quote_anew: false }),
+                _ => (ReplyKind::Reply, None),
+            },
+        };
+        let m = self.answers(thread, chosen, open, is_own)?;
+        let same = self.target == Some(m.id);
+        let chips = (kind != ReplyKind::Forward && !(open && same && self.kind == kind)).then(|| {
+            let filled = reply_recipients(m, kind == ReplyKind::ReplyAll, is_own);
+            if same { refilled(&self.chips, &filled) } else { chips_of(&filled) }
+        });
+        Some(Start { kind, message: m.id, chips, quote_anew: !same || !(open || self.written()) })
+    }
 }
 
 /// What a new reply or forward does about the message it carries
@@ -55,7 +120,6 @@ impl ThreadState {
             kind: self.reply_kind,
             target: self.reply_target,
             chips: self.recipients.chips(),
-            touched: self.recipients.touched,
             quote: self.quote.clone(),
         }
     }
@@ -66,13 +130,7 @@ impl ThreadState {
         self.reply_kind = d.kind;
         self.reply_target = d.target;
         self.recipients.fill(d.chips, window, cx);
-        self.recipients.touched = d.touched;
         self.quote = d.quote;
-    }
-
-    /// Nothing written and nobody added: the reply can start over
-    fn reply_untouched(&self) -> bool {
-        self.reply_text.trim().is_empty() && !self.recipients.touched
     }
 
     pub fn message(&self, id: MessageId) -> Option<&WireMessage> {
@@ -81,19 +139,14 @@ impl ThreadState {
 }
 
 impl FlintApp {
-    /// The message a reply acts on: the one asked for, the one the reply
-    /// under way answers, or the newest
-    fn reply_target<'a>(&self, t: &'a ThreadState, chosen: Option<MessageId>) -> Option<&'a WireMessage> {
-        let under_way = t.reply_target.filter(|_| t.reply_mode != ReplyMode::Collapsed || !t.reply_untouched());
-        chosen
-            .or(under_way)
-            .and_then(|id| t.message(id))
-            .or_else(|| replying::default_target(&t.messages, |a| self.is_own_address(a)))
+    /// The message Reply and the others act on when none was chosen
+    fn reply_target<'a>(&self, t: &'a ThreadState) -> Option<&'a WireMessage> {
+        t.reply_draft().answers(&t.messages, None, t.reply_mode != ReplyMode::Collapsed, |a| self.is_own_address(a))
     }
 
     /// Reply all has someone to add in the open conversation
     pub fn reply_all_adds(&self, t: &ThreadState) -> bool {
-        self.reply_target(t, None).is_some_and(|m| replying::has_others(m, |a| self.is_own_address(a)))
+        self.reply_target(t).is_some_and(|m| replying::has_others(m, |a| self.is_own_address(a)))
     }
 
     /// Whom the reply pill would answer, or the open card does
@@ -101,7 +154,7 @@ impl FlintApp {
         if t.reply_mode != ReplyMode::Collapsed && t.reply_kind == ReplyKind::ReplyAll {
             return "Reply to all…".to_string();
         }
-        let to = self.reply_target(t, None).map(|m| reply_recipients(m, false, |a| self.is_own_address(a)).to).unwrap_or_default();
+        let to = self.reply_target(t).map(|m| reply_recipients(m, false, |a| self.is_own_address(a)).to).unwrap_or_default();
         let name = |m: &Mailbox| {
             let id = self.contacts.resolve(m);
             if id.is_bare_address { id.name } else { id.name.split(' ').next().unwrap_or("").to_string() }
@@ -114,32 +167,37 @@ impl FlintApp {
         }
     }
 
-    /// Take up the reply where it was left, or start one to the newest message
+    /// The pill: take up the reply where it was left, or start the one it names
     pub fn open_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let PageState::Thread(t) = &mut self.page else { return };
-        if t.reply_untouched() {
-            t.reply_target = None;
-        }
-        let kind = if t.reply_target.is_some() { t.reply_kind } else { ReplyKind::Reply };
-        self.start_reply(kind, None, window, cx);
+        self.press_reply(Press::Pill, window, cx);
     }
 
     /// Open the reply card for `kind` (or, for Forward, the composer) on
-    /// message `chosen`. What is already typed stays; so do people added by
-    /// hand when switching between Reply and Reply all.
+    /// message `chosen`. What is already typed stays; who it goes to is as
+    /// [`ReplyDraft::press`] has it.
     pub fn start_reply(&mut self, kind: ReplyKind, chosen: Option<MessageId>, window: &mut Window, cx: &mut Context<Self>) {
-        let PageState::Thread(t) = &self.page else { return };
+        self.press_reply(Press::Button(kind, chosen), window, cx);
+    }
+
+    fn press_reply(&mut self, press: Press, window: &mut Window, cx: &mut Context<Self>) {
         if self.composer.is_some() || !self.connected() {
             return;
         }
-        let Some(m) = self.reply_target(t, chosen).cloned() else { return };
-        if kind == ReplyKind::Forward || t.reply_target != Some(m.id) {
-            match original(kind, m.body_known(), t.fetched) {
+        let PageState::Thread(t) = &mut self.page else { return };
+        t.waiting_reply = None;
+        let PageState::Thread(t) = &self.page else { return };
+        let open = t.reply_mode != ReplyMode::Collapsed;
+        let Some(start) = t.reply_draft().press(press, &t.messages, open, |a| self.is_own_address(a)) else { return };
+        let m = t.message(start.message).cloned();
+        let mut quote = None;
+        if let Some(m) = m.filter(|_| start.quote_anew || start.kind == ReplyKind::Forward) {
+            match original(start.kind, m.body_known(), t.fetched) {
                 Original::Here | Original::LeftOut => {}
                 Original::Awaited => {
                     if let PageState::Thread(t) = &mut self.page {
-                        t.waiting_reply = Some((kind, chosen));
+                        t.waiting_reply = Some((start.kind, m.id));
                     }
+                    cx.notify();
                     return;
                 }
                 Original::Needed => {
@@ -147,33 +205,21 @@ impl FlintApp {
                     return;
                 }
             }
-        }
-        if kind == ReplyKind::Forward {
-            self.start_forward(&m, window, cx);
-            return;
-        }
-        let PageState::Thread(t) = &self.page else { return };
-        let own = |a: &str| self.is_own_address(a);
-        let same_message = t.reply_target == Some(m.id);
-        let refill = (!same_message || t.reply_kind != kind).then(|| {
-            let was = t.reply_target.and_then(|id| t.message(id));
-            let was = was.map(|w| reply_recipients(w, t.reply_kind == ReplyKind::ReplyAll, own)).unwrap_or_default();
-            switch_recipients(&t.recipients.recipients(), &was, reply_recipients(&m, kind == ReplyKind::ReplyAll, own))
-        });
-        let quote = (!same_message).then(|| {
+            if start.kind == ReplyKind::Forward {
+                self.start_forward(&m, window, cx);
+                return;
+            }
             let name = self.contacts.resolve(&m.from).name;
-            QuoteState::new(m.body_known().then(|| reply_quote(&m, &name)))
-        });
+            quote = Some(QuoteState::new(m.body_known().then(|| reply_quote(&m, &name))));
+        }
         let PageState::Thread(t) = &mut self.page else { return };
-        if let Some(r) = refill {
-            let touched = t.recipients.touched;
-            t.recipients.fill_with(&r, window, cx);
-            t.recipients.touched = touched;
+        if let Some(chips) = start.chips {
+            t.recipients.fill(chips, window, cx);
         }
         if let Some(q) = quote {
             t.quote = q;
         }
-        (t.reply_kind, t.reply_target) = (kind, Some(m.id));
+        (t.reply_kind, t.reply_target) = (start.kind, Some(start.message));
         let nobody = t.recipients.is_empty();
         let mode = if t.reply_mode == ReplyMode::Full { ReplyMode::Full } else { ReplyMode::Open };
         self.set_reply_mode(mode, window, cx);
@@ -219,8 +265,8 @@ impl FlintApp {
             return;
         };
         if t.fetched {
-            if let Some((kind, chosen)) = t.waiting_reply.take() {
-                cx.defer_in(window, move |this, window, cx| this.start_reply(kind, chosen, window, cx));
+            if let Some((kind, message)) = t.waiting_reply.take() {
+                cx.defer_in(window, move |this, window, cx| this.start_reply(kind, Some(message), window, cx));
             }
         }
         if self.pending_reply.is_none() || !t.loaded {
@@ -287,7 +333,10 @@ impl FlintApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{original, Original, ReplyKind};
+    use super::{original, Original, Press, ReplyDraft, ReplyKind};
+    use crate::util::chips::{add_chips, parse_chips, recipients_of};
+    use crate::util::replying::reply_recipients;
+    use flint_core::{Mailbox, MessageId, WireMessage};
 
     #[test]
     fn a_message_without_its_body_is_never_forwarded_empty() {
@@ -297,5 +346,159 @@ mod tests {
         }
         assert_eq!(original(ReplyKind::Forward, false, true), Original::Needed);
         assert_eq!(original(ReplyKind::ReplyAll, false, true), Original::LeftOut);
+    }
+
+    fn own(a: &str) -> bool {
+        a == "me@x.com"
+    }
+
+    /// A conversation with its reply, used as a person would
+    struct Reader {
+        thread: Vec<WireMessage>,
+        reply: ReplyDraft,
+        open: bool,
+    }
+
+    const REPLY: ReplyKind = ReplyKind::Reply;
+    const ALL: ReplyKind = ReplyKind::ReplyAll;
+
+    impl Reader {
+        /// Message 1 is from Ann to me and Bob, 2 (the newest) from Priya to me and Jake, cc Sue
+        fn new() -> Self {
+            let people = |list: &[&str]| list.iter().map(|a| Mailbox { name: None, address: a.to_string() }).collect::<Vec<_>>();
+            let message = |id: i64, from: &str, to: &[&str], cc: &[&str]| {
+                let mut m = crate::util::replying::tests::msg(id, from, to, cc);
+                (m.to, m.cc) = (people(to), people(cc));
+                m
+            };
+            let thread = vec![message(1, "ann@x.com", &["me@x.com", "bob@x.com"], &[]), message(2, "priya@x.com", &["me@x.com", "jake@x.com"], &["sue@x.com"])];
+            Reader { thread, reply: ReplyDraft::blank(), open: false }
+        }
+
+        fn press(&mut self, press: Press) -> &mut Self {
+            let start = self.reply.press(press, &self.thread, self.open, own).unwrap();
+            if let Some(chips) = start.chips {
+                self.reply.chips = chips;
+            }
+            (self.reply.kind, self.reply.target, self.open) = (start.kind, Some(start.message), true);
+            self
+        }
+
+        /// The pill, checking that it leads to whom it names
+        fn pill(&mut self) -> &mut Self {
+            let named = self.reply.answers(&self.thread, None, self.open, own).map(|m| reply_recipients(m, false, own));
+            let says_draft = self.reply.written();
+            self.press(Press::Pill);
+            if !says_draft {
+                let filled = self.reply.chips.clone().map(|row| row.into_iter().filter(|c| !c.by_hand).collect());
+                assert_eq!(Some(recipients_of(&filled)), named);
+            }
+            self
+        }
+
+        fn button(&mut self, kind: ReplyKind) -> &mut Self {
+            self.press(Press::Button(kind, None))
+        }
+
+        fn on(&mut self, message: i64, kind: ReplyKind) -> &mut Self {
+            self.press(Press::Button(kind, Some(MessageId::new(message))))
+        }
+
+        fn escape(&mut self) -> &mut Self {
+            self.open = false;
+            self
+        }
+
+        fn write(&mut self, text: &str) -> &mut Self {
+            self.reply.text = text.into();
+            self
+        }
+
+        fn add(&mut self, row: usize, who: &str) -> &mut Self {
+            add_chips(&mut self.reply.chips[row], parse_chips(who));
+            self
+        }
+
+        fn remove(&mut self, who: &str) -> &mut Self {
+            self.reply.chips.iter_mut().for_each(|row| row.retain(|c| c.mailbox.as_ref().is_none_or(|m| m.address != who)));
+            self
+        }
+
+        fn goes_to(&self) -> String {
+            let r = recipients_of(&self.reply.chips);
+            r.iter().map(|m| m.address.split('@').next().unwrap()).collect::<Vec<_>>().join(" ")
+        }
+    }
+
+    /// Reply all, thought better of, then the pill that says "Reply to Priya…"
+    #[test]
+    fn the_pill_answers_only_whom_it_names() {
+        let mut r = Reader::new();
+        assert_eq!(r.button(ALL).goes_to(), "priya jake sue");
+        assert_eq!(r.escape().pill().goes_to(), "priya");
+        // From a message further up, too
+        assert_eq!(Reader::new().on(1, ALL).escape().pill().goes_to(), "priya");
+        // Taking someone out by hand isn't adding anyone
+        assert_eq!(Reader::new().button(ALL).remove("sue@x.com").escape().pill().goes_to(), "priya");
+        assert_eq!(Reader::new().button(REPLY).remove("priya@x.com").escape().pill().goes_to(), "priya");
+    }
+
+    #[test]
+    fn every_button_gives_the_people_it_says() {
+        for first in [Press::Pill, Press::Button(REPLY, None), Press::Button(ALL, None), Press::Button(ALL, Some(MessageId::new(1)))] {
+            for text in ["", "Sounds good"] {
+                for closed in [false, true] {
+                    let next = |then: Press| {
+                        let mut r = Reader::new();
+                        r.press(first).write(text);
+                        if closed {
+                            r.escape();
+                        }
+                        r.press(then).goes_to()
+                    };
+                    let case = format!("{first:?}, {text:?}, closed {closed}");
+                    assert_eq!(next(Press::Button(REPLY, Some(MessageId::new(1)))), "ann", "{case}");
+                    assert_eq!(next(Press::Button(ALL, Some(MessageId::new(1)))), "ann bob", "{case}");
+                    assert_eq!(next(Press::Button(REPLY, Some(MessageId::new(2)))), "priya", "{case}");
+                    assert_eq!(next(Press::Button(ALL, Some(MessageId::new(2)))), "priya jake sue", "{case}");
+                    // With none chosen, the message under way while there is one
+                    let under_way = !closed || !text.is_empty();
+                    let up = under_way && first == Press::Button(ALL, Some(MessageId::new(1)));
+                    assert_eq!(next(Press::Button(REPLY, None)), if up { "ann" } else { "priya" }, "{case}");
+                    assert_eq!(next(Press::Button(ALL, None)), if up { "ann bob" } else { "priya jake sue" }, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn people_added_by_hand_stay_with_the_message_they_were_added_for() {
+        let mut r = Reader::new();
+        assert_eq!(r.button(REPLY).add(1, "zoe@x.com").button(ALL).goes_to(), "priya jake sue zoe");
+        assert_eq!(r.button(REPLY).goes_to(), "priya zoe");
+        assert_eq!(r.escape().pill().goes_to(), "priya zoe");
+        assert_eq!(r.remove("zoe@x.com").button(ALL).goes_to(), "priya jake sue");
+        // A reply to another message in the conversation starts without them, and going back does too
+        let mut r = Reader::new();
+        assert_eq!(r.button(REPLY).add(0, "zoe@x.com").write("Hi").on(1, REPLY).goes_to(), "ann");
+        assert_eq!(r.on(2, ALL).goes_to(), "priya jake sue");
+        // Someone added who was in Reply all anyway is still someone added
+        assert_eq!(Reader::new().button(REPLY).add(0, "jake@x.com").button(ALL).button(REPLY).goes_to(), "priya jake");
+    }
+
+    /// The pill of a reply with something in it says "Draft": it comes back as it was
+    #[test]
+    fn a_written_reply_is_taken_up_as_it_was_left() {
+        let mut r = Reader::new();
+        r.on(1, ALL).write("On it").remove("ann@x.com").add(2, "zoe@x.com").escape();
+        let kept = r.reply.clone();
+        assert_eq!(r.pill().goes_to(), "bob zoe");
+        assert_eq!((r.reply.kind, r.reply.target), (ALL, Some(MessageId::new(1))));
+        // Also after leaving the conversation, and when that message is gone
+        let mut later = Reader { reply: kept, ..Reader::new() };
+        later.thread.remove(0);
+        assert_eq!(later.pill().goes_to(), "bob zoe");
+        // Open already: pressing the same button again changes nothing
+        assert_eq!(Reader::new().button(ALL).remove("sue@x.com").button(ALL).goes_to(), "priya jake");
     }
 }

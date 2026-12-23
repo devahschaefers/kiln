@@ -698,6 +698,11 @@ impl BodyEditor {
         self.scroll.y()
     }
 
+    /// Where the caret is on screen, once the frame has been laid out
+    pub fn caret_in_window(&self) -> Bounds<Pixels> {
+        self.layout.caret(&self.doc, self.head) + self.scroll.viewport().origin + point(gpui_kit::px(0.), self.scroll.y())
+    }
+
     pub fn fills(&self) -> bool {
         self.fill
     }

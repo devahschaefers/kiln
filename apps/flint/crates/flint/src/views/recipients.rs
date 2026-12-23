@@ -14,7 +14,7 @@
 
 use crate::app::*;
 use crate::theme::*;
-use crate::util::chips::{add_chips, chips_of, parse_chips, recipients_of, take_finished, Chip, Chips};
+use crate::util::chips::{add_chips, parse_chips, recipients_of, take_finished, Chip, Chips};
 use crate::util::identity::color_for_address;
 use crate::util::replying::Recipients;
 use crate::util::suggest::{self, Candidate, RecipientIndex};
@@ -73,8 +73,8 @@ pub struct RecipientFields {
     shown: [bool; 3],
     focused: Option<usize>,
     suggest: SuggestState,
-    /// Changed by hand since it was last filled in
-    pub touched: bool,
+    /// Where the pointer rests: the list opening under it chooses no one
+    pointer: Point<Pixels>,
     _subs: Vec<Subscription>,
 }
 
@@ -89,7 +89,7 @@ impl RecipientFields {
             Row { chips: Vec::new(), input, text: String::new(), scroll: ScrollHandle::new() }
         });
         let mut fields =
-            RecipientFields { rows, shown: [true, false, false], focused: None, suggest: Default::default(), touched: false, _subs: subs };
+            RecipientFields { rows, shown: [true, false, false], focused: None, suggest: Default::default(), pointer: window.mouse_position(), _subs: subs };
         fields.fill(chips, window, cx);
         fields
     }
@@ -103,12 +103,7 @@ impl RecipientFields {
                 row.input.update(cx, |s, cx| s.set_value("", window, cx));
             }
         }
-        self.touched = false;
         self.suggest = Default::default();
-    }
-
-    pub fn fill_with(&mut self, r: &Recipients, window: &mut Window, cx: &mut Context<FlintApp>) {
-        self.fill(chips_of(r), window, cx);
     }
 
     /// All three fields, what is still being typed included
@@ -161,7 +156,6 @@ impl RecipientFields {
         row.scroll.scroll_to_bottom();
         row.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.suggest = Default::default();
-        self.touched = true;
     }
 
     /// Type `text` into the To field, as dev.rs does for screenshots
@@ -263,6 +257,7 @@ impl FlintApp {
         };
         let mut open = self.composer.as_mut().map(|c| &mut c.recipients).into_iter().chain(reply);
         let Some((fields, i)) = open.find_map(|f| f.row_of(input).map(|i| (f, i))) else { return };
+        fields.pointer = window.mouse_position();
         match ev {
             InputEvent::Change => {
                 let text = input.read(cx).value().to_string();
@@ -270,7 +265,6 @@ impl FlintApp {
                     return;
                 }
                 let (done, rest) = take_finished(&text);
-                fields.touched = true;
                 // A window that isn't active yet gets no Focus event
                 fields.focused = Some(i);
                 let row = &mut fields.rows[i];
@@ -386,7 +380,6 @@ impl FlintApp {
             let i = f.focused?;
             let row = &mut f.rows[i];
             let gone = if row.text.is_empty() { row.chips.pop() } else { None };
-            f.touched |= gone.is_some();
             gone
         });
         if popped.is_none() {
@@ -397,13 +390,19 @@ impl FlintApp {
         cx.notify();
     }
 
-    fn remove_recipient(&mut self, i: usize, ix: usize, cx: &mut Context<Self>) {
+    fn remove_recipient(&mut self, i: usize, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // The ✕ leaves the focus where it was. If that was nowhere, it goes
+        // to the field, so the keys do something.
+        let editing = self.editing(window, cx);
         if let Some(f) = self.fields_mut() {
             if ix < f.rows[i].chips.len() {
                 f.rows[i].chips.remove(ix);
-                f.touched = true;
+            }
+            if !editing {
+                f.rows[i].input.update(cx, |s, cx| s.focus(window, cx));
             }
         }
+        self.refresh_suggestions(cx);
         cx.notify();
     }
 
@@ -415,7 +414,6 @@ impl FlintApp {
         }
         let chip = f.rows[i].chips.remove(ix);
         f.commit(i, window, cx);
-        f.touched = true;
         f.rows[i].text = chip.text.clone();
         f.rows[i].input.update(cx, |s, cx| {
             s.replace_all(chip.text, window, cx);
@@ -440,14 +438,13 @@ impl FlintApp {
         let mailbox = Mailbox { name: Some(pick.name).filter(|n| !n.trim().is_empty()), address: pick.address };
         let row = &mut f.rows[i];
         row.text.clear();
-        add_chips(&mut row.chips, vec![Chip::of(&mailbox)]);
+        add_chips(&mut row.chips, vec![Chip::by_hand(&mailbox)]);
         row.scroll.scroll_to_bottom();
         row.input.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.focus(window, cx);
         });
         f.suggest = SuggestState { dismissed: true, ..Default::default() };
-        f.touched = true;
         cx.notify();
     }
 
@@ -540,9 +537,9 @@ impl FlintApp {
             .text_size(px(9.5))
             .text_color(c(QUIET))
             .hover(|s| s.bg(ca(INK, 0.1)).text_color(c(INK)))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.remove_recipient(i, ix, cx)
+                this.remove_recipient(i, ix, window, cx)
             }))
             .child("✕");
         div()
@@ -560,6 +557,8 @@ impl FlintApp {
             .pr(px(4.))
             .text_size(px(12.5))
             .text_color(c(if bad { DANGER } else { BRIGHT }))
+            // Pressing on a person doesn't take the keys from where one was typing
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .map(|d| match who {
                 Some((id, address)) => {
                     let named = !id.is_bare_address;
@@ -599,13 +598,12 @@ impl FlintApp {
                             this.accept_suggestion(i, window, cx);
                         }),
                     )
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered {
-                            if let Some(f) = this.fields_mut() {
-                                if f.suggest.selected != i {
-                                    f.suggest.selected = i;
-                                    cx.notify();
-                                }
+                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                        if let Some(f) = this.fields_mut().filter(|f| f.pointer != ev.position) {
+                            f.pointer = ev.position;
+                            if f.suggest.selected != i {
+                                f.suggest.selected = i;
+                                cx.notify();
                             }
                         }
                     }))

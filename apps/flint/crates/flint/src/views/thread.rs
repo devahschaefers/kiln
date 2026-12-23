@@ -52,7 +52,7 @@ pub struct ThreadState {
     /// The usual load is back: bodies still missing couldn't be downloaded
     pub fetched: bool,
     /// Asked for before the message's body was here; started once it is
-    pub waiting_reply: Option<(ReplyKind, Option<MessageId>)>,
+    pub waiting_reply: Option<(ReplyKind, MessageId)>,
     seq: u64,
     pub expanded: MessageSet,
     /// The find bar, while it is open (see find.rs)
@@ -201,7 +201,10 @@ impl FlintApp {
             return self.page("page-thread", top_row().child(back));
         }
 
-        let reply_label = self.reply_pill_label(t);
+        // Quietly: it takes a moment, or it fails and says so
+        let waiting = t.waiting_reply.is_some();
+        const WAITING: &str = "Downloading the message…";
+        let reply_label = if waiting { WAITING.to_string() } else { self.reply_pill_label(t) };
         let reply_all = self.reply_all_adds(t);
         let subject = Some(normalize_subject(&messages[0].subject)).filter(|s| !s.is_empty()).unwrap_or_else(|| "(no subject)".into());
         let flagged = messages.iter().any(|m| m.flagged);
@@ -215,6 +218,7 @@ impl FlintApp {
                     .child(spacer())
                     .child(
                         trailing_actions()
+                            .when(waiting, |d| d.child(div().mr(px(8.)).text_size(px(12.5)).text_color(c(META)).child(WAITING)))
                             .child(self.reply_action("thread-reply", "Reply", ReplyKind::Reply, cx))
                             .when(reply_all, |d| d.child(self.reply_action("thread-reply-all", "Reply all", ReplyKind::ReplyAll, cx)))
                             .child(self.reply_action("thread-forward", "Forward", ReplyKind::Forward, cx))
@@ -251,7 +255,6 @@ impl FlintApp {
             let block = self.message_block(i, m, i == 0, window, cx);
             if m.folder == Folder::Drafts {
                 // An unsent draft opens in the composer instead of reading as sent mail
-                let draft = m.clone();
                 col = col.child(
                     div()
                         .id(("draft-block", i))
@@ -262,7 +265,7 @@ impl FlintApp {
                         .rounded(px(10.))
                         .cursor_pointer()
                         .hover(|s| s.bg(c(ROW)))
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_compose(Some(draft.clone()), None, window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_draft(key, window, cx)))
                         .child(block),
                 );
             } else if m.state == MessageState::Failed {
@@ -347,7 +350,7 @@ impl FlintApp {
                                     false,
                                     Box::new(cx.listener(move |this, _, window, cx| {
                                         this.revert_to_draft(&edit, cx);
-                                        this.open_compose(Some(edit.clone()), None, window, cx);
+                                        this.open_draft(edit.id, window, cx);
                                     })),
                                 ))
                                 .when_some(m.send_error.clone(), |d, e| d.child(div().ml(px(4.)).truncate().text_color(c(LABEL)).child(e))),
@@ -489,8 +492,7 @@ impl FlintApp {
         let (recipients, sent_from, messages) = (t.recipients.recipients(), t.thread_ref.clone(), t.messages.clone());
         let Some((account_id, hdr)) = self.send_reply(&target, &messages, recipients, &written.text, written.quote.get(), cx) else { return };
         if let Some(t) = self.thread_mut() {
-            let blank = ReplyDraft { text: String::new(), kind: ReplyKind::Reply, target: None, chips: Default::default(), touched: false, quote: QuoteState::default() };
-            t.restore_reply(blank, window, cx);
+            t.restore_reply(ReplyDraft::blank(), window, cx);
         }
         self.set_reply_mode(ReplyMode::Collapsed, window, cx);
         let undo: Handler = Rc::new(move |this, window, cx| {
@@ -686,7 +688,7 @@ impl FlintApp {
                     // At least two lines of text at any zoom
                     .when(full, |d| d.flex_1().min_h(px(69.)).flex().flex_col())
                     .child(editor_box)
-                    .when(slash, |d| d.child(div().absolute().left(px(16.)).top(px(36.)).child(slash_menu("reply-slash", &reply)))),
+                    .when(slash, |d| d.child(slash_menu("reply-slash", &reply))),
             )
             .children(quote)
             .child(

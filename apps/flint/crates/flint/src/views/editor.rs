@@ -215,8 +215,92 @@ pub fn toolbar(prefix: &'static str, state: &Entity<BodyEditor>) -> Div {
         .child(chip((prefix, 11usize), "▣", s(), EditOp::Image))
 }
 
-/// The `/` menu: shown while the caret's line is exactly "/"
-pub fn slash_menu(prefix: &'static str, state: &Entity<BodyEditor>) -> kiln_ui::PopoverPanel {
+/// The `/` menu, under the line it was typed on and over everything else:
+/// shown while the caret's line is exactly "/"
+pub fn slash_menu(prefix: &'static str, state: &Entity<BodyEditor>) -> Div {
+    let panel = slash_panel(prefix, state).into_any_element();
+    div().absolute().top_0().left_0().child(deferred(AtCaret { editor: state.clone(), panel }).with_priority(3))
+}
+
+/// A panel under the caret, or above it when there is no room below
+struct AtCaret {
+    editor: Entity<BodyEditor>,
+    panel: AnyElement,
+}
+
+/// Where a panel goes for a caret, all in the window's coordinates
+fn beside(caret: Bounds<Pixels>, panel: Size<Pixels>, window: Size<Pixels>, gap: Pixels) -> Point<Pixels> {
+    let zero = gpui_kit::px(0.);
+    let below = caret.bottom() + gap;
+    let above = caret.top() - gap - panel.height;
+    let last = window.height - gap - panel.height;
+    let y = if below <= last {
+        below
+    } else if above >= gap {
+        above
+    } else {
+        last.max(zero)
+    };
+    point(caret.left().min(window.width - gap - panel.width).max(zero), y)
+}
+
+impl IntoElement for AtCaret {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for AtCaret {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, LayoutId) {
+        let panel = self.panel.request_layout(window, cx);
+        let style = Style { position: Position::Absolute, ..Style::default() };
+        (window.request_layout(style, [panel], cx), panel)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        panel: &mut LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Deferred, so the editor has its place in this frame already
+        let caret = self.editor.read(cx).caret_in_window();
+        let at = beside(caret, window.layout_bounds(*panel).size, window.viewport_size(), px(4.));
+        let offset = at - bounds.origin;
+        window.with_element_offset(point(offset.x.round(), offset.y.round()), |window| self.panel.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut LayoutId,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.panel.paint(window, cx);
+    }
+}
+
+fn slash_panel(prefix: &'static str, state: &Entity<BodyEditor>) -> kiln_ui::PopoverPanel {
     let items: [(&str, &str, EditOp); 5] = [
         ("Heading", "H1", EditOp::Heading),
         ("Bulleted list", "≡", EditOp::Bullets),
@@ -291,7 +375,21 @@ pub fn hint(word_count: Option<usize>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{current_line, strip_block_prefix, with_line_prefix};
+    use super::{beside, current_line, strip_block_prefix, with_line_prefix};
+    use gpui_kit::{point, px, size, Bounds};
+
+    #[test]
+    fn the_menu_stays_in_the_window_and_off_the_line() {
+        let window = size(px(800.), px(600.));
+        let panel = size(px(200.), px(180.));
+        let at = |x: f32, y: f32| beside(Bounds::new(point(px(x), px(y)), size(px(0.), px(24.))), panel, window, px(4.));
+        assert_eq!(at(50., 100.), point(px(50.), px(128.)));
+        assert_eq!(at(50., 500.), point(px(50.), px(316.)), "no room below: above");
+        assert_eq!(at(700., 100.).x, px(596.));
+        // Room on neither side: as much of it as fits
+        let low = beside(Bounds::new(point(px(50.), px(90.)), size(px(0.), px(24.))), panel, size(px(800.), px(190.)), px(4.));
+        assert_eq!(low.y, px(6.));
+    }
 
     #[test]
     fn prefixes() {
