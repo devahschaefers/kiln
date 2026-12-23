@@ -75,7 +75,7 @@ pub struct Drag {
     from: (f64, f64),
     orig: Item,
     pub cur: Item,
-    moved: bool,
+    pub moved: bool,
     /// It was selected before this press (a click on a selected text box edits it)
     was_selected: bool,
     /// The page's box on the canvas when the press began (w, h)
@@ -189,6 +189,12 @@ impl MarkupUi {
         if let Some(p) = path.map(std::path::Path::to_path_buf) {
             std::thread::spawn(move || folio_core::save::sweep(&p));
         }
+    }
+
+    /// Pages' edits asked for and not answered will be asked for again
+    pub fn forget_asked(&mut self) {
+        let edits = &self.edits;
+        self.lift_asked.retain(|&p| edits.is_lifted(p));
     }
 
     pub fn dirty(&self) -> bool {
@@ -383,7 +389,7 @@ impl FolioApp {
 
     /// Why Markup can't be turned on now, if it can't
     pub fn markup_blocked(&self) -> Option<&'static str> {
-        let v = self.viewer.as_ref()?;
+        let v = self.doc.viewer.as_ref()?;
         if !v.opened {
             return Some("The document is still opening");
         }
@@ -400,19 +406,19 @@ impl FolioApp {
     }
 
     pub fn toggle_markup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.markup.on {
+        if self.doc.markup.on {
             self.end_text(window, cx);
             self.markup_off(cx);
         } else if let Some(why) = self.markup_blocked() {
-            if self.viewer.is_some() {
+            if self.doc.viewer.is_some() {
                 self.tell(format!("{why}."), cx);
             }
         } else {
-            self.markup.on = true;
-            self.markup.tool = Tool::Select;
-            self.text.sel = None;
-            if !self.markup.sigs_asked {
-                self.markup.sigs_asked = true;
+            self.doc.markup.on = true;
+            self.doc.markup.tool = Tool::Select;
+            self.doc.text.sel = None;
+            if !self.doc.markup.sigs_asked {
+                self.doc.markup.sigs_asked = true;
                 self.store.send(folio_core::store_thread::Cmd::Signatures);
             }
             self.lift_visible();
@@ -423,7 +429,7 @@ impl FolioApp {
     /// Markup off: the tools go, the edits stay
     pub fn markup_off(&mut self, cx: &mut Context<Self>) {
         self.commit_text(cx);
-        let m = &mut self.markup;
+        let m = &mut self.doc.markup;
         m.on = false;
         m.tool = Tool::Select;
         m.selected = None;
@@ -440,29 +446,27 @@ impl FolioApp {
 
     /// Ask for the file's own edits on the pages in view (once each)
     pub fn lift_visible(&mut self) {
-        let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
+        let Some(v) = self.doc.viewer.as_ref().filter(|v| v.opened) else { return };
+        let doc = v.doc;
         let pages: Vec<u32> = v.visible_pages().map(|p| p as u32).collect();
         for p in pages {
-            if !self.markup.edits.is_lifted(p) && !self.markup.lift_asked.contains(&p) && self.engine.lift(p) {
-                self.markup.lift_asked.insert(p);
+            if !self.doc.markup.edits.is_lifted(p) && !self.doc.markup.lift_asked.contains(&p) && self.engine.lift(doc, p) {
+                self.doc.markup.lift_asked.insert(p);
             }
         }
     }
 
     /// A worker died: what it was asked for is asked again (a save it was writing failed)
     pub fn markup_worker_died(&mut self, worker: usize, cx: &mut Context<Self>) {
-        let lifted: Vec<u32> = self.markup.lift_asked.iter().copied().filter(|&p| !self.markup.edits.is_lifted(p)).collect();
-        for p in lifted {
-            self.markup.lift_asked.remove(&p);
-        }
-        if let Some(id) = self.markup.saving.as_ref().filter(|s| s.worker == Some(worker)).and_then(|s| s.id) {
+        self.doc.markup.forget_asked();
+        if let Some(id) = self.doc.markup.saving.as_ref().filter(|s| s.worker == Some(worker)).and_then(|s| s.id) {
             self.on_saved(id, Err((folio_engine::markup::SaveError::Other, "Folio's PDF reader stopped while saving".into())), cx);
         }
     }
 
     pub fn on_lifted(&mut self, page: u32, items: Vec<folio_engine::markup::Lifted>) {
         let items = items.into_iter().map(|l| Item::lifted(page, l)).collect();
-        self.markup.edits.set_lifted(page, items);
+        self.doc.markup.edits.set_lifted(page, items);
     }
 
     // --- sending ---------------------------------------------------------------------------------
@@ -470,23 +474,24 @@ impl FolioApp {
     /// The workers draw `page`'s edits as they are now, leaving out `except` (moved or typed
     /// in: the app draws it meanwhile)
     pub fn push_page(&mut self, page: u32, except: Option<&str>) {
-        let Some(v) = self.viewer.as_mut() else { return };
+        let Some(v) = self.doc.viewer.as_mut() else { return };
         let pt = v.page_pt(page as usize);
-        self.engine.set_markup(page, self.markup.edits.marks_except(page, pt, except));
-        let r = self.markup.sent.entry(page).or_default();
+        self.engine.set_markup(v.doc, page, self.doc.markup.edits.marks_except(page, pt, except));
+        let r = self.doc.markup.sent.entry(page).or_default();
         *r += 1;
         v.set_rev(page, *r, &mut self.engine);
     }
 
     pub fn page_editable(&mut self, page: u32, cx: &mut Context<Self>) -> bool {
-        if !self.markup.edits.is_lifted(page) {
+        if !self.doc.markup.edits.is_lifted(page) {
             // (Asked for as the page came into view; a moment more)
-            if !self.markup.lift_asked.contains(&page) && self.engine.lift(page) {
-                self.markup.lift_asked.insert(page);
+            let Some(doc) = self.doc.viewer.as_ref().map(|v| v.doc) else { return false };
+            if !self.doc.markup.lift_asked.contains(&page) && self.engine.lift(doc, page) {
+                self.doc.markup.lift_asked.insert(page);
             }
             return false;
         }
-        if !self.markup.edits.editable(page) {
+        if !self.doc.markup.edits.editable(page) {
             self.tell("This page has edits from a newer Folio, so it can't be changed here.", cx);
             return false;
         }
@@ -497,54 +502,54 @@ impl FolioApp {
 
     /// A press on the pages with Markup on; true if Markup took it (else it selects text)
     pub fn markup_press(&mut self, x: f64, y: f64, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.markup.on {
+        if !self.doc.markup.on {
             return false;
         }
-        if self.markup.ask.is_some() || self.markup.sheet.is_some() {
+        if self.doc.markup.ask.is_some() || self.doc.markup.sheet.is_some() {
             return true;
         }
-        if self.markup.sign_menu {
-            self.markup.sign_menu = false;
+        if self.doc.markup.sign_menu {
+            self.doc.markup.sign_menu = false;
             cx.notify();
             return true;
         }
-        if self.markup.menu.take().is_some() {
+        if self.doc.markup.menu.take().is_some() {
             cx.notify();
         }
-        if self.markup.editing.is_some() {
+        if self.doc.markup.editing.is_some() {
             // A press outside the box being typed in (inside, the box takes it) ends the typing
             self.end_text(window, cx);
             return true;
         }
-        if self.markup.note.is_some() {
+        if self.doc.markup.note.is_some() {
             // …and outside a note's popup closes it
             self.end_note(window, cx);
             return true;
         }
-        let Some(g) = self.viewer.as_ref().and_then(|v| PageGeom::at(v, x, y)) else {
-            self.markup.selected = None;
+        let Some(g) = self.doc.viewer.as_ref().and_then(|v| PageGeom::at(v, x, y)) else {
+            self.doc.markup.selected = None;
             cx.notify();
-            return !matches!(self.markup.tool, Tool::Select | Tool::Mark(_));
+            return !matches!(self.doc.markup.tool, Tool::Select | Tool::Mark(_));
         };
         let page = g.page as u32;
         let (fx, fy) = g.frac(x, y);
-        if let (Tool::Sign, Some((id, art))) = (self.markup.tool, self.markup.armed.clone()) {
+        if let (Tool::Sign, Some((id, art))) = (self.doc.markup.tool, self.doc.markup.armed.clone()) {
             if self.page_editable(page, cx) {
                 let it = Item::sign(page, (fx, fy), art, m::SIGN_HEIGHT, g.pt);
-                self.markup.selected = Some(it.nm.clone());
-                self.markup.edits.add(it);
+                self.doc.markup.selected = Some(it.nm.clone());
+                self.doc.markup.edits.add(it);
                 self.push_page(page, None);
                 if let Some(id) = id {
                     self.store.send(folio_core::store_thread::Cmd::UseSignature { id });
                 }
             }
-            self.markup.armed = None;
-            self.markup.tool = Tool::Select;
+            self.doc.markup.armed = None;
+            self.doc.markup.tool = Tool::Select;
             self.focus.focus(window, cx);
             cx.notify();
             return true;
         }
-        match self.markup.tool {
+        match self.doc.markup.tool {
             Tool::Draw(kind) => {
                 self.start_drawing(&g, x, y, kind, cx);
                 self.focus.focus(window, cx);
@@ -556,8 +561,8 @@ impl FolioApp {
             }
             Tool::Mark(_) => {
                 // The press selects words; they're marked when it comes up
-                self.markup.selected = None;
-                self.markup.marking = true;
+                self.doc.markup.selected = None;
+                self.doc.markup.marking = true;
                 cx.notify();
                 return false;
             }
@@ -565,14 +570,14 @@ impl FolioApp {
         }
         // The selected item's handles, then the topmost item under the point (a little around
         // each counts, so a thin one can be grabbed)
-        let sel = self.markup.selected.clone();
+        let sel = self.doc.markup.selected.clone();
         let near = |p: (f64, f64)| (x - p.0).abs() <= GRAB * 1.5 && (y - p.1).abs() <= GRAB * 1.5;
-        let handle = sel.as_ref().and_then(|nm| self.markup.edits.get(nm)).filter(|i| i.page == page).and_then(|i| match i.handles() {
+        let handle = sel.as_ref().and_then(|nm| self.doc.markup.edits.get(nm)).filter(|i| i.page == page).and_then(|i| match i.handles() {
             Handles::Corner => near(g.point((i.rect[2], i.rect[3]))).then_some((i.clone(), Grab::Corner)),
             Handles::Ends => i.ends().and_then(|e| (0..2).find(|&k| near(g.point(e[k]))).map(|k| (i.clone(), Grab::End(k)))),
             Handles::None => None,
         });
-        let hit = handle.or_else(|| self.markup.edits.items(page).iter().rev().find(|i| g.hits(i, x, y, GRAB)).cloned().map(|i| (i, Grab::Move)));
+        let hit = handle.or_else(|| self.doc.markup.edits.items(page).iter().rev().find(|i| g.hits(i, x, y, GRAB)).cloned().map(|i| (i, Grab::Move)));
         match hit {
             Some((item, _)) if matches!(item.body, Body::Foreign) => {
                 self.tell("This edit was made by a newer Folio, so it can't be changed here.", cx);
@@ -582,7 +587,7 @@ impl FolioApp {
                 // Words marked and other apps' annotations stay where they are: selected (to
                 // restyle or delete), another app's note opened to read. The press still
                 // selects the words under a mark, as it would without it.
-                self.markup.selected = Some(item.nm.clone());
+                self.doc.markup.selected = Some(item.nm.clone());
                 cx.notify();
                 if matches!(&item.body, Body::Theirs(t) if t.key.subtype == folio_engine::markup::Sub::Note.subtype()) {
                     self.open_note(item, false, window, cx);
@@ -596,8 +601,8 @@ impl FolioApp {
                     return true;
                 }
                 let was_selected = sel.as_deref() == Some(item.nm.as_str());
-                self.markup.selected = Some(item.nm.clone());
-                self.markup.drag = Some(Drag {
+                self.doc.markup.selected = Some(item.nm.clone());
+                self.doc.markup.drag = Some(Drag {
                     nm: item.nm.clone(),
                     grab,
                     from: (x, y),
@@ -612,19 +617,19 @@ impl FolioApp {
                 cx.notify();
                 true
             }
-            None if self.markup.tool == Tool::Text => {
+            None if self.doc.markup.tool == Tool::Text => {
                 if self.page_editable(page, cx) {
                     // The box's first line sits on the click
-                    let k = m::LINE * self.markup.size / 2. + m::PAD * self.markup.size;
-                    let at = (fx - m::PAD * self.markup.size / g.pt.0, fy - k / g.pt.1);
+                    let k = m::LINE * self.doc.markup.size / 2. + m::PAD * self.doc.markup.size;
+                    let at = (fx - m::PAD * self.doc.markup.size / g.pt.0, fy - k / g.pt.1);
                     self.edit_text(page, at, None, window, cx);
                 }
-                self.markup.tool = Tool::Select;
+                self.doc.markup.tool = Tool::Select;
                 true
             }
             None => {
                 // An empty spot: the selection goes, and the press selects text as ever
-                if self.markup.selected.take().is_some() {
+                if self.doc.markup.selected.take().is_some() {
                     cx.notify();
                 }
                 false
@@ -634,10 +639,10 @@ impl FolioApp {
 
     /// The pointer moved with the button down; true if Markup is dragging
     pub fn markup_drag_move(&mut self, x: f64, y: f64, cx: &mut Context<Self>) -> bool {
-        if self.markup.drawing.is_some() {
+        if self.doc.markup.drawing.is_some() {
             return self.drawing_move(x, y, cx);
         }
-        let Some(d) = self.markup.drag.as_mut() else { return false };
+        let Some(d) = self.doc.markup.drag.as_mut() else { return false };
         let (dx, dy) = (x - d.from.0, y - d.from.1);
         if !d.moved && dx.hypot(dy) < 3. {
             return true;
@@ -671,10 +676,10 @@ impl FolioApp {
         if self.finish_drawing(cx) {
             return;
         }
-        let Some(d) = self.markup.drag.take() else { return };
+        let Some(d) = self.doc.markup.drag.take() else { return };
         if d.moved {
             let page = d.cur.page;
-            self.markup.edits.change(d.cur);
+            self.doc.markup.edits.change(d.cur);
             self.push_page(page, None);
         } else if d.was_selected && d.orig.is_text() {
             // A click on a selected text box: type in it
@@ -689,39 +694,39 @@ impl FolioApp {
 
     /// The pointer over the pages with Markup on: which item it's over (outlined)
     pub fn markup_hover(&mut self, x: f64, y: f64) -> bool {
-        if !self.markup.on || self.markup.drag.is_some() || self.markup.drawing.is_some() {
+        if !self.doc.markup.on || self.doc.markup.drag.is_some() || self.doc.markup.drawing.is_some() {
             return false;
         }
-        let over = matches!(self.markup.tool, Tool::Select | Tool::Text)
-            .then(|| self.viewer.as_ref().and_then(|v| PageGeom::at(v, x, y)))
+        let over = matches!(self.doc.markup.tool, Tool::Select | Tool::Text)
+            .then(|| self.doc.viewer.as_ref().and_then(|v| PageGeom::at(v, x, y)))
             .flatten()
-            .and_then(|g| self.markup.edits.items(g.page as u32).iter().rev().find(|i| g.hits(i, x, y, GRAB)).map(|i| i.nm.clone()));
-        let changed = over != self.markup.hover;
-        self.markup.hover = over;
+            .and_then(|g| self.doc.markup.edits.items(g.page as u32).iter().rev().find(|i| g.hits(i, x, y, GRAB)).map(|i| i.nm.clone()));
+        let changed = over != self.doc.markup.hover;
+        self.doc.markup.hover = over;
         changed
     }
 
     pub fn markup_cursor(&self) -> Option<CursorStyle> {
-        if !self.markup.on {
+        if !self.doc.markup.on {
             return None;
         }
-        if let Some(d) = self.markup.drag.as_ref().filter(|d| d.moved) {
+        if let Some(d) = self.doc.markup.drag.as_ref().filter(|d| d.moved) {
             return Some(match d.grab {
                 Grab::Move => CursorStyle::ClosedHand,
                 Grab::Corner => CursorStyle::ResizeUpLeftDownRight,
                 Grab::End(_) => CursorStyle::Crosshair,
             });
         }
-        match self.markup.tool {
-            Tool::Sign if self.markup.armed.is_some() => return Some(CursorStyle::Crosshair),
+        match self.doc.markup.tool {
+            Tool::Sign if self.doc.markup.armed.is_some() => return Some(CursorStyle::Crosshair),
             Tool::Draw(_) | Tool::Note => return Some(CursorStyle::Crosshair),
             Tool::Mark(_) => return Some(CursorStyle::IBeam),
             _ => {}
         }
-        if self.markup.hover.is_some() {
+        if self.doc.markup.hover.is_some() {
             return Some(CursorStyle::OpenHand);
         }
-        if self.markup.tool == Tool::Text {
+        if self.doc.markup.tool == Tool::Text {
             return Some(CursorStyle::IBeam);
         }
         None
@@ -733,7 +738,7 @@ impl FolioApp {
         self.commit_text(cx);
         let (text, size, color, nm) = match &orig {
             Some(Item { nm, body: Body::Text { text, size, color }, .. }) => (text.clone(), *size, *color, nm.clone()),
-            _ => (String::new(), self.markup.size, self.markup.color, m::new_nm()),
+            _ => (String::new(), self.doc.markup.size, self.doc.markup.color, m::new_nm()),
         };
         let input = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).auto_grow(1, 400).default_value(text));
         let sub = cx.subscribe_in(&input, window, |_: &mut FolioApp, _, ev: &InputEvent, _, cx| {
@@ -748,31 +753,31 @@ impl FolioApp {
         if orig.is_some() {
             self.push_page(page, Some(&nm));
         }
-        self.markup.selected = Some(nm.clone());
-        self.markup.editing = Some(TextEdit { nm, page, at, size, color, input, _sub: sub, orig });
+        self.doc.markup.selected = Some(nm.clone());
+        self.doc.markup.editing = Some(TextEdit { nm, page, at, size, color, input, _sub: sub, orig });
         cx.notify();
     }
 
     /// The box being typed in becomes an edit (or goes, empty). The keyboard stays where it is:
     /// callers that end the typing give it back to the pages.
     pub fn commit_text(&mut self, cx: &mut Context<Self>) {
-        let Some(e) = self.markup.editing.take() else { return };
+        let Some(e) = self.doc.markup.editing.take() else { return };
         let text = e.input.read(cx).value().to_string();
         let text = text.trim_end().to_string();
-        let Some(pt) = self.viewer.as_ref().map(|v| v.page_pt(e.page as usize)) else { return };
+        let Some(pt) = self.doc.viewer.as_ref().map(|v| v.page_pt(e.page as usize)) else { return };
         match (&e.orig, text.trim().is_empty()) {
             (Some(o), true) => {
-                self.markup.edits.remove(&o.nm);
-                self.markup.selected = None;
+                self.doc.markup.edits.remove(&o.nm);
+                self.doc.markup.selected = None;
             }
-            (None, true) => self.markup.selected = None,
+            (None, true) => self.doc.markup.selected = None,
             (orig, false) => {
                 let mut it = Item { nm: e.nm.clone(), page: e.page, rect: [e.at.0, e.at.1, e.at.0, e.at.1], body: Body::Text { text, size: e.size, color: e.color } };
                 it.fit(pt);
                 match orig {
                     Some(o) if *o == it => {}
-                    Some(_) => self.markup.edits.change(it),
-                    None => self.markup.edits.add(it),
+                    Some(_) => self.doc.markup.edits.change(it),
+                    None => self.doc.markup.edits.add(it),
                 }
             }
         }
@@ -782,7 +787,7 @@ impl FolioApp {
 
     /// End the typing, the keyboard back to the pages
     pub fn end_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.markup.editing.is_some() {
+        if self.doc.markup.editing.is_some() {
             self.commit_text(cx);
             self.focus.focus(window, cx);
         }
@@ -793,11 +798,11 @@ impl FolioApp {
     pub fn markup_undo(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.end_text(window, cx);
         self.end_note(window, cx);
-        let page = if redo { self.markup.edits.redo() } else { self.markup.edits.undo() };
+        let page = if redo { self.doc.markup.edits.redo() } else { self.doc.markup.edits.undo() };
         if let Some(p) = page {
             self.push_page(p, None);
-            if self.markup.selected.as_ref().is_some_and(|nm| self.markup.edits.get(nm).is_none()) {
-                self.markup.selected = None;
+            if self.doc.markup.selected.as_ref().is_some_and(|nm| self.doc.markup.edits.get(nm).is_none()) {
+                self.doc.markup.selected = None;
             }
         } else {
             self.notice(if redo { "Nothing to redo" } else { "Nothing to undo" }, cx);
@@ -806,19 +811,19 @@ impl FolioApp {
     }
 
     pub fn markup_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(e) = self.markup.editing.take() {
+        if let Some(e) = self.doc.markup.editing.take() {
             if let Some(o) = e.orig {
-                self.markup.edits.remove(&o.nm);
+                self.doc.markup.edits.remove(&o.nm);
             }
             self.push_page(e.page, None);
-            self.markup.selected = None;
+            self.doc.markup.selected = None;
             self.focus.focus(window, cx);
-        } else if let Some(nm) = self.markup.selected.take() {
-            if let Some(page) = self.markup.edits.get(&nm).map(|i| i.page) {
+        } else if let Some(nm) = self.doc.markup.selected.take() {
+            if let Some(page) = self.doc.markup.edits.get(&nm).map(|i| i.page) {
                 if !self.page_editable(page, cx) {
                     return;
                 }
-                self.markup.edits.remove(&nm);
+                self.doc.markup.edits.remove(&nm);
                 self.push_page(page, None);
             }
         }
@@ -829,21 +834,21 @@ impl FolioApp {
     /// remembered for the next box too
     pub fn markup_style(&mut self, size: Option<f32>, color: Option<u32>, cx: &mut Context<Self>) {
         if let Some(s) = size {
-            self.markup.size = s;
+            self.doc.markup.size = s;
         }
         if let Some(c) = color {
-            self.markup.color = c;
+            self.doc.markup.color = c;
         }
-        if let Some(e) = self.markup.editing.as_mut() {
+        if let Some(e) = self.doc.markup.editing.as_mut() {
             e.size = size.unwrap_or(e.size);
             e.color = color.unwrap_or(e.color);
-        } else if let Some(it) = self.markup.selected.as_ref().and_then(|nm| self.markup.edits.get(nm)).cloned() {
-            let Some(pt) = self.viewer.as_ref().map(|v| v.page_pt(it.page as usize)) else { return };
+        } else if let Some(it) = self.doc.markup.selected.as_ref().and_then(|nm| self.doc.markup.edits.get(nm)).cloned() {
+            let Some(pt) = self.doc.viewer.as_ref().map(|v| v.page_pt(it.page as usize)) else { return };
             if let Body::Text { text, size: s0, color: c0 } = &it.body {
                 let mut n = Item { body: Body::Text { text: text.clone(), size: size.unwrap_or(*s0), color: color.unwrap_or(*c0) }, ..it.clone() };
                 n.fit(pt);
                 let page = n.page;
-                self.markup.edits.change(n);
+                self.doc.markup.edits.change(n);
                 self.push_page(page, None);
             }
         }
@@ -852,23 +857,23 @@ impl FolioApp {
 
     /// Escape: the nearest Markup thing goes; true if there was one
     pub fn markup_dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.markup.ask.is_some() {
-            self.markup.ask = None;
-        } else if self.markup.sheet.is_some() {
-            self.markup.sheet = None;
+        if self.doc.markup.ask.is_some() {
+            self.doc.markup.ask = None;
+        } else if self.doc.markup.sheet.is_some() {
+            self.doc.markup.sheet = None;
             self.focus.focus(window, cx);
-        } else if self.markup.editing.is_some() {
+        } else if self.doc.markup.editing.is_some() {
             self.end_text(window, cx);
-        } else if self.markup.note.is_some() {
+        } else if self.doc.markup.note.is_some() {
             self.end_note(window, cx);
-        } else if self.markup.drawing.take().is_some() || self.markup.menu.take().is_some() {
-        } else if self.markup.sign_menu {
-            self.markup.sign_menu = false;
-        } else if self.markup.armed.take().is_some() {
-            self.markup.tool = Tool::Select;
-        } else if self.markup.on && self.markup.selected.take().is_some() {
-        } else if self.markup.on && self.markup.tool != Tool::Select {
-            self.markup.tool = Tool::Select;
+        } else if self.doc.markup.drawing.take().is_some() || self.doc.markup.menu.take().is_some() {
+        } else if self.doc.markup.sign_menu {
+            self.doc.markup.sign_menu = false;
+        } else if self.doc.markup.armed.take().is_some() {
+            self.doc.markup.tool = Tool::Select;
+        } else if self.doc.markup.on && self.doc.markup.selected.take().is_some() {
+        } else if self.doc.markup.on && self.doc.markup.tool != Tool::Select {
+            self.doc.markup.tool = Tool::Select;
         } else {
             return false;
         }
@@ -882,22 +887,22 @@ impl FolioApp {
     /// into view)
     pub fn markup_overlay(&mut self) -> Overlay {
         let mut ov = Overlay { night: self.night, ..Overlay::default() };
-        if self.markup.on {
+        if self.doc.markup.on {
             self.lift_visible();
         }
         // (Turned pages: only their pictures, which show the edits as they come)
-        let Some(v) = self.viewer.as_ref().filter(|v| v.opened && v.layout.rotation() == 0) else { return ov };
-        if self.markup.edits.touched().next().is_none() && !self.markup.on {
+        let Some(v) = self.doc.viewer.as_ref().filter(|v| v.opened && v.layout.rotation() == 0) else { return ov };
+        if self.doc.markup.edits.touched().next().is_none() && !self.doc.markup.on {
             return ov;
         }
-        let editing = self.markup.editing.as_ref().map(|e| e.nm.as_str());
-        let dragging = self.markup.drag.as_ref().filter(|d| d.moved);
+        let editing = self.doc.markup.editing.as_ref().map(|e| e.nm.as_str());
+        let dragging = self.doc.markup.drag.as_ref().filter(|d| d.moved);
         let mut need_images: Vec<(String, folio_engine::markup::Rgba)> = Vec::new();
         let mut inks = Vec::new();
         for p in v.visible_pages() {
             let g = PageGeom::of(v, p);
             let stale = !v.fresh(p);
-            for it in self.markup.edits.items(p as u32) {
+            for it in self.doc.markup.edits.items(p as u32) {
                 let moving = dragging.is_some_and(|d| d.nm == it.nm);
                 if Some(it.nm.as_str()) == editing {
                     continue;
@@ -908,7 +913,7 @@ impl FolioApp {
                         inks.push(ink);
                     }
                 }
-                if self.markup.on && self.markup.selected.as_deref() == Some(it.nm.as_str()) {
+                if self.doc.markup.on && self.doc.markup.selected.as_deref() == Some(it.nm.as_str()) {
                     ov.selected = Some((g.rect(it.rect), it.handles() == Handles::Corner));
                     ov.ends = it.ends().map(|e| {
                         let at = |p: (f32, f32)| {
@@ -917,13 +922,13 @@ impl FolioApp {
                         };
                         [at(e[0]), at(e[1])]
                     });
-                } else if self.markup.on && self.markup.hover.as_deref() == Some(it.nm.as_str()) {
+                } else if self.doc.markup.on && self.doc.markup.hover.as_deref() == Some(it.nm.as_str()) {
                     ov.hover = Some(g.rect(it.rect));
                 }
             }
         }
         // A new note while its popup is open, and what's being drawn
-        if let Some(n) = self.markup.note.as_ref().filter(|n| n.new) {
+        if let Some(n) = self.doc.markup.note.as_ref().filter(|n| n.new) {
             let g = PageGeom::of(v, n.page as usize);
             if let Some(ink) = self.ink(&n.item, &g, &mut need_images) {
                 inks.push(ink);
@@ -933,7 +938,7 @@ impl FolioApp {
         // Images made for the first time are drawn from the next frame
         for (nm, img) in need_images {
             if let Some(r) = render_image(&img, self.night) {
-                self.markup.images.insert(nm, r);
+                self.doc.markup.images.insert(nm, r);
             }
         }
         ov.inks = inks;
@@ -952,7 +957,7 @@ impl FolioApp {
                 let rw = (it.rect[2] - it.rect[0]) * g.pt.0;
                 let image = art.image.as_ref().and_then(|img| {
                     let key = format!("{}:{}", it.nm, self.night);
-                    let got = self.markup.images.get(&key).cloned();
+                    let got = self.doc.markup.images.get(&key).cloned();
                     if got.is_none() {
                         need.push((key, img.clone()));
                     }
@@ -970,8 +975,8 @@ impl FolioApp {
 
     /// The box being typed in, on the page
     pub fn text_editor_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let e = self.markup.editing.as_ref()?;
-        let v = self.viewer.as_ref()?;
+        let e = self.doc.markup.editing.as_ref()?;
+        let v = self.doc.viewer.as_ref()?;
         let g = PageGeom::of(v, e.page as usize);
         let text = e.input.read(cx).value().to_string();
         let (w, h) = m::text_size(&text, e.size);
@@ -1004,17 +1009,17 @@ impl FolioApp {
 
     /// The selected item's size, colour and delete, just above it
     pub fn style_popover_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.markup.on || self.markup.drag.as_ref().is_some_and(|d| d.moved) {
+        if !self.doc.markup.on || self.doc.markup.drag.as_ref().is_some_and(|d| d.moved) {
             return None;
         }
-        let v = self.viewer.as_ref()?;
+        let v = self.doc.viewer.as_ref()?;
         let mut m2 = Vec::new();
-        let (page, rect, text, size, color) = if let Some(e) = &self.markup.editing {
+        let (page, rect, text, size, color) = if let Some(e) = &self.doc.markup.editing {
             let (w, h) = m::text_size(&e.input.read(cx).value(), e.size);
             let pt = v.page_pt(e.page as usize);
             (e.page, [e.at.0, e.at.1, e.at.0 + w / pt.0, e.at.1 + h / pt.1], true, e.size, e.color)
         } else {
-            let it = self.markup.selected.as_ref().and_then(|nm| self.markup.edits.get(nm))?;
+            let it = self.doc.markup.selected.as_ref().and_then(|nm| self.doc.markup.edits.get(nm))?;
             match &it.body {
                 Body::Text { size, color, .. } => (it.page, it.rect, true, *size, *color),
                 Body::Sign(_) | Body::Theirs(_) => (it.page, it.rect, false, 0., 0),
@@ -1115,10 +1120,10 @@ impl FolioApp {
     /// The tool strip: Select, Text, Signature; Undo, Redo. Floats under the toolbar while
     /// Markup is on.
     pub fn markup_strip_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.markup.on {
+        if !self.doc.markup.on {
             return None;
         }
-        let tool = self.markup.tool;
+        let tool = self.doc.markup.tool;
         let button = |id: &'static str, icon: &'static str, on: bool| {
             kiln_ui::Button::bare(id)
                 .variant(kiln_ui::ButtonVariant::Ghost)
@@ -1132,7 +1137,7 @@ impl FolioApp {
                 .active(|s| s.bg(theme::pressed_bg()))
                 .when(on, |b| b.bg(alpha(theme::accent(), 0.12)).icon_color(theme::accent()))
         };
-        let (can_undo, can_redo) = (self.markup.edits.can_undo() || self.markup.editing.is_some(), self.markup.edits.can_redo());
+        let (can_undo, can_redo) = (self.doc.markup.edits.can_undo() || self.doc.markup.editing.is_some(), self.doc.markup.edits.can_redo());
         let strip = div()
             .id("markup-strip")
             .occlude()
@@ -1151,7 +1156,7 @@ impl FolioApp {
                 button("markup-select", "icons/folio/mouse-pointer-2.svg", tool == Tool::Select)
                     .tooltip(kiln_ui::tooltip("Select  V"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.markup.menu = None;
+                        this.doc.markup.menu = None;
                         this.set_tool(Tool::Select, cx);
                     })),
             )
@@ -1159,13 +1164,13 @@ impl FolioApp {
                 button("markup-text", "icons/folio/type.svg", tool == Tool::Text)
                     .tooltip(kiln_ui::tooltip("Text  T"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.markup.menu = None;
-                        let t = if this.markup.tool == Tool::Text { Tool::Select } else { Tool::Text };
+                        this.doc.markup.menu = None;
+                        let t = if this.doc.markup.tool == Tool::Text { Tool::Select } else { Tool::Text };
                         this.set_tool(t, cx);
                     })),
             )
             .child(
-                button("markup-sign", "icons/folio/signature.svg", tool == Tool::Sign || self.markup.sign_menu)
+                button("markup-sign", "icons/folio/signature.svg", tool == Tool::Sign || self.doc.markup.sign_menu)
                     .w(zpx(44.))
                     .child(svg().path("icons/folio/chevron-down.svg").size(zpx(10.)).text_color(theme::ink_muted()))
                     .tooltip(kiln_ui::tooltip("Signature"))
@@ -1185,7 +1190,7 @@ impl FolioApp {
                     .tooltip(kiln_ui::tooltip(crate::view::tip("Redo", "⇧⌘Z", "Ctrl+Shift+Z")))
                     .on_click(cx.listener(|this, _, window, cx| this.markup_undo(true, window, cx))),
             );
-        let hint = self.tool_hint().filter(|_| !self.markup.sign_menu).map(|hint| {
+        let hint = self.tool_hint().filter(|_| !self.doc.markup.sign_menu).map(|hint| {
             div()
                 .h(zpx(26.))
                 .px(zpx(10.))
@@ -1221,7 +1226,7 @@ impl FolioApp {
 impl FolioApp {
     /// Canvas px of a point given as a fraction of page `page` (scrolled into view first)
     fn dev_point(&mut self, page: usize, fx: f64, fy: f64) -> Option<(f64, f64)> {
-        let v = self.viewer.as_mut()?;
+        let v = self.doc.viewer.as_mut()?;
         if !v.visible_pages().contains(&page) {
             v.go_to_page(page, false);
             v.pump(&mut self.engine);
@@ -1273,7 +1278,7 @@ impl FolioApp {
 
     /// The open note holds `text`
     pub fn dev_note_type(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.markup.note.as_ref().and_then(|n| n.input.clone()) else { return };
+        let Some(input) = self.doc.markup.note.as_ref().and_then(|n| n.input.clone()) else { return };
         input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
         cx.notify();
     }
@@ -1283,7 +1288,7 @@ impl FolioApp {
         use crate::marking::Restyle;
         let mut parts = arg.splitn(2, ':');
         let (what, val) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-        let marky = self.markup.selected.as_ref().and_then(|nm| self.markup.edits.get(nm)).is_some_and(|i| matches!(i.body, Body::Mark { .. } | Body::Note { .. }));
+        let marky = self.doc.markup.selected.as_ref().and_then(|nm| self.doc.markup.edits.get(nm)).is_some_and(|i| matches!(i.body, Body::Mark { .. } | Body::Note { .. }));
         let r = match what {
             "color" => {
                 let i: usize = val.parse().unwrap_or(0);
@@ -1302,7 +1307,7 @@ impl FolioApp {
 
     /// The box being typed in holds `text`
     pub fn dev_type(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = self.markup.editing.as_ref() else { return };
+        let Some(e) = self.doc.markup.editing.as_ref() else { return };
         let input = e.input.clone();
         input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
         cx.notify();
@@ -1310,9 +1315,9 @@ impl FolioApp {
 
     /// Markup's state, for scripts (`kind: "edits"`)
     pub fn edits_line(&self, cx: &App) -> String {
-        let m = &self.markup;
+        let m = &self.doc.markup;
         let mut items = Vec::new();
-        if let Some(v) = self.viewer.as_ref() {
+        if let Some(v) = self.doc.viewer.as_ref() {
             for p in 0..v.pages as u32 {
                 for it in m.edits.items(p) {
                     let (kind, text) = match &it.body {
@@ -1338,7 +1343,7 @@ impl FolioApp {
             "edited": self.has_edits(cx),
             "can_undo": m.edits.can_undo(),
             "can_redo": m.edits.can_redo(),
-            "editable": self.viewer.as_ref().is_some_and(|v| v.editable),
+            "editable": self.doc.viewer.as_ref().is_some_and(|v| v.editable),
             "selected": m.selected,
             "editing": m.editing.as_ref().map(|e| e.input.read(cx).value().to_string()),
             "items": items,
@@ -1351,7 +1356,7 @@ impl FolioApp {
             "sheet": m.sheet.is_some(),
             "saving": m.saving.is_some(),
             "ask": ask,
-            "file": self.viewer.as_ref().map(|v| v.path.display().to_string()),
+            "file": self.doc.viewer.as_ref().map(|v| v.path.display().to_string()),
             "message": self.message.as_ref().map(|m| m.text.to_string()),
         })
         .to_string()

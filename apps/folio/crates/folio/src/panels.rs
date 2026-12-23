@@ -386,7 +386,7 @@ fn tab(id: &'static str, icon: &'static str, tip: &'static str, on: bool) -> But
 impl FolioApp {
     /// The side panel at its current width (the content keeps its full width and is clipped)
     pub fn sidebar(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let panel = self.sidebar.panel;
+        let panel = self.doc.sidebar.panel;
         let mk = |k: &str| if cfg!(target_os = "macos") { format!("⌥⌘{k}") } else { format!("Ctrl+Alt+{k}") };
         let tips: [&'static str; 3] = [
             Box::leak(format!("Thumbnails  {}", mk("1")).into_boxed_str()),
@@ -416,7 +416,7 @@ impl FolioApp {
             Panel::Outline => self.outline_panel(cx),
             Panel::Bookmarks => self.bookmarks_panel(cx),
         };
-        let edge_on = matches!(self.sidebar.drag, Some(PanelDrag::Edge { .. }));
+        let edge_on = matches!(self.doc.sidebar.drag, Some(PanelDrag::Edge { .. }));
         let edge = div()
             .id("sidebar-edge")
             .absolute()
@@ -439,8 +439,8 @@ impl FolioApp {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     // From the width it has now, which a narrow window may have made less than chosen
-                    this.sidebar.panel_w = this.sidebar.fit_w;
-                    this.sidebar.drag = Some(PanelDrag::Edge { x0: f32::from(ev.position.x), w0: this.sidebar.panel_w });
+                    this.doc.sidebar.panel_w = this.doc.sidebar.fit_w;
+                    this.doc.sidebar.drag = Some(PanelDrag::Edge { x0: f32::from(ev.position.x), w0: this.doc.sidebar.panel_w });
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -452,13 +452,13 @@ impl FolioApp {
             .h_full()
             .overflow_hidden()
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.sidebar.hover = *h;
+                this.doc.sidebar.hover = *h;
                 cx.notify();
             }))
             .child(
                 div()
                     .relative()
-                    .w(zpx(self.sidebar.fit_w))
+                    .w(zpx(self.doc.sidebar.fit_w))
                     .h_full()
                     .flex()
                     .flex_col()
@@ -473,12 +473,12 @@ impl FolioApp {
     }
 
     fn thumbs_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return div().into_any_element() };
+        let Some(v) = self.doc.viewer.as_ref().filter(|v| v.opened) else { return div().into_any_element() };
         let t = &v.thumb_layout;
-        let sy = self.sidebar.thumb_sy;
+        let sy = self.doc.sidebar.thumb_sy;
         let current = v.current_page();
-        let cw = f64::from(self.sidebar.fit_w);
-        let seen = t.visible(sy, sy + self.sidebar.height);
+        let cw = f64::from(self.doc.sidebar.fit_w);
+        let seen = t.visible(sy, sy + self.doc.sidebar.height);
         let content_h = t.content_size(cw).1;
         let mut col = div().absolute().inset_0().overflow_hidden();
         for p in seen {
@@ -546,7 +546,7 @@ impl FolioApp {
                     ScrollDelta::Lines(d) => -(d.y as f64) * 60.,
                     ScrollDelta::Pixels(d) => -f64::from(f32::from(d.y)),
                 };
-                this.sidebar.scroll_thumbs(dy);
+                this.doc.sidebar.scroll_thumbs(dy);
                 this.schedule_hide(cx);
                 cx.stop_propagation();
                 cx.notify();
@@ -560,9 +560,9 @@ impl FolioApp {
                             let top = f32::from(bounds.origin.y);
                             entity
                                 .update(cx, |this, cx| {
-                                    this.sidebar.list_top = top;
-                                    if (this.sidebar.height - h).abs() > 0.5 {
-                                        this.sidebar.height = h;
+                                    this.doc.sidebar.list_top = top;
+                                    if (this.doc.sidebar.height - h).abs() > 0.5 {
+                                        this.doc.sidebar.height = h;
                                         cx.notify();
                                     }
                                 })
@@ -575,16 +575,16 @@ impl FolioApp {
                 .inset_0(),
             )
             .child(col)
-            .child(self.list_bar("thumbs-bar", sy as f32, content_h as f32, self.sidebar.height as f32, cx))
+            .child(self.list_bar("thumbs-bar", sy as f32, content_h as f32, self.doc.sidebar.height as f32, cx))
             .into_any_element()
     }
 
     /// A slim scrollbar over a list (shown while it scrolls, on hover, while dragged); dragging
     /// it scrolls the list the panel shows
     fn list_bar(&self, id: &'static str, offset: f32, content: f32, view: f32, cx: &mut Context<Self>) -> AnyElement {
-        let shown = self.sidebar.bar_shown();
+        let shown = self.doc.sidebar.bar_shown();
         let Some(bar) = Bar::of(offset, content, view) else { return div().into_any_element() };
-        let held = matches!(self.sidebar.drag, Some(PanelDrag::Bar { .. }));
+        let held = matches!(self.doc.sidebar.drag, Some(PanelDrag::Bar { .. }));
         div()
             .id(id)
             .absolute()
@@ -595,9 +595,9 @@ impl FolioApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    let y = f32::from(ev.position.y) - this.sidebar.list_top;
+                    let y = f32::from(ev.position.y) - this.doc.sidebar.list_top;
                     let grab = if y >= bar.top && y <= bar.top + bar.len { y - bar.top } else { bar.len / 2. };
-                    this.sidebar.drag = Some(PanelDrag::Bar { grab });
+                    this.doc.sidebar.drag = Some(PanelDrag::Bar { grab });
                     this.drag_panel(ev.position, cx);
                     cx.stop_propagation();
                 }),
@@ -619,30 +619,30 @@ impl FolioApp {
 
     /// The pointer moved with the panel's edge or a list's scrollbar held
     pub fn drag_panel(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        match self.sidebar.drag {
+        match self.doc.sidebar.drag {
             Some(PanelDrag::Edge { .. }) => {
-                if self.sidebar.drag_edge(f32::from(at.x), f32::from(zpx(1.))) {
+                if self.doc.sidebar.drag_edge(f32::from(at.x), f32::from(zpx(1.))) {
                     cx.notify();
                 }
             }
             Some(PanelDrag::Bar { grab }) => {
-                let y = f32::from(at.y) - self.sidebar.list_top;
-                match self.sidebar.panel {
+                let y = f32::from(at.y) - self.doc.sidebar.list_top;
+                match self.doc.sidebar.panel {
                     Panel::Thumbs => {
-                        let Some(v) = self.viewer.as_ref() else { return };
-                        let content = v.thumb_layout.content_size(f64::from(self.sidebar.fit_w)).1 as f32;
-                        let view = self.sidebar.height as f32;
-                        self.sidebar.thumb_sy = f64::from(Bar::offset_at(y, grab, content, view));
+                        let Some(v) = self.doc.viewer.as_ref() else { return };
+                        let content = v.thumb_layout.content_size(f64::from(self.doc.sidebar.fit_w)).1 as f32;
+                        let view = self.doc.sidebar.height as f32;
+                        self.doc.sidebar.thumb_sy = f64::from(Bar::offset_at(y, grab, content, view));
                     }
                     Panel::Outline => {
-                        let h = self.sidebar.outline_scroll.0.borrow().base_handle.clone();
-                        let view = self.sidebar.height as f32;
-                        let content = self.sidebar.outline.rows.len() as f32 * f32::from(zpx(ROW_H)) + f32::from(zpx(12.));
+                        let h = self.doc.sidebar.outline_scroll.0.borrow().base_handle.clone();
+                        let view = self.doc.sidebar.height as f32;
+                        let content = self.doc.sidebar.outline.rows.len() as f32 * f32::from(zpx(ROW_H)) + f32::from(zpx(12.));
                         h.set_offset(point(px(0.), -px(Bar::offset_at(y, grab, content, view))));
                     }
                     Panel::Bookmarks => {}
                 }
-                self.sidebar.scrolled();
+                self.doc.sidebar.scrolled();
                 cx.notify();
             }
             None => {}
@@ -651,11 +651,11 @@ impl FolioApp {
 
     /// The edge or a scrollbar let go: a new width is remembered
     pub fn end_panel_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some(PanelDrag::Edge { w0, .. }) = self.sidebar.drag.take() {
-            if (w0 - self.sidebar.panel_w).abs() >= 1. {
-                self.remember_setting("sidebar_w", self.sidebar.panel_w.to_string());
+        if let Some(PanelDrag::Edge { w0, .. }) = self.doc.sidebar.drag.take() {
+            if (w0 - self.doc.sidebar.panel_w).abs() >= 1. {
+                self.remember_setting("sidebar_w", self.doc.sidebar.panel_w.to_string());
                 // The pages changed width: like the end of a pinch, sharp pages come now
-                if let Some(v) = self.viewer.as_mut() {
+                if let Some(v) = self.doc.viewer.as_mut() {
                     v.zoom_ended();
                 }
             }
@@ -665,25 +665,25 @@ impl FolioApp {
     }
 
     fn outline_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(v) = self.viewer.as_ref() else { return div().into_any_element() };
-        self.sidebar.outline.sync(v.outline.as_ref());
+        let Some(v) = self.doc.viewer.as_ref() else { return div().into_any_element() };
+        self.doc.sidebar.outline.sync(v.outline.as_ref());
         let Some(items) = v.outline.clone() else {
             return empty_note(if v.opened { "Reading…" } else { "" });
         };
         if items.is_empty() {
             return empty_note("No outline");
         }
-        if !self.sidebar.outline.shown {
+        if !self.doc.sidebar.outline.shown {
             // Its first layout would cost a frame mid-fling: show it once the view is still
             if v.animating() || v.moved_at.elapsed() < OUTLINE_STILL {
-                if !std::mem::replace(&mut self.sidebar.outline.wake, true) {
+                if !std::mem::replace(&mut self.doc.sidebar.outline.wake, true) {
                     cx.spawn(async move |this, cx| {
                         loop {
                             cx.background_executor().timer(OUTLINE_STILL).await;
                             let still = this.update(cx, |this, cx| {
-                                let still = this.viewer.as_ref().is_none_or(|v| !v.animating() && v.moved_at.elapsed() >= OUTLINE_STILL);
+                                let still = this.doc.viewer.as_ref().is_none_or(|v| !v.animating() && v.moved_at.elapsed() >= OUTLINE_STILL);
                                 if still {
-                                    this.sidebar.outline.wake = false;
+                                    this.doc.sidebar.outline.wake = false;
                                     cx.notify();
                                 }
                                 still
@@ -697,15 +697,15 @@ impl FolioApp {
                 }
                 return empty_note("Reading…");
             }
-            self.sidebar.outline.shown = true;
+            self.doc.sidebar.outline.shown = true;
         }
-        let current_row = self.sidebar.follow_section(v);
-        let rows = self.sidebar.outline.rows.clone();
-        let parents = self.sidebar.outline.parents.clone();
-        let collapsed = self.sidebar.outline.collapsed.clone();
+        let current_row = self.doc.sidebar.follow_section(v);
+        let rows = self.doc.sidebar.outline.rows.clone();
+        let parents = self.doc.sidebar.outline.parents.clone();
+        let collapsed = self.doc.sidebar.outline.collapsed.clone();
         let count = rows.len();
         let view = cx.entity().downgrade();
-        let row_w = self.sidebar.fit_w - 12.;
+        let row_w = self.doc.sidebar.fit_w - 12.;
         let list = uniform_list("outline", count, move |range, _, _| {
             range
                 .map(|r| {
@@ -737,7 +737,7 @@ impl FolioApp {
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     view.update(cx, |this, cx| {
-                                        this.sidebar.outline.toggle(i);
+                                        this.doc.sidebar.outline.toggle(i);
                                         cx.notify();
                                     })
                                     .ok();
@@ -781,19 +781,19 @@ impl FolioApp {
                 })
                 .collect::<Vec<_>>()
         })
-        .track_scroll(&self.sidebar.outline_scroll)
+        .track_scroll(&self.doc.sidebar.outline_scroll)
         .py(zpx(6.))
         .size_full();
         // Rows are all one height: the list's length is known without asking GPUI
-        let offset = -f32::from(self.sidebar.outline_scroll.0.borrow().base_handle.offset().y);
+        let offset = -f32::from(self.doc.sidebar.outline_scroll.0.borrow().base_handle.offset().y);
         let content = count as f32 * f32::from(zpx(ROW_H)) + f32::from(zpx(12.));
-        let view_h = self.sidebar.height as f32;
+        let view_h = self.doc.sidebar.height as f32;
         let entity = cx.entity().downgrade();
         div()
             .size_full()
             .relative()
             .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
-                this.sidebar.scrolled();
+                this.doc.sidebar.scrolled();
                 this.schedule_hide(cx);
                 cx.notify();
             }))
@@ -805,9 +805,9 @@ impl FolioApp {
                         let h = f64::from(f32::from(bounds.size.height));
                         entity
                             .update(cx, |this, cx| {
-                                this.sidebar.list_top = top;
-                                if (this.sidebar.height - h).abs() > 0.5 {
-                                    this.sidebar.height = h;
+                                this.doc.sidebar.list_top = top;
+                                if (this.doc.sidebar.height - h).abs() > 0.5 {
+                                    this.doc.sidebar.height = h;
                                     cx.notify();
                                 }
                             })
@@ -823,18 +823,18 @@ impl FolioApp {
     }
 
     fn bookmarks_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.bookmarks.is_empty() {
+        if self.doc.bookmarks.is_empty() {
             return empty_note("No bookmarks");
         }
-        let current = self.viewer.as_ref().map_or(usize::MAX, |v| v.current_page());
+        let current = self.doc.viewer.as_ref().map_or(usize::MAX, |v| v.current_page());
         let mut list = div().id("bookmarks").size_full().overflow_y_scroll().py(zpx(6.)).flex().flex_col();
-        for b in self.bookmarks.clone() {
+        for b in self.doc.bookmarks.clone() {
             let page = b.page as usize;
             let on = page == current;
             // Named from the outline as it is now (a bookmark made before the outline came in
             // was "Page n"); with no outline entry, the page alone, said once (VERIFY-CLEAN4 L-5)
             let at = format!("Page {}", fmt_n(page + 1));
-            let name = self.viewer.as_ref().and_then(|v| crate::app::outline_title(v, b.page)).or(Some(b.label.clone())).filter(|l| *l != at && !l.trim().is_empty());
+            let name = self.doc.viewer.as_ref().and_then(|v| crate::app::outline_title(v, b.page)).or(Some(b.label.clone())).filter(|l| *l != at && !l.trim().is_empty());
             let has_name = name.is_some();
             list = list.child(
                 div()

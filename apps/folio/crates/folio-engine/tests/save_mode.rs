@@ -23,7 +23,7 @@ fn the_file_being_written_is_private() {
     let out = h.dir.join(".tiny.pdf.folio-save");
     let cmds = vec![PathCmd::Move(0., 0.), PathCmd::Line(20., 0.), PathCmd::Line(20., 20.), PathCmd::Close];
     let stamp = Stamp { nm: "folio-0000000000000001".into(), rect: [0.1, 0.1, 0.2, 0.2], contents: String::new(), meta: String::new(), paths: vec![VPath { cmds, fill: Some(0xFF), stroke: None }], image: None, ..Default::default() };
-    h.pool.send(0, &ToWorker::Save { id: 1, src, out: out.clone(), pages: vec![(0, folio_engine::markup::PageMarks { stamps: vec![stamp], drop: vec![] })] });
+    h.pool.send(0, &ToWorker::Save { id: 1, src, out: out.clone(), password: None, pages: vec![(0, folio_engine::markup::PageMarks { stamps: vec![stamp], drop: vec![] })] });
     let start = Instant::now();
     let mode = loop {
         if let Ok(m) = std::fs::metadata(&out) {

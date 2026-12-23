@@ -34,7 +34,7 @@ fn workers_open_size_and_render_into_shared_memory() {
             ready += 1;
         }
     }
-    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into() });
+    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into(), password: None });
     let Event::Opened { pages, first, .. } = h.next() else { panic!("not opened") };
     assert_eq!((pages, first), (3, (612., 792.)));
 
@@ -54,7 +54,7 @@ fn workers_open_size_and_render_into_shared_memory() {
 
     // A tile of the same page at 4x: the box's top-left corner region
     let spec = RenderSpec { page: 0, page_w: 2448, page_h: 3168, region: Region::Tile { x: 300, y: 1500, w: 256, h: 256 }, night: false, rotation: 0 };
-    h.pool.send(1, &ToWorker::Open { doc: 1, path: h.dir.join("tiny.pdf") });
+    h.pool.send(1, &ToWorker::Open { doc: 1, path: h.dir.join("tiny.pdf"), password: None });
     let Event::Opened { worker: 1, .. } = h.next() else { panic!("worker 1 didn't open") };
     h.pool.send(1, &ToWorker::Render { id: 8, doc: 1, spec });
     let Event::Rendered { id: 8, bitmap, .. } = h.next() else { panic!("tile not rendered") };
@@ -68,7 +68,7 @@ fn workers_open_size_and_render_into_shared_memory() {
 fn cancelled_requests_come_back_cancelled_or_done_never_lost() {
     let mut h = harness!(1);
     let path = h.file("tiny.pdf", &tiny_pdf());
-    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into() });
+    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into(), password: None });
     for id in 1..=20u64 {
         let spec = RenderSpec { page: (id % 3) as u32, page_w: 400, page_h: 400, region: Region::Full, night: false, rotation: 0 };
         h.pool.send(0, &ToWorker::Render { id, doc: 1, spec });
@@ -104,7 +104,7 @@ fn a_killed_worker_is_reported_and_respawns() {
     h.pool.respawn(0).unwrap();
     let Event::Ready { life: 2, .. } = h.next() else { panic!("no second life") };
     let path = h.file("tiny.pdf", &tiny_pdf());
-    h.pool.send(0, &ToWorker::Open { doc: 4, path: path.into() });
+    h.pool.send(0, &ToWorker::Open { doc: 4, path: path.into(), password: None });
     assert!(matches!(h.next(), Event::Opened { doc: 4, pages: 3, .. }));
 }
 
@@ -113,8 +113,8 @@ fn bad_files_fail_calmly() {
     let mut h = harness!(1);
     let missing = h.dir.join("nope.pdf");
     let junk = h.file("junk.pdf", b"this is not a pdf at all");
-    h.pool.send(0, &ToWorker::Open { doc: 1, path: missing });
-    h.pool.send(0, &ToWorker::Open { doc: 2, path: junk.into() });
+    h.pool.send(0, &ToWorker::Open { doc: 1, path: missing, password: None });
+    h.pool.send(0, &ToWorker::Open { doc: 2, path: junk.into(), password: None });
     let mut got = Vec::new();
     while got.len() < 2 {
         if let Event::OpenFailed { doc, error, .. } = h.next() {
@@ -140,7 +140,7 @@ fn a_file_whose_name_isnt_utf8_opens() {
     let path = h.dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9 \xff.pdf"));
     std::fs::write(&path, tiny_pdf()).unwrap();
     assert!(path.to_str().is_none());
-    h.pool.send(0, &ToWorker::Open { doc: 3, path });
+    h.pool.send(0, &ToWorker::Open { doc: 3, path, password: None });
     loop {
         match h.next() {
             Event::Opened { doc: 3, pages, .. } => {
@@ -158,7 +158,7 @@ fn the_outline_and_links_come_back_with_their_targets() {
     use folio_engine::protocol::{Dest, LinkTarget};
     let mut h = harness!(1);
     let path = h.file("linked.pdf", &linked_pdf());
-    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into() });
+    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into(), password: None });
     h.pool.send(0, &ToWorker::Outline { doc: 1 });
     h.pool.send(0, &ToWorker::Links { doc: 1, page: 0 });
     let (mut outline, mut links) = (None, None);
@@ -210,7 +210,7 @@ fn a_render_asked_for_while_a_long_outline_is_read_comes_back_first() {
     let mut h = harness!(1);
     let n = 60_000;
     let path = h.file("long-outline.pdf", &long_outline_pdf(n));
-    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into() });
+    h.pool.send(0, &ToWorker::Open { doc: 1, path: path.into(), password: None });
     h.pool.send(0, &ToWorker::Outline { doc: 1 });
     h.pool.send(0, &ToWorker::Render { id: 7, doc: 1, spec: RenderSpec { page: 0, page_w: 60, page_h: 80, region: Region::Full, night: false, rotation: 0 } });
     let mut order = Vec::new();
@@ -246,7 +246,7 @@ fn a_late_render_uses_the_open_pdf_after_an_in_place_rewrite() {
     ]);
     let path = h.dir.join("rebuilt.pdf");
     std::fs::write(&path, original).unwrap();
-    h.pool.broadcast(&ToWorker::Open { doc: 1, path: path.clone() });
+    h.pool.broadcast(&ToWorker::Open { doc: 1, path: path.clone(), password: None });
     let mut opened = 0;
     while opened < 2 {
         match h.next() {
@@ -264,6 +264,6 @@ fn a_late_render_uses_the_open_pdf_after_an_in_place_rewrite() {
     assert_eq!(&bitmap.data[4 * (200 * 400 + 200)..][..4], &[0, 0, 0, 255], "the original black page");
 
     h.pool.broadcast(&ToWorker::Close { doc: 1 });
-    h.pool.send(1, &ToWorker::Open { doc: 2, path });
+    h.pool.send(1, &ToWorker::Open { doc: 2, path, password: None });
     assert!(matches!(h.next(), Event::Opened { doc: 2, pages: 3, .. }), "a fresh open sees the rebuilt PDF");
 }

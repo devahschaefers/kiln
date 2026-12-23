@@ -10,12 +10,14 @@ pub mod pdfium;
 mod pdfium_edit;
 pub mod pool;
 pub mod protocol;
+pub mod secret;
 pub mod shm;
 pub mod text;
 pub mod worker;
 
 pub use pool::{Bitmap, Event, Pool, PoolConfig, Sink};
 pub use protocol::{Dest, DocId, Link, LinkTarget, OpenError, OutlineItem, Region, ReqId, RenderSpec, ToWorker};
+pub use secret::Password;
 
 use std::path::{Path, PathBuf};
 

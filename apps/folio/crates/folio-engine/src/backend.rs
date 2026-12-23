@@ -4,6 +4,7 @@
 
 use crate::markup::{Lifted, PageMarks, SaveError, Saved};
 use crate::protocol::{Link, OpenError, OutlineItem, RenderSpec};
+use crate::secret::Password;
 use crate::text::PageText;
 
 /// Where a render goes: BGRA, `stride` bytes per row
@@ -22,12 +23,14 @@ pub enum Outcome {
 }
 
 pub trait PdfBackend {
-    fn open(&self, path: &str) -> Result<Box<dyn PdfDocument>, (OpenError, String)>;
+    /// Open `path`; `password` if the reader gave one ([`OpenError::Password`]: it needs one, or
+    /// another)
+    fn open(&self, path: &str, password: Option<&Password>) -> Result<Box<dyn PdfDocument>, (OpenError, String)>;
     /// Open `src` afresh, put each listed page's stamps in place of the Folio edits there (and
     /// take off the other apps' annotations it drops), write the result to `out` (which mustn't
-    /// exist yet), and read it back to check it
-    fn save(&self, src: &std::path::Path, out: &std::path::Path, pages: &[(u32, PageMarks)]) -> Result<Saved, (SaveError, String)> {
-        let _ = (src, out, pages);
+    /// exist yet), and read it back to check it: as well protected as `src` was, or an error
+    fn save(&self, src: &std::path::Path, out: &std::path::Path, password: Option<&Password>, pages: &[(u32, PageMarks)]) -> Result<Saved, (SaveError, String)> {
+        let _ = (src, out, password, pages);
         Err((SaveError::Other, "this engine can't save".into()))
     }
 }

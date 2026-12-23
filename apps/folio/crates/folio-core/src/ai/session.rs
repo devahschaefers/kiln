@@ -37,6 +37,8 @@ pub struct Job {
     pub file_id: Option<String>,
     /// The text of the pages around the selection (1-based), in case the file can't go
     pub pages: Vec<(usize, String)>,
+    /// The file opens only with a password, which stays here: its pages' text goes instead
+    pub locked: bool,
 }
 
 /// Who pays for the question
@@ -56,6 +58,8 @@ pub enum Sent {
     TextTooLarge(u64),
     /// Its text, because the whole document was more than the model can read at once
     TextTooLong,
+    /// Its text, because the file needs a password, which OpenAI doesn't have
+    TextLocked,
     /// Its text, because the upload failed (why, in a few words)
     TextUploadFailed(String),
 }
@@ -150,7 +154,10 @@ pub fn run_plan(account: &Account, mut job: Job, cancel: &AtomicBool, send: &mut
     }
     let size = std::fs::metadata(&job.pdf).map(|m| m.len()).unwrap_or(0);
     let text = || Doc::Text { pages: job.pages.clone(), of: job.page_count };
-    let mut doc = if size >= openai::MAX_FILE {
+    let mut doc = if job.locked {
+        send(Update::Sending(Sent::TextLocked));
+        text()
+    } else if size >= openai::MAX_FILE {
         send(Update::Sending(Sent::TextTooLarge(size)));
         text()
     } else {
@@ -246,7 +253,10 @@ pub fn run_with(api: &Api, job: Job, cancel: &AtomicBool, send: &mut dyn FnMut(U
     };
     // A cached copy may be gone: one upload more is allowed
     let mut may_reupload = true;
-    let mut doc = if size >= openai::MAX_FILE {
+    let mut doc = if job.locked {
+        send(Update::Sending(Sent::TextLocked));
+        text()
+    } else if size >= openai::MAX_FILE {
         send(Update::Sending(Sent::TextTooLarge(size)));
         text()
     } else if let Some(id) = &job.file_id {
@@ -357,6 +367,7 @@ mod tests {
             turns: vec![Turn { question: "Q?".into(), context: None, answer: String::new() }],
             file_id: file_id.map(str::to_string),
             pages: vec![(2, "page two text".into())],
+            locked: false,
         }
     }
 
@@ -424,6 +435,17 @@ mod tests {
         let out = run_all(job(&base, None, &pdf()));
         assert_eq!(out, vec![Update::Uploading, Update::Failed(AskError::BadKey)]);
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_file_behind_a_password_never_goes_only_its_pages_text() {
+        let (base, seen) = serve(|_, _| stream(&["ok"]));
+        let mut j = job(&base, None, &pdf());
+        j.locked = true;
+        assert_eq!(run_all(j), vec![Update::Sending(Sent::TextLocked), Update::Delta("ok".into()), Update::Done]);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "nothing is uploaded");
+        assert!(seen[0].1.contains("page two text") && !seen[0].1.contains("%PDF"));
     }
 
     #[test]

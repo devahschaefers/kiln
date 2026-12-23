@@ -18,10 +18,10 @@ const PRESENT_CHROME: Duration = Duration::from_millis(1800);
 
 /// What presentation changed, put back when it ends
 pub struct Present {
-    paged: bool,
-    mode: ZoomMode,
+    pub paged: bool,
+    pub mode: ZoomMode,
     /// The window was already full screen
-    was_full: bool,
+    pub was_full: bool,
     /// The controls show until then (the pointer moved)
     pub chrome_until: Instant,
 }
@@ -43,7 +43,7 @@ pub fn keys(mac: &'static str, other: &'static str) -> &'static str {
 impl FolioApp {
     /// One page at a time (`true`) or the continuous column
     pub fn set_paged(&mut self, paged: bool, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_mut().filter(|v| v.opened) else { return };
+        let Some(v) = self.doc.viewer.as_mut().filter(|v| v.opened) else { return };
         if v.paged == paged {
             return;
         }
@@ -56,7 +56,7 @@ impl FolioApp {
 
     /// Pages alone, facing, or facing after a cover
     pub fn set_spread(&mut self, spread: Spread, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_mut().filter(|v| v.opened) else { return };
+        let Some(v) = self.doc.viewer.as_mut().filter(|v| v.opened) else { return };
         let rot = v.layout.rotation();
         if v.layout.spread() == spread {
             return;
@@ -76,14 +76,14 @@ impl FolioApp {
 
     /// Turn the view a quarter turn right (`by` 1) or left (-1)
     pub fn rotate(&mut self, by: i8, cx: &mut Context<Self>) {
-        if self.viewer.as_ref().is_none_or(|v| !v.opened) {
+        if self.doc.viewer.as_ref().is_none_or(|v| !v.opened) {
             return;
         }
         // Marking up works on upright pages
-        if self.markup.on {
+        if self.doc.markup.on {
             self.markup_off(cx);
         }
-        let Some(v) = self.viewer.as_mut().filter(|v| v.opened) else { return };
+        let Some(v) = self.doc.viewer.as_mut().filter(|v| v.opened) else { return };
         let rot = (v.layout.rotation() as i8 + by).rem_euclid(4) as u8;
         let spread = v.layout.spread();
         v.arrange(spread, rot, &mut self.engine);
@@ -113,7 +113,7 @@ impl FolioApp {
     /// Full screen, the chrome gone, one page at a time, each fitted whole
     pub fn toggle_present(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = self.present.take() {
-            if let Some(v) = self.viewer.as_mut() {
+            if let Some(v) = self.doc.viewer.as_mut() {
                 v.set_paged(p.paged);
                 v.set_mode(p.mode);
                 v.pump(&mut self.engine);
@@ -125,18 +125,18 @@ impl FolioApp {
             cx.notify();
             return;
         }
-        if self.viewer.as_ref().is_some_and(|v| v.opened) && self.markup.on {
+        if self.doc.viewer.as_ref().is_some_and(|v| v.opened) && self.doc.markup.on {
             self.end_text(window, cx);
             self.markup_off(cx);
         }
-        let Some(v) = self.viewer.as_mut().filter(|v| v.opened) else { return };
+        let Some(v) = self.doc.viewer.as_mut().filter(|v| v.opened) else { return };
         let was_full = window.is_fullscreen();
         self.present = Some(Present { paged: v.paged, mode: v.mode, was_full, chrome_until: Instant::now() + PRESENT_CHROME });
         v.set_paged(true);
         v.set_mode(ZoomMode::FitPage);
         v.pump(&mut self.engine);
-        self.text.sel = None;
-        self.text.menu = None;
+        self.doc.text.sel = None;
+        self.doc.text.menu = None;
         self.view_menu = None;
         if !was_full {
             window.toggle_fullscreen();
@@ -169,7 +169,7 @@ impl FolioApp {
     /// Presentation's controls at the foot of the screen: back, the page, forward, leave
     pub fn present_chrome(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.present.as_ref()?;
-        let v = self.viewer.as_ref()?;
+        let v = self.doc.viewer.as_ref()?;
         let left = p.chrome_until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return None;
@@ -245,7 +245,7 @@ impl FolioApp {
     /// The View menu, under its toolbar button
     pub fn view_menu_el(&self, max_h: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.view_menu?;
-        let v = self.viewer.as_ref()?;
+        let v = self.doc.viewer.as_ref()?;
         let (paged, spread) = (v.paged, v.layout.spread());
         let item = |id: &'static str, icon: &'static str, label: &'static str, on: bool, key: &'static str| {
             PopoverItem::new(id, false)

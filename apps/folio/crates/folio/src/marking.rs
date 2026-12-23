@@ -249,7 +249,7 @@ impl FolioApp {
 
     /// A tool chosen (from the strip, a menu or a key)
     pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        let mk = &mut self.markup;
+        let mk = &mut self.doc.markup;
         mk.tool = tool;
         mk.armed = None;
         mk.sign_menu = false;
@@ -264,45 +264,45 @@ impl FolioApp {
 
     /// A key chose a tool
     pub fn key_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.markup.on || self.markup.editing.is_some() || self.markup.note.is_some() {
+        if !self.doc.markup.on || self.doc.markup.editing.is_some() || self.doc.markup.note.is_some() {
             return;
         }
         // A mark key with words selected marks them
         if let Tool::Mark(k) = tool {
-            if self.text.sel.is_some_and(|s| !s.is_empty()) {
+            if self.doc.text.sel.is_some_and(|s| !s.is_empty()) {
                 self.mark_selection(k, None, cx);
                 return;
             }
         }
-        self.markup.menu = None;
-        self.set_tool(if self.markup.tool == tool && tool != Tool::Select { Tool::Select } else { tool }, cx);
+        self.doc.markup.menu = None;
+        self.set_tool(if self.doc.markup.tool == tool && tool != Tool::Select { Tool::Select } else { tool }, cx);
         self.focus.focus(window, cx);
     }
 
     /// The Highlight group's button: with words selected, marks them; else its tool and menu
     pub fn mark_button(&mut self, cx: &mut Context<Self>) {
-        let k = self.markup.prefs.mark;
-        if self.text.sel.is_some_and(|s| !s.is_empty()) && !matches!(self.markup.tool, Tool::Mark(_)) {
+        let k = self.doc.markup.prefs.mark;
+        if self.doc.text.sel.is_some_and(|s| !s.is_empty()) && !matches!(self.doc.markup.tool, Tool::Mark(_)) {
             self.mark_selection(k, None, cx);
             return;
         }
-        if matches!(self.markup.tool, Tool::Mark(_)) {
-            self.markup.menu = if self.markup.menu == Some(Menu::Mark) { None } else { Some(Menu::Mark) };
+        if matches!(self.doc.markup.tool, Tool::Mark(_)) {
+            self.doc.markup.menu = if self.doc.markup.menu == Some(Menu::Mark) { None } else { Some(Menu::Mark) };
             cx.notify();
         } else {
             self.set_tool(Tool::Mark(k), cx);
-            self.markup.menu = Some(Menu::Mark);
+            self.doc.markup.menu = Some(Menu::Mark);
         }
     }
 
     pub fn draw_button(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.markup.tool, Tool::Draw(_)) {
-            self.markup.menu = if self.markup.menu == Some(Menu::Draw) { None } else { Some(Menu::Draw) };
+        if matches!(self.doc.markup.tool, Tool::Draw(_)) {
+            self.doc.markup.menu = if self.doc.markup.menu == Some(Menu::Draw) { None } else { Some(Menu::Draw) };
             cx.notify();
         } else {
-            let d = self.markup.prefs.draw;
+            let d = self.doc.markup.prefs.draw;
             self.set_tool(Tool::Draw(d), cx);
-            self.markup.menu = Some(Menu::Draw);
+            self.doc.markup.menu = Some(Menu::Draw);
         }
     }
 
@@ -311,10 +311,10 @@ impl FolioApp {
     /// Mark the selected words (`color`: the kind's last colour if None); the selection goes and
     /// the new mark is selected (its popover offers the colours)
     pub fn mark_selection(&mut self, kind: MarkKind, color: Option<u32>, cx: &mut Context<Self>) {
-        let Some(sel) = self.text.sel.filter(|s| !s.is_empty()) else { return };
-        let color = color.unwrap_or_else(|| self.markup.prefs.mark_color(kind));
-        self.markup.prefs.mark = kind;
-        let Some(v) = self.viewer.as_ref() else { return };
+        let Some(sel) = self.doc.text.sel.filter(|s| !s.is_empty()) else { return };
+        let color = color.unwrap_or_else(|| self.doc.markup.prefs.mark_color(kind));
+        self.doc.markup.prefs.mark = kind;
+        let Some(v) = self.doc.viewer.as_ref() else { return };
         let (a, b) = sel.range();
         let mut made = Vec::new();
         for p in a.page as usize..=b.page as usize {
@@ -332,12 +332,12 @@ impl FolioApp {
                 continue;
             }
             last = Some(it.nm.clone());
-            self.markup.edits.add(it);
+            self.doc.markup.edits.add(it);
             self.push_page(page, None);
         }
         if last.is_some() {
-            self.text.sel = None;
-            self.markup.selected = last;
+            self.doc.text.sel = None;
+            self.doc.markup.selected = last;
         }
         cx.notify();
     }
@@ -345,14 +345,14 @@ impl FolioApp {
     /// The button came up after a press with a mark tool: the words dragged across are marked
     pub fn markup_marked(&mut self, cx: &mut Context<Self>) {
         // Words selected from a press on a mark: the words' bar shows, not the mark's popover
-        if self.text.sel.is_some_and(|s| !s.is_empty()) && self.markup.selected.as_ref().and_then(|nm| self.markup.edits.get(nm)).is_some_and(Item::is_fixed) {
-            self.markup.selected = None;
+        if self.doc.text.sel.is_some_and(|s| !s.is_empty()) && self.doc.markup.selected.as_ref().and_then(|nm| self.doc.markup.edits.get(nm)).is_some_and(Item::is_fixed) {
+            self.doc.markup.selected = None;
             cx.notify();
         }
-        if !std::mem::take(&mut self.markup.marking) {
+        if !std::mem::take(&mut self.doc.markup.marking) {
             return;
         }
-        if let Tool::Mark(k) = self.markup.tool {
+        if let Tool::Mark(k) = self.doc.markup.tool {
             self.mark_selection(k, None, cx);
         }
     }
@@ -360,11 +360,11 @@ impl FolioApp {
     /// The selected mark's bar under a fresh selection (Markup on, Select tool): where it goes,
     /// canvas px (under the selection's last line in view)
     fn mark_bar_at(&self) -> Option<(f32, f32)> {
-        if !self.markup.on || self.markup.tool != Tool::Select || self.text.drag.is_some() || self.markup.drag.is_some() {
+        if !self.doc.markup.on || self.doc.markup.tool != Tool::Select || self.doc.text.drag.is_some() || self.doc.markup.drag.is_some() {
             return None;
         }
-        let sel = self.text.sel.filter(|s| !s.is_empty())?;
-        let v = self.viewer.as_ref()?;
+        let sel = self.doc.text.sel.filter(|s| !s.is_empty())?;
+        let v = self.doc.viewer.as_ref()?;
         let mut best: Option<(f32, f32)> = None;
         for p in v.visible_pages() {
             let Some(t) = v.text(p) else { continue };
@@ -387,7 +387,7 @@ impl FolioApp {
         let (x, y) = self.mark_bar_at()?;
         let mut bar = card("mark-bar");
         for (i, k) in MarkKind::ALL.into_iter().enumerate() {
-            let c = self.markup.prefs.mark_color(k);
+            let c = self.doc.markup.prefs.mark_color(k);
             bar = bar.child(
                 choice(("mark-bar-kind", i), mark_icon(k), false, format!("{}  {}", mark_label(k), mark_key(k)))
                     .icon_color(crate::markup::hsla_of(c | 0xFF, false))
@@ -406,8 +406,8 @@ impl FolioApp {
             return;
         }
         let (fx, fy) = g.frac(x, y);
-        self.markup.selected = None;
-        self.markup.drawing = Some(match kind {
+        self.doc.markup.selected = None;
+        self.doc.markup.drawing = Some(match kind {
             DrawKind::Pen => Drawing::Stroke { page, pts: vec![(fx * g.pt.0, fy * g.pt.1)] },
             DrawKind::Shape(kind) => Drawing::Shape { page, kind, a: (fx, fy), b: (fx, fy), from: (x, y) },
         });
@@ -415,8 +415,8 @@ impl FolioApp {
     }
 
     pub fn drawing_move(&mut self, x: f64, y: f64, cx: &mut Context<Self>) -> bool {
-        let Some(v) = self.viewer.as_ref() else { return false };
-        let Some(d) = self.markup.drawing.as_mut() else { return false };
+        let Some(v) = self.doc.viewer.as_ref() else { return false };
+        let Some(d) = self.doc.markup.drawing.as_mut() else { return false };
         let page = match d {
             Drawing::Stroke { page, .. } | Drawing::Shape { page, .. } => *page,
         };
@@ -433,30 +433,30 @@ impl FolioApp {
 
     /// The button came up while drawing: the stroke or shape becomes an edit
     pub fn finish_drawing(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(d) = self.markup.drawing.take() else { return false };
-        let Some(v) = self.viewer.as_ref() else { return true };
-        let p = self.markup.prefs.clone();
+        let Some(d) = self.doc.markup.drawing.take() else { return false };
+        let Some(v) = self.doc.viewer.as_ref() else { return true };
+        let p = self.doc.markup.prefs.clone();
         match d {
             Drawing::Stroke { page, pts } => {
                 let pt = v.page_pt(page as usize);
                 let pts = m::filter_stroke(&pts, PageGeom::of(v, page as usize).k());
                 // Strokes in quick succession are one drawing (a word written, a mark and its dot)
-                let join = self
+                let join = self.doc
                     .markup
                     .last_ink
                     .as_ref()
-                    .filter(|(nm, t)| t.elapsed() < INK_JOIN && self.markup.edits.get(nm).is_some_and(|i| i.page == page))
-                    .and_then(|(nm, _)| self.markup.edits.get(nm).cloned());
+                    .filter(|(nm, t)| t.elapsed() < INK_JOIN && self.doc.markup.edits.get(nm).is_some_and(|i| i.page == page))
+                    .and_then(|(nm, _)| self.doc.markup.edits.get(nm).cloned());
                 let it = match &join {
                     Some(prev) => prev.with_stroke(&pts, pt),
                     None => Item::ink(page, &[pts], p.draw_color, p.width, pt),
                 };
                 if let Some(it) = it {
-                    self.markup.last_ink = Some((it.nm.clone(), Instant::now()));
+                    self.doc.markup.last_ink = Some((it.nm.clone(), Instant::now()));
                     if join.is_some() {
-                        self.markup.edits.change(it);
+                        self.doc.markup.edits.change(it);
                     } else {
-                        self.markup.edits.add(it);
+                        self.doc.markup.edits.add(it);
                     }
                     self.push_page(page, None);
                 }
@@ -469,10 +469,10 @@ impl FolioApp {
                     b = if kind.is_line() { (a.0 + 96. / pt.0, a.1) } else { (a.0 + 96. / pt.0, a.1 + 64. / pt.1) };
                 }
                 let it = Item::shape(page, kind, a, b, p.draw_color, p.width, p.fill, pt);
-                self.markup.selected = Some(it.nm.clone());
-                self.markup.edits.add(it);
+                self.doc.markup.selected = Some(it.nm.clone());
+                self.doc.markup.edits.add(it);
                 self.push_page(page, None);
-                self.markup.tool = Tool::Select;
+                self.doc.markup.tool = Tool::Select;
             }
         }
         cx.notify();
@@ -481,9 +481,9 @@ impl FolioApp {
 
     /// What's being drawn, as the app draws it meanwhile
     pub fn drawing_ink(&self) -> Option<crate::markup::Ink> {
-        let d = self.markup.drawing.as_ref()?;
-        let v = self.viewer.as_ref()?;
-        let p = &self.markup.prefs;
+        let d = self.doc.markup.drawing.as_ref()?;
+        let v = self.doc.viewer.as_ref()?;
+        let p = &self.doc.markup.prefs;
         match d {
             Drawing::Stroke { page, pts } => {
                 let g = PageGeom::of(v, *page as usize);
@@ -510,8 +510,8 @@ impl FolioApp {
             return;
         }
         let s = mk::NOTE_SIZE;
-        let it = Item::note(page, (fx - s / 2. / g.pt.0, fy - s / 2. / g.pt.1), "", self.markup.prefs.note_color, g.pt);
-        self.markup.tool = Tool::Select;
+        let it = Item::note(page, (fx - s / 2. / g.pt.0, fy - s / 2. / g.pt.1), "", self.doc.markup.prefs.note_color, g.pt);
+        self.doc.markup.tool = Tool::Select;
         self.open_note(it, true, window, cx);
     }
 
@@ -531,14 +531,14 @@ impl FolioApp {
             }
             _ => (None, None),
         };
-        self.markup.selected = (!new).then(|| it.nm.clone());
-        self.markup.note = Some(NoteEdit { nm: it.nm.clone(), page: it.page, item: it, new, input, _sub: sub });
+        self.doc.markup.selected = (!new).then(|| it.nm.clone());
+        self.doc.markup.note = Some(NoteEdit { nm: it.nm.clone(), page: it.page, item: it, new, input, _sub: sub });
         cx.notify();
     }
 
     /// The open note's words kept (a new note with none goes away)
     pub fn commit_note(&mut self, cx: &mut Context<Self>) {
-        let Some(n) = self.markup.note.take() else { return };
+        let Some(n) = self.doc.markup.note.take() else { return };
         let Some(input) = n.input else { return };
         let text = input.read(cx).value().trim_end().to_string();
         let Body::Note { color, .. } = n.item.body else { return };
@@ -546,19 +546,19 @@ impl FolioApp {
         match (n.new, text.trim().is_empty()) {
             (true, true) => {}
             (true, false) => {
-                self.markup.selected = Some(it.nm.clone());
-                self.markup.edits.add(it);
+                self.doc.markup.selected = Some(it.nm.clone());
+                self.doc.markup.edits.add(it);
                 self.push_page(n.page, None);
             }
             (false, true) => {
                 // Emptied: it goes, as an emptied text box does
-                self.markup.edits.remove(&n.nm);
-                self.markup.selected = None;
+                self.doc.markup.edits.remove(&n.nm);
+                self.doc.markup.selected = None;
                 self.push_page(n.page, None);
             }
             (false, false) => {
                 if it != n.item {
-                    self.markup.edits.change(it);
+                    self.doc.markup.edits.change(it);
                     self.push_page(n.page, None);
                 }
             }
@@ -567,7 +567,7 @@ impl FolioApp {
     }
 
     pub fn end_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.markup.note.is_some() {
+        if self.doc.markup.note.is_some() {
             self.commit_note(cx);
             self.focus.focus(window, cx);
         }
@@ -575,8 +575,8 @@ impl FolioApp {
 
     /// The open note's popup, under its icon
     pub fn note_el(&self) -> Option<AnyElement> {
-        let n = self.markup.note.as_ref()?;
-        let v = self.viewer.as_ref()?;
+        let n = self.doc.markup.note.as_ref()?;
+        let v = self.doc.viewer.as_ref()?;
         let g = PageGeom::of(v, n.page as usize);
         let r = g.rect(n.item.rect);
         let body = match (&n.input, &n.item.body) {
@@ -617,12 +617,12 @@ impl FolioApp {
 
     /// A choice in the selected item's popover; remembered for the next of its kind too
     pub fn restyle(&mut self, r: Restyle, cx: &mut Context<Self>) {
-        let Some(it) = self.markup.selected.as_ref().and_then(|nm| self.markup.edits.get(nm)).cloned() else {
+        let Some(it) = self.doc.markup.selected.as_ref().and_then(|nm| self.doc.markup.edits.get(nm)).cloned() else {
             // A note being typed in: its colour
-            if let (Restyle::Color(c), Some(n)) = (r, self.markup.note.as_mut()) {
+            if let (Restyle::Color(c), Some(n)) = (r, self.doc.markup.note.as_mut()) {
                 if let Body::Note { color, .. } = &mut n.item.body {
                     *color = c;
-                    self.markup.prefs.note_color = c;
+                    self.doc.markup.prefs.note_color = c;
                 }
                 cx.notify();
             }
@@ -631,8 +631,8 @@ impl FolioApp {
         if !self.page_editable(it.page, cx) {
             return;
         }
-        let Some(pt) = self.viewer.as_ref().map(|v| v.page_pt(it.page as usize)) else { return };
-        let p = &mut self.markup.prefs;
+        let Some(pt) = self.doc.viewer.as_ref().map(|v| v.page_pt(it.page as usize)) else { return };
+        let p = &mut self.doc.markup.prefs;
         let mut n = it.clone();
         match (&mut n.body, r) {
             (Body::Mark { kind, color, .. }, Restyle::Color(c)) => {
@@ -673,14 +673,14 @@ impl FolioApp {
             _ => return,
         }
         n.fit(pt);
-        if let Some(note) = self.markup.note.as_mut().filter(|x| x.nm == n.nm) {
+        if let Some(note) = self.doc.markup.note.as_mut().filter(|x| x.nm == n.nm) {
             note.item.body = match (&note.item.body, &n.body) {
                 (Body::Note { text, .. }, Body::Note { color, .. }) => Body::Note { text: text.clone(), color: *color },
                 (b, _) => b.clone(),
             };
         }
         let page = n.page;
-        self.markup.edits.change(n);
+        self.doc.markup.edits.change(n);
         self.push_page(page, None);
         cx.notify();
     }
@@ -708,7 +708,7 @@ impl FolioApp {
                 colors(&mut out, &mk::MARK_COLORS, &mk::MARK_COLOR_NAMES, *color, cx);
             }
             Body::Ink(a) => {
-                let pt = self.viewer.as_ref().map_or((612., 792.), |v| v.page_pt(it.page as usize));
+                let pt = self.doc.viewer.as_ref().map_or((612., 792.), |v| v.page_pt(it.page as usize));
                 let k = (it.rect[2] - it.rect[0]) * pt.0 / a.w.max(1e-3);
                 colors(&mut out, &m::COLORS, &pen_names, a.color, cx);
                 out.push(divider().into_any_element());
@@ -735,8 +735,8 @@ impl FolioApp {
 
     /// The strip's M2 group: Highlight ▾, Draw ▾, Note
     pub fn strip_m2_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let tool = self.markup.tool;
-        let p = &self.markup.prefs;
+        let tool = self.doc.markup.tool;
+        let p = &self.doc.markup.prefs;
         let button = |id: &'static str, icon: &'static str, on: bool| {
             kiln_ui::Button::bare(id)
                 .variant(kiln_ui::ButtonVariant::Ghost)
@@ -751,8 +751,8 @@ impl FolioApp {
                 .when(on, |b| b.bg(alpha(theme::accent(), 0.12)).icon_color(theme::accent()))
         };
         let chevron = || svg().path("icons/folio/chevron-down.svg").size(zpx(10.)).text_color(theme::ink_muted());
-        let mark_on = matches!(tool, Tool::Mark(_)) || self.markup.menu == Some(Menu::Mark);
-        let draw_on = matches!(tool, Tool::Draw(_)) || self.markup.menu == Some(Menu::Draw);
+        let mark_on = matches!(tool, Tool::Mark(_)) || self.doc.markup.menu == Some(Menu::Mark);
+        let draw_on = matches!(tool, Tool::Draw(_)) || self.doc.markup.menu == Some(Menu::Draw);
         vec![
             button("markup-mark", mark_icon(p.mark), mark_on)
                 .w(zpx(44.))
@@ -769,8 +769,8 @@ impl FolioApp {
             button("markup-note", "icons/folio/sticky-note.svg", tool == Tool::Note)
                 .tooltip(kiln_ui::tooltip("Note  N"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.markup.menu = None;
-                    let t = if this.markup.tool == Tool::Note { Tool::Select } else { Tool::Note };
+                    this.doc.markup.menu = None;
+                    let t = if this.doc.markup.tool == Tool::Note { Tool::Select } else { Tool::Note };
                     this.set_tool(t, cx);
                 }))
                 .into_any_element(),
@@ -779,12 +779,12 @@ impl FolioApp {
 
     /// The menu under the strip for the Highlight or Draw group
     pub fn strip_menu_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.markup.menu.filter(|_| self.markup.on)?;
-        let p = &self.markup.prefs;
+        let menu = self.doc.markup.menu.filter(|_| self.doc.markup.on)?;
+        let p = &self.doc.markup.prefs;
         let mut row = card("strip-menu");
         match menu {
             Menu::Mark => {
-                let cur = match self.markup.tool {
+                let cur = match self.doc.markup.tool {
                     Tool::Mark(k) => k,
                     _ => p.mark,
                 };
@@ -795,17 +795,17 @@ impl FolioApp {
                 let c = p.mark_color(cur);
                 for (i, col) in mk::MARK_COLORS.iter().copied().enumerate() {
                     row = row.child(swatch(("menu-mark-color", i), col, col == c, mk::MARK_COLOR_NAMES[i]).on_click(cx.listener(move |this, _, _, cx| {
-                        let k = match this.markup.tool {
+                        let k = match this.doc.markup.tool {
                             Tool::Mark(k) => k,
-                            _ => this.markup.prefs.mark,
+                            _ => this.doc.markup.prefs.mark,
                         };
-                        this.markup.prefs.set_mark_color(k, col);
+                        this.doc.markup.prefs.set_mark_color(k, col);
                         cx.notify();
                     })));
                 }
             }
             Menu::Draw => {
-                let cur = match self.markup.tool {
+                let cur = match self.doc.markup.tool {
                     Tool::Draw(d) => d,
                     _ => p.draw,
                 };
@@ -815,14 +815,14 @@ impl FolioApp {
                 row = row.child(divider());
                 for (i, col) in m::COLORS.iter().copied().enumerate() {
                     row = row.child(swatch(("menu-draw-color", i), col, col == p.draw_color, ["Black", "Blue", "Red", "Green", "Grey"][i]).on_click(cx.listener(move |this, _, _, cx| {
-                        this.markup.prefs.draw_color = col;
+                        this.doc.markup.prefs.draw_color = col;
                         cx.notify();
                     })));
                 }
                 row = row.child(divider());
                 for (i, w) in mk::WIDTHS.iter().copied().enumerate() {
                     row = row.child(width_choice(("menu-width", i), w, (w - p.width).abs() < 0.01).on_click(cx.listener(move |this, _, _, cx| {
-                        this.markup.prefs.width = w;
+                        this.doc.markup.prefs.width = w;
                         cx.notify();
                     })));
                 }
@@ -831,7 +831,7 @@ impl FolioApp {
                     choice("menu-fill", "icons/folio/paint-bucket.svg", p.fill && boxy, "Fill Rectangles and Ovals".into())
                         .disabled(!boxy)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.markup.prefs.fill = !this.markup.prefs.fill;
+                            this.doc.markup.prefs.fill = !this.doc.markup.prefs.fill;
                             cx.notify();
                         })),
                 );
@@ -842,11 +842,11 @@ impl FolioApp {
 
     /// What the strip's hint says for the tool in hand
     pub fn tool_hint(&self) -> Option<&'static str> {
-        match self.markup.tool {
-            Tool::Sign if self.markup.armed.is_some() => Some("Click where the signature goes"),
-            Tool::Mark(_) if self.markup.menu.is_none() => Some("Drag across the words to mark"),
-            Tool::Draw(DrawKind::Pen) if self.markup.menu.is_none() => Some("Draw on the page"),
-            Tool::Draw(_) if self.markup.menu.is_none() => Some("Drag on the page"),
+        match self.doc.markup.tool {
+            Tool::Sign if self.doc.markup.armed.is_some() => Some("Click where the signature goes"),
+            Tool::Mark(_) if self.doc.markup.menu.is_none() => Some("Drag across the words to mark"),
+            Tool::Draw(DrawKind::Pen) if self.doc.markup.menu.is_none() => Some("Draw on the page"),
+            Tool::Draw(_) if self.doc.markup.menu.is_none() => Some("Drag on the page"),
             Tool::Note => Some("Click where the note goes"),
             _ => None,
         }

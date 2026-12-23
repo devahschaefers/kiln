@@ -9,14 +9,13 @@ use folio_engine::markup::{SaveError, Saved};
 use gpui_kit::*;
 use kiln_ui::{px as zpx, Button, ButtonVariant, ModalPanel, Scrim};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 /// What was asked for when edits stood in the way (done once they're saved or let go)
 #[derive(Clone, Debug)]
 pub enum Then {
-    Close,
-    Open(PathBuf, Instant),
-    /// Folio quits (closing the window does too)
+    /// Close this tab
+    Close(u64),
+    /// Folio quits (closing the window does too), every tab's edits asked about
     Quit,
 }
 
@@ -64,33 +63,66 @@ const FORBIDDEN: &str = "This document's permissions don't allow changes, so its
 impl FolioApp {
     /// Whether there's anything a save would write (the box being typed in counts)
     pub fn has_edits(&self, cx: &App) -> bool {
-        self.markup.dirty() || self.markup.editing.as_ref().is_some_and(|e| !e.input.read(cx).value().trim().is_empty())
-            || self.markup.note.as_ref().is_some_and(|n| n.changed(cx))
+        self.doc.markup.dirty() || self.doc.markup.editing.as_ref().is_some_and(|e| !e.input.read(cx).value().trim().is_empty())
+            || self.doc.markup.note.as_ref().is_some_and(|n| n.changed(cx))
     }
 
-    /// Do `then`, first asking Save / Don't Save / Cancel if there are edits
+    /// Whether any tab has something quitting would lose (edits, or a save under way)
+    pub fn unsettled(&self, cx: &App) -> bool {
+        self.has_edits(cx) || self.docs().any(|d| d.unsettled())
+    }
+
+    /// Do `then`, first asking Save / Don't Save / Cancel about each document with edits
     pub fn guard(&mut self, then: Then, cx: &mut Context<Self>) {
-        if self.markup.saving.is_some() {
-            // A save is under way: what follows waits for it
-            if let Some(s) = self.markup.saving.as_mut() {
-                s.then = Some(then);
+        self.let_go.clear();
+        self.carry_on(then, cx);
+    }
+
+    /// Go on with `then`: a question on the way to it has been answered
+    fn carry_on(&mut self, then: Then, cx: &mut Context<Self>) {
+        // The front one first: it's what the reader is looking at
+        let asked: Vec<u64> = match then {
+            Then::Close(id) => vec![id],
+            Then::Quit => std::iter::once(self.doc.id).chain(self.docs().map(|d| d.id).filter(|id| *id != self.doc.id)).collect(),
+        };
+        for id in asked {
+            let front = id == self.doc.id;
+            let Some(d) = self.docs().find(|d| d.id == id) else { continue };
+            let gone = self.let_go.iter().any(|(i, g)| *i == id && *g == d.markup.edits.generation());
+            let edits = if front { self.has_edits(cx) } else { d.markup.dirty() };
+            if d.markup.saving.is_some() {
+                // A save is under way: what follows waits for it
+                self.show_tab(id, cx);
+                if let Some(s) = self.doc.markup.saving.as_mut() {
+                    s.then = Some(then);
+                }
+                return;
             }
-            return;
+            if edits && !gone {
+                self.show_tab(id, cx);
+                self.commit_text(cx);
+                self.commit_note(cx);
+                self.doc.markup.ask = Some(Ask::Unsaved(then));
+                cx.notify();
+                return;
+            }
         }
-        if self.has_edits(cx) {
-            self.commit_text(cx);
-            self.commit_note(cx);
-            self.markup.ask = Some(Ask::Unsaved(then));
-            cx.notify();
-        } else {
-            self.run_then(then, cx);
+        self.run_then(then, cx);
+    }
+
+    /// What waited for a save goes on
+    pub fn run_after(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.later.menus) {
+            self.refresh_menus(cx);
+        }
+        if let Some(then) = self.after.take() {
+            self.carry_on(then, cx);
         }
     }
 
-    pub fn run_then(&mut self, then: Then, cx: &mut Context<Self>) {
+    fn run_then(&mut self, then: Then, cx: &mut Context<Self>) {
         match then {
-            Then::Close => self.close_document_now(cx),
-            Then::Open(p, t0) => self.open_path_now(p, t0, cx),
+            Then::Close(id) => self.close_tab_now(id, cx),
             Then::Quit => {
                 // Asked and answered: the system's own quit (macOS) lets this one through
                 crate::quit::allow();
@@ -104,13 +136,13 @@ impl FolioApp {
     pub fn save(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(cx);
         self.commit_note(cx);
-        let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
-        if self.markup.saving.is_some() {
+        let Some(v) = self.doc.viewer.as_ref().filter(|v| v.opened) else { return };
+        if self.doc.markup.saving.is_some() {
             return;
         }
-        if !self.markup.dirty() {
+        if !self.doc.markup.dirty() {
             if let Some(t) = then {
-                self.run_then(t, cx);
+                self.carry_on(t, cx);
             }
             return;
         }
@@ -119,14 +151,14 @@ impl FolioApp {
             return;
         }
         let path = v.path.clone();
-        match self.markup.source.as_ref().map_or(Now::Same, |s| s.now(&path)) {
+        match self.doc.markup.source.as_ref().map_or(Now::Same, |s| s.now(&path)) {
             Now::Same => self.save_in_place(then, window, cx),
             Now::Gone => {
                 self.tell(format!("\u{201c}{}\u{201d} was moved or deleted. Save As\u{2026} keeps your edits in a new file.", name_of(&path)), cx);
                 self.save_as(then, window, cx);
             }
             now => {
-                self.markup.ask = Some(Ask::Changed(now, then));
+                self.doc.markup.ask = Some(Ask::Changed(now, then));
                 cx.notify();
             }
         }
@@ -134,12 +166,12 @@ impl FolioApp {
 
     /// Save over the document's own file, first asking if that would break something
     fn save_in_place(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.viewer.as_ref().map(|v| v.path.clone()) else { return };
+        let Some(path) = self.doc.viewer.as_ref().map(|v| v.path.clone()) else { return };
         // (A file that can't be written is said to be so first: save_over)
         let writable = save::check_writable(&path, &save::temp_path(&path)).is_ok();
         match save::concern(&path).filter(|_| writable) {
             Some(c) => {
-                self.markup.ask = Some(Ask::Concern(c, then));
+                self.doc.markup.ask = Some(Ask::Concern(c, then));
                 cx.notify();
             }
             None => self.save_over(path, then, window, cx),
@@ -171,8 +203,8 @@ impl FolioApp {
     pub fn save_as(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(cx);
         self.commit_note(cx);
-        let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
-        if self.markup.saving.is_some() {
+        let Some(v) = self.doc.viewer.as_ref().filter(|v| v.opened) else { return };
+        if self.doc.markup.saving.is_some() {
             return;
         }
         if !v.editable {
@@ -185,6 +217,7 @@ impl FolioApp {
         // (GPUI's chooser takes no file types, so it can't add ".pdf" or ask about the file
         // that would name: save_to does both)
         let rx = cx.prompt_for_new_path(&dir, Some(&format!("{stem} edited.pdf")));
+        let tab = self.doc.id;
         cx.spawn_in(window, async move |this, cx| {
             let to = match rx.await {
                 Ok(Ok(Some(to))) => to,
@@ -195,7 +228,7 @@ impl FolioApp {
                     return;
                 }
             };
-            this.update(cx, |this, cx| this.save_to(to, then, cx)).ok();
+            this.update(cx, |this, cx| this.in_doc(tab, |this| this.save_to(to, then, cx))).ok();
         })
         .detach();
     }
@@ -206,7 +239,7 @@ impl FolioApp {
             // The chooser asked about the name typed, not this one: ask about it here
             let to = to.with_extension("pdf");
             if std::fs::symlink_metadata(&to).is_ok() {
-                self.markup.ask = Some(Ask::Replace(to, then));
+                self.doc.markup.ask = Some(Ask::Replace(to, then));
                 cx.notify();
                 return;
             }
@@ -217,7 +250,7 @@ impl FolioApp {
 
     /// Save as `to`, replacing what's there (asked about already)
     fn save_to_now(&mut self, to: PathBuf, then: Option<Then>, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_ref() else { return };
+        let Some(v) = self.doc.viewer.as_ref() else { return };
         let src = std::fs::canonicalize(&v.path).unwrap_or_else(|_| v.path.clone());
         if std::fs::canonicalize(&to).ok().as_ref() == Some(&src) {
             // Saving as itself is Save, into the file itself: a link chosen that leads to it
@@ -227,6 +260,12 @@ impl FolioApp {
                 Ok(()) => self.start_save(src, temp, false, then, cx),
                 Err(_) => self.tell(format!("\u{201c}{}\u{201d} can't be written. Choose another place.", name_of(&to)), cx),
             };
+        }
+        // Two tabs can't be the same file
+        let real = std::fs::canonicalize(&to).unwrap_or_else(|_| to.clone());
+        if self.tab_where(|d| d.id != self.doc.id && d.path() == Some(&real)).is_some() {
+            self.tell(format!("\u{201c}{}\u{201d} is open in another tab. Close it first, or choose another name.", name_of(&to)), cx);
+            return;
         }
         let temp = save::temp_path(&to);
         // The folder must take a new file; an existing file there is replaced (the chooser
@@ -241,15 +280,15 @@ impl FolioApp {
     }
 
     fn start_save(&mut self, target: PathBuf, temp: PathBuf, as_new: bool, then: Option<Then>, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_ref() else { return };
+        let Some(v) = self.doc.viewer.as_ref() else { return };
         let path = v.path.clone();
-        if self.markup.edits.touched().any(|page| !self.markup.edits.editable(page)) {
+        if self.doc.markup.edits.touched().any(|page| !self.doc.markup.edits.editable(page)) {
             self.tell("A changed page contains edits Folio cannot read. Nothing was saved.", cx);
             return;
         }
-        let generation = self.markup.edits.generation();
+        let generation = self.doc.markup.edits.generation();
         let pages: Vec<(u32, folio_engine::markup::PageMarks)> =
-            self.markup.edits.touched().collect::<Vec<_>>().into_iter().map(|p| (p, self.markup.edits.marks(p, v.page_pt(p as usize)))).collect();
+            self.doc.markup.edits.touched().collect::<Vec<_>>().into_iter().map(|p| (p, self.doc.markup.edits.marks(p, v.page_pt(p as usize)))).collect();
         // What a save that never finished left beside the file goes now (in the background:
         // a big folder takes a moment to list)
         let t = target.clone();
@@ -260,8 +299,8 @@ impl FolioApp {
         // version on disk: the question before the save said so)
         // Replay every touched page against the same annotation indices, including after
         // undo. The current target handle is still used for external-change detection.
-        let base = self.markup.annotation_base.as_ref();
-        let copy = match base.or(self.markup.source.as_ref()) {
+        let base = self.doc.markup.annotation_base.as_ref();
+        let copy = match base.or(self.doc.markup.source.as_ref()) {
             Some(s) if base.is_some() || matches!(s.now(&path), Now::Replaced | Now::Gone) => match s.try_clone() {
                 Ok(c) => Some(c),
                 Err(e) => {
@@ -271,36 +310,42 @@ impl FolioApp {
             },
             _ => None,
         };
-        self.markup.saving = Some(Saving { id: None, worker: None, target, temp, as_new, then, generation, doc_name, private: None });
+        self.doc.markup.saving = Some(Saving { id: None, worker: None, target, temp, as_new, then, generation, doc_name, private: None });
         cx.notify();
         let Some(copy) = copy else {
             return self.send_save(Ok(path), pages, cx);
         };
         let job = cx.background_executor().spawn(async move { copy.copy_out() });
+        let tab = self.doc.id;
         cx.spawn(async move |this, cx| {
             let r = job.await;
-            this.update(cx, |this, cx| {
-                if let Ok(p) = r.as_ref() {
-                    if let Some(s) = this.markup.saving.as_mut() {
-                        s.private = Some(p.clone());
+            let private = r.as_ref().ok().cloned();
+            let sent = this.update(cx, |this, cx| {
+                this.in_doc(tab, |this| {
+                    if let Some(s) = this.doc.markup.saving.as_mut() {
+                        s.private = r.as_ref().ok().cloned();
                     }
-                }
-                this.send_save(r, pages, cx);
-            })
-            .ok();
+                    this.send_save(r, pages, cx);
+                })
+            });
+            // (Closed meanwhile: nothing reads the copy)
+            if let (Ok(None) | Err(_), Some(p)) = (sent, private) {
+                let _ = std::fs::remove_file(p);
+            }
         })
         .detach();
     }
 
     /// Hand the save started to a worker: `src` is what it reads
     fn send_save(&mut self, src: std::io::Result<PathBuf>, pages: Vec<(u32, folio_engine::markup::PageMarks)>, cx: &mut Context<Self>) {
-        let Some(s) = self.markup.saving.as_ref() else { return };
+        let Some(s) = self.doc.markup.saving.as_ref() else { return };
         let (temp, doc_name) = (s.temp.clone(), s.doc_name.clone());
+        let Some(doc) = self.doc.viewer.as_ref().map(|v| v.doc) else { return };
         let failed = match src {
             Err(e) => format!("Folio couldn't read \u{201c}{doc_name}\u{201d} again to save it ({e}). Nothing was changed."),
-            Ok(src) => match self.engine.save(src, temp, pages) {
+            Ok(src) => match self.engine.save(doc, src, temp, self.doc.password.clone(), pages) {
                 Some((id, worker)) => {
-                    if let Some(s) = self.markup.saving.as_mut() {
+                    if let Some(s) = self.doc.markup.saving.as_mut() {
                         (s.id, s.worker) = (Some(id), Some(worker));
                     }
                     cx.notify();
@@ -309,7 +354,7 @@ impl FolioApp {
                 None => "Folio couldn't save just now: its PDF reader isn't running. Try again in a moment.".into(),
             },
         };
-        if let Some(s) = self.markup.saving.take() {
+        if let Some(s) = self.doc.markup.saving.take() {
             if let Some(p) = s.private {
                 let _ = std::fs::remove_file(p);
             }
@@ -320,7 +365,7 @@ impl FolioApp {
 
     /// A worker finished writing
     pub fn on_saved(&mut self, id: u64, result: Result<Saved, (SaveError, String)>, cx: &mut Context<Self>) {
-        let Some(s) = self.markup.saving.take_if(|s| s.id == Some(id)) else { return };
+        let Some(s) = self.doc.markup.saving.take_if(|s| s.id == Some(id)) else { return };
         if let Some(p) = s.private.as_ref() {
             let _ = std::fs::remove_file(p);
         }
@@ -329,6 +374,7 @@ impl FolioApp {
             log::warn!("save of {} failed: {e:?}: {why}", s.target.display());
             match e {
                 SaveError::Forbidden => FORBIDDEN.to_string(),
+                SaveError::Protected => format!("Folio can't save these edits and keep \u{201c}{}\u{201d} protected with its password, so it saved nothing.", s.doc_name),
                 // What's read is the document (maybe no longer where it was), not the target
                 SaveError::Open => format!("Folio couldn't read \u{201c}{}\u{201d} again to save it. Nothing was changed.", s.doc_name),
                 SaveError::Write => format!("Folio couldn't write \u{201c}{name}\u{201d} ({why}). Nothing was changed."),
@@ -351,31 +397,34 @@ impl FolioApp {
                 log::info!("saved {} ({} bytes, {})", s.target.display(), saved.bytes, if saved.incremental { "incremental" } else { "whole" });
                 // What was written, not what's there now: edits made while it was written
                 // (an undo included) are still to save
-                self.markup.edits.mark_saved_at(s.generation);
+                self.doc.markup.edits.mark_saved_at(s.generation);
                 // The start screen's picture of the first page shows its edits from now on
-                if self.markup.edits.is_touched(0) {
-                    self.thumb_saved = false;
+                if self.doc.markup.edits.is_touched(0) {
+                    self.doc.thumb_saved = false;
                 }
                 // The document is what was just written (the version shown, with the edits)
-                if self.markup.annotation_base.is_none() && self.markup.edits.needs_annotation_base() {
-                    self.markup.annotation_base = self.markup.source.take();
+                if self.doc.markup.annotation_base.is_none() && self.doc.markup.edits.needs_annotation_base() {
+                    self.doc.markup.annotation_base = self.doc.markup.source.take();
                 }
-                self.markup.source = save::Source::open(&s.target).ok();
+                self.doc.markup.source = save::Source::open(&s.target).ok();
                 if s.as_new {
                     let target = std::fs::canonicalize(&s.target).unwrap_or(s.target.clone());
-                    if let Some(v) = self.viewer.as_mut() {
+                    if let Some(v) = self.doc.viewer.as_mut() {
                         v.path = target.clone();
                         v.title = name_of(&target).into();
                     }
-                    self.engine.moved(&target);
                     self.save_place();
                     self.remember_open();
                 }
-                self.notice("Saved", cx);
-                // Edits made while it was written ask again before they'd be lost
-                if let Some(t) = s.then {
-                    self.guard(t, cx);
+                if let Some((doc, path)) = self.doc.viewer.as_ref().map(|v| (v.doc, v.path.clone())) {
+                    self.engine.moved(doc, &path);
                 }
+                self.drop_private();
+                // (The Window menu's names; not from here: another tab may be standing in)
+                self.later.menus = true;
+                self.notice("Saved", cx);
+                // (Edits made while it was written ask again before they'd be lost)
+                self.after = s.then.or(self.after.take());
             }
             Err(msg) => {
                 let _ = std::fs::remove_file(&s.temp);
@@ -388,28 +437,31 @@ impl FolioApp {
     /// The saving question's answers (its buttons', and scripts' `answer:` step): cancel, save,
     /// dontsave, anyway, saveas, replace
     pub fn answer(&mut self, which: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ask) = self.markup.ask.take() else { return };
+        let Some(ask) = self.doc.markup.ask.take() else { return };
         match (ask, which) {
             (_, "cancel") => {}
             (Ask::Unsaved(then), "save") => self.save(Some(then), window, cx),
-            (Ask::Unsaved(then), "dontsave") => self.run_then(then, cx),
+            (Ask::Unsaved(then), "dontsave") => {
+                self.let_go.push((self.doc.id, self.doc.markup.edits.generation()));
+                self.carry_on(then, cx);
+            }
             // Whatever is there now is replaced by the version shown, with the edits
             (Ask::Changed(_, then), "anyway") => self.save_in_place(then, window, cx),
             (Ask::Concern(_, then), "anyway") => {
-                if let Some(p) = self.viewer.as_ref().map(|v| v.path.clone()) {
+                if let Some(p) = self.doc.viewer.as_ref().map(|v| v.path.clone()) {
                     self.save_over(p, then, window, cx);
                 }
             }
             (Ask::Changed(_, then) | Ask::Concern(_, then), "saveas") => self.save_as(then, window, cx),
             (Ask::Replace(to, then), "replace") => self.save_to_now(to, then, cx),
-            (ask, _) => self.markup.ask = Some(ask),
+            (ask, _) => self.doc.markup.ask = Some(ask),
         }
         cx.notify();
     }
 
     /// The question asked, for scripts
     pub fn ask_name(&self) -> &'static str {
-        match &self.markup.ask {
+        match &self.doc.markup.ask {
             Some(Ask::Unsaved(_)) => "unsaved",
             Some(Ask::Changed(Now::ChangedInPlace, _)) => "changed-in-place",
             Some(Ask::Changed(..)) => "changed",
@@ -422,8 +474,8 @@ impl FolioApp {
 
     /// The question about saving, if one is asked
     pub fn ask_sheet_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ask = self.markup.ask.as_ref()?;
-        let name = self.viewer.as_ref().map_or_else(String::new, |v| name_of(&v.path));
+        let ask = self.doc.markup.ask.as_ref()?;
+        let name = self.doc.viewer.as_ref().map_or_else(String::new, |v| name_of(&v.path));
         let button = |id: &'static str, label: &'static str, primary: bool, which: &'static str, cx: &mut Context<Self>| {
             Button::new(id, label)
                 .variant(if primary { ButtonVariant::Primary } else { ButtonVariant::Secondary })

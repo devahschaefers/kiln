@@ -268,6 +268,9 @@ pub struct Viewer {
     revs: HashMap<u32, u32>,
     /// The document's permissions allow edits (it says so as it opens)
     pub editable: bool,
+    /// In a tab behind the one shown: nothing is drawn or asked for, and only the pictures of
+    /// the pages in view are kept (`hide`)
+    hidden: bool,
 }
 
 /// An animated zoom: from `z0` to `z1` around a point of the view, the scroll offsets corrected
@@ -366,7 +369,122 @@ impl Viewer {
             zooming: None,
             revs: HashMap::new(),
             editable: false,
+            hidden: false,
         }
+    }
+
+    // --- behind another tab ---------------------------------------------------------------------
+
+    /// Another tab is shown now: nothing more is asked for, and only what this view was showing
+    /// is kept, so coming back shows it at once. `find`: its find bar is open, so the text it
+    /// searches stays. Every texture goes (`drops`); the pictures kept are uploaded again when
+    /// the tab is.
+    pub fn hide(&mut self, find: bool, engine: &mut Engine) {
+        if self.hidden {
+            return;
+        }
+        // A zoom or glide under way ends where it was going
+        if let Some(a) = self.zooming.take() {
+            self.layout.zoom = a.z1;
+            (self.sx, self.sy) = a.to;
+        }
+        if let Some(g) = self.glide.take() {
+            self.sy = g.target;
+        }
+        self.coast = None;
+        self.turned = None;
+        self.zoom_at = None;
+        self.scrub = None;
+        self.thumbs = None;
+        self.clamp();
+        self.hidden = true;
+        let now = Instant::now();
+        for (id, f) in self.flights.iter_mut().filter(|(_, f)| f.cancelled.is_none()) {
+            engine.cancel(f.worker, *id);
+            f.cancelled = Some(now);
+        }
+        if !self.opened {
+            return;
+        }
+        let shown = self.visible_pages();
+        let view = |p: &u32| shown.contains(&(*p as usize));
+        let mut gone: Vec<Pic> = self.previews.retain(|p| view(p));
+        gone.extend(self.sharp.retain(|p| view(p)));
+        // Tiles of the zoom shown, of the part in view
+        let planner = Planner::new(&self.layout, self.view_desc(now), &self.cfg);
+        let mut tiles: HashSet<Key> = HashSet::new();
+        for p in planner.visible().filter(|p| matches!(planner.sharp(*p), Sharp::Tiled { .. })) {
+            tiles.extend(planner.tiles(p, 0.));
+        }
+        drop(planner);
+        gone.extend(self.tiles.retain(|k| tiles.contains(k)));
+        self.drops.extend(gone.into_iter().map(|p| p.img));
+        self.drops.extend(self.pictures());
+        // The words on the pages in view stay (a selection, find's marks); the others' come again
+        let keep = &shown;
+        self.texts.retain(|p, _| keep.contains(&(*p as usize)));
+        self.text_order.retain(|p| keep.contains(&(*p as usize)));
+        let texts = &self.texts;
+        self.text_asked.retain(|p| texts.contains_key(p));
+        if !find {
+            self.index = TextIndex::default();
+        }
+    }
+
+    /// Shown again
+    pub fn show(&mut self) {
+        self.hidden = false;
+        self.last_step = None;
+        self.moved_at = Instant::now();
+    }
+
+    /// The workers let go of the document (it's opened again when its tab is shown): questions
+    /// they hadn't answered will be asked again
+    pub fn parked(&mut self) {
+        self.outline_asked &= self.outline.is_some();
+        let links = &self.links;
+        self.links_asked.retain(|p| links.contains_key(p));
+        let texts = &self.texts;
+        self.text_asked.retain(|p| texts.contains_key(p));
+        for w in 0..16 {
+            self.index.died(w);
+        }
+    }
+
+    /// The pictures it holds now
+    fn pictures(&self) -> Vec<Arc<RenderImage>> {
+        let all = self.previews.iter().map(|(_, p)| p).chain(self.sharp.iter().map(|(_, p)| p)).chain(self.tiles.iter().map(|(_, p)| p));
+        all.map(|p| p.img.clone()).collect()
+    }
+
+    /// Whether `img` is one it holds
+    pub fn holds(&self, img: &Arc<RenderImage>) -> bool {
+        let same = |p: &Pic| Arc::ptr_eq(&p.img, img);
+        self.previews.iter().any(|(_, p)| same(p)) || self.sharp.iter().any(|(_, p)| same(p)) || self.tiles.iter().any(|(_, p)| same(p))
+    }
+
+    /// The memory its pictures take
+    pub fn picture_bytes(&self) -> usize {
+        self.previews.bytes() + self.sharp.bytes() + self.tiles.bytes()
+    }
+
+    /// Hidden, and memory is short: the sharp pictures go (the small previews stay, stretched
+    /// until the sharp ones come), or with `all` every one
+    pub fn slim(&mut self, all: bool) {
+        let mut gone: Vec<Pic> = Vec::new();
+        let small = &self.previews;
+        gone.extend(self.sharp.retain(|p| !all && !small.contains(p)));
+        gone.extend(self.tiles.retain(|_| false));
+        if all {
+            gone.extend(self.previews.retain(|_| false));
+        }
+        self.drops.extend(gone.into_iter().map(|p| p.img));
+    }
+
+    /// The memory the tabs behind this one take comes out of its own, so all of them together
+    /// hold no more than one document would
+    pub fn leave_room(&mut self, others: usize) {
+        self.sharp.set_budget(mb_env("FOLIO_SHARP_MB", 320).saturating_sub(others).max(32 << 20));
     }
 
     fn since_t0(&self) -> f64 {
@@ -998,6 +1116,9 @@ impl Viewer {
             Event::Rendered { id, bitmap, copy_ms, .. } => {
                 let Some(f) = self.flights.remove(&id) else { return };
                 self.flying.remove(&f.key);
+                if self.hidden {
+                    return;
+                }
                 let total = f.sent.elapsed().as_secs_f32() * 1000.;
                 keep(&mut self.latency.copy, copy_ms);
                 if f.rot != self.layout.rotation() {
@@ -1200,6 +1321,10 @@ impl Viewer {
         if !self.opened {
             return None;
         }
+        if self.hidden {
+            // Only what it had asked for, until it's back
+            return self.flights.values().map(Self::deadline).min().map(|t| (t + Duration::from_millis(1)).max(now + Duration::from_millis(4)));
+        }
         let tick = Duration::from_millis(1);
         let mut at: Option<Instant> = None;
         let mut soon = |t: Instant| at = Some(at.map_or(t, |a: Instant| a.min(t)));
@@ -1223,10 +1348,18 @@ impl Viewer {
 
     /// Cancel what's no longer wanted, kill stuck workers, and send new requests
     pub fn pump(&mut self, engine: &mut Engine) {
+        let now = Instant::now();
+        if self.hidden {
+            self.watchdog(now, engine);
+            // (Ask reads the pages around a question even if its tab was left meanwhile)
+            for p in std::mem::take(&mut self.text_wanted) {
+                self.ask_text(p, engine);
+            }
+            return;
+        }
         if !self.opened || !self.sized {
             return;
         }
-        let now = Instant::now();
         let planner = Planner::new(&self.layout, self.view_desc(now), &self.cfg);
         let rot = self.layout.rotation();
         for (id, f) in self.flights.iter_mut() {
@@ -1246,14 +1379,14 @@ impl Viewer {
             let gone = self.previews.retain(|p| planner.keeps_preview(*p as usize));
             self.drops.extend(gone.into_iter().map(|p| p.img));
         }
-        let cap = engine.capacity();
+        let cap = engine.capacity(self.doc);
         let plan = planner.plan(cap, |k| self.have(k, now), |p| self.any_picture(p));
         for key in plan {
-            let Some(&w) = engine.free_workers().first() else { break };
+            let Some(&w) = engine.free_workers(self.doc).first() else { break };
             let mut spec = key.spec(self.cfg.tile);
             spec.night = self.night;
             spec.rotation = self.layout.rotation();
-            if let Some(id) = engine.render(w, spec) {
+            if let Some(id) = engine.render(w, self.doc, spec) {
                 if self.requests < 6 {
                     crate::trace(format_args!("asked worker {w} for {key:?}"));
                 }
@@ -1276,14 +1409,14 @@ impl Viewer {
         if self.times.first_sharp_ms.is_none() && now.saturating_duration_since(self.t0) < ASK_AFTER {
             return;
         }
-        let Some(w) = engine.any_open_worker() else { return };
+        let Some(w) = engine.any_open_worker(self.doc) else { return };
         if !self.outline_asked && engine.send(w, &ToWorker::Outline { doc: self.doc }) {
             self.outline_asked = true;
         }
         // The index keeps reading during a fling: a worker reads a page only when it has
         // nothing to render
         if self.index.is_started() && !self.index.is_complete() {
-            for (wk, start, end) in self.index.next(&engine.open_workers()) {
+            for (wk, start, end) in self.index.next(&engine.open_workers(self.doc)) {
                 engine.send(wk, &ToWorker::Index { doc: self.doc, start, end });
             }
         }
@@ -1304,7 +1437,7 @@ impl Viewer {
 
     fn ask_text(&mut self, p: u32, engine: &mut Engine) {
         if (p as usize) < self.pages && !self.text_asked.contains(&p) {
-            if let Some(w) = engine.any_open_worker() {
+            if let Some(w) = engine.any_open_worker(self.doc) {
                 if engine.send(w, &ToWorker::Text { doc: self.doc, page: p }) {
                     self.text_asked.insert(p);
                 }

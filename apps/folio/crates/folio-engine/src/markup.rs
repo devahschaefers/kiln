@@ -189,6 +189,8 @@ pub enum SaveError {
     Write,
     /// What was written didn't read back as it should
     Verify,
+    /// The document is protected, and what would be written wouldn't be, or not the same way
+    Protected,
     Other,
 }
 
@@ -200,6 +202,7 @@ impl SaveError {
             SaveError::Write => 3,
             SaveError::Verify => 4,
             SaveError::Other => 5,
+            SaveError::Protected => 6,
         }
     }
 
@@ -209,6 +212,7 @@ impl SaveError {
             2 => SaveError::Forbidden,
             3 => SaveError::Write,
             4 => SaveError::Verify,
+            6 => SaveError::Protected,
             _ => SaveError::Other,
         }
     }

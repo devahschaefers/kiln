@@ -56,7 +56,7 @@ fn until<T>(h: &Harness, mut f: impl FnMut(Event) -> Option<T>) -> T {
 }
 
 fn open(h: &mut Harness, doc: DocId, path: &Path) -> bool {
-    h.pool.send(0, &ToWorker::Open { doc, path: path.to_path_buf() });
+    h.pool.send(0, &ToWorker::Open { doc, path: path.to_path_buf(), password: None });
     until(h, |e| match e {
         Event::Opened { doc: d, editable, .. } if d == doc => Some(editable),
         Event::OpenFailed { doc: d, message, .. } if d == doc => panic!("{} didn't open: {message}", path.display()),
@@ -89,7 +89,7 @@ fn save(h: &mut Harness, src: &Path, out: &Path, pages: Vec<(u32, Vec<Stamp>)>) 
 }
 
 fn save_marks(h: &mut Harness, src: &Path, out: &Path, pages: Vec<(u32, PageMarks)>) -> Result<folio_engine::markup::Saved, (SaveError, String)> {
-    h.pool.send(0, &ToWorker::Save { id: 5, src: src.into(), out: out.into(), pages });
+    h.pool.send(0, &ToWorker::Save { id: 5, src: src.into(), out: out.into(), password: None, pages });
     until(h, |e| match e {
         Event::Saved { id: 5, result, .. } => Some(result),
         _ => None,

@@ -6,6 +6,7 @@
 //! only what happens to the file's own annotations differs (hidden in a worker's copy, removed
 //! in a save). Other apps' annotations are only ever touched when the reader took one off.
 
+use crate::secret::Password;
 use crate::markup::{
     appearance, content_map, quad, swap_rb, user_rect, Affine, AnnotKey, Lifted, PageMarks, PathCmd, Rgba, SaveError, Saved, Stamp, Theirs, NM_PREFIX,
     THEIRS,
@@ -477,14 +478,15 @@ unsafe extern "C" fn write_block(this: *mut FPDF_FILEWRITE, data: *const std::ff
 }
 
 /// Open `path` (not always UTF-8) as a pdfium document
-fn load(b: B, path: &Path) -> Result<FPDF_DOCUMENT, String> {
+fn load(b: B, path: &Path, password: Option<&Password>) -> Result<FPDF_DOCUMENT, String> {
     use std::os::fd::AsRawFd;
+    let password = password.map(Password::expose);
     let (doc, _keep) = match path.to_str() {
-        Some(p) => (unsafe { b.FPDF_LoadDocument(p, None) }, None),
+        Some(p) => (unsafe { b.FPDF_LoadDocument(p, password) }, None),
         None => {
             let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
             let dir = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
-            (unsafe { b.FPDF_LoadDocument(&format!("{dir}/{}", f.as_raw_fd()), None) }, Some(f))
+            (unsafe { b.FPDF_LoadDocument(&format!("{dir}/{}", f.as_raw_fd()), password) }, Some(f))
         }
     };
     if doc.is_null() {
@@ -493,16 +495,47 @@ fn load(b: B, path: &Path) -> Result<FPDF_DOCUMENT, String> {
     Ok(doc)
 }
 
+/// How a document is protected, to compare what was written with what it came from
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Lock {
+    /// The security handler's revision (-1: not encrypted)
+    revision: i32,
+    /// It doesn't open without a password
+    asks: bool,
+    /// What the password allows (a user's rights, or everything for the owner)
+    permissions: u32,
+    /// It was opened with the owner's password, not the reader's
+    by_owner: bool,
+}
+
+impl Lock {
+    fn of(b: B, doc: FPDF_DOCUMENT, path: &Path, password: Option<&Password>) -> Lock {
+        #[allow(clippy::unnecessary_cast)]
+        let permissions = unsafe { b.FPDF_GetDocPermissions(doc) } as u32;
+        let revision = unsafe { b.FPDF_GetSecurityHandlerRevision(doc) };
+        let asks = password.is_some()
+            && match load(b, path, None) {
+                Ok(open) => {
+                    unsafe { b.FPDF_CloseDocument(open) };
+                    false
+                }
+                Err(_) => true,
+            };
+        Lock { revision, asks, permissions, by_owner: revision != -1 && password.is_some() && permissions == u32::MAX }
+    }
+}
+
 /// Write `src` with each listed page's stamps to `out` and check what was written
-pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, PageMarks)]) -> Result<Saved, (SaveError, String)> {
+pub(crate) fn save(b: B, src: &Path, out: &Path, password: Option<&Password>, pages: &[(u32, PageMarks)]) -> Result<Saved, (SaveError, String)> {
     // Scripts' look at edits made while a save is written (never set in a real run)
     if std::env::var_os("FOLIO_SAVE_FAULT").is_some_and(|v| v == "slow") {
         std::thread::sleep(std::time::Duration::from_millis(1500));
     }
-    let doc = load(b, src).map_err(|e| (SaveError::Open, e))?;
+    let doc = load(b, src, password).map_err(|e| (SaveError::Open, e))?;
+    let lock = Lock::of(b, doc, src, password);
     // Only what this save made is ever removed
     let mut made = false;
-    let r = write(b, doc, out, pages, &mut made);
+    let r = write(b, doc, out, pages, &lock, &mut made);
     unsafe { b.FPDF_CloseDocument(doc) };
     let (incremental, count, expect) = match r {
         Ok(v) => v,
@@ -513,9 +546,9 @@ pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, PageMarks)]) -> 
             return Err(e);
         }
     };
-    if let Err(e) = verify(b, out, count, pages, &expect) {
+    if let Err(e) = verify(b, out, password, &lock, count, pages, &expect) {
         let _ = std::fs::remove_file(out);
-        return Err((SaveError::Verify, e));
+        return Err(e);
     }
     // How long it is, checked again just before it's put in place (save::commit)
     let bytes = match std::fs::metadata(out) {
@@ -530,7 +563,7 @@ pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, PageMarks)]) -> 
 
 /// The edits put in and the file written; whether incrementally, the page count, and how many
 /// annotations each listed page should have
-fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, PageMarks)], made: &mut bool) -> Result<(bool, i32, Vec<i32>), (SaveError, String)> {
+fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, PageMarks)], lock: &Lock, made: &mut bool) -> Result<(bool, i32, Vec<i32>), (SaveError, String)> {
     if !editable(b, doc) {
         return Err((SaveError::Forbidden, "the document's permissions don't allow changes".into()));
     }
@@ -553,6 +586,11 @@ fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, PageMarks)], made:
     // An update appended to the file, unless pdfium had to repair the file to read it (an
     // update to a broken file would leave it broken for other readers): then the whole file
     let incremental = unsafe { b.FPDF_DocumentHasValidCrossReferenceTable(doc) } != 0;
+    if !incremental && lock.by_owner {
+        // Written whole, pdfium makes the password it was given the one that opens the file:
+        // the reader's own would stop working
+        return Err((SaveError::Protected, "a damaged protected file opened with its owner password can't be written whole".into()));
+    }
     // Readable by its owner only while it's being written: the original's mode goes on just
     // before the rename (a private document never sits open to others, nor if this is cut short)
     let mut o = std::fs::OpenOptions::new();
@@ -584,8 +622,16 @@ fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, PageMarks)], made:
 
 /// What was written opens, has every page, and holds exactly the stamps on each listed page
 /// (and as many annotations in all as there should be: none lost, none left that was taken off)
-fn verify(b: B, out: &Path, count: i32, pages: &[(u32, PageMarks)], expect: &[i32]) -> Result<(), String> {
-    let doc = load(b, out).map_err(|e| format!("what was written doesn't open ({e})"))?;
+///
+/// First of all: it is protected just as the source was. A copy anyone can open is never left
+/// in a protected document's place.
+fn verify(b: B, out: &Path, password: Option<&Password>, lock: &Lock, count: i32, pages: &[(u32, PageMarks)], expect: &[i32]) -> Result<(), (SaveError, String)> {
+    let doc = load(b, out, password).map_err(|e| (SaveError::Verify, format!("what was written doesn't open ({e})")))?;
+    let now = Lock::of(b, doc, out, password);
+    if now != *lock {
+        unsafe { b.FPDF_CloseDocument(doc) };
+        return Err((SaveError::Protected, format!("what was written is protected differently ({now:?}, not {lock:?})")));
+    }
     let r = (|| {
         let n = unsafe { b.FPDF_GetPageCount(doc) };
         if n != count {
@@ -609,5 +655,5 @@ fn verify(b: B, out: &Path, count: i32, pages: &[(u32, PageMarks)], expect: &[i3
         Ok(())
     })();
     unsafe { b.FPDF_CloseDocument(doc) };
-    r
+    r.map_err(|e: String| (SaveError::Verify, e))
 }

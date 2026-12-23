@@ -3,11 +3,12 @@
 
 use crate::engine::Engine;
 use crate::hud::FramePerf;
-use crate::panels::{Panel, Sidebar};
+use crate::panels::Panel;
 use crate::theme::{self, alpha};
+use crate::tabs::Doc;
 use crate::view::tip;
 use crate::viewer::{PageDraw, Viewer, ZoomMode};
-use folio_core::store::{Bookmark, DocKey, DocState, Recent, Thumb};
+use folio_core::store::{Bookmark, DocKey, Recent, Thumb};
 use folio_core::store_thread::{Cmd, Reply, StoreThread, QUIT_FLUSH};
 use folio_engine::{Event, Link, LinkTarget, OpenError};
 use futures::channel::mpsc::UnboundedReceiver;
@@ -52,9 +53,19 @@ pub struct OpenRecent {
     pub index: usize,
 }
 
+/// The Window menu's `index`th tab
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = folio, no_json)]
+pub struct SelectTab {
+    pub index: usize,
+}
+
 actions!(
     folio,
     [
+        NextTab,
+        PreviousTab,
+        CloseWindow,
         Open,
         Save,
         SaveAs,
@@ -168,6 +179,15 @@ fn bindings() -> Vec<KeyBinding> {
         binding("tab", FocusNextControl, None),
         binding("shift-tab", FocusPrevControl, None),
         binding("secondary-w", CloseDocument, k),
+        binding("secondary-shift-w", CloseWindow, k),
+        // The tabs, by both of the keys Mac apps have for them. ("Shift-[" reaches us as "{" on
+        // some systems and as itself on others.)
+        binding("ctrl-tab", NextTab, k),
+        binding("ctrl-shift-tab", PreviousTab, k),
+        binding("secondary-}", NextTab, k),
+        binding("secondary-{", PreviousTab, k),
+        binding("secondary-shift-]", NextTab, k),
+        binding("secondary-shift-[", PreviousTab, k),
         binding("secondary-q", QuitFolio, None),
         binding("secondary-=", ZoomIn, k),
         binding("secondary-+", ZoomIn, k),
@@ -314,28 +334,61 @@ mod key_tests {
         for key in ["secondary-q", "secondary-o", "escape", "secondary-,", "secondary-f", "secondary-s", "secondary-shift-s", "secondary-shift-a"] {
             assert!(!fired(key, &stack(&["Folio", "Input"])).is_empty(), "{key}");
         }
+        // …the tabs' too, and only they take them (⌘1–⌘5 stay the reading modes)
+        for place in [&["Folio", "FolioDoc"][..], &["Folio", "Input"][..]] {
+            for (key, action) in [
+                ("ctrl-tab", "NextTab"),
+                ("ctrl-shift-tab", "PreviousTab"),
+                ("secondary-}", "NextTab"),
+                ("secondary-{", "PreviousTab"),
+                ("secondary-shift-]", "NextTab"),
+                ("secondary-shift-[", "PreviousTab"),
+                ("secondary-w", "CloseDocument"),
+                ("secondary-shift-w", "CloseWindow"),
+                ("secondary-1", "ContinuousScroll"),
+                ("secondary-5", "OnePage"),
+            ] {
+                let f = fired(key, &stack(place));
+                assert_eq!(f.len(), 1, "{key}: {f:?}");
+                assert!(f[0].ends_with(action), "{key}: {f:?}");
+            }
+        }
     }
 }
 
 /// The menu bar (macOS shows it; elsewhere the keys are the same)
-/// The menus; File ▸ Open Recent lists `recent` (file names; the newest first)
-pub fn menus(recent: &[String]) -> Vec<Menu> {
+/// The menus; File ▸ Open Recent lists `recent` (file names; the newest first), and Window the
+/// open `tabs` when there are several, the `front` one checked
+pub fn menus(recent: &[String], tabs: &[String], front: usize) -> Vec<Menu> {
     let mut open_recent: Vec<MenuItem> =
         recent.iter().enumerate().map(|(index, name)| MenuItem::action(name.clone(), OpenRecent { index })).collect();
     if open_recent.is_empty() {
         open_recent.push(MenuItem::action("No Recent Documents", OpenRecent { index: usize::MAX }).disabled(true));
     }
+    let mut close = vec![MenuItem::action("Close Window", CloseDocument)];
+    let mut window = vec![MenuItem::action("Minimize", MinimizeWindow), MenuItem::action("Zoom", ZoomWindow)];
+    if !tabs.is_empty() {
+        close = vec![MenuItem::action("Close Tab", CloseDocument), MenuItem::action("Close Window", CloseWindow)];
+        window.extend([
+            MenuItem::separator(),
+            MenuItem::action("Next Tab", NextTab),
+            MenuItem::action("Previous Tab", PreviousTab),
+            MenuItem::separator(),
+        ]);
+        window.extend(tabs.iter().enumerate().map(|(index, name)| MenuItem::action(name.clone(), SelectTab { index }).checked(index == front)));
+    }
+    let mut file = vec![
+        MenuItem::action("Open…", Open),
+        MenuItem::submenu(Menu::new("Open Recent").items(open_recent)),
+        MenuItem::separator(),
+        MenuItem::action("Save", Save),
+        MenuItem::action("Save As…", SaveAs),
+        MenuItem::separator(),
+    ];
+    file.append(&mut close);
     vec![
         kiln_ui::shell::app_menu("Folio", vec![MenuItem::action("Settings…", OpenSettings), MenuItem::separator()]),
-        Menu::new("File").items(vec![
-            MenuItem::action("Open…", Open),
-            MenuItem::submenu(Menu::new("Open Recent").items(open_recent)),
-            MenuItem::separator(),
-            MenuItem::action("Save", Save),
-            MenuItem::action("Save As…", SaveAs),
-            MenuItem::separator(),
-            MenuItem::action("Close", CloseDocument),
-        ]),
+        Menu::new("File").items(file),
         Menu::new("Edit").items(vec![
             MenuItem::action("Undo", Undo),
             MenuItem::action("Redo", Redo),
@@ -393,39 +446,45 @@ pub fn menus(recent: &[String]) -> Vec<Menu> {
             MenuItem::action("Go to Page…", GoToPage),
             MenuItem::action("Bookmark This Page", ToggleBookmark),
         ]),
-        Menu::new("Window").items(vec![MenuItem::action("Minimize", MinimizeWindow), MenuItem::action("Zoom", ZoomWindow)]),
+        Menu::new("Window").items(window),
     ]
 }
 
-/// A file to open and when the request began (the process start, or a hand-off's sender's)
+/// Files to open (none: just come forward) and when the request began (the process start, or a
+/// hand-off's sender's)
 pub struct OpenRequest {
-    pub path: PathBuf,
+    pub paths: Vec<PathBuf>,
     pub t0: Instant,
 }
 
 pub struct FolioApp {
     pub(crate) focus: FocusHandle,
-    /// The text selection and the pages' right-click menu
-    pub text: crate::text::TextUi,
-    /// The find bar, while it's open
-    pub find: Option<crate::find::Find>,
-    /// What the find bar held when it last closed (text, match case, whole words): it opens with
-    /// it again, selected
-    pub last_find: (String, bool, bool),
+    /// The document in front (on the start screen, one with no viewer)
+    pub doc: Doc,
+    /// The other tabs' documents, and how many of them are to the left of the front one's
+    pub others: Vec<Doc>,
+    pub at: usize,
+    /// The last tab's number
+    pub(crate) tab_ids: u64,
+    pub strip: crate::tabs::Strip,
+    pub(crate) later: crate::tabs::Later,
+    /// What waited for a save that's done: carried out once no tab stands in for another
+    pub(crate) after: Option<crate::saving::Then>,
+    /// Tabs whose edits the reader let go of while quitting, as they were then
+    pub(crate) let_go: Vec<(u64, Option<u64>)>,
     pub engine: Engine,
-    pub viewer: Option<Viewer>,
     pub perf: Rc<RefCell<FramePerf>>,
     pub hud: bool,
-    goto: Option<(Entity<InputState>, Subscription)>,
+    pub(crate) goto: Option<(Entity<InputState>, Subscription)>,
     /// Dragging the scrollbar's thumb: where in the thumb it was grabbed
-    thumb_drag: Option<f64>,
+    pub(crate) thumb_drag: Option<f64>,
     pub(crate) hover_bar: bool,
     /// The pointer's height over the scrollbar (the scrubber shows the page it would go to)
     pub(crate) scrub_y: Option<f64>,
     pub drop_hover: bool,
     /// The scrollbar and zoom pill show until these
     pub(crate) bar_until: Option<Instant>,
-    zoom_pill_until: Option<Instant>,
+    pub(crate) zoom_pill_until: Option<Instant>,
     /// Shown in the zoom pill instead of the zoom (bookmarked, night mode)
     notice: Option<&'static str>,
     /// How the last Copy Page as Image went (what the reader was told), for scripts
@@ -436,35 +495,25 @@ pub struct FolioApp {
     /// gesture settling, a stuck worker, a retry): see `Viewer::next_wake`
     wake: Option<(Instant, Task<()>)>,
     pub dev: crate::dev::Dev,
-    pub sidebar: Sidebar,
-    /// Marking up: the toggle, the tools, the edits and saving them
-    pub markup: crate::markup::MarkupUi,
     /// What Folio remembers between runs, written on its own thread: nothing here waits on it
     pub(crate) store: StoreThread,
     /// Settings changed before the store answered (it can wait out another process's lock):
     /// they win over what it remembered (VERIFY-CLEAN3 M-1: a key connected meanwhile was
     /// forgotten when the remembered settings arrived)
     early_settings: Option<HashMap<String, String>>,
-    /// Which lookup the open document's answer will carry
-    pub(crate) open_id: u64,
-    /// The open document's entry in the store
-    pub(crate) doc_key: Option<DocKey>,
-    /// Ask AI: its settings, the key once read, the panel
+    /// The last lookup asked of the store (`Doc::open_id`)
+    pub(crate) opens: u64,
+    /// Ask AI: its settings and the key once read (each document has its own panel)
     pub ai: crate::ask::Ai,
-    /// Its place as last saved (saved again only when it changes)
-    saved: Option<DocState>,
-    /// Its first page's picture is in the store (for the start screen)
-    pub(crate) thumb_saved: bool,
-    pub bookmarks: Vec<Bookmark>,
     /// Night mode: the pages dimmed
     pub night: bool,
     /// The link under the pointer, and the one a press began on
     pub hover_link: Option<(usize, Link)>,
-    press_link: Option<Link>,
+    pub(crate) press_link: Option<Link>,
     /// Where the pages' canvas is in the window (last paint)
     pages_origin: Rc<Cell<(f32, f32)>>,
     /// The start screen's recent documents
-    recents: Vec<RecentCard>,
+    pub(crate) recents: Vec<RecentCard>,
     /// File ▸ Open Recent's documents (those still there), newest first
     recent_paths: Vec<PathBuf>,
     /// And their names
@@ -484,12 +533,12 @@ pub struct FolioApp {
 }
 
 /// A document on the start screen
-struct RecentCard {
+pub(crate) struct RecentCard {
     key: DocKey,
     path: PathBuf,
     title: SharedString,
     meta: SharedString,
-    img: Option<(Arc<RenderImage>, u32, u32)>,
+    pub(crate) img: Option<(Arc<RenderImage>, u32, u32)>,
     missing: bool,
 }
 
@@ -583,11 +632,14 @@ impl FolioApp {
         tasks.push(cx.spawn_in(window, async move |this, cx| {
             let mut handoffs = handoffs;
             while let Some(req) = handoffs.next().await {
+                let mut paths = req.paths;
+                // Several files chosen in the Finder come one by one, at once
+                while let Ok(more) = handoffs.try_recv() {
+                    paths.extend(more.paths);
+                }
                 let ok = this.update_in(cx, |this, window, cx| {
                     window.activate_window();
-                    if !req.path.as_os_str().is_empty() {
-                        this.open_path(req.path, req.t0, window, cx);
-                    }
+                    this.open_paths(paths, req.t0, cx);
                 });
                 if ok.is_err() {
                     break;
@@ -595,11 +647,15 @@ impl FolioApp {
             }
         }));
         // The first file was sent to the workers before the window existed
-        let viewer = first.map(|(r, doc, guess)| {
-            let mut v = Viewer::new(doc, r.path, r.t0);
+        let mut more = Vec::new();
+        let viewer = first.map(|(mut r, doc, guess)| {
+            let mut v = Viewer::new(doc, r.paths.remove(0), r.t0);
             v.guess = guess;
+            more = r.paths;
             v
         });
+        let mut doc = Doc::new(1);
+        doc.viewer = viewer;
         // What the store has answered already (it had the window's making to open) goes into
         // the first frame; later answers come as they come
         let (store, mut replies) = store;
@@ -620,7 +676,7 @@ impl FolioApp {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             let r = this.update(cx, |this, _| {
                 // Not while the view moves: a write is a few ms the frames shouldn't pay for
-                if this.viewer.as_ref().is_some_and(|v| v.moved_at.elapsed() > Duration::from_millis(800) && !v.animating()) {
+                if this.doc.viewer.as_ref().is_some_and(|v| v.moved_at.elapsed() > Duration::from_millis(800) && !v.animating()) {
                     this.save_place();
                 }
             });
@@ -644,7 +700,7 @@ impl FolioApp {
             let me = cx.entity().downgrade();
             window.on_window_should_close(cx, move |_, cx| {
                 me.update(cx, |this, cx| {
-                    if this.has_edits(cx) || this.markup.saving.is_some() {
+                    if this.unsettled(cx) {
                         this.guard(crate::saving::Then::Quit, cx);
                         false
                     } else {
@@ -660,8 +716,10 @@ impl FolioApp {
                 if let Some(b) = this.win_bounds {
                     crate::place::remember(b);
                 }
+                // (The tabs behind saved theirs as they were left)
                 this.save_place();
                 this.save_thumb(true);
+                this.remove_private();
                 // A locked store mustn't hold up quitting: what isn't written by then is lost
                 let t = Instant::now();
                 if !this.store.flush(QUIT_FLUSH) {
@@ -674,8 +732,15 @@ impl FolioApp {
         };
         let mut app = FolioApp {
             focus,
+            doc,
+            others: Vec::new(),
+            at: 0,
+            tab_ids: 1,
+            strip: Default::default(),
+            later: Default::default(),
+            after: None,
+            let_go: Vec::new(),
             engine,
-            viewer,
             perf: Rc::new(RefCell::new(FramePerf::new())),
             hud: kiln_core::env::flag("FOLIO_HUD"),
             goto: None,
@@ -685,28 +750,19 @@ impl FolioApp {
             drop_hover: false,
             bar_until: None,
             zoom_pill_until: None,
-            last_find: (String::new(), false, false),
             notice: None,
             copied_image: None,
             message: None,
             hide_timer: None,
             wake: None,
             dev: crate::dev::Dev::from_env(),
-            sidebar: Sidebar::default(),
-            markup: Default::default(),
             store,
             early_settings: Some(HashMap::new()),
-            open_id: 0,
-            doc_key: None,
+            opens: 0,
             ai: crate::ask::Ai::new(),
-            saved: None,
-            thumb_saved: false,
-            bookmarks: Vec::new(),
             night: false,
             hover_link: None,
             press_link: None,
-            text: Default::default(),
-            find: None,
             pages_origin: Rc::new(Cell::new((0., 0.))),
             recents: Vec::new(),
             recent_paths: Vec::new(),
@@ -719,10 +775,10 @@ impl FolioApp {
             win_bounds: None,
             _subs: subs,
         };
-        if let Some(p) = app.viewer.as_ref().map(|v| v.path.clone()) {
-            app.markup.reset(Some(&p));
+        if let Some(p) = app.doc.viewer.as_ref().map(|v| v.path.clone()) {
+            app.doc.markup.reset(Some(&p));
         }
-        if app.viewer.is_none() {
+        if app.doc.viewer.is_none() {
             // Started without a file: every open measured is a hand-off or a later open
             app.dev.launches = 1;
         }
@@ -733,39 +789,71 @@ impl FolioApp {
         if !early.is_empty() {
             app.on_events(early, cx);
         }
+        app.open_behind(more, cx);
         app.dev_start(window, cx);
         app
     }
 
     fn on_events(&mut self, batch: Vec<Event>, cx: &mut Context<Self>) {
+        // The tabs the events are about, besides the front one
+        let mut touched: Vec<u64> = Vec::new();
         for ev in batch {
-            self.engine.on_event(&ev);
+            let doc = self.engine.on_event(&ev);
             match ev {
-                Event::Lifted { doc, page, items, .. } => {
-                    if self.viewer.as_ref().is_some_and(|v| v.doc == doc) {
-                        self.on_lifted(page, items);
-                    }
-                    continue;
-                }
                 Event::Saved { id, result, .. } => {
-                    self.on_saved(id, result, cx);
-                    continue;
+                    if let Some(tab) = self.tab_where(|d| d.markup.saving.as_ref().is_some_and(|s| s.id == Some(id))) {
+                        self.in_doc(tab, |this| this.on_saved(id, result, cx));
+                    }
                 }
-                Event::Died { worker, .. } => self.markup_worker_died(worker, cx),
-                _ => {}
-            }
-            if let Some(v) = self.viewer.as_mut() {
-                v.on_event(ev, &mut self.engine);
+                Event::Died { worker, life } => {
+                    let tabs: Vec<u64> = self.docs().map(|d| d.id).collect();
+                    for tab in tabs {
+                        self.in_doc(tab, |this| {
+                            this.markup_worker_died(worker, cx);
+                            if let Some(v) = this.doc.viewer.as_mut() {
+                                v.on_event(Event::Died { worker, life }, &mut this.engine);
+                            }
+                        });
+                    }
+                }
+                ev => {
+                    let Some(tab) = doc.and_then(|d| self.tab_of(d)) else { continue };
+                    if tab != self.doc.id && !touched.contains(&tab) {
+                        touched.push(tab);
+                    }
+                    self.in_doc(tab, |this| match ev {
+                        Event::Lifted { page, items, .. } => this.on_lifted(page, items),
+                        ev => {
+                            if let Some(v) = this.doc.viewer.as_mut() {
+                                v.on_event(ev, &mut this.engine);
+                            }
+                        }
+                    });
+                }
             }
         }
-        if let Some(v) = self.viewer.as_mut() {
+        for tab in touched {
+            self.in_doc(tab, |this| this.events_done(cx));
+        }
+        self.events_done(cx);
+        self.unlock_answered();
+        self.save_thumb(false);
+        self.take_gave_up(cx);
+        self.run_after(cx);
+        self.arm(cx);
+        cx.notify();
+    }
+
+    /// After events about the document: plan again, and do what waited for its text
+    fn events_done(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = self.doc.viewer.as_mut() {
             v.pump(&mut self.engine);
         }
         self.find_fresh(cx);
         if self.copy_pending() {
             self.retry_copy(cx);
         }
-        if let Some((page, n)) = self.viewer.as_mut().and_then(|v| v.clipped.take()) {
+        if let Some((page, n)) = self.doc.viewer.as_mut().and_then(|v| v.clipped.take()) {
             self.tell(
                 format!(
                     "Page {} has more text than Folio reads (its first {} characters): the last {} can't be selected or found.",
@@ -776,9 +864,6 @@ impl FolioApp {
                 cx,
             );
         }
-        self.save_thumb(false);
-        self.arm(cx);
-        cx.notify();
     }
 
     // --- what is remembered -------------------------------------------------------------------
@@ -795,11 +880,11 @@ impl FolioApp {
                 }
                 self.ai.load(&settings);
                 if let Some(w) = settings.get("ask_w").and_then(|w| w.parse::<f32>().ok()) {
-                    self.ai.panel.w = w.clamp(crate::ask::PANEL_MIN, crate::ask::PANEL_MAX);
+                    self.doc.ask.w = w.clamp(crate::ask::PANEL_MIN, crate::ask::PANEL_MAX);
                 }
                 if let Some(w) = settings.get("sidebar_w").and_then(|w| w.parse::<f32>().ok()) {
-                    self.sidebar.panel_w = w.clamp(crate::panels::PANEL_MIN, crate::panels::PANEL_MAX);
-                    self.sidebar.fit_w = self.sidebar.panel_w;
+                    self.doc.sidebar.panel_w = w.clamp(crate::panels::PANEL_MIN, crate::panels::PANEL_MAX);
+                    self.doc.sidebar.fit_w = self.doc.sidebar.panel_w;
                 }
                 if let Some(p) = set_aside {
                     log::warn!("store: couldn't read it; set aside as {} and started afresh", p.display());
@@ -813,42 +898,31 @@ impl FolioApp {
                 }
             }
             Reply::Opened { id, key, state, bookmarks, has_thumb } => {
-                if id != self.open_id || self.viewer.is_none() {
-                    return;
-                }
-                self.doc_key = Some(key);
-                self.bookmarks = bookmarks;
+                let Some(tab) = self.tab_where(|d| d.viewer.is_some() && d.open_id == id) else { return };
+                self.in_doc(tab, |this| this.on_opened_entry(key, state, bookmarks, has_thumb));
                 // It's the newest now: File ▸ Open Recent shows it first
                 self.store.send(Cmd::Recents { limit: 8 });
-                self.thumb_saved = has_thumb;
-                if let Some(st) = state {
-                    let v = self.viewer.as_mut().expect("checked");
-                    // Late (the reader may have moved meanwhile): only a view still where it
-                    // opened is put back
-                    if v.restore_place(st.clone()) {
-                        match st.panel.as_deref().and_then(Panel::parse) {
-                            Some(p) => {
-                                self.sidebar.panel = p;
-                                self.sidebar.set_open(true, false);
-                            }
-                            None => self.sidebar.set_open(false, false),
-                        }
-                    }
-                    self.saved = Some(st);
-                }
                 crate::trace(format_args!("store answered for the document"));
             }
-            Reply::Chats { id, hits } => return self.on_chats(id, hits, cx),
-            Reply::Chat { id, chat } => return self.on_chat(id, chat, cx),
+            Reply::Chats { id, hits } => {
+                let tab = self.tab_where(|d| d.ask.history.as_ref().is_some_and(|h| h.asked == id));
+                tab.and_then(|tab| self.in_doc(tab, |this| this.on_chats(id, hits, cx)));
+                return;
+            }
+            Reply::Chat { id, chat } => {
+                let tab = self.tab_where(|d| d.ask.loading == Some(id));
+                tab.and_then(|tab| self.in_doc(tab, |this| this.on_chat(id, chat, cx)));
+                return;
+            }
             Reply::Signatures(list) => return self.on_signatures(list, cx),
             Reply::Recents(list) => {
                 // File ▸ Open Recent follows the list
                 let here: Vec<&Recent> = list.iter().filter(|(_, here)| *here).map(|(r, _)| r).collect();
                 self.recent_paths = here.iter().map(|r| r.path.clone()).collect();
                 let names: Vec<String> = here.iter().map(|r| r.title.clone()).collect();
-                cx.set_menus(menus(&names));
                 self.recent_names = names;
-                if self.viewer.is_some() {
+                self.refresh_menus(cx);
+                if self.doc.viewer.is_some() {
                     return;
                 }
                 let old = std::mem::take(&mut self.recents);
@@ -877,44 +951,66 @@ impl FolioApp {
         cx.notify();
     }
 
+    /// The store's entry for the document: the reader is put back where they were
+    fn on_opened_entry(&mut self, key: DocKey, state: Option<folio_core::store::DocState>, bookmarks: Vec<Bookmark>, has_thumb: bool) {
+        self.doc.doc_key = Some(key);
+        self.doc.bookmarks = bookmarks;
+        self.doc.thumb_saved = has_thumb;
+        let (Some(st), Some(v)) = (state, self.doc.viewer.as_mut()) else { return };
+        // Late (the reader may have moved meanwhile): only a view still where it opened is put
+        // back
+        if v.restore_place(st.clone()) {
+            match st.panel.as_deref().and_then(Panel::parse) {
+                Some(p) => {
+                    self.doc.sidebar.panel = p;
+                    self.doc.sidebar.set_open(true, false);
+                }
+                None => self.doc.sidebar.set_open(false, false),
+            }
+        }
+        self.doc.saved = Some(st);
+    }
+
     /// A document is opening: ask the store for its entry (the answer puts the reader back where
     /// they were and shows its bookmarks)
     pub(crate) fn remember_open(&mut self) {
-        self.doc_key = None;
-        self.saved = None;
-        self.thumb_saved = false;
-        self.bookmarks.clear();
-        let Some(v) = self.viewer.as_ref() else { return };
-        self.open_id += 1;
-        self.store.send(Cmd::Open { id: self.open_id, path: v.path.clone(), title: v.title.to_string() });
+        self.doc.doc_key = None;
+        self.doc.saved = None;
+        self.doc.thumb_saved = false;
+        self.doc.bookmarks.clear();
+        let Some(v) = self.doc.viewer.as_ref() else { return };
+        self.opens += 1;
+        self.doc.open_id = self.opens;
+        self.store.send(Cmd::Open { id: self.doc.open_id, path: v.path.clone(), title: v.title.to_string() });
     }
 
     /// Save where the reader is, if it changed
     pub fn save_place(&mut self) {
-        let Some(v) = self.viewer.as_ref() else { return };
+        let Some(v) = self.doc.viewer.as_ref() else { return };
         if !v.opened {
             return;
         }
-        let st = v.state(self.sidebar.remembered());
-        if self.saved.as_ref() == Some(&st) {
+        let st = v.state(self.doc.sidebar.remembered());
+        if self.doc.saved.as_ref() == Some(&st) {
             return;
         }
         // Before the store has found the document: by the id it was asked for with
-        self.store.send(match self.doc_key {
+        self.store.send(match self.doc.doc_key {
             Some(key) => Cmd::Save { key, state: st.clone() },
-            None => Cmd::SaveOpened { id: self.open_id, state: st.clone() },
+            None => Cmd::SaveOpened { id: self.doc.open_id, state: st.clone() },
         });
-        self.saved = Some(st);
+        self.doc.saved = Some(st);
     }
 
     /// The first page's preview, for the start screen. `leaving`: the document is closing, so
     /// a sharp first page will do if it never had a preview (made small on the store's thread).
-    /// Not in night mode: the start screen shows pages as they are.
-    fn save_thumb(&mut self, leaving: bool) {
-        if self.thumb_saved || self.night {
+    /// Not in night mode: the start screen shows pages as they are. Never one of a document that
+    /// asked for a password: its pages are only for who knows it.
+    pub(crate) fn save_thumb(&mut self, leaving: bool) {
+        if self.doc.thumb_saved || self.night || self.doc.password.is_some() || self.doc.unlock.is_some() {
             return;
         }
-        let Some(v) = self.viewer.as_ref() else { return };
+        let Some(v) = self.doc.viewer.as_ref() else { return };
         if !v.opened {
             return;
         }
@@ -937,14 +1033,14 @@ impl FolioApp {
             }
             None => return,
         };
-        self.thumb_saved = true;
-        self.store.send(match self.doc_key {
+        self.doc.thumb_saved = true;
+        self.store.send(match self.doc.doc_key {
             Some(key) => Cmd::Thumb { key, pages, make },
-            None => Cmd::ThumbOpened { id: self.open_id, pages, make },
+            None => Cmd::ThumbOpened { id: self.doc.open_id, pages, make },
         });
     }
 
-    fn load_recents(&mut self) {
+    pub(crate) fn load_recents(&mut self) {
         self.store.send(Cmd::Recents { limit: 8 });
     }
 
@@ -960,7 +1056,7 @@ impl FolioApp {
 
     /// Bookmark the page (the current one if `None`), or remove its bookmark
     pub fn toggle_bookmark(&mut self, page: Option<usize>, cx: &mut Context<Self>) {
-        let (Some(key), Some(v)) = (self.doc_key, self.viewer.as_ref()) else { return };
+        let (Some(key), Some(v)) = (self.doc.doc_key, self.doc.viewer.as_ref()) else { return };
         if !v.opened {
             return;
         }
@@ -968,14 +1064,14 @@ impl FolioApp {
         // Named for the outline entry the page is in, if there is one (the panel names it again
         // from the outline as it draws, in case this was before the outline came in)
         let label = outline_title(v, page).unwrap_or_else(|| format!("Page {}", fmt_n(page as usize + 1)));
-        let on = match self.bookmarks.iter().position(|b| b.page == page) {
+        let on = match self.doc.bookmarks.iter().position(|b| b.page == page) {
             Some(i) => {
-                self.bookmarks.remove(i);
+                self.doc.bookmarks.remove(i);
                 false
             }
             None => {
-                let at = self.bookmarks.partition_point(|b| b.page < page);
-                self.bookmarks.insert(at, Bookmark { page, label: label.clone() });
+                let at = self.doc.bookmarks.partition_point(|b| b.page < page);
+                self.doc.bookmarks.insert(at, Bookmark { page, label: label.clone() });
                 true
             }
         };
@@ -1010,7 +1106,7 @@ impl FolioApp {
     /// dark chrome
     fn set_night(&mut self, on: bool, cx: &mut Context<Self>) {
         self.night = on;
-        if let Some(v) = self.viewer.as_mut() {
+        if let Some(v) = self.doc.viewer.as_mut() {
             v.set_night(on, &mut self.engine);
         }
         follow_appearance(on, cx);
@@ -1018,17 +1114,17 @@ impl FolioApp {
     }
 
     pub fn show_panel(&mut self, panel: Option<Panel>, animate: bool, cx: &mut Context<Self>) {
-        if self.viewer.is_none() {
+        if self.doc.viewer.is_none() {
             return;
         }
         // Hidden for the Ask panel in a narrow window: asking for it shows it, and Ask steps
         // aside (as Preview's sidebar wins), rather than switching off a panel no one can see
-        let hidden = self.sidebar.open && self.sidebar.squeezed && panel.is_none_or(|p| p == self.sidebar.panel);
+        let hidden = self.doc.sidebar.open && self.doc.sidebar.squeezed && panel.is_none_or(|p| p == self.doc.sidebar.panel);
         if !hidden {
-            self.sidebar.show(panel, animate);
+            self.doc.sidebar.show(panel, animate);
         }
-        if self.sidebar.open {
-            self.sidebar.first = true;
+        if self.doc.sidebar.open {
+            self.doc.sidebar.first = true;
         }
         cx.notify();
     }
@@ -1050,7 +1146,7 @@ impl FolioApp {
     /// re-arms when it fires)
     fn arm(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let Some(at) = self.viewer.as_ref().and_then(|v| v.next_wake(now)) else {
+        let Some(at) = self.docs().filter_map(|d| d.viewer.as_ref()).filter_map(|v| v.next_wake(now)).min() else {
             self.wake = None;
             return;
         };
@@ -1071,77 +1167,18 @@ impl FolioApp {
     /// arrives)
     fn on_wake(&mut self, cx: &mut Context<Self>) {
         self.wake = None;
-        if let Some(v) = self.viewer.as_mut() {
+        // (A tab behind has only what it had asked for to look after)
+        for v in std::iter::once(&mut self.doc).chain(self.others.iter_mut()).filter_map(|d| d.viewer.as_mut()) {
             v.pump(&mut self.engine);
         }
         self.arm(cx);
     }
 
-    /// Open `path` (asking first about unsaved edits to the document open now)
-    pub fn open_path(&mut self, path: PathBuf, t0: Instant, _window: &mut Window, cx: &mut Context<Self>) {
-        self.guard(crate::saving::Then::Open(path, t0), cx);
-    }
-
-    pub fn open_path_now(&mut self, path: PathBuf, t0: Instant, cx: &mut Context<Self>) {
-        let path = std::fs::canonicalize(&path).unwrap_or(path);
-        // Ask's thread was about the document left (the same one opened again keeps it)
-        if self.viewer.as_ref().is_none_or(|v| v.path != path) {
-            self.ask_leave_document(cx);
-        }
-        let t = Instant::now();
-        self.save_place();
-        self.save_thumb(true);
-        crate::trace(format_args!("left the old document in {:.1} ms", t.elapsed().as_secs_f64() * 1000.));
-        let old = std::mem::take(&mut self.recents);
-        self.perf.borrow_mut().drops.extend(old.into_iter().filter_map(|r| r.img.map(|i| i.0)));
-        self.hover_link = None;
-        if let Some(mut old) = self.viewer.take() {
-            old.release_all();
-            self.perf.borrow_mut().drops.append(&mut old.drops);
-        }
-        self.text = Default::default();
-        self.find = None;
-        let doc = self.engine.open(&path);
-        self.markup.reset(Some(&path));
-        let mut v = Viewer::new(doc, path, t0);
-        v.night = self.night;
-        self.viewer = Some(v);
-        self.goto = None;
-        self.remember_open();
-        cx.notify();
-    }
-
-    /// Close the document (asking first about unsaved edits)
-    pub fn close_document(&mut self, cx: &mut Context<Self>) {
-        self.guard(crate::saving::Then::Close, cx);
-    }
-
-    pub fn close_document_now(&mut self, cx: &mut Context<Self>) {
-        self.markup.reset(None);
-        self.ask_leave_document(cx);
-        self.save_place();
-        self.save_thumb(true);
-        self.doc_key = None;
-        self.hover_link = None;
-        self.text = Default::default();
-        self.find = None;
-        if let Some(mut old) = self.viewer.take() {
-            old.release_all();
-            self.perf.borrow_mut().drops.append(&mut old.drops);
-        }
-        self.engine.close();
-        self.goto = None;
-        self.load_recents();
-        cx.notify();
-    }
-
     pub(crate) fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Open".into()) });
         cx.spawn_in(window, async move |this, cx| match rx.await {
             Ok(Ok(Some(paths))) => {
-                if let Some(p) = paths.into_iter().next() {
-                    this.update_in(cx, |this, window, cx| this.open_path(p, Instant::now(), window, cx)).ok();
-                }
+                this.update(cx, |this, cx| this.open_paths(paths, Instant::now(), cx)).ok();
             }
             Ok(Ok(None)) => {}
             r => {
@@ -1171,10 +1208,10 @@ impl FolioApp {
     }
 
     /// Open Recent's `index`th document (the menu bar's and the toolbar's)
-    pub(crate) fn open_recent(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_recent(&mut self, index: usize, cx: &mut Context<Self>) {
         self.file_menu = None;
         if let Some(p) = self.recent_paths.get(index).cloned() {
-            self.open_path(p, Instant::now(), window, cx);
+            self.open_path(p, Instant::now(), cx);
         }
     }
 
@@ -1198,7 +1235,7 @@ impl FolioApp {
                     .gap(px(9.))
                     .child(svg().path("icons/folio/page.svg").size(px(15.)).flex_none().text_color(theme::ink_muted()))
                     .child(div().min_w_0().truncate().child(name.clone()))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_recent(i, window, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_recent(i, cx))),
             );
         }
         Some(menu.into_any_element())
@@ -1206,7 +1243,7 @@ impl FolioApp {
 
     /// File ▸ Save a Copy…: the PDF as it is, somewhere else (Folio never changes the file)
     pub(crate) fn save_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
+        let Some(v) = self.doc.viewer.as_ref().filter(|v| v.opened) else { return };
         let from = v.path.clone();
         let dir = from.parent().map(Path::to_path_buf).unwrap_or_default();
         let stem = from.file_stem().map_or("Document".into(), |s| s.to_string_lossy().into_owned());
@@ -1240,7 +1277,7 @@ impl FolioApp {
 
     /// Edit ▸ Copy Page as Image: the page the reader is on, as sharp as it's shown, as a PNG
     pub fn copy_page_image(&mut self, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
+        let Some(v) = self.doc.viewer.as_ref().filter(|v| v.opened) else { return };
         let page = v.current_page();
         let Some(pic) = v.sharp_pic(page).or_else(|| v.preview(page)) else {
             self.notice("The page isn't drawn yet", cx);
@@ -1281,7 +1318,7 @@ impl FolioApp {
     }
 
     pub fn with_viewer(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Viewer)) {
-        if let Some(v) = self.viewer.as_mut() {
+        if let Some(v) = self.doc.viewer.as_mut() {
             f(v);
             v.pump(&mut self.engine);
             cx.notify();
@@ -1302,7 +1339,7 @@ impl FolioApp {
 
     /// Redraw once the transient chrome (scrollbar, zoom pill) is due to go
     pub(crate) fn schedule_hide(&mut self, cx: &mut Context<Self>) {
-        let until = [self.bar_until, self.zoom_pill_until, self.sidebar.bar_until].into_iter().flatten().max();
+        let until = [self.bar_until, self.zoom_pill_until, self.doc.sidebar.bar_until].into_iter().flatten().max();
         let Some(until) = until else { return };
         // Wake as the fade-out begins (`fade_out` asks for its frames from there), and when it's due
         let total = until.saturating_duration_since(Instant::now()) + Duration::from_millis(20);
@@ -1319,7 +1356,7 @@ impl FolioApp {
 
     fn on_scroll(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (fx, fy) = self.in_pages(ev.position);
-        let Some(v) = self.viewer.as_mut() else { return };
+        let Some(v) = self.doc.viewer.as_mut() else { return };
         let mut zoomed = false;
         if ev.modifiers.platform || ev.modifiers.control {
             // Zoom around the pointer: a wheel notch is 10 %, a trackpad's pixels finer
@@ -1367,7 +1404,7 @@ impl FolioApp {
 
     fn on_pinch(&mut self, ev: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (fx, fy) = self.in_pages(ev.position);
-        let Some(v) = self.viewer.as_mut() else { return };
+        let Some(v) = self.doc.viewer.as_mut() else { return };
         v.zoom_by((1. + ev.delta as f64).clamp(0.5, 2.), fx, fy);
         if ev.phase == TouchPhase::Ended {
             v.zoom_ended();
@@ -1393,14 +1430,14 @@ impl FolioApp {
             return;
         }
         let (x, y) = self.in_pages(ev.position);
-        let link = self.viewer.as_ref().and_then(|v| v.link_at(x, y));
+        let link = self.doc.viewer.as_ref().and_then(|v| v.link_at(x, y));
         if link != self.hover_link {
             self.hover_link = link;
             cx.notify();
         }
         let over = self.text_hover(x, y);
-        if over != self.text.over_text {
-            self.text.over_text = over;
+        if over != self.doc.text.over_text {
+            self.doc.text.over_text = over;
             cx.notify();
         }
     }
@@ -1428,14 +1465,14 @@ impl FolioApp {
     }
 
     fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_ref().filter(|v| v.opened) else { return };
+        let Some(v) = self.doc.viewer.as_ref().filter(|v| v.opened) else { return };
         let current = v.current_page() + 1;
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(current.to_string()));
         let sub = cx.subscribe_in(&input, window, |this: &mut FolioApp, state, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => {
                 let text = state.read(cx).value().to_string();
                 if let Ok(n) = text.trim().replace(',', "").parse::<usize>() {
-                    if let Some(v) = this.viewer.as_mut() {
+                    if let Some(v) = this.doc.viewer.as_mut() {
                         let page = n.clamp(1, v.pages.max(1)) - 1;
                         v.go_to_page_remembering(page);
                         v.pump(&mut this.engine);
@@ -1467,7 +1504,7 @@ impl FolioApp {
         let left_w = if cfg!(target_os = "macos") { 78. } else { 12. } + 66.;
         // The Ask button, whenever it shows (VERIFY-CLEAN5 L-1: counted only with a provider, it
         // left the title 43 pt short with Ask open and none)
-        let ask_shown = self.ai_provider().is_some() || self.ai.panel.open;
+        let ask_shown = self.ai_provider().is_some() || self.doc.ask.open;
         let ask_w = if ask_shown { 43. } else { 0. };
         // (with Markup's button: 34)
         let full_right = 434. + ask_w;
@@ -1478,7 +1515,7 @@ impl FolioApp {
         // long title gives up the centring before it's cut short (its width estimated from its
         // length; 13 px text runs about 7 px a character)
         let edited = self.has_edits(cx);
-        let shown = self.viewer.as_ref().map_or(0, |v| v.doc_title.as_ref().unwrap_or(&v.title).chars().count()) + if edited { 9 } else { 0 };
+        let shown = self.doc.viewer.as_ref().map_or(0, |v| v.doc_title.as_ref().unwrap_or(&v.title).chars().count()) + if edited { 9 } else { 0 };
         let title_w = (shown as f32 * 7.).min(TITLE_W) + 16.;
         let pad = (right_w - left_w).max(0.).min((room - title_w).max(0.));
         let traffic = if cfg!(target_os = "macos") { 78. } else { 12. };
@@ -1498,13 +1535,13 @@ impl FolioApp {
         };
         let bar = div().flex_none().h(zpx(TOOLBAR_H)).w_full().relative().flex().items_center();
         // The start screen's bar is part of the desk: just somewhere to drag the window by
-        if self.viewer.is_none() {
+        if self.doc.viewer.is_none() {
             return bar.bg(theme::desk()).child(kiln_ui::shell::drag_band().absolute().inset_0());
         }
         let mut bar = bar
             .bg(theme::toolbar_bg())
-            .border_b_1()
-            .border_color(theme::hairline())
+            // (The tab strip under it has the edge)
+            .when(!self.strip_shown(), |d| d.border_b_1().border_color(theme::hairline()))
             .child(kiln_ui::shell::drag_band().absolute().inset_0())
             .child(
                 div()
@@ -1514,7 +1551,7 @@ impl FolioApp {
                     .pl(zpx(traffic))
                     .child(
                         icon_button("sidebar", "icons/folio/sidebar.svg")
-                            .when(self.sidebar.open && !self.sidebar.squeezed, |b| b.bg(theme::alpha(theme::accent(), 0.12)).icon_color(theme::accent()))
+                            .when(self.doc.sidebar.open && !self.doc.sidebar.squeezed, |b| b.bg(theme::alpha(theme::accent(), 0.12)).icon_color(theme::accent()))
                             .tooltip(kiln_ui::tooltip(tip("Sidebar", "⌥⌘S", "Ctrl+Alt+S")))
                             .on_click(cx.listener(|this, _, _, cx| this.show_panel(None, true, cx))),
                     )
@@ -1527,7 +1564,7 @@ impl FolioApp {
                             })),
                     ),
             );
-        let Some(v) = self.viewer.as_ref() else { return bar };
+        let Some(v) = self.doc.viewer.as_ref() else { return bar };
         // The title, centred on the window where there's room. The centring is a spacer that
         // gives way long before the title does, so an estimate a little off costs the centring,
         // never the name
@@ -1692,8 +1729,8 @@ impl FolioApp {
                         })),
                 )
                 .child({
-                    let blocked = !self.markup.on && self.markup_blocked().is_some();
-                    toggle("markup", "icons/folio/square-pen.svg", self.markup.on)
+                    let blocked = !self.doc.markup.on && self.markup_blocked().is_some();
+                    toggle("markup", "icons/folio/square-pen.svg", self.doc.markup.on)
                         .when(blocked, |b| b.opacity(0.45))
                         .tooltip(kiln_ui::tooltip(tip("Markup", "⇧⌘A", "Ctrl+Shift+A")))
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_markup(window, cx)))
@@ -1703,7 +1740,7 @@ impl FolioApp {
                 // back from here (VERIFY-CLEAN4 N-6)
                 .when(ask_shown, |d| {
                     d.child(div().w(zpx(1.)).h(zpx(18.)).bg(theme::hairline()).mx(zpx(6.))).child(
-                        toggle("ask", "icons/folio/sparkles.svg", self.ai.panel.open && !self.ai.panel.squeezed)
+                        toggle("ask", "icons/folio/sparkles.svg", self.doc.ask.open && !self.doc.ask.squeezed)
                             .tooltip(kiln_ui::tooltip(tip("Ask", "⌘↩", "Ctrl+Enter")))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_ask(window, cx))),
                     )
@@ -1862,7 +1899,7 @@ impl FolioApp {
                         })),
                 )
                 .tooltip(kiln_ui::tooltip(r.path.display().to_string()))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_path(path.clone(), Instant::now(), window, cx)));
+                .on_click(cx.listener(move |this, _, _, cx| this.open_path(path.clone(), Instant::now(), cx)));
             grid = grid.child(card);
         }
         div().mt(zpx(48.)).child(grid)
@@ -1873,7 +1910,8 @@ impl FolioApp {
         let detail = match e {
             OpenError::NotFound => "The file was moved or deleted.",
             OpenError::NotPdf => "It isn't a PDF, or it's damaged.",
-            OpenError::Password => "It's protected with a password.",
+            // (Its own question: `unlock`)
+            OpenError::Password => "It needs a password.",
             OpenError::Security => "It uses a security scheme Folio can't read.",
             OpenError::Other => "Something went wrong reading it.",
         };
@@ -1917,7 +1955,7 @@ impl FolioApp {
         let vs = window.viewport_size();
         let scale = window.scale_factor() as f64;
         let presenting = self.presenting();
-        let toolbar = if presenting { 0. } else { f64::from(f32::from(zpx(TOOLBAR_H))) };
+        let toolbar = self.chrome_top();
         let entity = cx.entity().downgrade();
         let perf = self.perf.clone();
         let hud = self.hud;
@@ -1925,15 +1963,15 @@ impl FolioApp {
             window.request_animation_frame();
         }
         self.find_frame(now, window);
-        let Some(v) = self.viewer.as_mut() else { return div().into_any_element() };
+        let Some(v) = self.doc.viewer.as_mut() else { return div().into_any_element() };
         v.set_viewport(f64::from(f32::from(vs.width) - side_w), f64::from(f32::from(vs.height)) - toolbar, scale);
         let moving = v.step(now);
-        self.sidebar.prepare(v);
+        self.doc.sidebar.prepare(v);
         self.dev_frame(now, cx);
-        let Some(v) = self.viewer.as_mut() else { return div().into_any_element() };
+        let Some(v) = self.doc.viewer.as_mut() else { return div().into_any_element() };
         v.pump(&mut self.engine);
         v.note_settled();
-        let animating = moving || v.animating() || self.dev.animating() || self.sidebar.animating() || self.ai.animating();
+        let animating = moving || v.animating() || self.dev.animating() || self.doc.sidebar.animating() || self.doc.ask.animating();
         if animating {
             window.request_animation_frame();
         }
@@ -1954,7 +1992,7 @@ impl FolioApp {
         let drops = std::mem::take(&mut v.drops);
         perf.borrow_mut().drops.extend(drops);
         self.arm(cx);
-        let Some(v) = self.viewer.as_mut() else { return div().into_any_element() };
+        let Some(v) = self.doc.viewer.as_mut() else { return div().into_any_element() };
         perf.borrow_mut().animating = animating;
         let opened = v.opened;
         let failed = v.error.is_some() && !v.opened;
@@ -1966,18 +2004,21 @@ impl FolioApp {
         let pages = v.pages;
         let zoom_pct = v.zoom_percent();
 
+        if let Some(el) = self.unlock_el(cx) {
+            return el;
+        }
         if failed {
-            let v = self.viewer.take().unwrap();
+            let v = self.doc.viewer.take().unwrap();
             let el = self.failure(&v, cx);
-            self.viewer = Some(v);
+            self.doc.viewer = Some(v);
             return el;
         }
 
         let origin = self.pages_origin.clone();
         let marks = Marks {
             night: self.night,
-            rot: self.viewer.as_ref().map_or(0, |v| v.layout.rotation()),
-            bookmarked: self.bookmarks.iter().map(|b| b.page as usize).collect(),
+            rot: self.doc.viewer.as_ref().map_or(0, |v| v.layout.rotation()),
+            bookmarked: self.doc.bookmarks.iter().map(|b| b.page as usize).collect(),
             link: self.hover_link.as_ref().filter(|(_, l)| link_opens(l)).map(|(p, l)| (*p, l.rect)),
             hl: self.highlights(),
         };
@@ -2046,7 +2087,7 @@ impl FolioApp {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.press_link = this.hover_link.as_ref().map(|l| l.1.clone());
-                    if this.view_menu.take().is_some() || this.ai.model_menu.take().is_some() || this.file_menu.take().is_some() {
+                    if this.view_menu.take().is_some() || this.ai.model_menu.take().is_some() || this.file_menu.take().is_some() || this.strip.menu.take().is_some() {
                         cx.notify();
                         return;
                     }
@@ -2055,7 +2096,7 @@ impl FolioApp {
                         this.step_page(if ev.modifiers.shift { -1 } else { 1 }, cx);
                         return;
                     }
-                    if this.press_link.is_none() || this.markup.on {
+                    if this.press_link.is_none() || this.doc.markup.on {
                         let (x, y) = this.in_pages(ev.position);
                         if this.markup_press(x, y, window, cx) {
                             this.press_link = None;
@@ -2086,8 +2127,8 @@ impl FolioApp {
                     }
                 }),
             )
-            .when(self.text.over_text || self.text.drag.is_some(), |d| d.cursor(CursorStyle::IBeam))
-            .when(self.hover_link.as_ref().is_some_and(|(_, l)| link_opens(l)) && self.text.drag.is_none(), |d| d.cursor_pointer())
+            .when(self.doc.text.over_text || self.doc.text.drag.is_some(), |d| d.cursor(CursorStyle::IBeam))
+            .when(self.hover_link.as_ref().is_some_and(|(_, l)| link_opens(l)) && self.doc.text.drag.is_none(), |d| d.cursor_pointer())
             .when_some(self.markup_cursor(), |d, c| d.cursor(c))
             .child(canvas)
             .children(fades)
@@ -2183,19 +2224,19 @@ impl FolioApp {
                 (Some(_), _) => Some((top + thumb / 2., current)),
                 (None, Some(y)) => {
                     let frac = ((y - 4. - thumb / 2.) / (track - thumb).max(1.)).clamp(0., 1.);
-                    let v = self.viewer.as_ref().unwrap();
+                    let v = self.doc.viewer.as_ref().unwrap();
                     Some((y, v.layout.page_at(frac * max_y + view_h / 2.)))
                 }
                 _ => None,
             };
             // Its page's preview is asked for (a long jump's page isn't near the view)
             let want = scrub.filter(|_| self.thumb_drag.is_none()).map(|(_, p)| p);
-            if let Some(v) = self.viewer.as_mut().filter(|v| v.scrub != want) {
+            if let Some(v) = self.doc.viewer.as_mut().filter(|v| v.scrub != want) {
                 v.scrub = want;
                 v.pump(&mut self.engine);
             }
             if let Some((y, page)) = scrub {
-                let pic = self.viewer.as_ref().and_then(|v| v.preview(page).map(|p| (p.img.clone(), p.w, p.h)));
+                let pic = self.doc.viewer.as_ref().and_then(|v| v.preview(page).map(|p| (p.img.clone(), p.w, p.h)));
                 let (pw, ph) = pic.as_ref().map_or((0., 0.), |(_, w, h)| {
                     let k = 120. / (*w).max(*h).max(1) as f32;
                     (*w as f32 * k, *h as f32 * k)
@@ -2295,7 +2336,7 @@ impl FolioApp {
             );
         }
         if hud {
-            if let Some(v) = self.viewer.as_ref() {
+            if let Some(v) = self.doc.viewer.as_ref() {
                 area = area.child(crate::hud::panel(v, &self.engine, &self.perf.borrow(), now));
             }
         }
@@ -2317,7 +2358,7 @@ impl FolioApp {
 
     fn drag_thumb(&mut self, y: f64, cx: &mut Context<Self>) {
         let Some(grab) = self.thumb_drag else { return };
-        let Some(v) = self.viewer.as_mut() else { return };
+        let Some(v) = self.doc.viewer.as_mut() else { return };
         let (_, ch) = v.content_size();
         let track = v.view_h - 8.;
         let thumb = (track * v.view_h / ch).clamp(36., track);
@@ -2330,7 +2371,7 @@ impl FolioApp {
     }
 
     fn first_sharp_shown(&mut self, _cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_mut() else { return };
+        let Some(v) = self.doc.viewer.as_mut() else { return };
         if v.times.first_sharp_ms.is_none() {
             let ms = v.t0.elapsed().as_secs_f64() * 1000.;
             crate::trace(format_args!("first sharp frame presented"));
@@ -2566,17 +2607,31 @@ impl Render for FolioApp {
         self.perf.borrow_mut().render_started();
         let now = Instant::now();
         // The window's title (task bars, window switchers): the document's, else its file's
-        let title: SharedString = self.viewer.as_ref().map_or("Folio".into(), |v| v.doc_title.clone().unwrap_or_else(|| v.title.clone()));
-        let title: SharedString = if self.viewer.is_some() && self.has_edits(cx) { format!("{title} \u{2014} Edited").into() } else { title };
+        let title: SharedString = self.doc.viewer.as_ref().map_or("Folio".into(), |v| v.doc_title.clone().unwrap_or_else(|| v.title.clone()));
+        let title: SharedString = if self.doc.viewer.is_some() && self.has_edits(cx) { format!("{title} \u{2014} Edited").into() } else { title };
         // A quit from outside Folio (the Dock, a logout) waits for the question while there's
         // something it would lose
-        crate::quit::hold(self.viewer.is_some() && (self.has_edits(cx) || self.markup.saving.is_some()));
+        crate::quit::hold(self.unsettled(cx));
         if title != self.win_title {
             window.set_window_title(&title);
             self.win_title = title;
         }
-        let failed = self.viewer.as_ref().is_some_and(|v| v.error.is_some() && !v.opened);
-        let sliding = self.sidebar.animating() || self.ai.sliding();
+        self.unlock_frame(window, cx);
+        // (Asked for where there was no window at hand)
+        if std::mem::take(&mut self.later.leave_full) && window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        if std::mem::take(&mut self.later.focus) {
+            match self.doc.unlock.as_ref().map(|u| u.input.clone()) {
+                Some(input) => input.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                }),
+                None => self.focus.focus(window, cx),
+            }
+        }
+        let failed = self.doc.viewer.as_ref().is_some_and(|v| v.error.is_some() && !v.opened) || self.doc.unlock.is_some();
+        let sliding = self.doc.sidebar.animating() || self.doc.ask.sliding();
         self.fit_columns(window);
         // Signed in from Settings: it closes, and the welcome shows on its own, not stacked
         // over it (VERIFY-CLEAN L-2)
@@ -2589,22 +2644,22 @@ impl Render for FolioApp {
             self.ai.chatgpt.back_to_settings = false;
             self.open_settings(true, window, cx);
         }
-        let side_w = if self.viewer.is_some() && !failed { self.sidebar.width(now, cx) } else { 0. };
-        let ask_w = if self.viewer.is_some() && !failed { self.ai.width(now, cx) } else { 0. };
-        if sliding && !self.sidebar.animating() && !self.ai.sliding() {
+        let side_w = if self.doc.viewer.is_some() && !failed { self.doc.sidebar.width(now, cx) } else { 0. };
+        let ask_w = if self.doc.viewer.is_some() && !failed { self.doc.ask.width(now, cx) } else { 0. };
+        if sliding && !self.doc.sidebar.animating() && !self.doc.ask.sliding() {
             // The panel has stopped: like the end of a pinch, sharp pages can come now
-            if let Some(v) = self.viewer.as_mut() {
+            if let Some(v) = self.doc.viewer.as_mut() {
                 v.zoom_ended();
             }
         }
-        if self.sidebar.animating() || self.ai.animating() {
+        if self.doc.sidebar.animating() || self.doc.ask.animating() {
             window.request_animation_frame();
         }
         self.ask_frame(cx);
         // Presentation: the page alone (the panels keep their state for when it ends)
         let presenting = self.presenting();
         let (side_w, ask_w) = if presenting { (0., 0.) } else { (side_w, ask_w) };
-        let content = match &self.viewer {
+        let content = match &self.doc.viewer {
             None => self.start_screen(cx),
             Some(_) => self.document(side_w + ask_w, window, cx),
         };
@@ -2612,11 +2667,16 @@ impl Render for FolioApp {
         let ask = (ask_w > 0.5).then(|| self.ask_panel(ask_w, window, cx));
         let win_w = f32::from(window.viewport_size().width);
         let toolbar = (!presenting).then(|| self.toolbar(win_w, cx));
+        let strip = self.strip_el(window, cx);
         let root = kiln_ui::shell::root_frame(div(), cx)
             .relative()
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.prompt_open(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseDocument, _, cx| this.close_document(cx)))
+            .on_action(cx.listener(|this, _: &CloseDocument, _, cx| this.close_front(cx)))
+            .on_action(cx.listener(|this, _: &CloseWindow, _, cx| this.guard(crate::saving::Then::Quit, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.step_tab(-1, cx)))
+            .on_action(cx.listener(|this, a: &SelectTab, _, cx| this.nth_tab(a.index, cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(None, window, cx)))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save_as(None, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleMarkup, window, cx| this.toggle_markup(window, cx)))
@@ -2628,7 +2688,7 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.markup_undo(false, window, cx)))
             .on_action(cx.listener(|this, _: &Redo, window, cx| this.markup_undo(true, window, cx)))
             .on_action(cx.listener(|this, _: &DeleteEdit, window, cx| {
-                if this.markup.on {
+                if this.doc.markup.on {
                     this.markup_delete(window, cx);
                 }
             }))
@@ -2668,7 +2728,7 @@ impl Render for FolioApp {
                 this.show_bar(cx);
             }))
             .on_action(cx.listener(|this, _: &ScrollLeft, _, cx| {
-                if this.viewer.as_ref().is_some_and(|v| v.paged && v.content_size().0 <= v.view_w + 1.) {
+                if this.doc.viewer.as_ref().is_some_and(|v| v.paged && v.content_size().0 <= v.view_w + 1.) {
                     return this.step_page(-1, cx);
                 }
                 this.with_viewer(cx, |v| {
@@ -2681,7 +2741,7 @@ impl Render for FolioApp {
                 })
             }))
             .on_action(cx.listener(|this, _: &ScrollRight, _, cx| {
-                if this.viewer.as_ref().is_some_and(|v| v.paged && v.content_size().0 <= v.view_w + 1.) {
+                if this.doc.viewer.as_ref().is_some_and(|v| v.paged && v.content_size().0 <= v.view_w + 1.) {
                     return this.step_page(1, cx);
                 }
                 this.with_viewer(cx, |v| {
@@ -2718,7 +2778,7 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &Presentation, window, cx| this.toggle_present(window, cx)))
-            .on_action(cx.listener(|this, a: &OpenRecent, window, cx| this.open_recent(a.index, window, cx)))
+            .on_action(cx.listener(|this, a: &OpenRecent, _, cx| this.open_recent(a.index, cx)))
             .on_action(cx.listener(|this, _: &SaveCopy, window, cx| this.save_copy(window, cx)))
             .on_action(cx.listener(|this, _: &CopyPageImage, _, cx| this.copy_page_image(cx)))
             .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
@@ -2741,27 +2801,29 @@ impl Render for FolioApp {
                 if this.markup_dismiss(window, cx) {
                 } else if this.ai.model_menu.take().is_some() {
                     this.model_menu_dismissed(window, cx);
-                } else if this.text.menu.take().is_some() || this.view_menu.take().is_some() || this.file_menu.take().is_some() {
+                } else if this.strip.menu.take().is_some() || this.doc.text.menu.take().is_some() || this.view_menu.take().is_some() || this.file_menu.take().is_some() {
                 } else if this.presenting() {
                     this.toggle_present(window, cx);
                 } else if this.ai.settings.is_some() {
                     this.close_settings(window, cx);
+                } else if this.doc.unlock.is_some() {
+                    this.close_tab(this.doc.id, cx);
                 } else if this.goto.take().is_some() {
                     this.focus.focus(window, cx);
-                } else if this.find.as_ref().is_some_and(|f| f.closing.is_none()) {
+                } else if this.doc.find.as_ref().is_some_and(|f| f.closing.is_none()) {
                     this.close_find(window, cx);
-                } else if this.ai.panel.history.is_some() && this.ai.panel.open {
+                } else if this.doc.ask.history.is_some() && this.doc.ask.open {
                     this.close_history(window, cx);
-                } else if this.ai.running() {
+                } else if this.doc.ask.running() {
                     this.ask_stop(cx);
-                } else if this.ai.panel.open && (!this.focus.contains_focused(window, cx) || this.text.sel.is_none()) {
+                } else if this.doc.ask.open && (!this.focus.contains_focused(window, cx) || this.doc.text.sel.is_none()) {
                     this.close_ask(window, cx);
                 } else if !this.focus.contains_focused(window, cx) {
                     // A toolbar control has the keyboard (Tab): back to the pages
                     this.focus.focus(window, cx);
                 } else {
-                    this.text.sel = None;
-                    this.ai.settled = None;
+                    this.doc.text.sel = None;
+                    this.doc.ask.settled = None;
                 }
                 cx.notify();
             }))
@@ -2769,7 +2831,7 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, window, cx| {
-                if this.find.as_ref().is_some_and(|f| f.query.is_some()) {
+                if this.doc.find.as_ref().is_some_and(|f| f.query.is_some()) {
                     this.find_step(true, cx);
                 } else {
                     this.open_goto(window, cx);
@@ -2781,7 +2843,15 @@ impl Render for FolioApp {
             .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.extend_selection(folio_core::select::Step::Up, cx)))
             .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.extend_selection(folio_core::select::Step::Down, cx)))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                if this.markup.drag.is_some() || this.markup.drawing.is_some() {
+                if this.strip.drag.is_some() {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.end_tab_drag(cx);
+                    } else {
+                        this.drag_tab(f32::from(ev.position.x), cx);
+                    }
+                    return;
+                }
+                if this.doc.markup.drag.is_some() || this.doc.markup.drawing.is_some() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.markup_release(window, cx);
                     } else {
@@ -2790,7 +2860,7 @@ impl Render for FolioApp {
                     }
                     return;
                 }
-                if this.text.drag.is_some() {
+                if this.doc.text.drag.is_some() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.text_release(cx);
                     } else {
@@ -2799,7 +2869,7 @@ impl Render for FolioApp {
                     }
                     return;
                 }
-                if this.ai.panel.drag.is_some() {
+                if this.doc.ask.drag.is_some() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.end_ask_drag(cx);
                     } else {
@@ -2807,7 +2877,7 @@ impl Render for FolioApp {
                     }
                     return;
                 }
-                if this.sidebar.drag.is_some() {
+                if this.doc.sidebar.drag.is_some() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.end_panel_drag(cx);
                     } else {
@@ -2821,17 +2891,18 @@ impl Render for FolioApp {
                         cx.notify();
                         return;
                     }
-                    let y = f64::from(f32::from(ev.position.y)) - f64::from(f32::from(zpx(TOOLBAR_H)));
+                    let y = this.in_pages(ev.position).1;
                     this.drag_thumb(y, cx);
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    this.end_tab_drag(cx);
                     this.markup_release(window, cx);
                     this.text_release(cx);
                     this.end_ask_drag(cx);
-                    if this.sidebar.drag.is_some() {
+                    if this.doc.sidebar.drag.is_some() {
                         this.end_panel_drag(cx);
                     }
                     if this.thumb_drag.take().is_some() {
@@ -2845,14 +2916,16 @@ impl Render for FolioApp {
                     cx.notify();
                 }
             }))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.drop_hover = false;
-                let pdf = paths.paths().iter().find(|p| is_pdf(p)).or(paths.paths().first()).cloned();
-                if let Some(p) = pdf {
-                    this.open_path(p, Instant::now(), window, cx);
+                let mut pdfs: Vec<PathBuf> = paths.paths().iter().filter(|p| is_pdf(p)).cloned().collect();
+                if pdfs.is_empty() {
+                    pdfs.extend(paths.paths().first().cloned());
                 }
+                this.open_paths(pdfs, Instant::now(), cx);
             }))
             .children(toolbar)
+            .children(strip)
             .child(
                 div()
                     .flex_1()
@@ -2860,14 +2933,15 @@ impl Render for FolioApp {
                     .min_h_0()
                     .children(side)
                     // The pages' column has the keyboard focus and the reading keys (`bind_keys`)
-                    .child(div().flex_1().min_w_0().flex().flex_col().min_h_0().key_context(if self.markup.on { MARKUP_CONTEXT } else { DOC_CONTEXT }).track_focus(&self.focus).tab_index(0).child(content))
+                    .child(div().flex_1().min_w_0().flex().flex_col().min_h_0().key_context(if self.doc.markup.on { MARKUP_CONTEXT } else { DOC_CONTEXT }).track_focus(&self.focus).tab_index(0).child(content))
                     .children(ask),
             )
             .children(self.message_card(cx))
             // A file dragged over an open document: where it goes
-            .when(self.drop_hover && self.viewer.is_some(), |d| d.child(drop_overlay()))
+            .when(self.drop_hover && self.doc.viewer.is_some(), |d| d.child(drop_overlay()))
             .children(self.view_menu_el(px(f32::from(window.viewport_size().height) - 16.), cx))
             .children(self.file_menu_el(px(f32::from(window.viewport_size().height) - 16.), cx))
+            .children(self.tab_menu_el(px(f32::from(window.viewport_size().height) - 16.), cx))
             .children(self.model_menu_el(cx))
             .children(self.settings_sheet(cx))
             .children(self.sign_sheet_el(cx))
@@ -2883,20 +2957,20 @@ impl FolioApp {
     fn fit_columns(&mut self, window: &Window) {
         let point = f32::from(zpx(1.)).max(0.1);
         let win = f32::from(window.viewport_size().width) / point;
-        let side = if self.sidebar.open { self.sidebar.panel_w } else { 0. };
-        let ask = if self.ai.panel.open { self.ai.panel.w } else { 0. };
-        let (s, a) = crate::ask::fit_columns(win, side, ask, self.sidebar.first);
-        self.sidebar.squeezed = side > 0. && s == 0.;
-        self.ai.panel.squeezed = ask > 0. && a == 0.;
+        let side = if self.doc.sidebar.open { self.doc.sidebar.panel_w } else { 0. };
+        let ask = if self.doc.ask.open { self.doc.ask.w } else { 0. };
+        let (s, a) = crate::ask::fit_columns(win, side, ask, self.doc.sidebar.first);
+        self.doc.sidebar.squeezed = side > 0. && s == 0.;
+        self.doc.ask.squeezed = ask > 0. && a == 0.;
         if ask > 0. && a > 0. {
-            self.ai.panel.fit_w = a;
+            self.doc.ask.fit_w = a;
         }
         if side > 0. && s > 0. {
-            self.sidebar.fit_w = s;
+            self.doc.sidebar.fit_w = s;
         }
-        self.ai.panel.max_w = crate::ask::fit_columns(win, s, crate::ask::PANEL_MAX, false).1;
-        let room = win - crate::ask::DOC_MIN - if self.ai.panel.open { a } else { 0. };
-        self.sidebar.max_w = room.max(crate::panels::PANEL_MIN);
+        self.doc.ask.max_w = crate::ask::fit_columns(win, s, crate::ask::PANEL_MAX, false).1;
+        let room = win - crate::ask::DOC_MIN - if self.doc.ask.open { a } else { 0. };
+        self.doc.sidebar.max_w = room.max(crate::panels::PANEL_MIN);
     }
 }
 
@@ -2913,8 +2987,8 @@ impl FolioApp {
     /// Each text field's contents and the current page (dev steps: typing tests). The key field
     /// gives only its length.
     pub fn fields_line(&self, cx: &App) -> String {
-        let ask = self.ai.panel.input.as_ref().map(|(i, _)| i.read(cx).value().to_string());
-        let find = self.find.as_ref().map(|f| f.input.read(cx).value().to_string());
+        let ask = self.doc.ask.input.as_ref().map(|(i, _)| i.read(cx).value().to_string());
+        let find = self.doc.find.as_ref().map(|f| f.input.read(cx).value().to_string());
         let goto = self.goto.as_ref().map(|(i, _)| i.read(cx).value().to_string());
         let key = self.ai.settings.as_ref().map(|s| s.key_input.read(cx).value().chars().count());
         let q = |v: Option<String>| v.map_or("null".into(), |v| format!("{v:?}"));
@@ -2924,9 +2998,9 @@ impl FolioApp {
             q(find),
             q(goto),
             key.map_or("null".into(), |n| n.to_string()),
-            self.viewer.as_ref().map_or(0, |v| v.current_page() + 1),
-            self.viewer.as_ref().map_or(0., |v| v.sy),
-            self.text.sel.is_some(),
+            self.doc.viewer.as_ref().map_or(0, |v| v.current_page() + 1),
+            self.doc.viewer.as_ref().map_or(0., |v| v.sy),
+            self.doc.text.sel.is_some(),
         )
     }
 }

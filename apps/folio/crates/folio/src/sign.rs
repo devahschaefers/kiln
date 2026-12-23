@@ -126,7 +126,7 @@ fn art_view(art: Art, img: Option<Arc<RenderImage>>) -> impl IntoElement {
 
 impl FolioApp {
     pub fn on_signatures(&mut self, list: Vec<SavedSignature>, cx: &mut Context<Self>) {
-        self.markup.signatures = list.into_iter().filter_map(SigEntry::from_saved).collect();
+        self.doc.markup.signatures = list.into_iter().filter_map(SigEntry::from_saved).collect();
         cx.notify();
     }
 
@@ -134,28 +134,28 @@ impl FolioApp {
     pub fn toggle_sign_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(cx);
         self.commit_note(cx);
-        self.markup.menu = None;
-        if self.markup.sign_menu {
-            self.markup.sign_menu = false;
-        } else if self.markup.signatures.is_empty() {
+        self.doc.markup.menu = None;
+        if self.doc.markup.sign_menu {
+            self.doc.markup.sign_menu = false;
+        } else if self.doc.markup.signatures.is_empty() {
             self.new_signature(window, cx);
         } else {
-            self.markup.sign_menu = true;
+            self.doc.markup.sign_menu = true;
         }
         cx.notify();
     }
 
     /// A saved signature (or one just made) goes where the next click is
     pub fn arm_signature(&mut self, id: Option<i64>, art: Art, cx: &mut Context<Self>) {
-        self.markup.armed = Some((id, art));
-        self.markup.tool = Tool::Sign;
-        self.markup.sign_menu = false;
-        self.markup.selected = None;
+        self.doc.markup.armed = Some((id, art));
+        self.doc.markup.tool = Tool::Sign;
+        self.doc.markup.sign_menu = false;
+        self.doc.markup.selected = None;
         cx.notify();
     }
 
     pub fn new_signature(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.markup.sign_menu = false;
+        self.doc.markup.sign_menu = false;
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Your name"));
         let sub = cx.subscribe_in(&name, window, |this: &mut FolioApp, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => cx.notify(),
@@ -164,7 +164,7 @@ impl FolioApp {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        self.markup.sheet = Some(Sheet {
+        self.doc.markup.sheet = Some(Sheet {
             tab: Tab::Draw,
             strokes: Vec::new(),
             drawing: None,
@@ -180,13 +180,13 @@ impl FolioApp {
     }
 
     pub fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.markup.sheet = None;
+        self.doc.markup.sheet = None;
         self.focus.focus(window, cx);
         cx.notify();
     }
 
     fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.markup.sheet.as_mut() else { return };
+        let Some(s) = self.doc.markup.sheet.as_mut() else { return };
         s.tab = tab;
         if tab == Tab::Type {
             s.name.update(cx, |n, cx| n.focus(window, cx));
@@ -198,7 +198,7 @@ impl FolioApp {
 
     /// The sheet's Add Signature: kept in the store, and placed with the next click
     pub fn add_signature(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((kind, art)) = self.markup.sheet.as_ref().and_then(|s| s.art(cx)) else { return };
+        let Some((kind, art)) = self.doc.markup.sheet.as_ref().and_then(|s| s.art(cx)) else { return };
         let (meta, png) = art.to_saved();
         self.store.send(Cmd::AddSignature { kind: kind.into(), meta, png, w: art.w, h: art.h });
         self.close_sheet(window, cx);
@@ -225,7 +225,7 @@ impl FolioApp {
 
     /// A PNG or JPEG of a signature: its paper made clear, off the window's thread
     pub fn load_signature_image(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
-        let Some(s) = self.markup.sheet.as_mut() else { return };
+        let Some(s) = self.doc.markup.sheet.as_mut() else { return };
         s.loading = true;
         s.tab = Tab::Image;
         let job = cx.background_executor().spawn(async move {
@@ -239,7 +239,7 @@ impl FolioApp {
         cx.spawn(async move |this, cx| {
             let r = job.await;
             this.update(cx, |this, cx| {
-                if let Some(s) = this.markup.sheet.as_mut() {
+                if let Some(s) = this.doc.markup.sheet.as_mut() {
                     s.loading = false;
                     s.image = Some(r);
                     cx.notify();
@@ -255,7 +255,7 @@ impl FolioApp {
 
     /// The picker: each saved signature (a click places it; × forgets it), then New Signature…
     pub fn sign_menu_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.markup.on || !self.markup.sign_menu {
+        if !self.doc.markup.on || !self.doc.markup.sign_menu {
             return None;
         }
         let mut col = div()
@@ -272,7 +272,7 @@ impl FolioApp {
             .border_color(theme::hairline())
             .shadow(theme::popover_shadows().to_vec())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for (i, s) in self.markup.signatures.iter().enumerate() {
+        for (i, s) in self.doc.markup.signatures.iter().enumerate() {
             let (id, art) = (s.id, s.art.clone());
             col = col.child(
                 div()
@@ -305,10 +305,10 @@ impl FolioApp {
                             .child(svg().path("icons/folio/x.svg").size(zpx(10.)).text_color(theme::ink_muted()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.markup.signatures.retain(|s| s.id != id);
+                                this.doc.markup.signatures.retain(|s| s.id != id);
                                 this.store.send(Cmd::DeleteSignature { id });
-                                if this.markup.signatures.is_empty() {
-                                    this.markup.sign_menu = false;
+                                if this.doc.markup.signatures.is_empty() {
+                                    this.doc.markup.sign_menu = false;
                                 }
                                 cx.notify();
                             })),
@@ -327,7 +327,7 @@ impl FolioApp {
     }
 
     pub fn sign_sheet_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let s = self.markup.sheet.as_ref()?;
+        let s = self.doc.markup.sheet.as_ref()?;
         let tab_button = |id: &'static str, label: &'static str, icon: &'static str, tab: Tab| {
             let on = s.tab == tab;
             div()
@@ -366,7 +366,7 @@ impl FolioApp {
                 // A pad listener only sees moves inside it. Break the line on exit so
                 // returning with the button held cannot draw a chord across the pad.
                 let outside = cx.listener(|this, ev: &MouseMoveEvent, _, _| {
-                    if let Some(s) = this.markup.sheet.as_mut() {
+                    if let Some(s) = this.doc.markup.sheet.as_mut() {
                         if ev.pressed_button != Some(MouseButton::Left) {
                             s.drawing = None;
                         } else if let Some(drag) = s.drawing.as_mut() {
@@ -423,7 +423,7 @@ impl FolioApp {
                                 .child("Clear")
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(s) = this.markup.sheet.as_mut() {
+                                    if let Some(s) = this.doc.markup.sheet.as_mut() {
                                         s.strokes.clear();
                                     }
                                     cx.notify();
@@ -433,7 +433,7 @@ impl FolioApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                            if let Some(s) = this.markup.sheet.as_mut() {
+                            if let Some(s) = this.doc.markup.sheet.as_mut() {
                                 let (ox, oy) = s.pad_origin.get();
                                 s.strokes.push(vec![(f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy)]);
                                 s.drawing.get_or_insert_with(SignatureDrag::begin).outside = false;
@@ -442,7 +442,7 @@ impl FolioApp {
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                        let Some(s) = this.markup.sheet.as_mut().filter(|s| s.drawing.is_some()) else { return };
+                        let Some(s) = this.doc.markup.sheet.as_mut().filter(|s| s.drawing.is_some()) else { return };
                         if ev.pressed_button != Some(MouseButton::Left) {
                             s.drawing = None;
                             return;
@@ -453,7 +453,7 @@ impl FolioApp {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseUpEvent, _, cx| {
-                            if let Some(s) = this.markup.sheet.as_mut().filter(|s| s.drawing.is_some()) {
+                            if let Some(s) = this.doc.markup.sheet.as_mut().filter(|s| s.drawing.is_some()) {
                                 s.draw_to(ev.position);
                                 s.drawing = None;
                             }
@@ -463,7 +463,7 @@ impl FolioApp {
                     .on_mouse_up_out(
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| {
-                            if let Some(s) = this.markup.sheet.as_mut() {
+                            if let Some(s) = this.doc.markup.sheet.as_mut() {
                                 s.drawing = None;
                             }
                         }),
@@ -544,7 +544,7 @@ impl FolioApp {
                             }])
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(s) = this.markup.sheet.as_mut() {
+                            if let Some(s) = this.doc.markup.sheet.as_mut() {
                                 s.color = c;
                             }
                             cx.notify();
