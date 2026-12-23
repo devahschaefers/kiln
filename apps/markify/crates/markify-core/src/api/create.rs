@@ -227,9 +227,13 @@ mod tests {
 
         // Another name while the first is in the library: another playlist
         s.fails.set(1);
-        assert!(left.create(&s, "One", "").is_err());
+        assert!(deadline::within(Duration::ZERO, || left.create(&s, "One", "")).is_err());
         assert_eq!(left.create(&s, "Two", "").unwrap(), "p3");
-        assert_eq!(s.made.borrow()[1..], [named("One"), named("Two")]);
+        // With time left it's found at once
+        s.fails.set(1);
+        assert_eq!(left.create(&s, "Four", "").unwrap(), "p4");
+        assert_eq!(s.library.borrow().clone(), ["p4", "p3", "p2", "p1"]);
+        assert_eq!(s.made.borrow()[1..], [named("One"), named("Two"), named("Four")]);
     }
 
     #[test]
