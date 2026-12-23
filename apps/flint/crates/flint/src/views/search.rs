@@ -32,6 +32,8 @@ pub struct SearchState {
     /// 0 is "See all results"; the rows follow from 1
     pub selected: usize,
     pub loading: bool,
+    /// Where the pointer rests: a row appearing under it isn't chosen by that
+    pointer: Point<Pixels>,
     /// The results list; its children are "See all results", the
     /// "Conversations" label, then one per row
     scroll: ScrollHandle,
@@ -41,6 +43,15 @@ pub struct SearchState {
 }
 
 impl SearchState {
+    /// The pointer is over row `ix`. True if it moved there, and so chose it.
+    fn point_at(&mut self, ix: usize, at: Point<Pixels>) -> bool {
+        if std::mem::replace(&mut self.pointer, at) == at || self.selected == ix {
+            return false;
+        }
+        self.selected = ix;
+        true
+    }
+
     fn select(&mut self, ix: usize) {
         self.selected = ix;
         // The label above the first row isn't one
@@ -83,6 +94,7 @@ impl FlintApp {
             results: Rc::from([]),
             selected: 0,
             loading: false,
+            pointer: window.mouse_position(),
             scroll: ScrollHandle::new(),
             seq: 0,
             _debounce: None,
@@ -239,9 +251,8 @@ impl FlintApp {
                         .text_size(px(14.))
                         .text_color(c(if selected == 0 { INK } else { BODY }))
                         .when(selected == 0, |d| d.bg(c(HOVER_STRONG)))
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if let (true, Some(s)) = (*hovered, this.search.as_mut()) {
-                                s.selected = 0;
+                        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                            if this.search.as_mut().is_some_and(|s| s.point_at(0, ev.position)) {
                                 cx.notify();
                             }
                         }))
@@ -275,12 +286,9 @@ impl FlintApp {
                         .py(px(7.))
                         .cursor_pointer()
                         .when(current, |d| d.bg(c(HOVER_STRONG)))
-                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                            if *hovered {
-                                if let Some(s) = this.search.as_mut() {
-                                    s.selected = i + 1;
-                                    cx.notify();
-                                }
+                        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                            if this.search.as_mut().is_some_and(|s| s.point_at(i + 1, ev.position)) {
+                                cx.notify();
                             }
                         }))
                         .on_click(cx.listener(move |this, _, window, cx| this.search_open_result(i, window, cx)))
