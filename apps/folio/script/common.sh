@@ -4,7 +4,8 @@
 #   BENCH_VK=nvidia|lavapipe|system (nvidia: frame times on software Vulkan mean nothing),
 #   FOLIO_BIN (a prebuilt binary; else a release build), BENCH_SIZE (960x1040),
 #   FOLIO_STORE (default: a fresh store for each launch, never the owner's),
-#   FOLIO_SECRETS (default: a sealed file in the run's folder, never the owner's keyring)
+#   FOLIO_SECRETS (default: a sealed file in the run's folder, never the owner's keyring),
+#   BENCH_KEEP=1 (leave the run's folder, with its logs)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -27,7 +28,7 @@ cleanup() {
     sleep 0.3
     for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null || true; done
     if [[ -n $STARTED_XVFB ]]; then kill "$STARTED_XVFB" 2>/dev/null || true; fi
-    rm -rf "$WORK"
+    if [[ -n ${BENCH_KEEP:-} ]]; then say "kept $WORK"; else rm -rf "$WORK"; fi
 }
 trap cleanup EXIT
 

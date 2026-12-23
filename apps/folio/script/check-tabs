@@ -11,7 +11,9 @@
 #   6. each document has its own Ask thread, which goes on in a tab that's been left, and so
 #      does a save;
 #   7. a file replaced, or deleted, while its tab was put away: the new version, or the one
-#      that was open.
+#      that was open;
+#   8. with more tabs than fit, the one in front is scrolled into sight; the mouse drags them,
+#      and closes one that's behind.
 #
 #   FOLIO_BIN=… script/check-tabs
 source "$(dirname "$0")/common.sh"
@@ -28,14 +30,15 @@ ln -s "$D/a.pdf" "$D/link.pdf"
 rm -f "$WORK/mock.port"
 python3 -I "$HERE/mock-openai" --port-file "$WORK/mock.port" --log "$WORK/mock.jsonl" 2>>"$WORK/mock.log" &
 PIDS+=($!)
-for _ in $(seq 100); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
+for _ in $(seq 400); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
 BASE=FOLIO_OPENAI_BASE=http://127.0.0.1:$(cat "$WORK/mock.port")/v1
 KEY=sk-mock-0123456789abcdefghijklmn
 declare -A PID
+# (The first open: step is the file opened at launch)
 start() { # start <name> <steps> <file> [VAR=value…]: its own instance and store
     local name=$1 steps=$2 file=$3; shift 3
     say "run $name"
-    FOLIO_STORE=$WORK/$name.sqlite run_folio "$WORK/$name.log" FOLIO_INSTANCE_DIR="$WORK/i-$name" "$@" FOLIO_BENCH_OUT="$WORK/$name.jsonl" FOLIO_OPEN="$steps" -- "$file"
+    FOLIO_STORE=$WORK/$name.sqlite run_folio "$WORK/$name.log" FOLIO_INSTANCE_DIR="$WORK/i-$name" "$@" FOLIO_BENCH_OUT="$WORK/$name.jsonl" FOLIO_OPEN="open:$file,$steps" -- "$file"
     PID[$name]=$APP_PID
 }
 finish() {
@@ -60,7 +63,7 @@ start life "sharp,tabs,page:7,zoom:150,panel:outline!,find:polarization,findwait
 start edits "sharp,markup,liftwait,$T:First,open:$D/c.pdf,sharp,markup,liftwait,$T:Second,open:$D/e.pdf,sharp,tabs,\
 quitask,tabs,answer:dontsave,tabs,answer:cancel,tabs,quitask,tabs,answer:cancel,tab:1,undo,edits,redo,edits,close,tabs,answer:cancel,tab:3,close,tabs,\
 quitask,answer:save,savewait,wait:300,tabs,answer:dontsave" "$D/b.pdf"
-start ask "sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,ask,askq:Say it slowly #slow,askstream,open:$CORPUS/spec.pdf,sharp,askstate,tab:1,askwait,open:$CORPUS/scan.pdf,sharp,tab:1,sharp,askstate" "$CORPUS/paper.pdf" "$BASE"
+start ask "sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,ask,askq:Say it at length #long,askstream,open:$CORPUS/spec.pdf,sharp,askstate,tab:1,askwait,open:$CORPUS/scan.pdf,sharp,tab:1,sharp,askstate,quit" "$CORPUS/paper.pdf" "$BASE"
 start handoff "sharp,wait:4000,tabs,quit" "$D/x/same.pdf"
 for _ in $(seq 200); do grep -q '"open"' "$WORK/handoff.jsonl" 2>/dev/null && break; sleep 0.05; done
 env DISPLAY="$DISPLAY_NUM" FOLIO_INSTANCE_DIR="$WORK/i-handoff" FOLIO_STORE="$WORK/none.sqlite" "$BIN" "$D/y/same.pdf" "$D/x/same.pdf" "$CORPUS/spec.pdf" >"$WORK/second.log" 2>&1
@@ -69,12 +72,38 @@ finish life edits ask handoff
 when_line away tabs 1 sh -c "cp '$CORPUS/tricky-pagetree.pdf' '$D/x/.t' && mv '$D/x/.t' '$D/x/same.pdf'; rm '$D/y/same.pdf'"
 start away "sharp,page:3,open:$D/y/same.pdf,sharp,open:$CORPUS/paper.pdf,sharp,open:$CORPUS/spec.pdf,sharp,open:$CORPUS/images.pdf,sharp,tabs,wait:900,tab:1,sharp,wait:300,where,tab:2,wait:300,sharp,where,tabs,quit" "$D/x/same.pdf" TMPDIR="$WORK"
 start saving "sharp,markup,liftwait,$T:Kept,save,open:$CORPUS/spec.pdf,sharp,wait:2200,tabs,tab:1,sharp,edits,quit" "$D/c.pdf" FOLIO_SAVE_FAULT=slow
-finish away saving
+MANY=
+for i in $(seq 12); do cp "$CORPUS/tricky-pagetree.pdf" "$D/many-$i.pdf"; MANY+=",open:$D/many-$i.pdf,sharp"; done
+start many "sharp$MANY,wait:300,tabs,tab:1,wait:300,tabs,tab:prev,wait:300,tabs,tabmove:13:2,closetab,wait:300,tabs,quit" "$CORPUS/paper.pdf"
+finish away saving many
 
 # The keys as pressed, then the memory and the speed of it, alone
 start keys "sharp,open:$CORPUS/spec.pdf,sharp,open:$CORPUS/scan.pdf,sharp,xkey:ctrl+Tab,tabs,xkey:ctrl+shift+Tab,tabs,xkey:ctrl+shift+bracketleft,tabs,xkey:ctrl+shift+bracketright,tabs,xkey:ctrl+2,tabs,xkey:ctrl+1,xkey:ctrl+f,xkey:ctrl+Tab,tabs,xkey:ctrl+w,tabs,xkey:ctrl+w,tabs,xkey:ctrl+w,wait:3000,tabs,quit" "$CORPUS/paper.pdf"
 focus_window "${PID[keys]}"
 finish keys
+
+# The same with a mouse: the first tab dragged past the third, then a close button, then a middle click
+start mouse "sharp,open:$CORPUS/spec.pdf,sharp,open:$D/c.pdf,sharp,open:$D/e.pdf,sharp,wait:500,tabs,wait:3500,tabs,wait:2500,tabs,wait:2000,tabs,quit" "$CORPUS/paper.pdf"
+mouse() { DISPLAY="$DISPLAY_NUM" xdotool "$@"; }
+until_tabs() { # until_tabs <n>: until the run has printed its n-th tabs line
+    for _ in $(seq 600); do [[ $(grep -c '"kind":"tabs"' "$WORK/mouse.jsonl" 2>/dev/null) -ge $1 ]] && return; sleep 0.05; done
+}
+focus_window "${PID[mouse]}"
+WIN=$(DISPLAY=$DISPLAY_NUM xdotool search --onlyvisible --pid "${PID[mouse]}" | head -1)
+tab_at() { # tab_at <tabs along> <px from there>: its place in the window
+    grep '"kind":"tabs"' "$WORK/mouse.jsonl" | tail -1 | python3 -I -c 'import json,sys; x,y,w=json.loads(sys.stdin.readline())["strip_at"]; k=float(sys.argv[3]); print(round((x+w*float(sys.argv[1])+float(sys.argv[2]))*k), round(y*k))' "$1" "$2" "$SCALE"
+}
+go() { mouse mousemove --window "$WIN" $(tab_at "$@"); sleep 0.06; }
+until_tabs 1
+go 0 40; mouse mousedown 1; sleep 0.1
+for x in 0.1 0.4 0.8 1.2 1.6 2 2.2; do go "$x" 40; done
+sleep 0.4; DISPLAY="$DISPLAY_NUM" import -window "$WIN" "$WORK/dragging.png" 2>/dev/null || true
+mouse mouseup 1
+until_tabs 2
+go 1 40; go 2 -16; sleep 0.1; mouse click 1
+until_tabs 3
+go 0 40; mouse click 2
+finish mouse
 start cost "sharp,zoom:300,sharp,at:0.5,sharp,open:$CORPUS/scan.pdf,sharp,at:0.4,sharp,zoom:250,sharp,open:$CORPUS/images.pdf,sharp,at:0.3,sharp,open:$CORPUS/huge.pdf,sharp,at:0.5,sharp,open:$CORPUS/spec.pdf,sharp,at:0.2,sharp,open:$CORPUS/map.pdf,sharp,tabs,\
 tabtime:5,tabtime:4,tabtime:5,tabtime:4,tabtime:1,tabtime:2,wait:500,tabs,quit" "$CORPUS/paper.pdf"
 focus_window "${PID[cost]}"
@@ -131,9 +160,9 @@ h = get("handoff", "tabs")
 check([(x["name"], x["folder"]) for x in h.get("tabs", [])] == [("same", "x"), ("same", "y"), ("spec", None)] and front("handoff", 0) == "same",
       f"a second launch's files are tabs beside the first, told apart by folder ({[(x['name'], x['folder'], x['front']) for x in h.get('tabs', [])]})")
 # 6
-q = [get("ask", "ask", i) for i in range(3)]
-check(q[0].get("turns") == 0, f"another tab has its own thread ({q[0].get('turns')} turns)")
-check(q[1].get("state") == "done" and q[1].get("turns") == 1 and q[2].get("turns") == 1, f"an answer goes on coming in a tab that was left, and stays ({q[1].get('state')})")
+q = [get("ask", "ask", i) for i in range(4)]
+check(q[0].get("state") == "streaming" and q[1].get("turns") == 0, f"another tab has its own thread ({q[1].get('turns')} turns)")
+check(q[2].get("state") == "done" and q[2].get("answer_chars", 0) > q[0].get("answer_chars", 0) and q[3].get("turns") == 1, f"an answer goes on coming in a tab that was left, and stays ({q[0].get('answer_chars')} characters, then {q[3].get('answer_chars')})")
 v = get("saving", "tabs").get("tabs", [{}])
 check(v[0].get("edited") is False and get("saving", "edits").get("dirty") is False, "a save finishes in a tab that was left")
 # 7
@@ -151,6 +180,12 @@ check(k[4] == "scan", "Ctrl+2 is still Page by Page")
 check(k[5] == "paper", f"and the keys work from the find bar ({k[5]})")
 check(names("keys", 6) == ["spec", "scan"] and names("keys", 7) == ["scan"], f"Ctrl+W closes the tab ({names('keys', 6)}, {names('keys', 7)})")
 check(not get("keys", "tabs", 8), "and the window with the last one")
+m = [names("mouse", i) for i in range(4)]
+check(m[0] == ["paper", "spec", "c", "e"] and m[1] == ["spec", "c", "paper", "e"] and front("mouse", 1) == "paper", f"a tab dragged past two others stays there ({m[1]})")
+check(m[2] == ["spec", "paper", "e"], f"its close button closes one that's behind ({m[2]})")
+check(m[3] == ["paper", "e"], f"and so does a middle click ({m[3]})")
+n = [get("many", "tabs", i) for i in range(4)]
+check([x.get("count") for x in n] == [13, 13, 13, 12] and all(x.get("in_sight") for x in n), f"with too many for the strip, the one in front is always in sight ({[x.get('in_sight') for x in n]})")
 # 3
 for i in (0, 1):
     c = get("cost", "tabs", i)

@@ -1500,9 +1500,9 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
   the Ask chats about it, which hold what was asked and answered. A file with only an owner's
   password opens for everyone, so it's treated as any other.
 - **Saving keeps the protection or refuses.** An update (pdfium's incremental save) keeps the
-  file's own encryption, whichever password opened it. A damaged file has to be written whole;
-  pdfium then keeps the encryption if the reader's password opened it, but with the owner's
-  password it would write a file its reader can't open, so that's refused. After every save the
+  file's own encryption, whichever password opened it. A damaged file has to be written whole,
+  and keeps it too, except one with no `/ID`: pdfium would make one up and new keys from the one
+  password it was given, so the other would stop working. That's refused. After every save the
   copy is opened and its security handler, permissions and whether it asks are compared with the
   original's; any difference and nothing is saved.
 - **Ask sends nearby pages' text, not the file**: OpenAI couldn't open it, and the password isn't
