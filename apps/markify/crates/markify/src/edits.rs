@@ -3,7 +3,8 @@
 //! playlists and taken out of them. Each change shows at once (the heart,
 //! Liked Songs and its count, a playlist's rows and count), then goes to
 //! the source off the main thread. A toast says it's done once the source
-//! took it; one that fails is put back and says why.
+//! took it; one that fails is put back and says why. (Making, naming,
+//! ordering and deleting playlists is `playlist_edits.rs`.)
 
 use crate::app::*;
 use crate::interact::*;
@@ -13,7 +14,7 @@ use markify_core::{Playlist, Track, LIKED_SONGS};
 use std::rc::Rc;
 
 /// "“Song”" for one song, "3 songs" for more
-fn songs(tracks: &[Track]) -> String {
+pub(crate) fn songs(tracks: &[Track]) -> String {
     match tracks {
         [one] => format!("“{}”", one.name),
         many => format!("{} songs", many.len()),
@@ -32,15 +33,19 @@ pub(crate) fn done_note(what: Change, tracks: &[Track], playlist: &str) -> Strin
     }
 }
 
-/// The toast when it didn't, with why
-pub(crate) fn failed_note(what: Change, tracks: &[Track], playlist: &str, why: &str) -> String {
-    let what = match what {
+/// What didn't happen
+pub(crate) fn failed(what: Change, tracks: &[Track], playlist: &str) -> String {
+    match what {
         Change::Like => format!("Couldn't save {} to {playlist}", songs(tracks)),
         Change::Unlike => format!("Couldn't remove {} from {playlist}", songs(tracks)),
         Change::Add => format!("Couldn't add {} to {playlist}", songs(tracks)),
         Change::Remove => format!("Couldn't remove {} from {playlist}", songs(tracks)),
-    };
-    format!("{what}: {why}")
+    }
+}
+
+/// The toast when it didn't, with why
+pub(crate) fn failed_note(what: Change, tracks: &[Track], playlist: &str, why: &str) -> String {
+    format!("{}: {why}", failed(what, tracks, playlist))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +69,7 @@ impl MarkifyApp {
 
     /// Changes to the library only come from the owner: a development run
     /// (steps or a screenshot) changes the fixture's, never a real account's
-    fn writes_allowed(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn writes_allowed(&mut self, cx: &mut Context<Self>) -> bool {
         let dev = crate::dev::open_request().is_some() || crate::dev::shot_requested();
         if dev && !crate::session::fixture_requested() {
             log::warn!("[write] refused: a development run changes the library only with MARKIFY_FIXTURE=1");
@@ -188,25 +193,26 @@ impl MarkifyApp {
         }
         self.show_added(&playlist.uri, &tracks, true);
         cx.notify();
-        let source = self.source.clone();
         let (uri, sent) = (playlist.uri.clone(), tracks.clone());
-        let task = cx.background_executor().spawn(async move { source.add_to_playlist(&uri, &sent) });
-        self.push_task(cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => this.show_toast(done_note(Change::Add, &tracks, &playlist.name), false, cx),
-                    Err(e) => {
-                        log::warn!("add to {}: {e:#}", playlist.uri);
-                        this.show_added(&playlist.uri, &tracks, false);
-                        let why = crate::session::Problem::classify(&e).in_sentence();
-                        this.show_toast(failed_note(Change::Add, &tracks, &playlist.name, &why), false, cx);
-                    }
+        self.write_playlist(
+            &playlist.uri.clone(),
+            move |s| s.add_to_playlist(&uri, &sent),
+            move |this, answer, cx| match answer {
+                Ok(()) => this.show_toast(done_note(Change::Add, &tracks, &playlist.name), false, cx),
+                Err(e) => {
+                    this.show_added(&playlist.uri, &tracks, false);
+                    this.write_refused(failed(Change::Add, &tracks, &playlist.name), &e, true, cx);
                 }
-                cx.notify();
-            })
-            .ok();
-        }));
+            },
+            cx,
+        );
+    }
+
+    /// Songs dropped on a sidebar playlist
+    pub fn drop_on_playlist(&mut self, uri: &str, tracks: Vec<Track>, cx: &mut Context<Self>) {
+        if let Some(p) = self.library.playlists.iter().find(|p| p.uri == uri && p.editable).cloned() {
+            self.add_to_playlist(p, tracks, cx);
+        }
     }
 
     /// The count in the library (and the page, when it's on screen) once
@@ -267,7 +273,9 @@ impl MarkifyApp {
         }
         let left = after.tracks.len();
         after.track_count = left as u32;
-        self.page = Page::Playlist(Rc::new(after));
+        self.send_move(cx);
+        let after = Rc::new(after);
+        self.page = Page::Playlist(after.clone());
         // The keyboard stays where the first row was
         self.sel.clear();
         self.sel.cursor = rows.iter().min().map(|&i| i.min(left.saturating_sub(1))).filter(|_| left > 0);
@@ -276,34 +284,32 @@ impl MarkifyApp {
             p.track_count = p.track_count.saturating_sub(n);
         }
         cx.notify();
-        let source = self.source.clone();
         let uri = playlist.uri.clone();
-        let task = cx.background_executor().spawn(async move { source.remove_from_playlist(&uri, &picked) });
-        self.push_task(cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => this.show_toast(done_note(Change::Remove, &tracks, &playlist.name), false, cx),
-                    Err(e) => {
-                        log::warn!("remove from {}: {e:#}", playlist.uri);
-                        if let Some(p) = this.library.playlists.iter_mut().find(|p| p.uri == playlist.uri) {
-                            p.track_count += n;
-                        }
-                        // The rows come back as they were, if the page is still the same one
-                        if let Page::Playlist(p) = &this.page {
-                            if p.uri == playlist.uri {
-                                this.page = Page::Playlist(playlist.clone());
-                                this.sel.clear();
-                            }
-                        }
-                        let why = crate::session::Problem::classify(&e).in_sentence();
-                        this.show_toast(failed_note(Change::Remove, &tracks, &playlist.name, &why), false, cx);
+        self.write_playlist(
+            &playlist.uri.clone(),
+            move |s| s.remove_from_playlist(&uri, &picked),
+            move |this, answer, cx| match answer {
+                Ok(()) => this.show_toast(done_note(Change::Remove, &tracks, &playlist.name), false, cx),
+                Err(e) => {
+                    if let Some(p) = this.library.playlists.iter_mut().find(|p| p.uri == playlist.uri) {
+                        p.track_count += n;
                     }
+                    // The rows come back as they were, if nothing else on
+                    // the page changed since
+                    let mut restored = true;
+                    if let Page::Playlist(p) = &this.page {
+                        if Rc::ptr_eq(p, &after) {
+                            this.page = Page::Playlist(playlist.clone());
+                            this.sel.clear();
+                        } else {
+                            restored = p.uri != playlist.uri;
+                        }
+                    }
+                    this.write_refused(failed(Change::Remove, &tracks, &playlist.name), &e, restored, cx);
                 }
-                cx.notify();
-            })
-            .ok();
-        }));
+            },
+            cx,
+        );
     }
 
     /// The page's picked rows and cursor, by URI (rows move under them)
@@ -324,7 +330,7 @@ impl MarkifyApp {
 
     /// The menu entries that change the library for `tracks`: Liked Songs
     /// (save, or remove when every one is liked already), "Add to
-    /// playlist" with the owner's playlists, and "Remove from this
+    /// playlist" with a new one or the owner's, and "Remove from this
     /// playlist" for `rows` of the playlist on screen. `like_key` shows ⌘S
     /// beside the Liked Songs entry (the playing song's menus).
     pub fn save_entries(&self, tracks: &[Track], rows: Option<Vec<usize>>, like_key: bool) -> Vec<MenuEntry> {
@@ -344,17 +350,17 @@ impl MarkifyApp {
                 MenuEntry::Item("Save to Liked Songs".into(), key, Rc::new(move |this, _, cx| this.set_liked(liked.clone(), true, cx)))
             });
         }
+        let made_of = tracks.clone();
+        let mut list = vec![MenuEntry::Item("New playlist".into(), None, Rc::new(move |this, w, cx| this.new_playlist_dialog(made_of.clone(), w, cx)))];
         let targets = self.playlist_targets();
         if !targets.is_empty() {
-            let list = targets
-                .into_iter()
-                .map(|p| {
-                    let songs = tracks.clone();
-                    MenuEntry::Item(p.name.clone(), None, Rc::new(move |this, _, cx| this.add_to_playlist(p.clone(), songs.clone(), cx)))
-                })
-                .collect();
-            entries.push(MenuEntry::Submenu("Add to playlist".into(), list));
+            list.push(MenuEntry::Separator);
         }
+        list.extend(targets.into_iter().map(|p| {
+            let songs = tracks.clone();
+            MenuEntry::Item(p.name.clone(), None, Rc::new(move |this, _, cx| this.add_to_playlist(p.clone(), songs.clone(), cx)))
+        }));
+        entries.push(MenuEntry::Submenu("Add to playlist".into(), list));
         if let (Some(rows), Some(on)) = (rows, self.editable_page()) {
             entries.push(MenuEntry::Item(
                 "Remove from this playlist".into(),

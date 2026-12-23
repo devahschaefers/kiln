@@ -22,7 +22,14 @@
 //!   (the picked rows, else row 0, to the owner's i-th playlist),
 //!   `removerow:<n>` (row n out of the playlist on screen), `submenu` (the
 //!   open menu's "Add to playlist"), `fail-writes` (every later write fails
-//!   as if offline; fixture runs), `recents:seed` (both search pages' Recent
+//!   as if offline; fixture runs), `slow-writes:<ms>` (every later write
+//!   takes that long; fixture runs), `moverow:<n>x<delta>` (row n, or the
+//!   selection it's in, moved as ⌥↑↓ do), `newplaylist[:<name>]` (the
+//!   dialog; made at once with a name), `editplaylist:<i>` /
+//!   `deleteplaylist:<i>` (their dialogs for a sidebar playlist),
+//!   `cover:<file>` (that picture into the open dialog), `accept` (the
+//!   dialog's ↩), `folder:<name>[/<name>]` (a playlist folder opened or
+//!   shut), `recents:seed` (both search pages' Recent
 //!   filled from the library), `pointer:<x>/<y>` (the mouse rests there, in
 //!   points, for hover), `wait:<ms>`, `scrollbench[:<pt per frame>]`
 //!   (scroll the page down and back, timing each frame: see
@@ -155,7 +162,7 @@ impl DevApp for MarkifyApp {
                     [] => String::new(),
                 };
                 let count = tracks.len();
-                self.dev_drag = Some(cx.new(|_| crate::views::overlays::DragPreview { label: label.into(), covers, count }));
+                self.dev_drag = Some(cx.new(|_| crate::views::overlays::DragPreview { label: label.into(), covers, count, grabbed: None }));
             }
             // A sidebar playlist's drag ghost (drawn in place), and dropping
             // it on the queue panel or onto the queue's first row
@@ -351,6 +358,34 @@ impl DevApp for MarkifyApp {
                         menu.open(i);
                     }
                 }
+                cx.notify();
+            }
+            "slow-writes" => markify_core::fixture::WRITE_MS.store(n as u64, std::sync::atomic::Ordering::Relaxed),
+            // moverow:<n>x<delta>: row n picked (or the selection kept) and moved, as ⌥↑↓ do
+            "moverow" => {
+                if let Some((row, delta)) = arg.split_once('x') {
+                    let (row, delta) = (row.parse().unwrap_or(0), delta.parse().unwrap_or(0));
+                    if !self.sel.contains(row) {
+                        self.sel.single(row);
+                    }
+                    self.step_rows(delta, cx);
+                }
+            }
+            "newplaylist" if arg.is_empty() => self.new_playlist_dialog(Vec::new(), window, cx),
+            "newplaylist" => self.create_playlist(arg.to_string(), String::new(), Vec::new(), cx),
+            "editplaylist" | "deleteplaylist" => {
+                if let Some(uri) = self.library.playlists.get(n).map(|p| p.uri.clone()) {
+                    if name == "editplaylist" {
+                        self.edit_playlist_dialog(&uri, window, cx);
+                    } else {
+                        self.delete_playlist_dialog(&uri, window, cx);
+                    }
+                }
+            }
+            "cover" => self.read_cover(arg.into(), cx),
+            "accept" => self.accept_playlist_dialog(window, cx),
+            "folder" => {
+                self.folders.toggle(&arg.split('/').map(String::from).collect::<Vec<_>>());
                 cx.notify();
             }
             "fail-writes" => markify_core::fixture::FAIL_WRITES.store(true, std::sync::atomic::Ordering::Relaxed),

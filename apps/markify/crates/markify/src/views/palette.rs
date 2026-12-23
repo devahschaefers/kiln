@@ -281,6 +281,18 @@ impl MarkifyApp {
             out.push(cmd("icons/list-start.svg", "Play selected songs next", Some("⌥↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))));
             out.push(cmd("icons/list-end.svg", "Add selected songs to queue", Some("⇧↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))));
         }
+        if self.signed_out().is_none() {
+            out.push(cmd("icons/plus.svg", "New playlist", Some("⌘N"), Rc::new(|this, w, cx| this.new_playlist_dialog(Vec::new(), w, cx))));
+        }
+        // The page's playlist, when the owner made it
+        if let Page::Playlist(p) = &self.page {
+            for entry in self.manage_entries(&p.uri) {
+                if let MenuEntry::Item(verb, hint, run) = entry {
+                    let icon = if verb.starts_with("Delete") { "icons/x.svg" } else { "icons/ellipsis.svg" };
+                    out.push(cmd(icon, &format!("{verb}: {}", p.name), hint, run));
+                }
+            }
+        }
         let muted = self.now.volume <= 0.001;
         out.push(cmd(
             if muted { "icons/volume-2.svg" } else { "icons/volume-x.svg" },

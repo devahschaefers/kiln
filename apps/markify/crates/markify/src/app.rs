@@ -200,6 +200,14 @@ pub struct MarkifyApp {
     /// A drag of songs has hovered the bar's queue button since then (the
     /// panel springs open after `SPRING`)
     pub queue_spring: Option<std::time::Instant>,
+    /// Songs being dragged, for the sidebar and a playlist's own rows
+    pub song_drag: Option<crate::song_drag::SongDrag>,
+    /// Which playlist folders are open
+    pub folders: crate::folders::OpenFolders,
+    /// The changes to playlists on their way
+    pub writes: crate::playlist_edits::Writes,
+    /// "New playlist", "Edit details" or "Delete" over the window
+    pub playlist_dialog: Option<crate::views::playlist_dialog::PlaylistDialog>,
     /// The local library mirror and its background sync (live runs)
     pub mirror: Option<crate::mirror::Mirror>,
     pub sync: Option<SyncRun>,
@@ -404,6 +412,10 @@ impl MarkifyApp {
             artist_more: false,
             page_stale: None,
             queue_spring: None,
+            song_drag: None,
+            folders: crate::folders::OpenFolders::load(crate::folders::store_path()),
+            writes: Default::default(),
+            playlist_dialog: None,
             mirror,
             sync: None,
             sync_status: None,
@@ -615,6 +627,7 @@ impl MarkifyApp {
         self.library.seq += 1;
         self.library.retry_at = None;
         let seq = self.library.seq;
+        let writes = self.writes.finished();
         let source = self.source.clone();
         let mirror = self.mirror.as_ref().map(|m| m.source.clone());
         let task = cx.background_executor().spawn(async move {
@@ -648,7 +661,11 @@ impl MarkifyApp {
                     }
                     Err(e) => Some(Problem::classify(&e)),
                 };
+                // Read before a change to a playlist was through: not over
+                // what shows it
+                let outdated = this.writes.busy() || this.writes.finished() != writes;
                 match playlists {
+                    Ok(_) if outdated => {}
                     Ok(p) => lib.playlists = p,
                     Err(e) => errors.push(("playlists", e)),
                 }
@@ -709,6 +726,9 @@ impl MarkifyApp {
                 }
                 lib.loaded = true;
                 let retry = lib.problem.as_ref().and_then(Problem::retry_in);
+                if outdated {
+                    this.reread(cx);
+                }
                 if more_liked {
                     this.load_more_liked(seq, cx);
                 }
@@ -830,6 +850,8 @@ impl MarkifyApp {
     }
 
     fn open_route(&mut self, cx: &mut Context<Self>) {
+        // Songs moved with ⌥↑↓ a moment ago: sent before the page goes
+        self.send_move(cx);
         self.sel.clear();
         self.artist_more = false;
         self.page_stale = None;
@@ -886,6 +908,12 @@ impl MarkifyApp {
         let load: Option<Task<anyhow::Result<Loaded>>> = match self.route.clone() {
             Route::Home | Route::Search | Route::LibrarySearch | Route::Library(_) | Route::Setup => None,
             Route::Album(uri) => Some(cx.background_executor().spawn(async move { source.album(&uri).map(Loaded::Album) })),
+            // One Spotify hasn't named yet: what's shown of it is all there is
+            Route::Playlist(uri) if crate::playlist_edits::being_made(&uri) => {
+                self.page = self.library.playlists.iter().find(|p| p.uri == uri).map_or(Page::Static, |p| Page::Playlist(Rc::new(p.clone())));
+                cx.notify();
+                return;
+            }
             Route::Playlist(uri) => {
                 let mirror = self.mirror.as_ref().map(|m| m.source.clone());
                 Some(cx.background_executor().spawn(async move {
@@ -912,10 +940,22 @@ impl MarkifyApp {
             None => self.page = Page::Static,
             Some(task) => {
                 self.page = Page::Loading;
+                let playlist = match &self.route {
+                    Route::Playlist(uri) => uri.clone(),
+                    _ => String::new(),
+                };
+                let writes = self.writes.on(&playlist);
                 self._tasks.push(cx.spawn(async move |this, cx| {
                     let result = task.await;
                     this.update(cx, |this, cx| {
                         if this.page_seq != seq {
+                            return;
+                        }
+                        // Read around a change to this playlist: read it
+                        // again once that's through
+                        let now = this.writes.on(&playlist);
+                        if now.0 || now != writes {
+                            this.reread(cx);
                             return;
                         }
                         if let Ok(loaded) = &result {
@@ -1492,12 +1532,16 @@ pub enum Slider {
 
 /// A library sync running on its own thread
 pub struct SyncRun {
+    /// Changes to playlists finished before it began
+    writes: u64,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// How long between background syncs
 const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
+/// And after one that a change to a playlist overtook
+const SYNC_AGAIN: Duration = Duration::from_secs(2);
 
 impl MarkifyApp {
     /// Sync the mirror in the background (one at a time), show its
@@ -1511,7 +1555,7 @@ impl MarkifyApp {
             return;
         }
         let crate::mirror::SyncHandle { cancel, events, thread } = (mirror.start)();
-        self.sync = Some(SyncRun { cancel, thread: Some(thread) });
+        self.sync = Some(SyncRun { writes: self.writes.finished(), cancel, thread: Some(thread) });
         // Said at once; the first page can take a moment
         self.sync_status = Some("Syncing your library".into());
         let task = cx.spawn(async move |this, cx| loop {
@@ -1553,13 +1597,18 @@ impl MarkifyApp {
     }
 
     fn sync_done(&mut self, result: Result<markify_library::SyncReport, String>, cx: &mut Context<Self>) {
+        let mut outdated = false;
         if let Some(mut run) = self.sync.take() {
             if let Some(t) = run.thread.take() {
                 let _ = t.join();
             }
+            outdated = run.writes != self.writes.finished();
         }
         self.sync_status = None;
         match result {
+            // It may have read a playlist before it was changed and stored
+            // that: sync again before showing it
+            Ok(_) if outdated => log::info!("library sync: playlists changed meanwhile; syncing again"),
             Ok(_) => {
                 if let Some(m) = &self.mirror {
                     m.source.mark_synced();
@@ -1580,7 +1629,7 @@ impl MarkifyApp {
         }
         cx.notify();
         let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SYNC_EVERY).await;
+            cx.background_executor().timer(if outdated { SYNC_AGAIN } else { SYNC_EVERY }).await;
             this.update(cx, |this, cx| this.start_sync(cx)).ok();
         });
         self.push_task(task);

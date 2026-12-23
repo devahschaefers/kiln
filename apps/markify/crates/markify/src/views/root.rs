@@ -3,6 +3,7 @@
 //! the window (there's no title bar), as in Flint.
 
 use crate::app::*;
+use crate::folders::ListRow;
 use crate::interact::*;
 use crate::links::Linked;
 use crate::views::overlays::DragPreview;
@@ -243,6 +244,7 @@ impl Render for MarkifyApp {
         };
         let menu = self.render_context_menu(cx);
         let palette = self.render_palette(cx);
+        let playlist_dialog = self.render_playlist_dialog(window, cx);
         // (Not over a dimmed page, under the queue's drawer)
         let nav = if self.lyrics_open || np_open || (self.queue_open && frame.queue_over) { None } else { self.render_page_nav(cx) };
         let now_playing = self.render_now_playing(window, cx);
@@ -260,6 +262,12 @@ impl Render for MarkifyApp {
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_slide(cx)))
                 .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_slide(cx)))
             })
+            // Songs dragged anywhere in the window (song_drag.rs)
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedTracks>, _, cx| {
+                let from = ev.drag(cx).1.clone();
+                this.songs_dragged(ev.event.position, from.as_ref(), cx)
+            }))
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedQueueItem>, _, cx| this.songs_dragged(ev.event.position, None, cx)))
             // The window's ground and text (RootLook in hearth's theme.rs)
             .map(|d| kiln_ui::shell::root_frame(d, cx))
             // The cover's wash: a light across the top of the whole window,
@@ -296,6 +304,7 @@ impl Render for MarkifyApp {
             })
             .children(menu)
             .children(palette)
+            .children(playlist_dialog)
             .children(crate::frame_stats::probe())
     }
 }
@@ -314,8 +323,13 @@ fn reveal(row: usize) -> Reveal {
 }
 
 /// A sidebar row and the gap after it (`sidebar_playlist`, `liked_row`)
-const SIDEBAR_PITCH: f32 = 38.;
-const SIDEBAR_GAP: f32 = 2.;
+pub const SIDEBAR_PITCH: f32 = 38.;
+pub const SIDEBAR_GAP: f32 = 2.;
+/// A sidebar row's own padding, and how much further in each folder's
+/// inside sits (down to a depth where names still have room)
+const SIDEBAR_PAD: f32 = 6.;
+const SIDEBAR_INDENT: f32 = 14.;
+const SIDEBAR_DEEPEST: usize = 4;
 
 /// How far past the view rows are still built, in points. Every frame
 /// builds its rows afresh, so this only has to cover small slips (a new
@@ -562,6 +576,7 @@ impl MarkifyApp {
             let dragged = DraggedCollection::new(self, Route::Playlist(LIKED_SONGS.into()), "Liked Songs".into(), &liked_art);
             playlists.push(
                 liked_row(active, playing, cover)
+                    .when(self.song_drag.is_some() && cx.has_active_drag(), |d| d.opacity(0.35))
                     .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Playlist(LIKED_SONGS.into()), cx)))
                     .on_mouse_down(
@@ -582,8 +597,11 @@ impl MarkifyApp {
             let h = rows_height(SIDEBAR_PITCH - SIDEBAR_GAP, run, zoom, scale) + rows_height(SIDEBAR_GAP, run - 1, zoom, scale);
             div().flex_none().h(gpui_kit::px(h)).into_any_element()
         };
-        let total = self.library.playlists.len();
-        // Playlist `i` is the list's row `i + 1`, after Liked Songs (child 0)
+        let list = self.sidebar_list();
+        let total = list.len();
+        // While songs are dragged, the playlists that can't take them recede
+        let recede = self.song_drag.is_some() && cx.has_active_drag();
+        // Row `i` of the playlists is the list's `i + 1`, after Liked Songs (child 0)
         let runs = RowRuns::new(total, |i| rows.contains(&(i + 1)));
         let row_child: Vec<usize> = std::iter::once(0).chain((0..total).filter_map(|i| runs.piece_of(i)).map(|piece| 1 + piece)).collect();
         for run in runs.runs() {
@@ -594,14 +612,38 @@ impl MarkifyApp {
                 }
                 Run::Row(i) => i,
             };
-            let p = &self.library.playlists[i];
-            let (uri, name, art) = (p.uri.clone(), p.name.clone(), p.art.clone());
+            let (index, depth) = match &list[i] {
+                ListRow::Playlist { index, depth } => (*index, *depth),
+                ListRow::Folder { path, open, holds } => {
+                    // Shut, it stands for the playing playlist inside it
+                    let playing = !open && self.library.playlists[holds.clone()].iter().any(|p| Some(&p.uri) == playing_ctx.as_ref());
+                    let name = path.last().cloned().unwrap_or_default();
+                    let path = path.clone();
+                    playlists.push(
+                        sidebar_folder(("sidebar-folder", i), name, *open, playing)
+                            .pl(px(SIDEBAR_PAD + SIDEBAR_INDENT * list[i].depth().min(SIDEBAR_DEEPEST) as f32))
+                            .drag_over::<DraggedTracks>(|s, _, _, _| s.bg(veil(HOVER)))
+                            .drag_over::<DraggedQueueItem>(|s, _, _, _| s.bg(veil(HOVER)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.folders.toggle(&path);
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
+                    continue;
+                }
+            };
+            let p = &self.library.playlists[index];
+            let (uri, name, art, takes_songs) = (p.uri.clone(), p.name.clone(), p.art.clone(), p.editable);
             let (image, color) = self.cover(&art, 26., cx);
             let active = route == Route::Playlist(uri.clone());
             let playing = playing_ctx.as_deref() == Some(uri.as_str());
             let dragged = DraggedCollection::new(self, Route::Playlist(uri.clone()), name.clone(), &art);
             playlists.push(
-                sidebar_playlist(("sidebar-playlist", i), image, color, name, active, playing)
+                sidebar_playlist(("sidebar-playlist", index), image, color, name, active, playing)
+                    .pl(px(SIDEBAR_PAD + SIDEBAR_INDENT * depth.min(SIDEBAR_DEEPEST) as f32))
+                    .when(recede && !takes_songs, |d| d.opacity(0.35))
+                    .when(takes_songs, |d| self.takes_songs(d, uri.clone(), cx))
                     .on_drag(dragged, |d: &DraggedCollection, _, _, cx| cx.new(|_| d.preview()))
                     .on_mouse_down(MouseButton::Right, {
                         let route = Route::Playlist(uri.clone());
@@ -640,7 +682,17 @@ impl MarkifyApp {
                 };
                 this.navigate(Route::Library(tab), cx)
             })))
-            .child(div().px(px(6.)).child(section_label("Playlists")))
+            .child(
+                div().px(px(6.)).child(
+                    section_label("Playlists").justify_between().when(self.signed_out().is_none(), |d| {
+                        d.child(
+                            glyph_button("new-playlist", "icons/plus.svg", 26., 15.)
+                                .tooltip(tip("New playlist  ⌘N"))
+                                .on_click(cx.listener(|this, _, window, cx| this.new_playlist_dialog(Vec::new(), window, cx))),
+                        )
+                    }),
+                ),
+            )
             .child(
                 div()
                     .flex_1()
@@ -710,10 +762,37 @@ impl MarkifyApp {
             .into_any_element()
     }
 
+    /// The sidebar's rows after Liked Songs: the playlists, in their folders
+    pub fn sidebar_list(&self) -> Vec<ListRow> {
+        crate::folders::rows(&self.library.playlists, |f| self.folders.is_open(f))
+    }
+
+    /// A sidebar playlist the owner can edit: songs dropped on it are added
+    /// (not onto the playlist they were dragged from)
+    fn takes_songs(&self, row: Stateful<Div>, uri: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let lit = |s: StyleRefinement| s.bg(ca(ACCENT, 0.32)).shadow(vec![BoxShadow {
+            color: c(ACCENT).into(),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.5),
+            inset: true,
+        }]);
+        let from = uri.clone();
+        let queued = uri.clone();
+        row.can_drop(move |dragged, _, _| match dragged.downcast_ref::<DraggedTracks>() {
+            Some(d) => d.1.as_ref().is_none_or(|f| f.on.uri != from),
+            None => dragged.is::<DraggedQueueItem>(),
+        })
+        .drag_over::<DraggedTracks>(move |s, _, _, _| lit(s))
+        .drag_over::<DraggedQueueItem>(move |s, _, _, _| lit(s))
+        .on_drop(cx.listener(move |this, d: &DraggedTracks, _, cx| this.drop_on_playlist(&uri, d.to_add(), cx)))
+        .on_drop(cx.listener(move |this, d: &DraggedQueueItem, _, cx| this.drop_on_playlist(&queued, vec![d.1.clone()], cx)))
+    }
+
     /// Which of the sidebar's rows (Liked Songs, then the playlists) to
     /// build: those near its view, and the keyboard's next one
     fn sidebar_rows(&self) -> std::ops::Range<usize> {
-        let n = 1 + self.library.playlists.len();
+        let n = 1 + self.sidebar_list().len();
         let (y, view_h) = kiln_ui::windowing::scroll_view(&self.sidebar_scroll, self.viewport.height);
         let (zoom, scale) = (hearth::zoom::zoom(), hearth::zoom::scale());
         let pitch = rows_height(SIDEBAR_PITCH - SIDEBAR_GAP, 1, zoom, scale) + rows_height(SIDEBAR_GAP, 1, zoom, scale);

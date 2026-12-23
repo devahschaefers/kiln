@@ -15,15 +15,20 @@ mod art;
 mod dev;
 mod edits;
 mod elsewhere;
+mod folders;
 mod frame_stats;
 mod interact;
 mod keys;
 mod links;
 mod mirror;
+mod playlist_edits;
+#[cfg(all(test, feature = "screenshots"))]
+mod playlist_tests;
 mod prefetch;
 mod recents;
 mod selection;
 mod session;
+mod song_drag;
 mod views;
 mod wash;
 

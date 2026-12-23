@@ -4,6 +4,7 @@
 use crate::app::*;
 use crate::interact::*;
 use crate::links::{album_route, Linked};
+use crate::song_drag::DragRows;
 use crate::views::overlays::DragPreview;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -595,6 +596,9 @@ impl MarkifyApp {
         let room = self.content_width();
         // The selection's playable songs, once for all its rows' drags
         let mut picked: Option<std::rc::Rc<[Track]>> = None;
+        // On an editable playlist's page the rows can move, too
+        let own = self.editable_page().filter(|_| id == "playlist-track");
+        let picked_rows: std::rc::Rc<[usize]> = if own.is_some() && several { self.sel.indices().into() } else { Default::default() };
         for (i, t) in tracks.iter().enumerate() {
             // Far off screen: page_frame puts a spacer in its place (RowWindow)
             if window.as_ref().is_some_and(|w| !w.keeps(i, self.sel.cursor)) {
@@ -683,6 +687,7 @@ impl MarkifyApp {
             } else {
                 std::rc::Rc::from([t.clone()])
             };
+            let from = own.clone().map(|on| DragRows { on, rows: if selected { picked_rows.clone() } else { std::rc::Rc::from([i]) } });
             let anchor = cursor.then(|| crate::views::root::bounds_probe(self.key_anchor.clone()));
             rows.push(
                 track_row((id, i), row)
@@ -704,7 +709,7 @@ impl MarkifyApp {
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.row_menu(i, ev.position, cx)),
                     )
-                    .on_drag(DraggedTracks(dragged), move |d: &DraggedTracks, _, _, cx| {
+                    .on_drag(DraggedTracks(dragged, from), move |d: &DraggedTracks, at, _, cx| {
                         let label = match &d.0[..] {
                             [one] => format!("{} · {}", one.name, one.artist_names()),
                             [first, rest @ ..] => format!("{} and {} more", first.name, rest.len()),
@@ -727,7 +732,7 @@ impl MarkifyApp {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        cx.new(|_| DragPreview { label: label.into(), covers, count: d.0.len() })
+                        cx.new(|_| DragPreview { label: label.into(), covers, count: d.0.len(), grabbed: Some(at) })
                     })
                     .into_any_element(),
             );
@@ -906,8 +911,6 @@ impl MarkifyApp {
         // there (their popular songs) isn't clear
         let queue_all = !matches!(self.page, Page::Artist(_));
         let actions = div()
-            .mt(px(20.))
-            .mb(px(22.))
             .flex()
             .items_center()
             .gap(px(14.))
@@ -941,6 +944,17 @@ impl MarkifyApp {
                         .on_click(cx.listener(|this, _, _, cx| this.place_page(Placement::Last, cx))),
                 )
             });
+        // The owner's own playlist: its details, and deleting it (an empty
+        // one's too)
+        let own = match &self.page {
+            Page::Playlist(p) if p.owned => Some(p.uri.clone()),
+            _ => None,
+        };
+        let actions = div().mt(px(20.)).mb(px(22.)).flex().items_center().gap(px(14.)).child(actions).children(own.map(|uri| {
+            icon_button("page-more", "icons/ellipsis.svg", 36.)
+                .tooltip(tip("More"))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.show_context_menu(ev.position(), this.manage_entries(&uri), cx)))
+        }));
         vec![head.into_any_element(), actions.into_any_element()]
     }
 
@@ -1106,7 +1120,26 @@ impl MarkifyApp {
             (Some(why), true) => vec![div().pt(px(24.)).text_size(px(13.5)).text_color(c(LABEL)).child(stale_empty_hint(why)).into_any_element()],
             _ => vec![],
         };
-        self.page_frame("page-playlist", header, rows, footer, tint)
+        let page = self.page_frame("page-playlist", header, rows, footer, tint);
+        self.row_drops(page, cx)
+    }
+
+    /// A playlist's page, taking songs dropped among its own rows: a line
+    /// shows the gap they'd go into
+    fn row_drops(&mut self, page: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let x = gpui_kit::px(self.frame().page_x);
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .child(page)
+            .children(self.drop_gap().map(|(_, y)| div().absolute().left(x).right(x).top(y - px(1.)).h(px(2.)).rounded_full().bg(c(ACCENT))))
+            .on_drop(cx.listener(|this, d: &DraggedTracks, _, cx| {
+                if let (Some(from), Some((gap, _))) = (&d.1, this.drop_gap()) {
+                    this.drop_rows(&from.on, &from.rows, gap, cx);
+                }
+            }))
+            .into_any_element()
     }
 
     fn render_artist(&mut self, page: Rc<ArtistPage>, cx: &mut Context<Self>) -> AnyElement {
@@ -1284,8 +1317,8 @@ impl MarkifyApp {
             .child(text)
             .child(div().flex().flex_none().items_center().gap(px(10.)).when(with_verbs, |d| d.child(verbs)).child(play))
             .when(on, |d| d.child(cursor_ring(10.)))
-            .on_drag(DraggedTracks(liked.into()), move |d: &DraggedTracks, _, _, cx| {
-                cx.new(|_| DragPreview { label: name.clone().into(), covers: vec![peek.clone()], count: d.0.len() })
+            .on_drag(DraggedTracks(liked.into(), None), move |d: &DraggedTracks, at, _, cx| {
+                cx.new(|_| DragPreview { label: name.clone().into(), covers: vec![peek.clone()], count: d.0.len(), grabbed: Some(at) })
             })
             .on_click(cx.listener(move |this, _, _, cx| this.open_card(open.clone(), cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.card_menu(menu.clone(), ev.position, cx)))

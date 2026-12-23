@@ -54,6 +54,7 @@ use markify_core::engine;
 use markify_core::connect::player::MakeSpeaker;
 use markify_core::player::{Backend, BackendEvent, EventSink, SimBackend};
 use markify_core::session::Session;
+use markify_core::source::PlaylistRow;
 use markify_core::{fixture::Fixture, Source, Track};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -160,6 +161,12 @@ pub fn start() -> Start {
         return signed_out();
     }
     live()
+}
+
+/// A fixture run over `source`, for the tests that drive the whole app
+#[cfg(all(test, feature = "screenshots"))]
+pub fn fixture_over(source: Arc<dyn Source>) -> Start {
+    Start { mode: Mode::Fixture, source, player: PlayerKind::simulated(), playback: Playback::Ready, art: None, mirror: None }
 }
 
 /// `MARKIFY_FIXTURE_MIRROR=1` (screenshot builds): the UI reads a throwaway
@@ -429,7 +436,7 @@ impl Source for LiveSource {
     fn add_to_playlist(&self, playlist: &str, tracks: &[Track]) -> anyhow::Result<()> {
         self.live.get()?.add_to_playlist(playlist, tracks)
     }
-    fn remove_from_playlist(&self, playlist: &str, rows: &[markify_core::source::PlaylistRow]) -> anyhow::Result<()> {
+    fn remove_from_playlist(&self, playlist: &str, rows: &[PlaylistRow]) -> anyhow::Result<()> {
         self.live.get()?.remove_from_playlist(playlist, rows)
     }
 }
@@ -873,8 +880,23 @@ impl Source for Staged {
     fn add_to_playlist(&self, playlist: &str, tracks: &[Track]) -> anyhow::Result<()> {
         self.inner.add_to_playlist(playlist, tracks)
     }
-    fn remove_from_playlist(&self, playlist: &str, rows: &[markify_core::source::PlaylistRow]) -> anyhow::Result<()> {
+    fn remove_from_playlist(&self, playlist: &str, rows: &[PlaylistRow]) -> anyhow::Result<()> {
         self.inner.remove_from_playlist(playlist, rows)
+    }
+    fn move_in_playlist(&self, playlist: &str, rows: &[PlaylistRow], before: Option<&PlaylistRow>) -> anyhow::Result<()> {
+        self.inner.move_in_playlist(playlist, rows, before)
+    }
+    fn create_playlist(&self, name: &str, description: &str) -> anyhow::Result<markify_core::Playlist> {
+        self.inner.create_playlist(name, description)
+    }
+    fn edit_playlist(&self, playlist: &str, edit: &markify_core::source::PlaylistEdit) -> anyhow::Result<()> {
+        self.inner.edit_playlist(playlist, edit)
+    }
+    fn set_playlist_cover(&self, playlist: &str, jpeg: &[u8]) -> anyhow::Result<markify_core::Art> {
+        self.inner.set_playlist_cover(playlist, jpeg)
+    }
+    fn delete_playlist(&self, playlist: &str) -> anyhow::Result<()> {
+        self.inner.delete_playlist(playlist)
     }
 }
 

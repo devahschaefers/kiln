@@ -205,11 +205,12 @@ impl ContextMenu {
     }
 }
 
-/// Tracks dragged out of a page (onto the queue panel). Shared: every
+/// Tracks dragged out of a page (onto the queue panel, or a sidebar
+/// playlist), and their rows when they can move in it. Shared: every
 /// built row of a selection carries the same payload, and a ⌘A of a big
 /// playlist would otherwise copy every song into each row, every frame
 #[derive(Clone)]
-pub struct DraggedTracks(pub std::rc::Rc<[Track]>);
+pub struct DraggedTracks(pub std::rc::Rc<[Track]>, pub Option<crate::song_drag::DragRows>);
 
 /// An album, playlist or artist card (or a sidebar playlist) being
 /// dragged: dropped on the queue, the whole collection is queued
@@ -228,7 +229,7 @@ impl DraggedCollection {
     }
 
     pub fn preview(&self) -> crate::views::overlays::DragPreview {
-        crate::views::overlays::DragPreview { label: self.name.clone().into(), covers: vec![self.cover.clone()], count: 1 }
+        crate::views::overlays::DragPreview { label: self.name.clone().into(), covers: vec![self.cover.clone()], count: 1, grabbed: None }
     }
 }
 
@@ -934,8 +935,13 @@ impl MarkifyApp {
         ];
         let mut entries = entries;
         if let CardTarget::Page(Route::Album(uri) | Route::Playlist(uri) | Route::Artist(uri)) = target {
-            if uri != LIKED_SONGS {
+            let manage = self.manage_entries(&uri);
+            if uri != LIKED_SONGS && !crate::playlist_edits::being_made(&uri) {
                 entries.push(MenuEntry::Item("Copy link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
+            }
+            if !manage.is_empty() {
+                entries.push(MenuEntry::Separator);
+                entries.extend(manage);
             }
         }
         self.show_context_menu(position, entries, cx);

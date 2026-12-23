@@ -41,15 +41,18 @@ pub struct ArtStore {
 }
 
 /// What a load produced
+#[derive(Clone)]
 pub struct Decoded {
     pub image: Option<Arc<RenderImage>>,
     pub color: Option<u32>,
 }
 
+const BUCKETS: [u32; 5] = [64, 128, 256, 512, 640];
+
 /// Pixel sizes covers are decoded at: the display size at 2× rounded up
 pub fn bucket(size: f32) -> u32 {
     let want = (size * 2.).ceil() as u32;
-    [64, 128, 256, 512, 640].into_iter().find(|b| *b >= want).unwrap_or(640)
+    BUCKETS.into_iter().find(|b| *b >= want).unwrap_or(640)
 }
 
 impl ArtStore {
@@ -110,6 +113,19 @@ impl ArtStore {
         };
         self.entries.insert((art, px), entry);
     }
+
+    /// Draw `art` from pictures already at hand (see [`every_size`]), so it
+    /// never loads
+    pub fn hold(&mut self, art: &Art, sizes: &[(u32, Decoded)]) {
+        for (px, decoded) in sizes {
+            self.finish(art.clone(), *px, decoded.clone(), false);
+        }
+    }
+}
+
+/// A picture decoded for every size a cover is drawn at (CPU only)
+pub fn every_size(picture: &image::RgbaImage) -> Vec<(u32, Decoded)> {
+    BUCKETS.into_iter().map(|px| (px, decode(Some(fitted(picture, px))))).collect()
 }
 
 /// Draw a generated (fixture) cover at `px`×`px`

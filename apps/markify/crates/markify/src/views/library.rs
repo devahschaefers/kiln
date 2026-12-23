@@ -4,6 +4,7 @@
 //! library alone.
 
 use crate::app::*;
+use crate::folders::{FolderPath, ListRow};
 use crate::interact::*;
 use crate::views::pages::{word_match, Card, CARD_GROUP};
 use crate::views::states::breathing;
@@ -12,7 +13,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use hearth::art::{artist_picture, artwork};
-use hearth::music::{row_icon_button, row_verbs, tabular, row_columns, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_GAP, ROW_VERBS_GAP, ROW_VERBS_W};
+use hearth::music::{folder_tile, glyph_button, row_icon_button, row_verbs, tabular, row_columns, ADD_TO_QUEUE_ICON, PLAY_NEXT_ICON, ROW_GAP, ROW_VERBS_GAP, ROW_VERBS_W};
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
@@ -50,6 +51,13 @@ impl LibSort {
             LibraryTab::Artists => &[LibSort::Recent, LibSort::Az],
         }
     }
+}
+
+/// Liked Songs' card and those of the playlists in no folder (`cards` has
+/// Liked Songs', then one for each playlist, less those already drawn)
+fn loose(playlists: &[markify_core::Playlist], cards: Vec<Option<Card>>) -> Vec<Card> {
+    let in_none = std::iter::once(true).chain(playlists.iter().map(|p| p.folders.is_empty()));
+    cards.into_iter().zip(in_none).filter(|(_, loose)| *loose).filter_map(|(card, _)| card).collect()
 }
 
 fn tab_index(tab: LibraryTab) -> usize {
@@ -98,6 +106,15 @@ struct Entry {
     /// count moves to the right-hand column, so it isn't said twice)
     list_sub: Option<String>,
 }
+
+/// A row of the list view
+enum LibRow {
+    Folder { path: FolderPath, open: bool, holds: usize },
+    Entry { card: Card, trail: String, depth: usize },
+}
+
+/// How much further in each folder's inside sits, in the list and the grid
+const INDENT: f32 = 24.;
 
 /// Library's toolbar on one line at 100%: the filter, search, grid / list
 /// and the sort
@@ -214,7 +231,7 @@ impl MarkifyApp {
         // than 15% of the window's height
         let zoom = hearth::zoom::zoom();
         let page_w = self.content_width() * zoom;
-        let toolbar_zoom = hearth::zoom::cap(zoom, TOOLBAR_W, page_w).min(hearth::zoom::cap(zoom, TOOLBAR_H, f32::from(self.viewport.height) * 0.15));
+        let toolbar_zoom = hearth::zoom::cap(zoom, TOOLBAR_W + if tab == LibraryTab::Playlists { BUTTON_SMALL + 8. } else { 0. }, page_w).min(hearth::zoom::cap(zoom, TOOLBAR_H, f32::from(self.viewport.height) * 0.15));
         let toolbar = hearth::zoom::scoped(toolbar_zoom, || self.library_toolbar(tab, window, cx));
         let header = vec![self.page_title_row("Library"), toolbar];
         let has_query = !self.lib_view.query.is_empty();
@@ -266,22 +283,112 @@ impl MarkifyApp {
             };
             vec![div().pt(px(40.)).text_size(px(13.5)).text_color(c(LABEL)).child(format!("No {what} yet.")).into_any_element()]
         } else if self.lib_view.list {
-            vec![self.library_list(
-                entries
-                    .into_iter()
-                    .map(|mut e| {
-                        if let Some(sub) = e.list_sub {
-                            e.card.subtitle = sub;
-                        }
-                        (e.card, e.trail)
-                    })
-                    .collect(),
-                cx,
-            )]
+            let folders = self.library_folders(tab);
+            let mut entries: Vec<Option<LibRow>> = entries
+                .into_iter()
+                .map(|mut e| {
+                    if let Some(sub) = e.list_sub {
+                        e.card.subtitle = sub;
+                    }
+                    Some(LibRow::Entry { card: e.card, trail: e.trail, depth: 0 })
+                })
+                .collect();
+            let rows = match folders {
+                None => entries.into_iter().flatten().collect(),
+                // Liked Songs leads, then the playlists in their folders
+                Some(rows) => {
+                    let mut out: Vec<LibRow> = entries[0].take().into_iter().collect();
+                    out.extend(rows.into_iter().filter_map(|r| match r {
+                        ListRow::Folder { path, open, holds } => Some(LibRow::Folder { path, open, holds: holds.len() }),
+                        ListRow::Playlist { index, depth } => match entries.get_mut(index + 1)?.take()? {
+                            LibRow::Entry { card, trail, .. } => Some(LibRow::Entry { card, trail, depth }),
+                            folder => Some(folder),
+                        },
+                    }));
+                    out
+                }
+            };
+            vec![self.library_list(rows, cx)]
         } else {
-            vec![self.grid("lib-grid", entries.into_iter().map(|e| e.card).collect(), None, cx)]
+            let folders = self.library_folders(tab);
+            let mut cards: Vec<Option<Card>> = entries.into_iter().map(|e| Some(e.card)).collect();
+            match folders {
+                None => vec![self.grid("lib-grid", cards.into_iter().flatten().collect(), None, cx)],
+                // The folders as rows, an open one over its own cards and
+                // then the folders inside it; Liked Songs and the playlists
+                // in no folder below them all
+                Some(rows) => {
+                    let mut out = Vec::new();
+                    let mut last_open = false;
+                    for (i, r) in rows.iter().enumerate() {
+                        let ListRow::Folder { path, open, holds } = r else { continue };
+                        out.push(self.library_folder(i, path.clone(), *open, holds.len(), cx));
+                        let of_it = |r: &ListRow| match r {
+                            ListRow::Playlist { index, .. } if self.library.playlists[*index].folders == *path => Some(*index),
+                            _ => None,
+                        };
+                        let inside: Vec<Card> = rows.iter().filter_map(of_it).filter_map(|p| cards.get_mut(p + 1)?.take()).collect();
+                        last_open = *open || (last_open && path.len() > 1);
+                        if !inside.is_empty() {
+                            // Each grid numbers its cards from 0: an id of its own around it
+                            let grid = self.grid("lib-grid", inside, None, cx);
+                            out.push(div().id(("lib-folder-cards", i)).mt(px(6.)).mb(px(12.)).child(grid).into_any_element());
+                        }
+                    }
+                    // Under an open folder's cards, a line: these aren't in it
+                    let rest = self.grid("lib-grid", loose(&self.library.playlists, cards), None, cx);
+                    out.push(div().mt(px(12.)).when(last_open, |d| d.pt(px(24.)).border_t_1().border_color(c(EDGE))).child(rest).into_any_element());
+                    out
+                }
+            }
         };
         self.page_frame("page-library", header, vec![], footer, None)
+    }
+
+    /// The playlists in their folders, where the page shows them so: in the
+    /// owner's order, unfiltered, with any folder at all
+    fn library_folders(&self, tab: LibraryTab) -> Option<Vec<ListRow>> {
+        let own_order = tab == LibraryTab::Playlists && self.lib_view.sorts[tab_index(tab)] == LibSort::Recent && self.lib_view.query.trim().is_empty();
+        (own_order && self.library.playlists.iter().any(|p| !p.folders.is_empty())).then(|| self.sidebar_list())
+    }
+
+    /// A playlist folder: a click opens or shuts it, here and in the sidebar
+    fn library_folder(&mut self, i: usize, path: FolderPath, open: bool, holds: usize, cx: &mut Context<Self>) -> AnyElement {
+        let name = path.last().cloned().unwrap_or_default();
+        let depth = path.len() - 1;
+        let row = div()
+            .id(("lib-folder", i))
+            .h(px(56.))
+            .px(px(10.))
+            .pl(px(10. + INDENT * depth as f32))
+            .flex()
+            .items_center()
+            .gap(px(ROW_GAP))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(c(ROW)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.folders.toggle(&path);
+                this.card_cursor = None;
+                cx.notify();
+            }))
+            .child(folder_tile(40.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().truncate().text_size(px(14.)).text_color(c(STRONG)).child(name))
+                    .child(div().truncate().text_size(px(12.5)).text_color(c(META)).child(hearth::music::fmt_count(holds, "playlist", "playlists"))),
+            )
+            .child(svg().path(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }).size(px(15.)).flex_none().text_color(c(QUIET)));
+        if self.lib_view.list {
+            row.into_any_element()
+        } else {
+            div().mx(px(-10.)).child(row).into_any_element()
+        }
     }
 
     /// Library's tabs, then its filter, search, grid / list and sort: on one
@@ -379,6 +486,11 @@ impl MarkifyApp {
             .tooltip(tip("Search your library  ⇧⌘F"))
             .on_click(cx.listener(|this, _, window, cx| this.focus_library_search(window, cx)))
             .child(svg().path("icons/search.svg").size(px(15.)).text_color(c(QUIET)));
+        let new_button = (tab == LibraryTab::Playlists && self.signed_out().is_none()).then(|| {
+            glyph_button("lib-new", "icons/plus.svg", BUTTON_SMALL, 16.)
+                .tooltip(tip("New playlist  ⌘N"))
+                .on_click(cx.listener(|this, _, window, cx| this.new_playlist_dialog(Vec::new(), window, cx)))
+        });
         // Where the page is too narrow for one line (a small window, the
         // queue open, zoomed in) the controls go under the tabs, and wrap
         let controls = div()
@@ -386,6 +498,7 @@ impl MarkifyApp {
             .flex_wrap()
             .items_center()
             .gap(px(8.))
+            .children(new_button)
             .child(filter)
             .child(search_button)
             .child(div().flex().gap(px(2.)).child(view_button("lib-grid", "icons/layout-grid.svg", false, "Grid", cx)).child(view_button(
@@ -412,17 +525,24 @@ impl MarkifyApp {
     }
 
     /// The library as rows: art, title over subtitle, the queue verbs on hover
-    fn library_list(&mut self, cards: Vec<(Card, String)>, cx: &mut Context<Self>) -> AnyElement {
+    fn library_list(&mut self, items: Vec<LibRow>, cx: &mut Context<Self>) -> AnyElement {
         let mut rows: Vec<AnyElement> = Vec::new();
         // One slot for the sort's value on every row, as wide as the longest
         // (about 7 pt a character at 13 pt, figures tabular), so the queue
         // glyphs left of it line up down the list
-        let trail_w = cards.iter().map(|(_, t)| t.chars().count()).max().unwrap_or(0) as f32 * 7.;
+        let trail_w = items.iter().map(|r| if let LibRow::Entry { trail, .. } = r { trail.chars().count() } else { 0 }).max().unwrap_or(0) as f32 * 7.;
         // A narrow page gives up the verbs' room, then the sort's value, so
         // the name and the line under it stay readable
         let shown = row_columns(self.content_width(), 40., ROW_VERBS_W + ROW_VERBS_GAP + trail_w, false, false);
         let (verbs, trail_shown) = (shown.verbs, shown.trail);
-        for (i, (card, trail)) in cards.into_iter().enumerate() {
+        for (i, item) in items.into_iter().enumerate() {
+            let (card, trail, depth) = match item {
+                LibRow::Entry { card, trail, depth } => (card, trail, depth),
+                LibRow::Folder { path, open, holds } => {
+                    rows.push(self.library_folder(i, path, open, holds, cx));
+                    continue;
+                }
+            };
             let art = if card.liked {
                 self.liked_cover(40., cx).0
             } else {
@@ -446,6 +566,7 @@ impl MarkifyApp {
                     .children(probe)
                     .h(px(56.))
                     .px(px(10.))
+                    .pl(px(10. + INDENT * depth as f32))
                     .flex()
                     .items_center()
                     .gap(px(ROW_GAP))

@@ -14,7 +14,7 @@
 //! | ⌘A | select every row |
 //! | ⌘Z | undo the last queue edit |
 //! | ⌫ | remove selected songs from the queue (queue panel) |
-//! | ⌥↑ ⌥↓ | move a queued song up / down |
+//! | ⌥↑ ⌥↓ | move a queued song, or the picked songs of your playlist, up / down (⌥⇧: to the top / bottom) |
 //! | q | open the queue (and work in it); again to close |
 //! | tab | switch between the page and the queue (opens it if shut) |
 //! | l | lyrics |
@@ -24,6 +24,7 @@
 //! | ⌘F | search |
 //! | ⇧⌘F | search your library |
 //! | / | filter the library |
+//! | ⌘N | new playlist |
 //! | ⌘J | go to the playing song in its album or playlist |
 //! | ⌘S | save the playing song to Liked Songs, or remove it |
 //! | ⌘1 ⌘2 ⌘3 | home / search / library (the sidebar's order); ⌘L library |
@@ -32,6 +33,7 @@
 //! | ⌥⌘↑ ⌥⌘↓ | the playlist above / below in the sidebar (from elsewhere: the first / last) |
 
 use crate::app::*;
+use crate::folders::{row_of, ListRow};
 use crate::interact::*;
 use gpui_kit::*;
 use markify_core::player::Command;
@@ -82,6 +84,7 @@ gpui_kit::actions!(
         SidebarUp,
         SidebarDown,
         LikePlaying,
+        NewPlaylist,
     ]
 );
 
@@ -143,6 +146,16 @@ pub(crate) fn sidebar_next(len: usize, at: Option<usize>, delta: isize) -> Optio
     match at {
         None => Some(if delta > 0 { 0 } else { len - 1 }),
         Some(i) => i.checked_add_signed(delta).filter(|&j| j < len),
+    }
+}
+
+/// The same from a row that isn't one of `rows` (a closed folder, `at`):
+/// the nearest of them that way
+pub(crate) fn sidebar_beside(rows: &[usize], at: usize, delta: isize) -> Option<usize> {
+    if delta > 0 {
+        rows.iter().position(|&r| r > at)
+    } else {
+        rows.iter().rposition(|&r| r < at)
     }
 }
 
@@ -236,6 +249,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-l", GoLibrary, k),
         KeyBinding::new("cmd-j", RevealPlaying, k),
         KeyBinding::new("cmd-s", LikePlaying, k),
+        KeyBinding::new("cmd-n", NewPlaylist, k),
         KeyBinding::new("cmd-1", GoHome, k),
         // The sidebar's order: Home, Search, Library
         KeyBinding::new("cmd-2", FocusSearch, k),
@@ -289,6 +303,7 @@ impl MarkifyApp {
             || self.lib_search.input.read(cx).focus_handle(cx).is_focused(window)
             || self.palette.as_ref().is_some_and(|p| p.input.read(cx).focus_handle(cx).is_focused(window))
             || self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window)
+            || self.playlist_dialog.as_ref().is_some_and(|d| d.typing(window, cx))
     }
 
     /// A field that isn't on screen keeps the keyboard in gpui: lyrics or
@@ -315,10 +330,11 @@ impl MarkifyApp {
         }
     }
 
-    /// An open menu holds the keys (but a text field's typing): only its
-    /// own (↑↓ j k ↩, esc) reach it, none the page or the queue under it
+    /// An open menu (or the playlist dialog) holds the keys (but a text
+    /// field's typing): only its own (↑↓ j k ↩, esc) reach it, none the
+    /// page or the queue under it
     fn menu_holds(&self, window: &Window, cx: &mut Context<Self>) -> bool {
-        self.context_menu.is_some() && !self.typing(window, cx)
+        (self.context_menu.is_some() || self.playlist_dialog.is_some()) && !self.typing(window, cx)
     }
 
     pub fn register_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
@@ -332,6 +348,11 @@ impl MarkifyApp {
         let el = el.on_action(cx.listener(|this, _: &LikePlaying, w, cx| {
             if !this.menu_holds(w, cx) {
                 this.toggle_like_playing(cx)
+            }
+        }));
+        let el = el.on_action(cx.listener(|this, _: &NewPlaylist, w, cx| {
+            if this.context_menu.is_none() && this.playlist_dialog.is_none() {
+                this.new_playlist_dialog(Vec::new(), w, cx)
             }
         }));
         let el = el.on_action(cx.listener(|this, _: &FilterLibrary, w, cx| {
@@ -493,6 +514,9 @@ impl MarkifyApp {
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &SwitchArea, w, cx| {
+            if this.playlist_dialog.is_some() {
+                return this.next_dialog_field(w, cx);
+            }
             if this.menu_holds(w, cx) {
                 return;
             }
@@ -621,7 +645,11 @@ impl MarkifyApp {
                 this.move_queue_key(i32::MAX / 2, w, cx)
             }
         }))
-        .on_action(cx.listener(|this, _: &OpenPalette, w, cx| this.toggle_palette(w, cx)))
+        .on_action(cx.listener(|this, _: &OpenPalette, w, cx| {
+            if this.playlist_dialog.is_none() {
+                this.toggle_palette(w, cx)
+            }
+        }))
         .on_action(cx.listener(|_, _: &ZoomIn, _, cx| {
             hearth::zoom::step(1);
             cx.notify();
@@ -657,9 +685,10 @@ impl MarkifyApp {
         self.run_search(query, cx);
     }
 
-    /// Close the palette and menus (not the queue or lyrics)
+    /// Close the palette, menus and the playlist dialog (not the queue or lyrics)
     pub fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu = None;
+        self.close_playlist_dialog(window, cx);
         if self.palette.take().is_some() {
             window.focus(&self.focus, cx);
         }
@@ -676,7 +705,7 @@ impl MarkifyApp {
             cx.notify();
             return;
         }
-        if self.palette.is_some() {
+        if self.palette.is_some() || self.playlist_dialog.is_some() {
             self.close_overlays(window, cx);
             return;
         }
@@ -714,6 +743,9 @@ impl MarkifyApp {
     /// j / k (and ⇧ to extend) in whichever list the keyboard is in; over
     /// lyrics, j / k through the song's lines
     fn step(&mut self, delta: i32, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playlist_dialog.is_some() {
+            return;
+        }
         let queue = self.queue_open && self.area == Area::Queue;
         match step_key(self.context_menu.is_some(), self.lyrics_open, extend, queue) {
             // An open menu takes j / k (and ↑↓) first
@@ -791,6 +823,9 @@ impl MarkifyApp {
     /// down into the results; otherwise like j / k (over lyrics too: the
     /// next / previous line)
     fn arrow(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playlist_dialog.is_some() {
+            return cx.propagate();
+        }
         // An open menu takes ↑↓ even while a field has the keyboard
         if self.palette.is_none() && self.menu_key(delta, window, cx) {
             return;
@@ -834,6 +869,12 @@ impl MarkifyApp {
 
     /// ↩ / ⌥↩ / ⇧↩
     fn enter(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playlist_dialog.is_some() {
+            if placement == Placement::Now {
+                self.accept_playlist_dialog(window, cx);
+            }
+            return;
+        }
         // An open menu: ↩ runs the entry the keyboard is on, and no ↩ of
         // any kind reaches the page under it (even with none picked yet)
         if self.palette.is_none() && self.context_menu.is_some() {
@@ -918,13 +959,24 @@ impl MarkifyApp {
 
     /// ⌥⌘↑↓: open the sidebar's next playlist up or down, kept in view
     fn sidebar_step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let mut list = vec![Route::Playlist(markify_core::model::LIKED_SONGS.into())];
-        list.extend(self.library.playlists.iter().map(|p| Route::Playlist(p.uri.clone())));
-        let Some(i) = sidebar_next(list.len(), list.iter().position(|r| *r == self.route), delta) else {
-            return;
+        // The playlists as the sidebar lists them, in rows: Liked Songs,
+        // then those not inside a closed folder
+        let rows = self.sidebar_list();
+        let mut list = vec![(0, Route::Playlist(markify_core::model::LIKED_SONGS.into()))];
+        list.extend(rows.iter().enumerate().filter_map(|(row, r)| match r {
+            ListRow::Playlist { index, .. } => Some((row + 1, Route::Playlist(self.library.playlists[*index].uri.clone()))),
+            ListRow::Folder { .. } => None,
+        }));
+        let at = list.iter().position(|(_, r)| *r == self.route);
+        // The one on screen is inside a closed folder: on from the folder
+        let folder = self.library.playlists.iter().position(|p| self.route == Route::Playlist(p.uri.clone())).and_then(|i| row_of(&rows, i));
+        let next = match (at, folder) {
+            (None, Some(folder)) => sidebar_beside(&list.iter().map(|(row, _)| *row).collect::<Vec<_>>(), folder + 1, delta),
+            _ => sidebar_next(list.len(), at, delta),
         };
-        self.sidebar_scroll_row = Some(i);
-        self.navigate(list[i].clone(), cx);
+        let Some((row, route)) = next.map(|i| list[i].clone()) else { return };
+        self.sidebar_scroll_row = Some(row);
+        self.navigate(route, cx);
     }
 
     /// ⌃↩: the right-click menu of the keyboard's row (page or queue) or
@@ -954,8 +1006,12 @@ impl MarkifyApp {
     }
 
     fn move_queue_key(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stand_down(window, cx) || self.lyrics_open || self.area != Area::Queue {
+        if self.stand_down(window, cx) || self.lyrics_open || self.playlist_dialog.is_some() {
             return;
+        }
+        // The page's: a playlist's own songs, moved in it
+        if self.area != Area::Queue {
+            return self.step_rows(delta, cx);
         }
         let Some(i) = self.queue_sel.cursor else { return };
         let n = self.now.editable;
@@ -995,6 +1051,11 @@ mod tests {
         assert_eq!(sidebar_next(5, Some(0), -1), None);
         assert_eq!(sidebar_next(5, Some(4), 1), None);
         assert_eq!(sidebar_next(0, None, 1), None);
+        // From a playlist in the closed folder at row 3
+        let rows = [0, 1, 2, 4, 5];
+        assert_eq!(super::sidebar_beside(&rows, 3, 1), Some(3));
+        assert_eq!(super::sidebar_beside(&rows, 3, -1), Some(2));
+        assert_eq!(super::sidebar_beside(&rows, 6, 1), None);
     }
 
     #[test]
