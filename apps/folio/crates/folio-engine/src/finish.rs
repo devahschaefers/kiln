@@ -1027,7 +1027,8 @@ pub(crate) fn check(out: &[u8], base: Option<&[u8]>) -> Result<(), Fault> {
     for (n, p) in &x.last.rows {
         match p {
             Some(Place::At(at, gen)) if *at >= from && *n < x.size => rows.push((*at, *n, *gen)),
-            None if base.is_none() => {}
+            // (Object 0 is always free; freeing any other in an update would take it from the original)
+            None if base.is_none() || *n == 0 => {}
             _ => return Err(broken(format!("object {n} isn't among what was written"))),
         }
     }
