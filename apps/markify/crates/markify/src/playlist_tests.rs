@@ -187,7 +187,7 @@ fn details_cover_and_deleting_reach_spotify() {
     let now = run.page();
     assert_eq!((stored.name.as_str(), stored.description.as_str()), ("Renamed", ""));
     assert_eq!((now.name.as_str(), &now.art), ("Renamed", &stored.art));
-    assert_eq!(run.act(|app, _, _| app.art.lookup(&stored.art, 200.).1), false, "Spotify's copy isn't asked for");
+    assert!(!run.act(|app, _, _| app.art.lookup(&stored.art, 200.).1), "Spotify's copy isn't asked for");
     run.act(|app, _, cx| app.delete_playlist(&page.uri, cx));
     run.settle();
     assert!(run.source.playlists().unwrap().iter().all(|p| p.uri != page.uri));
