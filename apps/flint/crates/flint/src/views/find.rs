@@ -10,6 +10,7 @@
 use crate::app::*;
 use crate::theme::*;
 use crate::util::plaintext;
+use crate::views::thread::ReplyMode;
 use crate::zoom::px;
 use flint_core::storage::html_to_text::best_plain_text;
 use flint_core::*;
@@ -61,6 +62,8 @@ impl Spots {
 
 pub struct FindState {
     input: Entity<InputState>,
+    /// What had the keyboard before, such as the reply under way
+    back: Option<FocusHandle>,
     /// The typed value once typing pauses
     query: String,
     spots: MessageMap<Spots>,
@@ -133,8 +136,13 @@ impl FlintApp {
         }
     }
 
+    /// The composer or a fullscreen reply is over the conversation
+    fn covered(&self) -> bool {
+        self.composer.is_some() || matches!(&self.page, PageState::Thread(t) if t.reply_mode == ReplyMode::Full)
+    }
+
     pub fn on_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.is_some() || self.composer.is_some() || !matches!(self.page, PageState::Thread(_)) {
+        if self.search.is_some() || self.covered() || !matches!(self.page, PageState::Thread(_)) {
             cx.propagate();
             return;
         }
@@ -157,10 +165,12 @@ impl FlintApp {
                 this.update(cx, |this, cx| this.find_settle(cx)).ok();
             }));
         });
+        let back = window.focused(cx);
         input.update(cx, |s, cx| s.focus(window, cx));
         let PageState::Thread(t) = &mut self.page else { return };
         t.find = Some(FindState {
             input,
+            back,
             query: String::new(),
             spots: MessageMap::default(),
             asked: MessageMap::default(),
@@ -193,14 +203,18 @@ impl FlintApp {
 
     /// True when there was a bar to close
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let PageState::Thread(t) = &mut self.page else { return false };
-        if t.find.take().is_none() {
+        // Esc takes away what is on top first
+        if self.covered() {
             return false;
         }
+        let PageState::Thread(t) = &mut self.page else { return false };
+        let Some(find) = t.find.take() else { return false };
+        // (A reply put away meanwhile can't have it back)
+        let back = find.back.filter(|_| t.reply_mode != ReplyMode::Collapsed).unwrap_or(self.focus.clone());
         for body in t.html.values() {
             body.set_marks(None);
         }
-        window.focus(&self.focus, cx);
+        window.focus(&back, cx);
         cx.notify();
         true
     }
@@ -214,7 +228,7 @@ impl FlintApp {
     }
 
     fn find_step(&mut self, by: isize, cx: &mut Context<Self>) {
-        if self.find().is_none() {
+        if self.find().is_none() || self.covered() {
             cx.propagate();
             return;
         }
@@ -362,8 +376,7 @@ impl FlintApp {
     }
 
     pub fn render_find(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // The composer and a fullscreen reply cover the conversation
-        if self.composer.is_some() || matches!(&self.page, PageState::Thread(t) if t.reply_mode == crate::views::thread::ReplyMode::Full) {
+        if self.covered() {
             return None;
         }
         let f = self.find()?;
