@@ -98,6 +98,15 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - ~~**Medium** — GPUI app: HTML bodies are painted images (Blitz → pixels), so their text
   can't be selected or copied, links show no pointer cursor or hover state.~~ `5b92908`
   (plain-text bodies weren't selectable either; they are now).
+- ~~**High** — GPUI app: plain-text mail lost its layout. Single line breaks were shown as
+  spaces, so lists, signatures and footers ran together; and mail with `\r\n` line ends
+  (Gmail hands many over that way) lost its paragraphs too, since only `\n\n` counted as a
+  blank line.~~ Line breaks are shown as sent, as Gmail does.
+  `crates/flint/src/util/plaintext.rs`, branch `t3/fix-markify-playback`
+- **Low** — Plain mail sent as `format=flowed` (Thunderbird, Apple Mail) shows its soft
+  breaks as line breaks, at about 72 characters: the parsers don't keep the parameter, so
+  the view can't tell them from real ones. `crates/flint-core/src/google/gmail.rs`,
+  `imap/parse.rs`.
 - **Medium** — GPUI app: there is no find-in-message (⌘F) for any body, HTML or plain.
   `crates/flint/src/views/mailview.rs`, `crates/flint-html/src/select.rs` (the flows it
   builds already hold every visible line of text and where it is).
