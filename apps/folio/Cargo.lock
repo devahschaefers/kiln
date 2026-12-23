@@ -1814,6 +1814,7 @@ dependencies = [
  "flate2",
  "libc",
  "log",
+ "memchr",
  "memmap2",
  "pdfium-render",
  "serde_json",

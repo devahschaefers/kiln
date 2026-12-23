@@ -6,8 +6,9 @@
 //! only what happens to the file's own annotations differs (hidden in a worker's copy, removed
 //! in a save). Other apps' annotations are only ever touched when the reader took one off.
 
-use crate::finish::{self, Fault, Made};
+use crate::finish::{self, Fault, Healed, Made};
 use crate::secret::Password;
+use crate::seen::{Differs, Seen};
 use crate::markup::{
     appearance, content_map, quad, swap_rb, user_rect, Affine, AnnotKey, Lifted, PageMarks, PathCmd, Rgba, SaveError, Saved, Stamp, Theirs, NM_PREFIX,
     THEIRS,
@@ -591,16 +592,18 @@ struct Failed {
     again: bool,
     /// Nothing went wrong: this file isn't for this way
     passed: bool,
+    /// Metadata that lay open was newer than the encrypted copy that took its place
+    newer: bool,
     error: SaveError,
     why: String,
 }
 
 fn stop(error: SaveError, why: impl Into<String>) -> Failed {
-    Failed { again: false, passed: false, error, why: why.into() }
+    Failed { again: false, passed: false, newer: false, error, why: why.into() }
 }
 
 fn retry(error: SaveError, why: impl Into<String>) -> Failed {
-    Failed { again: true, passed: false, error, why: why.into() }
+    Failed { again: true, passed: false, newer: false, error, why: why.into() }
 }
 
 impl From<Fault> for Failed {
@@ -632,10 +635,13 @@ pub(crate) fn save(b: B, src: &Path, out: &Path, password: Option<&Password>, pa
     }
     // The first thing that went wrong is what's told
     let mut first: Option<(SaveError, String)> = None;
-    for how in [How::Update, How::UpdateAll, How::Whole] {
+    let mut ways = [How::Update, How::UpdateAll, How::Whole].into_iter();
+    let mut heal = true;
+    let mut next = ways.next();
+    while let Some(how) = next {
         // Only what this save made is ever removed
         let mut made = false;
-        let e = match attempt(b, src, out, password, pages, how, &mut made) {
+        let e = match attempt(b, src, out, password, pages, (how, heal), &mut made) {
             Ok(saved) => return Ok(saved),
             Err(e) => e,
         };
@@ -647,6 +653,12 @@ pub(crate) fn save(b: B, src: &Path, out: &Path, password: Option<&Password>, pa
             // (A file that's never to be written whole fails for what went wrong before)
             return Err(first.filter(|_| e.passed).unwrap_or((e.error, e.why)));
         }
+        if e.newer {
+            // (Once more, leaving the metadata as it is)
+            heal = false;
+            continue;
+        }
+        next = ways.next();
         if !e.passed {
             first.get_or_insert((e.error, e.why));
         }
@@ -663,13 +675,16 @@ struct Written {
     pages: i32,
     /// How many annotations each listed page should have
     expect: Vec<i32>,
+    /// All that's in the document with the edits in it, and what the save did to it on purpose
+    seen: Seen,
+    healed: Healed,
 }
 
-fn attempt(b: B, src: &Path, out: &Path, password: Option<&Password>, pages: &[(u32, PageMarks)], how: How, made: &mut bool) -> Result<Saved, Failed> {
+fn attempt(b: B, src: &Path, out: &Path, password: Option<&Password>, pages: &[(u32, PageMarks)], (how, heal): (How, bool), made: &mut bool) -> Result<Saved, Failed> {
     let original = std::fs::File::open(src).and_then(|f| map(&f)).map_err(|e| stop(SaveError::Open, e.to_string()))?;
     let doc = load(b, src, password).map_err(|e| stop(SaveError::Open, e))?;
     let lock = Lock::of(b, doc, src, password);
-    let written = write(b, doc, &original, out, pages, &lock, how, made);
+    let written = write(b, doc, &original, out, pages, &lock, (how, heal), made);
     unsafe { b.FPDF_CloseDocument(doc) };
     let written = written?;
     verify(b, &original, out, password, &lock, pages, &written)?;
@@ -701,7 +716,7 @@ fn map(f: &std::fs::File) -> std::io::Result<memmap2::Mmap> {
 
 /// The edits put in and the file written
 #[allow(clippy::too_many_arguments)]
-fn write(b: B, doc: FPDF_DOCUMENT, original: &[u8], out: &Path, pages: &[(u32, PageMarks)], lock: &Lock, how: How, made: &mut bool) -> Result<Written, Failed> {
+fn write(b: B, doc: FPDF_DOCUMENT, original: &[u8], out: &Path, pages: &[(u32, PageMarks)], lock: &Lock, (how, heal): (How, bool), made: &mut bool) -> Result<Written, Failed> {
     if !editable(b, doc) {
         return Err(stop(SaveError::Forbidden, "the document's permissions don't allow changes"));
     }
@@ -766,15 +781,17 @@ fn write(b: B, doc: FPDF_DOCUMENT, original: &[u8], out: &Path, pages: &[(u32, P
     // Make a correct file of it (finish.rs)
     let from_start = !whole && signed;
     let mut file;
+    let mut healed = Healed::default();
     if whole {
         file = new_file(out, made)?;
         if raw {
             file.write_all(theirs).map_err(io)?;
         } else {
-            guarded(|| finish::whole(base, theirs, std::io::BufWriter::new(&file)))?;
+            healed = guarded(|| finish::whole(base, theirs, std::io::BufWriter::new(&file), heal))?;
         }
     } else {
-        let tail = if raw { theirs.to_vec() } else { guarded(|| finish::update(base, theirs, repaired, how == How::UpdateAll))? };
+        let tail;
+        (tail, healed) = if raw { (theirs.to_vec(), healed) } else { guarded(|| finish::update(base, theirs, repaired, how == How::UpdateAll, heal))? };
         file = new_file(out, made)?;
         file.write_all(if from_start { original } else { base }).and_then(|_| file.write_all(&tail)).map_err(io)?;
     }
@@ -790,7 +807,8 @@ fn write(b: B, doc: FPDF_DOCUMENT, original: &[u8], out: &Path, pages: &[(u32, P
         let f = std::fs::OpenOptions::new().write(true).open(out).map_err(io)?;
         let _ = f.set_len(len / 2);
     }
-    Ok(Written { made: if whole { Made::Whole } else { Made::Appended { repaired } }, from_start, pages: count, expect })
+    let seen = Seen::of(b, doc).map_err(|e| retry(SaveError::Verify, e))?;
+    Ok(Written { made: if whole { Made::Whole } else { Made::Appended { repaired } }, from_start, pages: count, expect, seen, healed })
 }
 
 /// What was written opens, has every page, and holds exactly the stamps on each listed page
@@ -799,6 +817,9 @@ fn write(b: B, doc: FPDF_DOCUMENT, original: &[u8], out: &Path, pages: &[(u32, P
 /// First of all: its structure is right, for readers less forgiving than pdfium too, with nothing
 /// legible that was encrypted (finish::check), and it is protected just as the source was. A copy
 /// anyone can open is never left in a protected document's place.
+///
+/// Last: everything pdfium finds in the document with the edits in it, it finds in the saved
+/// file too, the same (seen.rs, which knows nothing of how the file was written).
 fn verify(b: B, original: &[u8], out: &Path, password: Option<&Password>, lock: &Lock, pages: &[(u32, PageMarks)], written: &Written) -> Result<(), Failed> {
     {
         let new = std::fs::File::open(out).and_then(|f| map(&f)).map_err(|e| retry(SaveError::Verify, e.to_string()))?;
@@ -838,6 +859,13 @@ fn verify(b: B, original: &[u8], out: &Path, password: Option<&Password>, lock: 
         }
         Ok(())
     })();
+    let r = r.map_err(|e: String| retry(SaveError::Verify, e)).and_then(|()| {
+        let now = Seen::of(b, doc).map_err(|e| retry(SaveError::Verify, e))?;
+        written.seen.same(&now, &written.healed).map_err(|d| match d {
+            Differs::Metadata(why) => Failed { newer: true, ..retry(SaveError::Verify, why) },
+            Differs::Other(why) => retry(SaveError::Verify, why),
+        })
+    });
     unsafe { b.FPDF_CloseDocument(doc) };
-    r.map_err(|e: String| retry(SaveError::Verify, e))
+    r
 }

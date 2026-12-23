@@ -12,6 +12,7 @@ mod pdfium_edit;
 pub mod pool;
 pub mod protocol;
 pub mod secret;
+mod seen;
 pub mod shm;
 pub mod text;
 pub mod worker;

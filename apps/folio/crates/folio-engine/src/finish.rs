@@ -32,8 +32,8 @@ use std::ops::Range;
 const DEPTH: u32 = 200;
 /// Cross-reference sections a file may have
 const SECTIONS: usize = 20_000;
-/// No object has a higher number (pdfium's own limit)
-const MAX_OBJECT: u32 = 4 << 20;
+/// No object has a higher number: pdfium's own limit is 4 << 20, and it numbers new ones past that
+const MAX_OBJECT: u32 = 5 << 20;
 /// Rows all of a file's cross-reference sections may have between them
 const MAX_ROWS: u64 = 64 << 20;
 /// What one stream may unpack to, and all of a file's object streams between them
@@ -43,6 +43,8 @@ const MAX_ALL_UNPACKED: u64 = 1 << 30;
 const MAX_PEEK: u64 = 8 << 20;
 /// Values one object may hold
 const MAX_VALUES: u32 = 4 << 20;
+/// Words that don't belong in an object, before it's taken for nonsense
+const MAX_MENDS: u32 = 1000;
 /// Objects brought back from the original for a file written whole (its `/Info` and what that
 /// points at), and metadata streams looked at in an update
 const MAX_BROUGHT: usize = 1000;
@@ -168,12 +170,15 @@ struct Lex<'a> {
     at: usize,
     /// Values it may still read
     left: u32,
+    /// How much more it forgives of what pdfium forgives in a value: words that don't belong in a
+    /// dictionary, or one that `endobj` cuts short
+    mends: u32,
 }
 
 impl Lex<'_> {
     fn new(b: &[u8], at: usize) -> Lex<'_> {
         // (Any place may be asked for: past the end there's nothing)
-        Lex { b, at: at.min(b.len()), left: MAX_VALUES }
+        Lex { b, at: at.min(b.len()), left: MAX_VALUES, mends: 0 }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -236,6 +241,7 @@ impl Lex<'_> {
 
     fn value(&mut self, depth: u32) -> Res<Node> {
         if depth > DEPTH {
+            self.mends = 0;
             return Err(format!("values nested too deep at {}", self.at));
         }
         self.left = self.left.checked_sub(1).ok_or("too many values in one object")?;
@@ -255,19 +261,36 @@ impl Lex<'_> {
                     match self.peek() {
                         Some(b'/') => {
                             let k = self.name();
-                            d.push((k, self.value(depth + 1)?));
+                            match self.value(depth + 1) {
+                                Ok(v) => d.push((k, v)),
+                                Err(e) => self.mend(100, e)?,
+                            }
                         }
                         Some(b'>') if self.b.get(self.at + 1) == Some(&b'>') => {
                             self.at += 2;
                             break;
                         }
-                        _ => return Err(format!("a broken dictionary at {}", self.at)),
+                        c => {
+                            self.mend(1, format!("a broken dictionary at {}", self.at))?;
+                            let back = self.at;
+                            if c.is_none() || self.is("endobj") {
+                                self.at = back;
+                                break;
+                            }
+                            if self.word().is_empty() {
+                                self.at += 1;
+                            }
+                        }
                     }
                 }
                 Val::Dict(d)
             }
             b'<' => {
-                while self.peek().ok_or("a string without an end")? != b'>' {
+                while self.peek() != Some(b'>') {
+                    if self.peek().is_none() {
+                        self.mends = 0;
+                        return Err("a string without an end".into());
+                    }
                     self.at += 1;
                 }
                 self.at += 1;
@@ -282,7 +305,13 @@ impl Lex<'_> {
                         self.at += 1;
                         break;
                     }
-                    a.push(self.value(depth + 1)?);
+                    match self.value(depth + 1) {
+                        Ok(v) => a.push(v),
+                        Err(e) => {
+                            self.mend(100, e)?;
+                            break;
+                        }
+                    }
                 }
                 Val::Array(a)
             }
@@ -306,6 +335,12 @@ impl Lex<'_> {
             _ => return Err(format!("no value at {s}")),
         };
         Ok(Node { val, at: s..self.at })
+    }
+
+    /// Goes on after `e`, if it may
+    fn mend(&mut self, cost: u32, e: String) -> Res<()> {
+        self.mends = self.mends.checked_sub(cost).ok_or(e)?;
+        Ok(())
     }
 
     /// (at its slash)
@@ -345,6 +380,7 @@ impl Lex<'_> {
                 _ => {}
             }
         }
+        self.mends = 0;
         Err("a string without an end".into())
     }
 }
@@ -377,6 +413,8 @@ struct Object {
     exact: bool,
     /// It has its `endobj`
     ended: bool,
+    /// Its value is broken: this is what can be made of it
+    mended: bool,
     /// Just past it
     end: usize,
 }
@@ -406,7 +444,10 @@ fn object_in(l: &mut Lex, end: End) -> Res<Object> {
     let gen = l.uint().and_then(|n| u32::try_from(n).ok()).ok_or_else(bad)?;
     // (`obj` may touch what follows, as in `obj<<`)
     l.expect("obj")?;
+    l.mends = if matches!(end, End::Loose(_)) { MAX_MENDS } else { 0 };
+    let mends = l.mends;
     let val = l.value(0)?;
+    let mended = l.mends < mends;
     let mut data = None;
     let mut exact = true;
     if l.is("stream") {
@@ -458,13 +499,14 @@ fn object_in(l: &mut Lex, end: End) -> Res<Object> {
     if !ended && !matches!(end, End::Loose(_)) {
         return Err(format!("object {num} has no endobj"));
     }
-    Ok(Object { num, gen, at, val, data, exact, ended, end: l.at })
+    Ok(Object { num, gen, at, val, data, exact, ended, mended, end: l.at })
 }
 
-/// Whether object `num` of generation `gen` starts at `at`
-fn starts(b: &[u8], at: usize, num: u32, gen: u32) -> bool {
+/// The generation of object `num`, if it starts at `at`
+fn starts(b: &[u8], at: usize, num: u32) -> Option<u32> {
     let mut l = Lex::new(b, at);
-    l.uint() == Some(num.into()) && l.uint() == Some(gen.into()) && l.is("obj")
+    let gen = l.uint().filter(|n| *n == u64::from(num)).and_then(|_| l.uint())?;
+    u32::try_from(gen).ok().filter(|_| l.is("obj"))
 }
 
 /// Without the one line end it finishes with
@@ -529,7 +571,7 @@ fn section(b: &[u8], at: usize, left: &mut u64) -> Res<Section> {
         return Ok(Section { rows, trailer, stream: false, fault: None });
     }
     let ob = object(b, at, LOOSE)?;
-    let data = ob.data.clone().ok_or_else(|| format!("no cross-reference at {at}"))?;
+    let data = ob.data.clone().filter(|_| !ob.mended).ok_or_else(|| format!("no cross-reference at {at}"))?;
     let bad = |what: &str| format!("the cross-reference stream at {at} has {what}");
     let fault = if !ob.val.named("Type", "XRef") {
         Some(bad("no /Type"))
@@ -644,10 +686,17 @@ pub(crate) struct Xref {
     sections: BTreeSet<usize>,
     last: Section,
     map: HashMap<u32, Option<Place>>,
-    /// Above every number in use
+    /// Above every number it gives a place or calls free (it may say more: that's not taken from it)
     size: u32,
     /// What other readers may stumble over in it
     fault: Option<String>,
+    /// An object this can't see: a mistake of Folio's own, for the test that such a one is caught
+    blind: Option<u32>,
+}
+
+/// `FOLIO_SAVE_FAULT=drop:7` (tests only, never set in a real run)
+fn blind() -> Option<u32> {
+    std::env::var("FOLIO_SAVE_FAULT").ok()?.strip_prefix("drop:")?.parse().ok()
 }
 
 /// Where the file says its last cross-reference is. `b` is the end of a file, `before` bytes in.
@@ -709,10 +758,9 @@ impl Xref {
         if !matches!(last.trailer.get("Root"), Some(Node { val: Val::Ref(..), .. })) {
             return Err("its trailer has no /Root".into());
         }
-        if last.trailer.int("Size").is_none() {
-            size = size.max(map.keys().max().map_or(0, |n| n + 1));
-        }
-        Ok(Xref { at, sections, last, map, size, fault })
+        let listed = map.keys().max().map_or(0, |n| n + 1);
+        size = if last.trailer.int("Size").is_none() { listed } else { size.min(listed) };
+        Ok(Xref { at, sections, last, map, size, fault, blind: blind() })
     }
 
     /// By reading the file through, whatever its cross-reference says, under `trailer`
@@ -724,7 +772,7 @@ impl Xref {
         let size = map.keys().max().map_or(0, |n| n + 1);
         let map = map.into_iter().map(|(n, p)| (n, Some(p))).collect();
         let last = Section { rows: Vec::new(), trailer, stream: false, fault: None };
-        Ok(Xref { at: 0, sections: BTreeSet::new(), last, map, size, fault: Some("it's no use".into()) })
+        Ok(Xref { at: 0, sections: BTreeSet::new(), last, map, size, fault: Some("it's no use".into()), blind: blind() })
     }
 
     fn place(&self, num: u32) -> Option<Place> {
@@ -738,12 +786,16 @@ impl Xref {
         }
     }
 
-    /// Whether what it says of object `num` is so, and it isn't a cross-reference itself
-    fn holds(&self, b: &[u8], num: u32) -> bool {
-        match self.place(num) {
-            Some(Place::At(at, gen)) => !self.sections.contains(&at) && starts(b, at, num, gen),
-            Some(Place::Packed(s, _)) => matches!(self.place(s), Some(Place::At(at, gen)) if starts(b, at, s, gen)),
-            None => false,
+    /// Where object `num` is, if it's where it's said to be and isn't a cross-reference itself.
+    /// The generation is the object's own: pdfium goes by the number alone, so what the
+    /// cross-reference says of it may be wrong, and its key (if it has one) is made from its own.
+    fn holds(&self, b: &[u8], num: u32) -> Option<Place> {
+        if self.blind == Some(num) {
+            return None;
+        }
+        match self.place(num)? {
+            Place::At(at, _) => starts(b, at, num).filter(|_| !self.sections.contains(&at)).map(|gen| Place::At(at, gen)),
+            packed @ Place::Packed(s, _) => self.at(s).and_then(|at| starts(b, at, s)).map(|_| packed),
         }
     }
 }
@@ -794,6 +846,13 @@ fn through(b: &[u8], sealed: bool, each: &mut dyn FnMut(&Object)) -> (HashMap<u3
         from = next;
         let mut l = Lex::new(b, at);
         let Ok(o) = object_in(&mut l, LOOSE) else {
+            // (pdfium may still make something of it)
+            let mut head = Lex::new(b, at);
+            if let (Some(num), Some(gen)) = (head.uint(), head.uint()) {
+                if let (Ok(num @ 1..=MAX_OBJECT), Ok(gen)) = (u32::try_from(num), u32::try_from(gen)) {
+                    map.entry(num).or_insert(Place::At(at, gen));
+                }
+            }
             waste = waste.saturating_sub((l.at - at) as u64);
             if waste == 0 {
                 log::warn!("too much in the file only looks like objects");
@@ -802,7 +861,12 @@ fn through(b: &[u8], sealed: bool, each: &mut dyn FnMut(&Object)) -> (HashMap<u3
             continue;
         };
         // (An object's insides aren't looked through: a PDF attached to this one has its own)
-        from = from.max(o.end);
+        // Where a broken one ends is a guess, though.
+        if o.mended {
+            waste = waste.saturating_sub((o.end - at) as u64);
+        } else {
+            from = from.max(o.end);
+        }
         if o.num == 0 || o.num > MAX_OBJECT || (o.data.is_some() && o.val.named("Type", "XRef")) {
             continue;
         }
@@ -846,12 +910,60 @@ fn packed<'a>(b: &'a [u8], ob: &Object, most: u64) -> Option<Unpacked<'a>> {
     Some((data, list))
 }
 
+/// A mended value's bytes, without what doesn't belong
+fn sound(b: &[u8], v: &Node) -> Vec<u8> {
+    let mut out = Vec::new();
+    match &v.val {
+        Val::Array(a) => {
+            out.push(b'[');
+            a.iter().for_each(|v| out.extend([b" ".to_vec(), sound(b, v)].concat()));
+            out.extend(b" ]");
+        }
+        Val::Dict(d) => {
+            out.extend(b"<<");
+            for (k, v) in d {
+                put_name(&mut out, k);
+                out.extend(sound(b, v));
+            }
+            out.extend(b" >>");
+        }
+        _ => out.extend_from_slice(&b[v.at.clone()]),
+    }
+    out
+}
+
+/// ` /Name ` as a file has it
+fn put_name(out: &mut Vec<u8>, name: &[u8]) {
+    out.extend_from_slice(b" /");
+    for c in name {
+        if regular(*c) && *c != b'#' && c.is_ascii_graphic() {
+            out.push(*c);
+        } else {
+            out.extend_from_slice(format!("#{c:02X}").as_bytes());
+        }
+    }
+    out.push(b' ');
+}
+
 /// Object `num` of `b`, `place` finding it, and the bytes it's in: `b`, or what it was packed in
 /// (which may take no more than `room`, for all that's asked for)
 fn fetch<'a>(b: &'a [u8], num: u32, place: &dyn Fn(u32) -> Option<Place>, room: &Cell<u64>) -> Option<(Cow<'a, [u8]>, Object)> {
     let len = |n| length(b, if let Some(Place::At(at, _)) = place(n) { Some(at) } else { None });
     match place(num)? {
-        Place::At(at, _) => Some((b.into(), object(b, at, End::Loose(&len)).ok().filter(|o| o.num == num)?)),
+        Place::At(at, _) => {
+            let o = object(b, at, End::Loose(&len)).ok().filter(|o| o.num == num)?;
+            if !o.mended {
+                return Some((b.into(), o));
+            }
+            let mut clean = [format!("{num} {} obj\n", o.gen).as_bytes(), &sound(b, &o.val)].concat();
+            if let Some(d) = o.data {
+                clean = [&clean[..], b"\nstream\n", &b[d], b"\nendstream"].concat();
+            }
+            clean.extend(b"\nendobj\n");
+            let b = clean;
+            let o = object(&b, 0, End::Before(b.len())).ok()?;
+            Some((b.into(), o))
+        }
         Place::Packed(s, i) => {
             let Some(Place::At(at, _)) = place(s) else { return None };
             let (data, list) = packed(b, &object(b, at, End::Loose(&len)).ok()?, room.get().min(MAX_UNPACKED))?;
@@ -1028,8 +1140,9 @@ impl<W: Write> Sink<W> {
                 Some(Place::At(at, gen)) => format!("{at:010} {gen:05} n \n"),
                 _ => "0000000000 65535 f \n".into(),
             };
-            if all {
-                // One run from 0, as a file never updated has; the numbers not used are free
+            if all && size as usize <= 1024 + 16 * self.rows.len() {
+                // One run from 0, as a file never updated has; the numbers not used are free. (Not
+                // if they're most of them: a few KB would grow to many MB.)
                 table += &format!("0 {size}\n");
                 let mut rows = self.rows.iter().peekable();
                 for n in 0..size {
@@ -1067,15 +1180,7 @@ fn carried(b: &[u8], trailer: &Node, but: Option<&str>, gen_of: &dyn Fn(u32) -> 
     let Val::Dict(d) = &trailer.val else { return Vec::new() };
     let mut out = Vec::new();
     for (k, v) in d.iter().filter(|(k, _)| !OF_THE_SECTION.iter().copied().chain(but).any(|s| s.as_bytes() == k.as_slice())) {
-        out.extend_from_slice(b" /");
-        for c in k {
-            if regular(*c) && *c != b'#' && c.is_ascii_graphic() {
-                out.push(*c);
-            } else {
-                out.extend_from_slice(format!("#{c:02X}").as_bytes());
-            }
-        }
-        out.push(b' ');
+        put_name(&mut out, k);
         out.extend(fixed(b, v, gen_of));
     }
     out
@@ -1122,10 +1227,22 @@ fn is_ref(v: Option<&Node>) -> Option<u32> {
     }
 }
 
+/// What a save did to the document's metadata on purpose
+#[derive(Default)]
+pub(crate) struct Healed {
+    /// Metadata that lay open, though the file is encrypted, and what it said: an encrypted copy
+    /// from before that counts again
+    pub(crate) closed: HashMap<u32, Vec<u8>>,
+    /// Metadata a damaged file has no readable copy of
+    pub(crate) lost: HashSet<u32>,
+}
+
 /// The update that should follow `base` (the original, from its header on) in place of `tail`,
 /// the one pdfium wrote there. `repaired`: pdfium could make nothing of the original's
-/// cross-reference. `all`: keep whatever pdfium wrote again, not Folio's own work alone.
-pub(crate) fn update(base: &[u8], tail: &[u8], repaired: bool, all: bool) -> Result<Vec<u8>, Fault> {
+/// cross-reference. `all`: keep whatever pdfium wrote again, not Folio's own work alone. `heal`:
+/// metadata left open gives way to its encrypted copy from before, if there's one (it's answered
+/// which: they're to say the same).
+pub(crate) fn update(base: &[u8], tail: &[u8], repaired: bool, all: bool, heal: bool) -> Result<(Vec<u8>, Healed), Fault> {
     let again = |e: String| Fault::Update(e);
     let (theirs, objs) = written(tail, base.len()).map_err(again)?;
     let objs: Vec<Object> = objs.iter().map(|o| one(tail, o)).collect::<Res<_>>().map_err(again)?;
@@ -1172,7 +1289,7 @@ pub(crate) fn update(base: &[u8], tail: &[u8], repaired: bool, all: bool) -> Res
             keep.insert(o.num);
         }
     }
-    let gen_of = |n: u32| match old.place(n) {
+    let gen_of = |n: u32| match old.holds(base, n).filter(|_| fresh && !keep.contains(&n)).or_else(|| old.place(n)) {
         Some(Place::At(_, g)) => Some(g),
         // (What's packed has generation 0, and so has what's new)
         Some(Place::Packed(..)) => Some(0),
@@ -1204,10 +1321,11 @@ pub(crate) fn update(base: &[u8], tail: &[u8], repaired: bool, all: bool) -> Res
         let Some(was) = old.at(o.num).and_then(|at| object(base, at, End::Loose(&len)).ok()) else { continue };
         match seal {
             None if unnamed(&was, base) => sink.object(base, &was, was.gen, &gen_of).map_err(io)?,
-            Some(s) if s.lies_open(&was, base) => drop(open.insert(o.num, (was.gen, was.at))),
+            Some(s) if heal && s.lies_open(&was, base) => drop(open.insert(o.num, (was.gen, was.at))),
             _ => {}
         }
     }
+    let mut healed = Healed::default();
     if let Some(s) = seal.filter(|_| !open.is_empty()) {
         // As it was before that, if the file still has it: then that counts again. Else it's
         // left as it is.
@@ -1217,7 +1335,10 @@ pub(crate) fn update(base: &[u8], tail: &[u8], repaired: bool, all: bool) -> Res
                 good.insert(o.num, Place::At(o.at, o.gen));
             }
         });
-        sink.rows.extend(good.into_iter().map(|(n, p)| (n, Some(p))));
+        for (n, p) in good {
+            sink.rows.push((n, Some(p)));
+            healed.closed.insert(n, open.get(&n).and_then(|(_, at)| object(base, *at, End::Loose(&len)).ok()?.data).map_or_else(Vec::new, |d| base[d].to_vec()));
+        }
     }
     let size = objs.iter().map(|o| o.num + 1).max().unwrap_or(0).max(old.size);
     let mut stream = old.last.stream;
@@ -1225,17 +1346,18 @@ pub(crate) fn update(base: &[u8], tail: &[u8], repaired: bool, all: bool) -> Res
     if fresh {
         let have: HashSet<u32> = sink.rows.iter().map(|r| r.0).collect();
         // (What isn't where it's said to be reads as nothing either way)
-        sink.rows.extend(old.map.iter().filter(|(n, p)| p.is_some() && !have.contains(n) && **n > 0 && old.holds(base, **n)).map(|(n, p)| (*n, *p)));
+        sink.rows.extend(old.map.keys().filter(|n| **n > 0 && !have.contains(n)).filter_map(|n| Some((*n, Some(old.holds(base, *n)?)))));
         stream |= sink.rows.iter().any(|r| matches!(r.1, Some(Place::Packed(..))));
     } else {
         trailer.extend_from_slice(format!(" /Prev {}", old.at).as_bytes());
     }
     sink.finish(&trailer, size, stream, fresh).map_err(io)?;
-    Ok(sink.w)
+    Ok((sink.w, healed))
 }
 
-/// The file pdfium wrote whole in `out`, from a damaged `src`, as it should be, into `to`
-pub(crate) fn whole(src: &[u8], out: &[u8], to: impl Write) -> Result<(), Fault> {
+/// The file pdfium wrote whole in `out`, from a damaged `src`, as it should be, into `to`.
+/// (`heal`: as for `update`)
+pub(crate) fn whole(src: &[u8], out: &[u8], to: impl Write, heal: bool) -> Result<Healed, Fault> {
     let broken = Fault::Broken;
     let (s, objs) = written(out, 0).map_err(broken)?;
     let at: HashMap<u32, usize> = objs.iter().map(|(n, at)| (*n, at.start)).collect();
@@ -1251,6 +1373,9 @@ pub(crate) fn whole(src: &[u8], out: &[u8], to: impl Write) -> Result<(), Fault>
     }
     let info = is_ref(s.trailer.get("Info")).filter(|n| !at.contains_key(n));
     let mut best: HashMap<u32, (u8, usize, u32)> = HashMap::new();
+    // The last copy that lies open of each
+    let mut open: HashMap<u32, (usize, Range<usize>)> = HashMap::new();
+    let mut healed = Healed::default();
     let map = if raw.is_empty() && info.is_none() {
         HashMap::new()
     } else {
@@ -1260,13 +1385,23 @@ pub(crate) fn whole(src: &[u8], out: &[u8], to: impl Write) -> Result<(), Fault>
             if !raw.contains(&o.num) || !(o.is_metadata() || (o.data.is_some() && o.val.filtered("Crypt"))) {
                 return;
             }
-            let good = if seal.is_some_and(|s| s.lies_open(o, src)) { 0 } else { u8::from(!unnamed(o, src)) + 1 };
+            let good = if heal && seal.is_some_and(|s| s.lies_open(o, src)) {
+                open.insert(o.num, (o.at, o.data.clone().unwrap_or_default()));
+                0
+            } else {
+                u8::from(!unnamed(o, src)) + 1
+            };
             if best.get(&o.num).is_none_or(|b| good >= b.0) {
                 best.insert(o.num, (good, o.at, o.gen));
             }
         })
         .0
     };
+    for (n, (at, data)) in open {
+        if best.get(&n).is_some_and(|b| b.0 > 0 && b.1 < at) {
+            healed.closed.insert(n, src[data].to_vec());
+        }
+    }
     let room = Cell::new(MAX_ALL_UNPACKED);
     let place = |n: u32| best.get(&n).map(|(_, at, gen)| Place::At(*at, *gen)).or_else(|| map.get(&n).copied());
     // What comes from the original keeps the generation it was encrypted with; pdfium numbers
@@ -1290,6 +1425,7 @@ pub(crate) fn whole(src: &[u8], out: &[u8], to: impl Write) -> Result<(), Fault>
         } else if o.is_metadata() && seal.is_some_and(|s| s.metadata) {
             // (Nothing can tell where it was, and pdfium's copy is for all to read)
             log::warn!("the damaged file's metadata (object {}) can't be made out, so it's left out", o.num);
+            healed.lost.insert(o.num);
         } else {
             sink.object(out, &o, 0, &gen_of).map_err(io)?;
         }
@@ -1315,7 +1451,8 @@ pub(crate) fn whole(src: &[u8], out: &[u8], to: impl Write) -> Result<(), Fault>
     }
     let size = sink.rows.iter().map(|r| r.0).max().unwrap_or(0) + 1;
     sink.finish(&carried(out, &s.trailer, gone, &gen_of), size, false, true).map_err(io)?;
-    sink.w.flush().map_err(io)
+    sink.w.flush().map_err(io)?;
+    Ok(healed)
 }
 
 /// Whether a file with no signature pdfium lists may be signed all the same
@@ -1367,9 +1504,9 @@ pub(crate) fn check(out: &[u8], src: &[u8], made: Made) -> Result<(), Fault> {
                 true
             }
             // The original's own, in a list of the whole file
-            Some(_) if appended && fresh => x.holds(out, *n),
+            Some(p) if appended && fresh => x.holds(out, *n) == Some(*p),
             // Metadata as it was before it was left open
-            Some(Place::At(at, gen)) if appended => starts(out, *at, *n, *gen) && object(out, *at, LOOSE).is_ok_and(|o| o.ended && o.is_metadata() && !seal.is_some_and(|s| s.lies_open(&o, out))),
+            Some(Place::At(at, gen)) if appended => starts(out, *at, *n) == Some(*gen) && object(out, *at, LOOSE).is_ok_and(|o| o.ended && o.is_metadata() && !seal.is_some_and(|s| s.lies_open(&o, out))),
             Some(_) => false,
             // (Object 0 is always free; freeing any other in an update would take it from the
             // original. A list of the whole file is held against the original's below.)
@@ -1381,7 +1518,7 @@ pub(crate) fn check(out: &[u8], src: &[u8], made: Made) -> Result<(), Fault> {
     }
     let was = if made == (Made::Appended { repaired: false }) { Xref::read(src).ok() } else { None };
     if let Some(was) = was.as_ref().filter(|_| fresh) {
-        if let Some(n) = was.map.keys().find(|n| **n > 0 && was.holds(src, **n) && x.place(**n).is_none()) {
+        if let Some(n) = was.map.keys().find(|n| **n > 0 && was.holds(src, **n).is_some() && x.place(**n).is_none()) {
             return Err(broken(format!("object {n} is lost")));
         }
     }
@@ -1549,7 +1686,7 @@ mod tests {
     const SEALED: &str = "0123456789abcdef0123456789abcdef";
 
     fn updated(base: &[u8]) -> Vec<u8> {
-        [base, &update(base, &appended(base, ""), false, false).unwrap()].concat()
+        [base, &update(base, &appended(base, ""), false, false, true).unwrap().0].concat()
     }
 
     #[test]
@@ -1559,7 +1696,7 @@ mod tests {
         assert!(matches!(check(&[&base[..], &theirs].concat(), &base, ON), Err(Fault::Protection(_))), "open metadata is caught");
         // (nor does a second try, keeping all that pdfium wrote, keep that)
         for all in [false, true] {
-            let out = [base.clone(), update(&base, &theirs, false, all).unwrap()].concat();
+            let out = [base.clone(), update(&base, &theirs, false, all, true).unwrap().0].concat();
             assert_eq!(check(&out, &base, ON), Ok(()));
             assert!(!is_xmp(&out));
             let x = Xref::read(&out).unwrap();
@@ -1580,7 +1717,7 @@ mod tests {
         let base = small(SEALED, true);
         let spoiled = [&base[..], &appended(&base, &format!("4 0 obj <</Type/Metadata/Subtype/XML/Length {}>> stream\n{OPEN}\nendstream endobj", OPEN.len()))].concat();
         let theirs = format!("4 0 obj <</Type/Metadata/Subtype/XML/Length {}>> stream\n{OPEN}\nendstream endobj", OPEN.len());
-        let out = [&spoiled[..], &update(&spoiled, &appended(&spoiled, &theirs), false, false).unwrap()].concat();
+        let out = [&spoiled[..], &update(&spoiled, &appended(&spoiled, &theirs), false, false, true).unwrap().0].concat();
         assert_eq!(check(&out, &spoiled, ON), Ok(()));
         assert_eq!(Xref::read(&out).unwrap().place(4), Xref::read(&base).unwrap().place(4));
         // Written whole it may be as open as it was, and no more
@@ -1638,8 +1775,8 @@ mod tests {
     #[test]
     fn a_file_is_read_through_if_its_cross_reference_is_no_use() {
         let base = [&small(SEALED, false)[..], b"startxref\n9\n%%EOF\n"].concat();
-        assert!(update(&base, &appended(&base, ""), false, false).is_ok());
-        let tail = update(&base, &appended(&base, ""), true, false).unwrap();
+        assert!(update(&base, &appended(&base, ""), false, false, true).is_ok());
+        let tail = update(&base, &appended(&base, ""), true, false, true).unwrap().0;
         let out = [&base[..], &tail].concat();
         assert_eq!(check(&out, &base, Made::Appended { repaired: true }), Ok(()));
         let x = Xref::read(&out).unwrap();
@@ -1650,7 +1787,7 @@ mod tests {
     fn places_outside_the_file_are_nothing() {
         for at in [0, 5, 1 << 20, usize::MAX - 1, usize::MAX] {
             assert!(object(b"1 0 obj 5", at, LOOSE).is_ok_and(|o| o.num == 1) == (at == 0));
-            assert!(!starts(b"", at, 1, 0));
+            assert!(starts(b"", at, 1).is_none());
             assert!(section(b"xref", at, &mut 9).is_err());
         }
         // In use, but past the end: as nothing, whether or not the file is encrypted
