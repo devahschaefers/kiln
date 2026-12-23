@@ -231,7 +231,8 @@ fn run_link(shared: Arc<Shared>, fixed_port: Option<u16>) {
                 let (e, c) = t.event(event, now());
                 (e, c, t.logged_in())
             });
-            if logged_in && events.supervisor.is_some() && !events.paired_noted.swap(true, Ordering::Relaxed) {
+            // (Not once it's stopping: a sign-out deletes the note)
+            if logged_in && !events.stopping() && events.supervisor.is_some() && !events.paired_noted.swap(true, Ordering::Relaxed) {
                 let marker = crate::engine::paired_marker();
                 if !marker.exists() {
                     let _ = std::fs::write(&marker, b"");

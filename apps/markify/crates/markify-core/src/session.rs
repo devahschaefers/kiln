@@ -22,7 +22,7 @@ use librespot_core::authentication::Credentials;
 use librespot_core::cache::Cache;
 use librespot_core::config::SessionConfig as LibrespotConfig;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -35,6 +35,42 @@ pub struct SessionConfig {
     pub audio_cache_dir: Option<PathBuf>,
     /// Cap on the audio cache, in bytes
     pub audio_cache_limit: u64,
+    /// Ends the session for good, even while it's still logging in
+    pub closer: Closer,
+}
+
+/// Ends a [`Session`] for good (sign-out). Kept apart from the session so a
+/// first login still on its way can be ended too: librespot writes the
+/// credentials file at the end of a login, and one that finished after the
+/// file was deleted would put it back. A login that sees this closed is
+/// dropped where it stands.
+#[derive(Clone, Debug)]
+pub struct Closer(Arc<tokio::sync::watch::Sender<bool>>);
+
+impl Default for Closer {
+    fn default() -> Self {
+        Closer(Arc::new(tokio::sync::watch::channel(false).0))
+    }
+}
+
+impl Closer {
+    pub fn close(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub fn is_closed(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// `work`, or an error as soon as this is closed (`work` is dropped)
+    async fn unless_closed<T>(&self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        let mut closed = self.0.subscribe();
+        tokio::select! {
+            biased;
+            _ = closed.wait_for(|c| *c) => Err(anyhow!("the session was shut down")),
+            done = work => done,
+        }
+    }
 }
 
 impl Default for SessionConfig {
@@ -43,6 +79,7 @@ impl Default for SessionConfig {
             credentials_dir: support_dir(),
             audio_cache_dir: Some(cache_dir().join("audio")),
             audio_cache_limit: 1024 * 1024 * 1024,
+            closer: Closer::default(),
         }
     }
 }
@@ -85,7 +122,6 @@ struct Inner {
     generation: AtomicU64,
     /// Held while (re)connecting so only one login runs at a time
     connecting: Mutex<()>,
-    closed: AtomicBool,
 }
 
 impl Drop for Inner {
@@ -116,7 +152,7 @@ impl Session {
             .build()
             .context("starting the network runtime")?;
         let handle = runtime.handle().clone();
-        let session = handle.block_on(login(&config))?;
+        let session = handle.block_on(config.closer.unless_closed(login(&config)))?;
         let inner = Arc::new(Inner {
             runtime: Some(runtime),
             handle,
@@ -124,7 +160,6 @@ impl Session {
             current: Mutex::new(session),
             generation: AtomicU64::new(0),
             connecting: Mutex::new(()),
-            closed: AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&inner);
         std::thread::Builder::new()
@@ -150,7 +185,7 @@ impl Session {
 
     /// Reconnect now if the connection has dropped (blocks while logging in)
     pub fn ensure_connected(&self) -> Result<()> {
-        if self.inner.closed.load(Ordering::Acquire) {
+        if self.inner.config.closer.is_closed() {
             return Err(anyhow!("the session was shut down"));
         }
         if self.is_connected() {
@@ -192,9 +227,13 @@ impl Session {
         self.librespot().get_user_attribute("type").as_deref() == Some("premium")
     }
 
-    /// Log out of the access point and stop reconnecting
+    /// Log out of the access point and never connect again. Once this
+    /// returns, no login is running and none can start, so nothing writes
+    /// the credentials file any more.
     pub fn shutdown(&self) {
-        self.inner.closed.store(true, Ordering::Release);
+        self.inner.config.closer.close();
+        // A reconnect on its way gives up now; wait until it has
+        let _guard = self.inner.connecting.lock().unwrap_or_else(|e| e.into_inner());
         let s = self.librespot();
         if !s.is_invalid() {
             s.shutdown();
@@ -247,7 +286,7 @@ fn reconnect(inner: &Inner) -> Result<()> {
     if !inner.current.lock().unwrap_or_else(|e| e.into_inner()).is_invalid() {
         return Ok(());
     }
-    let session = inner.handle.block_on(login(&inner.config))?;
+    let session = inner.handle.block_on(inner.config.closer.unless_closed(login(&inner.config)))?;
     *inner.current.lock().unwrap_or_else(|e| e.into_inner()) = session;
     let generation = inner.generation.fetch_add(1, Ordering::AcqRel) + 1;
     log::info!("[session] reconnected (generation {generation})");
@@ -262,7 +301,7 @@ fn supervise(inner: Weak<Inner>) {
     loop {
         std::thread::sleep(CHECK_EVERY);
         let Some(inner) = inner.upgrade() else { return };
-        if inner.closed.load(Ordering::Acquire) {
+        if inner.config.closer.is_closed() {
             return;
         }
         let dropped = inner.current.lock().unwrap_or_else(|e| e.into_inner()).is_invalid();
@@ -282,5 +321,46 @@ fn supervise(inner: Weak<Inner>) {
                 backoff = (backoff * 2).min(BACKOFF_MAX);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// A login that ends by writing the credentials file, as librespot's does
+    async fn slow_login(file: PathBuf) -> Result<()> {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        std::fs::write(file, "{}")?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_login_on_its_way_at_sign_out_never_writes_the_credentials() {
+        let file = std::env::temp_dir().join(format!("markify-closer-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let closer = Closer::default();
+        let other = closer.clone();
+        let started = Instant::now();
+        let ended = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            other.close();
+        });
+        let e = block_on(closer.unless_closed(slow_login(file.clone()))).unwrap_err();
+        assert!(e.to_string().contains("shut down"));
+        assert!(started.elapsed() < Duration::from_millis(140), "given up at once, not after the login");
+        ended.join().unwrap();
+        // Nor does one that starts later
+        assert!(block_on(closer.unless_closed(slow_login(file.clone()))).is_err());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!file.exists());
+        // An open one lets the login through
+        block_on(Closer::default().unless_closed(slow_login(file.clone()))).unwrap();
+        assert!(file.exists());
+        let _ = std::fs::remove_file(&file);
     }
 }

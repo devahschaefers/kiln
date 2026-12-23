@@ -22,6 +22,7 @@ use gpui_kit::*;
 use markify_core::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How many each list keeps
 pub const CAP: usize = 20;
@@ -140,8 +141,6 @@ const VERSION: u32 = 1;
 /// Both pages' lists and where they're kept (nowhere for a dev run)
 pub struct RecentStore {
     path: Option<PathBuf>,
-    /// Saves started, to order their writes
-    saves: u64,
     search: Recents,
     library: Recents,
 }
@@ -151,7 +150,7 @@ impl RecentStore {
     /// an empty start (the next pick writes a good one over it)
     pub fn load(path: Option<PathBuf>) -> RecentStore {
         let file = path.as_deref().map(read).unwrap_or_default();
-        let mut store = RecentStore { path, saves: 0, search: file.search, library: file.library };
+        let mut store = RecentStore { path, search: file.search, library: file.library };
         // A hand-edited file may hold more than the cap
         store.search.0.truncate(CAP);
         store.library.0.truncate(CAP);
@@ -270,9 +269,30 @@ impl Recent {
     }
 }
 
-/// The newest save each file has had written (an older one finishing
-/// late must not overwrite it)
+/// Saves started in this run, to order their writes
+static SAVES: AtomicU64 = AtomicU64::new(0);
+/// The newest save written (an older one finishing late must not
+/// overwrite it). Held while writing.
 static WRITTEN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// Write `bytes` as save `seq`, unless a later one was written or saves up
+/// to it were dropped
+fn save(path: &Path, seq: u64, bytes: &[u8]) {
+    let mut last = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seq > *last {
+        if let Err(e) = write(path, bytes) {
+            log::warn!("recent searches: couldn't write {}: {e}", path.display());
+        }
+        *last = seq;
+    }
+}
+
+/// Sign-out: a save still waiting for its turn is never written (one being
+/// written finishes first), so the file can be deleted after this
+pub fn drop_saves() {
+    let mut last = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    *last = SAVES.load(Ordering::SeqCst);
+}
 
 impl MarkifyApp {
     /// The owner acted on `uri` on a search page (opened, played or queued
@@ -320,19 +340,8 @@ impl MarkifyApp {
     fn save_recents(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(path) = self.recents.path().map(Path::to_path_buf) else { return };
-        self.recents.saves += 1;
-        let (seq, bytes) = (self.recents.saves, self.recents.to_json());
-        cx.background_executor()
-            .spawn(async move {
-                let mut last = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-                if seq > *last {
-                    if let Err(e) = write(&path, &bytes) {
-                        log::warn!("recent searches: couldn't write {}: {e}", path.display());
-                    }
-                    *last = seq;
-                }
-            })
-            .detach();
+        let (seq, bytes) = (SAVES.fetch_add(1, Ordering::SeqCst) + 1, self.recents.to_json());
+        cx.background_executor().spawn(async move { save(&path, seq, &bytes) }).detach();
     }
 
     /// The search page on screen has an empty field and recents under it
@@ -399,6 +408,23 @@ mod tests {
             disc_number: 1,
             playable: true,
         }
+    }
+
+    #[test]
+    fn a_save_still_waiting_at_sign_out_is_never_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recent-searches.json");
+        let next = || SAVES.fetch_add(1, Ordering::SeqCst) + 1;
+        let (early, late) = (next(), next());
+        save(&path, early, b"early");
+        assert!(path.exists());
+        drop_saves();
+        std::fs::remove_file(&path).unwrap();
+        save(&path, late, b"late");
+        assert!(!path.exists());
+        // The next account's saves are
+        save(&path, next(), b"new");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
     }
 
     fn artist(name: &str) -> Artist {

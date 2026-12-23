@@ -42,6 +42,7 @@
 //!   queued song and autoplay (`here`), nothing anywhere, the phone's song
 //!   with the network gone (`offline`), a podcast episode on the phone, or a
 //!   phone whose volume can't be changed (`fixed`; see `elsewhere.rs`).
+//! - `relatedall` (step) opens all of an artist page's "Fans also like".
 //! - `volume:<percent>` (step) sets the volume as the slider would.
 //! - `MARKIFY_HOUR=<0..23>` fixes Home's greeting (for stable screenshots).
 //! - Whenever `MARKIFY_SHOT` or `MARKIFY_OPEN` is set, a focused field's
@@ -355,6 +356,18 @@ impl DevApp for MarkifyApp {
                 cx.notify();
             }
             "fail-writes" => markify_core::fixture::FAIL_WRITES.store(true, std::sync::atomic::Ordering::Relaxed),
+            // All of "Fans also like", as its "Show all" does
+            "relatedall" => {
+                self.related_all = true;
+                cx.notify();
+            }
+            // The sign-out dialog; signout:go signs out (fixture runs only)
+            "signout" => {
+                self.ask_sign_out(window, cx);
+                if arg == "go" && crate::session::fixture_requested() {
+                    self.confirm_sign_out(cx);
+                }
+            }
             "volume" => self.set_volume(n as f32 / 100.),
             "shuffle" => self.send(Command::Shuffle(true)),
             "queue" => {

@@ -1168,7 +1168,7 @@ pub fn resume_plan(last: bool, recent: &[Track], context: Option<&str>, liked: &
 
 #[cfg(test)]
 mod queue_start_tests {
-    use super::resume_plan;
+    use super::{resume_plan, unmuted};
     use markify_core::model::{AlbumRef, Art, Track};
     use markify_core::player::{Command, Player, PlayerState, SimBackend};
     use std::time::{Duration, Instant};

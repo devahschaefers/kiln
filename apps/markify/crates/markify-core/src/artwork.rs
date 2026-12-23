@@ -17,6 +17,7 @@ use image::{imageops, RgbaImage};
 use kiln_net::url_cache::{self, Fetched, Layout, Priority, Status, UrlCache};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -82,6 +83,8 @@ struct Inner {
     memory: Mutex<Memory>,
     waiting: Mutex<Waiting>,
     memory_cap: usize,
+    /// Bumped by [`Artwork::forget`]: a download from before it isn't kept
+    epoch: Arc<AtomicU64>,
 }
 
 /// The artwork cache. Cheap to clone.
@@ -112,11 +115,17 @@ impl Artwork {
             evict_when: url_cache::EvictWhen::AfterStore,
             ..url_cache::Config::default()
         };
-        let fetch = Arc::new(move |url: &str| fetch(url).map(|bytes| Fetched { bytes, truncated: false }));
+        let epoch = Arc::new(AtomicU64::new(0));
+        let current = epoch.clone();
+        let fetch = Arc::new(move |url: &str| {
+            let asked = current.load(Ordering::SeqCst);
+            let bytes = fetch(url).filter(|_| current.load(Ordering::SeqCst) == asked)?;
+            Some(Fetched { bytes, truncated: false })
+        });
         let cache = UrlCache::open(dir.clone(), config, fetch);
         let (bytes, covers) = cache.disk_usage();
         log::info!("[art] {} covers, {} MB in {}", covers, bytes / (1024 * 1024), dir.display());
-        let inner = Inner { cache, memory: Mutex::default(), waiting: Mutex::default(), memory_cap };
+        let inner = Inner { cache, memory: Mutex::default(), waiting: Mutex::default(), memory_cap, epoch };
         Artwork { inner: Arc::new(inner) }
     }
 
@@ -195,6 +204,21 @@ impl Artwork {
             }
             cache.request(url, Priority::Now, Box::new(|_| {}));
         }
+    }
+
+    /// Delete every cover, on disk and in memory (sign-out). Downloads on
+    /// their way aren't kept. The cache works on, from empty: a file that's
+    /// gone is fetched again.
+    pub fn forget(&self) {
+        self.inner.epoch.fetch_add(1, Ordering::SeqCst);
+        for entry in std::fs::read_dir(self.inner.cache.dir()).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_file()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        let mut memory = self.lock();
+        memory.decoded.clear();
+        memory.decoded_bytes = 0;
     }
 
     /// Bytes on disk, and images in the cache folder
@@ -315,6 +339,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("markify-art-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn forgetting_deletes_the_files_and_drops_downloads_on_their_way() {
+        let dir = temp_dir("forget");
+        let art = Artwork::open(dir.clone(), 1 << 20, 1 << 20, fake_fetch);
+        let files = || std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().is_file()).count();
+        assert!(art.load("https://f.example/kept", 32).is_some());
+        assert_eq!(files(), 1);
+        // On its way (30 ms) while the owner signs out
+        let (tx, rx) = std::sync::mpsc::channel();
+        art.get_url("https://f.example/late", 32, Box::new(move |img| tx.send(img.is_some()).unwrap()));
+        std::thread::sleep(Duration::from_millis(10));
+        art.forget();
+        assert!(!rx.recv_timeout(Duration::from_secs(5)).unwrap(), "dropped, not kept");
+        assert_eq!(files(), 0);
+        assert!(art.cached("https://f.example/kept", 32).is_none());
+        // And it works on: a cover asked for again is fetched again
+        assert!(art.load("https://f.example/kept", 32).is_some());
+        assert_eq!(files(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

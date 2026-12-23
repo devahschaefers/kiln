@@ -565,19 +565,20 @@ impl MarkifyApp {
 
     /// A section heading over a shelf or list, with an optional "Show all"
     fn shelf_title(&mut self, id: &'static str, title: &str, all: Option<Route>, cx: &mut Context<Self>) -> AnyElement {
+        let all = all.map(|route| {
+            text_action(id, "Show all", false, Box::new(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))).into_any_element()
+        });
+        self.shelf_heading(title, all)
+    }
+
+    /// The same, with any action at its right end
+    fn shelf_heading(&self, title: &str, action: Option<AnyElement>) -> AnyElement {
         // Flint's section label: the covers and rows carry the weight
         section_row()
             .mt(px(32.))
             .mb(px(8.))
             .child(div().flex_1().child(title.to_string()))
-            .when_some(all, |d, route| {
-                d.child(trailing_actions().child(text_action(
-                    id,
-                    "Show all",
-                    false,
-                    Box::new(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx))),
-                )))
-            })
+            .when_some(action, |d, action| d.child(trailing_actions().child(action)))
             .into_any_element()
     }
 
@@ -1190,6 +1191,21 @@ impl MarkifyApp {
             footer.push(self.shelf_title("artist-singles-title", "Singles and EPs", None, cx));
             let cards = page.singles.iter().map(Card::album).collect();
             footer.push(self.grid("artist-singles", cards, None, cx));
+        }
+        // It comes after the page, so it's the last thing on it: nothing
+        // above moves when it lands
+        if let Some(related) = self.related.get(&page.artist.uri).filter(|r| !r.is_empty()) {
+            let cards: Vec<Card> = related.iter().map(|a| self.artist_card(a)).collect();
+            let all = self.related_all;
+            let action = (cards.len() > self.card_art().0).then(|| {
+                let toggle = cx.listener(move |this, _, _, cx| {
+                    this.related_all = !all;
+                    cx.notify();
+                });
+                text_action("artist-related-all", if all { "Show less" } else { "Show all" }, false, Box::new(toggle)).into_any_element()
+            });
+            footer.push(self.shelf_heading("Fans also like", action));
+            footer.push(self.grid("artist-related", cards, (!all).then_some(1), cx));
         }
         self.page_frame("page-artist", header, rows, footer, tint)
     }

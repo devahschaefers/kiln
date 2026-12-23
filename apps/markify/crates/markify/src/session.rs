@@ -20,6 +20,9 @@
 //! * `MARKIFY_FIXTURE_FAIL=offline|signedout|ratelimited|<text>`: every
 //!   library call fails this way; `firstrun` starts as if this Mac had
 //!   never signed in
+//! * `MARKIFY_FIXTURE_ACCOUNT=<throwaway folder>`: the run is signed in while
+//!   `<folder>/support/credentials.json` is there (any contents), and signing
+//!   out clears that folder for real
 //! * `MARKIFY_FIXTURE_FAIL_PART=albums|artists`: only that part of the
 //!   library fails (offline), for the partial-failure line
 //! * `MARKIFY_FIXTURE_EMPTY=1`: a new account with nothing saved
@@ -48,13 +51,15 @@
 //! `MARKIFY_NO_SYNC=1` (agents' live runs) it stays off the account and
 //! nothing plays.
 
+use crate::account::{Account, Dirs};
 use markify_core::api::Live;
 use markify_core::artwork::Artwork;
 use markify_core::engine;
 use markify_core::connect::player::MakeSpeaker;
 use markify_core::player::{Backend, BackendEvent, EventSink, SimBackend};
-use markify_core::session::Session;
+use markify_core::session::{Session, SessionConfig};
 use markify_core::{fixture::Fixture, Source, Track};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -94,6 +99,8 @@ pub struct Start {
     /// The local mirror of the library, when there is one: the UI reads it,
     /// a background sync keeps it current
     pub mirror: Option<crate::mirror::Mirror>,
+    /// Signed in, and able to sign out
+    pub account: Option<Account>,
 }
 
 /// What drives the player
@@ -122,7 +129,25 @@ pub fn fixture_requested() -> bool {
     env_set("MARKIFY_FIXTURE").is_some()
 }
 
+/// The folders a sign-out clears and a sign-in fills: the owner's in a live
+/// run; `MARKIFY_FIXTURE_ACCOUNT` in a fixture run, and without it none
+/// (signing out then only shows)
+pub fn account_dirs() -> Option<Dirs> {
+    if fixture_requested() {
+        return kiln_core::env::path("MARKIFY_FIXTURE_ACCOUNT").map(|dir| Dirs::within(&dir));
+    }
+    Some(Dirs::real())
+}
+
+/// What this run starts as: also after signing in again
 pub fn start() -> Start {
+    if let Some(dirs) = account_dirs() {
+        crate::account::finish_interrupted(&dirs);
+        // Only whether the file is there: its contents are librespot's alone
+        if !dirs.credentials().exists() {
+            return signed_out();
+        }
+    }
     if fixture_requested() && env_set("MARKIFY_FIXTURE_FAIL").as_deref() == Some("firstrun") {
         return signed_out();
     }
@@ -153,11 +178,10 @@ pub fn start() -> Start {
             Some((connect, speaker)) => PlayerKind::Connect { connect, speaker: Some(speaker) },
             None => PlayerKind::simulated(),
         };
-        return Start { mode: Mode::Fixture, source, player, playback, art: None, mirror };
-    }
-    // Only whether the file is there: its contents are librespot's alone
-    if !markify_core::session::support_dir().join("credentials.json").exists() {
-        return signed_out();
+        // Nothing real to close; the folder is a throwaway one, or nowhere
+        let dirs = account_dirs().unwrap_or_else(|| Dirs::within(&std::env::temp_dir().join(format!("markify-fixture-account-{}", std::process::id()))));
+        let account = Some(Account { dirs, close: Box::new(|| {}) });
+        return Start { mode: Mode::Fixture, source, player, playback, art: None, mirror, account };
     }
     live()
 }
@@ -205,28 +229,48 @@ fn fixture_mirror(source: Arc<dyn Source>) -> (Arc<dyn Source>, Option<crate::mi
     (source, None)
 }
 
-/// No sign-in on this Mac yet
-fn signed_out() -> Start {
+/// No sign-in on this Mac (yet, or any more)
+pub fn signed_out() -> Start {
     Start {
-        mode: Mode::SignedOut("Sign in to Spotify once, then reopen Markify.".into()),
+        mode: Mode::SignedOut("Sign in to Spotify".into()),
         source: Arc::new(Empty),
         player: PlayerKind::simulated(),
         playback: Playback::Ready,
         art: None,
         mirror: None,
+        account: None,
     }
 }
 
 /// The owner's account: library, search and covers live; playback once an
 /// engine is set up
 fn live() -> Start {
-    let session: Arc<Shared<Session>> = Arc::new(Shared::new(Session::connect_default));
+    let config = SessionConfig::default();
+    // Ends the session even while its first login is on its way
+    let closer = config.closer.clone();
+    let session: Arc<Shared<Session>> = Arc::new(Shared::new(move || Session::connect(config.clone())));
     // Lyrics read through the same session (views/lyrics.rs)
     crate::views::lyrics::use_session(session.clone());
     let live = {
         let session = session.clone();
         Arc::new(Shared::new(move || Ok(Live::new(session.get()?))))
     };
+    // An agent's run stays read-only: it can't sign the owner out
+    let account = env_set("MARKIFY_NO_SYNC").is_none().then(|| {
+        let (session, live) = (session.clone(), live.clone());
+        let close = move || {
+            closer.close();
+            crate::views::lyrics::forget_session();
+            if let Some(live) = live.close() {
+                live.close();
+            }
+            if let Some(session) = session.close() {
+                session.shutdown();
+            }
+            Artwork::global().forget();
+        };
+        Account { dirs: Dirs::real(), close: Box::new(close) }
+    });
     // The player: Spotify Connect, through Markify's hidden controller.
     // Not on an agent's run: MARKIFY_NO_SYNC keeps those off the account
     // (registering the controller is a write), and nothing plays.
@@ -282,6 +326,7 @@ fn live() -> Start {
         playback: live_setup(),
         art: Some(art),
         mirror,
+        account,
     }
 }
 
@@ -407,6 +452,9 @@ impl Source for LiveSource {
     }
     fn artist(&self, uri: &str) -> anyhow::Result<markify_core::ArtistPage> {
         self.live.get()?.artist(uri)
+    }
+    fn related_artists(&self, uri: &str) -> anyhow::Result<Vec<markify_core::Artist>> {
+        self.live.get()?.related_artists(uri)
     }
     fn search(&self, query: &str) -> anyhow::Result<markify_core::SearchResults> {
         self.live.get()?.search(query)
@@ -579,12 +627,13 @@ impl Problem {
 pub struct Shared<T: Clone> {
     make: Box<dyn Fn() -> anyhow::Result<T> + Send + Sync>,
     value: Mutex<Option<T>>,
+    closed: AtomicBool,
 }
 
 #[allow(dead_code)]
 impl<T: Clone> Shared<T> {
     pub fn new(make: impl Fn() -> anyhow::Result<T> + Send + Sync + 'static) -> Shared<T> {
-        Shared { make: Box::new(make), value: Mutex::new(None) }
+        Shared { make: Box::new(make), value: Mutex::new(None), closed: AtomicBool::new(false) }
     }
 
     /// The value, made now if needed (blocks; never call on the UI thread)
@@ -594,9 +643,19 @@ impl<T: Clone> Shared<T> {
         if let Some(v) = value.as_ref() {
             return Ok(v.clone());
         }
+        if self.closed.load(Ordering::SeqCst) {
+            anyhow::bail!("signed out");
+        }
         let v = (self.make)()?;
         *value = Some(v.clone());
         Ok(v)
+    }
+
+    /// Never make it again, and hand over the one there is. Waits for one
+    /// being made (end what it waits on first).
+    pub fn close(&self) -> Option<T> {
+        self.closed.store(true, Ordering::SeqCst);
+        self.value.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }
 
@@ -839,6 +898,9 @@ impl Source for Staged {
         self.stage_page()?;
         self.inner.artist(uri)
     }
+    fn related_artists(&self, uri: &str) -> anyhow::Result<Vec<markify_core::Artist>> {
+        self.inner.related_artists(uri)
+    }
     fn search(&self, query: &str) -> anyhow::Result<markify_core::SearchResults> {
         self.stage_page()?;
         self.inner.search(query)
@@ -937,6 +999,26 @@ mod tests {
         );
         assert_eq!(Problem::RateLimited(Some(5)).retry_in(), Some(Duration::from_secs(5)));
         assert_eq!(Problem::SignedOut.retry_in(), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_closed_shared_value_is_handed_over_and_never_made_again() {
+        let made = Arc::new(AtomicUsize::new(0));
+        let m = made.clone();
+        let shared = Arc::new(Shared::new(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(m.fetch_add(1, Ordering::SeqCst))
+        }));
+        // Closed while the first caller is still making it: that one is
+        // handed over too, not left running
+        let first = shared.clone();
+        let t = std::thread::spawn(move || first.get().unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(shared.close(), Some(0));
+        t.join().unwrap();
+        assert!(shared.get().is_err());
+        assert_eq!(made.load(Ordering::SeqCst), 1);
+        assert_eq!(shared.close(), None);
     }
 
     #[::core::prelude::v1::test]

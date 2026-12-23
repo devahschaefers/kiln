@@ -104,6 +104,12 @@ pub trait Source: Send + Sync {
     fn playlist(&self, uri: &str) -> Result<Playlist>;
     fn album(&self, uri: &str) -> Result<Album>;
     fn artist(&self, uri: &str) -> Result<ArtistPage>;
+    /// Artists whose listeners also like this one ("Fans also like"); empty
+    /// when the source doesn't know. Slower than the artist's page: ask
+    /// after it's drawn.
+    fn related_artists(&self, _uri: &str) -> Result<Vec<Artist>> {
+        Ok(Vec::new())
+    }
     fn search(&self, query: &str) -> Result<SearchResults>;
     /// Personalized playlists made for the owner (daily mixes, weekly
     /// discoveries): shown in one quiet section on Home. Never editorial or

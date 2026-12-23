@@ -295,6 +295,9 @@ impl MarkifyApp {
         if matches!(self.playback, crate::session::Playback::NeedsSetup { .. }) {
             out.push(cmd("icons/info.svg", "Set up playback", None, Rc::new(|this, _, cx| this.navigate(Route::Setup, cx))));
         }
+        if self.can_sign_out() {
+            out.push(cmd("icons/log-out.svg", "Sign out", None, Rc::new(|this, w, cx| this.ask_sign_out(w, cx))));
+        }
         out.push(cmd("icons/plus.svg", "Zoom in", Some("⌘="), Rc::new(|_, _, cx| {
             hearth::zoom::step(1);
             cx.notify();

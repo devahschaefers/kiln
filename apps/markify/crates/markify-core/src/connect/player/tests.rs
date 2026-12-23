@@ -544,6 +544,11 @@ fn spotifys_name_for_liked_songs_is_learned_and_kept() {
     assert!(!next.is_liked("spotify:playlist:other"));
     // A play of another playlist teaches nothing
     assert!(!next.learn_liked_alias("spotify:album:a"), "not a playlist");
+    // Shut down (signed out, and the file deleted), it writes it no more
+    next.shutdown();
+    std::fs::remove_file(&file).unwrap();
+    next.learn_liked_alias("spotify:playlist:AnotherName");
+    assert!(!file.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

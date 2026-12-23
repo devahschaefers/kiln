@@ -474,6 +474,8 @@ impl Connect {
             return None;
         }
         self.inner.volumes.stop();
+        // Nothing learned late is kept: after a sign-out the file is gone
+        self.inner.liked_alias.lock().unwrap_or_else(|e| e.into_inner()).file = None;
         self.inner.jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.inner.lookups.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.inner.regs.lock().unwrap_or_else(|e| e.into_inner()).take();

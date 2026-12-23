@@ -1977,6 +1977,32 @@ fn a_signed_out_soloist_is_restarted_without_a_press() {
     player.shutdown(WAIT);
 }
 
+/// Signing out: the player is told to stop and shut down, in one go. The
+/// recovery above, due any moment, must not start Soloist again behind it,
+/// and another device plays on.
+#[test]
+fn signing_out_leaves_soloist_stopped_and_other_devices_alone() {
+    let fake = FakeSpotify::new();
+    fake.add_context("spotify:album:a", album(6));
+    fake.remove_device(SOLOIST_ID);
+    fake.play_on(PHONE_ID, "spotify:album:a", 0, 0, true);
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
+    wait_state(&player, |s| s.device.as_ref().is_some_and(|d| d.id == PHONE_ID));
+    // Soloist's sign-in ends as the account's does
+    sign_out(&speaker);
+    player.send(Command::Stop);
+    assert!(player.shutdown(WAIT), "stopped");
+    std::thread::sleep(STRAY + Duration::from_secs(1));
+    assert_eq!(speaker.restarts(), 0);
+    assert!(fake.commands().is_empty(), "{:?}", fake.commands());
+    assert!(fake.is_playing(), "the phone plays on");
+    // Late commands go nowhere
+    player.send(play_album(0));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(fake.commands().is_empty());
+}
+
 /// A problem a restart can't fix (expired, no key) still fails at once
 #[test]
 fn a_soloist_with_a_real_problem_is_not_restarted() {

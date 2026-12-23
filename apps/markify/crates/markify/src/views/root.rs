@@ -230,7 +230,6 @@ impl Render for MarkifyApp {
         }
         let wash = self.wash.layers();
 
-        let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
         // The toast floats over the window, centred on it: above the bar
         // (and the selection bar) over pages and lyrics; over Now Playing,
         // near the window's foot
@@ -248,7 +247,15 @@ impl Render for MarkifyApp {
         // (Not over a dimmed page, under the queue's drawer)
         let nav = if self.lyrics_open || np_open || (self.queue_open && frame.queue_over) { None } else { self.render_page_nav(cx) };
         let now_playing = self.render_now_playing(window, cx);
-        self.now_playing_actions(self.register_actions(root, cx), cx)
+        let sign_out = self.render_sign_out(cx);
+        let root = if sign_out.is_some() {
+            // The dialog has the keyboard: none of the app's keys work under it
+            div().track_focus(&self.focus).on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.sign_out_key(ev, cx)))
+        } else {
+            let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
+            self.now_playing_actions(self.register_actions(root, cx), cx)
+        };
+        root
             // A slider being dragged follows the pointer anywhere in the window
             .when(self.sliding.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -298,6 +305,7 @@ impl Render for MarkifyApp {
             })
             .children(menu)
             .children(palette)
+            .children(sign_out)
             .children(crate::frame_stats::probe())
     }
 }
