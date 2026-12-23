@@ -9,7 +9,7 @@
 //! the HTML did ([`spelled`]).
 
 use crate::util::blocks::{Block, Blocks, Holder};
-use crate::util::mailhtml::{compose_events, decode_entities, is_link};
+use crate::util::mailhtml::{compose_events, decode_entities, is_image, is_link};
 use pulldown_cmark::{Event, Tag, TagEnd};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -299,8 +299,9 @@ impl Writer {
                 let (alt, src) = (get("alt"), get("src"));
                 self.line.push(match src.len() {
                     0 => Piece::Text(alt),
-                    1..=MAX_URL => Piece::Image { alt, src },
-                    _ => Piece::Text("[image]".into()),
+                    1..=MAX_URL if is_image(&src) => Piece::Image { alt, src },
+                    _ if alt.is_empty() => Piece::Text("[image]".into()),
+                    _ => Piece::Text(alt),
                 });
             }
             _ => {}
@@ -843,6 +844,7 @@ mod tests {
         ] {
             assert_eq!(html_to_markdown(html), md, "{html}");
         }
+        assert_eq!(html_to_markdown(r#"<img src="data:image/png;base64,AA"> <img src="javascript:x" alt="b"> <img src="x.png">"#), "[image] b [image]");
         let huge = format!(r#"a <img src="data:image/png;base64,{}"> b"#, "A".repeat(5000));
         assert_eq!(html_to_markdown(&huge), "a [image] b");
     }
