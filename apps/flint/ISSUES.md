@@ -90,12 +90,6 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   (a9fda75881b22fd6); an image chosen from `srcset` gets the default square placeholder
   instead of its sized one (5c7bebb9b0f05fa6). All are reference artifacts, not Flint
   defects.
-- **Low** — Composer, a reopened draft: `html_to_markdown` doesn't escape text that happens to
-  be Markdown, so a literal `*` or `_` pair in the body can turn into formatting; blank lines
-  beyond one between paragraphs are lost (Markdown has no way to say them, so what's sent
-  doesn't have them either); and rich HTML from other mail apps loses markup the converter
-  doesn't know. The text/plain part shows a link's words without its address.
-  `crates/flint/src/util/mailhtml.rs`.
 - **Low** — Composer: the live-formatted body was tried with keys, pointer and GPUI's input
   handler on Linux only; a real input method (Japanese, dead keys, the emoji panel) and
   VoiceOver on a Mac are untried. `crates/flint/src/markdown/`.
@@ -196,6 +190,16 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   phase-2 backfill is still running. `crates/flint-core/src/types.rs`.
 - **Low** — Delta sync polls every 60 s regardless of window focus. Shorten when focused,
   back off when not. `crates/flint-core/src/sync.rs`.
+- **Low** — A message that failed to send, edited and sent again from its open conversation,
+  still shows its old text there until the conversation is opened again; what is stored and
+  sent is the new text. `ThreadState::html` keeps a body's rendering by message id.
+  `crates/flint/src/views/thread.rs`, `crates/flint/src/views/mailview.rs`.
+- **Low** — A draft made in another mail app loses what the composer has no way to write
+  (colours, tables, fonts) when it is edited here, and a link's address isn't in the plain
+  part. `crates/flint/src/util/from_html.rs`, `crates/flint/src/util/mailhtml.rs`.
+- **Low** — IMAP accounts: a search with an excluded word (`-word`) leaves the word out of the
+  server's query and filters here, so mail the server finds whose body isn't downloaded yet
+  shows until its body is here. `crates/flint-core/src/search/imap.rs`.
 - **Low** — `has_own_reply` counts draft replies as answering the parent, while
   `cancel_send(as_draft)` un-answers it. Pick one. `crates/flint-core/src/db/`,
   `crates/flint-core/src/outbox.rs`.
@@ -203,8 +207,6 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   (another mail app; Gmail gives a new one) isn't refreshed: `upsert_messages` keeps the
   stored recipients and body, now Bcc too. Drafts from Gmail on the web synced before Bcc was
   stored don't show theirs. `crates/flint-core/src/db/messages.rs`.
-- **Low** — "Edit" on a message that failed to send reopens it with the signature in its text,
-  and sending it adds the signature again. `crates/flint/src/views/compose.rs`.
 - **Low** — Quoted mail loses its `<style>` block (inline styles stay), so an original laid out
   by classes is quoted plainer than it looked, and a reply names the original's in-body images
   ("[image: …]") instead of carrying them; a forward carries them.
@@ -214,9 +216,6 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   own list does. `crates/flint-core/src/imap/mod.rs` (`file_sent`).
 - **Low** — Text in To, Cc or Bcc that isn't an address (shown red) holds Send back, but saving
   the draft drops it. `crates/flint/src/util/chips.rs`.
-- **Low** — Composer: the `/` menu always opens under the first line, so further down it covers
-  the text above the caret instead of sitting by it. `crates/flint/src/views/compose.rs`,
-  `crates/flint/src/views/thread.rs` (`slash_menu`).
 - **Low** — Composer: the word count takes Markdown markers standing alone (`#`, `-`, `>`) for
   words. `crates/flint/src/views/editor.rs` (`word_count`).
 - **Low** — Drafts list: a draft with people only in Cc or Bcc says "(no recipient)".
@@ -252,6 +251,30 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Fixed
 
+- ~~**High** — After Reply all and Esc, the "Reply to Priya…" pill reopened the reply still
+  addressed to everyone, and someone added by hand to one message's reply went along to a reply
+  to another.~~ Every way into a reply fills in the people it names, plus those added by hand
+  for that message. `9af32c5`
+- ~~**High** — A line break hidden in a received subject or name was written into a reply's
+  headers, where it could add headers and recipients.~~ Line breaks are taken out when mail is
+  read and again when it is written, and SMTP recipients come from the message, not its
+  headers. `abe90bc`
+- ~~**High** — Text that looks like HTML (`Vec<String>`, `a<b`) was missing from what was
+  sent.~~ It is text everywhere. `b3cce66`
+- ~~**High** — Inline reply: Send was drawn over the `/` menu and took its clicks; the menu
+  opened under the first line, not by the caret.~~ `9af32c5`
+- ~~**Medium** — A reopened draft changed: lists with blank lines, a list's first number, images,
+  lists in quotes, text that looks like Markdown.~~ What was typed is stored with the draft
+  (this machine only) and comes back as it was; drafts from elsewhere are converted, and
+  checked by reading the result back. `abe90bc`, `b3cce66`
+- ~~**Low** — "Edit" on a message that failed to send reopened it with the signature in its
+  text, and sending it added the signature again.~~ `b3cce66`
+- ~~**Medium** — Address lists with groups, comments, `;` or escaped quotes were misread, for
+  Gmail and (malformed ones) IMAP.~~ One parser for both. `abe90bc`
+- ~~**Medium** — Removing a recipient with ✕ took the keyboard focus away.~~ `9af32c5`
+- ~~**Low** — Only the first line of a quote was marked in the plain part (`b3cce66`); Reply
+  showed nothing while the message downloaded (`9af32c5`); a resting pointer selected a search
+  row (`46e464e`); an excluded word also excluded longer words on IMAP (`abe90bc`).~~
 - ~~**Low** — The reply composer never shows who it is replying to until sent.
   `crates/flint/src/views/thread.rs`.~~ To, Cc and Bcc head the reply card, editable. `1680e14`
 - ~~**Medium** — Changing From on a reopened draft saved or sent a second copy from the new
