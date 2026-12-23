@@ -17,6 +17,9 @@ use rusqlite::Connection;
 /// each costs a pass over every name
 const NAMED_WORDS_MAX: usize = 16;
 
+/// Blind copies are in a table of their own; most messages have none
+const BCC: &str = "(SELECT bcc_json FROM message_bcc b WHERE b.message_id = m.id)";
+
 /// The functions [`filter`]'s conditions call
 pub(crate) fn add_functions(c: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
@@ -95,7 +98,7 @@ pub(crate) fn filter(q: &SearchQuery, server_hits: &[MessageId], p: &mut Params)
                 named_words += 1;
                 let people = if named_words <= NAMED_WORDS_MAX {
                     p.set(&n, needle(&w.text, w.prefix));
-                    format!("OR flint_has(@{n}, m.from_name, m.from_addr) OR flint_mailboxes_have(@{n}, m.to_json, m.cc_json)")
+                    format!("OR flint_has(@{n}, m.from_name, m.from_addr) OR flint_mailboxes_have(@{n}, m.to_json, m.cc_json, {BCC})")
                 } else {
                     String::new()
                 };
@@ -116,6 +119,10 @@ pub(crate) fn filter(q: &SearchQuery, server_hits: &[MessageId], p: &mut Params)
             Test::Cc(w) => {
                 p.set(&n, named(w, *negated));
                 format!("flint_mailboxes_have(@{n}, m.cc_json)")
+            }
+            Test::Bcc(w) => {
+                p.set(&n, named(w, *negated));
+                format!("flint_mailboxes_have(@{n}, {BCC})")
             }
             Test::Filename(w) => {
                 p.set(&n, named(w, *negated));

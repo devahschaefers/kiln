@@ -36,10 +36,11 @@ pub fn query(q: &SearchQuery) -> Option<String> {
             Test::Text(w) => quoted(w),
             // Leaving out by a name Gmail may match more loosely than the
             // store does would lose mail; the store leaves it out itself
-            Test::From(_) | Test::To(_) | Test::Cc(_) | Test::Subject(_) | Test::Filename(_) if part.negated => continue,
+            Test::From(_) | Test::To(_) | Test::Cc(_) | Test::Bcc(_) | Test::Subject(_) | Test::Filename(_) if part.negated => continue,
             Test::From(w) => format!("from:{}", quoted(w)),
             Test::To(w) => format!("to:{}", quoted(w)),
             Test::Cc(w) => format!("cc:{}", quoted(w)),
+            Test::Bcc(w) => format!("bcc:{}", quoted(w)),
             Test::Subject(w) => format!("subject:{}", quoted(w)),
             Test::Filename(w) => format!("filename:{}", quoted(w)),
             Test::HasAttachment => "has:attachment".into(),

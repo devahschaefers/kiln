@@ -50,6 +50,8 @@ pub enum Test {
     From(Words),
     To(Words),
     Cc(Words),
+    /// Only on mail the user sent: nobody else is told
+    Bcc(Words),
     Subject(Words),
     /// An attached file's name
     Filename(Words),
@@ -189,6 +191,7 @@ impl Piece {
             "from" => Test::From(self.words()?),
             "to" => Test::To(self.words()?),
             "cc" => Test::Cc(self.words()?),
+            "bcc" => Test::Bcc(self.words()?),
             "subject" => Test::Subject(self.words()?),
             "filename" => Test::Filename(self.words()?),
             "has" if matches!(value, "attachment" | "attachments") => Test::HasAttachment,

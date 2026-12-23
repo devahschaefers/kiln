@@ -269,7 +269,9 @@ impl FlintApp {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // (Not all of it: gpui has a `test` macro of its own)
+    use super::{merge, ResultsState};
+    use flint_core::*;
 
     fn row(key: &str, date: i64) -> WireThread {
         WireThread {

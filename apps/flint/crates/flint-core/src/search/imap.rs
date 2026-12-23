@@ -99,6 +99,7 @@ pub fn program(q: &SearchQuery) -> Option<Program> {
             (Test::From(w), false) => k.with("FROM", w),
             (Test::To(w), false) => k.with("TO", w),
             (Test::Cc(w), false) => k.with("CC", w),
+            (Test::Bcc(w), false) => k.with("BCC", w),
             (Test::Subject(w), false) => k.with("SUBJECT", w),
             // Mail with files says so in its Content-Type
             (Test::HasAttachment | Test::Filename(_), false) => k.key("HEADER Content-Type \"multipart\""),
@@ -124,7 +125,7 @@ pub fn program(q: &SearchQuery) -> Option<Program> {
                     k.key(&format!("SINCE {d}"));
                 }
             }
-            (Test::From(_) | Test::To(_) | Test::Cc(_) | Test::Subject(_) | Test::Filename(_) | Test::HasAttachment, true) => {}
+            (Test::From(_) | Test::To(_) | Test::Cc(_) | Test::Bcc(_) | Test::Subject(_) | Test::Filename(_) | Test::HasAttachment, true) => {}
         }
     }
     if k.text.is_empty() && k.pieces.is_empty() {

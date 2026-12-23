@@ -118,8 +118,8 @@ fn gmail_q(s: &str) -> String {
 #[test]
 fn gmail_gets_the_same_operators() {
     assert_eq!(
-        gmail_q(r#"invoice from:ann@x.com to:bob cc:eve subject:"q3 plan" is:unread -is:unread is:read is:pinned has:attachment filename:report.pdf in:trash -lunch"#),
-        r#""invoice" from:"ann@x.com" to:"bob" cc:"eve" subject:"q3 plan" is:unread -is:unread is:read is:starred has:attachment filename:"report.pdf" in:trash -"lunch""#
+        gmail_q(r#"invoice from:ann@x.com to:bob cc:eve bcc:zed subject:"q3 plan" is:unread -is:unread is:read is:pinned has:attachment filename:report.pdf in:trash -lunch"#),
+        r#""invoice" from:"ann@x.com" to:"bob" cc:"eve" bcc:"zed" subject:"q3 plan" is:unread -is:unread is:read is:starred has:attachment filename:"report.pdf" in:trash -"lunch""#
     );
     // Archived mail is all mail outside the inbox, sent and the rest; the store sorts it out
     assert_eq!(gmail_q("in:archive x"), r#"-in:inbox "x""#);
@@ -160,8 +160,8 @@ fn imap_q(s: &str) -> String {
 #[test]
 fn imap_gets_the_same_operators() {
     assert_eq!(
-        imap_q(r#"invoice from:ann to:bob cc:eve subject:"q3 plan" is:unread is:read -is:unread is:starred -is:starred -lunch"#),
-        r#"TEXT "invoice" FROM "ann" TO "bob" CC "eve" SUBJECT "q3 plan" UNSEEN SEEN SEEN FLAGGED UNFLAGGED NOT TEXT "lunch""#
+        imap_q(r#"invoice from:ann to:bob cc:eve bcc:zed subject:"q3 plan" is:unread is:read -is:unread is:starred -is:starred -lunch"#),
+        r#"TEXT "invoice" FROM "ann" TO "bob" CC "eve" BCC "zed" SUBJECT "q3 plan" UNSEEN SEEN SEEN FLAGGED UNFLAGGED NOT TEXT "lunch""#
     );
     assert_eq!(imap_q("has:attachment"), r#"HEADER Content-Type "multipart""#);
     // By the server's days, so a day to spare; the store has the exact time

@@ -40,7 +40,7 @@ fn mailbox() -> TestDb {
                 from("Ann Lee", "ann.lee@acme.com", ParsedMessage { subject: "Lunch".into(), body_text: "the invoice was wrong".into(), seen: true, flagged: true, ..m("ann2", 2) }),
                 from("Joanna", "joanna@acme.com", ParsedMessage { subject: "Café menu".into(), attachments: Some(vec![file("logo.png", true)]), ..m("jo", 3) }),
                 from("Élodie Dürr", "elodie@paris.fr", ParsedMessage { cc: vec![mbox(Some("Bob Ray"), "bob@x.com")], folder: Folder::Archive, seen: true, ..m("elo", 40) }),
-                from("Me", "me@example.com", ParsedMessage { to: vec![mbox(Some("Bob \"B\" Ray"), "bob@x.com")], folder: Folder::Sent, seen: true, ..m("sent", 5) }),
+                from("Me", "me@example.com", ParsedMessage { to: vec![mbox(Some("Bob \"B\" Ray"), "bob@x.com")], bcc: vec![mbox(Some("Hidden Hal"), "hal@x.com")], folder: Folder::Sent, seen: true, ..m("sent", 5) }),
                 from("Spammer", "win@spam.biz", ParsedMessage { subject: "Invoice overdue".into(), folder: Folder::Trash, ..m("bin", 400) }),
             ],
         )
@@ -81,6 +81,10 @@ fn every_operator_finds_its_mail_newest_first() {
         ("cafe", &["jo"]),
         ("to:bob", &["sent"]),
         ("cc:bob", &["elo"]),
+        ("bcc:hal", &["sent"]),
+        ("hidden", &["sent"]),
+        ("to:hal", &[]),
+        ("in:sent -bcc:hal", &[]),
         ("to:\"bob b ray\"", &["sent"]),
         ("subject:invoice", &["ann1", "bin"]),
         ("subject:inv*", &["ann1", "bin"]),
@@ -142,7 +146,7 @@ fn drafts_are_found_by_the_files_flint_attached() {
     let t = mailbox();
     let path = t.dir.path().join("Budget.xlsx");
     std::fs::write(&path, b"abc").unwrap();
-    let f = OutgoingFile { path, filename: "Budget.xlsx".into(), mime_type: "x/y".into(), size: 3 };
+    let f = OutgoingFile { path, filename: "Budget.xlsx".into(), mime_type: "x/y".into(), size: 3, content_id: None };
     let engine = crate::Engine::build_with_attachment_dir(t.store.clone(), t.dir.path().join("attachments"));
     engine.save_draft(LocalMessageInput { files: vec![f], ..input(A) }).unwrap();
     assert_eq!(found(&t, "filename:budget in:drafts has:attachment").len(), 1);
