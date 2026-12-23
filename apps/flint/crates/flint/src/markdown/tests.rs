@@ -245,6 +245,24 @@ fn an_input_method_composes_in_place(cx: &mut TestAppContext) {
 }
 
 #[::gpui::test]
+fn bullets_line_up_under_numbers(cx: &mut TestAppContext) {
+    for md in ["1. yes\n2. no\n\nand\n\n- so\n- not\n\nEnd", "> 1. yes\n>\n> and\n>\n> - so\n\nEnd"] {
+        let (e, cx) = open(md, cx);
+        e.read_with(cx, |e, _| {
+            let marked: Vec<_> = e.layout().lines.iter().map(|l| &l.shaped).filter_map(|s| Some((s, s.prefix.as_ref()?))).collect();
+            let (number, digit) = marked[0];
+            let middle = number.prefix_x + digit.x_for_index(1) / 2.;
+            for (line, marker) in &marked {
+                let own = line.prefix_x + marker.x_for_index(if marker.text.ends_with('.') { 1 } else { marker.text.len() }) / 2.;
+                assert!((own - middle).abs() < px(1.), "{:?} at {own}, not {middle}", marker.text);
+                assert_eq!(line.x, number.x);
+            }
+            assert!(marked.iter().any(|(_, m)| m.text.starts_with('•')));
+        });
+    }
+}
+
+#[::gpui::test]
 fn only_what_changed_is_shaped_again(cx: &mut TestAppContext) {
     let md: String = (0..2000).map(|i| format!("Line {i} with **bold** and `code`\n- item {i}\n\n")).collect();
     let (e, cx) = open(&md, cx);

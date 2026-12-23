@@ -63,7 +63,8 @@ pub enum LineLook {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Prefix {
-    Marker(String),
+    Bullet(&'static str),
+    Number(String),
     Raw(String),
 }
 
@@ -306,10 +307,10 @@ impl Key {
         } else {
             line.item.map(|i| {
                 let depth = line.containers.iter().filter(|c| matches!(c, Container::Item(_))).count();
-                Prefix::Marker(match doc.items[i].number {
-                    Some(n) => format!("{n}."),
-                    None => ["•", "◦", "▪"][(depth - 1).min(2)].into(),
-                })
+                match doc.items[i].number {
+                    Some(n) => Prefix::Number(format!("{n}.")),
+                    None => Prefix::Bullet(["•", "◦", "▪"][(depth - 1).min(2)]),
+                }
             })
         };
         Key {
@@ -379,15 +380,28 @@ fn shape(key: Key, look: &Look, width: Pixels, window: &Window) -> Shaped {
     let mut prefix_x = px(0.);
     let prefix = key.prefix.as_ref().map(|p| {
         let (text, gap): (SharedString, _) = match p {
-            Prefix::Marker(s) => (s.clone().into(), em * MARKER_GAP),
+            Prefix::Bullet(s) => ((*s).into(), em * MARKER_GAP),
+            Prefix::Number(s) => (s.clone().into(), em * MARKER_GAP),
             Prefix::Raw(s) => (s.clone().into(), px(0.)),
         };
-        let mut style = run(text.len(), 0);
-        style.color = c(if matches!(p, Prefix::Raw(_)) { LABEL } else { QUIET }).into();
-        let shaped = system.shape_line(text, if heading { em } else { font_size }, &[style], None);
+        let size = if heading { em } else { font_size };
+        let draw = |text: SharedString| {
+            let mut style = run(text.len(), 0);
+            style.color = c(if matches!(p, Prefix::Raw(_)) { LABEL } else { QUIET }).into();
+            system.shape_line(text, size, &[style], None)
+        };
+        let shaped = draw(text);
         // Right against the text; wide ones push it along
-        prefix_x = (x - gap - shaped.width()).max(px(0.));
-        x = x.max(shaped.width() + gap);
+        let mut room = shaped.width();
+        let mut inset = px(0.);
+        if matches!(p, Prefix::Bullet(_)) {
+            // Under the digit of a number, so lists above each other line up
+            let number = draw("1.".into());
+            room = number.width();
+            inset = (number.x_for_index(1) - shaped.width()) / 2.;
+        }
+        prefix_x = ((x - gap - room).max(px(0.)) + inset).max(px(0.));
+        x = x.max(room + gap);
         shaped
     });
     let pad = if code { em * CODE_PAD } else { px(0.) };
