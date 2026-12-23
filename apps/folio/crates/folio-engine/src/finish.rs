@@ -1111,7 +1111,8 @@ impl<W: Write> Sink<W> {
     /// it's the only one the file has.
     fn finish(&mut self, trailer: &[u8], size: u32, stream: bool, all: bool) -> std::io::Result<()> {
         let at = self.at;
-        if all {
+        // (A table with no rows at all is one some readers call broken)
+        if all || (self.rows.is_empty() && !stream) {
             self.rows.push((0, None));
         }
         if stream {

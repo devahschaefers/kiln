@@ -143,6 +143,13 @@ fn saved_as_before(h: &mut Harness, name: &str, src: &Path, before: Before) {
         }
         from = out;
     }
+    // Nothing to write: still a file others call right
+    let out = h.dir.join(format!("{name}-same.pdf"));
+    save(h, &from, &out, password, vec![]).unwrap_or_else(|e| panic!("{name}, unchanged: {e:?}"));
+    assert_eq!(contents(&out, password), all, "{name}, unchanged");
+    if was_sound {
+        assert!(sound(&out), "{name}, unchanged: {:?}", ask("qpdf", &["--check", &p], &out));
+    }
     if let (Some((_, was)), Some((_, now))) = (ask("pdftotext", &["-upw", password, "-q"], src), ask("pdftotext", &["-upw", password, "-q"], &from)) {
         // (they write beside the file they read)
         let text = |f: &Path| std::fs::read_to_string(f.with_extension("txt")).unwrap_or_default();
