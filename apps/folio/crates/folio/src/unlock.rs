@@ -77,6 +77,8 @@ impl FolioApp {
         self.engine.close(v.doc);
         v.doc = self.engine.open(&v.path, Some(password));
         v.error = None;
+        // (The first page asked for at launch was of a document that never opened)
+        v.guess = None;
         // The open is timed from here
         v.t0 = Instant::now();
         cx.notify();
@@ -126,7 +128,9 @@ impl FolioApp {
             .child(
                 div()
                     .mt(zpx(16.))
-                    .max_w(zpx(420.))
+                    // (Wider than the field, so a usual name stays on one line)
+                    .flex_none()
+                    .w(zpx(420.))
                     .text_center()
                     .text_size(zpx(15.))
                     .font_weight(FontWeight::MEDIUM)

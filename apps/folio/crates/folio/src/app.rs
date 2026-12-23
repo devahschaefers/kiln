@@ -712,13 +712,18 @@ impl FolioApp {
         }
         let subs = {
             let mut subs = subs;
-            subs.push(cx.on_app_quit(|this, _| {
+            subs.push(cx.on_app_quit(|this, cx| {
                 if let Some(b) = this.win_bounds {
                     crate::place::remember(b);
                 }
                 // (The tabs behind saved theirs as they were left)
                 this.save_place();
                 this.save_thumb(true);
+                // An answer still coming, in any tab, is kept as far as it got
+                let ids: Vec<u64> = this.docs().map(|d| d.id).collect();
+                for id in ids {
+                    this.in_doc(id, |this| this.ask_stop(cx));
+                }
                 this.remove_private();
                 // A locked store mustn't hold up quitting: what isn't written by then is lost
                 let t = Instant::now();

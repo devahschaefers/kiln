@@ -416,6 +416,7 @@ impl FolioApp {
         let old = std::mem::replace(&mut self.doc, new);
         self.others.insert(self.at, old);
         self.at += 1;
+        self.strip.reveal = true;
         self.trim_behind();
     }
 
@@ -1123,9 +1124,17 @@ impl FolioApp {
             })
             .collect();
         format!(
-            "{{\"kind\":\"tabs\",\"count\":{},\"strip\":{},\"ask\":{:?},\"behind_mb\":{:.1},\"sharp_budget_mb\":{:.0},\"tabs\":[{}]}}",
+            "{{\"kind\":\"tabs\",\"count\":{},\"strip\":{},\"strip_at\":[{:.1},{:.1},{:.1}],\"in_sight\":{},\"ask\":{:?},\"behind_mb\":{:.1},\"sharp_budget_mb\":{:.0},\"tabs\":[{}]}}",
             self.tab_count(),
             self.strip_shown(),
+            // The first tab's left edge, the row's middle, a tab's width (window px)
+            self.strip.geom.0 - self.strip.sx,
+            self.chrome_top() as f32 - f32::from(zpx(STRIP_H)) / 2.,
+            self.strip.geom.1,
+            {
+                let ((_, w, room), x) = (self.strip.geom, self.at as f32 * self.strip.geom.1 - self.strip.sx);
+                x > -0.5 && x + w < room + 0.5
+            },
             self.ask_name(),
             mb(self.others.iter().filter_map(|d| d.viewer.as_ref()).map(Viewer::picture_bytes).sum()),
             self.doc.viewer.as_ref().map_or(0., |v| v.cache_stats()[1].2),
