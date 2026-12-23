@@ -29,6 +29,8 @@ const OBJ_IMAGE: i32 = 3;
 const FILL_WINDING: i32 = 2;
 const FPDF_INCREMENTAL: u32 = 1;
 const FPDF_NO_INCREMENTAL: u32 = 2;
+/// Which of a file's two `/ID` strings: the one it keeps through every save
+const FPDF_FILEID_PERMANENT: u32 = 0;
 /// The permission bit that allows annotations (ISO 32000 table 22, bit 6)
 const PERM_ANNOTATE: u64 = 1 << 5;
 /// Folio's description of the edit
@@ -504,8 +506,6 @@ struct Lock {
     asks: bool,
     /// What the password allows (a user's rights, or everything for the owner)
     permissions: u32,
-    /// It was opened with the owner's password, not the reader's
-    by_owner: bool,
 }
 
 impl Lock {
@@ -521,8 +521,14 @@ impl Lock {
                 }
                 Err(_) => true,
             };
-        Lock { revision, asks, permissions, by_owner: revision != -1 && password.is_some() && permissions == u32::MAX }
+        Lock { revision, asks, permissions }
     }
+}
+
+/// Whether the file says which it is (`/ID`). Without one pdfium makes one up when it writes the
+/// whole file, and new keys with it, from the one password it was given.
+fn identified(b: B, doc: FPDF_DOCUMENT) -> bool {
+    unsafe { b.FPDF_GetFileIdentifier(doc, FPDF_FILEID_PERMANENT, std::ptr::null_mut(), 0) > 1 }
 }
 
 /// Write `src` with each listed page's stamps to `out` and check what was written
@@ -586,10 +592,9 @@ fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, PageMarks)], lock:
     // An update appended to the file, unless pdfium had to repair the file to read it (an
     // update to a broken file would leave it broken for other readers): then the whole file
     let incremental = unsafe { b.FPDF_DocumentHasValidCrossReferenceTable(doc) } != 0;
-    if !incremental && lock.by_owner {
-        // Written whole, pdfium makes the password it was given the one that opens the file:
-        // the reader's own would stop working
-        return Err((SaveError::Protected, "a damaged protected file opened with its owner password can't be written whole".into()));
+    if !incremental && lock.revision != -1 && !identified(b, doc) {
+        // The file's other password would stop working, and nothing could tell
+        return Err((SaveError::Protected, "a damaged protected file with no identifier can't be written whole with both its passwords".into()));
     }
     // Readable by its owner only while it's being written: the original's mode goes on just
     // before the rename (a private document never sits open to others, nor if this is cut short)

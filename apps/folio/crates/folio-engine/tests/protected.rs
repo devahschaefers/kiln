@@ -155,43 +155,66 @@ fn pdftotext(pdf: &Path, password: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
+/// The sample with its cross-reference table's place wrong: pdfium finds it by reading the whole
+/// file, and a save has to write the whole file again
+fn broken(mut bytes: Vec<u8>) -> Vec<u8> {
+    let at = bytes.windows(9).rposition(|w| w == b"startxref").unwrap() + 10;
+    bytes.truncate(at);
+    bytes.extend_from_slice(b"9\n%%EOF\n");
+    bytes
+}
+
+/// `out` was saved from a protected file: it asks, and both passwords still open it
+fn still_locked(h: &mut Harness, doc: &mut DocId, out: &Path, nm: &str, what: &str) {
+    *doc += 1;
+    assert_eq!(open(h, *doc, out, ""), Err(OpenError::Password), "{what}: still asks");
+    for p in ["reader", "owner"] {
+        *doc += 1;
+        assert!(open(h, *doc, out, p).is_ok(), "{what}: {p} still opens it");
+        assert_eq!(lifted(h, *doc), [nm]);
+    }
+    if let Some(text) = pdftotext(out, "reader") {
+        assert!(text.contains("walrus"), "{what}: poppler reads it");
+    }
+}
+
 /// A file pdfium had to repair is written whole, where a lost password or lost protection could
-/// slip in: either it comes out protected with the same passwords or nothing is written
+/// slip in: it comes out protected with the same passwords, whichever of them opened it
 #[test]
-fn a_whole_rewrite_keeps_the_protection_or_refuses() {
+fn a_whole_rewrite_keeps_both_passwords() {
     let mut h = harness!(1);
     let mut doc = 1;
     for kind in KINDS {
-        // (its cross-reference table's place is wrong: found again by reading the whole file)
-        let mut bytes = std::fs::read(sample(kind)).unwrap();
-        let at = bytes.windows(9).rposition(|w| w == b"startxref").unwrap() + 10;
-        bytes.truncate(at);
-        bytes.extend_from_slice(b"9\n%%EOF\n");
+        let bytes = broken(std::fs::read(sample(kind)).unwrap());
         let src = PathBuf::from(h.file(&format!("{kind}-broken.pdf"), &bytes));
         for password in ["reader", "owner"] {
             let out = h.dir.join(format!("{kind}-{password}-whole.pdf"));
-            match save(&mut h, &src, &out, password, "folio-0000000000000002") {
-                Ok(saved) => {
-                    eprintln!("{kind} with {password}: written whole");
-                    assert!(!saved.incremental);
-                    assert_eq!(open(&mut h, doc, &out, ""), Err(OpenError::Password), "{kind}: still asks");
-                    for p in ["reader", "owner"] {
-                        doc += 1;
-                        assert!(open(&mut h, doc, &out, p).is_ok(), "{kind} written whole with {password}: {p} still opens it");
-                        assert_eq!(lifted(&mut h, doc), ["folio-0000000000000002"]);
-                    }
-                    doc += 1;
-                    if let Some(text) = pdftotext(&out, "reader") {
-                        assert!(text.contains("walrus"), "{kind}: poppler reads it");
-                    }
-                }
-                Err((e, why)) => {
-                    eprintln!("{kind} with {password}: refused ({why})");
-                    assert_eq!(e, SaveError::Protected, "{kind} with {password}: {why}");
-                    assert!(!out.exists(), "nothing is left behind");
-                }
-            }
+            let saved = save(&mut h, &src, &out, password, "folio-0000000000000002").unwrap();
+            assert!(!saved.incremental);
+            still_locked(&mut h, &mut doc, &out, "folio-0000000000000002", &format!("{kind} written whole with {password}"));
         }
+    }
+}
+
+/// Without an `/ID`, pdfium would write a damaged file under new keys, made from the one
+/// password it has: refused. An update of a sound one keeps the keys it has.
+#[test]
+fn a_rewrite_that_would_lose_a_password_is_refused() {
+    let mut h = harness!(1);
+    let mut doc = 100;
+    let mut bytes = std::fs::read(sample("aes-256")).unwrap();
+    let at = bytes.windows(3).rposition(|w| w == b"/ID").unwrap();
+    bytes[at + 1] = b'X';
+    let sound = PathBuf::from(h.file("no-id.pdf", &bytes));
+    let damaged = PathBuf::from(h.file("no-id-broken.pdf", &broken(bytes)));
+    for password in ["reader", "owner"] {
+        let out = h.dir.join(format!("no-id-{password}.pdf"));
+        assert!(save(&mut h, &sound, &out, password, "folio-0000000000000004").unwrap().incremental);
+        still_locked(&mut h, &mut doc, &out, "folio-0000000000000004", &format!("no /ID, updated with {password}"));
+        let out = h.dir.join(format!("no-id-broken-{password}.pdf"));
+        let refused = save(&mut h, &damaged, &out, password, "folio-0000000000000004");
+        assert_eq!(refused.map(|_| ()).map_err(|e| e.0), Err(SaveError::Protected), "with {password}");
+        assert!(!out.exists(), "nothing is left behind");
     }
 }
 

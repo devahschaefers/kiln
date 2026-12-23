@@ -18,7 +18,7 @@ fn a_cut_short_write_is_caught_and_cleared() {
     let out = h.dir.join("tiny-saved.pdf");
     let cmds = vec![PathCmd::Move(0., 0.), PathCmd::Line(20., 0.), PathCmd::Line(20., 20.), PathCmd::Close];
     let stamp = Stamp { nm: "folio-0000000000000001".into(), rect: [0.1, 0.1, 0.2, 0.2], contents: String::new(), meta: String::new(), paths: vec![VPath { cmds, fill: Some(0xFF), stroke: None }], image: None, ..Default::default() };
-    h.pool.send(0, &ToWorker::Save { id: 1, src: src.clone(), out: out.clone(), pages: vec![(0, folio_engine::markup::PageMarks { stamps: vec![stamp], drop: vec![] })] });
+    h.pool.send(0, &ToWorker::Save { id: 1, src: src.clone(), out: out.clone(), password: None, pages: vec![(0, folio_engine::markup::PageMarks { stamps: vec![stamp], drop: vec![] })] });
     let result = loop {
         if let Event::Saved { result, .. } = h.next() {
             break result;
