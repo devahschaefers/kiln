@@ -193,8 +193,21 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - **Low** — `has_own_reply` counts draft replies as answering the parent, while
   `cancel_send(as_draft)` un-answers it. Pick one. `crates/flint-core/src/db/`,
   `crates/flint-core/src/outbox.rs`.
-- **Low** — The reply composer never shows who it is replying to until sent.
-  `crates/flint/src/views/thread.rs`.
+- **Low** — A draft Flint knows and that is then changed elsewhere under the same Message-ID
+  (another mail app; Gmail gives a new one) isn't refreshed: `upsert_messages` keeps the
+  stored recipients and body, now Bcc too. Drafts from Gmail on the web synced before Bcc was
+  stored don't show theirs. `crates/flint-core/src/db/messages.rs`.
+- **Low** — "Edit" on a message that failed to send reopens it with the signature in its text,
+  and sending it adds the signature again. `crates/flint/src/views/compose.rs`.
+- **Low** — Quoted mail loses its `<style>` block (inline styles stay), so an original laid out
+  by classes is quoted plainer than it looked, and a reply names the original's in-body images
+  ("[image: …]") instead of carrying them; a forward carries them.
+  `crates/flint/src/util/replying.rs`.
+- **Low** — IMAP accounts: where the server files sent mail by itself, its copy has no Bcc (it
+  never sees one), so other mail apps don't show whom a message was blind-copied to. Flint's
+  own list does. `crates/flint-core/src/imap/mod.rs` (`file_sent`).
+- **Low** — Text in To, Cc or Bcc that isn't an address (shown red) holds Send back, but saving
+  the draft drops it. `crates/flint/src/util/chips.rs`.
 - **Low** — IMAP accounts: a message another client moves while a delta is scanning (after
   its new mailbox was scanned, before its old one) looks deleted for one delta and comes
   back with the next, bodies re-downloaded. Harmless but wasteful.
@@ -223,6 +236,13 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Fixed
 
+- ~~**Low** — The reply composer never shows who it is replying to until sent.
+  `crates/flint/src/views/thread.rs`.~~ To, Cc and Bcc head the reply card, editable. `1680e14`
+- ~~**Medium** — Changing From on a reopened draft saved or sent a second copy from the new
+  account and left the first in the old account's Drafts.~~ The old one is deleted once the new
+  one is saved or queued. `1680e14`
+- ~~**Medium** — Reopening a draft with Cc recipients and closing it saved it without them.~~
+  `1680e14`
 - ~~**Medium** — GPUI app: a sender's name came from the newest mail with that address, over
   the name on the message itself (`Contacts::resolve`), so one address that sends for many
   people named them all after the latest: after a Google Drive share from one person, every
