@@ -624,6 +624,40 @@ pub fn sidebar_playlist(
         .when(playing, |d| d.child(svg().path("icons/volume-2.svg").size(px(13.)).flex_none().text_color(c(ACCENT))))
 }
 
+/// A playlist folder in the sidebar: a playlist's row with a folder glyph
+/// for its art, and a chevron that says whether its inside shows
+pub fn sidebar_folder(id: impl Into<ElementId>, name: impl Into<SharedString>, open: bool, playing: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .h(px(36.))
+        .px(px(6.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .text_size(px(13.5))
+        .hover(|s| s.bg(veil(HOVER)))
+        .child(folder_tile(26.))
+        .child(div().flex_1().min_w_0().truncate().text_color(c(if playing { INK } else { MUTED })).child(name.into()))
+        .when(playing, |d| d.child(svg().path("icons/volume-2.svg").size(px(13.)).flex_none().text_color(c(ACCENT))))
+        .child(svg().path(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }).size(px(13.)).flex_none().text_color(c(QUIET)))
+}
+
+/// A folder's glyph on a tile the size and shape of a cover
+pub fn folder_tile(size: f32) -> Div {
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(px(art_radius(size)))
+        .bg(veil(HOVER_STRONG))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(svg().path("icons/folder.svg").size(px((size * 0.5).max(13.))).text_color(c(QUIET)))
+}
+
 /// "3:07", or "1:02:03" past an hour
 pub fn fmt_duration(ms: u64) -> String {
     let s = ms / 1000;
