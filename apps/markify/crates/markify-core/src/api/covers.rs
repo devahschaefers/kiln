@@ -60,13 +60,15 @@ struct Entry {
 pub struct CoverCache {
     path: Option<PathBuf>,
     map: Mutex<Option<HashMap<String, Entry>>>,
+    /// Signed out: nothing is written any more. Held while writing.
+    closed: Mutex<bool>,
 }
 
 use kiln_core::time::now_secs as now;
 
 impl CoverCache {
     pub fn new(path: Option<PathBuf>) -> CoverCache {
-        CoverCache { path, map: Mutex::new(None) }
+        CoverCache { path, map: Mutex::new(None), closed: Mutex::new(false) }
     }
 
     /// The app's: `~/Library/Caches/markify/playlist-covers.json`
@@ -91,6 +93,12 @@ impl CoverCache {
         self.with(|m| m.get(uri).filter(|e| t.saturating_sub(e.at) < TTL.as_secs()).map(|e| e.cover.clone()))
     }
 
+    /// Never write the file again (sign-out deletes it next). A write on its
+    /// way finishes first.
+    pub fn close(&self) {
+        *self.closed.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
+
     pub fn put(&self, uri: &str, cover: &Cover) {
         let t = now();
         let bytes = self.with(|m| {
@@ -99,6 +107,10 @@ impl CoverCache {
             self.path.as_ref().and_then(|_| serde_json::to_vec(&*m).ok())
         });
         if let (Some(path), Some(bytes)) = (&self.path, bytes) {
+            let closed = self.closed.lock().unwrap_or_else(|e| e.into_inner());
+            if *closed {
+                return;
+            }
             // A temporary name of its own, so two writers never share a half-written file
             let _ = kiln_core::fs::write_atomic(path, &bytes);
         }
@@ -170,6 +182,22 @@ mod tests {
         let fresh = CoverCache::new(Some(path));
         assert_eq!(fresh.get("spotify:playlist:x"), Some(c));
         assert_eq!(fresh.get("spotify:playlist:y"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_closed_cache_never_writes_its_file_again() {
+        let dir = std::env::temp_dir().join(format!("markify-covers-closed-{}", std::process::id()));
+        let path = dir.join("covers.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        let c = cover_from(&Art::None, &[t("a1"), t("b2"), t("c3"), t("d4")]);
+        let cache = CoverCache::new(Some(path.clone()));
+        cache.put("spotify:playlist:x", &c);
+        cache.close();
+        std::fs::remove_file(&path).unwrap();
+        // A cover that was being worked out when the owner signed out
+        cache.put("spotify:playlist:y", &c);
+        assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

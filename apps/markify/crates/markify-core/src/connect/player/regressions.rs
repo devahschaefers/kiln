@@ -172,6 +172,9 @@ impl Link for Knobs {
     fn transfer(&self, f: &str, t: &str, b: &Value) -> anyhow::Result<()> {
         self.fake.transfer(f, t, b)
     }
+    fn set_volume(&self, from: &str, to: &str, volume: u16) -> anyhow::Result<()> {
+        self.fake.set_volume(from, to, volume)
+    }
     fn unregister(&self, d: &str) -> anyhow::Result<()> {
         *self.unregister_at.lock().unwrap() = Some(Instant::now());
         std::thread::sleep(Duration::from_millis(self.unregister_ms.load(Ordering::SeqCst) as u64));
@@ -623,26 +626,6 @@ fn quitting_sends_the_delete_first_and_waits_for_it() {
     assert!(t.elapsed() >= Duration::from_millis(600), "waited for its answer");
     assert_eq!(fake.requests().last(), Some(&Request::Unregister { device_id: link::observer_id() }));
     assert!(fake.commands().is_empty());
-}
-
-/// While the phone plays, the slider shows the phone's volume and moving
-/// it changes nothing (Soloist's volume isn't touched)
-#[test]
-fn the_volume_while_another_device_plays_is_left_alone() {
-    let fake = FakeSpotify::new();
-    fake.add_context("spotify:album:a", album(6));
-    fake.play_on(PHONE_ID, "spotify:album:a", 0, 0, true);
-    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
-    let connect = Connect::start(Arc::new(fake.clone()), Options { device_id: link::observer_id(), resolve: Some(resolver()) });
-    let player = start(connect, Some(speaker.make()), || {});
-    let s = wait_state(&player, |s| s.device.as_ref().is_some_and(|d| d.id == PHONE_ID));
-    assert!((s.volume - 0.5).abs() < 0.01, "the phone's: {}", s.volume);
-    player.send(Command::Volume(0.1));
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(speaker.state.lock().unwrap().volume, 0.5, "Soloist's volume untouched");
-    assert!((player.state().volume - 0.5).abs() < 0.01);
-    assert!(fake.commands().is_empty());
-    player.shutdown(WAIT);
 }
 
 // ==== Round two (tester, 2026-12-06) =====================================
@@ -1992,6 +1975,32 @@ fn a_signed_out_soloist_is_restarted_without_a_press() {
     assert_eq!(s.error.as_deref(), Some(crate::soloist::tracker::LOGIN_FAILED));
     assert!(fake.commands().is_empty(), "{:?}", fake.commands());
     player.shutdown(WAIT);
+}
+
+/// Signing out: the player is told to stop and shut down, in one go. The
+/// recovery above, due any moment, must not start Soloist again behind it,
+/// and another device plays on.
+#[test]
+fn signing_out_leaves_soloist_stopped_and_other_devices_alone() {
+    let fake = FakeSpotify::new();
+    fake.add_context("spotify:album:a", album(6));
+    fake.remove_device(SOLOIST_ID);
+    fake.play_on(PHONE_ID, "spotify:album:a", 0, 0, true);
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
+    wait_state(&player, |s| s.device.as_ref().is_some_and(|d| d.id == PHONE_ID));
+    // Soloist's sign-in ends as the account's does
+    sign_out(&speaker);
+    player.send(Command::Stop);
+    assert!(player.shutdown(WAIT), "stopped");
+    std::thread::sleep(STRAY + Duration::from_secs(1));
+    assert_eq!(speaker.restarts(), 0);
+    assert!(fake.commands().is_empty(), "{:?}", fake.commands());
+    assert!(fake.is_playing(), "the phone plays on");
+    // Late commands go nowhere
+    player.send(play_album(0));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(fake.commands().is_empty());
 }
 
 /// A problem a restart can't fix (expired, no key) still fails at once

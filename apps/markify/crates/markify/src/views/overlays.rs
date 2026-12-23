@@ -243,20 +243,26 @@ pub struct DragPreview {
     /// songs move
     pub covers: Vec<(Option<std::sync::Arc<RenderImage>>, Option<u32>)>,
     pub count: usize,
+    /// Where on the row it was grabbed: it hangs beside the pointer, clear
+    /// of what it's over. None: over the row it came from, as it lay.
+    pub grabbed: Option<Point<Pixels>>,
 }
 
 impl DragPreview {
     pub fn text(label: impl Into<SharedString>) -> DragPreview {
-        DragPreview { label: label.into(), covers: Vec::new(), count: 1 }
+        DragPreview { label: label.into(), covers: Vec::new(), count: 1, grabbed: None }
     }
 }
 
 /// The dragged covers' size, and how far each one behind steps out
 const DRAG_ART: f32 = 36.;
 const DRAG_STEP: f32 = 5.;
+/// How far from the pointer a preview hangs, and the most it can be wide
+const DRAG_ASIDE: f32 = 14.;
+const DRAG_WIDEST: f32 = 340.;
 
 impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let shadow = || {
             vec![BoxShadow {
                 color: hsla(0., 0., 0., 0.45),
@@ -310,7 +316,7 @@ impl Render for DragPreview {
                 )
             })
         });
-        div()
+        let chip = div()
             .font_family(FONT)
             .flex()
             .items_center()
@@ -327,7 +333,21 @@ impl Render for DragPreview {
             .text_color(c(STRONG))
             .when(n == 0, |d| d.child(svg().path("icons/list-music.svg").size(px(14.)).text_color(c(ACCENT))))
             .children(stack)
-            .child(div().max_w(px(240.)).truncate().child(self.label.clone()))
+            .child(div().max_w(px(240.)).truncate().child(self.label.clone()));
+        let Some(grabbed) = self.grabbed else { return chip };
+        // Right of the pointer, or left of it where the window ends
+        let (aside, widest) = (px(DRAG_ASIDE), px(DRAG_WIDEST));
+        let left = window.mouse_position().x + aside + widest > window.viewport_size().width;
+        div().child(
+            div()
+                .absolute()
+                .top(grabbed.y + aside)
+                .left(if left { grabbed.x - aside - widest } else { grabbed.x + aside })
+                .w(widest)
+                .flex()
+                .when(left, |d| d.justify_end())
+                .child(chip.flex_none()),
+        )
     }
 }
 

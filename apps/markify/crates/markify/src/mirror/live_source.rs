@@ -409,7 +409,7 @@ fn saved<T>(i: &CollectionItem) -> ingest::Saved<T> {
 }
 
 /// `Art::Urls` is already largest first with widths (0 = unknown)
-fn images(art: &Art) -> Vec<Image> {
+pub(super) fn images(art: &Art) -> Vec<Image> {
     match art {
         Art::Urls(urls) => urls
             .iter()
@@ -500,6 +500,8 @@ fn root_playlist(e: RootEntry) -> ingest::Playlist {
         track_count: p.track_count,
         revision: e.revision,
         folders: Some(e.folders),
+        // Someone else's that the owner may still add to
+        collaborative: p.editable && !p.owned,
         personalized: None,
         ..Default::default()
     }

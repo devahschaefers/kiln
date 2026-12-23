@@ -44,7 +44,7 @@ pub fn device_icon(kind: DeviceKind) -> &'static str {
     }
 }
 
-/// `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here|offline|episode`
+/// `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here|offline|episode|fixed`
 /// (fixture runs only):
 /// the player over a pretend Spotify (`connect::fake`) and a pretend
 /// speaker. A phone called "Pixel 9" plays `album`'s third song, 37% in
@@ -52,7 +52,8 @@ pub fn device_icon(kind: DeviceKind) -> &'static str {
 /// `others[0]` queued and `others[1..]` as autoplay after the album; or
 /// nothing plays anywhere (`none`). `offline`: the phone plays, then the
 /// network goes away. `episode`: the phone plays a podcast episode, which
-/// only the cluster describes. Nothing leaves the process.
+/// only the cluster describes. `fixed`: as `playing`, on a phone whose
+/// volume can't be changed. Nothing leaves the process.
 pub fn fixture_player(
     mode: &str,
     album: &markify_core::model::Album,
@@ -62,7 +63,7 @@ pub fn fixture_player(
     use markify_core::connect::fake::{self, FakeSpotify, PHONE_ID, SOLOIST_ID};
     use markify_core::connect::{link, Options};
     let (device, playing) = match mode {
-        "playing" | "offline" | "episode" => (PHONE_ID, true),
+        "playing" | "offline" | "episode" | "fixed" => (PHONE_ID, true),
         "paused" => (PHONE_ID, false),
         "here" => (SOLOIST_ID, true),
         "none" => ("", false),
@@ -79,6 +80,9 @@ pub fn fixture_player(
     for (i, e) in episodes.iter().enumerate() {
         fake.set_duration(e, 2_400_000);
         fake.describe(e, &[("title", &format!("Tidewater, part {}", i + 1)), ("album_title", "The Long Shore")]);
+    }
+    if mode == "fixed" {
+        fake.fix_volume(PHONE_ID);
     }
     if mode == "here" {
         fake.set_autoplay(others.iter().skip(1).map(|t| t.uri.clone()).collect());

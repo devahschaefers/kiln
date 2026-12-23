@@ -483,6 +483,13 @@ fn state(cx: &mut App) -> &mut NpState {
     cx.default_global::<NpState>()
 }
 
+/// Close it for good (another app takes the window)
+pub fn forget_view(cx: &mut App) {
+    if cx.has_global::<NpState>() {
+        cx.remove_global::<NpState>();
+    }
+}
+
 impl MarkifyApp {
     /// True while the view is open (or still fading out)
     pub fn now_playing_open(&self, cx: &App) -> bool {

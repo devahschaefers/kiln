@@ -14,7 +14,7 @@
 //! | Play next, add several, reorder, remove, clear, undo | `set_queue` with the whole new "next" |
 //! | Play a queued row | `skip_next` to that entry |
 //! | The device picker | a transfer |
-//! | Volume | Markify's Soloist, over its local WebSocket (another device's isn't changed) |
+//! | Volume | the playing device's: another's through [`super::volume`], Markify's Soloist's over its local WebSocket |
 //!
 //! Every command comes from the owner (a click, a key, a media key while
 //! Markify's own device plays). Nothing here sends one by itself: a
@@ -28,6 +28,7 @@ use super::cluster::{loggable, same_context, Cluster, Device, Entry, Playback, P
 use super::command::{Command as Cc, PlayContext, SkipTo};
 use super::own::{self, Own};
 use super::queue::{self, Edit, KeyedEdit};
+use super::volume::Sent;
 use super::{view, Connect, Snapshot, RESOLVE_NEXT};
 use crate::model::{Track, LIKED_SONGS};
 use crate::player::{Command, DeviceChoice, Input, Player, PlayerState};
@@ -144,6 +145,7 @@ pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, on_change: impl Fn(
             held: Vec::new(),
             known: HashMap::new(),
             volume,
+            asked_volume: None,
             error: None,
             pending: None,
             waiting: None,
@@ -365,7 +367,11 @@ struct Worker {
     held: Vec<Track>,
     /// Songs Markify handed over, by URI (shown before Spotify's lookup)
     known: HashMap<String, Track>,
+    /// Markify's own speaker's
     volume: f32,
+    /// The volume last asked of another device (its id), shown until the
+    /// cluster has had time to say it (see [`Worker::elsewhere_volume`])
+    asked_volume: Option<(String, f32)>,
     /// A local reason nothing happened (no device to play on)
     error: Option<String>,
     pending: Option<PendingStart>,
@@ -469,6 +475,7 @@ impl Worker {
                     self.watch_liked();
                     let retried = self.watch_start();
                     let due = retried
+                        || self.volume_caught_up()
                         || self.guess.as_ref().is_some_and(|g| Instant::now() >= g.until)
                         || self.for_speaker.is_some()
                         || self.pending.is_some()
@@ -696,10 +703,15 @@ impl Worker {
                 s.context_uri = context.clone();
             }
         }
-        // The slider is the speaker's while Markify plays or nothing does;
-        // another device's shows that device's (and doesn't move)
-        if self.speaker.is_some() && !s.device.as_ref().is_some_and(|d| !d.ours) {
-            s.volume = self.volume;
+        // The slider is the playing device's; Markify's speaker's while
+        // nothing plays
+        match cluster.filter(|c| c.active_playback().is_some()).and_then(|c| c.active()).filter(|d| own_id.as_deref() != Some(d.id.as_str())) {
+            Some(d) => {
+                s.volume = self.elsewhere_volume(d);
+                s.volume_fixed = offline || !self.takes_volume(d);
+            }
+            None if self.speaker.is_some() => s.volume = self.volume,
+            None => {}
         }
         s.can_undo = playback.is_some_and(|p| self.can_undo(p));
         // A queue edit Spotify refused goes again (see `pump_edits`): only
@@ -728,6 +740,31 @@ impl Worker {
         }
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = s;
         (self.on_change)();
+    }
+
+    /// Another device's volume can be changed, as far as Markify knows
+    fn takes_volume(&self, d: &Device) -> bool {
+        !d.fixed_volume && self.connect.volume_sent(&d.id) != Sent::Refused
+    }
+
+    /// The volume asked for has gone, and the cluster has had time to say
+    /// it (or it didn't go through): what the cluster says shows again
+    fn volume_caught_up(&self) -> bool {
+        self.asked_volume.as_ref().is_some_and(|(id, _)| match self.connect.volume_sent(id) {
+            Sent::Sending => false,
+            Sent::Taken(at) => at.elapsed() >= OPTIMISTIC,
+            Sent::Never | Sent::Failed | Sent::Refused => true,
+        })
+    }
+
+    /// The volume to show for another device `d`: the one the owner asked
+    /// for while the cluster catches up (a drag's earlier values come back
+    /// one by one, and would pull the slider back), else the cluster's
+    fn elsewhere_volume(&mut self, d: &Device) -> f32 {
+        if self.volume_caught_up() || self.asked_volume.as_ref().is_some_and(|(id, _)| *id != d.id) {
+            self.asked_volume = None;
+        }
+        self.asked_volume.as_ref().map_or(d.volume, |(_, v)| *v)
     }
 
     fn guess(&mut self, apply: impl Fn(&mut PlayerState) + Send + 'static) {
@@ -1144,13 +1181,15 @@ impl Worker {
                 }
             }
             Command::Volume(v) => {
-                // Another device's volume isn't Markify's to change (the
-                // slider doesn't move then); the speaker's otherwise
+                let v = v.clamp(0., 1.);
                 let own = self.own(cluster.as_ref());
-                if active.as_ref().is_some_and(|d| own.id() != Some(d.id.as_str())) {
+                if let Some(d) = active.as_ref().filter(|d| own.id() != Some(d.id.as_str())) {
+                    // Offline it may not be playing any more
+                    if snap.online && self.takes_volume(d) && self.connect.set_volume(&d.id, v) {
+                        self.asked_volume = Some((d.id.clone(), v));
+                    }
                     return;
                 }
-                let v = v.clamp(0., 1.);
                 self.volume = v;
                 if let Some(sp) = &mut self.speaker {
                     sp.set_volume(v);
@@ -1605,3 +1644,6 @@ mod tests;
 
 #[cfg(test)]
 mod regressions;
+
+#[cfg(test)]
+mod volume;

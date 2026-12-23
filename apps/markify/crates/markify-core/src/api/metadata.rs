@@ -273,9 +273,12 @@ impl Metadata {
         let chunks: Vec<&[String]> = uris.chunks(BATCH).collect();
         let mut out = Vec::new();
         for group in chunks.chunks(PARALLEL) {
+            let end = crate::deadline::end();
             let results: Vec<Result<Found>> = std::thread::scope(|scope| {
-                let handles: Vec<_> =
-                    group.iter().map(|chunk| scope.spawn(move || self.lookup_batch(kind, chunk))).collect();
+                let handles: Vec<_> = group
+                    .iter()
+                    .map(|chunk| scope.spawn(move || crate::deadline::until(end, || self.lookup_batch(kind, chunk))))
+                    .collect();
                 handles
                     .into_iter()
                     .map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("metadata lookup panicked"))))

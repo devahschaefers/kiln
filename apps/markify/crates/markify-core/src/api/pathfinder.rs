@@ -133,7 +133,7 @@ pub fn route_chunks(js: &str, route: &str) -> Vec<String> {
 }
 
 /// Route chunks whose queries Markify runs: search's, and the artist
-/// page's (its discography queries)
+/// page's (its overview, and its discography queries for the CLI)
 const ROUTES: &[&str] = &["xpui-routes-search", "xpui-routes-artist"];
 
 /// Read the current hashes from the public web player
@@ -297,6 +297,14 @@ impl Pathfinder {
         Ok(parse_search(query, &data))
     }
 
+    /// "Fans also like": artists like `uri`'s, as their own page in
+    /// Spotify's apps lists them (about 20, with pictures). A slow query
+    /// (300-1100 ms): ask once the page is up.
+    pub fn related_artists(&self, uri: &str) -> Result<Vec<Artist>> {
+        let data = self.query("queryArtistOverview", artist_variables(uri))?;
+        Ok(parse_related(uri, &data))
+    }
+
     /// The home feed's sections (raw)
     pub fn home(&self) -> Result<Value> {
         let tz = std::env::var("TZ").ok().filter(|t| t.contains('/')).unwrap_or_else(local_time_zone);
@@ -354,6 +362,10 @@ fn search_variables(query: &str, limit: u32) -> Value {
         "includeAuthors": false,
         "includeEpisodeContentRatingsV2": false,
     })
+}
+
+fn artist_variables(uri: &str) -> Value {
+    json!({"uri": uri, "locale": "", "preReleaseV2": false, "includeMusicVideoPreviews": false})
 }
 
 /// The IANA zone name macOS links `/etc/localtime` to
@@ -496,8 +508,7 @@ pub fn parse_playlist(p: &Value) -> Option<Playlist> {
         description: str_of(&p["description"]),
         art: image,
         track_count: p["content"]["totalCount"].as_u64().unwrap_or(0) as u32,
-        tracks: Vec::new(),
-        editable: false,
+        ..Default::default()
     })
 }
 
@@ -539,6 +550,20 @@ pub fn parse_search(query: &str, data: &Value) -> SearchResults {
             .filter_map(parse_playlist)
             .collect(),
     }
+}
+
+/// An artist overview's related artists: each once, with a name, and never
+/// the artist themself (`of`). Anything missing is an empty list.
+pub fn parse_related(of: &str, data: &Value) -> Vec<Artist> {
+    let mut out: Vec<Artist> = Vec::new();
+    for a in data["artistUnion"]["relatedContent"]["relatedArtists"]["items"].as_array().into_iter().flatten() {
+        if let Some(a) = parse_artist(a).filter(|a| a.uri != of && !a.name.is_empty()) {
+            if !out.iter().any(|o| o.uri == a.uri) {
+                out.push(a);
+            }
+        }
+    }
+    out
 }
 
 /// Spotify's personal playlists have ids in a few families; editorial ones
@@ -670,6 +695,26 @@ mod tests {
             vec![ArtistRef { uri: "spotify:artist:drake".into(), name: "Drake".into() }]
         );
         assert_eq!(t.artist_names(), "Drake, Guest");
+    }
+
+    #[test]
+    fn related_artists_from_an_overview() {
+        let a = |id: &str, name: &str| {
+            json!({"id": id, "uri": format!("spotify:artist:{id}"), "profile": {"name": name},
+                "visuals": {"avatarImage": {"sources": [{"url": "https://i.example/160", "width": 160, "height": 160}, {"url": "https://i.example/640", "width": 640, "height": 640}]}}})
+        };
+        let bare = json!({"uri": "spotify:artist:bare", "profile": {"name": "No Picture"}, "visuals": {"avatarImage": null}});
+        let data = json!({"artistUnion": {"uri": "spotify:artist:me", "relatedContent": {"relatedArtists": {"totalCount": 40, "items": [
+            a("one", "One"), a("me", "Me"), a("one", "One"), a("nameless", ""), {"uri": "spotify:playlist:p", "profile": {"name": "Not an artist"}}, null, bare
+        ]}}}});
+        let r = parse_related("spotify:artist:me", &data);
+        assert_eq!(r.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["One", "No Picture"]);
+        assert_eq!(r[0].art.url_for(640), Some("https://i.example/640"));
+        assert!(r[1].art.is_none());
+        // Missing at any depth: no shelf, not an error
+        for data in [json!({}), json!({"artistUnion": null}), json!({"artistUnion": {"relatedContent": null}}), json!({"artistUnion": {"relatedContent": {"relatedArtists": {"items": []}}}}), json!({"artistUnion": {"__typename": "NotFound"}})] {
+            assert!(parse_related("spotify:artist:me", &data).is_empty(), "{data}");
+        }
     }
 
     #[test]

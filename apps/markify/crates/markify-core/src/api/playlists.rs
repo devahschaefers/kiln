@@ -136,6 +136,8 @@ pub fn parse_rootlist(content: &SelectedListContent, folders: &mut Vec<String>, 
                 track_count: meta.map(|m| m.length().max(0) as u32).unwrap_or(0),
                 tracks: Vec::new(),
                 editable: attrs.is_some_and(|a| a.collaborative()),
+                owned: false,
+                folders: folders.clone(),
             },
             owner_id,
             revision: meta.map(|m| hex(m.revision())).unwrap_or_default(),
@@ -175,6 +177,8 @@ pub fn parse_playlist(uri: &str, content: &SelectedListContent) -> PlaylistConte
             track_count: content.length().max(items.len() as i32) as u32,
             tracks: Vec::new(),
             editable: attrs.is_some_and(|a| a.collaborative()),
+            owned: false,
+            folders: Vec::new(),
         },
         owner_id,
         revision: hex(content.revision()),
@@ -287,6 +291,7 @@ mod tests {
         assert_eq!(out[0].revision, "0102");
         assert!(out[0].folders.is_empty());
         assert_eq!(out[1].folders, vec!["Road Trips".to_string()]);
+        assert_eq!(out[1].playlist.folders, out[1].folders, "the playlist itself knows its folders");
         assert_eq!(out[1].playlist.owner, "Spotify");
         assert!(out[2].folders.is_empty());
     }

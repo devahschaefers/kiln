@@ -66,7 +66,11 @@ pub struct PlayerState {
     /// Position when `at` was taken; see [`PlayerState::position_ms`]
     position_ms: u32,
     at: Option<Instant>,
+    /// The volume of whatever plays: another device's, or Markify's own
     pub volume: f32,
+    /// `volume` is another device's and can't be changed: the device or
+    /// Spotify doesn't take it, or Spotify Connect is out of reach
+    pub volume_fixed: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
     pub context_uri: Option<String>,
