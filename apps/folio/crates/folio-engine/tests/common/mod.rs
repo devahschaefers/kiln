@@ -142,3 +142,73 @@ pub fn listed(h: &mut Harness, path: &Path, password: &str) -> Result<Vec<Vec<St
     }
     Ok(out)
 }
+
+/// What pdfium finds in a file, asked in this process (nothing of Folio's in between): each
+/// page's text and how many things are drawn on it, each annotation that isn't Folio's with its
+/// name, value and words, the attached files with what's in them, and the title
+pub fn contents(path: &Path, password: &str) -> Vec<String> {
+    use pdfium_render::prelude::*;
+    use std::ptr::null_mut;
+    // (pdfium does one thing at a time)
+    struct Only(Box<dyn PdfiumLibraryBindings>);
+    // SAFETY: used under the lock alone
+    unsafe impl Send for Only {}
+    static PDFIUM: Mutex<Option<Only>> = Mutex::new(None);
+    let mut lock = PDFIUM.lock().unwrap_or_else(|e| e.into_inner());
+    let b = &*lock
+        .get_or_insert_with(|| {
+            let b = Pdfium::bind_to_library(find_pdfium().unwrap()).unwrap();
+            unsafe { b.FPDF_InitLibrary() };
+            Only(b)
+        })
+        .0;
+    let wide = |n: usize, get: &dyn Fn(*mut u16, usize)| {
+        let mut v = vec![0u16; n / 2 + 1];
+        get(v.as_mut_ptr(), n);
+        String::from_utf16_lossy(&v).trim_end_matches('\0').to_string()
+    };
+    let mut out = Vec::new();
+    unsafe {
+        let doc = b.FPDF_LoadDocument(path.to_str().unwrap(), Some(password));
+        assert!(!doc.is_null(), "{} opens", path.display());
+        for p in 0..b.FPDF_GetPageCount(doc) {
+            let page = b.FPDF_LoadPage(doc, p);
+            let text = b.FPDFText_LoadPage(page);
+            let n = b.FPDFText_CountChars(text);
+            let said = wide(n as usize * 2 + 2, &|to, _| {
+                b.FPDFText_GetText(text, 0, n, to);
+            });
+            out.push(format!("page {p}: {said:?}, {} drawn", b.FPDFPage_CountObjects(page)));
+            b.FPDFText_ClosePage(text);
+            for i in 0..b.FPDFPage_GetAnnotCount(page) {
+                let a = b.FPDFPage_GetAnnot(page, i);
+                let get = |key: &str| wide(b.FPDFAnnot_GetStringValue(a, key, null_mut(), 0) as usize, &|to, n| {
+                    b.FPDFAnnot_GetStringValue(a, key, to.cast(), n as _);
+                });
+                if a.is_null() {
+                    out.push(format!("page {p}: nothing where an annotation should be"));
+                } else if !get("NM").starts_with("folio-") {
+                    out.push(format!("page {p}: {} {:?}", b.FPDFAnnot_GetSubtype(a), ["T", "V", "Contents"].map(get)));
+                }
+                b.FPDFPage_CloseAnnot(a);
+            }
+            b.FPDF_ClosePage(page);
+        }
+        for i in 0..b.FPDFDoc_GetAttachmentCount(doc) {
+            let a = b.FPDFDoc_GetAttachment(doc, i);
+            let name = wide(b.FPDFAttachment_GetName(a, null_mut(), 0) as usize, &|to, n| {
+                b.FPDFAttachment_GetName(a, to.cast(), n as _);
+            });
+            let mut n = 0;
+            b.FPDFAttachment_GetFile(a, null_mut(), 0, &mut n);
+            let mut data = vec![0u8; n as usize];
+            b.FPDFAttachment_GetFile(a, data.as_mut_ptr().cast(), n, &mut n);
+            out.push(format!("{name}: {data:?}"));
+        }
+        out.push(wide(b.FPDF_GetMetaText(doc, "Title", null_mut(), 0) as usize, &|to, n| {
+            b.FPDF_GetMetaText(doc, "Title", to.cast(), n as _);
+        }));
+        b.FPDF_CloseDocument(doc);
+    }
+    out
+}

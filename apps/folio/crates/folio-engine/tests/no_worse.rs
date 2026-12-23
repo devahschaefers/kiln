@@ -60,6 +60,25 @@ const FAULTS: &[(&str, Before)] = &[
     ("pagetype-ind", Update),
     ("brk-infoind", Whole),
     ("aes-oo-gens", Not),
+    // An object whose own generation isn't the one its cross-reference gives, in one other readers
+    // stumble over: a page's content, a field, an attached file; the last two as an old Folio
+    // saved them
+    ("g-head1-content-notype", Update),
+    ("g-head1-field-notype", Update),
+    ("g-head1-file-notype", Update),
+    ("g-row1-content-nosize", Update),
+    ("sig-headgen-notype", Update),
+    ("main-gen-xs", Update),
+    ("main-genrow-xs", Update),
+    // It says it has four million objects
+    ("big-size-notype", Update),
+    ("big-size-nosize", Update),
+    // Another program's newer metadata, left open in a protected file
+    ("aes-oo-newer", Update),
+    ("rc4-oo-newer", Update),
+    // Words that don't belong in the `/Info`; a page's content that has lost its dictionary's end
+    ("brk-infodict", Whole),
+    ("brk-signdict", Whole),
 ];
 
 fn fault(name: &str) -> PathBuf {
@@ -95,6 +114,7 @@ fn saved_as_before(h: &mut Harness, name: &str, src: &Path, before: Before) {
     let theirs = listed(h, src, password).unwrap();
     assert!(!name.starts_with("sig-") || was_signed || ask("pdfsig", &[], src).is_none(), "{name} is signed to begin with");
     let already = mine(&theirs)[0];
+    let all = contents(src, password);
     let mut from = src.to_path_buf();
     // Put on, changed, taken off again
     for (n, marks, want) in [(1, put(1), 1), (2, put(2), 1), (3, PageMarks { stamps: vec![], drop: vec![] }, 0)] {
@@ -113,6 +133,8 @@ fn saved_as_before(h: &mut Harness, name: &str, src: &Path, before: Before) {
         let now = listed(h, &out, password).unwrap();
         assert_eq!(mine(&now)[0], want, "{what} (it had {already})");
         assert_eq!(now.iter().map(Vec::len).sum::<usize>() - mine(&now).iter().sum::<usize>(), theirs.iter().map(Vec::len).sum::<usize>() - mine(&theirs).iter().sum::<usize>(), "{what}: theirs are all there");
+        assert_eq!(contents(&out, password), all, "{what}: all that's in it is there");
+        assert!(b.len() < bytes.len() + 40_000 * n, "{what}: {} bytes, from {}", b.len(), bytes.len());
         // As sound as it was, or better: what pdfium wrote has nothing wrong with it any more
         if was_sound || name.starts_with("main-") || name.starts_with("h-") || name.contains("xs-no") || name.starts_with("sig-xsno") {
             if let Some((ok, said)) = ask("qpdf", &["--check", &p], &out) {
@@ -125,7 +147,8 @@ fn saved_as_before(h: &mut Harness, name: &str, src: &Path, before: Before) {
         // (they write beside the file they read)
         let text = |f: &Path| std::fs::read_to_string(f.with_extension("txt")).unwrap_or_default();
         assert_eq!((was, now), (String::new(), String::new()), "{name}");
-        assert!(text(&from).contains("SECRETTEXT page 2"), "{name}: {:?}", text(&from));
+        let there = all.iter().any(|l| l.contains("SECRETTEXT page 2"));
+        assert!(!there || text(&from).contains("SECRETTEXT page 2"), "{name}: {:?}", text(&from));
     }
     assert_eq!(std::fs::read(src).unwrap(), bytes, "{name}: the original is untouched");
 }
@@ -152,6 +175,30 @@ fn faulty_files_are_saved_no_worse_than_before_2() {
 #[test]
 fn faulty_files_are_saved_no_worse_than_before_3() {
     some(2);
+}
+
+/// Where the file says object `num` is, if qpdf is here to tell
+fn place(f: &Path, num: u32) -> Option<usize> {
+    let (_, s) = ask("qpdf", &["--show-xref"], f)?;
+    let row = s.lines().find(|l| l.starts_with(&format!("{num}/"))).unwrap_or_else(|| panic!("no {num} in {s}"));
+    row.rsplit(' ').next()?.parse().ok()
+}
+
+/// Metadata an old Folio left open gives way to the encrypted copy it was made from; what another
+/// program wrote since then doesn't, whatever it left open
+#[test]
+fn open_metadata_gives_way_only_to_what_says_the_same() {
+    let mut h = harness!(1);
+    for (name, closes) in [("main-aes-oo", true), ("aes-oo-newer", false), ("rc4-oo-newer", false)] {
+        let src = PathBuf::from(h.file(&format!("{name}.pdf"), &std::fs::read(fault(name)).unwrap()));
+        let out = h.dir.join(format!("{name}-out.pdf"));
+        save(&mut h, &src, &out, "", vec![(0, put(1))]).unwrap();
+        let (Some(was), Some(now)) = (place(&src, 13), place(&out, 13)) else { return };
+        assert_eq!(was != now, closes, "{name}: at {was}, then at {now}");
+        let b = std::fs::read(&out).unwrap();
+        assert!(!closes || now < was, "{name}: an earlier copy");
+        assert!(b[now..].starts_with(b"13 0 obj"), "{name}");
+    }
 }
 
 /// Rows that unpack to a quarter of a gigabyte from a few hundred KB, in a hybrid file's stream

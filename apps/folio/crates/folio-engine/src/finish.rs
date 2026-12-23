@@ -20,7 +20,8 @@
 //! A fault the original has is no reason to refuse: it's put right, or left as it is. And the
 //! original can be anything at all, so nothing here is sized by what it says (the limits below).
 //!
-//! [`check`] then reads the result by its structure alone, knowing nothing of how it was made.
+//! [`check`] then reads the result by its structure alone, knowing nothing of how it was made. It
+//! reads with the same code, though: what that misses, seen.rs finds.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -48,6 +49,8 @@ const MAX_MENDS: u32 = 1000;
 /// Objects brought back from the original for a file written whole (its `/Info` and what that
 /// points at), and metadata streams looked at in an update
 const MAX_BROUGHT: usize = 1000;
+/// Bytes of the original an update may write once more so that strict readers find them
+const MAX_AGAIN: usize = 16 << 20;
 /// How far from its end a file may name its cross-reference (pdfium looks through 4 KB)
 const TAIL: usize = 8192;
 
@@ -1289,7 +1292,24 @@ pub(crate) fn update(base: &[u8], tail: &[u8], repaired: bool, all: bool, heal: 
             keep.insert(o.num);
         }
     }
-    let gen_of = |n: u32| match old.holds(base, n).filter(|_| fresh && !keep.contains(&n)).or_else(|| old.place(n)) {
+    // What strict readers can't find: they look for generation 0, and the object says it's another.
+    // It's written once more, as 0, unless that would undo its encryption or touch what's signed.
+    let mut again0: Vec<Object> = Vec::new();
+    if fresh && !may_be_signed(base) {
+        let mut left = MAX_AGAIN;
+        for (n, p) in old.map.iter().filter(|(n, _)| !keep.contains(n) && encrypt != Some(**n)) {
+            let (Some(Place::At(at, 0)), Some(Place::At(_, 1..))) = (p, old.holds(base, *n)) else { continue };
+            let Ok(o) = object(base, *at, End::Loose(&len)) else { continue };
+            let bound = o.is_metadata() || (seal.is_some_and(|s| s.own_keys) && (o.data.is_some() || o.val.has_strings()));
+            if bound || o.mended || !o.ended || o.val.named("Type", "ObjStm") || o.end - o.at > left {
+                continue;
+            }
+            left -= o.end - o.at;
+            again0.push(o);
+        }
+    }
+    let as_told: HashSet<u32> = again0.iter().map(|o| o.num).chain(keep.iter().copied()).collect();
+    let gen_of = |n: u32| match old.holds(base, n).filter(|_| fresh && !as_told.contains(&n)).or_else(|| old.place(n)) {
         Some(Place::At(_, g)) => Some(g),
         // (What's packed has generation 0, and so has what's new)
         Some(Place::Packed(..)) => Some(0),
@@ -1299,6 +1319,9 @@ pub(crate) fn update(base: &[u8], tail: &[u8], repaired: bool, all: bool, heal: 
     let io = |e: std::io::Error| Fault::Io(e.to_string());
     if !base.ends_with(b"\n") && !base.ends_with(b"\r") {
         sink.put(b"\n").map_err(io)?;
+    }
+    for o in &again0 {
+        sink.object(base, o, 0, &gen_of).map_err(io)?;
     }
     // Metadata an earlier Folio left open: its generation and place
     let mut open: HashMap<u32, (u32, usize)> = HashMap::new();

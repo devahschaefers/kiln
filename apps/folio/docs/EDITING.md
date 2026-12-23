@@ -134,7 +134,7 @@ other apps aren't touched: they render as before and M1 doesn't edit them.
 2. on each touched page removes the file's Folio annotations and creates the stamps;
 3. writes with `FPDF_SaveAsCopy` (to memory): **incremental** when the cross-reference table is valid
    (`FPDF_DocumentHasValidCrossReferenceTable`): the original bytes stay as they are and a save
-   of huge.pdf takes ~30 ms; a full rewrite took 5 s and doubled it to 58 MB. A damaged file
+   of huge.pdf is written in ~30 ms; a full rewrite took 5 s and doubled it to 58 MB. A damaged file
    (pdfium repaired it to open it) is written whole, so the result isn't an update of a broken
    file; a signed one never is, whatever is wrong with it (a signature holds only for the very
    bytes it was made for);
@@ -147,8 +147,10 @@ other apps aren't touched: they render as before and M1 doesn't edit them.
    that (`SaveError::Signed`). A panic in here is one more try that failed;
 5. fsyncs, closes, then checks what it wrote: first its structure, strictly and without pdfium
    (every section and object well formed and where it's said to be, nothing legible that should
-   be encrypted), then opened again: same page count, and each touched page holds exactly the
-   stamps sent. Only then does it answer `Saved { ok }`. A protected file
+   be encrypted), then opened again: same page count, each touched page holds exactly the
+   stamps sent, and every object pdfium can reach in the document with its edits is in the file
+   too, unchanged (`seen.rs`, which shares nothing with the writer; huge.pdf: 0.4 s). Only then
+   does it answer `Saved { ok }`. A protected file
    must also come out locked as it went in (same handler, same permissions, still asking for its
    password if it did); if it doesn't, nothing is saved and the reader is told
    (`SaveError::Protected`).

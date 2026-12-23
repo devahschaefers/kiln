@@ -1525,8 +1525,9 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
     update lists the whole file itself and leads to no older section. Every byte stays, and
     nobody reads the faulty part again.
   - Metadata that lies open though the file says it's encrypted (Folio's saves did that too): if
-    the file still holds the encrypted copy from before, that one counts again; else it's left
-    as it is. The open copy stays in the older bytes either way.
+    the file still holds an encrypted copy from before that says the same, that one counts again;
+    else it's left as it is (another program may have written newer metadata). The open copy stays
+    in the older bytes either way.
   - **Only a file pdfium had to repair is written whole**, or one with an object that can't be
     updated in place (RC4 or AES-128, its number used before, with text in it: pdfium encrypts for
     the wrong generation). It gets its metadata's original bytes back, still encrypted, and its
@@ -1538,12 +1539,29 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
     Signed means `/ByteRange` anywhere in the bytes, or a signature field. If nothing right can be
     added, the save is refused and says why.
   - The original can say anything, so nothing is sized by what it says: rows, object numbers
-    (pdfium's limit, 4 M), what a stream unpacks to, how deep and how many values. A place past
-    the end of the file is nothing.
+    (pdfium's limit, 4 M, and what it adds past that), what a stream unpacks to, how deep and how
+    many values. A place past the end of the file is nothing, and no rows are written for objects
+    that don't exist (a false `/Size` made a few KB 84 MB).
+  - **An object is known by its number alone**, as pdfium knows it: its own generation needn't be
+    the one its cross-reference gives. A list of the whole file gives the object's own (its key is
+    made from that). If the file asks for generation 0 and the object says another, strict
+    readers can't find it: it's written once more as 0, unless the file is signed or that object is
+    encrypted by its generation. Words that don't belong in a dictionary are read past, as pdfium
+    does.
   - pdfium's own copy, with its open metadata, stays in memory (only an unprotected damaged file
     of over 256 MB goes by way of the disk).
   - The check before a save counts reads the bytes by their structure, not through pdfium
     (`finish::check`). pdfium's raw output fails it (`tests/save_raw.rs`).
+  - **Then a second check that shares nothing with the writer** (`seen.rs`), because the first
+    once missed what the writer missed, and a page came out blank. pdfium writes a whole copy of
+    the document with the edits in it, and one of the saved file opened again; every object that
+    can be reached in the first (contents, fonts, fields, attached files, annotations) has to be in
+    the second, the same byte for byte, and the title, author and dates too. If not, the next way
+    of saving is tried, and in the end the save is refused. The copies are unprotected, so they're
+    only hashed as they go by, never kept. `tests/save_drop.rs` breaks the writer on purpose.
+  - What that costs: huge.pdf (5,364 pages) saves in 0.45 s, not 0.04; a 420 MB scan in 1.2 s, not
+    0.6. While it's checked pdfium holds the document in memory, up to the file's size. Data that
+    isn't packed is slow, as pdfium packs it: 420 MB of raw pictures took 20 s.
   - Refused, the original untouched: a signed file as above; a damaged protected file with no
     `/ID` (above); and whatever fails the check every way it's tried, as a file whose `/Size` hides
     an annotation did before.

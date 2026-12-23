@@ -651,7 +651,11 @@ pub(crate) fn save(b: B, src: &Path, out: &Path, password: Option<&Password>, pa
         log::info!("not saved this way: {}", e.why);
         if !e.again {
             // (A file that's never to be written whole fails for what went wrong before)
-            return Err(first.filter(|_| e.passed).unwrap_or((e.error, e.why)));
+            return Err(match first {
+                Some(first) if e.passed => first,
+                Some((_, before)) => (e.error, format!("{} (before that: {before})", e.why)),
+                None => (e.error, e.why),
+            });
         }
         if e.newer {
             // (Once more, leaving the metadata as it is)
