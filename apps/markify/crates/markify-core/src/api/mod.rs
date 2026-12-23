@@ -20,8 +20,8 @@
 //! query to a fixed list of read endpoints ([`spclient::ReadEndpoint`]) and
 //! only persisted GraphQL *queries* (never mutations). The one write path
 //! is [`writes`]: Liked Songs (`/collection/v2/write`) and the owner's
-//! playlists (`/playlist/v2/playlist/{id}/changes`), sent only when the
-//! owner saves, adds or removes something in the UI.
+//! playlists (`/playlist/v2/...`), sent only when the owner changes
+//! something in the UI.
 
 pub mod collection;
 pub mod covers;
@@ -41,7 +41,7 @@ pub use spclient::Spclient;
 
 use crate::model::*;
 use crate::session::Session;
-use crate::source::Source;
+use crate::source::{PlaylistEdit, PlaylistRow, Source};
 use crate::token::{SessionTokens, TokenSource};
 use anyhow::{anyhow, Result};
 use collection::{CollectionItem, CollectionPage, SET_ARTISTS, SET_COLLECTION};
@@ -59,6 +59,19 @@ impl std::fmt::Display for NotFound {
 }
 
 impl std::error::Error for NotFound {}
+
+/// The playlist changed between reading it and changing it (HTTP 409):
+/// nothing was changed
+#[derive(Debug)]
+pub struct Conflict;
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("it changed on Spotify meanwhile")
+    }
+}
+
+impl std::error::Error for Conflict {}
 
 /// Spotify asked us to wait longer than is worth blocking for
 #[derive(Debug)]
@@ -240,15 +253,33 @@ impl Live {
 
     /// Send a library write ([`writes`]); Liked Songs are read afresh after
     fn write(&self, req: writes::WriteRequest) -> Result<()> {
-        let result = self.sp.library_write(&req);
+        let result = self.sp.library_write(&req).map(|_| ());
         *self.liked.lock().unwrap_or_else(|e| e.into_inner()) = None;
         result
+    }
+
+    /// Read a playlist afresh and change it against that revision; once
+    /// more if it moved on in between (then nothing was changed)
+    fn write_rows(&self, playlist: &str, request: impl Fn(Vec<u8>, &[String]) -> Result<Option<writes::WriteRequest>>) -> Result<()> {
+        let attempt = || {
+            let contents = self.sp.playlist_contents(playlist)?;
+            let items: Vec<String> = contents.items.iter().map(|i| i.uri.clone()).collect();
+            match request(writes::unhex(&contents.revision)?, &items)? {
+                Some(req) => self.write(req),
+                None => Ok(()),
+            }
+        };
+        match attempt() {
+            Err(e) if e.is::<Conflict>() => attempt(),
+            done => done,
+        }
     }
 
     /// Whether the owner may add to and take from a playlist they hold:
     /// theirs, or collaborative
     fn mark_editable(&self, p: &mut Playlist, owner_id: &str) -> Result<()> {
-        p.editable = p.editable || owner_id == self.me()?.id;
+        p.owned = owner_id == self.me()?.id;
+        p.editable = p.editable || p.owned;
         Ok(())
     }
 
@@ -311,6 +342,7 @@ impl Live {
             if e.owner_id == me.id {
                 e.playlist.owner = me.name.clone();
                 e.playlist.editable = true;
+                e.playlist.owned = true;
             }
         }
         Ok(entries)
@@ -501,7 +533,7 @@ impl Source for Live {
                 art: Art::None,
                 track_count: tracks.len() as u32,
                 tracks,
-                editable: false,
+                ..Default::default()
             });
         }
         let (contents, entries) = self.playlist_entries(uri)?;
@@ -570,14 +602,53 @@ impl Source for Live {
         self.write(writes::playlist_add(playlist, &uris, writes::now_secs() * 1000))
     }
 
-    /// Read the playlist afresh, find the rows in it, and take them out
-    /// against that revision (a playlist changed meanwhile refuses)
-    fn remove_from_playlist(&self, playlist: &str, rows: &[crate::source::PlaylistRow]) -> Result<()> {
-        let contents = self.sp.playlist_contents(playlist)?;
-        let items: Vec<String> = contents.items.iter().map(|i| i.uri.clone()).collect();
-        let at = writes::rows_at(rows, &items)?;
-        let revision = writes::unhex(&contents.revision)?;
-        self.write(writes::playlist_remove(playlist, revision, &at, writes::now_secs() * 1000))
+    /// Find the rows in the playlist as it stands, and take them out
+    fn remove_from_playlist(&self, playlist: &str, rows: &[PlaylistRow]) -> Result<()> {
+        self.write_rows(playlist, |revision, items| {
+            let at = writes::rows_at(rows, items)?;
+            Ok(Some(writes::playlist_remove(playlist, revision, &at, writes::now_secs() * 1000)))
+        })
+    }
+
+    fn move_in_playlist(&self, playlist: &str, rows: &[PlaylistRow], before: Option<&PlaylistRow>) -> Result<()> {
+        self.write_rows(playlist, |revision, items| {
+            let order = PlaylistRow::moved_order(rows, before, items.iter().map(String::as_str))?;
+            let ops = writes::move_ops(&order);
+            Ok((!ops.is_empty()).then(|| writes::playlist_move(playlist, revision, &ops, writes::now_secs() * 1000)))
+        })
+    }
+
+    /// Made first, then put in the library: Spotify's apps do it in these
+    /// two steps too
+    fn create_playlist(&self, name: &str, description: &str) -> Result<Playlist> {
+        let me = self.me()?;
+        let (uri, _) = writes::created(&self.sp.library_write(&writes::playlist_create(name, description))?)?;
+        self.write(writes::rootlist_add(&self.session.username(), &uri, writes::now_secs() * 1000))?;
+        Ok(Playlist {
+            uri,
+            name: name.into(),
+            owner: me.name,
+            description: description.into(),
+            editable: true,
+            owned: true,
+            ..Default::default()
+        })
+    }
+
+    fn edit_playlist(&self, playlist: &str, edit: &PlaylistEdit) -> Result<()> {
+        self.write(writes::playlist_edit(playlist, edit, writes::now_secs() * 1000))
+    }
+
+    fn set_playlist_cover(&self, playlist: &str, jpeg: &[u8]) -> Result<Art> {
+        let token = self.sp.upload_cover(jpeg)?;
+        let picture = writes::registered(&self.sp.library_write(&writes::register_image(playlist, &token))?)?;
+        let url = format!("{}{}", metadata::IMAGE_BASE, metadata::hex(&picture));
+        self.write(writes::playlist_picture(playlist, picture, writes::now_secs() * 1000))?;
+        Ok(Art::Urls(vec![(url, 0)]))
+    }
+
+    fn delete_playlist(&self, playlist: &str) -> Result<()> {
+        self.write(writes::rootlist_remove(&self.session.username(), playlist, writes::now_secs() * 1000))
     }
 }
 

@@ -8,21 +8,36 @@
 //! see how the app takes a failed write.
 
 use crate::model::*;
-use crate::source::{PlaylistRow, Source};
+use crate::source::{PlaylistEdit, PlaylistRow, Source};
 use anyhow::{anyhow, Result};
 use image::RgbaImage;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// Set: every write fails as if offline (the dev step `fail-writes`)
 pub static FAIL_WRITES: AtomicBool = AtomicBool::new(false);
 
+/// How long a write takes, in milliseconds (the dev step `slow-writes`)
+pub static WRITE_MS: AtomicU64 = AtomicU64::new(0);
+
 /// What the owner changed this run, over the generated library
 #[derive(Default)]
 struct Edits {
     liked: Option<Vec<Track>>,
-    playlists: HashMap<String, Vec<Track>>,
+    playlists: Option<Vec<Playlist>>,
+    /// Playlists and covers made this run, for their URIs
+    made: usize,
+}
+
+/// The folder a generated playlist is in: Moods (with Late inside it), and
+/// Archive
+fn folders_of(n: usize) -> Vec<String> {
+    match n {
+        2 | 5 => vec!["Moods".into()],
+        3 | 4 => vec!["Moods".into(), "Late".into()],
+        9..=11 => vec!["Archive".into()],
+        _ => Vec::new(),
+    }
 }
 
 /// splitmix64: small, deterministic, good enough for made-up names
@@ -269,7 +284,10 @@ impl Fixture {
                 art: Art::Generated(rng.next_u64()),
                 track_count: tracks.len() as u32,
                 tracks,
-                editable: n % 4 != 3,
+                // One of the followed ones is collaborative
+                editable: n % 4 != 3 || n == 11,
+                owned: n % 4 != 3,
+                folders: folders_of(n),
             });
         }
         let mut mixes = Vec::new();
@@ -283,7 +301,7 @@ impl Fixture {
                 art: Art::Generated(rng.next_u64()),
                 track_count: tracks.len() as u32,
                 tracks,
-                editable: false,
+                ..Default::default()
             });
         }
         let liked = sample(&mut rng, 120);
@@ -309,30 +327,44 @@ impl Fixture {
         self.edits().liked.clone().unwrap_or_else(|| self.liked.clone())
     }
 
-    /// A playlist as it stands
+    /// The library's playlists as they stand
+    fn playlists_now(&self) -> Vec<Playlist> {
+        self.edits().playlists.clone().unwrap_or_else(|| self.playlists.clone())
+    }
+
+    /// A playlist as it stands. One deleted this run is still there by its
+    /// URI, as on Spotify.
     fn playlist_now(&self, uri: &str) -> Option<Playlist> {
-        let mut p = self.playlists.iter().chain(&self.mixes).find(|p| p.uri == uri)?.clone();
-        if let Some(tracks) = self.edits().playlists.get(uri) {
-            p.tracks = tracks.clone();
-            p.track_count = tracks.len() as u32;
-        }
-        Some(p)
+        self.playlists_now().into_iter().chain(self.playlists.iter().cloned()).chain(self.mixes.iter().cloned()).find(|p| p.uri == uri)
     }
 
     fn write(&self) -> Result<()> {
+        std::thread::sleep(std::time::Duration::from_millis(WRITE_MS.load(Ordering::Relaxed)));
         if FAIL_WRITES.load(Ordering::Relaxed) {
             anyhow::bail!("error trying to connect: dns error");
         }
         Ok(())
     }
 
-    /// One of the owner's own playlists, to change
-    fn editable(&self, uri: &str) -> Result<Playlist> {
-        let p = self.playlist_now(uri).ok_or_else(|| anyhow!("no playlist {uri}"))?;
-        if !p.editable {
+    /// Change one of the playlists the owner may change (`owned`: only
+    /// their own)
+    fn edit(&self, uri: &str, owned: bool, change: impl FnOnce(&mut Playlist) -> Result<()>) -> Result<()> {
+        let mut all = self.playlists_now();
+        let p = all.iter_mut().find(|p| p.uri == uri).ok_or_else(|| anyhow!("no playlist {uri}"))?;
+        if !(p.editable && (p.owned || !owned)) {
             anyhow::bail!("{} isn't yours to change", p.name);
         }
-        Ok(p)
+        self.write()?;
+        change(p)?;
+        p.track_count = p.tracks.len() as u32;
+        self.edits().playlists = Some(all);
+        Ok(())
+    }
+
+    fn made(&self) -> usize {
+        let mut edits = self.edits();
+        edits.made += 1;
+        edits.made
     }
 
     fn liked_playlist(&self) -> Playlist {
@@ -345,7 +377,7 @@ impl Fixture {
             art: Art::None,
             track_count: tracks.len() as u32,
             tracks,
-            editable: false,
+            ..Default::default()
         }
     }
 }
@@ -356,7 +388,7 @@ impl Source for Fixture {
     }
 
     fn playlists(&self) -> Result<Vec<Playlist>> {
-        Ok(self.playlists.iter().filter_map(|p| self.playlist_now(&p.uri)).map(|p| Playlist { tracks: Vec::new(), ..p }).collect())
+        Ok(self.playlists_now().into_iter().map(|p| Playlist { tracks: Vec::new(), ..p }).collect())
     }
 
     fn saved_albums(&self) -> Result<Vec<Album>> {
@@ -426,18 +458,67 @@ impl Source for Fixture {
     }
 
     fn add_to_playlist(&self, playlist: &str, tracks: &[Track]) -> Result<()> {
-        let mut p = self.editable(playlist)?;
-        self.write()?;
-        p.tracks.extend(tracks.iter().cloned());
-        self.edits().playlists.insert(playlist.to_string(), p.tracks);
-        Ok(())
+        self.edit(playlist, false, |p| {
+            p.tracks.extend(tracks.iter().cloned());
+            Ok(())
+        })
     }
 
     fn remove_from_playlist(&self, playlist: &str, rows: &[PlaylistRow]) -> Result<()> {
-        let mut p = self.editable(playlist)?;
+        self.edit(playlist, false, |p| PlaylistRow::remove_from(rows, &mut p.tracks))
+    }
+
+    fn move_in_playlist(&self, playlist: &str, rows: &[PlaylistRow], before: Option<&PlaylistRow>) -> Result<()> {
+        self.edit(playlist, false, |p| {
+            let uris: Vec<&str> = p.tracks.iter().map(|t| t.uri.as_str()).collect();
+            let order = PlaylistRow::moved_order(rows, before, uris.iter().copied())?;
+            p.tracks = order.into_iter().map(|i| p.tracks[i].clone()).collect();
+            Ok(())
+        })
+    }
+
+    fn create_playlist(&self, name: &str, description: &str) -> Result<Playlist> {
         self.write()?;
-        PlaylistRow::remove_from(rows, &mut p.tracks)?;
-        self.edits().playlists.insert(playlist.to_string(), p.tracks);
+        let p = Playlist {
+            uri: format!("spotify:playlist:fxnew{:02}", self.made()),
+            name: name.into(),
+            owner: self.user.name.clone(),
+            description: description.into(),
+            editable: true,
+            owned: true,
+            ..Default::default()
+        };
+        let mut all = self.playlists_now();
+        all.insert(0, p.clone());
+        self.edits().playlists = Some(all);
+        Ok(p)
+    }
+
+    fn edit_playlist(&self, playlist: &str, edit: &PlaylistEdit) -> Result<()> {
+        self.edit(playlist, true, |p| {
+            if let Some(name) = &edit.name {
+                p.name = name.clone();
+            }
+            if let Some(d) = &edit.description {
+                p.description = d.clone();
+            }
+            Ok(())
+        })
+    }
+
+    /// The picture itself isn't kept: only the app that sent it shows it
+    fn set_playlist_cover(&self, playlist: &str, _jpeg: &[u8]) -> Result<Art> {
+        let art = Art::Urls(vec![(format!("fixture:cover:{}", self.made()), 0)]);
+        self.edit(playlist, true, |p| {
+            p.art = art.clone();
+            Ok(())
+        })?;
+        Ok(art)
+    }
+
+    fn delete_playlist(&self, playlist: &str) -> Result<()> {
+        self.edit(playlist, true, |_| Ok(()))?;
+        self.edits().playlists.iter_mut().for_each(|all| all.retain(|p| p.uri != playlist));
         Ok(())
     }
 
@@ -464,11 +545,10 @@ impl Source for Fixture {
                 .collect(),
             artists: self.artists.iter().filter(|a| hit(&a.name)).take(12).cloned().collect(),
             playlists: self
-                .playlists
-                .iter()
+                .playlists_now()
+                .into_iter()
                 .filter(|p| hit(&p.name))
                 .take(12)
-                .filter_map(|p| self.playlist_now(&p.uri))
                 .map(|p| Playlist { tracks: Vec::new(), ..p })
                 .collect(),
         })
@@ -682,6 +762,7 @@ mod tests {
 
     #[test]
     fn writes_change_this_runs_library_only() {
+        let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let f = Fixture::generate(1);
         let liked = f.playlist(LIKED_SONGS).unwrap().tracks;
         let song = f.albums[0].tracks[0].clone();
@@ -710,6 +791,16 @@ mod tests {
         assert_eq!(back.tracks[0].uri, before.tracks[1].uri);
         assert_eq!(back.tracks.last().unwrap().uri, song.uri, "one copy of the song stays");
 
+        // Reordered: the last song to the top, then back down
+        let names = |p: &Playlist| p.tracks.iter().map(|t| t.uri.clone()).collect::<Vec<_>>();
+        let row = |p: &Playlist, i: usize| PlaylistRow::of(&p.tracks, &[i]).remove(0);
+        let last = back.tracks.len() - 1;
+        f.move_in_playlist(&mine.uri, &[row(&back, last)], Some(&row(&back, 0))).unwrap();
+        let moved = f.playlist(&mine.uri).unwrap();
+        assert_eq!((names(&moved)[0].as_str(), &names(&moved)[1..]), (song.uri.as_str(), &names(&back)[..last]));
+        f.move_in_playlist(&mine.uri, &[row(&moved, 0)], None).unwrap();
+        assert_eq!(names(&f.playlist(&mine.uri).unwrap()), names(&back));
+
         // Someone else's playlist, or a failing network, changes nothing
         let theirs = f.playlists().unwrap().into_iter().find(|p| !p.editable).unwrap();
         assert!(f.add_to_playlist(&theirs.uri, std::slice::from_ref(&song)).is_err());
@@ -720,6 +811,34 @@ mod tests {
         assert!(!f.liked_uris().unwrap().contains(&song.uri));
         // Another run starts from the generated library again
         assert_eq!(Fixture::generate(1).playlist(&mine.uri).unwrap().tracks.len(), before.tracks.len());
+    }
+
+    /// `FAIL_WRITES` is every fixture's: the tests that write take turns
+    static WRITING: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn playlists_are_made_changed_and_deleted() {
+        let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let f = Fixture::generate(2);
+        let n = f.playlists().unwrap().len();
+        let new = f.create_playlist("Night Drive", "").unwrap();
+        assert!(new.owned && new.editable && new.tracks.is_empty());
+        assert_eq!(f.playlists().unwrap()[0].uri, new.uri, "first in the library");
+        f.edit_playlist(&new.uri, &PlaylistEdit { name: None, description: Some("Late.".into()) }).unwrap();
+        f.add_to_playlist(&new.uri, &f.albums[0].tracks[..1]).unwrap();
+        let art = f.set_playlist_cover(&new.uri, b"jpeg").unwrap();
+        let now = f.playlist(&new.uri).unwrap();
+        assert_eq!((now.name.as_str(), now.description.as_str(), now.track_count, &now.art), ("Night Drive", "Late.", 1, &art));
+        f.delete_playlist(&new.uri).unwrap();
+        assert_eq!(f.playlists().unwrap().len(), n);
+        assert!(!f.playlists().unwrap().iter().any(|p| p.uri == new.uri));
+
+        let theirs = f.playlists().unwrap().into_iter().find(|p| !p.owned).unwrap();
+        let rename = PlaylistEdit { name: Some("Mine now".into()), description: None };
+        assert!(f.edit_playlist(&theirs.uri, &rename).is_err());
+        assert!(f.set_playlist_cover(&theirs.uri, b"jpeg").is_err());
+        assert!(f.delete_playlist(&theirs.uri).is_err());
+        assert!(f.playlists().unwrap().iter().any(|p| p.folders.len() == 2), "a folder in a folder");
     }
 
     #[test]

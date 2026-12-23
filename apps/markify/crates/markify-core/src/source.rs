@@ -3,10 +3,9 @@
 //! them off the UI thread.
 //!
 //! Reads are most of it. The few writes (Liked Songs and the owner's own
-//! playlists: [`Source::save_tracks`], [`Source::remove_saved_tracks`],
-//! [`Source::add_to_playlist`], [`Source::remove_from_playlist`]) change the
-//! owner's library and run only when the owner asks for them in the UI. A
-//! source that can't change anything keeps the defaults, which refuse.
+//! playlists: from [`Source::save_tracks`] on) change the owner's library
+//! and run only when the owner asks for them in the UI. A source that can't
+//! change anything keeps the defaults, which refuse.
 //!
 //! **Plug point for real data:** implement [`Source`] (the live client, or a
 //! local library mirror in front of it) and hand it to the app. Art comes
@@ -78,6 +77,18 @@ impl PlaylistRow {
         Ok(found)
     }
 
+    /// `items` with `rows` brought together before the row `before` (`None`:
+    /// at the end): every old index in its new place. Errs like `locate`.
+    pub fn moved_order<'a>(rows: &[PlaylistRow], before: Option<&PlaylistRow>, items: impl IntoIterator<Item = &'a str> + Clone) -> Result<Vec<usize>> {
+        let at = Self::locate(rows, items.clone())?;
+        let n = items.clone().into_iter().count();
+        let before = match before {
+            Some(b) => Self::locate(std::slice::from_ref(b), items)?[0],
+            None => n,
+        };
+        Ok(moved(n, &at, before))
+    }
+
     /// Take `rows` out of `tracks` (what a playlist looks like once they're out)
     pub fn remove_from(rows: &[PlaylistRow], tracks: &mut Vec<Track>) -> Result<()> {
         for i in Self::locate(rows, tracks.iter().map(|t| t.uri.as_str()))? {
@@ -85,6 +96,30 @@ impl PlaylistRow {
         }
         Ok(())
     }
+}
+
+/// A playlist's name and description: those to change
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlaylistEdit {
+    pub name: Option<String>,
+    /// `Some("")` clears it
+    pub description: Option<String>,
+}
+
+/// Rows `rows` (indices) of a list of `n`, brought together just before
+/// row `before` (`n` for the end), keeping their order: every old index in
+/// its new place. `before` may be one of the rows themselves.
+pub fn moved(n: usize, rows: &[usize], before: usize) -> Vec<usize> {
+    let mut picked = vec![false; n];
+    for &i in rows.iter().filter(|&&i| i < n) {
+        picked[i] = true;
+    }
+    let before = before.min(n);
+    let rest = |r: std::ops::Range<usize>| r.filter(|&i| !picked[i]).collect::<Vec<_>>();
+    let mut order = rest(0..before);
+    order.extend((0..n).filter(|&i| picked[i]));
+    order.extend(rest(before..n));
+    order
 }
 
 pub trait Source: Send + Sync {
@@ -147,6 +182,29 @@ pub trait Source: Send + Sync {
     fn remove_from_playlist(&self, _playlist: &str, _rows: &[PlaylistRow]) -> Result<()> {
         Err(ReadOnly.into())
     }
+    /// Bring `rows` together, in the playlist's order, just before the row
+    /// `before` (`None`: at the end)
+    fn move_in_playlist(&self, _playlist: &str, _rows: &[PlaylistRow], _before: Option<&PlaylistRow>) -> Result<()> {
+        Err(ReadOnly.into())
+    }
+    /// Make a playlist, first in the owner's library; it, empty
+    fn create_playlist(&self, _name: &str, _description: &str) -> Result<Playlist> {
+        Err(ReadOnly.into())
+    }
+    /// Rename or describe one of the owner's own playlists
+    fn edit_playlist(&self, _playlist: &str, _edit: &PlaylistEdit) -> Result<()> {
+        Err(ReadOnly.into())
+    }
+    /// Give one of the owner's own playlists a cover (a square JPEG, see
+    /// [`crate::artwork::cover_jpeg`]); how to show it from now on
+    fn set_playlist_cover(&self, _playlist: &str, _jpeg: &[u8]) -> Result<Art> {
+        Err(ReadOnly.into())
+    }
+    /// Take one of the owner's own playlists out of their library, which is
+    /// how Spotify deletes one
+    fn delete_playlist(&self, _playlist: &str) -> Result<()> {
+        Err(ReadOnly.into())
+    }
 }
 
 #[cfg(test)]
@@ -181,10 +239,37 @@ mod tests {
     }
 
     #[test]
+    fn rows_move_past_items_the_page_never_showed() {
+        // The page: a b a c; stored with an episode after the first a
+        let shown = [t("a"), t("b"), t("a"), t("c")];
+        let stored = ["a", "spotify:episode:x", "b", "a", "c"];
+        let row = |i: usize| PlaylistRow::of(&shown, &[i]).remove(0);
+        // c before the second a
+        let order = PlaylistRow::moved_order(&[row(3)], Some(&row(2)), stored).unwrap();
+        assert_eq!(order.iter().map(|&i| stored[i]).collect::<Vec<_>>(), vec!["a", "spotify:episode:x", "b", "c", "a"]);
+        let order = PlaylistRow::moved_order(&[row(0)], None, stored).unwrap();
+        assert_eq!(order, vec![1, 2, 3, 4, 0]);
+        assert!(PlaylistRow::moved_order(&[row(3)], Some(&PlaylistRow { uri: "z".into(), nth: 0 }), stored).is_err());
+    }
+
+    #[test]
     fn a_row_that_left_the_playlist_is_an_error() {
         let rows = vec![PlaylistRow { uri: "a".into(), nth: 2 }];
         assert!(PlaylistRow::locate(&rows, ["a", "a"]).is_err());
         assert!(PlaylistRow::locate(&[], ["a"]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn moved_rows_come_together_before_a_row() {
+        assert_eq!(moved(5, &[3], 1), vec![0, 3, 1, 2, 4]);
+        assert_eq!(moved(5, &[0], 5), vec![1, 2, 3, 4, 0], "to the end");
+        assert_eq!(moved(6, &[1, 4], 3), vec![0, 2, 1, 4, 3, 5], "from both sides");
+        assert_eq!(moved(5, &[4, 1], 2), vec![0, 1, 4, 2, 3], "in the list's order, not the picking's");
+        // Dropped on itself, either side: nothing moves
+        assert_eq!(moved(4, &[1, 2], 1), vec![0, 1, 2, 3]);
+        assert_eq!(moved(4, &[1, 2], 2), vec![0, 1, 2, 3]);
+        assert_eq!(moved(4, &[1, 2], 3), vec![0, 1, 2, 3]);
+        assert_eq!(moved(3, &[7], 9), vec![0, 1, 2]);
     }
 
     struct Reads;
@@ -225,6 +310,11 @@ mod tests {
         assert!(s.remove_saved_tracks(&["x".into()]).unwrap_err().is::<ReadOnly>());
         assert!(s.add_to_playlist("p", &[t("x")]).unwrap_err().is::<ReadOnly>());
         assert!(s.remove_from_playlist("p", &[]).unwrap_err().is::<ReadOnly>());
+        assert!(s.move_in_playlist("p", &[], None).unwrap_err().is::<ReadOnly>());
+        assert!(s.create_playlist("p", "").unwrap_err().is::<ReadOnly>());
+        assert!(s.edit_playlist("p", &PlaylistEdit::default()).unwrap_err().is::<ReadOnly>());
+        assert!(s.set_playlist_cover("p", &[]).unwrap_err().is::<ReadOnly>());
+        assert!(s.delete_playlist("p").unwrap_err().is::<ReadOnly>());
         assert_eq!(s.liked_uris().unwrap(), ["x".to_string(), "y".to_string()].into_iter().collect());
     }
 }

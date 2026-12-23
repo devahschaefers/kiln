@@ -65,6 +65,39 @@ pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
     Some(imageops::resize(&square, px, px, filter))
 }
 
+/// The side of a cover the owner picks for a playlist, at most
+const COVER_SIDE: u32 = 640;
+/// Its JPEG, at most: what Spotify documents for playlist covers (256 KB,
+/// counted in base64)
+const COVER_BYTES: usize = 256 * 1024 / 4 * 3;
+
+/// An image file as a playlist's cover: turned the way its EXIF says, its
+/// centre square, at most 640 px a side, as a JPEG Spotify will take
+pub fn cover_jpeg(file: &[u8]) -> anyhow::Result<Vec<u8>> {
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(file)).with_guessed_format()?.into_decoder()?;
+    let turn = decoder.orientation()?;
+    let mut img = image::DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(turn);
+    let side = img.width().min(img.height());
+    anyhow::ensure!(side > 0, "the image is empty");
+    let square = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
+    let square = if side > COVER_SIDE { square.resize_exact(COVER_SIDE, COVER_SIDE, imageops::FilterType::Lanczos3) } else { square };
+    // A see-through picture on white, not on whatever its hidden pixels hold
+    let mut flat = image::RgbaImage::from_pixel(square.width(), square.height(), image::Rgba([255; 4]));
+    imageops::overlay(&mut flat, &square.to_rgba8(), 0, 0);
+    let rgb = image::DynamicImage::ImageRgba8(flat).to_rgb8();
+    let mut out = Vec::new();
+    for quality in [90, 80, 65, 45, 25, 10] {
+        out.clear();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&rgb)?;
+        if out.len() <= COVER_BYTES {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// Decoded images, by (URL, size), with a use counter for LRU
 #[derive(Default)]
 struct Memory {
@@ -280,6 +313,35 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picked_cover_is_a_square_jpeg_of_its_middle() {
+        // 1200×600: red, green, blue thirds. The middle square is mostly green
+        let wide = RgbaImage::from_fn(1200, 600, |x, _| match x {
+            0..400 => image::Rgba([255, 0, 0, 255]),
+            400..800 => image::Rgba([0, 255, 0, 255]),
+            _ => image::Rgba([0, 0, 255, 255]),
+        });
+        let mut png = Vec::new();
+        wide.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let jpeg = cover_jpeg(&png).unwrap();
+        assert!(jpeg.starts_with(&[0xff, 0xd8, 0xff]) && jpeg.len() <= COVER_BYTES);
+        let img = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+        assert_eq!(img.dimensions(), (600, 600));
+        assert!(img.get_pixel(300, 300).0[1] > 200 && img.get_pixel(5, 300).0[0] > 200 && img.get_pixel(595, 300).0[2] > 200);
+        // Noise is the worst case for size
+        let mut seed = 7u32;
+        let noise = RgbaImage::from_fn(900, 1400, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgba([(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8, 255])
+        });
+        let mut png = Vec::new();
+        noise.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let jpeg = cover_jpeg(&png).unwrap();
+        assert!(jpeg.len() <= COVER_BYTES, "{} bytes", jpeg.len());
+        assert_eq!(image::load_from_memory(&jpeg).unwrap().to_rgb8().dimensions(), (640, 640));
+        assert!(cover_jpeg(b"not an image").is_err());
+    }
 
     /// Downloads per URL (tests run in parallel, so count per URL)
     static FETCHES: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);

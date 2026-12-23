@@ -5,7 +5,9 @@
 //! [`Spclient::connect_state`], Spotify Connect's state service, which
 //! `crate::connect` uses to register its hidden controller and send the
 //! owner's player commands, and [`Spclient::library_write`] (`writes.rs`),
-//! which saves to Liked Songs and edits the owner's playlists when they ask.
+//! which saves to Liked Songs and edits the owner's playlists when they ask
+//! (a playlist's cover goes to Spotify's image host first,
+//! [`Spclient::upload_image`]).
 
 use crate::session::Session;
 use anyhow::{anyhow, Result};
@@ -53,6 +55,13 @@ impl Spclient {
         self.raw(http::Method::POST, endpoint, headers, body)
     }
 
+    /// POST a JPEG to Spotify's image host, for a playlist's cover (once)
+    pub(super) fn upload_image(&self, jpeg: Vec<u8>) -> Result<super::http::Response> {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("image/jpeg"));
+        self.raw_at(Some(IMAGE_UPLOAD), http::Method::POST, "", headers, jpeg)
+    }
+
     /// One request with Spotify's retry rules ([`next_step`]): 429 waits
     /// for Retry-After, 5xx and network errors back off, 404 is
     /// [`super::NotFound`]
@@ -91,12 +100,28 @@ impl Spclient {
         headers: http::HeaderMap,
         body: Vec<u8>,
     ) -> Result<super::http::Response> {
+        self.raw_at(None, method, endpoint, headers, body)
+    }
+
+    /// `raw`, on `host` instead of spclient's own address
+    fn raw_at(
+        &self,
+        host: Option<&'static str>,
+        method: http::Method,
+        endpoint: &str,
+        headers: http::HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<super::http::Response> {
         self.session.ensure_connected()?;
         let s = self.session.librespot();
         let endpoint = endpoint.to_string();
         self.session.block_on(async move {
             let sp = s.spclient();
-            let url = format!("{}{endpoint}", sp.base_url().await.map_err(|e| anyhow!("spclient address: {e}"))?);
+            let base = match host {
+                Some(h) => h.to_string(),
+                None => sp.base_url().await.map_err(|e| anyhow!("spclient address: {e}"))?,
+            };
+            let url = format!("{base}{endpoint}");
             let token = s.login5().auth_token().await.map_err(|e| anyhow!("token: {e}"))?;
             let mut req = http::Request::builder()
                 .method(method)
@@ -243,6 +268,9 @@ impl Spclient {
         self.raw(method, endpoint, headers, body)
     }
 }
+
+/// Where a playlist's cover is uploaded
+const IMAGE_UPLOAD: &str = "https://image-upload.spotify.com/v4/playlist";
 
 /// The web player's GraphQL endpoint
 pub const PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
