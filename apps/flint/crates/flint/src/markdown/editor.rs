@@ -484,7 +484,7 @@ impl BodyEditor {
         Some((self.scroll.viewport().size.height * 0.9).max(gpui_kit::px(20.)))
     }
 
-    fn to_row_edge(&mut self, end: bool, select: bool, cx: &mut Context<Self>) {
+    fn go_to_row_edge(&mut self, end: bool, select: bool, cx: &mut Context<Self>) {
         let place = self.layout.row_edge(&self.doc, self.head, end);
         self.move_to(place, select, cx);
     }
@@ -750,10 +750,10 @@ impl Render for BodyEditor {
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.vertical(true, None, true, cx)))
             .on_action(cx.listener(|this, _: &MovePageUp, _, cx| this.vertical(false, this.page(), false, cx)))
             .on_action(cx.listener(|this, _: &MovePageDown, _, cx| this.vertical(true, this.page(), false, cx)))
-            .on_action(cx.listener(|this, _: &MoveHome, _, cx| this.to_row_edge(false, false, cx)))
-            .on_action(cx.listener(|this, _: &MoveEnd, _, cx| this.to_row_edge(true, false, cx)))
-            .on_action(cx.listener(|this, _: &SelectToStartOfLine, _, cx| this.to_row_edge(false, true, cx)))
-            .on_action(cx.listener(|this, _: &SelectToEndOfLine, _, cx| this.to_row_edge(true, true, cx)))
+            .on_action(cx.listener(|this, _: &MoveHome, _, cx| this.go_to_row_edge(false, false, cx)))
+            .on_action(cx.listener(|this, _: &MoveEnd, _, cx| this.go_to_row_edge(true, false, cx)))
+            .on_action(cx.listener(|this, _: &SelectToStartOfLine, _, cx| this.go_to_row_edge(false, true, cx)))
+            .on_action(cx.listener(|this, _: &SelectToEndOfLine, _, cx| this.go_to_row_edge(true, true, cx)))
             .on_action(cx.listener(|this, _: &MoveToPreviousWord, _, cx| this.by_word(false, false, cx)))
             .on_action(cx.listener(|this, _: &MoveToNextWord, _, cx| this.by_word(true, false, cx)))
             .on_action(cx.listener(|this, _: &SelectToPreviousWordStart, _, cx| this.by_word(false, true, cx)))
@@ -784,18 +784,18 @@ impl Render for BodyEditor {
 // ---------- the system's text input ----------
 
 impl BodyEditor {
-    fn from_utf16(&self, range: &Range<usize>) -> Range<usize> {
+    fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
         let start = edit::from_utf16(&self.text, range.start);
         start..edit::from_utf16(&self.text, range.end).max(start)
     }
 
-    fn to_utf16(&self, range: &Range<usize>) -> Range<usize> {
+    fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
         edit::to_utf16(&self.text, range.start)..edit::to_utf16(&self.text, range.end)
     }
 
     /// What the input method means to replace: what it says, else the text it's working on
     fn input_target(&self, range: Option<Range<usize>>) -> Range<usize> {
-        range.map(|r| self.from_utf16(&r)).or(self.marked.clone()).unwrap_or(self.selected_range())
+        range.map(|r| self.range_from_utf16(&r)).or(self.marked.clone()).unwrap_or(self.selected_range())
     }
 }
 
@@ -807,17 +807,17 @@ impl EntityInputHandler for BodyEditor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.from_utf16(&range);
-        *adjusted = Some(self.to_utf16(&range));
+        let range = self.range_from_utf16(&range);
+        *adjusted = Some(self.range_to_utf16(&range));
         Some(self.text[range].to_string())
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
-        Some(UTF16Selection { range: self.to_utf16(&self.selected_range()), reversed: self.head.at < self.anchor })
+        Some(UTF16Selection { range: self.range_to_utf16(&self.selected_range()), reversed: self.head.at < self.anchor })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked.as_ref().map(|r| self.to_utf16(r))
+        self.marked.as_ref().map(|r| self.range_to_utf16(r))
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -863,7 +863,7 @@ impl EntityInputHandler for BodyEditor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let range = self.from_utf16(&range);
+        let range = self.range_from_utf16(&range);
         let start = self.layout.caret(&self.doc, Place { at: range.start, upper: false });
         let end = self.layout.caret(&self.doc, Place { at: range.end, upper: true });
         let width = if end.top() == start.top() { end.left() - start.left() } else { gpui_kit::px(0.) };
@@ -876,7 +876,7 @@ impl EntityInputHandler for BodyEditor {
     }
 
     fn set_selected_text_range(&mut self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
-        let range = self.from_utf16(&range);
+        let range = self.range_from_utf16(&range);
         self.set_selected_range(range, cx);
     }
 

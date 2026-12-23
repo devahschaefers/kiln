@@ -112,7 +112,7 @@ pub fn enter(md: &str, doc: &Doc, selection: &Range<usize>, soft: bool) -> Chang
         Kind::Fence { open: true, closed: false, .. } if selection.is_empty() && selection.start == line.range.end => {
             // Close the block too, so what's below it stays as it was
             let prefix = continuation(doc, line, false);
-            let fence: String = text.chars().take_while(|c| Some(*c) == text.chars().next()).collect();
+            let fence = &text[..text.len() - text.trim_start_matches(|c: char| text.starts_with(c)).len()];
             let mut change = plain(prefix.clone());
             change.text.push_str(&format!("\n{prefix}{fence}"));
             return change;
