@@ -102,6 +102,21 @@ pub fn short_date(ms: i64) -> String {
     short_date_at(ms, Local::now())
 }
 
+/// "Wed, Nov 4, 2026 at 9:12 AM", as quoted mail is introduced
+pub fn long_date(ms: i64) -> String {
+    let t = local(ms);
+    let h12 = if t.hour().is_multiple_of(12) { 12 } else { t.hour() % 12 };
+    format!(
+        "{}, {} {}, {} at {h12}:{:02} {}",
+        WEEKDAYS[t.weekday().num_days_from_sunday() as usize],
+        MONTHS[t.month0() as usize],
+        t.day(),
+        t.year(),
+        t.minute(),
+        if t.hour() < 12 { "AM" } else { "PM" }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +146,11 @@ mod tests {
         assert_eq!(short_date_at(at(2026, 11, 2, 9, 0).timestamp_millis(), now), "Mon");
         assert_eq!(short_date_at(at(2026, 9, 2, 9, 0).timestamp_millis(), now), "Sep 2");
         assert_eq!(short_date_at(at(2025, 9, 2, 9, 0).timestamp_millis(), now), "Sep 2, 2025");
+    }
+
+    #[test]
+    fn long_dates() {
+        assert_eq!(long_date(at(2026, 11, 4, 9, 12).timestamp_millis()), "Wed, Nov 4, 2026 at 9:12 AM");
+        assert_eq!(long_date(at(2025, 1, 5, 12, 5).timestamp_millis()), "Sun, Jan 5, 2025 at 12:05 PM");
     }
 }

@@ -7,9 +7,10 @@
 //! and its result is applied back on the main thread. Responses carry a
 //! sequence number and stale ones are dropped.
 
-use crate::util::identity::{address_key, parse_address_list, Contacts};
+use crate::util::identity::Contacts;
 use crate::util::mailhtml::{escape_html, markdown_to_html, markdown_to_text};
 use crate::util::dates::{date_bucket_at, DateBucket};
+use crate::util::replying::{self, own_among, Quote, Recipients, ReplyKind, ThreadLink};
 use crate::views::compose::ComposerState;
 use crate::views::list::can_mark_done;
 use crate::views::search::SearchState;
@@ -41,6 +42,14 @@ actions!(
         RecipientDown,
         RecipientAccept,
         RecipientDismiss,
+        RecipientTab,
+        RecipientBackspace,
+        Reply,
+        ReplyAll,
+        Forward,
+        ReplyLetter,
+        ReplyAllLetter,
+        ForwardLetter,
         AttachFiles,
         ZoomIn,
         ZoomOut,
@@ -49,6 +58,19 @@ actions!(
 );
 
 pub const KEY_CONTEXT: &str = "Flint";
+
+/// A message as written, before it becomes a [`LocalMessageInput`]
+pub struct Composition<'a> {
+    pub recipients: Recipients,
+    pub subject: &'a str,
+    pub markdown: &'a str,
+    pub quote: Option<&'a Quote>,
+    pub link: &'a ThreadLink,
+    pub account_id: &'a AccountId,
+    /// The draft being rewritten; None for a new message
+    pub message_id: Option<MsgIdHeader>,
+    pub with_signature: bool,
+}
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -67,11 +89,21 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SearchUp, Some("Search > Input")),
         KeyBinding::new("down", SearchDown, Some("Search > Input")),
         KeyBinding::new("enter", SearchEnter, Some("Search > Input")),
-        // The To field's suggestions; each passes the key on when none show
+        // Bare letters only while reading (see views/reply.rs); actions of
+        // their own, so the menu bar shows and binds the ⌘ ones
+        KeyBinding::new("cmd-r", Reply, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-shift-r", ReplyAll, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-shift-f", Forward, Some(KEY_CONTEXT)),
+        KeyBinding::new("r", ReplyLetter, Some(KEY_CONTEXT)),
+        KeyBinding::new("a", ReplyAllLetter, Some(KEY_CONTEXT)),
+        KeyBinding::new("f", ForwardLetter, Some(KEY_CONTEXT)),
+        // The recipient fields and their suggestions; each passes the key on
+        // when it has nothing to do
         KeyBinding::new("up", RecipientUp, Some("Recipients > Input")),
         KeyBinding::new("down", RecipientDown, Some("Recipients > Input")),
         KeyBinding::new("enter", RecipientAccept, Some("Recipients > Input")),
-        KeyBinding::new("tab", RecipientAccept, Some("Recipients > Input")),
+        KeyBinding::new("tab", RecipientTab, Some("Recipients > Input")),
+        KeyBinding::new("backspace", RecipientBackspace, Some("Recipients > Input")),
         KeyBinding::new("escape", RecipientDismiss, Some("Recipients > Input")),
     ]);
     // Zoom: ⌘ on macOS, Super on Linux (both are GPUI's `cmd`), Ctrl on Windows.
@@ -230,8 +262,10 @@ pub struct FlintApp {
     saved_list: Option<(Screen, ListPage, ScrollHandle)>,
     /// Window content size, refreshed at the top of every render
     pub viewport: Size<Pixels>,
-    /// Unsent reply text by conversation, kept while the app is running
-    pub reply_drafts: std::collections::HashMap<ThreadRef, String>,
+    /// Unsent replies by conversation, kept while the app is running
+    pub reply_drafts: std::collections::HashMap<ThreadRef, crate::views::reply::ReplyDraft>,
+    /// A reply asked for from the list, waiting for its conversation
+    pub pending_reply: Option<(ThreadRef, ReplyKind)>,
 
     pub view: Screen,
     pub prev_view: Option<Screen>,
@@ -324,6 +358,7 @@ impl FlintApp {
             saved_list: None,
             viewport: window.viewport_size(),
             reply_drafts: Default::default(),
+            pending_reply: None,
             view: Screen::Inbox,
             prev_view: None,
             popover: None,
@@ -375,8 +410,7 @@ impl FlintApp {
 
     /// Is this one of the user's own addresses (or a +alias of one)?
     pub fn is_own_address(&self, address: &str) -> bool {
-        let key = address_key(address);
-        self.accounts.iter().any(|a| address_key(&a.email) == key)
+        own_among(self.accounts.iter().map(|a| a.email.as_str()), address)
     }
 
     pub fn account(&self, id: &AccountId) -> Option<&WireAccount> {
@@ -691,11 +725,11 @@ impl FlintApp {
         self.hovered_row = None;
         self.done_preview = None;
         if let PageState::Thread(t) = &self.page {
-            let (r, text) = (t.thread_ref.clone(), t.reply_text.clone());
-            if text.trim().is_empty() {
+            let r = t.thread_ref.clone();
+            if t.reply_text.trim().is_empty() {
                 self.reply_drafts.remove(&r);
             } else {
-                self.reply_drafts.insert(r, text);
+                self.reply_drafts.insert(r, t.reply_draft());
             }
         }
         // Keep loaded pages as well as the offset, so returning to a deep row
@@ -1107,57 +1141,32 @@ impl FlintApp {
         format!("{html}<p>{}</p>", escape_html(&self.signature).replace('\n', "<br />"))
     }
 
-    /// Queue a reply to the latest counterpart and return its Message-ID.
-    /// Recipients and body are fixed now, so nothing during the undo window
-    /// can change where it goes.
+    /// Queue a reply to `target` and return its Message-ID. Recipients and
+    /// body are fixed now, so nothing during the undo window can change
+    /// where it goes.
     pub fn send_reply(
         &mut self,
+        target: &WireMessage,
         thread: &[WireMessage],
+        recipients: Recipients,
         markdown: &str,
+        quote: Option<&Quote>,
         cx: &mut Context<Self>,
     ) -> Option<(AccountId, MsgIdHeader)> {
-        if markdown.trim().is_empty() || !self.connected() {
+        if markdown.trim().is_empty() || recipients.is_empty() || !self.connected() {
             return None;
         }
-        let mut in_thread: Vec<&WireMessage> = thread.iter().collect();
-        in_thread.sort_by_key(|m| m.date_ms);
-        let latest = *in_thread.last()?;
-        let counterpart = in_thread.iter().rev().find(|m| !self.is_own_address(&m.from.address));
-        let target = counterpart.copied().unwrap_or(latest);
-        let recipients = if self.is_own_address(&target.from.address) {
-            target.to.clone()
-        } else {
-            vec![target.reply_to.clone().unwrap_or_else(|| target.from.clone())]
-        };
-        let account_id = self
-            .account(&target.account_id)
-            .or(self.accounts.first())
-            .map(|a| a.id.clone())?;
-        let hdr = make_message_id();
-        let parent = latest.message_id_hdr.clone();
-        let mut references = latest.references.clone();
-        if let Some(p) = &parent {
-            references.push(p.clone());
-        }
-        let subject = if latest.subject.to_lowercase().starts_with("re:") {
-            latest.subject.clone()
-        } else {
-            format!("Re: {}", latest.subject)
-        };
-        let input = LocalMessageInput {
-            account_id: account_id.clone(),
-            message_id_hdr: Some(hdr.clone()),
-            to: recipients,
-            cc: Vec::new(),
-            subject,
-            text: self.with_signature_text(&markdown_to_text(markdown)),
-            html: Some(self.with_signature_html(&markdown_to_html(markdown))),
-            in_reply_to: parent,
-            references,
-            thread_id: in_thread.iter().rev().find_map(|m| m.thread_id.clone()),
-            category: Some(latest.category),
-            files: Vec::new(),
-        };
+        let input = self.composed_input(Composition {
+            recipients,
+            subject: &replying::reply_subject(&target.subject),
+            markdown,
+            quote,
+            link: &ThreadLink::reply_to(target).within(thread),
+            account_id: &target.account_id,
+            message_id: None,
+            with_signature: true,
+        })?;
+        let (account_id, hdr) = (input.account_id.clone(), input.message_id_hdr.clone()?);
         let send_after = now_ms() + UNDO_SEND_MS;
         self.run(cx, "send reply", move |engine| engine.queue_send(input, send_after).map(|_| ()));
         Some((account_id, hdr))
@@ -1191,34 +1200,33 @@ impl FlintApp {
         }
     }
 
-    /// Build the input for a composed message (New Message / draft), Markdown body
-    pub fn composed_input(
-        &self,
-        to: &str,
-        subject: &str,
-        markdown: &str,
-        account_id: &AccountId,
-        existing: Option<&WireMessage>,
-        with_signature: bool,
-    ) -> Option<LocalMessageInput> {
-        let account = self.account(account_id).or(self.accounts.first())?;
-        let has_body = !markdown.trim().is_empty();
-        let text = markdown_to_text(markdown);
-        let html = has_body.then(|| markdown_to_html(markdown));
+    /// Build the input for a written message: its Markdown as both parts,
+    /// then the signature, then the quoted original
+    pub fn composed_input(&self, m: Composition) -> Option<LocalMessageInput> {
+        let account = self.account(m.account_id).or(self.accounts.first())?;
+        let signed = m.with_signature && !self.signature.trim().is_empty();
+        let mut text = markdown_to_text(m.markdown);
+        let mut html = (!m.markdown.trim().is_empty()).then(|| markdown_to_html(m.markdown));
+        if signed {
+            text = self.with_signature_text(&text);
+            // Over a quote the signature stands even when nothing else was written
+            if html.is_some() || m.quote.is_some() {
+                html = Some(self.with_signature_html(&html.unwrap_or_default()));
+            }
+        }
         Some(LocalMessageInput {
             account_id: account.id.clone(),
-            message_id_hdr: Some(
-                existing.and_then(|m| m.message_id_hdr.clone()).unwrap_or_else(make_message_id),
-            ),
-            to: parse_address_list(to),
-            cc: Vec::new(),
-            subject: if subject.trim().is_empty() { "(no subject)".into() } else { subject.to_string() },
-            text: if with_signature { self.with_signature_text(&text) } else { text },
-            html: html.map(|h| if with_signature { self.with_signature_html(&h) } else { h }),
-            in_reply_to: existing.and_then(|m| m.in_reply_to.clone()),
-            references: existing.map(|m| m.references.clone()).unwrap_or_default(),
-            thread_id: existing.and_then(|m| m.thread_id.clone()),
-            category: Some(existing.map(|m| m.category).unwrap_or_default()),
+            message_id_hdr: Some(m.message_id.unwrap_or_else(make_message_id)),
+            to: m.recipients.to,
+            cc: m.recipients.cc,
+            bcc: m.recipients.bcc,
+            subject: if m.subject.trim().is_empty() { "(no subject)".into() } else { m.subject.to_string() },
+            text: replying::with_quote_text(text.trim_start_matches('\n'), m.quote),
+            html: replying::with_quote_html(html, m.quote),
+            in_reply_to: m.link.in_reply_to.clone(),
+            references: m.link.references.clone(),
+            thread_id: m.link.thread_on(&account.id),
+            category: Some(m.link.category),
             files: Vec::new(),
         })
     }

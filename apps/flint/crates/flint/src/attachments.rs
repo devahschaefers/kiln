@@ -390,6 +390,7 @@ mod tests {
             from: Default::default(),
             to: vec![],
             cc: vec![],
+            bcc: vec![],
             reply_to: None,
             subject: String::new(),
             date_ms: 0,

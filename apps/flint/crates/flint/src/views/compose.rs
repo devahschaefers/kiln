@@ -4,9 +4,13 @@
 
 use crate::app::*;
 use crate::theme::*;
-use crate::util::identity::{format_address_list, parse_address_list};
+use crate::util::chips::Chips;
+use crate::util::identity::parse_address_list;
 use crate::util::mailhtml::html_to_markdown;
+use crate::util::replying::{split_quote, Quote, Recipients, ThreadLink};
 use crate::views::editor::{self, editor_surface_fill, slash_active, slash_menu, toolbar};
+use crate::views::quote::QuoteState;
+use crate::views::recipients::{RecipientFields, RECIPIENT_LABEL};
 use crate::views::widgets::*;
 use flint_core::*;
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
@@ -17,22 +21,29 @@ use crate::zoom::px;
 pub struct ComposerState {
     /// The draft being edited; None for a new message
     pub draft: Option<WireMessage>,
-    pub to: Entity<InputState>,
+    pub recipients: RecipientFields,
     pub subject: Entity<InputState>,
     pub body: Entity<TextareaState>,
+    /// The original under a forward, or under a reply draft
+    pub quote: QuoteState,
+    pub link: ThreadLink,
     pub account_id: AccountId,
     pub from_menu: bool,
+    /// Opened by Forward: not worth a draft until something is written
+    forwarding: bool,
     /// Files attached, in order (see views/compose_files.rs)
     pub files: Vec<OutgoingFile>,
-    /// A draft made elsewhere: its files are still downloading
+    /// The message whose files come along (a forward's, a draft made
+    /// elsewhere); they are still downloading
+    pub files_from: Option<MessageId>,
     pub files_loading: bool,
     /// ...or couldn't be downloaded (how many)
     pub files_failed: usize,
-    /// From, To, subject and body as opened (a draft left as it was needn't be saved)
-    opened_as: (AccountId, String, String, String),
-    pub(crate) to_text: String,
-    /// Suggestions for the recipient being typed in To
-    pub suggest: crate::views::recipients::SuggestState,
+    /// Files as opened, once they are here
+    pub files_as_opened: Vec<OutgoingFile>,
+    /// From, recipients, subject and body as opened (a draft left as it was
+    /// needn't be saved)
+    opened_as: (AccountId, Chips, String, String),
     subject_text: String,
     body_text: String,
     _subs: Vec<Subscription>,
@@ -40,7 +51,8 @@ pub struct ComposerState {
 
 impl ComposerState {
     fn has_content(&self) -> bool {
-        !self.to_text.trim().is_empty()
+        !self.recipients.is_empty()
+            || self.quote.get().is_some()
             || !self.subject_text.trim().is_empty()
             || !self.body_text.trim().is_empty()
             || !self.files.is_empty()
@@ -50,15 +62,53 @@ impl ComposerState {
             || self.files_failed > 0
     }
 
-    /// From, To, subject and body still as opened, and nothing attached
+    /// Everything still as opened
     fn unchanged(&self) -> bool {
-        let (account, to, subject, body) = &self.opened_as;
-        self.files.is_empty() && (&self.account_id, &self.to_text, &self.subject_text, &self.body_text) == (account, to, subject, body)
+        let (account, chips, subject, body) = &self.opened_as;
+        self.files == self.files_as_opened
+            && (&self.account_id, &self.recipients.chips(), &self.subject_text, &self.body_text) == (account, chips, subject, body)
     }
 
-    fn recipients(&self) -> Vec<Mailbox> {
-        parse_address_list(&self.to_text)
+    /// The message as it stands, to save or to send
+    fn composition(&self, with_signature: bool) -> Composition<'_> {
+        Composition {
+            recipients: self.recipients.recipients(),
+            subject: &self.subject_text,
+            markdown: &self.body_text,
+            quote: self.quote.get(),
+            link: &self.link,
+            account_id: &self.account_id,
+            // Moved to another account, it is a new message there
+            message_id: self.draft.as_ref().filter(|_| self.left_behind().is_none()).and_then(|d| d.message_id_hdr.clone()),
+            with_signature,
+        }
     }
+
+    /// The draft this one replaces on another account (From was changed)
+    fn left_behind(&self) -> Option<(AccountId, MsgIdHeader)> {
+        let d = self.draft.as_ref().filter(|d| d.account_id != self.account_id)?;
+        Some((d.account_id.clone(), d.message_id_hdr.clone()?))
+    }
+
+    /// The files that go with `html`: an image it no longer shows (the quote
+    /// was left out) stays behind
+    fn files_for(&self, html: Option<&str>) -> Vec<OutgoingFile> {
+        let shown = html.map(flint_core::attachments::referenced_cids).unwrap_or_default();
+        let goes = |f: &&OutgoingFile| f.content_id.as_deref().is_none_or(|c| shown.contains(&flint_core::attachments::normalize_cid(c)));
+        self.files.iter().filter(goes).cloned().collect()
+    }
+}
+
+/// What the composer opens with
+pub struct Opening {
+    pub draft: Option<WireMessage>,
+    pub recipients: Recipients,
+    pub subject: String,
+    pub body: String,
+    pub quote: Option<Quote>,
+    pub account_id: AccountId,
+    pub link: ThreadLink,
+    pub forwarding: bool,
 }
 
 fn input_with(window: &mut Window, cx: &mut Context<FlintApp>, placeholder: &'static str, value: String) -> Entity<InputState> {
@@ -70,7 +120,6 @@ fn input_with(window: &mut Window, cx: &mut Context<FlintApp>, placeholder: &'st
 }
 
 impl FlintApp {
-    /// Open the composer: blank, editing `draft`, or prefilled with a recipient
     /// Open a stored draft in the composer; the list holds no bodies, so
     /// the message is read in full off the UI thread first
     pub fn open_draft(&mut self, id: MessageId, window: &mut Window, cx: &mut Context<Self>) {
@@ -90,27 +139,48 @@ impl FlintApp {
         .detach();
     }
 
+    /// Open the composer: blank, editing `draft`, or prefilled with a recipient
     pub fn open_compose(&mut self, draft: Option<WireMessage>, prefill_to: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.connected() {
             return;
         }
+        let opening = match draft {
+            Some(d) => {
+                // Its quoted original is kept apart from what the user wrote
+                let (body, quote) = match &d.body_html {
+                    Some(html) => split_quote(html, &d.body_text, html_to_markdown),
+                    None => (d.body_text.clone(), None),
+                };
+                Opening {
+                    recipients: Recipients { to: d.to.clone(), cc: d.cc.clone(), bcc: d.bcc.clone() },
+                    subject: if d.subject == "(no subject)" { String::new() } else { d.subject.clone() },
+                    body,
+                    quote,
+                    account_id: d.account_id.clone(),
+                    link: ThreadLink::of_draft(&d),
+                    forwarding: false,
+                    draft: Some(d),
+                }
+            }
+            None => Opening {
+                draft: None,
+                recipients: Recipients::to(prefill_to.as_deref().map(parse_address_list).unwrap_or_default()),
+                subject: String::new(),
+                body: String::new(),
+                quote: None,
+                account_id: self.active_account.clone().or_else(|| self.accounts.first().map(|a| a.id.clone())).unwrap_or_default(),
+                link: ThreadLink::default(),
+                forwarding: false,
+            },
+        };
+        self.open_composer(opening, window, cx);
+    }
+
+    pub fn open_composer(&mut self, opening: Opening, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
         self.context_menu = None;
-        let (to, subject, body, account_id) = match &draft {
-            Some(d) => (
-                format_address_list(&d.to),
-                if d.subject == "(no subject)" { String::new() } else { d.subject.clone() },
-                d.body_html.as_deref().map(html_to_markdown).unwrap_or_else(|| d.body_text.clone()),
-                d.account_id.clone(),
-            ),
-            None => (
-                prefill_to.unwrap_or_default(),
-                String::new(),
-                String::new(),
-                self.active_account.clone().or_else(|| self.accounts.first().map(|a| a.id.clone())).unwrap_or_default(),
-            ),
-        };
-        let to_state = input_with(window, cx, "To", to.clone());
+        let Opening { draft, recipients, subject, body, quote, account_id, link, forwarding } = opening;
+        let fields = RecipientFields::new(crate::util::chips::chips_of(&recipients), window, cx);
         let subject_state = input_with(window, cx, "Subject", subject.clone());
         let body_state = cx.new(|cx| {
             let mut s = TextareaState::new(window, cx).placeholder("Write something...");
@@ -119,20 +189,6 @@ impl FlintApp {
         });
 
         let mut subs = Vec::new();
-        subs.push(cx.subscribe_in(&to_state, window, |this: &mut FlintApp, s, ev: &InputEvent, _, cx| {
-            let Some(comp) = this.composer.as_mut() else { return };
-            match ev {
-                InputEvent::Change => {
-                    comp.to_text = s.read(cx).value().to_string();
-                    comp.suggest.dismissed = false;
-                    this.refresh_suggestions(cx);
-                }
-                InputEvent::Focus => comp.suggest.focused = true,
-                InputEvent::Blur => comp.suggest.focused = false,
-                _ => return,
-            }
-            cx.notify();
-        }));
         subs.push(cx.subscribe_in(&subject_state, window, |this: &mut FlintApp, s, ev: &InputEvent, _, cx| {
             if let (InputEvent::Change, Some(comp)) = (ev, this.composer.as_mut()) {
                 comp.subject_text = s.read(cx).value().to_string();
@@ -147,9 +203,8 @@ impl FlintApp {
         }));
 
         // Focus the first empty field
-        let to_focused = to.is_empty();
-        if to.is_empty() {
-            to_state.update(cx, |s, cx| s.focus(window, cx));
+        if recipients.is_empty() {
+            fields.focus_to(window, cx);
         } else if subject.is_empty() {
             subject_state.update(cx, |s, cx| s.focus(window, cx));
         } else {
@@ -157,20 +212,23 @@ impl FlintApp {
         }
 
         let reopened = draft.clone();
-        let opened_as = (account_id.clone(), to.clone(), subject.clone(), body.clone());
+        let opened_as = (account_id.clone(), fields.chips(), subject.clone(), body.clone());
         self.composer = Some(ComposerState {
             draft,
-            to: to_state,
+            recipients: fields,
             subject: subject_state,
             body: body_state,
+            quote: QuoteState::new(quote),
+            link,
             account_id,
             from_menu: false,
+            forwarding,
             files: Vec::new(),
+            files_from: None,
             files_loading: false,
             files_failed: 0,
+            files_as_opened: Vec::new(),
             opened_as,
-            to_text: to,
-            suggest: crate::views::recipients::SuggestState { focused: to_focused, ..Default::default() },
             subject_text: subject,
             body_text: body,
             _subs: subs,
@@ -211,6 +269,11 @@ impl FlintApp {
     /// may also stay open (see `composer_save_draft`).
     pub fn composer_put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(comp) = &self.composer else { return false };
+        // A forward nothing was done to is no loss
+        if comp.forwarding && comp.unchanged() {
+            self.close_composer_ui(window, cx);
+            return false;
+        }
         if comp.has_content() {
             return self.composer_save_draft(window, cx);
         }
@@ -231,7 +294,7 @@ impl FlintApp {
             return false;
         }
         if comp.files_loading {
-            self.show_toast("This draft's attachments are still downloading", None, cx);
+            self.show_toast("The attachments are still downloading", None, cx);
             return false;
         }
         // Its files couldn't be downloaded, and nothing changed: left as it was
@@ -244,18 +307,24 @@ impl FlintApp {
         }
         let Some(comp) = &self.composer else { return false };
         let input = self
-            .composed_input(&comp.to_text, &comp.subject_text, &comp.body_text, &comp.account_id, comp.draft.as_ref(), false)
-            .map(|i| LocalMessageInput { files: comp.files.clone(), ..i });
+            .composed_input(comp.composition(false))
+            .map(|i| LocalMessageInput { files: comp.files_for(i.html.as_deref()), ..i });
+        let old = comp.left_behind();
         self.close_composer_ui(window, cx);
         if let Some(input) = input {
-            self.save_draft_reporting(input, cx);
+            self.save_draft_reporting(input, old, cx);
         }
         true
     }
 
-    /// Save a draft off the UI thread; a file left out says so
-    pub fn save_draft_reporting(&mut self, input: LocalMessageInput, cx: &mut Context<Self>) {
-        self.bg(cx, move |engine| engine.save_draft(input), |this, result, cx| {
+    /// Save a draft off the UI thread, then drop the copy it leaves behind on
+    /// another account; a file left out says so
+    fn save_draft_reporting(&mut self, input: LocalMessageInput, old: Option<(AccountId, MsgIdHeader)>, cx: &mut Context<Self>) {
+        let save = move |engine: &Engine| {
+            engine.save_draft(input)?;
+            old.map_or(Ok(()), |(account, hdr)| engine.delete_local(&account, &hdr))
+        };
+        self.bg(cx, save, |this, result, cx| {
             if let Err(e) = result {
                 log::error!("save draft failed: {e:#}");
                 this.show_toast(e.to_string(), None, cx);
@@ -265,7 +334,11 @@ impl FlintApp {
 
     pub fn composer_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(comp) = &self.composer else { return };
-        if !comp.has_content() || comp.recipients().is_empty() {
+        if let Some(text) = comp.recipients.mistake() {
+            self.show_toast(not_an_address(&text), None, cx);
+            return;
+        }
+        if !comp.has_content() || !comp.recipients.ready() {
             return;
         }
         if !self.composer_can_send_files() || !self.composer_files_readable(cx) {
@@ -273,19 +346,24 @@ impl FlintApp {
         }
         let Some(comp) = &self.composer else { return };
         let Some(input) = self
-            .composed_input(&comp.to_text, &comp.subject_text, &comp.body_text, &comp.account_id, comp.draft.as_ref(), true)
-            .map(|i| LocalMessageInput { files: comp.files.clone(), ..i })
+            .composed_input(comp.composition(true))
+            .map(|i| LocalMessageInput { files: comp.files_for(i.html.as_deref()), ..i })
         else {
             return;
         };
-        let toast = match input.to.first() {
+        let old = comp.left_behind();
+        let toast = match input.to.iter().chain(&input.cc).chain(&input.bcc).next() {
             Some(first) => format!("Message sent to {}", first.name.clone().unwrap_or_else(|| first.address.clone())),
             None => "Message sent".into(),
         };
         self.close_composer_ui(window, cx);
         // Composer sends go out immediately (the reply toast's Undo is the delayed path)
         self.show_toast(toast, None, cx);
-        self.bg(cx, move |engine| engine.queue_send(input, now_ms()), |this, result, cx| {
+        let send = move |engine: &Engine| {
+            engine.queue_send(input, now_ms())?;
+            old.map_or(Ok(()), |(account, hdr)| engine.delete_local(&account, &hdr))
+        };
+        self.bg(cx, send, |this, result, cx| {
             if let Err(e) = result {
                 log::error!("send failed: {e:#}");
                 this.show_toast(e.to_string(), None, cx);
@@ -296,16 +374,15 @@ impl FlintApp {
     pub fn render_composer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let comp = self.composer.as_ref()?;
         let account = self.account(&comp.account_id).or(self.accounts.first())?.clone();
-        let contacts = self.contacts.clone();
-        let recipients = comp.recipients();
-        let can_send = comp.has_content() && !recipients.is_empty() && self.composer_can_send_files();
+        let can_send = comp.has_content() && comp.recipients.ready() && self.composer_can_send_files();
         let has_content = comp.has_content();
-        let title = comp.draft.as_ref().map(|d| d.subject.clone()).unwrap_or_else(|| "New Message".into());
+        let title = comp.draft.as_ref().map(|d| d.subject.clone()).unwrap_or_else(|| if comp.forwarding { "Forward".into() } else { "New Message".into() });
         let locked_from = comp.draft.as_ref().is_some_and(|d| d.in_reply_to.is_some()) || self.accounts.len() < 2;
         let from_menu = comp.from_menu;
-        let (to, subject, body) = (comp.to.clone(), comp.subject.clone(), comp.body.clone());
+        let (subject, body) = (comp.subject.clone(), comp.body.clone());
         let slash = slash_active(body.read(cx));
-        let suggestions = self.render_suggestions(cx);
+        let recipients = self.render_recipients(&comp.recipients, 16., 16., cx);
+        let quote = self.render_quote(&comp.quote, 16., cx);
         let files = self.render_composer_files(cx);
         let words = self.show_word_count.then(|| editor::word_count(&comp.body_text));
 
@@ -334,7 +411,7 @@ impl FlintApp {
             .border_color(c(LINE_STRONG))
             .px(px(16.))
             .text_size(px(14.))
-            .child(div().text_color(c(META)).child("From"))
+            .child(div().flex_none().w(px(RECIPIENT_LABEL)).text_color(c(META)).child("From"))
             .child(if locked_from {
                 // A reply draft stays on the account that owns its thread
                 from_label.into_any_element()
@@ -377,26 +454,6 @@ impl FlintApp {
                     })
                     .into_any_element()
             });
-
-        let chips = (!recipients.is_empty()).then(|| {
-            // Capped so a long list can't push the subject, body and Send out of the card
-            div().id("compose-chips").flex().flex_wrap().gap(px(6.)).pb(px(10.)).max_h(px(96.)).overflow_y_scroll().restrict_scroll_to_axis().children(recipients.iter().map(|m| {
-                let id = contacts.resolve(m);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .rounded_full()
-                    .bg(c(LINE_STRONG))
-                    .py(px(3.))
-                    .pl(px(4.))
-                    .pr(px(10.))
-                    .text_size(px(12.5))
-                    .text_color(c(BRIGHT))
-                    .child(avatar(id.initials.clone(), id.color, 18.))
-                    .child(id.name)
-            }))
-        });
 
         let card = div()
             .id("composer-card")
@@ -446,12 +503,7 @@ impl FlintApp {
                     ),
             )
             .child(from_row)
-            .child(field_row(
-                div()
-                    .child(div().relative().key_context("Recipients").child(input_box(&to)).children(suggestions))
-                    .children(chips)
-                    .into_any_element(),
-            ))
+            .child(recipients)
             .child(field_row(input_box(&subject).into_any_element()))
             .child(div().flex_shrink_0().border_b_1().border_color(c(LINE_STRONG)).px(px(10.)).py(px(5.)).child(toolbar("compose-tb", &body)))
             .child(
@@ -464,6 +516,7 @@ impl FlintApp {
                     .child(div().flex_1().min_h_0().overflow_hidden().pt(px(6.)).child(editor_surface_fill(&body)))
                     .when(slash, |d| d.child(div().absolute().left(px(16.)).top(px(36.)).child(slash_menu("compose-slash", &body)))),
             )
+            .children(quote)
             .children(files)
             .child(
                 div()
@@ -517,4 +570,9 @@ impl FlintApp {
                 .into_any_element(),
         )
     }
+}
+
+/// Why Send did nothing
+pub fn not_an_address(text: &str) -> String {
+    format!("“{}” isn't an email address", crate::attachments::middle_truncate(text, 40))
 }

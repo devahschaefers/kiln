@@ -6,6 +6,7 @@ use crate::app::*;
 use crate::theme::*;
 use crate::util::dates::{group_by_bucket, short_date};
 use crate::util::identity::normalize_subject;
+use crate::util::replying::ReplyKind;
 use crate::views::widgets::*;
 use flint_core::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -792,6 +793,11 @@ fn thread_menu(r: ThreadRef, archived: bool, trash_or_spam: bool, movable: bool,
     };
     let mut entries = Vec::new();
     if !trash_or_spam {
+        for (label, kind) in [("Reply", ReplyKind::Reply), ("Reply all", ReplyKind::ReplyAll), ("Forward", ReplyKind::Forward)] {
+            let r = r.clone();
+            entries.push(MenuEntry::Item(label.into(), Rc::new(move |this, window, cx| this.open_thread_to_reply(r.clone(), kind, window, cx))));
+        }
+        entries.push(MenuEntry::Separator);
         if archived {
             entries.push(act("Move to Inbox", ThreadAction::ToggleArchive, &r));
         } else {
