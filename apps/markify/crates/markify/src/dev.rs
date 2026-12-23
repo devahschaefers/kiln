@@ -22,7 +22,15 @@
 //!   (the picked rows, else row 0, to the owner's i-th playlist),
 //!   `removerow:<n>` (row n out of the playlist on screen), `submenu` (the
 //!   open menu's "Add to playlist"), `fail-writes` (every later write fails
-//!   as if offline; fixture runs), `recents:seed` (both search pages' Recent
+//!   as if offline; fixture runs), `lose-answers` (every later write lands and
+//!   Spotify never says so; fixture runs), `slow-writes:<ms>` (every later write
+//!   takes that long; fixture runs), `moverow:<n>x<delta>` (row n, or the
+//!   selection it's in, moved as ⌥↑↓ do), `newplaylist[:<name>]` (the
+//!   dialog; made at once with a name), `editplaylist:<i>` /
+//!   `deleteplaylist:<i>` (their dialogs for a sidebar playlist),
+//!   `cover:<file>` (that picture into the open dialog), `accept` (the
+//!   dialog's ↩), `folder:<name>[/<name>]` (a playlist folder opened or
+//!   shut), `recents:seed` (both search pages' Recent
 //!   filled from the library), `pointer:<x>/<y>` (the mouse rests there, in
 //!   points, for hover), `wait:<ms>`, `scrollbench[:<pt per frame>]`
 //!   (scroll the page down and back, timing each frame: see
@@ -36,12 +44,14 @@
 //!   click at, that point of the window in points (a link's hover, a click
 //!   on it), through the real mouse dispatch.
 //! - `MARKIFY_SIZE=<w>x<h>` sizes the window (default 1440×900).
-//! - `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here|offline|episode`
+//! - `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here|offline|episode|fixed`
 //!   (fixture runs): the Spotify Connect player over a pretend Spotify: a
 //!   song on another device ("Playing on Pixel 9"), Markify's own with a
 //!   queued song and autoplay (`here`), nothing anywhere, the phone's song
-//!   with the network gone (`offline`), or a podcast episode on the phone
-//!   (see `elsewhere.rs`).
+//!   with the network gone (`offline`), a podcast episode on the phone, or a
+//!   phone whose volume can't be changed (`fixed`; see `elsewhere.rs`).
+//! - `relatedall` (step) opens all of an artist page's "Fans also like".
+//! - `volume:<percent>` (step) sets the volume as the slider would.
 //! - `MARKIFY_HOUR=<0..23>` fixes Home's greeting (for stable screenshots).
 //! - Whenever `MARKIFY_SHOT` or `MARKIFY_OPEN` is set, a focused field's
 //!   caret shows even in a window that isn't active (as on a bare X server)
@@ -155,7 +165,7 @@ impl DevApp for MarkifyApp {
                     [] => String::new(),
                 };
                 let count = tracks.len();
-                self.dev_drag = Some(cx.new(|_| crate::views::overlays::DragPreview { label: label.into(), covers, count }));
+                self.dev_drag = Some(cx.new(|_| crate::views::overlays::DragPreview { label: label.into(), covers, count, grabbed: None }));
             }
             // A sidebar playlist's drag ghost (drawn in place), and dropping
             // it on the queue panel or onto the queue's first row
@@ -353,7 +363,49 @@ impl DevApp for MarkifyApp {
                 }
                 cx.notify();
             }
+            "slow-writes" => markify_core::fixture::WRITE_MS.store(n as u64, std::sync::atomic::Ordering::Relaxed),
+            // moverow:<n>x<delta>: row n picked (or the selection kept) and moved, as ⌥↑↓ do
+            "moverow" => {
+                if let Some((row, delta)) = arg.split_once('x') {
+                    let (row, delta) = (row.parse().unwrap_or(0), delta.parse().unwrap_or(0));
+                    if !self.sel.contains(row) {
+                        self.sel.single(row);
+                    }
+                    self.step_rows(delta, cx);
+                }
+            }
+            "newplaylist" if arg.is_empty() => self.new_playlist_dialog(Vec::new(), window, cx),
+            "newplaylist" => self.create_playlist(arg.to_string(), String::new(), Vec::new(), cx),
+            "editplaylist" | "deleteplaylist" => {
+                if let Some(uri) = self.library.playlists.get(n).map(|p| p.uri.clone()) {
+                    if name == "editplaylist" {
+                        self.edit_playlist_dialog(&uri, window, cx);
+                    } else {
+                        self.delete_playlist_dialog(&uri, window, cx);
+                    }
+                }
+            }
+            "cover" => self.read_cover(arg.into(), cx),
+            "accept" => self.accept_playlist_dialog(window, cx),
+            "folder" => {
+                self.folders.toggle(&arg.split('/').map(String::from).collect::<Vec<_>>());
+                cx.notify();
+            }
+            "lose-answers" => markify_core::fixture::LOSE_ANSWERS.store(true, std::sync::atomic::Ordering::Relaxed),
             "fail-writes" => markify_core::fixture::FAIL_WRITES.store(true, std::sync::atomic::Ordering::Relaxed),
+            // All of "Fans also like", as its "Show all" does
+            "relatedall" => {
+                self.related_all = true;
+                cx.notify();
+            }
+            // The sign-out dialog; signout:go signs out (fixture runs only)
+            "signout" => {
+                self.ask_sign_out(window, cx);
+                if arg == "go" && crate::session::fixture_requested() {
+                    self.confirm_sign_out(cx);
+                }
+            }
+            "volume" => self.set_volume(n as f32 / 100.),
             "shuffle" => self.send(Command::Shuffle(true)),
             "queue" => {
                 self.queue_open = true;

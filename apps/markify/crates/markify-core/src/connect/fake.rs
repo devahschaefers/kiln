@@ -6,7 +6,7 @@
 //! Nothing leaves the process.
 
 use super::cluster::{Entry, Provider};
-use super::link::{Channel, Link, Push};
+use super::link::{Channel, Link, Push, Refused};
 use anyhow::{anyhow, Result};
 use librespot_protocol::connect as pb;
 use librespot_protocol::devices::DeviceType;
@@ -28,6 +28,8 @@ pub enum Request {
     Register { connection_id: String, device_id: String, body: Vec<u8> },
     Command { from: String, to: String, body: Value },
     Transfer { from: String, to: String, body: Value },
+    /// Sent `at` that moment
+    Volume { from: String, to: String, volume: u16, at: std::time::Instant },
     Unregister { device_id: String },
 }
 
@@ -49,6 +51,8 @@ struct FakeDevice {
     volume: u32,
     hidden: bool,
     can_play: bool,
+    /// Its volume can't be changed, and it says so
+    fixed_volume: bool,
 }
 
 #[derive(Clone, Default)]
@@ -90,6 +94,13 @@ struct World {
     /// Contexts Spotify reports under another name once played (Liked
     /// Songs, played as the account's collection, shows as a playlist)
     renamed: HashMap<String, String>,
+    /// Volume requests answer with this status (None: they work; 0: no answer)
+    refuse_volume: Option<u16>,
+    /// A volume request answers after this long
+    volume_takes: std::time::Duration,
+    /// A volume Spotify took shows in the cluster only when
+    /// [`FakeSpotify::show_volumes`] says so
+    volumes_lag: bool,
 }
 
 /// The pretend Spotify. Cheap to clone; clones share one world.
@@ -115,6 +126,7 @@ impl FakeSpotify {
             volume,
             hidden: false,
             can_play: true,
+            fixed_volume: false,
         };
         FakeSpotify {
             world: Arc::new(Mutex::new(World {
@@ -137,6 +149,9 @@ impl FakeSpotify {
                 meta: HashMap::new(),
                 unreachable: false,
                 renamed: HashMap::new(),
+                refuse_volume: None,
+                volume_takes: std::time::Duration::ZERO,
+                volumes_lag: false,
             })),
         }
     }
@@ -170,7 +185,7 @@ impl FakeSpotify {
     /// another id)
     pub fn add_device(&self, id: &str, name: &str) {
         self.with(|w| {
-            w.devices.push(FakeDevice { id: id.into(), name: name.into(), kind: DeviceType::COMPUTER, volume: 0, hidden: false, can_play: true });
+            w.devices.push(FakeDevice { id: id.into(), name: name.into(), kind: DeviceType::COMPUTER, volume: 0, hidden: false, can_play: true, fixed_volume: false });
             w.push(id);
         });
     }
@@ -200,6 +215,63 @@ impl FakeSpotify {
     /// Commands fail with `why` until called with None
     pub fn refuse_commands(&self, why: Option<&str>) {
         self.with(|w| w.refuse = why.map(str::to_string));
+    }
+
+    /// Volume requests answer with this HTTP status until called with None
+    /// (0: the network fails)
+    pub fn refuse_volume(&self, status: Option<u16>) {
+        self.with(|w| w.refuse_volume = status);
+    }
+
+    /// Volume requests take this long to answer
+    pub fn volume_takes(&self, d: std::time::Duration) {
+        self.with(|w| w.volume_takes = d);
+    }
+
+    /// A volume that was taken doesn't show in the cluster, until
+    /// [`FakeSpotify::show_volumes`]
+    pub fn hold_volumes(&self) {
+        self.with(|w| w.volumes_lag = true);
+    }
+
+    /// The cluster says what the devices' volumes are now
+    pub fn show_volumes(&self) {
+        self.with(|w| {
+            w.volumes_lag = false;
+            let id = w.active.clone().unwrap_or_default();
+            w.push(&id);
+        });
+    }
+
+    /// Someone turns device `id` to `volume` on the device itself
+    pub fn turn(&self, id: &str, volume: u16) {
+        self.with(|w| {
+            if let Some(d) = w.devices.iter_mut().find(|d| d.id == id) {
+                d.volume = volume.into();
+            }
+            w.push(id);
+        });
+    }
+
+    /// Device `id` says its volume can't be changed
+    pub fn fix_volume(&self, id: &str) {
+        self.with(|w| {
+            if let Some(d) = w.devices.iter_mut().find(|d| d.id == id) {
+                d.fixed_volume = true;
+            }
+            w.push(id);
+        });
+    }
+
+    /// The volume requests received: to whom, what, when
+    pub fn volumes(&self) -> Vec<(String, u16, std::time::Instant)> {
+        self.requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Volume { to, volume, at, .. } => Some((to, volume, at)),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn requests(&self) -> Vec<Request> {
@@ -578,6 +650,8 @@ impl World {
                         hidden: d.hidden,
                         is_controllable: true,
                         supports_set_options_command: d.id == SOLOIST_ID,
+                        disable_volume: d.fixed_volume,
+                        volume_steps: 64,
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -671,6 +745,7 @@ impl Link for FakeSpotify {
                     volume: 0,
                     hidden: caps.is_some_and(|c| c.hidden),
                     can_play: caps.is_some_and(|c| c.can_be_player),
+                    fixed_volume: false,
                 });
             }
             Ok(w.cluster().write_to_bytes()?)
@@ -699,6 +774,29 @@ impl Link for FakeSpotify {
             w.settle();
             w.active = Some(to.to_string());
             w.push(to);
+            Ok(())
+        })
+    }
+
+    fn set_volume(&self, from: &str, to: &str, volume: u16) -> Result<()> {
+        let takes = self.with(|w| {
+            w.requests.push(Request::Volume { from: from.into(), to: to.into(), volume, at: std::time::Instant::now() });
+            w.volume_takes
+        });
+        std::thread::sleep(takes);
+        self.with(|w| {
+            match w.refuse_volume {
+                Some(0) => return Err(anyhow!("the network is unreachable")),
+                Some(status) => return Err(Refused { status, path: super::link::volume_request(from, to, volume).0 }.into()),
+                None => {}
+            }
+            let Some(d) = w.devices.iter_mut().find(|d| d.id == to) else {
+                return Err(Refused { status: 404, path: super::link::volume_request(from, to, volume).0 }.into());
+            };
+            d.volume = volume.into();
+            if !w.volumes_lag {
+                w.push(to);
+            }
             Ok(())
         })
     }

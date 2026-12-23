@@ -154,6 +154,14 @@ pub struct Playlist {
     /// collaborative. False when the source doesn't know.
     #[serde(default)]
     pub editable: bool,
+    /// The owner made it: they may also rename it, change its description
+    /// and cover, and delete it
+    #[serde(default)]
+    pub owned: bool,
+    /// The library folders it sits in, outermost first (empty at the top
+    /// level, or when the source doesn't know)
+    #[serde(default)]
+    pub folders: Vec<String>,
 }
 
 /// An artist's page

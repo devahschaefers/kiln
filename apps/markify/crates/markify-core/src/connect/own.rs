@@ -55,7 +55,7 @@ mod tests {
     const UUID: &str = "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0";
 
     fn device(id: &str, name: &str) -> Device {
-        Device { id: id.into(), name: name.into(), kind: DeviceKind::Computer, volume: 0., hidden: false, can_play: true, set_options: false }
+        Device { id: id.into(), name: name.into(), kind: DeviceKind::Computer, volume: 0., hidden: false, can_play: true, set_options: false, fixed_volume: false }
     }
 
     fn cluster(devices: Vec<Device>) -> Cluster {

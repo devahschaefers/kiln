@@ -87,7 +87,7 @@ impl MarkifyApp {
     ) -> AnyElement {
         let action = match problem {
             Problem::RateLimited(_) => None,
-            Problem::SignedOut => Some(self.sign_in_action(cx)),
+            Problem::SignedOut => Some(self.sign_in_action("Run it in Terminal, then reopen Markify", cx)),
             Problem::Offline | Problem::Other(_) => {
                 Some(outline_button("problem-retry", "Try again", Box::new(cx.listener(move |this, _, _, cx| retry(this, cx)))).into_any_element())
             }
@@ -104,20 +104,21 @@ impl MarkifyApp {
     }
 
     /// "Copy sign-in command", and where to run it
-    fn sign_in_action(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn sign_in_action(&mut self, how: &'static str, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_col()
             .items_center()
             .gap(px(10.))
             .child(outline_button("sign-in-copy", "Copy sign-in command", Box::new(cx.listener(|this, _, _, cx| this.copy_sign_in(cx)))))
-            .child(div().text_size(px(12.5)).text_color(c(META)).child("Run it in Terminal, then reopen Markify"))
+            .child(div().text_size(px(12.5)).text_color(c(META)).child(how))
             .into_any_element()
     }
 
     /// The first run, before there's any sign-in on this Mac
     pub fn first_run(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let actions = self.sign_in_action(cx);
+        // (The window notices the sign-in by itself: `watch_sign_in`)
+        let actions = self.sign_in_action("Run it in Terminal", cx);
         message(
             "icons/log-in.svg",
             "Sign in to Spotify",

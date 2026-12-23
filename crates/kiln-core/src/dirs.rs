@@ -6,8 +6,9 @@
 //! | [`AppDirs::cache_dir`] | `~/Library/Caches/<id>` | `$XDG_CACHE_HOME/<id>` or `~/.cache/<id>` |
 //! | [`AppDirs::log_dir`] | `~/Library/Logs/<logs name>` | the same (only a bundled `.app` logs to a file) |
 //!
-//! `~` is `$HOME`, or `.` when it is unset. An `XDG_*` variable is used as
-//! set, even when empty (both apps have always read them that way).
+//! `~` is `$HOME`, or `.` when it is unset. An `XDG_*` variable that is empty
+//! or a relative path counts as unset, as the XDG spec has it: it would name
+//! another folder in every working directory.
 //!
 //! An app can also name a *profile* variable ([`AppDirs::profile_env`]):
 //! when it points at a file (Flint's `FLINT_DB`), the app keeps that run's
@@ -128,7 +129,7 @@ fn data_dir(home: &Path, id: &str, macos: bool, xdg_config: Option<PathBuf>) -> 
     if macos {
         home.join("Library/Application Support").join(id)
     } else {
-        xdg_config.unwrap_or_else(|| home.join(".config")).join(id)
+        xdg(xdg_config).unwrap_or_else(|| home.join(".config")).join(id)
     }
 }
 
@@ -136,8 +137,13 @@ fn cache_dir(home: &Path, id: &str, macos: bool, xdg_cache: Option<PathBuf>) -> 
     if macos {
         home.join("Library/Caches").join(id)
     } else {
-        xdg_cache.unwrap_or_else(|| home.join(".cache")).join(id)
+        xdg(xdg_cache).unwrap_or_else(|| home.join(".cache")).join(id)
     }
+}
+
+/// An `XDG_*` folder, if it's one the spec allows
+fn xdg(dir: Option<PathBuf>) -> Option<PathBuf> {
+    dir.filter(|d| d.is_absolute())
 }
 
 #[cfg(test)]
@@ -161,8 +167,10 @@ mod tests {
         assert_eq!(cache_dir(home, "demo", false, None), Path::new("/home/me/.cache/demo"));
         assert_eq!(data_dir(home, "demo", false, Some("/cfg".into())), Path::new("/cfg/demo"));
         assert_eq!(cache_dir(home, "demo", false, Some("/c".into())), Path::new("/c/demo"));
-        // An empty XDG variable is taken as set, as the apps always did
-        assert_eq!(cache_dir(home, "demo", false, Some("".into())), Path::new("demo"));
+        for not_a_folder in ["", ".", "cache", "../cache"] {
+            assert_eq!(data_dir(home, "demo", false, Some(not_a_folder.into())), Path::new("/home/me/.config/demo"));
+            assert_eq!(cache_dir(home, "demo", false, Some(not_a_folder.into())), Path::new("/home/me/.cache/demo"));
+        }
     }
 
     #[test]

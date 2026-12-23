@@ -53,11 +53,11 @@ use markify_core::player::{Command, Player};
 use markify_core::session::Session;
 use markify_core::{Art, Track};
 use markify_lyrics::fixture::{FixtureLyrics, Variant};
-use markify_lyrics::source::{Cached, Chain, Lrclib, LyricsSource, Spotify, SpotifyApi, TrackQuery, Ureq};
+use markify_lyrics::source::{CacheCloser, Cached, Chain, Lrclib, LyricsSource, Spotify, SpotifyApi, TrackQuery, Ureq};
 use markify_lyrics::timing::{Clock, Spring};
 use markify_lyrics::timing::{ease_in_out, ease_out_cubic};
 use markify_lyrics::{LineKind, Lyrics, SyncKind};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The active line's center sits this far down the area
@@ -146,12 +146,33 @@ impl Global for SourceSlot {}
 struct ViewSlot(Entity<LyricsView>);
 impl Global for ViewSlot {}
 
-/// The app's live session, when the run has one (see [`use_session`])
-static SESSION: OnceLock<Arc<Shared<Session>>> = OnceLock::new();
+/// What a run without a fixture reads lyrics through
+#[derive(Default)]
+struct LiveLyrics {
+    /// The app's live session, when the run has one (see [`use_session`])
+    session: Option<Arc<Shared<Session>>>,
+    /// Built once, so its disk cache is tidied once and not for every song
+    source: Option<Arc<dyn LyricsSource>>,
+    cache: Option<CacheCloser>,
+}
 
-/// The source of a run without a fixture. Built once, so its disk cache is
-/// tidied once and not for every song.
-static LIVE: OnceLock<Arc<dyn LyricsSource>> = OnceLock::new();
+static LIVE: Mutex<LiveLyrics> = Mutex::new(LiveLyrics { session: None, source: None, cache: None });
+
+/// Signed out: no more of the account's lyrics, and nothing more written to
+/// the cache
+pub fn forget_session() {
+    let old = std::mem::take(&mut *LIVE.lock().unwrap_or_else(|e| e.into_inner()));
+    if let Some(cache) = old.cache {
+        cache.close();
+    }
+}
+
+/// Drop the lyrics view and the song in it (another app takes the window)
+pub fn forget_view(cx: &mut App) {
+    if cx.has_global::<ViewSlot>() {
+        cx.remove_global::<ViewSlot>();
+    }
+}
 
 /// j / ↓ and k / ↑ while the lyrics are open: jump to the next sung line, or
 /// back to the start of this one (and from there to the one before). Text
@@ -182,7 +203,7 @@ pub fn dev_scroll(down: f32, cx: &mut App) {
 /// first, then LRCLIB. The live start calls this once (`session.rs`); the
 /// session still connects only when something first needs it.
 pub fn use_session(session: Arc<Shared<Session>>) {
-    let _ = SESSION.set(session);
+    *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = LiveLyrics { session: Some(session), source: None, cache: None };
 }
 
 /// librespot's wording for a 404. The core hands spclient errors on as
@@ -228,17 +249,22 @@ fn enough() -> SyncKind {
     }
 }
 
-fn cached(chain: Chain) -> Arc<dyn LyricsSource> {
+/// With its cache on disk, and what stops that cache's writing
+fn cached(chain: Chain) -> (Arc<dyn LyricsSource>, Option<CacheCloser>) {
     match markify_lyrics::source::default_cache_dir() {
-        Some(dir) => Arc::new(Cached::new(chain, dir)),
-        None => Arc::new(chain),
+        Some(dir) => {
+            let cached = Cached::new(chain, dir);
+            let closer = cached.closer();
+            (Arc::new(cached), Some(closer))
+        }
+        None => (Arc::new(chain), None),
     }
 }
 
 /// The live chain: Spotify's own lyrics through the owner's session, then
 /// LRCLIB for word timing (used only when its lines start where Spotify's
 /// do), results cached on disk under `~/Library/Caches/markify/lyrics`.
-pub fn live_source(spotify: impl SpotifyApi + 'static) -> Arc<dyn LyricsSource> {
+fn live_source(spotify: impl SpotifyApi + 'static) -> (Arc<dyn LyricsSource>, Option<CacheCloser>) {
     cached(chain(spotify))
 }
 
@@ -311,9 +337,12 @@ fn default_source(fixture: bool) -> Arc<dyn LyricsSource> {
         let force = std::env::var("MARKIFY_LYRICS_FIXTURE").ok().and_then(|v| Variant::parse(&v));
         return Arc::new(FixtureLyrics { force });
     }
-    LIVE.get_or_init(|| match SESSION.get() {
+    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(source) = &live.source {
+        return source.clone();
+    }
+    let (source, cache) = match live.session.clone() {
         Some(session) => {
-            let session = session.clone();
             // Runs on the fetch's background thread; connecting may block
             live_source(move |id: &str| session_lyrics(&session.get()?, id))
         }
@@ -321,8 +350,10 @@ fn default_source(fixture: bool) -> Arc<dyn LyricsSource> {
             let sources: Vec<Box<dyn LyricsSource>> = if lrclib_allowed() { vec![Box::new(lrclib())] } else { Vec::new() };
             cached(Chain::new(sources))
         }
-    })
-    .clone()
+    };
+    live.source = Some(source.clone());
+    live.cache = cache;
+    source
 }
 
 

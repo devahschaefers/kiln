@@ -5,8 +5,9 @@
 //! again; Liked Songs are paged as always).
 
 use crate::error::Result;
-use crate::ingest::Track;
-use crate::store::{mark_dirty, upsert_track, DOC_PLAYLIST, DOC_TRACK};
+use crate::ingest::{Playlist, Track};
+use crate::model::{Image, PlaylistKind};
+use crate::store::{images_json, mark_dirty, upsert_playlist, upsert_track, DOC_PLAYLIST, DOC_TRACK};
 use crate::time::Millis;
 use crate::Library;
 use rusqlite::OptionalExtension;
@@ -126,6 +127,96 @@ impl Library {
         Ok(true)
     }
 
+    /// The rows of a stored playlist in a new order. `reorder` gets its
+    /// songs' URIs as they stand and answers every index in its new place
+    /// (`None`: it can't, the playlist isn't what it expected). Each row
+    /// keeps when and by whom it was added. False when nothing was changed
+    /// for want of the playlist or the order.
+    pub fn playlist_reorder(&self, playlist: &str, reorder: impl FnOnce(&[String]) -> Option<Vec<usize>>, at: Millis) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let Some(pid) = playlist_id(&tx, playlist)? else { return Ok(false) };
+        let (positions, uris): (Vec<i64>, Vec<String>) = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT pi.position, t.uri FROM playlist_items pi JOIN tracks t ON t.id = pi.track_id
+                 WHERE pi.playlist_id = ?1 ORDER BY pi.position",
+            )?;
+            let rows = stmt.query_map([pid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?.into_iter().unzip()
+        };
+        let Some(order) = reorder(&uris) else { return Ok(false) };
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        if !sorted.into_iter().eq(0..positions.len()) {
+            return Ok(false);
+        }
+        // Through negative numbers, so no position is taken twice midway
+        for (new, &old) in order.iter().enumerate() {
+            tx.execute(
+                "UPDATE playlist_items SET position = ?3 WHERE playlist_id = ?1 AND position = ?2",
+                (pid, positions[old], -1 - new as i64),
+            )?;
+        }
+        tx.execute("UPDATE playlist_items SET position = -1 - position WHERE playlist_id = ?1", [pid])?;
+        tx.execute("UPDATE playlists SET modified_at = ?2 WHERE id = ?1", (pid, at))?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// A playlist the owner just made: theirs, empty, first in the library
+    pub fn playlist_created(&self, uri: &str, name: &str, description: &str, owner: (&str, &str), at: Millis) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let p = Playlist {
+            uri: uri.into(),
+            name: name.into(),
+            description: description.into(),
+            owner_id: owner.0.into(),
+            owner_name: owner.1.into(),
+            // Not one Spotify gives: the next sync reads its items
+            revision: "local".into(),
+            folders: Some(Vec::new()),
+            ..Default::default()
+        };
+        let id = upsert_playlist(&tx, &p, PlaylistKind::Own, at)?;
+        tx.execute(
+            "UPDATE playlists SET items_snapshot_id = snapshot_id, modified_at = ?2,
+                library_rank = (SELECT COALESCE(MIN(library_rank), 1) - 1 FROM playlists)
+             WHERE id = ?1",
+            (id, at),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A stored playlist's new name and description (`None`: as it was)
+    pub fn playlist_described(&self, playlist: &str, name: Option<&str>, description: Option<&str>) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let Some(pid) = playlist_id(&tx, playlist)? else { return Ok(()) };
+        tx.execute(
+            "UPDATE playlists SET name = COALESCE(?2, name), description = COALESCE(?3, description) WHERE id = ?1",
+            (pid, name, description),
+        )?;
+        mark_dirty(&tx, DOC_PLAYLIST, pid)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A stored playlist's new cover
+    pub fn playlist_covered(&self, playlist: &str, images: &[Image]) -> Result<()> {
+        self.conn.execute("UPDATE playlists SET images = ?2 WHERE uri = ?1", (playlist, images_json(images)))?;
+        Ok(())
+    }
+
+    /// A playlist out of the library, as a sync leaves one that's gone from
+    /// Spotify's list
+    pub fn playlist_deleted(&self, playlist: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let Some(pid) = playlist_id(&tx, playlist)? else { return Ok(()) };
+        tx.execute("UPDATE playlists SET library_rank = NULL, library_gen = NULL WHERE id = ?1", [pid])?;
+        mark_dirty(&tx, DOC_PLAYLIST, pid)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// A stored playlist's items are no longer current: the UI asks
     /// Spotify for them and the next sync reads them again
     pub fn forget_playlist_items(&self, playlist: &str) -> Result<()> {
@@ -222,5 +313,53 @@ mod tests {
         assert!(!lib.playlist_append("spotify:playlist:nope", &[song("x")], "me", 5).unwrap());
         lib.forget_playlist_items(p).unwrap();
         assert!(!lib.playlist_page(p, 10).unwrap().unwrap().complete, "asked of Spotify until the next sync");
+    }
+
+    #[test]
+    fn a_reorder_keeps_each_rows_own_date() {
+        let lib = Library::open_in_memory().unwrap();
+        let p = "spotify:playlist:p";
+        playlist(&lib, p, &[song("a"), song("b"), song("c")]);
+        lib.playlist_append(p, &[song("d")], "guest", 9).unwrap();
+        // An episode the mirror doesn't store left a gap at 1
+        lib.conn.execute_batch("UPDATE playlist_items SET position = -position; UPDATE playlist_items SET position = 1 - position WHERE position < 0").unwrap();
+        assert!(lib.playlist_reorder(p, |uris| { assert_eq!(uris.len(), 4); Some(vec![3, 0, 2, 1]) }, 10).unwrap());
+        assert_eq!(uris(&lib, p), vec!["spotify:track:d", "spotify:track:a", "spotify:track:c", "spotify:track:b"]);
+        let rows: Vec<(i64, i64, String)> = {
+            let mut stmt = lib.conn.prepare("SELECT position, added_at, added_by FROM playlist_items ORDER BY position").unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        assert_eq!(rows[0], (0, 9, "guest".into()));
+        assert_eq!(rows[1..].iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), vec![(1, 1), (2, 1), (3, 1)]);
+        assert!(lib.playlist_page(p, 10).unwrap().unwrap().complete);
+        // An order that isn't one, a refusal, or no such playlist: untouched
+        assert!(!lib.playlist_reorder(p, |_| Some(vec![0, 0, 1, 2]), 11).unwrap());
+        assert!(!lib.playlist_reorder(p, |_| None, 11).unwrap());
+        assert!(!lib.playlist_reorder("spotify:playlist:nope", |_| Some(vec![]), 11).unwrap());
+        assert_eq!(uris(&lib, p)[0], "spotify:track:d");
+    }
+
+    #[test]
+    fn a_playlist_made_described_and_deleted_at_once() {
+        let lib = Library::open_in_memory().unwrap();
+        let (old, new) = ("spotify:playlist:p", "spotify:playlist:new");
+        playlist(&lib, old, &[song("a")]);
+        lib.conn.execute("UPDATE playlists SET library_rank = 0", []).unwrap();
+        lib.playlist_created(new, "Night Drive", "", ("me", "Me"), 5).unwrap();
+        let listed = lib.library_playlists().unwrap();
+        assert_eq!(listed.iter().map(|p| p.uri.as_str()).collect::<Vec<_>>(), vec![new, old], "first");
+        assert!(listed[0].owned && listed[0].folders.is_empty());
+        let page = lib.playlist_page(new, 10).unwrap().unwrap();
+        assert!(page.complete && page.tracks.is_empty(), "nothing to ask Spotify for");
+        lib.playlist_append(new, &[song("b")], "me", 6).unwrap();
+        lib.playlist_described(new, Some("Night Drives"), None).unwrap();
+        lib.playlist_described(new, None, Some("Late.")).unwrap();
+        lib.playlist_covered(new, &[crate::model::Image { url: "https://example.invalid/c".into(), width: 0 }]).unwrap();
+        let p = lib.playlist(new).unwrap().unwrap();
+        assert_eq!((p.name.as_str(), p.description.as_str(), p.total_tracks, p.images.len()), ("Night Drives", "Late.", 1, 1));
+        lib.playlist_deleted(new).unwrap();
+        assert_eq!(lib.library_playlists().unwrap().len(), 1);
+        assert_eq!(uris(&lib, old), vec!["spotify:track:a"]);
     }
 }

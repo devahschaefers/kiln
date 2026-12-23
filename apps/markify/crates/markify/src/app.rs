@@ -200,6 +200,14 @@ pub struct MarkifyApp {
     /// A drag of songs has hovered the bar's queue button since then (the
     /// panel springs open after `SPRING`)
     pub queue_spring: Option<std::time::Instant>,
+    /// Songs being dragged, for the sidebar and a playlist's own rows
+    pub song_drag: Option<crate::song_drag::SongDrag>,
+    /// Which playlist folders are open
+    pub folders: crate::folders::OpenFolders,
+    /// The changes to playlists on their way
+    pub writes: crate::playlist_edits::Writes,
+    /// "New playlist", "Edit details" or "Delete" over the window
+    pub playlist_dialog: Option<crate::views::playlist_dialog::PlaylistDialog>,
     /// The local library mirror and its background sync (live runs)
     pub mirror: Option<crate::mirror::Mirror>,
     pub sync: Option<SyncRun>,
@@ -213,8 +221,9 @@ pub struct MarkifyApp {
     /// Where the keyboard's row or card was last drawn (a menu opened from
     /// the keyboard appears there)
     pub key_anchor: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
-    /// The volume before muting, for unmuting to
-    pub unmute_to: Option<f32>,
+    /// The volume before muting, for unmuting to, and the device it was
+    /// muted on (None: Markify's own speaker)
+    pub unmute_to: Option<(Option<String>, f32)>,
     /// The volume last set by hand for Markify's own speaker (kept at quit)
     pub speaker_volume: Option<f32>,
     /// When queueing last started playback from nothing (until the player
@@ -249,6 +258,10 @@ pub struct MarkifyApp {
     page_seq: u64,
     /// Artist pages fetched lately (Back draws them at once)
     pub artist_pages: crate::prefetch::ArtistPages,
+    /// Their "Fans also like"
+    pub related: crate::prefetch::Related,
+    /// The artist page shows all of them, not one row
+    pub related_all: bool,
     /// The artist page fetched ahead of a click
     pub prefetch: crate::prefetch::Prefetch,
     /// Selection in the page's track list
@@ -302,11 +315,23 @@ pub struct MarkifyApp {
     /// A redraw loop runs while covers fade in
     fade_pump: bool,
     _tasks: Vec<Task<()>>,
+    /// The account signed in to, until it's signed out
+    pub account: Option<crate::account::Account>,
+    /// The sign-out dialog
+    pub sign_out: Option<crate::account::SignOutStep>,
+    /// The thread that signs out
+    pub leaving: Option<std::thread::JoinHandle<()>>,
+    /// What replaces this app in its window (`account::Shell`)
+    pub next: Option<crate::account::Next>,
+    /// Keys that are held down (keys.rs)
+    pub held_keys: crate::keys::HeldKeys,
+    /// The wait before the next sync
+    next_sync: Option<Task<()>>,
 }
 
 impl MarkifyApp {
     pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Start { mode, source, player, playback, art: art_fetch, mirror } = start;
+        let Start { mode, source, player, playback, art: art_fetch, mirror, account } = start;
 
         // The player's worker pings this channel on every change
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -320,16 +345,20 @@ impl MarkifyApp {
         };
         // On quit, stop playback and drop the engine (a Soloist process
         // must not outlive the app)
-        cx.on_app_quit(|this, _| {
-            if let Some(v) = this.speaker_volume.filter(|_| this.spotify_connect) {
-                crate::session::save_volume(&crate::session::volume_file(), v);
-            }
+        cx.on_app_quit(|this, cx| {
+            this.keep_speaker_volume();
+            // Edits still on their way get their time while the rest stops
+            let edits = this.send_last_edits(crate::account::EDITS_WAIT);
             // The DELETE that takes Markify's controller off the account goes
             // out first thing; the wait covers its round trip and Soloist stopping
             if !this.player.shutdown(Duration::from_secs(2)) {
                 log::warn!("the player didn't stop within 2 s of quitting");
             }
             this.stop_sync(Duration::from_secs(2));
+            if let Some(edits) = edits {
+                edits.wait();
+            }
+            this.finish_leaving(Duration::from_secs(6), cx);
             async {}
         })
         .detach();
@@ -404,6 +433,10 @@ impl MarkifyApp {
             artist_more: false,
             page_stale: None,
             queue_spring: None,
+            song_drag: None,
+            folders: crate::folders::OpenFolders::load(crate::folders::store_path()),
+            writes: Default::default(),
+            playlist_dialog: None,
             mirror,
             sync: None,
             sync_status: None,
@@ -425,6 +458,8 @@ impl MarkifyApp {
             page: Page::Static,
             page_seq: 0,
             artist_pages: Default::default(),
+            related: Default::default(),
+            related_all: false,
             prefetch: Default::default(),
             sel: Selection::default(),
             queue_sel: Selection::default(),
@@ -455,9 +490,16 @@ impl MarkifyApp {
             dev_drag: None,
             fade_pump: false,
             _tasks: tasks,
+            account,
+            sign_out: None,
+            leaving: None,
+            next: None,
+            held_keys: crate::keys::HeldKeys::watch(window, cx),
+            next_sync: None,
         };
         app.load_library(cx);
         app.start_sync(cx);
+        app.watch_sign_in(cx);
         #[cfg(feature = "screenshots")]
         crate::dev::pump_frames(window, cx);
         app
@@ -518,6 +560,20 @@ impl MarkifyApp {
         // Repeat's wrap-around rows can't be edited, so they can't be picked
         self.queue_sel.clamp(self.now.editable);
         cx.notify();
+    }
+
+    /// The volume last set by hand for Markify's own speaker, for next time
+    pub fn keep_speaker_volume(&self) {
+        if let Some(v) = self.speaker_volume.filter(|_| self.spotify_connect) {
+            crate::session::save_volume(&crate::session::volume_file(), v);
+        }
+    }
+
+    /// Off Control Center and the media keys for good (signing out)
+    pub fn clear_now_playing(&mut self) {
+        self.now_playing = None;
+        self.np_cover = None;
+        self.np_cover_asked = None;
     }
 
     /// Tell macOS what's playing (Control Center, the lock screen). Called on
@@ -615,6 +671,7 @@ impl MarkifyApp {
         self.library.seq += 1;
         self.library.retry_at = None;
         let seq = self.library.seq;
+        let writes = self.writes.finished();
         let source = self.source.clone();
         let mirror = self.mirror.as_ref().map(|m| m.source.clone());
         let task = cx.background_executor().spawn(async move {
@@ -648,7 +705,11 @@ impl MarkifyApp {
                     }
                     Err(e) => Some(Problem::classify(&e)),
                 };
+                // Read before a change to a playlist was through: not over
+                // what shows it
+                let outdated = this.writes.busy() || this.writes.finished() != writes;
                 match playlists {
+                    Ok(_) if outdated => {}
                     Ok(p) => lib.playlists = p,
                     Err(e) => errors.push(("playlists", e)),
                 }
@@ -709,6 +770,9 @@ impl MarkifyApp {
                 }
                 lib.loaded = true;
                 let retry = lib.problem.as_ref().and_then(Problem::retry_in);
+                if outdated {
+                    this.reread(cx);
+                }
                 if more_liked {
                     this.load_more_liked(seq, cx);
                 }
@@ -830,8 +894,11 @@ impl MarkifyApp {
     }
 
     fn open_route(&mut self, cx: &mut Context<Self>) {
+        // Songs moved with ⌥↑↓ a moment ago: sent before the page goes
+        self.send_move(cx);
         self.sel.clear();
         self.artist_more = false;
+        self.related_all = false;
         self.page_stale = None;
         self.card_cursor = None;
         // A dwell started on the page we're leaving must not fire: the link
@@ -886,10 +953,18 @@ impl MarkifyApp {
         let load: Option<Task<anyhow::Result<Loaded>>> = match self.route.clone() {
             Route::Home | Route::Search | Route::LibrarySearch | Route::Library(_) | Route::Setup => None,
             Route::Album(uri) => Some(cx.background_executor().spawn(async move { source.album(&uri).map(Loaded::Album) })),
+            // One Spotify hasn't named yet: what's shown of it is all there is
+            Route::Playlist(uri) if crate::playlist_edits::being_made(&uri) => {
+                self.page = self.library.playlists.iter().find(|p| p.uri == uri).map_or(Page::Static, |p| Page::Playlist(Rc::new(p.clone())));
+                cx.notify();
+                return;
+            }
             Route::Playlist(uri) => {
                 let mirror = self.mirror.as_ref().map(|m| m.source.clone());
+                // Not for ever, when Spotify has just left a change unanswered
+                let end = self.writes.unsure.then(|| std::time::Instant::now() + crate::playlist_edits::REREAD_WAIT);
                 Some(cx.background_executor().spawn(async move {
-                    match source.playlist(&uri) {
+                    match markify_core::deadline::until(end, || source.playlist(&uri)) {
                         Ok(p) => Ok(Loaded::Playlist(p)),
                         // Spotify failed too: what the mirror has beats an error page
                         Err(e) => match mirror.and_then(|m| m.stored_playlist(&uri)) {
@@ -912,10 +987,22 @@ impl MarkifyApp {
             None => self.page = Page::Static,
             Some(task) => {
                 self.page = Page::Loading;
+                let playlist = match &self.route {
+                    Route::Playlist(uri) => uri.clone(),
+                    _ => String::new(),
+                };
+                let writes = self.writes.on(&playlist);
                 self._tasks.push(cx.spawn(async move |this, cx| {
                     let result = task.await;
                     this.update(cx, |this, cx| {
                         if this.page_seq != seq {
+                            return;
+                        }
+                        // Read around a change to this playlist: read it
+                        // again once that's through
+                        let now = this.writes.on(&playlist);
+                        if now.0 || now != writes {
+                            this.reread(cx);
                             return;
                         }
                         if let Ok(loaded) = &result {
@@ -955,6 +1042,7 @@ impl MarkifyApp {
                             Ok(Loaded::Artist(a)) => {
                                 let a = Rc::new(a);
                                 this.artist_pages.put(a.clone(), std::time::Instant::now());
+                                this.load_related(a.artist.uri.clone(), cx);
                                 Page::Artist(a)
                             }
                             Ok(Loaded::ArtistLiked(a)) => Page::ArtistLiked(Rc::new(a)),
@@ -984,9 +1072,34 @@ impl MarkifyApp {
     fn show_artist(&mut self, page: Rc<ArtistPage>, cx: &mut Context<Self>) {
         let a = &page.artist;
         self.visit(Route::Artist(a.uri.clone()), a.name.clone(), "Artist", a.art.clone());
+        self.load_related(a.uri.clone(), cx);
         self.page = Page::Artist(page);
         self.apply_reveal();
         cx.notify();
+    }
+
+    /// "Fans also like", once the artist's page is up. It fails quietly:
+    /// the page has no such shelf then.
+    fn load_related(&mut self, uri: String, cx: &mut Context<Self>) {
+        if !self.related.may_start(&uri) {
+            return;
+        }
+        let source = self.source.clone();
+        let task = cx.background_executor().spawn({
+            let uri = uri.clone();
+            async move { source.related_artists(&uri) }
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await.inspect_err(|e| log::warn!("[page] {uri}: related artists: {e:#}")).ok();
+            this.update(cx, |this, cx| {
+                this.related.finished(&uri, found);
+                if this.route == Route::Artist(uri) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The pointer moved onto (`on`) or off an artist's name or card: their
@@ -1480,6 +1593,10 @@ pub fn local_library_search(lib: &Library, query: &str) -> SearchResults {
 impl Drop for MarkifyApp {
     fn drop(&mut self) {
         self.player.send(Command::Shutdown);
+        // Its window closed: this goes before the quit is heard of
+        if let Some(edits) = self.send_last_edits(crate::account::EDITS_WAIT) {
+            edits.wait();
+        }
     }
 }
 
@@ -1492,12 +1609,18 @@ pub enum Slider {
 
 /// A library sync running on its own thread
 pub struct SyncRun {
+    /// Changes to playlists finished before it began
+    writes: u64,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// How long between background syncs
 const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
+/// And after one that a change to a playlist overtook
+const SYNC_AGAIN: Duration = Duration::from_secs(2);
+/// And after one that failed while it isn't known whether a change landed
+const SYNC_UNSURE: Duration = Duration::from_secs(30);
 
 impl MarkifyApp {
     /// Sync the mirror in the background (one at a time), show its
@@ -1507,11 +1630,12 @@ impl MarkifyApp {
     pub fn start_sync(&mut self, cx: &mut Context<Self>) {
         let Some(mirror) = self.mirror.clone() else { return };
         let no_sync = kiln_core::env::flag("MARKIFY_NO_SYNC");
-        if self.sync.is_some() || (no_sync && matches!(self.mode, Mode::Live)) {
+        // (Nor behind a sign-out)
+        if self.sync.is_some() || self.is_leaving() || (no_sync && matches!(self.mode, Mode::Live)) {
             return;
         }
         let crate::mirror::SyncHandle { cancel, events, thread } = (mirror.start)();
-        self.sync = Some(SyncRun { cancel, thread: Some(thread) });
+        self.sync = Some(SyncRun::new((cancel, thread), self.writes.finished()));
         // Said at once; the first page can take a moment
         self.sync_status = Some("Syncing your library".into());
         let task = cx.spawn(async move |this, cx| loop {
@@ -1553,14 +1677,23 @@ impl MarkifyApp {
     }
 
     fn sync_done(&mut self, result: Result<markify_library::SyncReport, String>, cx: &mut Context<Self>) {
+        if self.is_leaving() {
+            return;
+        }
+        let mut outdated = false;
         if let Some(mut run) = self.sync.take() {
             if let Some(t) = run.thread.take() {
                 let _ = t.join();
             }
+            outdated = run.writes != self.writes.finished();
         }
         self.sync_status = None;
         match result {
+            // It may have read a playlist before it was changed and stored
+            // that: sync again before showing it
+            Ok(_) if outdated => log::info!("library sync: playlists changed meanwhile; syncing again"),
             Ok(_) => {
+                self.writes.unsure = false;
                 if let Some(m) = &self.mirror {
                     m.source.mark_synced();
                 }
@@ -1579,28 +1712,58 @@ impl MarkifyApp {
             Err(e) => log::warn!("library sync: {e}"),
         }
         cx.notify();
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SYNC_EVERY).await;
+        let wait = match (outdated, self.writes.unsure) {
+            (true, _) => SYNC_AGAIN,
+            (_, true) => SYNC_UNSURE,
+            _ => SYNC_EVERY,
+        };
+        self.next_sync = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
             this.update(cx, |this, cx| this.start_sync(cx)).ok();
-        });
-        self.push_task(task);
+        }));
     }
 
     /// Ask a running sync to stop at its next page and wait up to `wait`
     /// for it (quit). The database stays consistent either way.
     pub fn stop_sync(&mut self, wait: Duration) {
         let Some(mut run) = self.sync.take() else { return };
-        run.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        let Some(thread) = run.thread.take() else { return };
+        run.cancel();
+        if run.join(wait) == SyncStop::StillRunning {
+            log::warn!("the library sync didn't stop within {wait:?} of quitting");
+        }
+    }
+}
+
+/// How waiting for a cancelled sync ended
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncStop {
+    Stopped,
+    StillRunning,
+}
+
+impl SyncRun {
+    /// `writes`: the changes to playlists finished when it began
+    pub fn new(handle: (Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>), writes: u64) -> SyncRun {
+        SyncRun { writes, cancel: handle.0, thread: Some(handle.1) }
+    }
+
+    /// Stop at the next page
+    pub fn cancel(&self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Wait up to `wait` for its thread to end
+    pub fn join(&mut self, wait: Duration) -> SyncStop {
+        let Some(thread) = self.thread.take() else { return SyncStop::Stopped };
         let start = std::time::Instant::now();
         while !thread.is_finished() && start.elapsed() < wait {
             std::thread::sleep(Duration::from_millis(20));
         }
-        if thread.is_finished() {
-            let _ = thread.join();
-        } else {
-            log::warn!("the library sync didn't stop within {wait:?} of quitting");
+        if !thread.is_finished() {
+            return SyncStop::StillRunning;
         }
+        let _ = thread.join();
+        SyncStop::Stopped
     }
 }
 
