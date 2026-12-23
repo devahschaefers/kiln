@@ -17,5 +17,7 @@ mod element;
 mod layout;
 mod parse;
 mod shown;
+#[cfg(test)]
+mod tests;
 
 pub use editor::BodyEditor;

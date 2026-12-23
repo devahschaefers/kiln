@@ -8,10 +8,10 @@ use super::layout::{Layout, Look, Place};
 use super::parse::Doc;
 use crate::zoom::px;
 use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
-use gpui_kit::base::input::*;
+use gpui_kit::base::input::{InputEvent, *};
 use gpui_kit::base::{Scrollbar, ScrollbarHandle};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
+use gpui_kit::{Point, *};
 use kiln_ui::theme::ThemeExt;
 use std::cell::Cell;
 use std::ops::Range;
@@ -231,19 +231,13 @@ impl BodyEditor {
         self.move_head(edit::settle(&self.text, range.end), true, cx);
     }
 
-    /// Put `text` in place of the selection, as one step to undo
-    pub fn replace(&mut self, text: impl Into<SharedString>, _: &mut Window, cx: &mut Context<Self>) {
-        let text = clean(&text.into());
-        self.apply(Change::new(self.selected_range(), text), Intent::Whole, cx);
-    }
-
     /// Put `text` at the caret
     pub fn insert(&mut self, text: impl Into<SharedString>, _: &mut Window, cx: &mut Context<Self>) {
         let at = self.head.at;
         self.apply(Change::new(at..at, clean(&text.into())), Intent::Whole, cx);
     }
 
-    /// `replace` for a stretch of the text, choosing the selection after it
+    /// Put `text` in place of a stretch, as one step to undo, and select `select`
     pub fn replace_range(&mut self, range: Range<usize>, text: String, select: Range<usize>, cx: &mut Context<Self>) {
         self.apply(Change { range, text, select }, Intent::Whole, cx);
     }
@@ -460,7 +454,7 @@ impl BodyEditor {
         let zero = gpui_kit::px(0.);
         let caret = self.layout.caret(&self.doc, self.head);
         let x = self.goal_x.unwrap_or(caret.origin.x);
-        let line = &self.layout.lines[self.doc.line_at(self.head.at)];
+        let Some(line) = self.layout.lines.get(self.doc.line_at(self.head.at)) else { return };
         let y = match (page, down) {
             (Some(page), true) => caret.top() + page,
             (Some(page), false) => (caret.top() - page).max(if caret.top() > zero { zero } else { -gpui_kit::px(1.) }),
