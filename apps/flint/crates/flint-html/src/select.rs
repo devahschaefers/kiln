@@ -72,7 +72,7 @@ pub struct Hover {
 /// A run of text laid out as one inline formatting context (a paragraph,
 /// a table cell's text) and where its text is drawn from
 pub(crate) struct Flow {
-    id: NodeId,
+    pub(crate) id: NodeId,
     /// The origin Parley's lines are measured from (CSS px)
     x: f32,
     y: f32,
@@ -92,7 +92,34 @@ pub(crate) struct Flows {
     index: HashMap<NodeId, usize>,
 }
 
+impl Flow {
+    /// The rectangles that cover a byte range of its text
+    pub(crate) fn cover(&self, text: &blitz_dom::node::TextLayout, start: usize, end: usize, mut each: impl FnMut(Rect)) {
+        let scale = text.layout.scale().max(f32::EPSILON);
+        // Inline blocks (buttons, images) aren't highlighted whole: the
+        // text inside one is a flow of its own and lights up by itself
+        for segment in text_segments(text, start, end) {
+            let selection = Selection::new(
+                Cursor::from_byte_index(&text.layout, segment.start, Affinity::Downstream),
+                Cursor::from_byte_index(&text.layout, segment.end, Affinity::Downstream),
+            );
+            selection.geometry_with(&text.layout, |bb, _| {
+                each(Rect {
+                    x: self.x + bb.x0 as f32 / scale,
+                    y: self.y + bb.y0 as f32 / scale,
+                    width: (bb.x1 - bb.x0) as f32 / scale,
+                    height: (bb.y1 - bb.y0) as f32 / scale,
+                })
+            });
+        }
+    }
+}
+
 impl Flows {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Flow> {
+        self.list.iter()
+    }
+
     fn top_level(&self) -> impl DoubleEndedIterator<Item = (usize, &Flow)> {
         self.list.iter().enumerate().filter(|(_, f)| f.parent.is_none())
     }
@@ -102,7 +129,7 @@ impl Flows {
 type Caret = (usize, usize);
 
 impl MailDocument {
-    fn flows(&self) -> Rc<Flows> {
+    pub(crate) fn flows(&self) -> Rc<Flows> {
         if let Some(flows) = &*self.flows.borrow() {
             return flows.clone();
         }
@@ -195,26 +222,11 @@ impl MailDocument {
             if start >= end || end > text.text.len() {
                 continue;
             }
-            let scale = text.layout.scale().max(f32::EPSILON);
             let mut row: Option<Rect> = None;
-            // Inline blocks (buttons, images) aren't highlighted whole: the
-            // text inside one is a flow of its own and lights up by itself
-            for segment in text_segments(text, start, end) {
-                let selection = Selection::new(
-                    Cursor::from_byte_index(&text.layout, segment.start, Affinity::Downstream),
-                    Cursor::from_byte_index(&text.layout, segment.end, Affinity::Downstream),
-                );
-                selection.geometry_with(&text.layout, |bb, _| {
-                    let rect = Rect {
-                        x: f.x + bb.x0 as f32 / scale,
-                        y: f.y + bb.y0 as f32 / scale,
-                        width: (bb.x1 - bb.x0) as f32 / scale,
-                        height: (bb.y1 - bb.y0) as f32 / scale,
-                    };
-                    row.get_or_insert(rect);
-                    out.rects.push(rect);
-                });
-            }
+            f.cover(text, start, end, |rect| {
+                row.get_or_insert(rect);
+                out.rects.push(rect);
+            });
             pieces.push(Piece { flow, start, end, row });
         }
 
@@ -313,7 +325,7 @@ fn write_piece(doc: &BaseDocument, flows: &Flows, pieces: &[Piece], i: usize, us
     }
 }
 
-fn text_layout(node: &Node) -> Option<&blitz_dom::node::TextLayout> {
+pub(crate) fn text_layout(node: &Node) -> Option<&blitz_dom::node::TextLayout> {
     node.element_data()?.inline_layout_data.as_deref()
 }
 

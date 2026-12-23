@@ -14,7 +14,7 @@
 
 use crate::db::{Db, LocalMessage, LocalPatch, OpPayload, OpRow};
 use crate::google::gmail::{GmailApi, GmailError};
-use crate::mime::{build_mime, OutgoingMail};
+use crate::mime::{build_mime, InlinePart, OutgoingMail};
 use crate::notify::Notifier;
 use crate::sync::gmail_status;
 use crate::types::{
@@ -437,7 +437,7 @@ impl Outbox {
             return Ok(()); // deleted meanwhile
         };
         if local.state == MessageState::Sent || local.state == MessageState::Synced {
-            self.db.clear_outgoing_files(&op.account_id, hdr)?;
+            self.db.clear_outgoing(&op.account_id, hdr)?;
             return Ok(());
         }
         self.db.set_local_state(&op.account_id, hdr, &LocalPatch { state: Some(MessageState::Sending), ..Default::default() })?;
@@ -457,13 +457,13 @@ impl Outbox {
                         ..Default::default()
                     },
                 )?;
-                self.db.clear_outgoing_files(&op.account_id, hdr)?;
+                self.db.clear_outgoing(&op.account_id, hdr)?;
                 self.read_back(&op.account_id, &already.into()).await;
                 return Ok(());
             }
         }
-        let raw = self.build_raw(&local)?;
-        let sent = api.send(&raw, local.thread_id.as_deref()).await?;
+        let mail = self.outgoing(&local)?;
+        let sent = api.send(&build_mime(&mail)?, &mail.recipients(), local.thread_id.as_deref()).await?;
         // Gmail accepted it: that is the moment it counts as sent
         let thread = if sent.thread_id.is_empty() { local.thread_id.clone() } else { Some(sent.thread_id.as_str().into()) };
         let sent_id = RemoteId::from(sent.id);
@@ -481,7 +481,7 @@ impl Outbox {
             },
         )?;
         // Gmail's copy describes the files from here on; Flint's copies are swept later
-        self.db.clear_outgoing_files(&op.account_id, hdr)?;
+        self.db.clear_outgoing(&op.account_id, hdr)?;
         self.changed();
         // The Gmail draft this grew out of is now redundant; a synced draft only
         // carries its draft *message* id, which the delete op resolves
@@ -500,19 +500,28 @@ impl Outbox {
         Ok(())
     }
 
-    fn build_raw(&self, local: &LocalMessage) -> Result<Vec<u8>> {
+    fn outgoing(&self, local: &LocalMessage) -> Result<OutgoingMail> {
         let account = self.db.get_account(&local.account_id)?.ok_or_else(|| GmailError::new(400, "Unknown account"))?;
-        build_mime(&OutgoingMail {
+        let (inline, files): (Vec<_>, Vec<_>) = local.files.iter().cloned().partition(|f| f.content_id.is_some());
+        let shown = read_files(&inline)?.into_iter().zip(&inline).map(|((filename, mime_type, bytes), f)| InlinePart {
+            content_id: f.content_id.clone().unwrap_or_default(),
+            filename,
+            mime_type,
+            bytes,
+        });
+        Ok(OutgoingMail {
             from: Mailbox { name: Some(account.name), address: account.email },
             to: local.to.clone(),
             cc: local.cc.clone(),
+            bcc: local.bcc.clone(),
             subject: local.subject.clone(),
             text: local.body_text.clone(),
             html: local.body_html.clone(),
             in_reply_to: local.in_reply_to.as_ref().map(MsgIdHeader::to_string),
             references: local.references.iter().map(MsgIdHeader::to_string).collect(),
             message_id: Some(local.message_id_hdr.to_string()),
-            attachments: read_files(&local.files)?,
+            inline: shown.collect(),
+            attachments: read_files(&files)?,
         })
     }
 
@@ -537,7 +546,7 @@ impl Outbox {
             _ => return Ok(()), // deleted or sent meanwhile
         };
         let api = (self.api_for)(account_id)?;
-        let raw = self.build_raw(&local)?;
+        let raw = build_mime(&self.outgoing(&local)?)?;
         let mut draft_id = local.gmail_draft_id.clone();
         // A draft that arrived via sync has a message id but no draft id yet
         if draft_id.is_none() {
@@ -694,7 +703,7 @@ impl Executor for Outbox {
                         ..Default::default()
                     },
                 )?;
-                self.db.clear_outgoing_files(&op.account_id, &hdr)?;
+                self.db.clear_outgoing(&op.account_id, &hdr)?;
                 self.db.delete_op(op.id)?;
                 self.read_back(&op.account_id, &gmail_id).await;
             }

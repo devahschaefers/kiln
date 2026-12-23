@@ -15,6 +15,7 @@ pub mod audit;
 mod boxes;
 mod fonts;
 pub mod quirks;
+pub mod find;
 pub mod select;
 pub mod trackers;
 
@@ -625,6 +626,7 @@ enum Job {
     LinkAt { id: u64, x: f32, y: f32, reply: std::sync::mpsc::Sender<Option<String>> },
     Hover { id: u64, x: f32, y: f32, reply: std::sync::mpsc::Sender<Option<select::Hover>> },
     Select { id: u64, from: select::Edge, to: select::Edge, reply: std::sync::mpsc::Sender<Option<select::Selected>> },
+    Find { id: u64, needle: String, reply: std::sync::mpsc::Sender<Option<Vec<Vec<select::Rect>>>> },
     SelectUnit { id: u64, x: f32, y: f32, unit: select::Unit, reply: std::sync::mpsc::Sender<Option<select::Selected>> },
     Drop { id: u64 },
 }
@@ -636,6 +638,7 @@ impl Job {
         match (self, next) {
             (Job::Hover { id, .. }, Job::Hover { id: next, .. }) => id == next,
             (Job::Select { id, .. }, Job::Select { id: next, .. }) => id == next,
+            (Job::Find { id, .. }, Job::Find { id: next, .. }) => id == next,
             _ => false,
         }
     }
@@ -645,6 +648,7 @@ impl Job {
         match self {
             Job::Hover { reply, .. } => drop(reply.send(None)),
             Job::Select { reply, .. } => drop(reply.send(None)),
+            Job::Find { reply, .. } => drop(reply.send(None)),
             _ => {}
         }
     }
@@ -706,6 +710,10 @@ impl HtmlWorker {
                             let selected = catch_unwind(AssertUnwindSafe(|| docs.get_mut(&id).map(|d| d.select(from, to))));
                             let _ = reply.send(selected.ok().flatten());
                         }
+                        Job::Find { id, needle, reply } => {
+                            let found = catch_unwind(AssertUnwindSafe(|| docs.get(&id).map(|d| d.find(&needle))));
+                            let _ = reply.send(found.ok().flatten());
+                        }
                         Job::SelectUnit { id, x, y, unit, reply } => {
                             let selected = catch_unwind(AssertUnwindSafe(|| docs.get_mut(&id).map(|d| d.select_unit(x, y, unit))));
                             let _ = reply.send(selected.ok().flatten());
@@ -747,6 +755,14 @@ impl HtmlWorker {
     pub fn select(&self, id: u64, from: select::Edge, to: select::Edge) -> Option<select::Selected> {
         let (reply, rx) = std::sync::mpsc::channel();
         self.tx.send(Job::Select { id, from, to, reply }).ok()?;
+        rx.recv().ok().flatten()
+    }
+
+    /// Every place `needle` is in the document, as the rectangles over it;
+    /// blocks. `None` when a newer search of it replaced this one, or it's gone.
+    pub fn find(&self, id: u64, needle: &str) -> Option<Vec<Vec<select::Rect>>> {
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.tx.send(Job::Find { id, needle: needle.to_string(), reply }).ok()?;
         rx.recv().ok().flatten()
     }
 

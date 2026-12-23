@@ -1,5 +1,9 @@
+pub mod blocks;
+pub mod chips;
 pub mod dates;
+pub mod from_html;
 pub mod identity;
 pub mod mailhtml;
 pub mod plaintext;
+pub mod replying;
 pub mod suggest;

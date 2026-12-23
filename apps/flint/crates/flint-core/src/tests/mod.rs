@@ -9,6 +9,7 @@ mod gmail_http_tests;
 mod imap_live_tests;
 mod outbox_tests;
 mod queries_tests;
+mod search_tests;
 mod storage_tests;
 mod sync_tests;
 
@@ -72,6 +73,7 @@ pub fn rec(gmail_id: &str) -> ParsedMessage {
         from_addr: "sender@example.com".into(),
         to: vec![mbox(None, "me@example.com")],
         cc: vec![],
+        bcc: vec![],
         reply_to: None,
         subject: format!("Subject {gmail_id}"),
         date_ms: 1_700_000_000_000,
@@ -280,8 +282,8 @@ impl GmailApi for FakeGmail {
         }
     }
 
-    async fn send(&self, raw: &[u8], thread_id: Option<&str>) -> GResult<SentRef> {
-        self.record("send", vec![json!(String::from_utf8_lossy(raw)), opt(thread_id)]).await;
+    async fn send(&self, raw: &[u8], recipients: &[String], thread_id: Option<&str>) -> GResult<SentRef> {
+        self.record("send", vec![json!(String::from_utf8_lossy(raw)), opt(thread_id), json!(recipients)]).await;
         match &self.scripts.lock().unwrap().send {
             Some(f) => f((raw.to_vec(), thread_id.map(str::to_string))),
             None => Ok(SentRef { id: "gm-sent".into(), thread_id: "th-sent".into() }),

@@ -11,8 +11,8 @@ use crate::app::*;
 use crate::attachments::{middle_truncate, type_badge};
 use crate::theme::*;
 use crate::zoom::px;
-use flint_core::attachments::format_size;
-use flint_core::{outgoing, OutgoingFile, WireMessage};
+use flint_core::attachments::{format_size, normalize_cid, referenced_cids};
+use flint_core::{outgoing, MessageId, OutgoingFile, WireMessage};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -130,72 +130,80 @@ impl FlintApp {
                 None
             }
         };
-        let Some(comp) = self.composer.as_mut() else { return };
         if let Some(own) = own {
-            comp.files = own;
-            return;
+            self.put_opened_files(own);
+        } else if draft.gmail_id.is_some() && !draft.attachments.is_empty() {
+            self.load_files_of(draft.id, draft.attachments.len(), cx);
         }
-        let remote: Vec<_> = match &draft.gmail_id {
-            Some(g) => draft.file_attachments().map(|a| (draft.account_id.clone(), g.clone(), a.clone())).collect(),
-            None => Vec::new(),
-        };
-        if remote.is_empty() {
-            return;
-        }
+    }
+
+    /// Bring over the files of message `id` (`count` of them, as far as is
+    /// known), downloading what isn't here yet
+    pub fn load_files_of(&mut self, id: MessageId, count: usize, cx: &mut Context<Self>) {
+        let Some(comp) = self.composer.as_mut() else { return };
+        comp.files_from = Some(id);
         comp.files_loading = true;
         comp.files_failed = 0;
-        let hdr = draft.message_id_hdr.clone();
-        let count = remote.len();
         self.bg(
             cx,
-            move |engine| {
-                remote
-                    .iter()
-                    .map(|(account, gmail_id, att)| {
-                        let path = engine.download_attachment(account, gmail_id, att)?;
-                        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(att.size);
-                        Ok(OutgoingFile { filename: att.display_name(), mime_type: att.mime_type.clone(), size, path })
-                    })
-                    .collect::<anyhow::Result<Vec<_>>>()
-            },
+            move |engine| engine.message_files(id),
             move |this, result, cx| {
                 if let Err(e) = &result {
-                    log::warn!("[compose] draft files: {e:#}");
+                    log::warn!("[compose] files of message {id}: {e:#}");
                 }
-                let Some(comp) = this.composer.as_mut() else { return };
-                if comp.draft.as_ref().map(|d| &d.message_id_hdr) != Some(&hdr) {
-                    return;
-                }
+                // Closed meanwhile, or another load of the same files came first
+                let Some(comp) = this.composer.as_mut().filter(|c| c.files_loading && c.files_from == Some(id)) else { return };
                 comp.files_loading = false;
                 match result {
-                    // Files the user attached meanwhile stay, after the draft's own
-                    Ok(files) => {
-                        comp.files.splice(0..0, files);
-                    }
-                    Err(_) => comp.files_failed = count,
+                    Ok(files) => this.put_opened_files(files),
+                    Err(_) => comp.files_failed = count.max(1),
                 }
                 cx.notify();
             },
         );
     }
 
-    /// Try the draft's files again after a failed download
-    fn retry_draft_files(&mut self, cx: &mut Context<Self>) {
-        let Some(draft) = self.composer.as_ref().and_then(|c| c.draft.clone()) else { return };
-        self.load_draft_files(&draft, cx);
+    /// The files a draft or a forward opens with, before any the user has
+    /// attached meanwhile. An image the quoted original doesn't show in place
+    /// goes along as an ordinary file rather than being lost.
+    fn put_opened_files(&mut self, mut files: Vec<OutgoingFile>) {
+        let Some(comp) = self.composer.as_mut() else { return };
+        let shown = comp.quote.get().map(|q| referenced_cids(&q.html)).unwrap_or_default();
+        for f in &mut files {
+            f.content_id = f.content_id.take().filter(|c| shown.contains(&normalize_cid(c)));
+        }
+        comp.files_as_opened = files.clone();
+        comp.files.splice(0..0, files);
+    }
+
+    /// Try the files again after a failed download
+    fn retry_files(&mut self, cx: &mut Context<Self>) {
+        let Some((id, count)) = self.composer.as_ref().and_then(|c| Some((c.files_from?, c.files_failed))) else { return };
+        self.load_files_of(id, count, cx);
+        cx.notify();
+    }
+
+    /// Go on without the files that couldn't be downloaded
+    fn leave_files_out(&mut self, cx: &mut Context<Self>) {
+        if let Some(comp) = self.composer.as_mut() {
+            comp.files_failed = 0;
+        }
         cx.notify();
     }
 
     /// The composer's file chips (and the over-limit line), or nothing
     pub fn render_composer_files(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let comp = self.composer.as_ref()?;
-        if comp.files.is_empty() && !comp.files_loading && comp.files_failed == 0 {
+        // Images shown in the quoted text aren't listed as files
+        let listed = comp.files.iter().enumerate().filter(|(_, f)| f.content_id.is_none());
+        let any = listed.clone().next().is_some();
+        if !any && !comp.files_loading && comp.files_failed == 0 {
             return None;
         }
         let limit = self.composer_file_limit();
         let total = total_size(&comp.files);
         let mut row = div().id("compose-files").flex().flex_wrap().gap(px(8.)).max_h(px(132.)).overflow_y_scroll().restrict_scroll_to_axis();
-        for (i, f) in comp.files.iter().enumerate() {
+        for (i, f) in listed {
             let (badge, color) = type_badge(&f.filename, &f.mime_type);
             row = row.child(
                 div()
@@ -274,9 +282,9 @@ impl FlintApp {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .when(!comp.files.is_empty(), |d| d.child(row))
+                .when(any, |d| d.child(row))
                 .when(comp.files_loading, |d| {
-                    d.child(div().text_size(px(12.5)).text_color(c(META)).child("Downloading this draft's attachments…"))
+                    d.child(div().text_size(px(12.5)).text_color(c(META)).child("Downloading the attachments…"))
                 })
                 .when(comp.files_failed > 0, |d| {
                     let n = comp.files_failed;
@@ -287,9 +295,9 @@ impl FlintApp {
                             .gap(px(10.))
                             .text_size(px(12.5))
                             .child(div().text_color(c(DANGER)).child(if n == 1 {
-                                "Couldn't download this draft's attachment. Saving changes drops it".to_string()
+                                "Couldn't download the attachment; saving leaves it out".to_string()
                             } else {
-                                format!("Couldn't download this draft's {n} attachments. Saving changes drops them")
+                                format!("Couldn't download the {n} attachments; saving leaves them out")
                             }))
                             .child(
                                 div()
@@ -297,8 +305,17 @@ impl FlintApp {
                                     .cursor_pointer()
                                     .text_color(c(ACCENT))
                                     .hover(|s| s.underline())
-                                    .on_click(cx.listener(|this, _, _, cx| this.retry_draft_files(cx)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.retry_files(cx)))
                                     .child("Try again"),
+                            )
+                            .child(
+                                div()
+                                    .id("compose-files-skip")
+                                    .cursor_pointer()
+                                    .text_color(c(MUTED))
+                                    .hover(|s| s.underline())
+                                    .on_click(cx.listener(|this, _, _, cx| this.leave_files_out(cx)))
+                                    .child(if n == 1 { "Leave it out" } else { "Leave them out" }),
                             ),
                     )
                 })

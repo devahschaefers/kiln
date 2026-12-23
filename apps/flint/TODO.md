@@ -1,24 +1,43 @@
 # Todo
 
 ## 1. Sending UI (recipients, cc/bcc, contacts)
-- Recipient fields as editable token chips: typing + comma/enter/blur commits a chip,
-  backspace edits/removes, invalid input flagged.
+- ~~Recipient fields as editable token chips: typing + comma/enter/blur commits a chip,
+  backspace edits/removes, invalid input flagged.~~ Done (2026-12-22, `util/chips.rs`,
+  `views/recipients.rs`).
 - ~~Contact autocomplete dropdown while typing (seed + collected contacts, ranked), keyboard
   navigable.~~ Done (2026-12-10): everyone written to or heard from plus the macOS address
   book, ranked by mail sent, received and recency (`util/suggest.rs`, `views/recipients.rs`).
   Follow-ups: check the Contacts prompt and import on the Mac (written and type-checked for
   aarch64-apple-darwin on Linux, never run: `flint-contacts`); refresh the address book when
-  Contacts changes (CNContactStoreDidChangeNotification) instead of once per launch; the same
-  suggestions for Cc/Bcc once those rows exist.
-- Cc and Bcc rows (collapsed behind "Cc Bcc" affordances like real clients); Bcc kept as
-  client-side metadata — never rendered as a visible header on the message.
-- Reply composer shows/edit its recipients too (currently invisible until sent).
+  Contacts changes (CNContactStoreDidChangeNotification) instead of once per launch.
+- ~~Cc and Bcc rows (collapsed behind "Cc Bcc" affordances like real clients); Bcc kept as
+  client-side metadata — never rendered as a visible header on the message.~~ Done
+  (2026-12-22): Gmail gets a Bcc header and drops it, SMTP gets the message without it; the
+  thread view names blind copies on the user's own messages only.
+- ~~Reply composer shows/edit its recipients too (currently invisible until sent).~~ Done
+  (2026-12-22), with Reply all, Forward and the quoted original (`util/replying.rs`,
+  `views/reply.rs`, `views/quote.rs`). Next:
+  - Fold quoted text behind "•••" in the thread view too: replies now carry what they answer,
+    so a long conversation repeats itself when read.
+  - Keep a reply as a real draft (it lives in memory until sent) and attach files to it.
+  - Drag a chip between To, Cc and Bcc; forward as an attachment (`message/rfc822`).
+
+## Search and find
+- ~~Search operators, a full results list and the mail servers' own search.~~ Done
+  (2026-12-22): `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `is:`, `has:attachment`, `filename:`,
+  `in:`, `before:`/`after:`/`older_than:`/`newer_than:`, "quoted phrases" and `-` to leave out
+  (`flint-core/src/search/`, `views/results.rs`). Next: `OR` and brackets, `larger:`,
+  complete an operator and its value while typing, saved searches, select several results.
+- ~~Find in the open conversation (⌘F, Ctrl+F on Linux).~~ Done (2026-12-22, `views/find.rs`).
+  Next: open a conversation from a search with its words already lit up.
 
 ## 2. HTML support
 Interpretation to confirm: full HTML *email rendering* — incoming mail with real HTML bodies
 (newsletters, GitHub notifications with styled markup, tables, buttons, images) rendered
 sanitized and dark-mode-friendly in the thread view, with mock data upgraded to include
 genuine HTML messages. (Compose already produces a text/html part from its Markdown.)
+- Composer, now that it formats as you write: ⌘B/⌘I/⌘K on the selection, a small menu over a
+  selection, pasting rich text as Markdown, ⌘-click to open a link, checklists and tables.
 
 ## 3. Real-mail follow-ups (post Gmail sync)
 Gmail read sync + action writeback landed (SQLite, PKCE OAuth, backfill + history
@@ -51,17 +70,18 @@ delta). Still open, roughly in order:
   - ~~Sending attachments: a paperclip in the composer and drag-and-drop, files kept with the
     draft (local copy + Gmail draft / IMAP APPEND), multipart/mixed from mail-builder, size
     check against the account's limit~~ Done (2026-12-10, `outgoing.rs`, `views/compose_files.rs`).
-    Still open: forwarding keeps the original's files (there is no Forward yet); attaching
+    ~~Forwarding keeps the original's files~~ (done 2026-12-22). Still open: attaching
     from the reply box; a live send of a file over 4 MB (Gmail's upload endpoint is only
     tested against a mock server); images pasted from the clipboard.
     From the verifier (not confirmed): the HTTP client's 120 s total timeout can fail an
     18 MB upload on an uplink under ~2.4 Mbit/s every time, and a draft push re-uploads all
     its files on every close; a Flint draft whose files were later changed in Gmail on the
-    web keeps Flint's list (Flint wrote it last); a Gmail-web draft's inline images aren't
-    carried when Flint saves it; Contacts enumeration has no autoreleasepool.
+    web keeps Flint's list (Flint wrote it last); a Gmail-web draft's own inline
+    images become attachments when Flint saves it; Contacts enumeration has no autoreleasepool.
   - Trim the download cache (cap + least recently used, as the image cache does).
   - Quick Look on space over a chip; drag a chip out to Finder.
-  - Search by attachment name and type (`has:attachment`, `filename:pdf`).
+  - ~~Search by attachment name and type (`has:attachment`, `filename:pdf`).~~ Done with the
+    other operators (2026-12-22, `flint-core/src/search/`).
   - Show inline images that failed to load as a placeholder with their alt text.
 - \Answered flag: Gmail doesn't expose it via labels; derive from own replies in-thread.
 - iCloud account support: landed. IMAP/SMTP behind the same `GmailApi` interface

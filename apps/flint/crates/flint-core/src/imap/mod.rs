@@ -47,6 +47,7 @@ use crate::db::{Db, ImapCopy, ImapMailboxRow, ImapScanResult, ParsedMessage};
 use crate::google::gmail::{
     DraftRef, GResult, GmailApi, GmailError, HistoryPage, IdPage, ListOpts, Profile, SentRef,
 };
+use crate::search::{self, SearchQuery};
 use crate::storage::html_to_text::best_plain_text;
 use crate::types::{AccountId, Attachment, MsgIdHeader, RemoteId};
 use async_imap::imap_proto::{BodyContentCommon, BodyContentSinglePart, BodyStructure, ContentEncoding, SectionPath};
@@ -296,6 +297,8 @@ pub struct ImapClient {
     map_lock: tokio::sync::Mutex<()>,
     /// (key, full) → record fetched ahead by `prefetch`
     cache: Mutex<HashMap<(String, bool), ParsedMessage>>,
+    /// The last search and what it found, newest first, for its later pages
+    found: Mutex<Option<(SearchQuery, Vec<String>)>>,
     /// How long to look for a copy the server may have filed in Sent itself
     sent_wait: Duration,
 }
@@ -310,6 +313,7 @@ impl ImapClient {
             pool: Pool::new(POOL_SIZE),
             map_lock: tokio::sync::Mutex::new(()),
             cache: Mutex::default(),
+            found: Mutex::default(),
             sent_wait: Duration::from_secs(4),
         }
     }
@@ -667,6 +671,53 @@ impl ImapClient {
         Ok(found)
     }
 
+    /// Everything a search finds, in every mailbox it could be in, newest
+    /// first. A message the location map doesn't have yet is left to the
+    /// delta that will report it.
+    async fn search_all(&self, query: &SearchQuery) -> GResult<Vec<String>> {
+        let Some(program) = search::imap::program(query) else { return Ok(Vec::new()) };
+        let mailboxes = self.db.imap_mailboxes(&self.account_id).map_err(db_err)?;
+        let mut found: HashMap<String, i64> = HashMap::new();
+        let mut refused = None;
+        let mut answered = false;
+        let mut lease = self.lease().await?;
+        let c = &mut lease.conn;
+        for m in mailboxes.iter().filter(|m| program.wants(m.role)) {
+            let searched = match c.select(&m.name).await {
+                // Renumbered since the last scan: its UIDs aren't ours to read
+                Ok(s) if s.uid_validity.is_some_and(|v| v != m.uidvalidity) => continue,
+                Ok(_) => c.search(&program.pieces).await,
+                Err(e) => Err(e),
+            };
+            let uids = match searched {
+                Ok(uids) => uids,
+                // Gone, or a search this server won't do: the others may still
+                Err(e) if matches!(e.status, 400 | 404 | 503) => {
+                    log::warn!("[imap] search of {:?} failed: {}", m.name, e.message);
+                    refused = Some(e);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            answered = true;
+            if uids.is_empty() {
+                continue;
+            }
+            let held = self.db.imap_keys_in(&self.account_id, &m.name).map_err(db_err)?;
+            for (key, date) in uids.iter().filter_map(|uid| held.get(uid)) {
+                let at = found.entry(key.clone()).or_insert(*date);
+                *at = (*at).max(*date);
+            }
+        }
+        self.pool.done(lease);
+        if let (false, Some(e)) = (answered, refused) {
+            return Err(e);
+        }
+        let mut found: Vec<(String, i64)> = found.into_iter().collect();
+        found.sort_by(|(ak, ad), (bk, bd)| bd.cmp(ad).then(ak.cmp(bk)));
+        Ok(found.into_iter().map(|(key, _)| key).collect())
+    }
+
     // ---------- reading ----------
 
     /// One readable copy per key, grouped by mailbox
@@ -831,6 +882,33 @@ impl GmailApi for ImapClient {
         self.ensure_anchored(&mut lease.conn).await?;
         self.pool.done(lease);
         Ok(Profile { email_address: self.cfg.email.clone(), history_id: Self::token() })
+    }
+
+    async fn search(&self, query: &SearchQuery, page_token: Option<&str>) -> GResult<IdPage> {
+        let from = page_token.and_then(|t| t.parse::<usize>().ok()).unwrap_or(0);
+        // Its pages come from one search: the server answers with every id
+        let kept = self.found.lock().unwrap().as_ref().filter(|(q, _)| from > 0 && q == query).map(|(_, ids)| ids.clone());
+        let all = match kept {
+            Some(ids) => ids,
+            None => {
+                {
+                    let _g = self.map_lock.lock().await;
+                    if self.db.imap_mailboxes(&self.account_id).map_err(db_err)?.is_empty() {
+                        let mut lease = self.lease().await?;
+                        self.ensure_anchored(&mut lease.conn).await?;
+                        self.pool.done(lease);
+                    }
+                }
+                let ids = self.search_all(query).await?;
+                *self.found.lock().unwrap() = Some((query.clone(), ids.clone()));
+                ids
+            }
+        };
+        let to = (from + DEFAULT_PAGE).min(all.len());
+        Ok(IdPage {
+            ids: all.get(from..to).unwrap_or_default().to_vec(),
+            next_page_token: (to < all.len()).then(|| to.to_string()),
+        })
     }
 
     async fn list_message_ids(&self, page_token: Option<&str>, opts: ListOpts) -> GResult<IdPage> {
@@ -1013,15 +1091,9 @@ impl GmailApi for ImapClient {
         Ok(())
     }
 
-    async fn send(&self, raw: &[u8], thread_id: Option<&str>) -> GResult<SentRef> {
+    async fn send(&self, raw: &[u8], recipients: &[String], thread_id: Option<&str>) -> GResult<SentRef> {
         let info = parse::parse_header_block(raw);
-        let mut rcpts: Vec<String> = Vec::new();
-        for m in info.to.iter().chain(&info.cc).chain(&info.bcc) {
-            if !rcpts.contains(&m.address) {
-                rcpts.push(m.address.clone());
-            }
-        }
-        smtp::send(&self.cfg, &self.password, &rcpts, raw).await?;
+        smtp::send(&self.cfg, &self.password, recipients, raw).await?;
         // It has left: from here on, trouble filing the copy must not fail
         // the send (a retry would send it twice)
         let key = info.key();

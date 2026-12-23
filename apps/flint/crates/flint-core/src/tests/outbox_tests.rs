@@ -130,7 +130,7 @@ async fn files_ride_along_with_drafts_and_sends_then_are_let_go() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("plan.pdf");
     std::fs::write(&path, b"%PDF-1.4 plan").unwrap();
-    let file = OutgoingFile { filename: "plan.pdf".into(), mime_type: "application/pdf".into(), size: 13, path: path.clone() };
+    let file = OutgoingFile { filename: "plan.pdf".into(), mime_type: "application/pdf".into(), size: 13, path: path.clone(), content_id: None };
     let with_file = LocalMessageInput { files: vec![file.clone()], ..input(A) };
 
     // A draft keeps its files and shows the paperclip
@@ -159,9 +159,99 @@ async fn files_ride_along_with_drafts_and_sends_then_are_let_go() {
 }
 
 #[tokio::test]
+async fn what_was_typed_is_kept_until_it_is_sent() {
+    let c = setup();
+    let typed = |s: &str| LocalMessageInput { source: Some(s.into()), ..input(A) };
+    let hdr = c.outbox.save_draft(&typed("5. *five*")).unwrap();
+    let source = || c.db().draft_source(c.wire(&hdr).id).unwrap();
+    assert_eq!(source().as_deref(), Some("5. *five*"));
+    c.drain().await;
+    assert!(!c.api.args_of("createDraft")[0][0].as_str().unwrap().contains("*five*"), "it stays here");
+    // Queued to go, it can still be taken back and edited
+    let again = LocalMessageInput { message_id_hdr: Some(hdr.clone()), ..typed("6. six") };
+    c.outbox.queue_send(&again, c.now() + 5000).unwrap();
+    assert_eq!(source().as_deref(), Some("6. six"));
+    c.advance(5000);
+    c.drain().await;
+    assert_eq!(source(), None);
+    // Written by something that doesn't say
+    c.outbox.save_draft(&LocalMessageInput { message_id_hdr: Some(hdr.clone()), ..input(A) }).unwrap();
+    assert_eq!(source(), None);
+}
+
+#[tokio::test]
+async fn blind_copies_stay_with_the_draft_and_reach_gmail() {
+    let c = setup();
+    let who = |a: &str| vec![Mailbox { name: None, address: a.into() }];
+    let copied = LocalMessageInput { cc: who("cc@example.com"), bcc: who("hidden@example.com"), ..input(A) };
+    let hdr = c.outbox.save_draft(&copied).unwrap();
+    let draft = c.wire(&hdr);
+    assert_eq!((&draft.cc, &draft.bcc), (&copied.cc, &copied.bcc));
+    c.drain().await;
+    // Gmail's own copy of the draft has them too, for its web app
+    let pushed = c.api.args_of("createDraft")[0][0].as_str().unwrap().to_string();
+    assert!(pushed.contains("Cc: ") && pushed.contains("Bcc: <hidden@example.com>"), "{pushed}");
+
+    // Taken off again, they are gone
+    let again = LocalMessageInput { message_id_hdr: Some(hdr.clone()), ..input(A) };
+    c.outbox.save_draft(&again).unwrap();
+    assert!(c.wire(&hdr).bcc.is_empty() && c.wire(&hdr).cc.is_empty());
+
+    // Sent: the API learns of them from the header, and the user's copy keeps them
+    c.outbox.queue_send(&LocalMessageInput { message_id_hdr: Some(hdr.clone()), ..copied.clone() }, c.now()).unwrap();
+    c.drain().await;
+    let raw = c.api.args_of("send")[0][0].as_str().unwrap().to_string();
+    assert!(raw.contains("Bcc: <hidden@example.com>"), "{raw}");
+    assert_eq!(c.wire(&hdr).bcc, copied.bcc);
+}
+
+/// A reply takes its subject and its people's names from the mail it answers.
+/// Stored with line breaks in them (by an older Flint, or already queued),
+/// they still add no header, and the message goes to its own recipients
+#[tokio::test]
+async fn a_stored_line_break_adds_no_recipient() {
+    let c = setup();
+    let bad = "Re: Trip\r\nTo: evil@x.com\r\nBcc: evil@x.com";
+    let who = |a: &str| Mailbox { name: Some(bad.into()), address: a.into() };
+    let hostile = LocalMessageInput {
+        to: vec![who("ann@x.com")],
+        cc: vec![who("bob@x.com"), who("ANN@x.com")],
+        bcc: vec![who("cy@x.com")],
+        subject: bad.into(),
+        in_reply_to: Some("<p@x>\r\nBcc: evil@x.com".into()),
+        ..input(A)
+    };
+    let hdr = c.outbox.queue_send(&hostile, c.now()).unwrap();
+    assert_eq!(c.local(&hdr).unwrap().subject, bad, "kept as it came");
+    c.drain().await;
+    let sent = &c.api.args_of("send")[0];
+    assert_eq!(sent[2], json!(["ann@x.com", "bob@x.com", "cy@x.com"]));
+    let info = crate::imap::parse::parse_header_block(sent[0].as_str().unwrap().as_bytes());
+    let all: Vec<_> = info.to.iter().chain(&info.cc).chain(&info.bcc).map(|m| m.address.as_str()).collect();
+    assert_eq!(all, ["ann@x.com", "bob@x.com", "ann@x.com", "cy@x.com"]);
+}
+
+#[tokio::test]
+async fn an_image_the_html_shows_goes_out_inside_it() {
+    let c = setup();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chart.png");
+    std::fs::write(&path, b"png bytes").unwrap();
+    let chart = OutgoingFile { filename: "chart.png".into(), mime_type: "image/png".into(), size: 9, path, content_id: Some("chart@x".into()) };
+    let html = Some(r#"<img src="cid:chart@x">"#.to_string());
+    let hdr = c.outbox.queue_send(&LocalMessageInput { files: vec![chart], html, ..input(A) }, c.now() + 5000).unwrap();
+    // Not a file of the message's, so no paperclip; and it is still an image when reopened
+    assert_eq!(c.local(&hdr).unwrap().files[0].content_id.as_deref(), Some("chart@x"));
+    c.advance(5000);
+    c.drain().await;
+    let raw = c.api.args_of("send")[0][0].as_str().unwrap().to_string();
+    assert!(raw.contains("multipart/related") && raw.contains("Content-ID: <chart@x>") && !raw.contains("multipart/mixed"), "{raw}");
+}
+
+#[tokio::test]
 async fn a_file_that_vanished_fails_the_send_and_says_which() {
     let c = setup();
-    let gone = OutgoingFile { filename: "gone.txt".into(), mime_type: "text/plain".into(), size: 1, path: "/nonexistent/flint/gone.txt".into() };
+    let gone = OutgoingFile { filename: "gone.txt".into(), mime_type: "text/plain".into(), size: 1, path: "/nonexistent/flint/gone.txt".into(), content_id: None };
     let hdr = c.outbox.queue_send(&LocalMessageInput { files: vec![gone], ..input(A) }, c.now()).unwrap();
     c.drain().await;
     assert_eq!(c.api.count("send"), 0);
@@ -283,7 +373,7 @@ async fn asks_gmail_for_the_message_id_before_retrying_and_never_sends_twice() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.txt");
     std::fs::write(&path, b"a").unwrap();
-    let file = OutgoingFile { filename: "a.txt".into(), mime_type: "text/plain".into(), size: 1, path };
+    let file = OutgoingFile { filename: "a.txt".into(), mime_type: "text/plain".into(), size: 1, path, content_id: None };
     let hdr = c.outbox.queue_send(&LocalMessageInput { files: vec![file], ..input(A) }, c.now()).unwrap();
     c.drain().await;
     assert_eq!(c.ops()[0].attempts, 1);

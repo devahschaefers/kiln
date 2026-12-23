@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS outgoing_files (
   mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
   size INTEGER NOT NULL DEFAULT 0,
   path TEXT NOT NULL,
+  content_id TEXT,
   PRIMARY KEY (message_id, idx)
 ) WITHOUT ROWID;
 -- Local messages whose file list Flint wrote (possibly empty): a draft
@@ -94,6 +95,16 @@ CREATE TABLE IF NOT EXISTS outgoing_files (
 -- elsewhere and its files are Gmail's
 CREATE TABLE IF NOT EXISTS outgoing_known (
   message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+);
+-- Bcc recipients, for the few messages that have any (the user's own)
+CREATE TABLE IF NOT EXISTS message_bcc (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  bcc_json TEXT NOT NULL
+);
+-- What the user typed in a draft or an unsent message, as they typed it
+CREATE TABLE IF NOT EXISTS draft_source (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  source TEXT NOT NULL
 );
 ";
 
@@ -208,6 +219,16 @@ fn schema() -> String {
 // `outgoing_files` and `outgoing_known` (files attached to local drafts and
 // sends) came without a version step: they are only new tables, made by the schema block on open, and
 // a build from before it opens the store as before and never looks at it.
+// `message_bcc` and `draft_source` came the same way, and so did `outgoing_files.content_id`,
+// a nullable column added on open ([`add_content_id`]).
+
+/// `outgoing_files.content_id`, for stores made before it
+fn add_content_id(c: &Connection) -> Result<()> {
+    if !column_names(c, "outgoing_files")?.iter().any(|c| c == "content_id") {
+        c.execute_batch("ALTER TABLE outgoing_files ADD COLUMN content_id TEXT")?;
+    }
+    Ok(())
+}
 
 /// PRAGMA user_version this build writes
 pub const SCHEMA_VERSION: i64 = 6;
@@ -535,6 +556,7 @@ impl Db {
             Err(kiln_sqlite::MigrateError::Sql(e)) => return Err(e.into()),
             Err(kiln_sqlite::MigrateError::Step(e)) => return Err(e),
         };
+        add_content_id(&c)?;
         let upgrading = done.upgraded;
         let rewrote = done.rewrote;
         if upgrading {
@@ -578,6 +600,7 @@ impl Db {
     fn open_reader(&self) -> Result<Connection> {
         let c = Connection::open(&self.path)?;
         kiln_sqlite::configure(&c, &reader_options(), true)?;
+        crate::search::sql::add_functions(&c)?;
         Ok(c)
     }
 

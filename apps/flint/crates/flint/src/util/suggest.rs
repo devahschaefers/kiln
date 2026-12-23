@@ -187,37 +187,6 @@ impl RecipientIndex {
     }
 }
 
-/// The recipient being typed: the text after the last comma that is outside
-/// quotes and angle brackets, trimmed, and where it starts in `text`
-pub fn current_token(text: &str) -> (usize, &str) {
-    let (mut in_quotes, mut in_angle) = (false, false);
-    let mut start = 0;
-    for (i, ch) in text.char_indices() {
-        match ch {
-            '"' => in_quotes = !in_quotes,
-            '<' if !in_quotes => in_angle = true,
-            '>' if !in_quotes => in_angle = false,
-            ',' | ';' if !in_quotes && !in_angle => start = i + ch.len_utf8(),
-            _ => {}
-        }
-    }
-    let rest = &text[start..];
-    let lead = rest.len() - rest.trim_start().len();
-    (start + lead, rest.trim())
-}
-
-/// `text` with the recipient being typed replaced by `formatted`, and a
-/// ", " after it ready for the next one
-pub fn accept_into(text: &str, formatted: &str) -> String {
-    let (start, _) = current_token(text);
-    let head = text[..start].trim_end();
-    if head.is_empty() {
-        format!("{formatted}, ")
-    } else {
-        format!("{head} {formatted}, ")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,23 +289,5 @@ mod tests {
     fn recent_mail_breaks_ties() {
         let idx = RecipientIndex::build(&[corr("sam.old@x.com", "Sam Old", 2, 0, 700), corr("sam.new@x.com", "Sam New", 2, 0, 1)], &[], NOW);
         assert_eq!(addrs(&idx.suggest("sam", &none(), 6)), vec!["sam.new@x.com", "sam.old@x.com"]);
-    }
-
-    #[test]
-    fn the_token_is_whatever_follows_the_last_separator() {
-        assert_eq!(current_token(""), (0, ""));
-        assert_eq!(current_token("jo"), (0, "jo"));
-        assert_eq!(current_token("a@b.com, jo"), (9, "jo"));
-        assert_eq!(current_token("a@b.com;  jo "), (10, "jo"));
-        // Commas inside quotes or brackets don't split
-        assert_eq!(current_token("\"Doe, Jane\" <j@d.com>").1, "\"Doe, Jane\" <j@d.com>");
-        assert_eq!(current_token("a@b.com, ").1, "");
-    }
-
-    #[test]
-    fn accepting_replaces_the_token_and_readies_the_next() {
-        assert_eq!(accept_into("jo", "Jo Lee <jo@x.com>"), "Jo Lee <jo@x.com>, ");
-        assert_eq!(accept_into("a@b.com, jo", "Jo Lee <jo@x.com>"), "a@b.com, Jo Lee <jo@x.com>, ");
-        assert_eq!(accept_into("a@b.com,jo", "jo@x.com"), "a@b.com, jo@x.com, ");
     }
 }

@@ -3,7 +3,7 @@
 //! `thread_key`. No body column is read, so nothing is decompressed for a list.
 
 use crate::db::Db;
-use crate::storage::search::build_match_expression;
+use crate::search::{sql, SearchQuery};
 use crate::types::*;
 use anyhow::Result;
 use rusqlite::types::Value;
@@ -100,10 +100,10 @@ fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WireThread> {
 
 /// Named parameters built up alongside the SQL
 #[derive(Default)]
-struct Params(Vec<(String, Value)>);
+pub(crate) struct Params(Vec<(String, Value)>);
 
 impl Params {
-    fn set(&mut self, name: &str, v: impl Into<Value>) {
+    pub(crate) fn set(&mut self, name: &str, v: impl Into<Value>) {
         self.0.push((format!("@{name}"), v.into()));
     }
 
@@ -111,7 +111,7 @@ impl Params {
         self.set(name, v.map(|s| Value::Text(s.to_string())).unwrap_or(Value::Null));
     }
 
-    fn as_refs(&self) -> Vec<(&str, &dyn rusqlite::ToSql)> {
+    pub(crate) fn as_refs(&self) -> Vec<(&str, &dyn rusqlite::ToSql)> {
         self.0.iter().map(|(k, v)| (k.as_str(), v as &dyn rusqlite::ToSql)).collect()
     }
 }
@@ -145,7 +145,27 @@ fn view_filter(view: &ThreadListView, p: &mut Params) -> String {
         }
         ThreadListView::Folder(f) => format!("{} > 0", folder_column(*f)),
         ThreadListView::Pins => "agg.flagged = 1 AND agg.f_trash = 0 AND agg.f_spam = 0".into(),
+        // Has its own query (`Db::search_page`)
+        ThreadListView::Search(_) => "0".into(),
     }
+}
+
+/// The conversations after `cur` in [`ORDER`]
+fn after_cursor(cur: &ThreadCursor, p: &mut Params) -> String {
+    p.set("cd", cur.latest_date_ms);
+    p.set("ca", cur.account_id.clone());
+    p.set("ck", cur.thread_key.clone());
+    "(agg.latest_date < @cd OR (agg.latest_date = @cd AND
+        (agg.account_id > @ca OR (agg.account_id = @ca AND agg.thread_key > @ck))))"
+        .into()
+}
+
+/// A page from one row more than it holds, which only says there are more
+fn page_of(mut rows: Vec<WireThread>, limit: usize) -> ThreadPage {
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    let next_cursor = rows.last().filter(|_| more).map(WireThread::cursor);
+    ThreadPage { threads: rows, next_cursor }
 }
 
 const ORDER: &str = "ORDER BY agg.latest_date DESC, agg.account_id, agg.thread_key";
@@ -224,33 +244,18 @@ impl Db {
     /// One page of conversations for a view, newest first, keyset-paged
     pub fn list_threads(&self, q: &ThreadQuery) -> Result<ThreadPage> {
         let limit = q.limit.clamp(1, PAGE_MAX);
+        if let ThreadListView::Search(search) = &q.view {
+            return self.search_page(search, q.account_id.as_ref(), q.cursor.as_ref(), limit);
+        }
         let mut p = Params::default();
         p.opt("accountId", q.account_id.as_deref());
         p.set("limit", (limit + 1) as i64);
         let mut wheres = vec![view_filter(&q.view, &mut p)];
         if let Some(cur) = &q.cursor {
-            p.set("cd", cur.latest_date_ms);
-            p.set("ca", cur.account_id.clone());
-            p.set("ck", cur.thread_key.clone());
-            wheres.push(
-                "(agg.latest_date < @cd OR (agg.latest_date = @cd AND
-        (agg.account_id > @ca OR (agg.account_id = @ca AND agg.thread_key > @ck))))"
-                    .into(),
-            );
+            wheres.push(after_cursor(cur, &mut p));
         }
         let sql = format!("{} WHERE {} {ORDER} LIMIT @limit", threads_sql(""), wheres.join(" AND "));
-        let mut rows = self.read(|c| query_threads(c, &sql, &p))?;
-        let more = rows.len() > limit;
-        rows.truncate(limit);
-        let next_cursor = match (more, rows.last()) {
-            (true, Some(last)) => Some(ThreadCursor {
-                latest_date_ms: last.latest_date_ms,
-                account_id: last.account_id.clone(),
-                thread_key: last.thread_key.clone(),
-            }),
-            _ => None,
-        };
-        Ok(ThreadPage { threads: rows, next_cursor })
+        Ok(page_of(self.read(|c| query_threads(c, &sql, &p))?, limit))
     }
 
     /// Summaries for specific conversations, in the order given
@@ -303,33 +308,96 @@ impl Db {
         Ok(InboxOverview { groups: ordered })
     }
 
-    /// Full-text search returning conversations, best match first, each with
-    /// its best-matching message
+    /// One page of a search's conversations, newest first. The matching
+    /// conversations are found and ordered first, so only the page's own are
+    /// read in full.
+    fn search_page(&self, s: &SearchView, account_id: Option<&AccountId>, cursor: Option<&ThreadCursor>, limit: usize) -> Result<ThreadPage> {
+        let query = SearchQuery::parse(&s.query, self.now());
+        if query.is_empty() {
+            return Ok(ThreadPage { threads: Vec::new(), next_cursor: None });
+        }
+        let mut p = Params::default();
+        p.opt("accountId", account_id.map(AccountId::as_str));
+        p.set("limit", (limit + 1) as i64);
+        let matches = sql::filter(&query, &s.server_hits, &mut p);
+        let after = cursor.map_or("1".into(), |cur| after_cursor(cur, &mut p));
+        let sql = format!(
+            "WITH hit AS (
+               SELECT DISTINCT m.account_id, m.thread_key FROM messages m
+               WHERE (@accountId IS NULL OR m.account_id = @accountId) AND m.thread_key IS NOT NULL AND {matches}
+             ), agg AS (
+               SELECT hit.account_id, hit.thread_key,
+                 (SELECT MAX(x.date) FROM messages x
+                    WHERE x.account_id = hit.account_id AND x.thread_key = hit.thread_key) AS latest_date
+               FROM hit
+             )
+             SELECT agg.account_id, agg.thread_key FROM agg WHERE {after} {ORDER} LIMIT @limit"
+        );
+        self.read(|c| {
+            // Not cached: the text depends on the search
+            let mut stmt = c.prepare(&sql)?;
+            let refs = stmt
+                .query_map(p.as_refs().as_slice(), |r| Ok(ThreadRef { account_id: r.get(0)?, thread_key: r.get(1)? }))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(page_of(thread_summaries(c, &refs)?, limit))
+        })
+    }
+
+    /// Search returning conversations, best match first, each with its
+    /// best-matching message: mail from someone the words name, then by how
+    /// well the text matches, then newest first
     pub fn search_threads(&self, query: &str, account_id: Option<&AccountId>, limit: usize) -> Result<Vec<SearchResult>> {
-        let Some(m) = build_match_expression(query) else { return Ok(Vec::new()) };
+        let q = SearchQuery::parse(query, self.now());
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
         let cap = limit.clamp(1, PAGE_MAX);
         self.read(|c| {
             // bm25() only works in a plain query over the FTS table, so rank
             // messages first and group them in code
-            let ranked: Vec<(i64, f64)> = match (|| -> rusqlite::Result<Vec<(i64, f64)>> {
-                let mut stmt = c.prepare_cached(
-                    "SELECT rowid, bm25(messages_fts, 5.0, 1.0) AS rank
-                     FROM messages_fts WHERE messages_fts MATCH @match
-                     ORDER BY rank LIMIT @limit",
-                )?;
-                let rows = stmt
-                    .query_map(rusqlite::named_params! {"@match": m, "@limit": SEARCH_MESSAGE_CAP}, |r| {
-                        Ok((r.get(0)?, r.get(1)?))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok(rows)
-            })() {
-                Ok(r) => r,
-                Err(e) => {
-                    log::warn!("[queries] search failed for {query:?}: {e}");
-                    return Ok(Vec::new());
+            let mut p = Params::default();
+            p.opt("accountId", account_id.map(AccountId::as_str));
+            p.set("limit", SEARCH_MESSAGE_CAP);
+            let matches = sql::filter(&q, &[], &mut p);
+            let named = sql::sender_named(&q, &mut p);
+            let mut found: HashMap<i64, (bool, f64, i64)> = HashMap::new();
+            let mut take = |sql: &str, p: &Params| -> Result<()> {
+                let mut stmt = c.prepare(sql)?;
+                let mut rows = stmt.query(p.as_refs().as_slice())?;
+                while let Some(r) = rows.next()? {
+                    found.insert(r.get(0)?, (r.get(1)?, r.get(3)?, r.get(2)?));
                 }
+                Ok(())
             };
+            let scope = "(@accountId IS NULL OR m.account_id = @accountId)";
+            take(
+                &format!(
+                    "SELECT m.id, {named} AS named, m.date, 0.0 FROM messages m
+                     WHERE {scope} AND {matches} ORDER BY named DESC, m.date DESC LIMIT @limit"
+                ),
+                &p,
+            )?;
+            if let Some(text) = sql::text_match(&q) {
+                p.set("text", text);
+                // `+rowid`: a bare one has SQLite run the MATCH again for every
+                // candidate, which on a big mailbox takes minutes
+                take(
+                    &format!(
+                        "SELECT m.id, {named}, m.date, f.rank FROM (
+                           SELECT rowid AS id, bm25(messages_fts, 5.0, 1.0) AS rank
+                           FROM messages_fts WHERE messages_fts MATCH @text
+                             AND +rowid IN (SELECT m.id FROM messages m WHERE {scope} AND {matches})
+                           ORDER BY rank LIMIT @limit
+                         ) f JOIN messages m ON m.id = f.id"
+                    ),
+                    &p,
+                )?;
+            }
+            let mut ranked: Vec<(i64, (bool, f64, i64))> = found.into_iter().collect();
+            ranked.sort_by(|(a, (an, ar, ad)), (b, (bn, br, bd))| {
+                bn.cmp(an).then(ar.total_cmp(br)).then(bd.cmp(ad)).then(b.cmp(a))
+            });
+            let ranked: Vec<(i64, f64)> = ranked.into_iter().map(|(id, (_, rank, _))| (id, rank)).collect();
             if ranked.is_empty() {
                 return Ok(Vec::new());
             }
@@ -452,7 +520,9 @@ impl Db {
             let mut stmt = c.prepare_cached(&format!(
                 "WITH own AS (SELECT LOWER(email) AS e FROM accounts),
                  out_msgs AS (
-                   SELECT to_json, cc_json, date FROM messages
+                   SELECT to_json, cc_json, date,
+                          (SELECT bcc_json FROM message_bcc b WHERE b.message_id = messages.id) AS bcc_json
+                     FROM messages
                     WHERE LOWER(from_addr) IN (SELECT e FROM own)
                       AND folder != 'drafts' AND state != 'draft'
                  ),
@@ -466,6 +536,10 @@ impl Db {
                    UNION ALL
                    SELECT LOWER(json_extract(j.value, '$.address')), COALESCE(json_extract(j.value, '$.name'), ''), m.date, 1
                      FROM out_msgs m, json_each(m.cc_json) j
+                   UNION ALL
+                   SELECT LOWER(json_extract(j.value, '$.address')), COALESCE(json_extract(j.value, '$.name'), ''), m.date, 1
+                     FROM out_msgs m, json_each(m.bcc_json) j
+                    WHERE m.bcc_json IS NOT NULL
                  )
                  SELECT address, name, SUM(sent), SUM(1 - sent), MAX(date)
                    FROM ev

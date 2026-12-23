@@ -12,13 +12,14 @@
 //! applies history deltas anchored at the historyId captured when the
 //! account was added. Writes to Gmail live in the outbox.
 
+use crate::search::SearchQuery;
 use crate::db::{Db, ParsedMessage};
 use crate::google::client_defaults::{GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET};
 use crate::google::gmail::{labels_to_state, GResult, GmailApi, GmailClient, GmailError, ListOpts};
 use crate::google::oauth::{self, RefreshTokenAuth};
 use crate::imap::{normalize_app_password, ImapClient, ImapConfig};
 use crate::notify::Notifier;
-use crate::types::{AccountId, Attachment, Provider, RemoteId, SyncStatus, ThreadKey, ThreadRef, WireAccount};
+use crate::types::{AccountId, Attachment, MessageId, Provider, RemoteId, SyncStatus, ThreadKey, ThreadRef, WireAccount};
 use anyhow::{anyhow, Result};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use futures::{StreamExt, TryStreamExt};
@@ -40,6 +41,10 @@ const PAGE_PAUSE: Duration = Duration::from_millis(150);
 const SCHEDULER_DELAY: Duration = Duration::from_millis(1500);
 /// Newest remote messages a full resync will fetch when they are missing locally
 const RESYNC_NEW_CAP: usize = 2000;
+/// Pages of ids read for one round of a server search, and how much new mail
+/// ends it early
+const SEARCH_PAGES: usize = 10;
+const SEARCH_ENOUGH: usize = 50;
 /// Labels that determine folder + flags (see labels_to_state)
 const STATE_LABELS: [&str; 8] = ["INBOX", "UNREAD", "STARRED", "IMPORTANT", "TRASH", "SPAM", "DRAFT", "SENT"];
 
@@ -357,6 +362,45 @@ impl SyncEngine {
             }
             tokio::time::sleep(PAGE_PAUSE).await;
         }
+    }
+
+    /// Ask the server too: find what the store doesn't hold yet and store its
+    /// headers, so a search of the store shows it. Reads on past pages of
+    /// mail already held until it has found something new.
+    pub(crate) async fn search_server(
+        self: &Arc<Self>,
+        account_id: &AccountId,
+        query: &SearchQuery,
+        mut page_token: Option<String>,
+    ) -> Result<(Vec<MessageId>, Option<String>)> {
+        let api = self.api(account_id)?;
+        let mut hits = Vec::new();
+        let mut added = 0;
+        for _ in 0..SEARCH_PAGES {
+            let page = api.search(query, page_token.as_deref()).await?;
+            let mut fresh = Vec::new();
+            for id in &page.ids {
+                if !self.db.has_message(account_id, &id.into())? {
+                    fresh.push(id.clone());
+                }
+            }
+            let rows: Vec<ParsedMessage> = fetch_messages(&api, &fresh, true).await?.into_iter().flatten().collect();
+            if !rows.is_empty() {
+                self.db.upsert_messages(account_id, &rows)?;
+                self.notifier.mail_changed(false);
+            }
+            added += rows.len();
+            hits.extend(self.db.unread_by_index(account_id, &page.ids)?);
+            page_token = page.next_page_token;
+            if page_token.is_none() || added >= SEARCH_ENOUGH {
+                break;
+            }
+        }
+        // Backfill does this itself when it ends
+        if added > 0 && self.db.get_backfill_state(account_id)?.is_some_and(|s| s.done) {
+            self.start_body_fill(account_id);
+        }
+        Ok((hits, page_token))
     }
 
     /// Phase 2: bodies for metadata-only rows, newest first, until none are left

@@ -6,13 +6,15 @@
 
 use super::config::{ImapConfig, Security};
 use crate::google::gmail::{GResult, GmailError};
+use crate::search::imap::Piece;
+use async_imap::imap_proto::{MailboxDatum, Response, Status};
 use async_imap::types::{Fetch, Mailbox, NameAttribute};
 use async_imap::{Client, Session};
 use futures::TryStreamExt;
 use std::fmt::Debug;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::rustls;
@@ -188,6 +190,51 @@ impl Conn {
     pub async fn uid_search(&mut self, query: &str) -> GResult<Vec<u32>> {
         let mut uids: Vec<u32> = timed(self.s.uid_search(query)).await?.into_iter().collect();
         uids.sort_unstable();
+        self.drain();
+        Ok(uids)
+    }
+
+    /// Search the selected mailbox. Unlike [`Self::uid_search`] this sends
+    /// literals, and a search the server refuses is an error, not no results.
+    pub async fn search(&mut self, pieces: &[Piece]) -> GResult<Vec<u32>> {
+        use async_imap::error::Error;
+        let mut lines = vec![String::from("UID SEARCH ")];
+        for p in pieces {
+            match p {
+                Piece::Text(t) => lines.last_mut().expect("never empty").push_str(t),
+                Piece::Literal(l) => {
+                    lines.last_mut().expect("never empty").push_str(&format!("{{{}}}", l.len()));
+                    lines.push(l.clone());
+                }
+            }
+        }
+        let uids = timed(async {
+            let mut lines = lines.into_iter();
+            let id = self.s.run_command(lines.next().unwrap_or_default()).await?;
+            let mut uids = Vec::new();
+            loop {
+                let res = self.s.read_response().await?.ok_or(Error::ConnectionLost)?;
+                match res.parsed() {
+                    // "+": ready for the next literal and what follows it
+                    Response::Continue { .. } => {
+                        let line = lines.next().unwrap_or_default();
+                        self.s.get_mut().write_all(format!("{line}\r\n").as_bytes()).await?;
+                        self.s.get_mut().flush().await?;
+                    }
+                    Response::MailboxData(MailboxDatum::Search(found)) => uids.extend(found),
+                    Response::Done { tag, status, outcome } if *tag == id => {
+                        let why = || format!("{:?}", outcome);
+                        return match status {
+                            Status::Ok => Ok(uids),
+                            Status::No => Err(Error::No(why())),
+                            _ => Err(Error::Bad(why())),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await?;
         self.drain();
         Ok(uids)
     }

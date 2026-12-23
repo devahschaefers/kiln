@@ -6,7 +6,7 @@ use crate::storage::bodies::{decode_body, encode_body, stored_size, StoredBody, 
 use crate::storage::html_to_text::best_plain_text;
 use crate::storage::search::build_match_expression;
 use crate::types::{
-    text_enum, AccountId, Attachment, Category, DraftId, DraftRow, Folder, LocalMessageInput, MailAction, Mailbox, MessageId,
+    text_enum, AccountId, Attachment, Category, DraftId, DraftRow, Downloaded, Folder, LocalMessageInput, MailAction, Mailbox, MessageId,
     MessageState, MsgIdHeader, OutgoingFile, PrefetchCandidate, RemoteId, ThreadKey,
     SenderReads, WireMessage,
 };
@@ -42,6 +42,8 @@ pub struct ParsedMessage {
     pub from_addr: String,
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
+    /// Only the user's own copies (drafts, sent) carry it
+    pub bcc: Vec<Mailbox>,
     pub reply_to: Option<Mailbox>,
     pub subject: String,
     pub date_ms: i64,
@@ -99,6 +101,7 @@ pub struct LocalMessage {
     pub references: Vec<MsgIdHeader>,
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
+    pub bcc: Vec<Mailbox>,
     pub subject: String,
     pub body_text: String,
     pub body_html: Option<String>,
@@ -261,7 +264,8 @@ fn unindex_row(c: &Connection, id: i64) -> Result<()> {
 pub(crate) const MSG_COLS: &str = "id, account_id, gmail_id, gmail_draft_id, thread_id, thread_key, message_id_hdr, \
 in_reply_to, refs, from_name, from_addr, to_json, cc_json, reply_to_json, subject, date, snippet, \
 body_text, body_html, COALESCE(body_codec, 'none') AS body_codec, folder, seen, flagged, answered, category, \
-important, state, send_after, send_error, att_count";
+important, state, send_after, send_error, att_count, body_state, \
+(SELECT bcc_json FROM message_bcc WHERE message_id = messages.id) AS bcc_json";
 
 /// A message with its bodies (a row without one reads as empty bodies)
 pub(crate) const MSG_FROM: &str = "messages LEFT JOIN bodies ON bodies.message_id = messages.id";
@@ -298,6 +302,8 @@ pub(crate) struct MessageRow {
     send_after: Option<i64>,
     send_error: Option<String>,
     att_count: Option<i64>,
+    body_state: BodyState,
+    bcc_json: Option<String>,
 }
 
 pub(crate) fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
@@ -332,6 +338,8 @@ pub(crate) fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow>
         send_after: r.get("send_after")?,
         send_error: r.get("send_error")?,
         att_count: r.get("att_count")?,
+        body_state: r.get("body_state")?,
+        bcc_json: r.get("bcc_json")?,
     })
 }
 
@@ -363,6 +371,7 @@ impl MessageRow {
             from: Mailbox { name: self.from_name, address: self.from_addr },
             to: from_json(&self.to_json, "to"),
             cc: from_json(&self.cc_json, "cc"),
+            bcc: self.bcc_json.as_deref().map(|s| from_json(s, "bcc")).unwrap_or_default(),
             reply_to: self
                 .reply_to_json
                 .as_deref()
@@ -381,7 +390,7 @@ impl MessageRow {
             send_after_ms: self.send_after,
             send_error: self.send_error,
             attachments: Vec::new(),
-            attachments_known: self.att_count.is_some(),
+            downloaded: Downloaded::new(self.body_state == BodyState::Full, self.att_count.is_some()),
         }
     }
 
@@ -398,6 +407,7 @@ impl MessageRow {
             references: from_json(&self.refs, "refs"),
             to: from_json(&self.to_json, "to"),
             cc: from_json(&self.cc_json, "cc"),
+            bcc: self.bcc_json.as_deref().map(|s| from_json(s, "bcc")).unwrap_or_default(),
             subject: self.subject,
             state: self.state,
             send_after: self.send_after,
@@ -408,7 +418,7 @@ impl MessageRow {
 
 fn outgoing_files_of(c: &Connection, id: i64) -> Result<Vec<OutgoingFile>> {
     let mut stmt =
-        c.prepare_cached("SELECT filename, mime_type, size, path FROM outgoing_files WHERE message_id = ? ORDER BY idx")?;
+        c.prepare_cached("SELECT filename, mime_type, size, path, content_id FROM outgoing_files WHERE message_id = ? ORDER BY idx")?;
     let rows = stmt
         .query_map([id], |r| {
             Ok(OutgoingFile {
@@ -416,6 +426,7 @@ fn outgoing_files_of(c: &Connection, id: i64) -> Result<Vec<OutgoingFile>> {
                 mime_type: r.get(1)?,
                 size: r.get::<_, i64>(2)?.max(0) as u64,
                 path: std::path::PathBuf::from(r.get::<_, String>(3)?),
+                content_id: r.get(4)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -426,7 +437,7 @@ fn outgoing_files_of(c: &Connection, id: i64) -> Result<Vec<OutgoingFile>> {
 fn write_outgoing_files(c: &Connection, id: i64, files: &[OutgoingFile]) -> Result<()> {
     c.prepare_cached("DELETE FROM outgoing_files WHERE message_id = ?")?.execute([id])?;
     let mut insert = c.prepare_cached(
-        "INSERT INTO outgoing_files (message_id, idx, filename, mime_type, size, path) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO outgoing_files (message_id, idx, filename, mime_type, size, path, content_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )?;
     for (i, f) in files.iter().enumerate() {
         insert.execute(params![
@@ -435,11 +446,34 @@ fn write_outgoing_files(c: &Connection, id: i64, files: &[OutgoingFile]) -> Resu
             f.filename,
             f.mime_type,
             i64::try_from(f.size).unwrap_or(i64::MAX),
-            f.path.to_string_lossy()
+            f.path.to_string_lossy(),
+            f.content_id
         ])?;
     }
     c.prepare_cached("INSERT OR IGNORE INTO outgoing_known (message_id) VALUES (?)")?.execute([id])?;
-    c.prepare_cached("UPDATE messages SET att_count = ? WHERE id = ?")?.execute(params![files.len() as i64, id])?;
+    // Images shown in the text are not files, here as for received mail
+    let listed = files.iter().filter(|f| f.content_id.is_none()).count() as i64;
+    c.prepare_cached("UPDATE messages SET att_count = ? WHERE id = ?")?.execute(params![listed, id])?;
+    Ok(())
+}
+
+/// Record a message's Bcc recipients (no row when it has none)
+fn write_bcc(c: &Connection, id: i64, bcc: &[Mailbox]) -> rusqlite::Result<()> {
+    if bcc.is_empty() {
+        c.prepare_cached("DELETE FROM message_bcc WHERE message_id = ?")?.execute([id])?;
+    } else {
+        c.prepare_cached("INSERT OR REPLACE INTO message_bcc (message_id, bcc_json) VALUES (?, ?)")?
+            .execute(params![id, to_json(bcc)])?;
+    }
+    Ok(())
+}
+
+/// Record what the user typed in a local message (no row when it isn't known)
+fn write_source(c: &Connection, id: i64, source: Option<&str>) -> rusqlite::Result<()> {
+    match source {
+        None => c.prepare_cached("DELETE FROM draft_source WHERE message_id = ?")?.execute([id])?,
+        Some(s) => c.prepare_cached("INSERT OR REPLACE INTO draft_source (message_id, source) VALUES (?, ?)")?.execute(params![id, s])?,
+    };
     Ok(())
 }
 
@@ -531,6 +565,12 @@ impl Db {
                     .prepare_cached("SELECT id, body_state FROM messages WHERE account_id = ? AND gmail_id = ?")?
                     .query_row(params![account_id, r.gmail_id], |row| Ok((row.get(0)?, row.get(1)?)))
                     .optional()?;
+                // Like To and Cc, Bcc is written with the row and then stands: a
+                // draft's older copy coming back must not undo an edit made here
+                let new = before.is_none()
+                    && !tx
+                        .prepare_cached("SELECT EXISTS (SELECT 1 FROM messages WHERE account_id = ? AND message_id_hdr = ?)")?
+                        .query_row(params![account_id, r.message_id_hdr], |row| row.get::<_, bool>(0))?;
                 let id = match upsert_one(tx, account_id, r, r.message_id_hdr.as_deref()) {
                     Ok(id) => id,
                     // A synced message whose Message-ID collides with a
@@ -538,6 +578,9 @@ impl Db {
                     Err(e) if is_unique_violation(&e) => upsert_one(tx, account_id, r, None)?,
                     Err(e) => return Err(e.into()),
                 };
+                if new && !r.bcc.is_empty() {
+                    write_bcc(tx, id, &r.bcc)?;
+                }
                 if let Some(list) = &r.attachments {
                     super::attachments::write_attachments(tx, id, list)?;
                 }
@@ -778,6 +821,22 @@ impl Db {
         })
     }
 
+    /// Of the messages a server found, the ones it has to be believed about:
+    /// held without their text or their list of files
+    pub fn unread_by_index(&self, account_id: &AccountId, gmail_ids: &[String]) -> Result<Vec<MessageId>> {
+        let ids = serde_json::to_string(gmail_ids)?;
+        self.read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT id FROM messages
+                 WHERE account_id = ? AND gmail_id IN (SELECT value FROM json_each(?))
+                   AND (body_state = 'missing' OR att_count IS NULL)
+                 ORDER BY id",
+            )?;
+            let rows = stmt.query_map(params![account_id, ids], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            Ok(rows)
+        })
+    }
+
     /// Every Gmail id we hold for an account (synced rows only)
     pub fn list_gmail_ids(&self, account_id: &AccountId) -> Result<Vec<String>> {
         self.read(|c| {
@@ -960,15 +1019,22 @@ impl Db {
         })
     }
 
-    /// Forget a message's attached files (once it is sent, Gmail's copy
-    /// describes them)
-    pub fn clear_outgoing_files(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
-        self.write(|c| {
-            c.execute(
-                "DELETE FROM outgoing_files WHERE message_id IN
-                   (SELECT id FROM messages WHERE account_id = ? AND message_id_hdr = ?)",
-                (account_id, hdr),
-            )?;
+    /// What the user typed in a draft written here. The draft may have been
+    /// changed elsewhere since: it holds for the HTML it still makes.
+    pub fn draft_source(&self, id: MessageId) -> Result<Option<String>> {
+        self.read(|c| Ok(c.prepare_cached("SELECT source FROM draft_source WHERE message_id = ?")?.query_row([id.get()], |r| r.get(0)).optional()?))
+    }
+
+    /// Forget what only an unsent message needs: its attached files (Gmail's
+    /// copy describes them) and what was typed
+    pub fn clear_outgoing(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
+        self.write_tx(|tx| {
+            for table in ["outgoing_files", "draft_source"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE message_id IN (SELECT id FROM messages WHERE account_id = ? AND message_id_hdr = ?)"),
+                    (account_id, hdr),
+                )?;
+            }
             Ok(())
         })
     }
@@ -1048,6 +1114,8 @@ impl Db {
                 |r| r.get(0),
             )?;
             write_bodies(tx, id, &input.text, input.html.as_deref(), BodyWrite::Replace)?;
+            write_bcc(tx, id, &input.bcc)?;
+            write_source(tx, id, input.source.as_deref())?;
             write_outgoing_files(tx, id, &input.files)?;
             index_row(tx, id)
         })

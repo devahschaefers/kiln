@@ -1,10 +1,13 @@
 //! Debug-build hook for screenshots: `FLINT_OPEN=<screen>` opens a screen once
 //! the first data arrives. Screens: `thread:<n>` (nth inbox row), `compose`,
 //! `compose-to:<typed>[|<keys>]`, `compose-attach[:big]`,
-//! `compose-drop[:hover]`, `draft`, `search:<query>`, `settings`, `menu`, `filter`, `folder:<name>`,
-//! `group:<category>`, `reply`, `reply-full`, `context`.
+//! `compose-drop[:hover]`, `draft`, `search:<query>`, `results:<query>`,
+//! `find:<n>:<words>[|<keys>]` (find bar in the nth row), `settings`, `menu`, `filter`,
+//! `folder:<name>`, `group:<category>`, `reply`, `reply-full`, `context`, and `reply-to:`,
+//! `reply-all:` or `forward:<n or subject>[|<keys>]` for a row of the inbox.
 
 use crate::app::*;
+use crate::util::replying::{Recipients, ReplyKind};
 use crate::views::thread::ReplyMode;
 use gpui_kit::*;
 use crate::zoom::px;
@@ -15,7 +18,7 @@ impl FlintApp {
         if !self.connected() {
             return;
         }
-        let ready = if cmd.starts_with("mode:") {
+        let ready = if cmd.starts_with("mode:") || cmd.starts_with("find-in:") {
             matches!(&self.page, PageState::Thread(t) if t.loaded)
         } else {
             matches!(&self.page, PageState::List(l) if l.loaded_once)
@@ -25,6 +28,15 @@ impl FlintApp {
         }
         self.dev_open = None;
         cx.defer_in(window, move |this, window, cx| this.dev_apply(&cmd, window, cx));
+    }
+
+    /// Press `keys` once what was just opened has settled
+    fn dev_keys_later(&mut self, keys: String, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(900)).await;
+            this.update_in(cx, |this, window, cx| this.dev_apply(&format!("keys:{keys}"), window, cx)).ok();
+        })
+        .detach();
     }
 
     fn dev_apply(&mut self, cmd: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -40,6 +52,26 @@ impl FlintApp {
                     if name != "thread" {
                         let mode = if name == "reply" { ReplyMode::Open } else { ReplyMode::Full };
                         self.dev_open = Some(format!("mode:{}", mode as u8));
+                    }
+                }
+            }
+            // As from the right-click menu of the nth inbox row, or the first one
+            // whose subject has the text; `|<keys>` then presses those keys
+            "reply-to" | "reply-all" | "forward" => {
+                let (which, keys) = arg.split_once('|').unwrap_or((arg, ""));
+                let row = match &self.page {
+                    PageState::List(l) => l.threads.iter().position(|t| t.subject.contains(which)),
+                    _ => None,
+                };
+                let kind = match name {
+                    "reply-to" => ReplyKind::Reply,
+                    "reply-all" => ReplyKind::ReplyAll,
+                    _ => ReplyKind::Forward,
+                };
+                if let Some(r) = first_thread(self, which.parse().ok().or(row).unwrap_or(0)) {
+                    self.open_thread_to_reply(r, kind, window, cx);
+                    if !keys.is_empty() {
+                        self.dev_keys_later(keys.to_string(), window, cx);
                     }
                 }
             }
@@ -71,20 +103,10 @@ impl FlintApp {
                 let (typed, keys) = arg.split_once('|').unwrap_or((arg, ""));
                 self.open_compose(None, None, window, cx);
                 if let Some(comp) = self.composer.as_mut() {
-                    let to = comp.to.clone();
-                    comp.to_text = typed.to_string();
-                    comp.suggest.focused = true;
-                    let text = typed.to_string();
-                    to.update(cx, |s, cx| s.set_value(text, window, cx));
+                    comp.recipients.type_to(typed, window, cx);
                 }
-                self.refresh_suggestions(cx);
                 if !keys.is_empty() {
-                    let keys = keys.to_string();
-                    cx.spawn_in(window, async move |this, cx| {
-                        cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
-                        this.update_in(cx, |this, window, cx| this.dev_apply(&format!("keys:{keys}"), window, cx)).ok();
-                    })
-                    .detach();
+                    self.dev_keys_later(keys.to_string(), window, cx);
                 }
             }
             // The composer with demo files attached (`:big` adds one over the limit)
@@ -99,7 +121,17 @@ impl FlintApp {
             // A draft saved with files, then reopened: its files come back from the store
             "draft-files" => {
                 let account = self.accounts.first().map(|a| a.id.clone()).unwrap_or_default();
-                let Some(input) = self.composed_input("priya@example.org", "Itinerary", "Draft with files", &account, None, false) else {
+                let mb = |a: &str| flint_core::Mailbox { name: None, address: a.into() };
+                let Some(input) = self.composed_input(Composition {
+                    recipients: Recipients { to: vec![mb("priya@example.org")], cc: vec![mb("jake.okafor@example.net")], bcc: vec![mb("linda.rivera@example.com")] },
+                    subject: "Itinerary",
+                    markdown: "Draft with files",
+                    quote: None,
+                    link: &Default::default(),
+                    account_id: &account,
+                    message_id: None,
+                    with_signature: false,
+                }) else {
                     return;
                 };
                 let files: Vec<_> = demo_files().iter().filter_map(|p| flint_core::outgoing::describe(p)).collect();
@@ -122,7 +154,7 @@ impl FlintApp {
             }
             "reopen" => {
                 if let Some(draft) = self.dev_draft.take() {
-                    self.open_compose(Some(draft), None, window, cx);
+                    self.open_draft(draft.id, window, cx);
                 }
             }
             // Files dragged from the file manager onto the composer, through the
@@ -157,6 +189,29 @@ impl FlintApp {
                 }
                 self.run_search(arg.to_string(), cx);
             }
+            // The find bar opened with its key and `words` typed in; `|<keys>` are
+            // then pressed (the words are let settle first)
+            "find" => {
+                let (n, words) = arg.split_once(':').unwrap_or((arg, ""));
+                if let Some(r) = first_thread(self, n.parse().unwrap_or(0)) {
+                    self.open_thread(r, window, cx);
+                    self.dev_open = Some(format!("find-in:{words}"));
+                }
+            }
+            "find-in" => {
+                let (words, keys) = arg.split_once('|').unwrap_or((arg, ""));
+                let open = if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" };
+                let typed = words.chars().map(|c| if c == ' ' { "space".to_string() } else { c.to_string() });
+                let first = std::iter::once(open.to_string()).chain(typed).collect::<Vec<_>>().join(" ");
+                self.dev_apply(&format!("keys:{first}"), window, cx);
+                let keys = keys.to_string();
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+                    this.update_in(cx, |this, window, cx| this.dev_apply(&format!("keys:{keys}"), window, cx)).ok();
+                })
+                .detach();
+            }
+            "results" => self.open_results(arg.to_string(), window, cx),
             "settings" => self.open_settings(window, cx),
             "menu" => self.set_popover(Some(Popover::Menu), cx),
             "filter" => self.set_popover(Some(Popover::Filter), cx),

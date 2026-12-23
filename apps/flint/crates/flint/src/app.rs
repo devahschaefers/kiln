@@ -7,14 +7,15 @@
 //! and its result is applied back on the main thread. Responses carry a
 //! sequence number and stale ones are dropped.
 
-use crate::util::identity::{address_key, parse_address_list, Contacts};
+use crate::util::identity::Contacts;
 use crate::util::mailhtml::{escape_html, markdown_to_html, markdown_to_text};
 use crate::util::dates::{date_bucket_at, DateBucket};
+use crate::util::replying::{self, own_among, Quote, Recipients, ReplyKind, ThreadLink};
 use crate::views::compose::ComposerState;
 use crate::views::list::can_mark_done;
 use crate::views::search::SearchState;
 use crate::views::settings::SettingsState;
-use crate::views::thread::ThreadState;
+use crate::views::thread::{ReplyMode, ThreadState};
 use flint_core::*;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::StreamExt;
@@ -41,15 +42,48 @@ actions!(
         RecipientDown,
         RecipientAccept,
         RecipientDismiss,
+        RecipientTab,
+        RecipientBackspace,
+        Reply,
+        ReplyAll,
+        Forward,
+        ReplyLetter,
+        ReplyAllLetter,
+        ForwardLetter,
         AttachFiles,
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        Find,
+        FindNext,
+        FindPrevious,
     ]
 );
 
 pub const KEY_CONTEXT: &str = "Flint";
 
+/// A message as written, before it becomes a [`LocalMessageInput`]
+pub struct Composition<'a> {
+    pub recipients: Recipients,
+    pub subject: &'a str,
+    pub markdown: &'a str,
+    pub quote: Option<&'a Quote>,
+    pub link: &'a ThreadLink,
+    pub account_id: &'a AccountId,
+    /// The draft being rewritten; None for a new message
+    pub message_id: Option<MsgIdHeader>,
+    pub with_signature: bool,
+}
+
+/// No composer, and no reply open or about to open (its mode, and whether it
+/// waits for the message)
+fn nothing_being_written(composing: bool, (mode, waiting): (ReplyMode, bool)) -> bool {
+    !composing && mode == ReplyMode::Collapsed && !waiting
+}
+
+/// Every key without ⌘ or Ctrl here that isn't for a text field's own context
+/// is only for while nothing is being written ([`FlintApp::bare_keys_act`]),
+/// but for Escape
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Escape, Some(KEY_CONTEXT)),
@@ -67,12 +101,43 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SearchUp, Some("Search > Input")),
         KeyBinding::new("down", SearchDown, Some("Search > Input")),
         KeyBinding::new("enter", SearchEnter, Some("Search > Input")),
-        // The To field's suggestions; each passes the key on when none show
+        // Bare letters only while reading (see views/reply.rs); actions of
+        // their own, so the menu bar shows and binds the ⌘ ones
+        KeyBinding::new("cmd-r", Reply, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-shift-r", ReplyAll, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-shift-f", Forward, Some(KEY_CONTEXT)),
+        KeyBinding::new("r", ReplyLetter, Some(KEY_CONTEXT)),
+        KeyBinding::new("a", ReplyAllLetter, Some(KEY_CONTEXT)),
+        KeyBinding::new("f", ForwardLetter, Some(KEY_CONTEXT)),
+        // The recipient fields and their suggestions; each passes the key on
+        // when it has nothing to do
         KeyBinding::new("up", RecipientUp, Some("Recipients > Input")),
         KeyBinding::new("down", RecipientDown, Some("Recipients > Input")),
         KeyBinding::new("enter", RecipientAccept, Some("Recipients > Input")),
-        KeyBinding::new("tab", RecipientAccept, Some("Recipients > Input")),
+        KeyBinding::new("tab", RecipientTab, Some("Recipients > Input")),
+        KeyBinding::new("backspace", RecipientBackspace, Some("Recipients > Input")),
         KeyBinding::new("escape", RecipientDismiss, Some("Recipients > Input")),
+    ]);
+    // Find in the open conversation. A text field has a find of its own on
+    // these keys, which here means the conversation's too.
+    for context in [KEY_CONTEXT, "Compose > Input", "Find > Input"] {
+        cx.bind_keys([
+            KeyBinding::new("cmd-f", Find, Some(context)),
+            KeyBinding::new("cmd-g", FindNext, Some(context)),
+            KeyBinding::new("cmd-shift-g", FindPrevious, Some(context)),
+        ]);
+        // Not on macOS, where Ctrl+F moves the caret
+        if !cfg!(target_os = "macos") {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-f", Find, Some(context)),
+                KeyBinding::new("ctrl-g", FindNext, Some(context)),
+                KeyBinding::new("ctrl-shift-g", FindPrevious, Some(context)),
+            ]);
+        }
+    }
+    cx.bind_keys([
+        KeyBinding::new("enter", FindNext, Some("Find > Input")),
+        KeyBinding::new("shift-enter", FindPrevious, Some("Find > Input")),
     ]);
     // Zoom: ⌘ on macOS, Super on Linux (both are GPUI's `cmd`), Ctrl on Windows.
     // Global (no context) so it works inside text fields too.
@@ -126,6 +191,8 @@ pub enum Screen {
     Inbox,
     Group(Category),
     Folder(FolderView),
+    /// Everything a search finds (see views/results.rs)
+    Results(std::sync::Arc<str>),
     Thread(ThreadRef),
     Settings,
 }
@@ -167,6 +234,8 @@ pub struct ListPage {
     pub has_more: bool,
     pub loading: bool,
     pub loaded_once: bool,
+    /// Set on a results list
+    pub results: Option<crate::views::results::ResultsState>,
     /// Which reload this page last started (unique across pages, see `list_seq`)
     seq: u64,
     /// A reload is under way; changes meanwhile set `reload_again` instead of
@@ -187,6 +256,7 @@ impl ListPage {
             has_more: false,
             loading: true,
             loaded_once: false,
+            results: None,
             seq: 0,
             reloading: false,
             reload_again: false,
@@ -227,14 +297,18 @@ pub struct FlintApp {
     pub focus: FocusHandle,
     pub scroll: ScrollHandle,
     /// The list a thread or Settings was opened from, restored on the way back
-    saved_list: Option<(Screen, ListPage, ScrollHandle)>,
+    pub saved_list: Option<(Screen, ListPage, ScrollHandle)>,
     /// Window content size, refreshed at the top of every render
     pub viewport: Size<Pixels>,
-    /// Unsent reply text by conversation, kept while the app is running
-    pub reply_drafts: std::collections::HashMap<ThreadRef, String>,
+    /// Unsent replies by conversation, kept while the app is running
+    pub reply_drafts: std::collections::HashMap<ThreadRef, crate::views::reply::ReplyDraft>,
+    /// A reply asked for from the list, waiting for its conversation
+    pub pending_reply: Option<(ThreadRef, ReplyKind)>,
 
     pub view: Screen,
     pub prev_view: Option<Screen>,
+    /// Where the results list was opened, and that screen's own `prev_view`
+    pub results_from: Option<(Screen, Option<Screen>)>,
     pub popover: Option<Popover>,
     /// None = every account
     pub active_account: Option<AccountId>,
@@ -324,8 +398,10 @@ impl FlintApp {
             saved_list: None,
             viewport: window.viewport_size(),
             reply_drafts: Default::default(),
+            pending_reply: None,
             view: Screen::Inbox,
             prev_view: None,
+            results_from: None,
             popover: None,
             active_account: None,
             accounts: Vec::new(),
@@ -375,8 +451,7 @@ impl FlintApp {
 
     /// Is this one of the user's own addresses (or a +alias of one)?
     pub fn is_own_address(&self, address: &str) -> bool {
-        let key = address_key(address);
-        self.accounts.iter().any(|a| address_key(&a.email) == key)
+        own_among(self.accounts.iter().map(|a| a.email.as_str()), address)
     }
 
     pub fn account(&self, id: &AccountId) -> Option<&WireAccount> {
@@ -530,6 +605,13 @@ impl FlintApp {
             Screen::Folder(FolderView::Trash) => Some(ThreadListView::Folder(Folder::Trash)),
             Screen::Folder(FolderView::Spam) => Some(ThreadListView::Folder(Folder::Spam)),
             Screen::Folder(FolderView::Archive) => Some(ThreadListView::Folder(Folder::Archive)),
+            Screen::Results(query) => {
+                let hits = match &self.page {
+                    PageState::List(ListPage { results: Some(r), .. }) => r.hits(),
+                    _ => Vec::new(),
+                };
+                Some(ThreadListView::Search(std::sync::Arc::new(SearchView { query: query.to_string(), server_hits: hits })))
+            }
             Screen::Thread(_) | Screen::Settings => None,
         }
     }
@@ -554,6 +636,8 @@ impl FlintApp {
                 // list are fetched but not counted, or a clear of the top of the
                 // list would reload only rows that then hide, leaving it blank.
                 let target = list.threads.len().max(THREAD_PAGE);
+                // Results keep their rows in place, so they are read down to the last one shown
+                let until = list.results.as_ref().and(list.threads.last()).map(WireThread::cursor);
                 let filter = self.row_filter();
                 let scope = self.active_account.clone();
                 let is_inbox = self.view == Screen::Inbox;
@@ -587,7 +671,8 @@ impl FlintApp {
                                 shown += page.threads.iter().filter(|t| filter.shows(t, now)).count();
                                 threads.extend(page.threads);
                                 cursor = page.next_cursor;
-                                if cursor.is_none() || shown >= target {
+                                let reached = until.as_ref().is_none_or(|u| cursor.as_ref().is_none_or(|at| !at.is_before(u)));
+                                if cursor.is_none() || (shown >= target && reached) {
                                     break;
                                 }
                             }
@@ -609,7 +694,10 @@ impl FlintApp {
                             Ok((overview, threads, cursor, drafts)) => {
                                 list.overview = overview.map(Rc::new);
                                 list.has_more = cursor.is_some();
-                                list.threads = Rc::new(threads);
+                                list.threads = Rc::new(match &mut list.results {
+                                    Some(r) => r.take_in(&list.threads, threads),
+                                    None => threads,
+                                });
                                 list.cursor = cursor;
                                 list.drafts = Rc::new(drafts);
                             }
@@ -685,17 +773,17 @@ impl FlintApp {
 
     // ---------- navigation ----------
 
-    fn enter(&mut self, view: Screen, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn enter(&mut self, view: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
         self.context_menu = None;
         self.hovered_row = None;
         self.done_preview = None;
         if let PageState::Thread(t) = &self.page {
-            let (r, text) = (t.thread_ref.clone(), t.reply_text.clone());
-            if text.trim().is_empty() {
+            let r = t.thread_ref.clone();
+            if t.reply_text.trim().is_empty() {
                 self.reply_drafts.remove(&r);
             } else {
-                self.reply_drafts.insert(r, text);
+                self.reply_drafts.insert(r, t.reply_draft());
             }
         }
         // Keep loaded pages as well as the offset, so returning to a deep row
@@ -732,6 +820,8 @@ impl FlintApp {
             self.page = PageState::List(list);
             self.scroll = scroll;
             self.drop_hidden_rows();
+        } else if matches!(self.view, Screen::Results(_)) {
+            self.start_results(cx);
         }
         if self.composer.is_none() && self.search.is_none() {
             window.focus(&self.focus, cx);
@@ -777,6 +867,10 @@ impl FlintApp {
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.view, Screen::Results(_)) {
+            self.leave_results(window, cx);
+            return;
+        }
         let target = match self.view {
             Screen::Thread(_) | Screen::Settings => self.prev_view.take().unwrap_or(Screen::Inbox),
             _ => Screen::Inbox,
@@ -795,6 +889,13 @@ impl FlintApp {
         self.popover = None;
         self.saved_list = None; // its rows belong to the previous account
         self.load_shared(cx);
+        // An open conversation is the same in every account, and a reply being
+        // written in it stays open with the keys still going to it
+        if matches!(self.page, PageState::Thread(_)) {
+            self.keep_writing(window, cx);
+            cx.notify();
+            return;
+        }
         let view = self.view.clone();
         let prev = self.prev_view.clone();
         self.enter(view, window, cx);
@@ -1107,57 +1208,32 @@ impl FlintApp {
         format!("{html}<p>{}</p>", escape_html(&self.signature).replace('\n', "<br />"))
     }
 
-    /// Queue a reply to the latest counterpart and return its Message-ID.
-    /// Recipients and body are fixed now, so nothing during the undo window
-    /// can change where it goes.
+    /// Queue a reply to `target` and return its Message-ID. Recipients and
+    /// body are fixed now, so nothing during the undo window can change
+    /// where it goes.
     pub fn send_reply(
         &mut self,
+        target: &WireMessage,
         thread: &[WireMessage],
+        recipients: Recipients,
         markdown: &str,
+        quote: Option<&Quote>,
         cx: &mut Context<Self>,
     ) -> Option<(AccountId, MsgIdHeader)> {
-        if markdown.trim().is_empty() || !self.connected() {
+        if markdown.trim().is_empty() || recipients.is_empty() || !self.connected() {
             return None;
         }
-        let mut in_thread: Vec<&WireMessage> = thread.iter().collect();
-        in_thread.sort_by_key(|m| m.date_ms);
-        let latest = *in_thread.last()?;
-        let counterpart = in_thread.iter().rev().find(|m| !self.is_own_address(&m.from.address));
-        let target = counterpart.copied().unwrap_or(latest);
-        let recipients = if self.is_own_address(&target.from.address) {
-            target.to.clone()
-        } else {
-            vec![target.reply_to.clone().unwrap_or_else(|| target.from.clone())]
-        };
-        let account_id = self
-            .account(&target.account_id)
-            .or(self.accounts.first())
-            .map(|a| a.id.clone())?;
-        let hdr = make_message_id();
-        let parent = latest.message_id_hdr.clone();
-        let mut references = latest.references.clone();
-        if let Some(p) = &parent {
-            references.push(p.clone());
-        }
-        let subject = if latest.subject.to_lowercase().starts_with("re:") {
-            latest.subject.clone()
-        } else {
-            format!("Re: {}", latest.subject)
-        };
-        let input = LocalMessageInput {
-            account_id: account_id.clone(),
-            message_id_hdr: Some(hdr.clone()),
-            to: recipients,
-            cc: Vec::new(),
-            subject,
-            text: self.with_signature_text(&markdown_to_text(markdown)),
-            html: Some(self.with_signature_html(&markdown_to_html(markdown))),
-            in_reply_to: parent,
-            references,
-            thread_id: in_thread.iter().rev().find_map(|m| m.thread_id.clone()),
-            category: Some(latest.category),
-            files: Vec::new(),
-        };
+        let input = self.composed_input(Composition {
+            recipients,
+            subject: &replying::reply_subject(&target.subject),
+            markdown,
+            quote,
+            link: &ThreadLink::reply_to(target).within(thread),
+            account_id: &target.account_id,
+            message_id: None,
+            with_signature: true,
+        })?;
+        let (account_id, hdr) = (input.account_id.clone(), input.message_id_hdr.clone()?);
         let send_after = now_ms() + UNDO_SEND_MS;
         self.run(cx, "send reply", move |engine| engine.queue_send(input, send_after).map(|_| ()));
         Some((account_id, hdr))
@@ -1191,34 +1267,34 @@ impl FlintApp {
         }
     }
 
-    /// Build the input for a composed message (New Message / draft), Markdown body
-    pub fn composed_input(
-        &self,
-        to: &str,
-        subject: &str,
-        markdown: &str,
-        account_id: &AccountId,
-        existing: Option<&WireMessage>,
-        with_signature: bool,
-    ) -> Option<LocalMessageInput> {
-        let account = self.account(account_id).or(self.accounts.first())?;
-        let has_body = !markdown.trim().is_empty();
-        let text = markdown_to_text(markdown);
-        let html = has_body.then(|| markdown_to_html(markdown));
+    /// Build the input for a written message: its Markdown as both parts,
+    /// then the signature, then the quoted original
+    pub fn composed_input(&self, m: Composition) -> Option<LocalMessageInput> {
+        let account = self.account(m.account_id).or(self.accounts.first())?;
+        let signed = m.with_signature && !self.signature.trim().is_empty();
+        let mut text = markdown_to_text(m.markdown);
+        let mut html = (!m.markdown.trim().is_empty()).then(|| markdown_to_html(m.markdown));
+        if signed {
+            text = self.with_signature_text(&text);
+            // Over a quote the signature stands even when nothing else was written
+            if html.is_some() || m.quote.is_some() {
+                html = Some(self.with_signature_html(&html.unwrap_or_default()));
+            }
+        }
         Some(LocalMessageInput {
             account_id: account.id.clone(),
-            message_id_hdr: Some(
-                existing.and_then(|m| m.message_id_hdr.clone()).unwrap_or_else(make_message_id),
-            ),
-            to: parse_address_list(to),
-            cc: Vec::new(),
-            subject: if subject.trim().is_empty() { "(no subject)".into() } else { subject.to_string() },
-            text: if with_signature { self.with_signature_text(&text) } else { text },
-            html: html.map(|h| if with_signature { self.with_signature_html(&h) } else { h }),
-            in_reply_to: existing.and_then(|m| m.in_reply_to.clone()),
-            references: existing.map(|m| m.references.clone()).unwrap_or_default(),
-            thread_id: existing.and_then(|m| m.thread_id.clone()),
-            category: Some(existing.map(|m| m.category).unwrap_or_default()),
+            message_id_hdr: Some(m.message_id.unwrap_or_else(make_message_id)),
+            to: m.recipients.to,
+            cc: m.recipients.cc,
+            bcc: m.recipients.bcc,
+            subject: if m.subject.trim().is_empty() { "(no subject)".into() } else { m.subject.to_string() },
+            text: replying::with_quote_text(text.trim_start_matches('\n'), m.quote),
+            html: replying::with_quote_html(html, m.quote),
+            source: Some(m.markdown.to_string()),
+            in_reply_to: m.link.in_reply_to.clone(),
+            references: m.link.references.clone(),
+            thread_id: m.link.thread_on(&account.id),
+            category: Some(m.link.category),
             files: Vec::new(),
         })
     }
@@ -1288,8 +1364,19 @@ impl FlintApp {
         }
     }
 
+    /// A key that is only a character does something: nothing is being
+    /// written. A draft on screen may have lost the focus (text was selected
+    /// above it, say) with its user still typing.
+    pub fn bare_keys_act(&self, window: &Window, cx: &App) -> bool {
+        let reply = match &self.page {
+            PageState::Thread(t) => (t.reply_mode, t.waiting_reply.is_some()),
+            _ => (ReplyMode::Collapsed, false),
+        };
+        !self.editing(window, cx) && self.search.is_none() && nothing_being_written(self.composer.is_some(), reply)
+    }
+
     pub fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        // Topmost layer only: search > menus > composer > reply > back
+        // Topmost layer only: search > menus > composer > find > reply > back
         if self.search.is_some() {
             self.close_search(window, cx);
         } else if self.context_menu.is_some() || self.popover.is_some() {
@@ -1298,8 +1385,8 @@ impl FlintApp {
             cx.notify();
         } else if self.composer.is_some() {
             self.composer_close(window, cx);
-        } else if self.reply_escape(window, cx) {
-        } else if matches!(self.view, Screen::Thread(_) | Screen::Settings) {
+        } else if self.close_find(window, cx) || self.reply_escape(window, cx) {
+        } else if matches!(self.view, Screen::Thread(_) | Screen::Settings | Screen::Results(_)) {
             self.back(window, cx);
         } else if matches!(self.view, Screen::Group(_)) {
             self.go_inbox(window, cx);
@@ -1313,7 +1400,7 @@ impl FlintApp {
     }
 
     pub fn on_open_search_slash(&mut self, _: &OpenSearchSlash, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing(window, cx) || self.search.is_some() {
+        if !self.bare_keys_act(window, cx) {
             cx.propagate();
             return;
         }
@@ -1342,7 +1429,7 @@ impl FlintApp {
     }
 
     fn folder_shortcut(&mut self, folder: FolderView, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing(window, cx) || self.composer.is_some() || self.search.is_some() {
+        if !self.bare_keys_act(window, cx) {
             cx.propagate();
             return;
         }
@@ -1461,5 +1548,19 @@ fn removes_from(action: ThreadAction, view: &Screen, hide_done: bool) -> bool {
         Screen::Folder(FolderView::Trash) => matches!(action, Inbox | Spam),
         Screen::Folder(FolderView::Spam) => matches!(action, Inbox | Trash),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nothing_being_written;
+    use crate::views::thread::ReplyMode::{Collapsed, Full, Open};
+
+    #[test]
+    fn letters_do_nothing_while_something_is_being_written() {
+        assert!(nothing_being_written(false, (Collapsed, false)));
+        for (composing, reply) in [(true, (Collapsed, false)), (false, (Open, false)), (false, (Full, false)), (false, (Collapsed, true)), (true, (Open, true))] {
+            assert!(!nothing_being_written(composing, reply), "{composing} {reply:?}");
+        }
     }
 }

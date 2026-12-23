@@ -19,6 +19,7 @@
 //! edge, 800 ms), user-initiated writes fire immediately. The UI re-runs
 //! whatever queries it has on screen when it fires.
 
+pub mod address;
 pub mod attachments;
 pub mod clock;
 pub mod db;
@@ -30,6 +31,7 @@ pub mod notify;
 pub mod outbox;
 pub mod outgoing;
 pub mod queries;
+pub mod search;
 pub mod secrets;
 pub mod storage;
 pub mod sync;
@@ -38,6 +40,7 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
+pub use address::one_line;
 pub use imap::{looks_like_app_password, ImapConfig};
 pub use sync::NewImapAccount;
 pub use types::*;
@@ -132,6 +135,11 @@ impl Store {
     /// One message in full, by its row (a draft opened from the list)
     pub fn message(&self, id: MessageId) -> Result<Option<WireMessage>> {
         self.db.get_message_wire_by_id(id)
+    }
+
+    /// What the user typed in a draft written here (see [`Db::draft_source`])
+    pub fn draft_source(&self, id: MessageId) -> Result<Option<String>> {
+        self.db.draft_source(id)
     }
 
     pub fn list_contacts(&self, account_id: Option<&AccountId>) -> Result<Vec<WireContact>> {
@@ -279,6 +287,48 @@ impl Engine {
         self.inner.store.thread_messages(thread)
     }
 
+    /// Look for `query` on the mail servers: every account in scope, or go on
+    /// from an earlier round's `next`. Mail found that the store didn't hold
+    /// is in it when this returns. An account that can't be asked is counted,
+    /// not an error; the local results stand without it.
+    pub fn search_servers(&self, query: &str, account_id: Option<&AccountId>, next: Option<Vec<(AccountId, Option<String>)>>) -> Result<ServerSearch> {
+        let db = &self.inner.store.db;
+        let parsed = search::SearchQuery::parse(query, db.now());
+        let mut out = ServerSearch::default();
+        if parsed.is_empty() {
+            return Ok(out);
+        }
+        let ask = match next {
+            Some(next) => next,
+            None => db
+                .list_accounts()?
+                .into_iter()
+                .filter(|a| account_id.is_none_or(|id| *id == a.id))
+                .map(|a| (a.id, None))
+                .collect(),
+        };
+        let sync = &self.inner.sync;
+        let rounds = ask.into_iter().map(|(id, token)| {
+            let parsed = &parsed;
+            async move { (sync.search_server(&id, parsed, token).await, id) }
+        });
+        for (round, id) in self.block_on(futures::future::join_all(rounds)) {
+            match round {
+                Ok((hits, token)) => {
+                    out.hits.extend(hits);
+                    if token.is_some() {
+                        out.next.push((id, token));
+                    }
+                }
+                Err(e) => {
+                    log::warn!("[engine] search on the server failed for {id}: {e:#}");
+                    out.failed += 1;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Apply an intent to whole conversations: mirrored locally at once, queued for Gmail
     pub fn thread_action(&self, threads: &[ThreadRef], action: ThreadAction) -> Result<()> {
         let db = &self.inner.store.db;
@@ -317,6 +367,43 @@ impl Engine {
     /// reopened); None for a draft made elsewhere, whose files are Gmail's
     pub fn outgoing_files(&self, id: MessageId) -> Result<Option<Vec<OutgoingFile>>> {
         self.inner.store.db.outgoing_files(id)
+    }
+
+    /// A message's files and in-body images, ready to go out with another
+    /// one (a forward, or a draft made elsewhere): downloaded now if they
+    /// aren't on disk yet. All of them or an error: a forward never quietly
+    /// loses a file.
+    pub fn message_files(&self, id: MessageId) -> Result<Vec<OutgoingFile>> {
+        let m = self.inner.store.message(id)?.ok_or_else(|| anyhow::anyhow!("This message is no longer here"))?;
+        // Not sent yet: Flint's own copies
+        let gmail_id = match (&m.gmail_id, m.state) {
+            (Some(g), MessageState::Synced | MessageState::Sent) => g.clone(),
+            (Some(g), _) if self.outgoing_files(id)?.is_none() => g.clone(),
+            _ => return Ok(self.outgoing_files(id)?.unwrap_or_default()),
+        };
+        // Not recorded yet (mail synced before attachments were, or sent just now)
+        let unknown = !m.attachments_known() || m.state == MessageState::Sent;
+        let mut parts = m.attachments;
+        if unknown {
+            let sync = self.inner.sync.clone();
+            let (a, ids) = (m.account_id.clone(), [gmail_id.to_string()]);
+            self.block_on(async move { sync.fetch_attachment_meta(&a, &ids).await })?;
+            parts = self.inner.store.db.message_attachments(&m.account_id, &gmail_id)?;
+        }
+        parts
+            .iter()
+            .map(|att| {
+                let path = self.download_attachment(&m.account_id, &gmail_id, att)?;
+                let size = std::fs::metadata(&path).map(|f| f.len()).unwrap_or(att.size);
+                Ok(OutgoingFile {
+                    filename: att.display_name(),
+                    mime_type: att.mime_type.clone(),
+                    size,
+                    path,
+                    content_id: att.content_id.clone().filter(|_| att.inline),
+                })
+            })
+            .collect()
     }
 
     /// Delete copies of attached files no message refers to any more

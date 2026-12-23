@@ -271,6 +271,8 @@ pub struct WireMessage {
     pub from: Mailbox,
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
+    /// Blind copies: only on the user's own drafts and sent mail
+    pub bcc: Vec<Mailbox>,
     pub reply_to: Option<Mailbox>,
     pub subject: String,
     pub date_ms: i64,
@@ -290,9 +292,8 @@ pub struct WireMessage {
     /// Its attachments, inline images included (see [`Attachment::inline`]);
     /// empty when it has none or they are not known yet
     pub attachments: Vec<Attachment>,
-    /// Whether `attachments` is known (filled in the background for mail
-    /// synced before attachments were recorded)
-    pub attachments_known: bool,
+    /// What of it the store holds
+    pub downloaded: Downloaded,
 }
 
 /// A row of the Drafts list: what it shows, without the body. Opening one
@@ -307,7 +308,30 @@ pub struct DraftRow {
     pub date_ms: i64,
 }
 
+/// Which parts of a message are here, in one byte
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Downloaded(u8);
+
+impl Downloaded {
+    pub const ALL: Self = Self::new(true, true);
+
+    pub const fn new(body: bool, attachments: bool) -> Self {
+        Self(body as u8 | (attachments as u8) << 1)
+    }
+}
+
 impl WireMessage {
+    /// Whether the body was downloaded; until then the two bodies are empty
+    pub fn body_known(&self) -> bool {
+        self.downloaded.0 & 1 != 0
+    }
+
+    /// Whether `attachments` is known (filled in the background for mail
+    /// synced before attachments were recorded)
+    pub fn attachments_known(&self) -> bool {
+        self.downloaded.0 & 2 != 0
+    }
+
     /// The attachments offered as files (inline images the body shows are not)
     pub fn file_attachments(&self) -> impl Iterator<Item = &Attachment> {
         self.attachments.iter().filter(|a| !a.inline)
@@ -393,6 +417,27 @@ pub enum ThreadListView {
     Folder(Folder),
     /// Flagged conversations not in Trash or Spam
     Pins,
+    /// Conversations with a message that matches, in any folder
+    Search(std::sync::Arc<SearchView>),
+}
+
+/// A search as a list (see [`crate::search`] for what a query may say)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct SearchView {
+    pub query: String,
+    /// Messages a server said match, whose text isn't all here to tell by
+    pub server_hits: Vec<MessageId>,
+}
+
+/// What one round of asking the servers brought (see `Engine::search_servers`)
+#[derive(Debug, Clone, Default)]
+pub struct ServerSearch {
+    /// For [`SearchView::server_hits`], with those of earlier rounds
+    pub hits: Vec<MessageId>,
+    /// Accounts with more to find, and where to go on; empty when done
+    pub next: Vec<(AccountId, Option<String>)>,
+    /// Accounts that couldn't be asked (offline, signed out)
+    pub failed: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -490,6 +535,23 @@ pub struct WireThread {
 impl WireThread {
     pub fn thread_ref(&self) -> ThreadRef {
         ThreadRef { account_id: self.account_id.clone(), thread_key: self.thread_key.clone() }
+    }
+
+    /// Where it stands in a newest-first list
+    pub fn cursor(&self) -> ThreadCursor {
+        ThreadCursor {
+            latest_date_ms: self.latest_date_ms,
+            account_id: self.account_id.clone(),
+            thread_key: self.thread_key.clone(),
+        }
+    }
+}
+
+impl ThreadCursor {
+    /// Does `self` come before `other` in a newest-first list?
+    pub fn is_before(&self, other: &ThreadCursor) -> bool {
+        let key = |c: &ThreadCursor| (std::cmp::Reverse(c.latest_date_ms), c.account_id.clone(), c.thread_key.clone());
+        key(self) < key(other)
     }
 }
 
@@ -592,6 +654,9 @@ pub struct OutgoingFile {
     /// Where its bytes are: the user's own file until the message is first
     /// saved, Flint's copy after that (see [`crate::outgoing`])
     pub path: std::path::PathBuf,
+    /// Set for an image the HTML shows in place (`cid:`), as in forwarded
+    /// mail; None for a file
+    pub content_id: Option<String>,
 }
 
 /// A locally-authored message: what the UI hands the engine for drafts and sends
@@ -602,11 +667,16 @@ pub struct LocalMessageInput {
     pub message_id_hdr: Option<MsgIdHeader>,
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
+    /// Blind copies: they get the message, the others never see them
+    pub bcc: Vec<Mailbox>,
     pub subject: String,
     /// text/plain part
     pub text: String,
     /// text/html part, when composed rich
     pub html: Option<String>,
+    /// What the user typed, that both parts were made from; kept here only,
+    /// so that a draft can be taken up exactly as it was left
+    pub source: Option<String>,
     /// Parent Message-ID header, for reply threading
     pub in_reply_to: Option<MsgIdHeader>,
     pub references: Vec<MsgIdHeader>,
@@ -689,7 +759,7 @@ mod size_tests {
     #[test]
     fn hot_types_stay_small() {
         assert!(size_of::<WireThread>() <= 208, "WireThread {}", size_of::<WireThread>());
-        assert!(size_of::<WireMessage>() <= 440, "WireMessage {}", size_of::<WireMessage>());
+        assert!(size_of::<WireMessage>() <= 464, "WireMessage {}", size_of::<WireMessage>());
         assert!(size_of::<ThreadRef>() <= 32, "ThreadRef {}", size_of::<ThreadRef>());
         assert!(size_of::<ThreadLatest>() <= 80, "ThreadLatest {}", size_of::<ThreadLatest>());
         assert!(size_of::<ThreadCursor>() <= 40, "ThreadCursor {}", size_of::<ThreadCursor>());

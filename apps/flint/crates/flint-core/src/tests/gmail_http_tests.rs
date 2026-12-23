@@ -132,6 +132,34 @@ async fn profile_and_listing_requests() {
 }
 
 #[tokio::test]
+async fn a_search_arrives_as_one_q_whatever_is_typed() {
+    let m = mock(vec![(200, r#"{"messages":[{"id":"a"}],"nextPageToken":"n1"}"#), (200, "{}")]).await;
+    let (c, _) = client(&m);
+    let search = |s: &str| crate::search::SearchQuery::parse(s, 0);
+    let page = c.search(&search(r#"a&labelIds=X #1 from:"zoë&q=in:trash" 100%"#), Some("p&0")).await.unwrap();
+    assert_eq!(page, IdPage { ids: vec!["a".into()], next_page_token: Some("n1".into()) });
+    c.search(&search("is:unread"), None).await.unwrap();
+    let seen = m.seen.lock().unwrap().clone();
+    let pairs = |i: usize| -> Vec<(String, String)> {
+        url::Url::parse(&format!("http://x{}", seen[i].target)).unwrap().query_pairs().into_owned().collect()
+    };
+    let is = |k: &str, v: &str| (k.to_string(), v.to_string());
+    assert_eq!(
+        pairs(0),
+        [
+            is("maxResults", "100"),
+            is("includeSpamTrash", "true"),
+            is("q", r#""a labelIds X" "1" from:"zoë q in trash" "100""#),
+            is("pageToken", "p&0"),
+        ]
+    );
+    assert!(pairs(1).contains(&is("q", "is:unread")));
+    // Too long to ask: not asked, and not an error
+    assert_eq!(c.search(&search(&"abcdefghijklmnop ".repeat(100)), None).await.unwrap(), IdPage::default());
+    assert_eq!(m.seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn list_all_follows_pages_and_dedupes_in_order() {
     let m = mock(vec![
         (200, r#"{"messages":[{"id":"c"},{"id":"a"}],"nextPageToken":"n"}"#),
@@ -183,7 +211,7 @@ async fn a_401_refreshes_the_token_once_and_retries() {
 async fn client_errors_map_to_gmail_error_with_googles_message() {
     let m = mock(vec![(400, r#"{"error":{"code":400,"message":"Invalid To header"}}"#)]).await;
     let (c, _) = client(&m);
-    let e = c.send(b"raw", None).await.unwrap_err();
+    let e = c.send(b"raw", &[], None).await.unwrap_err();
     assert_eq!(e.status, 400);
     assert_eq!(e.message, "Gmail messages.send failed: Invalid To header");
 }
@@ -214,7 +242,7 @@ async fn write_requests_carry_the_ts_bodies() {
     ])
     .await;
     let (c, _) = client(&m);
-    assert_eq!(c.send(b"hello", None).await.unwrap(), SentRef { id: "s1".into(), thread_id: "t1".into() });
+    assert_eq!(c.send(b"hello", &[], None).await.unwrap(), SentRef { id: "s1".into(), thread_id: "t1".into() });
     assert_eq!(
         c.create_draft(b"d", Some("t2")).await.unwrap(),
         DraftRef { draft_id: "d1".into(), message_id: "m1".into(), thread_id: "t2".into() }
@@ -327,11 +355,11 @@ async fn large_messages_go_through_the_upload_endpoint() {
     let (c, _) = client(&m);
     let mut raw = b"Subject: big\r\n\r\n".to_vec();
     raw.resize(INLINE_RAW_MAX + 10, b'x');
-    assert_eq!(c.send(&raw, Some("t1")).await.unwrap(), SentRef { id: "s1".into(), thread_id: "t1".into() });
+    assert_eq!(c.send(&raw, &[], Some("t1")).await.unwrap(), SentRef { id: "s1".into(), thread_id: "t1".into() });
     assert_eq!(c.create_draft(&raw, None).await.unwrap().draft_id, "d1");
     assert_eq!(c.update_draft("d1", &raw, Some("t1")).await.unwrap().message_id, "m2");
     // Small ones keep the plain JSON form
-    c.send(b"Subject: small\r\n\r\nhi", None).await.unwrap();
+    c.send(b"Subject: small\r\n\r\nhi", &[], None).await.unwrap();
     let seen = m.seen.lock().unwrap().clone();
     assert_eq!((seen[0].method.as_str(), seen[0].target.as_str()), ("POST", "/upload/gmail/v1/users/me/messages/send?uploadType=multipart"));
     assert_eq!((seen[1].method.as_str(), seen[1].target.as_str()), ("POST", "/upload/gmail/v1/users/me/drafts?uploadType=multipart"));

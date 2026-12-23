@@ -14,8 +14,9 @@ UI without touching a real mailbox:
 
 Same schema as the real store (user_version 6). The accounts have no
 credentials, so sync logs an error per account and does nothing else, and
-downloading an attachment fails (shown as such). The one inline image is
-put in the attachment cache next to the database, so it renders.
+downloading an attachment fails (shown as such). The one inline image, and
+the file beside it, are put in the attachment cache next to the database:
+the image renders, and that message can be forwarded.
 Everything here is fictional.
 """
 
@@ -372,7 +373,8 @@ def main(path: str, threads: int = 0) -> None:
         important=True, html=CHART_HTML,
         atts=[{"name": "chart.png", "mime": "image/png", "size": 2_048, "cid": "signups-chart@northwind.example",
                "inline": True, "cached": chart()},
-              {"name": "signups-q3.csv", "mime": "text/csv", "size": 3_400}])
+              {"name": "signups-q3.csv", "mime": "text/csv", "size": 3_400,
+               "cached": b"month,signups\n" + b"2026-07,1204\n" * 260}])
 
     # Bundles: notifications, people, invites
     for i, (who, subj) in enumerate([

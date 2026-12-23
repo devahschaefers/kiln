@@ -105,6 +105,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
     let run = &uuid::Uuid::new_v4().to_string()[..8];
     let me = format!("me-{run}@example.com");
     let friend = format!("friend-{run}@example.com");
+    let hidden = format!("hidden-{run}@example.com");
     let my_cfg = config(&me, &srv, true);
     let friend_cfg = config(&friend, &srv, false);
     let t = fresh();
@@ -190,7 +191,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
     let wire = |m: &WireMessage| t.db().get_message_wire(&id, &RemoteId::from(m.gmail_id.as_deref().unwrap())).unwrap().unwrap();
     let big_files = wire(big);
     assert_eq!(big_files.file_attachments().map(|a| a.filename.as_str()).collect::<Vec<_>>(), vec!["deck.pdf"]);
-    assert!(wire(root).attachments_known && wire(root).attachments.is_empty());
+    assert!(wire(root).attachments_known() && wire(root).attachments.is_empty());
     let files_msg = wire(by_hdr(&ms, "<files@test>"));
     assert!(files_msg.body_html.as_deref().unwrap().contains("cid:chart@test"));
     let summary: Vec<(&str, &str, &str, bool, Option<&str>)> = files_msg
@@ -261,9 +262,11 @@ fn imap_live_add_backfill_act_send_and_delta() {
         message_id_hdr: hdr,
         to: vec![mb(&friend)],
         cc: vec![],
+        bcc: vec![],
         subject: "Draft".into(),
         text: text.into(),
         html: None,
+        source: None,
         in_reply_to: None,
         references: vec![],
         thread_id: None,
@@ -291,9 +294,11 @@ fn imap_live_add_backfill_act_send_and_delta() {
         message_id_hdr: hdr,
         to: vec![mb(&friend)],
         cc: vec![],
+        bcc: vec![mb(&hidden)],
         subject: "Re: Plans".into(),
         text: "Friday works.".into(),
         html: Some("<p>Friday works.</p>".into()),
+        source: None,
         in_reply_to: Some("<root@test>".into()),
         references: vec!["<root@test>".into()],
         thread_id: root.thread_id.clone(),
@@ -318,6 +323,16 @@ fn imap_live_add_backfill_act_send_and_delta() {
     let mut friend_probe = rt().block_on(conn::connect(&friend_cfg, &friend, PASSWORD)).unwrap();
     let friend_state = rt().block_on(server_state(&mut friend_probe));
     assert_eq!(ids_in_state(&friend_state, "INBOX"), vec![sent_hdr.to_string()]);
+    // The blind copy arrived, and only the user's own message says so
+    assert_eq!(sent.bcc, vec![mb(&hidden)]);
+    let mut hidden_probe = rt().block_on(conn::connect(&config(&hidden, &srv, false), &hidden, PASSWORD)).unwrap();
+    assert_eq!(ids_in_state(&rt().block_on(server_state(&mut hidden_probe)), "INBOX"), vec![sent_hdr.to_string()]);
+    let received = rt().block_on(async {
+        friend_probe.select("INBOX").await.unwrap();
+        friend_probe.uid_fetch("1:*", "(UID BODY.PEEK[HEADER])").await.unwrap()
+    });
+    let header = String::from_utf8_lossy(received[0].header().unwrap_or_default()).into_owned();
+    assert!(header.contains("Subject") && !header.to_lowercase().contains("bcc") && !header.contains(&hidden), "{header}");
 
     // ---- changes made elsewhere arrive with the next delta ----
     deliver(raw_mail(
@@ -357,6 +372,86 @@ fn imap_live_add_backfill_act_send_and_delta() {
     engine.remove_account(&id).unwrap();
     assert!(t.db().imap_mailboxes(&id).unwrap().is_empty());
     assert!(t.db().imap_config(&id).unwrap().is_none());
+}
+
+#[test]
+fn imap_live_search_finds_mail_the_store_does_not_hold() {
+    let Some(srv) = server() else {
+        eprintln!("FLINT_IMAP_TEST not set; skipping the live IMAP search test");
+        return;
+    };
+    let run = &uuid::Uuid::new_v4().to_string()[..8];
+    let me = format!("me-{run}@example.com");
+    let friend = format!("friend-{run}@example.com");
+    let my_cfg = config(&me, &srv, true);
+    let friend_cfg = config(&friend, &srv, false);
+    let t = fresh();
+    let engine = Engine::build_with_attachment_dir(t.store.clone(), t.dir.path().join("attachments"));
+    let rt = || engine.inner.rt();
+    let deliver = |raw: Vec<u8>| rt().block_on(smtp::send(&friend_cfg, PASSWORD, std::slice::from_ref(&me), &raw)).unwrap();
+    let plain = "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n";
+    let mail = [
+        ("<z1@test>", "Airships", "The zeppelin leaves at noon.\r\n"),
+        ("<z2@test>", "Say \"hi\" \\ now", "Nothing to see.\r\n"),
+        ("<z3@test>", "Dinner", "At the caf=C3=A9, r=C3=A9serv=C3=A9.\r\n"),
+        ("<z4@test>", "Other", "No match in here.\r\n"),
+    ];
+    for (mid, subject, body) in mail {
+        deliver(raw_mail(&friend, &me, mid, subject, plain, body));
+    }
+    let (pdf, png) = files();
+    deliver(raw_mail(&friend, &me, "<z5@test>", "Report", "Content-Type: multipart/mixed; boundary=MIX\r\n", &with_files(&pdf, &png)));
+    let account = engine
+        .add_imap_account(NewImapAccount { email: me.clone(), password: PASSWORD.into(), name: None, config: Some(my_cfg) })
+        .unwrap();
+    let id = account.id.clone();
+    let settled = |n: u32| {
+        wait_until("bodies", 60, || {
+            let s = t.db().get_backfill_state(&id).unwrap().unwrap();
+            s.done && t.db().count_missing_bodies(&id).unwrap() == 0 && t.db().count_messages(&id).unwrap() == n
+        })
+    };
+    settled(5);
+
+    // Forget each on this side, then find it again by asking the server
+    let key_of = |mid: &str| by_hdr(&messages(&t, &id), mid).gmail_id.clone().unwrap();
+    let shown = |q: &str, hits: &[MessageId]| -> Vec<String> {
+        let view = ThreadListView::Search(Arc::new(SearchView { query: q.into(), server_hits: hits.to_vec() }));
+        let page = t.store.list_threads(&ThreadQuery { account_id: None, view, cursor: None, limit: 50 }).unwrap();
+        let mut v: Vec<String> = page.threads.iter().map(|t| t.subject.clone()).collect();
+        v.sort();
+        v
+    };
+    for (query, mid, subject) in [
+        ("zeppelin", "<z1@test>", "Airships"),
+        ("subject:airships from:friend -in:trash", "<z1@test>", "Airships"),
+        // Quotes and a backslash inside the string, and a refused breakout
+        (r"subject:\", "<z2@test>", "Say \"hi\" \\ now"),
+        // Sent as UTF-8 literals, two of them in one search
+        ("café réservé", "<z3@test>", "Dinner"),
+        ("filename:report has:attachment", "<z5@test>", "Report"),
+        ("in:inbox is:unread after:2020/01/01 noon", "<z1@test>", "Airships"),
+    ] {
+        let all = shown("in:anywhere", &[]).len();
+        t.db().delete_message(&id, &key_of(mid)).unwrap();
+        assert_eq!(shown("in:anywhere", &[]).len(), all - 1);
+        let r = engine.search_servers(query, None, None).unwrap();
+        assert_eq!((r.failed, r.next.len()), (0, 0), "{query:?}");
+        let found = shown(query, &r.hits);
+        if query.starts_with(r"subject:\") {
+            // Only punctuation: text to look for, and there is none
+            assert!(found.is_empty());
+            engine.search_servers("subject:\"hi\" now", None, None).unwrap();
+            engine.search_servers("in:inbox", None, None).unwrap();
+        } else {
+            assert_eq!(found, [subject], "{query:?}");
+        }
+        settled(5);
+    }
+    // Nothing there is nothing, and not an error
+    let r = engine.search_servers("in:sent zeppelin", None, None).unwrap();
+    assert_eq!((r.failed, r.hits.len()), (0, 0));
+    engine.remove_account(&id).unwrap();
 }
 
 /// A synthetic PDF and PNG (bytes that exercise base64: every value, odd length)

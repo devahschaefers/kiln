@@ -7,16 +7,22 @@
 //! fullscreen.
 
 use crate::app::*;
+use crate::markdown::BodyEditor;
 use crate::theme::*;
 use crate::util::dates::short_date;
 use crate::util::identity::normalize_subject;
 use crate::util::mailhtml::sanitize_for_display;
 use crate::util::plaintext::{self, first_paragraph};
-use crate::views::editor::{self, editor_surface, slash_active, slash_menu, toolbar};
+use crate::util::replying::{self, ReplyKind};
+use crate::views::editor::{self, editor_surface, editor_surface_fill, slash_active, slash_menu, toolbar};
+use crate::views::compose::not_an_address;
 use crate::views::list::send_status;
+use crate::views::quote::QuoteState;
+use crate::views::recipients::RecipientFields;
+use crate::views::reply::ReplyDraft;
 use crate::views::widgets::*;
 use flint_core::*;
-use gpui_kit::base::input::{InputEvent, TextareaState};
+use gpui_kit::base::input::InputEvent;
 use gpui_kit::base::text::{TextView, TextViewStyle};
 use gpui_kit::base::SelectableText;
 use gpui_kit::prelude::FluentBuilder;
@@ -43,11 +49,23 @@ pub struct ThreadState {
     /// Shared with each render and send, which take a reference count
     pub messages: Rc<[WireMessage]>,
     pub loaded: bool,
+    /// The usual load is back: bodies still missing couldn't be downloaded
+    pub fetched: bool,
+    /// Asked for before the message's body was here; started once it is
+    pub waiting_reply: Option<(ReplyKind, MessageId)>,
     seq: u64,
-    expanded: MessageSet,
+    pub expanded: MessageSet,
+    /// The find bar, while it is open (see find.rs)
+    pub find: Option<crate::views::find::FindState>,
     pub reply_mode: ReplyMode,
-    pub reply: Entity<TextareaState>,
+    pub reply: Entity<BodyEditor>,
     pub reply_text: String,
+    /// Who the reply goes to, what it answers and quotes (see views/reply.rs)
+    pub recipients: RecipientFields,
+    pub reply_kind: ReplyKind,
+    /// The message answered; None until a reply is started
+    pub reply_target: Option<MessageId>,
+    pub quote: QuoteState,
     placeholder: String,
     custom_height: Option<Pixels>,
     drag: Option<(Pixels, Pixels)>,
@@ -75,12 +93,7 @@ impl ThreadState {
     }
 
     pub fn new(thread_ref: ThreadRef, app: &FlintApp, window: &mut Window, cx: &mut Context<FlintApp>) -> Self {
-        let reply = cx.new(|cx| TextareaState::new(window, cx).placeholder("Reply…").auto_grow(4, 18));
-        // Text left behind the last time this conversation was open
-        let saved = app.reply_drafts.get(&thread_ref).cloned().unwrap_or_default();
-        if !saved.is_empty() {
-            reply.update(cx, |s, cx| s.set_value(saved.clone(), window, cx));
-        }
+        let reply = cx.new(|cx| BodyEditor::new(window, cx).placeholder("Reply…").auto_grow(4, 18).on_page(app.scroll.clone()));
         let sub = cx.subscribe_in(&reply, window, |this: &mut FlintApp, state, ev: &InputEvent, _, cx| {
             if let InputEvent::Change = ev {
                 let text = state.read(cx).value().to_string();
@@ -90,22 +103,35 @@ impl ThreadState {
                 cx.notify();
             }
         });
-        ThreadState {
+        // A reply left behind the last time this conversation was open
+        let saved = app.reply_drafts.get(&thread_ref).cloned();
+        let mut state = ThreadState {
             thread_ref,
             messages: Rc::from([]),
             loaded: false,
+            fetched: false,
+            waiting_reply: None,
             seq: 0,
             expanded: MessageSet::default(),
+            find: None,
             reply_mode: ReplyMode::Collapsed,
             reply,
-            reply_text: saved,
+            reply_text: String::new(),
+            recipients: RecipientFields::new(Default::default(), window, cx),
+            reply_kind: ReplyKind::Reply,
+            reply_target: None,
+            quote: QuoteState::default(),
             placeholder: "Reply…".into(),
             custom_height: None,
             drag: None,
             html: MessageMap::default(),
             worker: app.html.clone(),
             _subs: vec![sub],
+        };
+        if let Some(saved) = saved {
+            state.restore_reply(saved, window, cx);
         }
+        state
     }
 }
 
@@ -123,7 +149,7 @@ impl FlintApp {
                 if t.seq != seq {
                     return;
                 }
-                t.loaded = true;
+                (t.loaded, t.fetched) = (true, true);
                 match result {
                     Ok(mut messages) => {
                         messages.sort_by_key(|m| m.date_ms);
@@ -164,6 +190,8 @@ impl FlintApp {
     }
 
     pub fn render_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.run_pending_reply(window, cx);
+        self.find_sync(cx);
         let Some(t) = self.thread() else { return div().into_any_element() };
         let messages = t.messages.clone();
         let r = t.thread_ref.clone();
@@ -173,25 +201,14 @@ impl FlintApp {
             return self.page("page-thread", top_row().child(back));
         }
 
-        let latest = messages.last().unwrap();
+        // Quietly: it takes a moment, or it fails and says so
+        let waiting = t.waiting_reply.is_some();
+        const WAITING: &str = "Downloading the message…";
+        let reply_label = if waiting { WAITING.to_string() } else { self.reply_pill_label(t) };
+        let reply_all = self.reply_all_adds(t);
         let subject = Some(normalize_subject(&messages[0].subject)).filter(|s| !s.is_empty()).unwrap_or_else(|| "(no subject)".into());
         let flagged = messages.iter().any(|m| m.flagged);
         let in_inbox = messages.iter().any(|m| m.folder == Folder::Inbox);
-
-        // Reply targets the latest counterpart (Reply-To wins); on a pure sent thread, its recipients
-        let counterpart = messages.iter().rev().find(|m| !self.is_own_address(&m.from.address));
-        let reply_mailbox = match counterpart {
-            Some(m) => Some(m.reply_to.clone().unwrap_or_else(|| m.from.clone())),
-            None => latest.to.first().cloned(),
-        };
-        let reply_label = match reply_mailbox {
-            Some(m) => {
-                let id = self.contacts.resolve(&m);
-                let name = if id.is_bare_address { id.name } else { id.name.split(' ').next().unwrap_or("").to_string() };
-                format!("Reply to {name}…")
-            }
-            None => "Reply…".to_string(),
-        };
 
         let (r_done, r_pin) = (r.clone(), r.clone());
         let mut col = div()
@@ -201,6 +218,10 @@ impl FlintApp {
                     .child(spacer())
                     .child(
                         trailing_actions()
+                            .when(waiting, |d| d.child(div().mr(px(8.)).text_size(px(12.5)).text_color(c(META)).child(WAITING)))
+                            .child(self.reply_action("thread-reply", "Reply", ReplyKind::Reply, cx))
+                            .when(reply_all, |d| d.child(self.reply_action("thread-reply-all", "Reply all", ReplyKind::ReplyAll, cx)))
+                            .child(self.reply_action("thread-forward", "Forward", ReplyKind::Forward, cx))
                             .when(in_inbox, |d| {
                                 d.child(text_action(
                                     "thread-done",
@@ -234,7 +255,6 @@ impl FlintApp {
             let block = self.message_block(i, m, i == 0, window, cx);
             if m.folder == Folder::Drafts {
                 // An unsent draft opens in the composer instead of reading as sent mail
-                let draft = m.clone();
                 col = col.child(
                     div()
                         .id(("draft-block", i))
@@ -245,15 +265,29 @@ impl FlintApp {
                         .rounded(px(10.))
                         .cursor_pointer()
                         .hover(|s| s.bg(c(ROW)))
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_compose(Some(draft.clone()), None, window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_draft(key, window, cx)))
                         .child(block),
                 );
-            } else {
+            } else if m.state == MessageState::Failed {
                 col = col.child(block);
+            } else {
+                let all = replying::has_others(m, |a| self.is_own_address(a));
+                col = col.child(div().child(block).on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.show_context_menu(ev.position, Self::reply_entries(key, all), cx)),
+                ));
             }
         }
-        col = col.child(self.render_reply(reply_label, window, cx));
+        col = col.child(self.render_reply(reply_label, reply_all, window, cx));
         self.page("page-thread", col)
+    }
+
+    /// Reply, Reply all or Forward as a small text action
+    fn reply_action(&self, id: &'static str, label: &'static str, kind: ReplyKind, cx: &mut Context<Self>) -> kiln_ui::Button {
+        text_action(id, label, true, Box::new(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.start_reply(kind, None, window, cx)
+        })))
     }
 
     /// "to you", "to you +2", "to Priya, Jake"
@@ -272,6 +306,8 @@ impl FlintApp {
         let id = self.contacts.resolve(&m.from);
         let own = self.is_own_address(&m.from.address);
         let cc = if m.cc.is_empty() { String::new() } else { format!(", cc {}", self.contacts.names(&m.cc)) };
+        // Blind copies are shown to the one who sent them, never to anyone else
+        let bcc = if own && !m.bcc.is_empty() { format!(", bcc {}", self.contacts.names(&m.bcc)) } else { String::new() };
         let key = m.id;
         let is_draft = m.folder == Folder::Drafts;
 
@@ -295,7 +331,7 @@ impl FlintApp {
                             .text_color(c(INK))
                             .child(if own { "You".to_string() } else { id.name.clone() }),
                     )
-                    .child(div().min_w_0().max_w_full().text_size(px(13.)).text_color(c(META)).child(format!("{}{cc}", self.recipients_label(m))))
+                    .child(div().min_w_0().max_w_full().text_size(px(13.)).text_color(c(META)).child(format!("{}{cc}{bcc}", self.recipients_label(m))))
                     .when(is_draft, |d| d.child(div().ml(px(6.)).text_size(px(12.)).text_color(c(WARN)).child("Draft")))
                     .children(send_status(m.state).map(|s| s.ml(px(8.))))
                     .when(m.state == MessageState::Failed, |d| {
@@ -314,7 +350,7 @@ impl FlintApp {
                                     false,
                                     Box::new(cx.listener(move |this, _, window, cx| {
                                         this.revert_to_draft(&edit, cx);
-                                        this.open_compose(Some(edit.clone()), None, window, cx);
+                                        this.open_draft(edit.id, window, cx);
                                     })),
                                 ))
                                 .when_some(m.send_error.clone(), |d, e| d.child(div().ml(px(4.)).truncate().text_color(c(LABEL)).child(e))),
@@ -340,9 +376,9 @@ impl FlintApp {
                 Some(div().mt(px(8.)).child(content).into_any_element())
             }
             None => {
-                let text = if m.body_text.trim().is_empty() { &m.snippet } else { &m.body_text };
+                let text = crate::views::find::plain_text(m);
                 // A message that is only its attachments shows just the chips
-                (!text.trim().is_empty() || chips.is_none()).then(|| div().mt(px(8.)).child(plain_body(i, text)).into_any_element())
+                (!text.trim().is_empty() || chips.is_none()).then(|| div().mt(px(8.)).child(self.with_marks(m, plain_body(i, text), cx)).into_any_element())
             }
         };
 
@@ -396,7 +432,7 @@ impl FlintApp {
 
     // ---------- reply composer ----------
 
-    fn set_reply_mode(&mut self, mode: ReplyMode, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_reply_mode(&mut self, mode: ReplyMode, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.thread_mut() else { return };
         t.reply_mode = mode;
         if mode == ReplyMode::Collapsed {
@@ -414,6 +450,7 @@ impl FlintApp {
     }
 
     pub fn dev_set_reply_mode(&mut self, mode: ReplyMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_reply(window, cx);
         self.set_reply_mode(mode, window, cx);
     }
 
@@ -444,34 +481,36 @@ impl FlintApp {
         if t.reply_mode == ReplyMode::Collapsed {
             return;
         }
-        let markdown = t.reply.read(cx).value().to_string();
-        let messages = t.messages.clone();
-        let reply = t.reply.clone();
-        let sent_from = t.thread_ref.clone();
-        let Some((account_id, hdr)) = self.send_reply(&messages, &markdown, cx) else { return };
-        reply.update(cx, |s, cx| s.set_value("", window, cx));
+        if let Some(text) = t.recipients.mistake() {
+            self.show_toast(not_an_address(&text), None, cx);
+            return;
+        }
+        let written = ReplyDraft { text: t.reply.read(cx).value().to_string(), ..t.reply_draft() };
+        // What it answers may have been deleted elsewhere meanwhile
+        let target = t.reply_target.and_then(|id| t.message(id));
+        let Some(target) = target.or_else(|| replying::default_target(&t.messages, |a| self.is_own_address(a))).cloned() else { return };
+        let (recipients, sent_from, messages) = (t.recipients.recipients(), t.thread_ref.clone(), t.messages.clone());
+        let Some((account_id, hdr)) = self.send_reply(&target, &messages, recipients, &written.text, written.quote.get(), cx) else { return };
         if let Some(t) = self.thread_mut() {
-            t.reply_text.clear();
+            t.restore_reply(ReplyDraft::blank(), window, cx);
         }
         self.set_reply_mode(ReplyMode::Collapsed, window, cx);
         let undo: Handler = Rc::new(move |this, window, cx| {
             this.unsend(account_id.clone(), hdr.clone(), cx);
             // The reader may have moved on: never drop this text into another conversation
             if !this.thread().is_some_and(|t| t.thread_ref == sent_from) {
-                this.reply_drafts.insert(sent_from.clone(), markdown.clone());
+                this.reply_drafts.insert(sent_from.clone(), written.clone());
                 return;
             }
             if let Some(t) = this.thread_mut() {
-                let reply = t.reply.clone();
-                reply.update(cx, |s, cx| s.set_value(markdown.clone(), window, cx));
-                t.reply_text = markdown.clone();
+                t.restore_reply(written.clone(), window, cx);
             }
             this.set_reply_mode(ReplyMode::Open, window, cx);
         });
         self.show_toast("Message sent", Some(undo), cx);
     }
 
-    fn render_reply(&mut self, label: String, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_reply(&mut self, label: String, reply_all: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(t) = self.thread() else { return div().into_any_element() };
         let reply = t.reply.clone();
         if t.placeholder != label {
@@ -492,7 +531,9 @@ impl FlintApp {
                     .w_full()
                     .flex()
                     .items_center()
-                    .px(px(18.))
+                    .pl(px(18.))
+                    .pr(px(10.))
+                    .gap(px(12.))
                     .rounded(px(23.))
                     .border_1()
                     .border_color(c(EDGE))
@@ -502,8 +543,8 @@ impl FlintApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(c(PILL_HOVER)))
                     .shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.25), offset: point(px(0.), px(4.)), blur_radius: px(15.), spread_radius: px(0.), inset: false, }])
-                    .on_click(cx.listener(|this, _, window, cx| this.set_reply_mode(ReplyMode::Open, window, cx)))
-                    .child(if text.trim().is_empty() {
+                    .on_click(cx.listener(|this, _, window, cx| this.open_reply(window, cx)))
+                    .child(div().flex_1().min_w_0().child(if text.trim().is_empty() {
                         div().child(label).into_any_element()
                     } else {
                         div()
@@ -513,7 +554,14 @@ impl FlintApp {
                             .child(div().text_color(c(WARN)).child("Draft"))
                             .child(div().min_w_0().truncate().child(format!("— {}", text.replace('\n', " "))))
                             .into_any_element()
-                    })
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .when(reply_all, |d| d.child(self.reply_action("pill-reply-all", "Reply all", ReplyKind::ReplyAll, cx)))
+                            .child(self.reply_action("pill-forward", "Forward", ReplyKind::Forward, cx)),
+                    )
                     .into_any_element()
             }
             ReplyMode::Open => div().mt(px(30.)).child(self.reply_card(false, cx)).into_any_element(),
@@ -548,6 +596,10 @@ impl FlintApp {
         let reply = t.reply.clone();
         let text = t.reply_text.clone();
         let has_text = !text.trim().is_empty();
+        let can_send = has_text && t.recipients.ready();
+        // The first row leaves room for the corner buttons
+        let recipients = self.render_recipients(&t.recipients, 16., 84., cx);
+        let quote = self.render_quote(&t.quote, 16., cx);
         let words = self.show_word_count.then(|| editor::word_count(&text));
         let custom = t.custom_height;
         let slash = slash_active(reply.read(cx));
@@ -574,7 +626,8 @@ impl FlintApp {
                 Some(h) => d.h(h),
                 None => d.min_h(px(110.)).max_h(relative(0.58)),
             })
-            .child(editor_surface(&reply));
+            // Full screen or dragged to a height, the text fills it and scrolls itself
+            .child(if full || custom.is_some() { editor_surface_fill(&reply) } else { editor_surface(&reply) });
 
         div()
             .id("reply-card")
@@ -586,6 +639,7 @@ impl FlintApp {
             .border_color(c(EDGE))
             .bg(c(PANEL))
             .key_context("Compose")
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.press_on_draft(window, cx)))
             // When the wrapped toolbar leaves no room, scroll rather than crush the editor
             .when(full, |d| d.flex_1().min_h_0().overflow_y_scroll().restrict_scroll_to_axis())
             .when(!full, |d| d.shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.25), offset: point(px(0.), px(4.)), blur_radius: px(15.), spread_radius: px(0.), inset: false, }]))
@@ -604,6 +658,7 @@ impl FlintApp {
                         .justify_center()
                         .cursor(CursorStyle::ResizeUpDown)
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            // (The card's own handler keeps the focus)
                             if let Some(t) = this.thread_mut() {
                                 let start_h = t.custom_height.unwrap_or(px(160.));
                                 t.drag = Some((ev.position.y, start_h));
@@ -617,8 +672,8 @@ impl FlintApp {
                 div()
                     .absolute()
                     .right(px(8.))
-                    // Level with the toolbar row
-                    .top(px(8.))
+                    // Level with the To row
+                    .top(px(12.))
                     .flex()
                     .items_center()
                     .gap(px(2.))
@@ -627,15 +682,17 @@ impl FlintApp {
                     })))
                     .child(corner("reply-close", "✕").on_click(cx.listener(|this, _, window, cx| this.set_reply_mode(ReplyMode::Collapsed, window, cx)))),
             )
-            .child(div().flex_none().pl(px(10.)).pr(px(80.)).pt(px(10.)).pb(px(2.)).child(toolbar("reply-tb", &reply)))
+            .child(recipients.pt(px(6.)))
+            .child(div().flex_none().px(px(10.)).pt(px(6.)).pb(px(2.)).child(toolbar("reply-tb", &reply)))
             .child(
                 div()
                     .relative()
                     // At least two lines of text at any zoom
                     .when(full, |d| d.flex_1().min_h(px(69.)).flex().flex_col())
                     .child(editor_box)
-                    .when(slash, |d| d.child(div().absolute().left(px(16.)).top(px(36.)).child(slash_menu("reply-slash", &reply)))),
+                    .when(slash, |d| d.child(slash_menu("reply-slash", &reply))),
             )
+            .children(quote)
             .child(
                 div()
                     .flex()
@@ -647,7 +704,7 @@ impl FlintApp {
                     .px(px(14.))
                     .py(px(10.))
                     .child(
-                        primary_button("reply-send", "Send", has_text, Box::new(cx.listener(|this, _, window, cx| this.reply_send(window, cx))))
+                        primary_button("reply-send", "Send", can_send, Box::new(cx.listener(|this, _, window, cx| this.reply_send(window, cx))))
                             .flex_none()
                     )
                     .child(quiet_button("reply-cancel", "Cancel", true, Box::new(cx.listener(|this, _, window, cx| this.set_reply_mode(ReplyMode::Collapsed, window, cx)))).flex_none())
@@ -669,12 +726,35 @@ impl FlintApp {
         }
     }
 
-    pub fn reply_drag_end(&mut self, cx: &mut Context<Self>) {
+    pub fn reply_drag_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = self.thread_mut() {
             if t.drag.take().is_some() {
+                self.keep_writing(window, cx);
                 cx.notify();
             }
         }
+    }
+
+    /// A press on a draft's card that nothing in it took for itself: the
+    /// keys stay where they were, or go back to the text
+    pub fn press_on_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.default_prevented() {
+            window.prevent_default();
+            self.keep_writing(window, cx);
+        }
+    }
+
+    /// Focus the text of the draft on screen, if nothing in it has the focus
+    pub fn keep_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing(window, cx) {
+            return;
+        }
+        let body = match (&self.composer, self.thread()) {
+            (Some(comp), _) => comp.body.clone(),
+            (None, Some(t)) if t.reply_mode != ReplyMode::Collapsed => t.reply.clone(),
+            _ => return,
+        };
+        body.update(cx, |s, cx| s.focus(window, cx));
     }
 
     pub fn reply_dragging(&self) -> bool {
