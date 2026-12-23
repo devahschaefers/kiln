@@ -23,10 +23,11 @@
 //! | What plays, where, the queue, shuffle, repeat | the cluster, pushed on the dealer |
 //! | Play, pause, resume, next, previous, seek, shuffle, repeat, queue edits | player commands to the active device (or Soloist's, to start) |
 //! | Moving playback between devices | a transfer, only from the device picker |
+//! | Another device's volume | a volume request to that device ([`volume`]) |
 //! | Soloist's volume, its sign-in state, "ready" and its device id | Soloist's local WebSocket and log ([`crate::soloist`]) |
 //!
-//! Nothing here sends a command on its own: every [`Connect::send`] and
-//! [`Connect::transfer`] comes from something the owner did.
+//! Nothing here sends a command on its own: every [`Connect::send`],
+//! [`Connect::transfer`] and [`Connect::set_volume`] comes from something the owner did.
 
 pub mod cluster;
 pub mod command;
@@ -36,6 +37,7 @@ pub mod own;
 pub mod player;
 pub mod queue;
 pub mod view;
+pub mod volume;
 
 use crate::model::Track;
 use cluster::Cluster;
@@ -127,6 +129,7 @@ struct Inner {
     /// The quit's DELETE has gone out
     bye_sent: AtomicBool,
     liked_alias: Mutex<LikedAlias>,
+    volumes: volume::Volumes,
 }
 
 /// Spotify's own name for the account's Liked Songs. Spotify may report
@@ -325,6 +328,7 @@ impl Connect {
             in_flight: AtomicUsize::new(0),
             bye_sent: AtomicBool::new(false),
             liked_alias: Mutex::new(LikedAlias::default()),
+            volumes: volume::Volumes::default(),
         });
         let (regs_tx, regs) = channel::<Reg>();
         *inner.regs.lock().unwrap_or_else(|e| e.into_inner()) = Some(regs_tx);
@@ -345,6 +349,11 @@ impl Connect {
                 }
             })
             .expect("spawn the Connect command thread");
+        let volumes = inner.clone();
+        std::thread::Builder::new()
+            .name("markify-connect-vol".into())
+            .spawn(move || volumes.volumes.run(&volumes.link, &volumes.me, || volumes.timing().timeout, |to, how| volumes.volume_done(to, how)))
+            .expect("spawn the Connect volume thread");
         if inner.resolve.is_some() {
             let (tx, rx) = channel::<Vec<String>>();
             *inner.lookups.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
@@ -430,6 +439,18 @@ impl Connect {
         self.inner.queue(Job::Transfer { to: to.to_string() });
     }
 
+    /// Set the volume (0..=1) of device `to`, one that isn't Markify's own.
+    /// Call it as often as the slider moves (see [`volume`]). False if it
+    /// won't go: Spotify refused that device before, or asked to wait.
+    pub fn set_volume(&self, to: &str, volume: f32) -> bool {
+        self.inner.volumes.want(to, volume::wire(volume))
+    }
+
+    /// How the last volume asked of `device` went
+    pub fn volume_sent(&self, device: &str) -> volume::Sent {
+        self.inner.volumes.sent(device)
+    }
+
     /// The cluster is current: the channel is up and the controller
     /// registered, so what shows is what Spotify says now
     pub fn knows(&self) -> bool {
@@ -452,6 +473,7 @@ impl Connect {
         if self.inner.stop.swap(true, Ordering::SeqCst) {
             return None;
         }
+        self.inner.volumes.stop();
         self.inner.jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.inner.lookups.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.inner.regs.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -515,6 +537,32 @@ impl Inner {
                 });
             }
         }
+    }
+
+    /// A volume request finished. One Spotify refused shows on the slider,
+    /// not as an error.
+    fn volume_done(&self, to: &str, how: volume::Outcome) {
+        const WHAT: &str = "volume";
+        let failed = match how {
+            volume::Outcome::Failed(why) => {
+                self.request_check(false, "a volume request failed");
+                Some(why)
+            }
+            _ => None,
+        };
+        log::debug!("[connect] volume for {to}: {:?}", self.volumes.sent(to));
+        self.update(|s| {
+            match failed {
+                Some(why) => {
+                    s.error = Some(format!("Couldn't change the volume ({why})"));
+                    s.refused = Some(WHAT);
+                }
+                // A play that failed still says so
+                None if s.refused == Some(WHAT) => (s.error, s.refused) = (None, None),
+                None => {}
+            }
+            true
+        });
     }
 
     /// Change the snapshot; tell everyone if `f` says it changed

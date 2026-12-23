@@ -281,15 +281,17 @@ impl MarkifyApp {
             out.push(cmd("icons/list-start.svg", "Play selected songs next", Some("⌥↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Next, cx))));
             out.push(cmd("icons/list-end.svg", "Add selected songs to queue", Some("⇧↩"), Rc::new(|this, _, cx| this.place_selection(Placement::Last, cx))));
         }
-        let muted = self.now.volume <= 0.001;
-        out.push(cmd(
-            if muted { "icons/volume-2.svg" } else { "icons/volume-x.svg" },
-            if muted { "Unmute" } else { "Mute" },
-            None,
-            Rc::new(|this, _, _| this.toggle_mute()),
-        ));
-        out.push(cmd("icons/volume-2.svg", "Volume up", Some("⌘↑"), Rc::new(|this, _, _| this.nudge_volume(0.1))));
-        out.push(cmd("icons/volume-1.svg", "Volume down", Some("⌘↓"), Rc::new(|this, _, _| this.nudge_volume(-0.1))));
+        if !self.now.volume_fixed {
+            let muted = self.now.volume <= 0.001;
+            out.push(cmd(
+                if muted { "icons/volume-2.svg" } else { "icons/volume-x.svg" },
+                if muted { "Unmute" } else { "Mute" },
+                None,
+                Rc::new(|this, _, _| this.toggle_mute()),
+            ));
+            out.push(cmd("icons/volume-2.svg", "Volume up", Some("⌘↑"), Rc::new(|this, _, _| this.nudge_volume(0.1))));
+            out.push(cmd("icons/volume-1.svg", "Volume down", Some("⌘↓"), Rc::new(|this, _, _| this.nudge_volume(-0.1))));
+        }
         if matches!(self.playback, crate::session::Playback::NeedsSetup { .. }) {
             out.push(cmd("icons/info.svg", "Set up playback", None, Rc::new(|this, _, cx| this.navigate(Route::Setup, cx))));
         }

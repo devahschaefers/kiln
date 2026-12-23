@@ -36,12 +36,13 @@
 //!   click at, that point of the window in points (a link's hover, a click
 //!   on it), through the real mouse dispatch.
 //! - `MARKIFY_SIZE=<w>x<h>` sizes the window (default 1440×900).
-//! - `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here|offline|episode`
+//! - `MARKIFY_REMOTE_FIXTURE=playing|paused|none|here|offline|episode|fixed`
 //!   (fixture runs): the Spotify Connect player over a pretend Spotify: a
 //!   song on another device ("Playing on Pixel 9"), Markify's own with a
 //!   queued song and autoplay (`here`), nothing anywhere, the phone's song
-//!   with the network gone (`offline`), or a podcast episode on the phone
-//!   (see `elsewhere.rs`).
+//!   with the network gone (`offline`), a podcast episode on the phone, or a
+//!   phone whose volume can't be changed (`fixed`; see `elsewhere.rs`).
+//! - `volume:<percent>` (step) sets the volume as the slider would.
 //! - `MARKIFY_HOUR=<0..23>` fixes Home's greeting (for stable screenshots).
 //! - Whenever `MARKIFY_SHOT` or `MARKIFY_OPEN` is set, a focused field's
 //!   caret shows even in a window that isn't active (as on a bare X server)
@@ -354,6 +355,7 @@ impl DevApp for MarkifyApp {
                 cx.notify();
             }
             "fail-writes" => markify_core::fixture::FAIL_WRITES.store(true, std::sync::atomic::Ordering::Relaxed),
+            "volume" => self.set_volume(n as f32 / 100.),
             "shuffle" => self.send(Command::Shuffle(true)),
             "queue" => {
                 self.queue_open = true;

@@ -213,8 +213,9 @@ pub struct MarkifyApp {
     /// Where the keyboard's row or card was last drawn (a menu opened from
     /// the keyboard appears there)
     pub key_anchor: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
-    /// The volume before muting, for unmuting to
-    pub unmute_to: Option<f32>,
+    /// The volume before muting, for unmuting to, and the device it was
+    /// muted on (None: Markify's own speaker)
+    pub unmute_to: Option<(Option<String>, f32)>,
     /// The volume last set by hand for Markify's own speaker (kept at quit)
     pub speaker_volume: Option<f32>,
     /// When queueing last started playback from nothing (until the player

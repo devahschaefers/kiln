@@ -2,7 +2,7 @@
 //! runs use [`super::fake::FakeSpotify`] and never talk to Spotify.
 //!
 //! [`LiveLink`] is the real one: librespot-core's dealer for pushes and
-//! Markify's spclient for the three writes (register, command, transfer).
+//! Markify's spclient for the writes (register, command, transfer, volume).
 
 use crate::session::Session;
 use anyhow::{anyhow, Result};
@@ -50,6 +50,8 @@ pub trait Link: Send + Sync + 'static {
     fn command(&self, from: &str, to: &str, body: &Value) -> Result<()>;
     /// `POST /connect-state/v1/connect/transfer/from/{from}/to/{to}`
     fn transfer(&self, from: &str, to: &str, body: &Value) -> Result<()>;
+    /// `PUT /connect-state/v1/connect/volume/from/{from}/to/{to}`, 0..=65535
+    fn set_volume(&self, from: &str, to: &str, volume: u16) -> Result<()>;
     /// `DELETE /connect-state/v1/devices/{device_id}`
     fn unregister(&self, device_id: &str) -> Result<()>;
     /// The signed-in account's username, for contexts spelled with it
@@ -311,10 +313,23 @@ impl Link for LiveLink {
             .map(drop)
     }
 
+    fn set_volume(&self, from: &str, to: &str, volume: u16) -> Result<()> {
+        let (path, body) = volume_request(from, to, volume);
+        expect_ok(self.spclient()?.connect_state(http::Method::PUT, &path, json_headers(), body.to_string().into_bytes())?, &path)
+            .map(drop)
+    }
+
     fn unregister(&self, device_id: &str) -> Result<()> {
         let path = format!("/connect-state/v1/devices/{device_id}");
         expect_ok(self.spclient()?.connect_state(http::Method::DELETE, &path, http::HeaderMap::new(), Vec::new())?, &path).map(drop)
     }
+}
+
+/// Another device's volume, as the path and JSON body of a PUT: the shape
+/// Spotify's web player is understood to send. Not yet tried against
+/// Spotify by Markify (see ISSUES.md).
+pub fn volume_request(from: &str, to: &str, volume: u16) -> (String, Value) {
+    (format!("/connect-state/v1/connect/volume/from/{from}/to/{to}"), serde_json::json!({ "volume": volume }))
 }
 
 fn json_headers() -> http::HeaderMap {
@@ -370,6 +385,13 @@ mod tests {
         let id = observer_id();
         assert!(id.starts_with("hobs_") && id.len() == 40);
         assert_eq!(id, observer_id(), "stable");
+    }
+
+    #[test]
+    fn a_volume_request_names_both_devices() {
+        let (path, body) = volume_request("hobs_me", "phone", 32_768);
+        assert_eq!(path, "/connect-state/v1/connect/volume/from/hobs_me/to/phone");
+        assert_eq!(body.to_string(), r#"{"volume":32768}"#);
     }
 
     #[test]

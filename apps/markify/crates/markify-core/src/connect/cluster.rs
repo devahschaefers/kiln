@@ -53,6 +53,8 @@ pub struct Device {
     pub can_play: bool,
     /// Takes `set_options` (shuffle and repeat in one command)
     pub set_options: bool,
+    /// It says its volume can't be changed (`disable_volume`)
+    pub fixed_volume: bool,
 }
 
 /// Who put a track in "next"
@@ -247,6 +249,7 @@ impl Cluster {
                     hidden: caps.is_some_and(|c| c.hidden),
                     can_play: caps.is_none_or(|c| c.can_be_player) && d.can_play,
                     set_options: caps.is_some_and(|c| c.supports_set_options_command),
+                    fixed_volume: caps.is_some_and(|c| c.disable_volume),
                 }
             })
             .collect();

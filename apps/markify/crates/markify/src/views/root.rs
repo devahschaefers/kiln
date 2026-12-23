@@ -99,6 +99,8 @@ pub fn frame_layout(w: f32, h: f32, zoom: f32, queue_open: bool) -> FrameLayout 
 const BAR_SIDE_MIN: f32 = BAR_ART + 14. + 150.;
 const BAR_CENTER: f32 = 520.;
 const BAR_CENTER_MIN: f32 = 280.;
+/// The greyed volume slider's tooltip
+const FIXED_VOLUME: &str = "Volume can't be changed here";
 
 /// How wide the bar's middle (the transport over the seek line) is, in a
 /// bar `bar_w` points wide at its zoom (its padding and gaps taken off)
@@ -1083,7 +1085,8 @@ impl MarkifyApp {
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.devices_menu(ev.position, cx))),
                 )
             })
-            // Another device's volume isn't Markify's: shown, not moved
+            // The playing device's volume; shown, not moved, when that
+            // device doesn't take it
             .child({
                 let icon = if now.volume <= 0.001 {
                     "icons/volume-x.svg"
@@ -1092,8 +1095,8 @@ impl MarkifyApp {
                 } else {
                     "icons/volume-2.svg"
                 };
-                if elsewhere.is_some() {
-                    inert_button("bar-mute", icon, 32.).opacity(0.35)
+                if now.volume_fixed {
+                    inert_button("bar-mute", icon, 32.).opacity(0.35).tooltip(tip(FIXED_VOLUME))
                 } else {
                     transport_button("bar-mute", icon, 32., false).on_click(cx.listener(|this, _, _, _| this.toggle_mute()))
                 }
@@ -1107,14 +1110,15 @@ impl MarkifyApp {
                     .h(px(14.))
                     .flex()
                     .items_center()
-                    .when(elsewhere.is_none(), |d| d.cursor_pointer())
-                    .when(elsewhere.is_some(), |d| d.opacity(0.35))
+                    .when(!now.volume_fixed, |d| d.cursor_pointer())
+                    .when(now.volume_fixed, |d| d.opacity(0.35))
+                    .when(now.volume_fixed, |d| d.tooltip(tip(FIXED_VOLUME)))
                     .child(match self.sliding {
                         Some((Slider::Volume, f)) => slider_line(f, 4., "bar-volume", true, true),
                         _ => quiet_seek_line(now.volume, 4., "bar-volume"),
                     })
                     .child(bounds_probe(self.volume_bounds.clone()))
-                    .when(elsewhere.is_none(), |d| {
+                    .when(!now.volume_fixed, |d| {
                         d.on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, ev: &MouseDownEvent, _, cx| this.slide_to(Slider::Volume, ev.position.x, cx)),
