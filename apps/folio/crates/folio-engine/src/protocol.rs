@@ -6,6 +6,7 @@
 //! (see [`crate::shm`]) and says which one in [`FromWorker::Rendered`].
 
 use crate::markup::{AnnotKey, Lifted, PageMarks, PathCmd, Rgba, SaveError, Saved, Stamp, Sub, Theirs, VPath};
+use crate::secret::Password;
 use crate::text::{from_grid, to_grid, PageText, TChar, TLine};
 use std::io::{self, Read, Write};
 
@@ -57,8 +58,9 @@ impl RenderSpec {
 /// App to worker
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToWorker {
-    /// Open `path` as `doc` (a worker keeps every document it has open until `Close`)
-    Open { doc: DocId, path: std::path::PathBuf },
+    /// Open `path` as `doc` (a worker keeps every document it has open until `Close`), with the
+    /// password the reader gave, if it asked for one
+    Open { doc: DocId, path: std::path::PathBuf, password: Option<Password> },
     Close { doc: DocId },
     /// Report the sizes of pages `start..end`, in chunks
     Sizes { doc: DocId, start: u32, end: u32 },
@@ -89,8 +91,8 @@ pub enum ToWorker {
     Lift { doc: DocId, page: u32 },
     /// Open `src` afresh, put `pages`' stamps in place of the Folio edits there (and take off
     /// the other apps' annotations they drop), and write the result to `out` (a new file), then
-    /// read it back to check it
-    Save { id: u64, src: std::path::PathBuf, out: std::path::PathBuf, pages: Vec<(u32, PageMarks)> },
+    /// read it back to check it. `password` opens `src`, and must be needed to open `out`.
+    Save { id: u64, src: std::path::PathBuf, out: std::path::PathBuf, password: Option<Password>, pages: Vec<(u32, PageMarks)> },
 }
 
 /// A place in the document: a page, and how far down it (a fraction of its height from the
@@ -234,6 +236,12 @@ impl Enc {
         self.0.extend_from_slice(b);
         self
     }
+    fn password(&mut self, p: &Option<Password>) -> &mut Self {
+        match p {
+            None => self.u8(0),
+            Some(p) => self.u8(1).str(p.expose()),
+        }
+    }
     fn dest(&mut self, d: &Option<Dest>) -> &mut Self {
         match d {
             None => self.u8(0),
@@ -264,6 +272,10 @@ impl Enc {
         for &o in &t.offs {
             self.varint(o.wrapping_sub(prev));
             prev = o;
+        }
+        // There's always one more offset than characters: a page that couldn't be read has neither
+        if t.offs.is_empty() {
+            self.varint(0);
         }
         self.str(&t.text)
     }
@@ -406,6 +418,16 @@ impl<'a> Dec<'a> {
         let n = self.u32()? as usize;
         self.take(n)
     }
+    fn password(&mut self) -> io::Result<Option<Password>> {
+        match self.u8()? {
+            0 => Ok(None),
+            1 => {
+                let s = self.str()?;
+                Password::new(s).map(Some).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad password"))
+            }
+            t => Err(bad_tag(t)),
+        }
+    }
     fn dest(&mut self) -> io::Result<Option<Dest>> {
         Ok(match self.u8()? {
             0 => None,
@@ -414,7 +436,6 @@ impl<'a> Dec<'a> {
             t => return Err(bad_tag(t)),
         })
     }
-    /// A count of items each at least `min` bytes long, checked against what's left
     fn varint(&mut self) -> io::Result<u32> {
         let mut v = 0u32;
         for shift in (0..35).step_by(7) {
@@ -426,6 +447,7 @@ impl<'a> Dec<'a> {
         }
         Err(io::Error::new(io::ErrorKind::InvalidData, "bad varint"))
     }
+    /// A count of items each at least `min` bytes long, checked against what's left
     fn count(&mut self, min: usize) -> io::Result<usize> {
         let n = self.u32()? as usize;
         if n.saturating_mul(min) > self.buf.len() {
@@ -618,7 +640,7 @@ impl Message for ToWorker {
     fn encode_body(&self) -> Vec<u8> {
         let mut e = Enc::default();
         match self {
-            ToWorker::Open { doc, path } => e.u8(1).u32(*doc).bytes(path.as_os_str().as_encoded_bytes()),
+            ToWorker::Open { doc, path, password } => e.u8(1).u32(*doc).bytes(path.as_os_str().as_encoded_bytes()).password(password),
             ToWorker::Close { doc } => e.u8(2).u32(*doc),
             ToWorker::Sizes { doc, start, end } => e.u8(3).u32(*doc).u32(*start).u32(*end),
             ToWorker::Render { id, doc, spec } => e.u8(4).u64(*id).u32(*doc).spec(spec),
@@ -640,8 +662,8 @@ impl Message for ToWorker {
                 }
             }
             ToWorker::Lift { doc, page } => e.u8(14).u32(*doc).u32(*page),
-            ToWorker::Save { id, src, out, pages } => {
-                e.u8(15).u64(*id).bytes(src.as_os_str().as_encoded_bytes()).bytes(out.as_os_str().as_encoded_bytes());
+            ToWorker::Save { id, src, out, password, pages } => {
+                e.u8(15).u64(*id).bytes(src.as_os_str().as_encoded_bytes()).bytes(out.as_os_str().as_encoded_bytes()).password(password);
                 e.u32(pages.len() as u32);
                 for (p, m) in pages {
                     e.u32(*p).marks(m);
@@ -655,7 +677,7 @@ impl Message for ToWorker {
     fn decode_body(body: &[u8]) -> io::Result<Self> {
         let mut d = Dec { buf: body };
         let m = match d.u8()? {
-            1 => ToWorker::Open { doc: d.u32()?, path: path_of(d.bytes()?) },
+            1 => ToWorker::Open { doc: d.u32()?, path: path_of(d.bytes()?), password: d.password()? },
             2 => ToWorker::Close { doc: d.u32()? },
             3 => ToWorker::Sizes { doc: d.u32()?, start: d.u32()?, end: d.u32()? },
             4 => ToWorker::Render { id: d.u64()?, doc: d.u32()?, spec: d.spec()? },
@@ -688,12 +710,13 @@ impl Message for ToWorker {
                 let id = d.u64()?;
                 let src = path_of(d.bytes()?);
                 let out = path_of(d.bytes()?);
+                let password = d.password()?;
                 let n = d.count(8)?;
                 let mut pages = Vec::with_capacity(n);
                 for _ in 0..n {
                     pages.push((d.u32()?, d.marks()?));
                 }
-                ToWorker::Save { id, src, out, pages }
+                ToWorker::Save { id, src, out, password, pages }
             }
             t => return Err(bad_tag(t)),
         };
@@ -894,9 +917,9 @@ mod tests {
 
     fn all_to() -> Vec<ToWorker> {
         vec![
-            ToWorker::Open { doc: 7, path: "/tmp/ünïcode path/a.pdf".into() },
+            ToWorker::Open { doc: 7, path: "/tmp/ünïcode path/a.pdf".into(), password: None },
             // Not UTF-8: Unix file names are bytes
-            ToWorker::Open { doc: 8, path: path_of(b"/tmp/caf\xe9.pdf") },
+            ToWorker::Open { doc: 8, path: path_of(b"/tmp/caf\xe9.pdf"), password: Password::new("pässword ✓") },
             ToWorker::Close { doc: 7 },
             ToWorker::Sizes { doc: 1, start: 1, end: 5364 },
             ToWorker::Render { id: u64::MAX - 1, doc: 2, spec: spec(Region::Full) },
@@ -920,7 +943,7 @@ mod tests {
                 }),
             },
             ToWorker::Lift { doc: 3, page: 12 },
-            ToWorker::Save { id: 77, src: "/tmp/a b.pdf".into(), out: path_of(b"/tmp/.caf\xe9.save"), pages: vec![(0, PageMarks::default()), (5, PageMarks { stamps: vec![sample_stamp()], drop: vec![] })] },
+            ToWorker::Save { id: 77, src: "/tmp/a b.pdf".into(), out: path_of(b"/tmp/.caf\xe9.save"), password: Password::new("open sesame"), pages: vec![(0, PageMarks::default()), (5, PageMarks { stamps: vec![sample_stamp()], drop: vec![] })] },
         ]
     }
 
@@ -1040,6 +1063,15 @@ mod tests {
     }
 
     #[test]
+    fn the_text_of_a_page_that_couldnt_be_read_is_empty_not_a_broken_message() {
+        let bytes = FromWorker::Text { doc: 2, page: 6, text: Box::default() }.encode();
+        match FromWorker::read_from(&mut bytes.as_slice()).unwrap() {
+            Some(FromWorker::Text { doc: 2, page: 6, text }) => assert!(text.chars.is_empty() && text.text.is_empty()),
+            m => panic!("{m:?}"),
+        }
+    }
+
+    #[test]
     fn a_stream_of_frames_split_anywhere_comes_back_whole_and_in_order() {
         let msgs = all_from();
         let stream: Vec<u8> = msgs.iter().flat_map(|m| m.encode()).collect();
@@ -1059,7 +1091,7 @@ mod tests {
     #[test]
     fn a_clean_end_of_stream_is_none_and_a_cut_frame_is_an_error() {
         assert_eq!(ToWorker::read_from(&mut [].as_slice()).unwrap(), None);
-        let bytes = ToWorker::Open { doc: 1, path: "/a.pdf".into() }.encode();
+        let bytes = ToWorker::Open { doc: 1, path: "/a.pdf".into(), password: None }.encode();
         assert!(ToWorker::read_from(&mut &bytes[..bytes.len() - 2]).is_err());
     }
 

@@ -27,7 +27,7 @@ pub struct History {
     pub query: String,
     pub hits: Vec<ChatHit>,
     /// The search last sent: only its answer is shown
-    asked: u64,
+    pub(crate) asked: u64,
     /// Some answer has come (before it, the list shows nothing rather than "no chats")
     pub answered: bool,
     /// The row ↑ and ↓ light, and Return opens
@@ -49,13 +49,13 @@ fn new_chat_id() -> ChatId {
 impl FolioApp {
     /// Keep turn `i` (its answer finished, stopped or failed part way): an empty one isn't
     pub(crate) fn keep_turn(&mut self, i: usize) {
-        let Some(v) = self.viewer.as_ref() else { return };
+        let Some(v) = self.doc.viewer.as_ref() else { return };
         let (title, path) = (v.title.to_string(), v.path.clone());
         let model = match self.ai_provider() {
             Some(crate::signin::Provider::Plan) => self.ai.chatgpt.model.clone(),
             _ => self.ai.model.clone(),
         };
-        let p = &mut self.ai.panel;
+        let p = &mut self.doc.ask;
         let Some(t) = p.turns.get_mut(i) else { return };
         if t.turn.answer.trim().is_empty() {
             return;
@@ -67,42 +67,42 @@ impl FolioApp {
         });
         let turn = ChatTurn { turn: t.turn.clone(), stopped: t.state != State::Done, model };
         let chat = *p.chat.get_or_insert_with(new_chat_id);
-        self.store.send(Cmd::ChatTurn { chat, doc: self.doc_key, open_id: self.open_id, title, path, n, turn });
+        self.store.send(Cmd::ChatTurn { chat, doc: self.doc.doc_key, open_id: self.doc.open_id, title, path, n, turn });
     }
 
     pub fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ai.panel.history.is_none() {
+        if self.doc.ask.history.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
             let sub = cx.subscribe_in(&input, window, |this: &mut FolioApp, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => this.history_changed(cx),
                 InputEvent::PressEnter { .. } => {
-                    let lit = this.ai.panel.history.as_ref().map_or(0, |h| h.lit);
+                    let lit = this.doc.ask.history.as_ref().map_or(0, |h| h.lit);
                     this.open_chat(lit, window, cx);
                 }
                 _ => {}
             });
-            self.ai.panel.history = Some(History { input, _sub: sub, query: String::new(), hits: Vec::new(), asked: 0, answered: false, lit: 0, scroll: ScrollHandle::new() });
+            self.doc.ask.history = Some(History { input, _sub: sub, query: String::new(), hits: Vec::new(), asked: 0, answered: false, lit: 0, scroll: ScrollHandle::new() });
             self.search_chats(cx);
         }
-        if !self.ai.panel.open || self.ai.panel.squeezed {
+        if !self.doc.ask.open || self.doc.ask.squeezed {
             self.open_ask(window, cx);
         }
-        if let Some(h) = &self.ai.panel.history {
+        if let Some(h) = &self.doc.ask.history {
             h.input.update(cx, |s, cx| s.focus(window, cx));
         }
         cx.notify();
     }
 
     pub fn close_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ai.panel.history = None;
-        if let Some((i, _)) = &self.ai.panel.input {
+        self.doc.ask.history = None;
+        if let Some((i, _)) = &self.doc.ask.input {
             i.update(cx, |s, cx| s.focus(window, cx));
         }
         cx.notify();
     }
 
     pub(crate) fn history_changed(&mut self, cx: &mut Context<Self>) {
-        let Some(h) = self.ai.panel.history.as_mut() else { return };
+        let Some(h) = self.doc.ask.history.as_mut() else { return };
         let q = h.input.read(cx).value().trim().to_string();
         if q != h.query {
             h.query = q;
@@ -112,7 +112,7 @@ impl FolioApp {
 
     /// Look for the field's words (all the chats, for none)
     fn search_chats(&mut self, cx: &mut Context<Self>) {
-        let Some(h) = self.ai.panel.history.as_mut() else { return };
+        let Some(h) = self.doc.ask.history.as_mut() else { return };
         h.asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
         self.store.send(Cmd::Chats { id: h.asked, query: h.query.clone(), limit: LIST });
         cx.notify();
@@ -120,7 +120,7 @@ impl FolioApp {
 
     /// The store's answer to a search
     pub(crate) fn on_chats(&mut self, id: u64, hits: Vec<ChatHit>, cx: &mut Context<Self>) {
-        let Some(h) = self.ai.panel.history.as_mut().filter(|h| h.asked == id) else { return };
+        let Some(h) = self.doc.ask.history.as_mut().filter(|h| h.asked == id) else { return };
         h.hits = hits;
         h.answered = true;
         h.lit = 0;
@@ -130,7 +130,7 @@ impl FolioApp {
 
     /// ↑ or ↓ in the field
     fn light_chat(&mut self, down: bool, cx: &mut Context<Self>) {
-        let Some(h) = self.ai.panel.history.as_mut() else { return };
+        let Some(h) = self.doc.ask.history.as_mut() else { return };
         if h.hits.is_empty() {
             return;
         }
@@ -141,37 +141,42 @@ impl FolioApp {
 
     /// Open the `i`th chat listed: in the panel, after its document if that isn't the one open
     pub fn open_chat(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(hit) = self.ai.panel.history.as_ref().and_then(|h| h.hits.get(i)).cloned() else { return };
-        if self.ai.panel.chat == Some(hit.id) {
+        let Some(hit) = self.doc.ask.history.as_ref().and_then(|h| h.hits.get(i)).cloned() else { return };
+        if self.doc.ask.chat == Some(hit.id) {
             return self.close_history(window, cx);
         }
-        let here = self.viewer.as_ref().is_some_and(|v| hit.doc.is_some_and(|d| self.doc_key == Some(d)) || v.path == hit.path);
+        let here = self.doc.viewer.as_ref().is_some_and(|v| hit.doc.is_some_and(|d| self.doc.doc_key == Some(d)) || v.path == hit.path);
         if !here {
             if !hit.path.exists() {
                 self.tell(format!("\u{201c}{}\u{201d} isn\u{2019}t at {} any more, so its chat can\u{2019}t be opened.", hit.title, hit.path.display()), cx);
                 return;
             }
-            self.open_path(hit.path.clone(), Instant::now(), window, cx);
+            // (The list was over this document's chat, which stays)
+            self.doc.ask.history = None;
+            self.open_path(hit.path.clone(), Instant::now(), cx);
+            if self.doc.ask.chat == Some(hit.id) {
+                return self.open_ask(window, cx);
+            }
         }
         self.ask_clear(cx);
-        self.ai.panel.pending = None;
-        self.ai.panel.history = None;
-        self.ai.panel.loading = Some(hit.id);
+        self.doc.ask.pending = None;
+        self.doc.ask.history = None;
+        self.doc.ask.loading = Some(hit.id);
         self.store.send(Cmd::Chat { chat: hit.id });
         self.open_ask(window, cx);
     }
 
     /// A chat read back from the store
     pub(crate) fn on_chat(&mut self, id: ChatId, chat: Option<Chat>, cx: &mut Context<Self>) {
-        if self.ai.panel.loading != Some(id) {
+        if self.doc.ask.loading != Some(id) {
             return;
         }
-        self.ai.panel.loading = None;
+        self.doc.ask.loading = None;
         let Some(chat) = chat else {
             self.tell("That chat is gone.", cx);
             return;
         };
-        let p = &mut self.ai.panel;
+        let p = &mut self.doc.ask;
         p.chat = Some(chat.id);
         p.next_n = chat.next;
         p.follow = true;
@@ -181,7 +186,7 @@ impl FolioApp {
 
     /// The list as a JSON line (dev steps)
     pub fn chats_state_line(&self) -> String {
-        let p = &self.ai.panel;
+        let p = &self.doc.ask;
         let hits: Vec<String> = p
             .history
             .iter()
@@ -211,8 +216,8 @@ impl FolioApp {
 
     /// The list of chats, in place of the thread and the field
     pub(crate) fn history_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(h) = self.ai.panel.history.as_ref() else { return div().into_any_element() };
-        let current = self.ai.panel.chat;
+        let Some(h) = self.doc.ask.history.as_ref() else { return div().into_any_element() };
+        let current = self.doc.ask.chat;
         let field = div()
             .flex_none()
             .px(zpx(12.))

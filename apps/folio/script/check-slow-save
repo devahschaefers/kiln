@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# A save that takes seconds (FOLIO_SAVE_FAULT=slow:<ms> holds it up, `savestop` for as long as the
+# steps after it need), and what goes on meanwhile:
+#   1. pages turned, zoomed, searched and shown in the thumbnails while it's written, in an
+#      ordinary and a protected file, with several render workers and with one: all of it works,
+#      no worker is taken to be stuck, and the save is good;
+#   2. the title says "Saving…", also while quitting waits for it; a quick save doesn't;
+#   3. a Save As answered during a save waits its turn, and leaves nothing behind;
+#   4. its worker killed, or hung: it's told, the file is as it was, nothing is left beside it,
+#      and the next save works;
+#   5. Folio moved, or replaced by another program, while it's open: it goes on saving, two tabs
+#      at once too, and after the worker kept for saves has died; what's at its path is never run.
+#      The same when a new worker starts but can't get ready (its library is gone);
+#   6. then a render worker writes the save: the others go on showing pages, and if it hangs it's
+#      stopped and told.
+#
+#   FOLIO_BIN=… script/check-slow-save [save|app]     1 to 4, or 5 and 6; both without
+source "$(dirname "$0")/common.sh"
+PART=${1:-all}
+build
+display
+D=$WORK/docs
+PW=Zq7walnutHarbour
+python3 -I "$APP_DIR/crates/folio-engine/tests/fixtures/make-protected.py" "$D" 12 "$PW"
+for f in plain quit queue kill hang quick; do cp "$CORPUS/spec.pdf" "$D/$f.pdf"; done
+cp "$D/aes-256.pdf" "$D/sealed.pdf"
+cp "$D/aes-256.pdf" "$D/one.pdf"
+declare -A PID
+# start <name> <steps> [ENV…]
+start() {
+    local name=$1 steps=$2; shift 2
+    say "run $name"
+    FOLIO_STORE=$WORK/$name.sqlite run_folio "$WORK/$name.log" FOLIO_INSTANCE_DIR="$WORK/i-$name" FOLIO_BENCH_OUT="$WORK/$name.jsonl" "$@" FOLIO_OPEN="open:$D/$name.pdf,$steps" -- "$D/$name.pdf"
+    PID[$name]=$APP_PID
+}
+finish() {
+    local name
+    for name in "$@"; do
+        timeout 60 tail --pid="${PID[$name]}" -f /dev/null || say "$name didn't end"
+    done
+}
+ON="sharp,markup,liftwait,textbox:1:0.2:0.6:Mine"
+if [[ $PART != app ]]; then
+# (The jumps cancel what the page before was still being drawn for. 1.9 s is past the 1.5 s a
+# worker gets to answer that.)
+BUSY="save,wait:200,savestop,edits,jump:8,wait:60,jump:3,wait:60,jump:11,wait:60,jump:6,wait:1900,panel:thumbs!,sharp,zoom:170,sharp,find:the,findwait,sharp,where,edits,savego,savewait:60,wait:300,edits,quit"
+start plain "$ON,$BUSY" FOLIO_SAVE_FAULT=slow:3000
+start sealed "wait:500,password:$PW,$ON,$BUSY" FOLIO_SAVE_FAULT=slow:3000
+start one "wait:500,password:$PW,$ON,$BUSY" FOLIO_SAVE_FAULT=slow:3000 FOLIO_WORKERS=1
+finish plain sealed one
+start quit "$ON,save,wait:200,quitask,wait:900,edits,wait:20000,quit" FOLIO_SAVE_FAULT=slow:3000
+start queue "$ON,save,wait:200,saveas:$D/second.pdf,saveas:$D/third.pdf,edits,wait:700,edits,savewait:60,wait:300,edits,quit" FOLIO_SAVE_FAULT=slow:1500
+start quick "$ON,save,savewait,wait:300,edits,quit"
+finish quit queue quick
+cp "$D/kill.pdf" "$D/kill-was.pdf"
+start kill "$ON,save,wait:900,savekill,savewait,wait:300,edits,textbox:1:0.2:0.7:More,save,savewait,wait:300,edits,quit" FOLIO_SAVE_FAULT=slow:2500
+start hang "$ON,save,wait:200,savestop,wait:1000,edits,savewait,wait:300,edits,quit" FOLIO_SAVE_FAULT=slow:3000 FOLIO_SAVE_LIMIT_MS=3000
+finish kill hang
+fi
+
+if [[ $PART != save ]]; then
+# Each of these runs a Folio of its own (a link to one copy), and does its thing to it once the
+# worker kept for saves is there
+cp "$BIN" "$WORK/program"
+LIB=${FOLIO_PDFIUM:-$APP_DIR/vendor/pdfium/lib/libpdfium.so}
+# with <how> <name> <steps> [ENV…]
+with() {
+    local how=$1 name=$2 steps=$3 it=$WORK/its-$2 BIN; shift 3
+    mkdir "$it"
+    ln "$WORK/program" "$it/folio"
+    cp "$LIB" "$it/libpdfium.so"
+    cp "$CORPUS/spec.pdf" "$D/$name.pdf"
+    BIN=$it/folio
+    start "$name" "${steps//GO/waitfor:$it/go}" FOLIO_PDFIUM="$it/libpdfium.so" "$@"
+    (
+        for _ in $(seq 600); do grep -q "saver 0 is ready" "$WORK/$name.log" 2>/dev/null && break; sleep 0.05; done
+        case $how in
+            moved) mv "$it/folio" "$it/elsewhere" ;;
+            replaced) mv "$it/folio" "$it/elsewhere"; printf '#!/bin/sh
+touch %s/ran
+' "$it" >"$it/folio"; chmod +x "$it/folio" ;;
+            nolib) rm "$it/libpdfium.so" ;;
+        esac
+        touch "$it/go"
+    ) &
+}
+SAVED="save,savewait,wait:300,edits"
+THRICE="$ON,GO,$SAVED,textbox:1:0.2:0.7:Two,$SAVED,savekill,wait:300,textbox:1:0.2:0.8:Three,$SAVED,quit"
+with moved moved "$THRICE"
+with replaced replaced "$THRICE"
+with nolib nolib "$THRICE"
+finish moved replaced nolib
+# (The second waits for the first: 4 s each, but only 7 s for one)
+for f in moved replaced not; do cp "$CORPUS/spec.pdf" "$D/other-$f.pdf"; done
+TWO="$ON,open:$D/other-HOW.pdf,$ON,GO,save,tab:1,save,wait:2000,edits,savewait:30,wait:300,edits,tab:2,savewait:30,wait:300,edits,quit"
+with moved two-moved "${TWO/HOW/moved}" FOLIO_SAVE_FAULT=slow:4000 FOLIO_SAVE_LIMIT_MS=7000
+with replaced two-replaced "${TWO/HOW/replaced}" FOLIO_SAVE_FAULT=slow:4000 FOLIO_SAVE_LIMIT_MS=7000
+with not two-not "${TWO/HOW/not}" FOLIO_SAVE_FAULT=slow:4000 FOLIO_SAVE_LIMIT_MS=7000
+finish two-moved two-replaced two-not
+with moved last "$ON,GO,savekill,wait:300,save,wait:300,savestop,jump:8,sharp,zoom:140,sharp,edits,savewait:30,wait:300,edits,$SAVED,jump:3,sharp,edits,quit" FOLIO_SAVE_FAULT=slow:1500 FOLIO_SAVE_LIMIT_MS=9000
+finish last
+fi
+
+python3 -I - "$WORK" "$D" "$PW" "$CORPUS/spec.pdf" "$PART" <<'PY'
+import json, pathlib, subprocess, sys
+w, d, pw, orig = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3], pathlib.Path(sys.argv[4]).read_bytes()
+def get(run, kind, n=0):
+    p = w / f"{run}.jsonl"
+    m = [j for j in map(json.loads, open(p)) if j["kind"] == kind] if p.exists() else []
+    return m[n] if -len(m) <= n < len(m) else {}
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+brief = lambda e: {k: e.get(k) for k in ("saving", "dirty", "title", "respawns", "sharp", "message")}
+def reads(name, *a):
+    r = subprocess.run(["pdftotext", *a, str(d / f"{name}.pdf"), "-"], capture_output=True, text=True)
+    return r.returncode == 0 and len(r.stdout) > 100
+log = lambda run: (w / f"{run}.log").read_text(errors="replace")
+whole = lambda name, n: (d / f"{name}.pdf").read_bytes().startswith(orig) and (d / f"{name}.pdf").read_bytes().count(b"/FolioEdit") >= n
+if sys.argv[5] != "app":
+    for run in ("plain", "sealed", "one"):
+        a, b, c = (get(run, "edits", i) for i in range(3))
+        f, at = get(run, "find", -1), get(run, "where")
+        check(b.get("saving") and b.get("sharp") and b.get("respawns") == 0, f"{run}: pages turned and zoomed are sharp while it's still saving, no worker restarted ({brief(b)})")
+        check(at.get("page") and at["page"] != 1 and round(at.get("zoom_pct", 0)) == 170 and f.get("done", 1) and f.get("matches", 0) > 0, f"{run}: find works meanwhile ({f.get('matches')} matches, {at})")
+        check(str(b.get("title", "")).endswith("Saving\u2026"), f"{run}: the title says so once it has taken a while ({b.get('title')!r})")
+        check(c.get("saving") is False and c.get("dirty") is False and not c.get("message") and c.get("respawns") == 0, f"{run}: and it's saved ({brief(c)})")
+    check(reads("plain") and (d / "plain.pdf").read_bytes() != orig, "plain: the file reads")
+    for run in ("sealed", "one"):
+        check(not reads(run) and reads(run, "-upw", pw), f"{run}: the file still needs its password, which opens it")
+    q = get("quit", "edits")
+    check(q.get("saving") and str(q.get("title")).endswith("Saving\u2026"), f"quitting waits for a save, and the title says what for ({brief(q)})")
+    l = log("quit")
+    check("saved /" in l and "dev step quit" not in l.replace("dev step quitask", "") and (d / "quit.pdf").read_bytes() != orig, "then it's saved, and Folio is gone")
+    s = get("quick", "edits")
+    check(s.get("dirty") is False and "Saving" not in str(s.get("title")), f"a quick save ends as before ({brief(s)})")
+    e, e2 = get("queue", "edits"), get("queue", "edits", -1)
+    check(e.get("saving") and e2.get("saving") is False and e2.get("dirty") is False and str(e2.get("title")).startswith("third"), f"Save As answered twice during a save: all three are made, and the document is the last ({brief(e2)})")
+    check(all((d / f"{n}.pdf").exists() and b"FolioEdit" in (d / f"{n}.pdf").read_bytes() for n in ("queue", "second", "third")), "each with the edit in it")
+    k, k2 = get("kill", "edits"), get("kill", "edits", -1)
+    check(k.get("dirty") and not k.get("saving") and "stopped while saving" in str(k.get("message")), f"a saving worker that dies is told of ({brief(k)})")
+    check(k2.get("dirty") is False and (d / "kill.pdf").read_bytes().startswith(orig), f"and the next save works ({brief(k2)})")
+    h, h2 = get("hang", "edits"), get("hang", "edits", -1)
+    check(h.get("saving") and not h2.get("saving") and h2.get("dirty") and "stopped while saving" in str(h2.get("message")), f"one that hangs is stopped once its time is up ({brief(h2)})")
+    check((d / "hang.pdf").read_bytes() == orig, "and the file is as it was")
+if sys.argv[5] != "save":
+    for run, what in (("moved", "moved while it's open"), ("replaced", "replaced by another program"), ("nolib", "its library gone")):
+        e = [get(run, "edits", i) for i in range(3)]
+        check(all(x.get("dirty") is False and not x.get("message") for x in e) and whole(run, 3), f"{what}: saved, saved again, and after the worker for saves was killed ({[brief(x) for x in e]})")
+        l = log(run)
+        check(l.count("goes to saver 0") == 2 and l.count("goes to render worker") == 1, f"{what}: twice by the one kept, then by a render worker")
+    check("died before it was ready" in log("nolib"), "a worker that can't get ready is given up")
+    check(not list(w.glob("its-*/ran")), "what took Folio's place is never run")
+    for how in ("moved", "replaced", "not"):
+        run = f"two-{how}"
+        a, b, c = (get(run, "edits", i) for i in range(3))
+        check(a.get("saving") and str(a.get("title")).endswith("Saving…"), f"{run}: a second tab's save goes on beside the first, and says so ({brief(a)})")
+        check(all(x.get("dirty") is False and not x.get("message") for x in (b, c)) and whole(run, 1) and whole(f"other-{how}", 1), f"{run}: both are saved ({brief(b)}, {brief(c)})")
+        check(("goes to saver 1" in log(run)) == (how == "not") and "goes to render" not in log(run), f"{run}: {'each by its own worker' if how == 'not' else 'one after the other, the time each may take counted from its start'}")
+    a, b, c, e = (get("last", "edits", i) for i in range(4))
+    check(a.get("saving") and a.get("sharp") and a.get("respawns") == 0, f"while a render worker saves, the others show pages ({brief(a)})")
+    check(b.get("dirty") and not b.get("saving") and "stopped while saving" in str(b.get("message")), f"hung, it's stopped and told ({brief(b)})")
+    check(c.get("dirty") is False and whole("last", 1) and e.get("sharp"), f"the next one saves, and pages go on ({brief(c)})")
+check(not [p.name for p in d.iterdir() if "folio-save" in p.name or p.name.startswith(".")], "with nothing left beside any of them")
+sys.exit(0 if ok else 1)
+PY

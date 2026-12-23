@@ -17,7 +17,16 @@
 //!   the watchdog at work
 //! - `stats`                write the engine's state (`kind: "stats"`): respawns, requests in
 //!   flight, whether everything visible is sharp
-//! - `close`                close the document (back to the start screen and its recents)
+//! - `close`                close the document's tab (after the last, the start screen and its
+//!   recents); `closetab` as ⌘W, which closes the window when it's the last
+//! - `openmany:<file>|<file>…` open several files at once, as from the chooser
+//! - `tab:next|prev|<n>`    go to a tab, as its keys and the Window menu do; `tabmove:<n>:<m>`
+//!   move the nth to the mth place; `tabmenu` the overflow's list of every tab; `tabs` write
+//!   them; `tabtime:<n>` go there and measure it (`kind: "switch"`: its first frame, pages blank
+//!   in it, all sharp); (`kind: "tabs"`: each one's name, edits, page, find, chat, and what it costs)
+//! - `password:<text>`      give a protected document that password, and wait for the answer (never
+//!   logged); `passwordgo:<text>` doesn't wait; `unlockstat` write whether it's asked for
+//!   (`kind: "unlock"`)
 //! - `panel:thumbs|outline|bookmarks|none`  show a side panel, or none (`panel:thumbs!`: at
 //!   once, without sliding)
 //! - `slide:<panel>|none`   slide a panel in (or the open one out) and measure it
@@ -109,6 +118,8 @@
 //!   `signmenu` the picker; `sigpick:<i>` arm the ith saved one; `place:<page>:<fx>:<fy>` put the
 //!   armed one there
 //! - Saving: `save` (⌘S), `saveas:<file>` (Save As…'s answer), `savewait[:<s>]` wait for it;
+//!   `savestop`, `savego`, `savekill` hang the workers that save, let them go on, or kill them;
+//!   `waitfor:<file>` wait until a script has made that file (30 s at most);
 //!   `close` and `quitask` ask about unsaved edits as ⌘W and ⌘Q do; `quitsys` is the system
 //!   asking Folio to quit (macOS's Dock Quit, a logout); `answer:save|dontsave|cancel|anyway|
 //!   saveas|replace` the question's buttons; `edits` write Markup's state (`kind: "edits"`)
@@ -211,7 +222,7 @@ impl Dev {
 impl FolioApp {
     /// Advance a scripted fling or pinch by one frame
     pub fn dev_frame(&mut self, now: Instant, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_mut() else { return };
+        let Some(v) = self.doc.viewer.as_mut() else { return };
         if let Some(f) = self.dev.fling.as_mut() {
             let dt = (now - f.last).as_secs_f64().min(0.1);
             f.last = now;
@@ -239,8 +250,8 @@ impl FolioApp {
             let mut first_open = true;
             for step in steps {
                 let (name, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
-                // Never a key, set (`aikey`) or typed (`xtype:sk-…`)
-                let secret = name == "aikey" || arg.starts_with("sk-");
+                // Never a password, nor a key, set (`aikey`) or typed (`xtype:sk-…`)
+                let secret = matches!(name, "aikey" | "password" | "passwordgo") || arg.starts_with("sk-");
                 log::info!("dev step {}", if secret { format!("{name}:…") } else { step.clone() });
                 let ok = match name {
                     "open" => {
@@ -249,9 +260,9 @@ impl FolioApp {
                             Ok(())
                         } else {
                             let p = PathBuf::from(arg);
-                            this.update_in(cx, |this, window, cx| {
+                            this.update(cx, |this, cx| {
                                 this.dev.first_sharp = false;
-                                this.open_path(p, Instant::now(), window, cx)
+                                this.open_path(p, Instant::now(), cx)
                             })
                         }
                     }
@@ -267,7 +278,7 @@ impl FolioApp {
                     "page" => {
                         let n: usize = arg.parse().unwrap_or(1);
                         this.update(cx, |this, cx| {
-                            if let Some(v) = this.viewer.as_mut() {
+                            if let Some(v) = this.doc.viewer.as_mut() {
                                 v.go_to_page(n.saturating_sub(1), false);
                                 v.pump(&mut this.engine);
                             }
@@ -277,7 +288,7 @@ impl FolioApp {
                     "at" => {
                         let f: f64 = arg.parse().unwrap_or(0.5);
                         this.update(cx, |this, cx| {
-                            if let Some(v) = this.viewer.as_mut() {
+                            if let Some(v) = this.doc.viewer.as_mut() {
                                 let y = v.max_y() * f;
                                 v.jump_to(y);
                                 v.pump(&mut this.engine);
@@ -288,7 +299,7 @@ impl FolioApp {
                     "zoom" => {
                         let pct: f64 = arg.parse().unwrap_or(100.);
                         this.update(cx, |this, cx| {
-                            if let Some(v) = this.viewer.as_mut() {
+                            if let Some(v) = this.doc.viewer.as_mut() {
                                 let (w, h) = (v.view_w / 2., v.view_h / 2.);
                                 v.zoom_to(pct / 100. * BASE_ZOOM, w, h, ZoomMode::Free);
                                 // A jump, like a key press: no gesture to wait out
@@ -300,7 +311,7 @@ impl FolioApp {
                     }
                     "fit" => {
                         this.update(cx, |this, cx| {
-                            if let Some(v) = this.viewer.as_mut() {
+                            if let Some(v) = this.doc.viewer.as_mut() {
                                 v.set_mode(if arg == "page" { ZoomMode::FitPage } else { ZoomMode::FitWidth });
                                 v.pump(&mut this.engine);
                             }
@@ -310,7 +321,7 @@ impl FolioApp {
                         // The zoom eases there: on once it has
                         for _ in 0..60 {
                             cx.background_executor().timer(Duration::from_millis(16)).await;
-                            if !this.update(cx, |this, _| this.viewer.as_ref().is_some_and(|v| v.animating())).unwrap_or(false) {
+                            if !this.update(cx, |this, _| this.doc.viewer.as_ref().is_some_and(|v| v.animating())).unwrap_or(false) {
                                 break;
                             }
                         }
@@ -335,8 +346,26 @@ impl FolioApp {
                             unsafe { libc::kill(pid as libc::pid_t, sig) };
                         }
                     }),
+                    "waitfor" => {
+                        let start = Instant::now();
+                        while start.elapsed() < Duration::from_secs(30) && !std::path::Path::new(arg).exists() {
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        Ok(())
+                    }
+                    "savestop" | "savego" | "savekill" => this.update(cx, |this, _| {
+                        let signal = match name {
+                            "savestop" => libc::SIGSTOP,
+                            "savego" => libc::SIGCONT,
+                            _ => libc::SIGKILL,
+                        };
+                        for pid in this.engine.saver_pids() {
+                            // SAFETY: a signal to our own worker process
+                            unsafe { libc::kill(pid as libc::pid_t, signal) };
+                        }
+                    }),
                     "stats" => this.update(cx, |this, _| {
-                        let v = this.viewer.as_ref();
+                        let v = this.doc.viewer.as_ref();
                         bench_line(format!(
                             "{{\"kind\":\"stats\",\"respawns\":{},\"in_flight\":{},\"sharp\":{},\"zoom_pct\":{:.0}}}",
                             this.engine.respawns,
@@ -345,16 +374,64 @@ impl FolioApp {
                             v.map_or(0., |v| v.zoom_percent())
                         ));
                     }),
-                    "close" => this.update(cx, |this, cx| this.close_document(cx)),
+                    "close" => this.update(cx, |this, cx| this.close_tab(this.doc.id, cx)),
+                    "closetab" => this.update(cx, |this, cx| this.close_front(cx)),
+                    "tab" => this.update(cx, |this, cx| match arg {
+                        "next" => this.step_tab(1, cx),
+                        "prev" => this.step_tab(-1, cx),
+                        n => this.nth_tab(n.parse::<usize>().unwrap_or(1).saturating_sub(1), cx),
+                    }),
+                    "tabtime" => {
+                        tab_time(&this, cx, arg.parse::<usize>().unwrap_or(1).saturating_sub(1)).await;
+                        Ok(())
+                    }
+                    "tabmove" => this.update(cx, |this, cx| {
+                        let (from, to) = arg.split_once(':').unwrap_or((arg, "1"));
+                        let n = |s: &str| s.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                        this.move_tab(n(from), n(to), cx);
+                    }),
+                    "tabmenu" => this.update_in(cx, |this, window, cx| this.toggle_tab_menu(window, cx)),
+                    "tabs" => this.update(cx, |this, cx| bench_line(this.tabs_line(cx))),
+                    "openmany" => this.update(cx, |this, cx| {
+                        this.dev.first_sharp = false;
+                        this.open_paths(arg.split('|').map(PathBuf::from).collect(), Instant::now(), cx)
+                    }),
+                    "password" | "passwordgo" => {
+                        // Once it's asked for
+                        for _ in 0..1000 {
+                            if this.update(cx, |this, _| this.doc.unlock.is_some()).unwrap_or(true) {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(10)).await;
+                        }
+                        let typed = this.update_in(cx, |this, window, cx| {
+                            let input = this.doc.unlock.as_ref().map(|u| u.input.clone());
+                            if let Some(i) = &input {
+                                i.update(cx, |s, cx| s.set_value(arg.to_string(), window, cx));
+                                this.try_password(cx);
+                            }
+                            input.is_some()
+                        });
+                        // Until it's opened, or refused
+                        let tries = if name == "password" { 400 } else { 0 };
+                        for _ in 0..tries {
+                            cx.background_executor().timer(Duration::from_millis(10)).await;
+                            if !this.update(cx, |this, _| this.doc.unlock.as_ref().is_some_and(|u| u.busy())).unwrap_or(false) {
+                                break;
+                            }
+                        }
+                        typed.map(|_| ())
+                    }
+                    "unlockstat" => this.update(cx, |this, cx| bench_line(this.unlock_line(cx))),
                     "panel" => this.update(cx, |this, cx| {
                         let (name, now) = arg.strip_suffix('!').map_or((arg, false), |n| (n, true));
                         match crate::panels::Panel::parse(name) {
                             Some(p) => {
-                                if !(this.sidebar.open && this.sidebar.panel == p) {
-                                    this.sidebar.show(Some(p), !now);
+                                if !(this.doc.sidebar.open && this.doc.sidebar.panel == p) {
+                                    this.doc.sidebar.show(Some(p), !now);
                                 }
                             }
-                            None => this.sidebar.set_open(false, !now),
+                            None => this.doc.sidebar.set_open(false, !now),
                         }
                         cx.notify();
                     }),
@@ -371,7 +448,7 @@ impl FolioApp {
                     "night" => this.update(cx, |this, cx| this.toggle_night(cx)),
                     // The side panel's scrollbar showing, as on hover (renders have no pointer)
                     "bars" => this.update(cx, |this, cx| {
-                        this.sidebar.hover = true;
+                        this.doc.sidebar.hover = true;
                         cx.notify();
                     }),
                     "bookmark" => this.update(cx, |this, cx| this.toggle_bookmark(None, cx)),
@@ -384,7 +461,7 @@ impl FolioApp {
                         loop {
                             let done = this
                                 .update(cx, |this, cx| {
-                                    let link = this.viewer.as_ref().and_then(|v| v.visible_links().0);
+                                    let link = this.doc.viewer.as_ref().and_then(|v| v.visible_links().0);
                                     match link {
                                         Some(l) => {
                                             this.follow_link(l, cx);
@@ -407,7 +484,7 @@ impl FolioApp {
                         loop {
                             let done = this
                                 .update(cx, |this, cx| {
-                                    let hit = this.viewer.as_ref().and_then(|v| v.nth_visible_link(n));
+                                    let hit = this.doc.viewer.as_ref().and_then(|v| v.nth_visible_link(n));
                                     let found = hit.is_some();
                                     this.hover_link = hit.map(|(p, l, _)| (p, l));
                                     cx.notify();
@@ -429,21 +506,21 @@ impl FolioApp {
                     "where" => this.update(cx, |this, cx| {
                         // The side panel as shown (0 when hidden; narrower than panel_w when the
                         // window can't fit it)
-                        let side_w = this.sidebar.width(Instant::now(), cx);
-                        let v = this.viewer.as_ref();
+                        let side_w = this.doc.sidebar.width(Instant::now(), cx);
+                        let v = this.doc.viewer.as_ref();
                         bench_line(format!(
                             "{{\"kind\":\"where\",\"file\":{:?},\"page\":{},\"zoom_pct\":{:.0},\"panel\":{:?},\"bookmarks\":{},\"night\":{},\"links_in_view\":{},\"outline\":{},\"panel_w\":{},\"side_w\":{:.0},\"ask_w\":{},\"view\":{:?},\"visible\":[{},{}]}}",
                             v.map_or(String::new(), |v| v.title.to_string()),
                             v.map_or(0, |v| v.current_page() + 1),
                             v.map_or(0., |v| v.zoom_percent()),
-                            this.sidebar.remembered().unwrap_or_default(),
-                            this.bookmarks.len(),
+                            this.doc.sidebar.remembered().unwrap_or_default(),
+                            this.doc.bookmarks.len(),
                             this.night,
                             v.map_or(0, |v| v.visible_links().1),
                             v.and_then(|v| v.outline.as_ref()).map_or(0, |o| o.len()),
-                            this.sidebar.panel_w,
+                            this.doc.sidebar.panel_w,
                             side_w,
-                            this.ai.panel.w,
+                            this.doc.ask.w,
                             v.map_or(String::new(), |v| v.view_name()),
                             v.map_or(0, |v| v.visible_pages().start + 1),
                             v.map_or(0, |v| v.visible_pages().end),
@@ -457,11 +534,11 @@ impl FolioApp {
                     }),
                     "findnext" | "findprev" => this.update(cx, |this, cx| this.find_step(name == "findnext", cx)),
                     "findcase" => this.update(cx, |this, cx| {
-                        let on = this.find.as_ref().is_some_and(|f| !f.case);
+                        let on = this.doc.find.as_ref().is_some_and(|f| !f.case);
                         this.set_find_option(Some(on), None, cx)
                     }),
                     "findword" => this.update(cx, |this, cx| {
-                        let on = this.find.as_ref().is_some_and(|f| !f.word);
+                        let on = this.doc.find.as_ref().is_some_and(|f| !f.word);
                         this.set_find_option(None, Some(on), cx)
                     }),
                     "closefind" => this.update_in(cx, |this, window, cx| this.close_find(window, cx)),
@@ -469,11 +546,11 @@ impl FolioApp {
                     // What the reader is being told now (`kind: "message"`, text null if nothing)
                     "message" => this.update(cx, |this, _| {
                         let text = this.message.as_ref().map(|m| m.text.to_string());
-                        bench_line(format!("{{\"kind\":\"message\",\"document\":{},\"text\":{}}}", this.viewer.is_some(), text.map_or("null".into(), |t| format!("{t:?}"))));
+                        bench_line(format!("{{\"kind\":\"message\",\"document\":{},\"text\":{}}}", this.doc.viewer.is_some(), text.map_or("null".into(), |t| format!("{t:?}"))));
                     }),
                     // Stop the index asking for more pages (the chunks out still finish)
                     "indexpause" => this.update(cx, |this, _| {
-                        if let Some(v) = this.viewer.as_mut() {
+                        if let Some(v) = this.doc.viewer.as_mut() {
                             v.index.paused = true;
                         }
                     }),
@@ -481,7 +558,7 @@ impl FolioApp {
                         let limit = Duration::from_secs(arg.parse().unwrap_or(30));
                         let start = Instant::now();
                         while start.elapsed() < limit {
-                            let done = this.update(cx, |this, _| this.find.as_ref().is_none_or(|f| f.done_ms.is_some())).unwrap_or(true);
+                            let done = this.update(cx, |this, _| this.doc.find.as_ref().is_none_or(|f| f.done_ms.is_some())).unwrap_or(true);
                             if done {
                                 break;
                             }
@@ -535,7 +612,7 @@ impl FolioApp {
                         let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
                         let (x0, y0, ms) = (n.first().copied().unwrap_or(200.), n.get(1).copied().unwrap_or(200.), n.get(2).copied().unwrap_or(1000.));
                         this.update(cx, |this, cx| {
-                            let h = this.viewer.as_ref().map_or(600., |v| v.view_h);
+                            let h = this.doc.viewer.as_ref().map_or(600., |v| v.view_h);
                             let (x1, y1) = (n.get(3).copied().unwrap_or(x0), n.get(4).copied().unwrap_or(h + 30.));
                             this.text_press(x0, y0, 1, false, cx);
                             this.text_drag((x0 + x1) / 2., (y0 + y1) / 2., cx);
@@ -578,7 +655,7 @@ impl FolioApp {
                     "copy" => {
                         let start = Instant::now();
                         this.update(cx, |this, cx| {
-                            this.text.copied = None;
+                            this.doc.text.copied = None;
                             this.copy_selection(cx)
                         })
                         .ok();
@@ -590,7 +667,7 @@ impl FolioApp {
                             cx.background_executor().timer(Duration::from_millis(10)).await;
                         }
                         this.update(cx, |this, _| {
-                            let text = this.text.copied.clone().unwrap_or_default();
+                            let text = this.doc.text.copied.clone().unwrap_or_default();
                             bench_line(format!(
                                 "{{\"kind\":\"copy\",\"chars\":{},\"lines\":{},\"ms\":{:.1}}}",
                                 text.chars().count(),
@@ -635,7 +712,7 @@ impl FolioApp {
                     }),
                     // The pointer on the scrollbar at a fraction of its height (the scrubber)
                     "scrub" => this.update(cx, |this, cx| {
-                        let h = this.viewer.as_ref().map_or(0., |v| v.view_h);
+                        let h = this.doc.viewer.as_ref().map_or(0., |v| v.view_h);
                         this.hover_bar = true;
                         this.scrub_y = Some(arg.parse::<f64>().unwrap_or(0.5) * h);
                         this.show_bar(cx);
@@ -661,7 +738,7 @@ impl FolioApp {
                             this.recent_names()
                         ));
                     }),
-                    "recent" => this.update_in(cx, |this, window, cx| this.open_recent(arg.parse().unwrap_or(0), window, cx)),
+                    "recent" => this.update(cx, |this, cx| this.open_recent(arg.parse().unwrap_or(0), cx)),
                     "savecopy" => this.update_in(cx, |this, window, cx| this.save_copy(window, cx)),
                     "viewmenu" => this.update(cx, |this, cx| {
                         this.view_menu = Some(point(px(640.), kiln_ui::px(crate::app::TOOLBAR_H + 4.)));
@@ -774,7 +851,7 @@ impl FolioApp {
                     }),
                     // As a click in the Ask field would
                     "askfocus" => this.update_in(cx, |this, window, cx| {
-                        if let Some((i, _)) = &this.ai.panel.input {
+                        if let Some((i, _)) = &this.doc.ask.input {
                             i.update(cx, |s, cx| s.focus(window, cx));
                         }
                     }),
@@ -782,10 +859,10 @@ impl FolioApp {
                     "askscroll" => {
                         let f: f32 = arg.parse().unwrap_or(1.);
                         this.update(cx, |this, cx| {
-                            let s = &this.ai.panel.scroll;
+                            let s = &this.doc.ask.scroll;
                             let max = s.max_offset().y;
                             s.set_offset(gpui_kit::point(gpui_kit::px(0.), -max * f.clamp(0., 1.)));
-                            this.ai.panel.follow = f >= 1.;
+                            this.doc.ask.follow = f >= 1.;
                             this.redraw_thread(cx);
                             cx.notify();
                         })
@@ -794,7 +871,7 @@ impl FolioApp {
                     "askwidth" => {
                         let w: f32 = arg.parse().unwrap_or(380.);
                         this.update(cx, |this, cx| {
-                            this.ai.panel.w = w;
+                            this.doc.ask.w = w;
                             cx.notify();
                         })
                     }
@@ -803,7 +880,7 @@ impl FolioApp {
                     "chatsq" => {
                         let q = arg.to_string();
                         this.update_in(cx, |this, window, cx| {
-                            if let Some(h) = &this.ai.panel.history {
+                            if let Some(h) = &this.doc.ask.history {
                                 h.input.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
                             }
                             // (Setting it isn't a change the field reports, as typing is)
@@ -820,7 +897,7 @@ impl FolioApp {
                     // Where the thread is scrolled, as last laid out: how far down, how far it
                     // can go, and whether it follows the newest words
                     "askview" => this.update(cx, |this, _| {
-                        let p = &this.ai.panel;
+                        let p = &this.doc.ask;
                         let (y, max) = (-f32::from(p.scroll.offset().y), f32::from(p.scroll.max_offset().y));
                         bench_line(format!("{{\"kind\":\"askview\",\"y\":{y:.1},\"max\":{max:.1},\"follow\":{}}}", p.follow));
                     }),
@@ -884,11 +961,11 @@ impl FolioApp {
                         while start.elapsed() < limit {
                             let done = this
                                 .update(cx, |this, _| {
-                                    let t = this.ai.panel.turns.last();
+                                    let t = this.doc.ask.turns.last();
                                     if first {
-                                        t.is_some_and(|t| !t.turn.answer.is_empty()) || !this.ai.running()
+                                        t.is_some_and(|t| !t.turn.answer.is_empty()) || !this.doc.ask.running()
                                     } else {
-                                        !this.ai.running()
+                                        !this.doc.ask.running()
                                     }
                                 })
                                 .unwrap_or(true);
@@ -900,11 +977,11 @@ impl FolioApp {
                         this.update(cx, |this, _| bench_line(this.ask_state_line()))
                     }
                     "askcopy" => this.update(cx, |this, cx| {
-                        let n = this.ai.panel.turns.len();
+                        let n = this.doc.ask.turns.len();
                         if n > 0 {
                             this.ask_copy(n - 1, cx);
                         }
-                        let text = this.text.copied.clone().unwrap_or_default();
+                        let text = this.doc.text.copied.clone().unwrap_or_default();
                         bench_line(format!("{{\"kind\":\"copy\",\"chars\":{}}}", text.chars().count()));
                         if let Some(out) = kiln_core::env::path("FOLIO_COPY_OUT") {
                             let _ = std::fs::write(out, text);
@@ -974,7 +1051,7 @@ impl FolioApp {
                             "note" => Tool::Note,
                             _ => Tool::Select,
                         };
-                        this.markup.menu = None;
+                        this.doc.markup.menu = None;
                         this.set_tool(tool, cx);
                     }),
                     "mark" => this.update(cx, |this, cx| {
@@ -987,7 +1064,7 @@ impl FolioApp {
                         this.update_in(cx, |this, window, cx| {
                             let page = n[0] as usize - 1;
                             let pts: Vec<(f64, f64)> = n[1..].chunks(2).filter(|c| c.len() == 2).map(|c| (c[0], c[1])).collect();
-                            this.markup.menu = None;
+                            this.doc.markup.menu = None;
                             this.set_tool(crate::markup::Tool::Draw(crate::marking::DrawKind::Pen), cx);
                             this.dev_stroke(page, &pts, window, cx);
                         })
@@ -999,7 +1076,7 @@ impl FolioApp {
                         let fy: f64 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0.2);
                         let text = parts.next().unwrap_or("").replace('|', "\n");
                         this.update_in(cx, |this, window, cx| {
-                            this.markup.menu = None;
+                            this.doc.markup.menu = None;
                             this.set_tool(crate::markup::Tool::Note, cx);
                             this.dev_markup_click(page - 1, fx, fy, window, cx);
                             this.dev_note_type(&text, window, cx);
@@ -1013,14 +1090,14 @@ impl FolioApp {
                         "mark" => this.mark_button(cx),
                         "draw" => this.draw_button(cx),
                         _ => {
-                            this.markup.menu = None;
+                            this.doc.markup.menu = None;
                             cx.notify();
                         }
                     }),
                     "mclick" | "place" => {
                         let n: Vec<f64> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
                         if name == "place" {
-                            this.update(cx, |this, _| this.markup.tool = crate::markup::Tool::Sign).ok();
+                            this.update(cx, |this, _| this.doc.markup.tool = crate::markup::Tool::Sign).ok();
                         }
                         this.update_in(cx, |this, window, cx| {
                             this.dev_markup_click(n[0] as usize - 1, n[1], n[2], window, cx);
@@ -1037,7 +1114,7 @@ impl FolioApp {
                         let fy: f64 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0.2);
                         let text = parts.next().unwrap_or("").replace('|', "\n");
                         this.update_in(cx, |this, window, cx| {
-                            this.markup.tool = crate::markup::Tool::Text;
+                            this.doc.markup.tool = crate::markup::Tool::Text;
                             this.dev_markup_click(page - 1, fx, fy, window, cx);
                             this.dev_type(&text, window, cx);
                             this.end_text(window, cx);
@@ -1048,8 +1125,8 @@ impl FolioApp {
                     "mselect" => {
                         let n: Vec<usize> = arg.split(':').filter_map(|v| v.parse().ok()).collect();
                         this.update(cx, |this, cx| {
-                            let nm = this.markup.edits.items(n[0] as u32 - 1).get(n.get(1).copied().unwrap_or(0)).map(|i| i.nm.clone());
-                            this.markup.selected = nm;
+                            let nm = this.doc.markup.edits.items(n[0] as u32 - 1).get(n.get(1).copied().unwrap_or(0)).map(|i| i.nm.clone());
+                            this.doc.markup.selected = nm;
                             cx.notify();
                         })
                     }
@@ -1068,7 +1145,7 @@ impl FolioApp {
                             let done = this
                                 .update(cx, |this, _| {
                                     this.lift_visible();
-                                    this.viewer.as_ref().is_some_and(|v| v.opened && v.visible_pages().all(|p| this.markup.edits.is_lifted(p as u32)))
+                                    this.doc.viewer.as_ref().is_some_and(|v| v.opened && v.visible_pages().all(|p| this.doc.markup.edits.is_lifted(p as u32)))
                                 })
                                 .unwrap_or(true);
                             if done {
@@ -1080,7 +1157,7 @@ impl FolioApp {
                     }
                     "signsheet" => this.update_in(cx, |this, window, cx| {
                         this.new_signature(window, cx);
-                        if let Some(s) = this.markup.sheet.as_mut() {
+                        if let Some(s) = this.doc.markup.sheet.as_mut() {
                             s.tab = match arg {
                                 "type" => crate::sign::Tab::Type,
                                 "image" => crate::sign::Tab::Image,
@@ -1091,19 +1168,19 @@ impl FolioApp {
                     }),
                     "sigtyped" | "sigdrawn" | "sigimage" => {
                         this.update_in(cx, |this, window, cx| {
-                            if this.markup.sheet.is_none() {
+                            if this.doc.markup.sheet.is_none() {
                                 this.new_signature(window, cx);
                             }
                             match name {
                                 "sigtyped" => {
-                                    if let Some(s) = this.markup.sheet.as_mut() {
+                                    if let Some(s) = this.doc.markup.sheet.as_mut() {
                                         s.tab = crate::sign::Tab::Type;
                                         let n = s.name.clone();
                                         n.update(cx, |n, cx| n.set_value(arg.to_string(), window, cx));
                                     }
                                 }
                                 "sigdrawn" => {
-                                    if let Some(s) = this.markup.sheet.as_mut() {
+                                    if let Some(s) = this.doc.markup.sheet.as_mut() {
                                         s.tab = crate::sign::Tab::Draw;
                                         s.strokes = crate::sign::sample_strokes();
                                     }
@@ -1116,14 +1193,14 @@ impl FolioApp {
                         // A picture is read off the window's thread
                         let start = Instant::now();
                         while start.elapsed() < Duration::from_secs(10) {
-                            let loading = this.update(cx, |this, _| this.markup.sheet.as_ref().is_some_and(|s| s.loading)).unwrap_or(false);
+                            let loading = this.update(cx, |this, _| this.doc.markup.sheet.as_ref().is_some_and(|s| s.loading)).unwrap_or(false);
                             if !loading {
                                 break;
                             }
                             cx.background_executor().timer(Duration::from_millis(20)).await;
                         }
                         // (A picture Folio can't use leaves the sheet open, saying why)
-                        if this.update(cx, |this, cx| this.markup.sheet.as_ref().is_some_and(|s| s.art(cx).is_some())).unwrap_or(false) {
+                        if this.update(cx, |this, cx| this.doc.markup.sheet.as_ref().is_some_and(|s| s.art(cx).is_some())).unwrap_or(false) {
                             this.update_in(cx, |this, window, cx| this.add_signature(window, cx))
                         } else {
                             Ok(())
@@ -1131,14 +1208,14 @@ impl FolioApp {
                     }
                     // The sheet filled in but not added (screenshots)
                     "sigstrokes" => this.update(cx, |this, cx| {
-                        if let Some(s) = this.markup.sheet.as_mut() {
+                        if let Some(s) = this.doc.markup.sheet.as_mut() {
                             s.tab = crate::sign::Tab::Draw;
                             s.strokes = crate::sign::sample_strokes();
                         }
                         cx.notify();
                     }),
                     "signame" => this.update_in(cx, |this, window, cx| {
-                        if let Some(s) = this.markup.sheet.as_mut() {
+                        if let Some(s) = this.doc.markup.sheet.as_mut() {
                             s.tab = crate::sign::Tab::Type;
                             let n = s.name.clone();
                             n.update(cx, |n, cx| n.set_value(arg.to_string(), window, cx));
@@ -1146,7 +1223,7 @@ impl FolioApp {
                         cx.notify();
                     }),
                     "sigload" => this.update_in(cx, |this, window, cx| {
-                        if this.markup.sheet.is_none() {
+                        if this.doc.markup.sheet.is_none() {
                             this.new_signature(window, cx);
                         }
                         this.load_signature_image(PathBuf::from(arg), cx);
@@ -1154,7 +1231,7 @@ impl FolioApp {
                     "signmenu" => this.update_in(cx, |this, window, cx| this.toggle_sign_menu(window, cx)),
                     "sigpick" => this.update(cx, |this, cx| {
                         let i: usize = arg.parse().unwrap_or(0);
-                        if let Some(s) = this.markup.signatures.get(i) {
+                        if let Some(s) = this.doc.markup.signatures.get(i) {
                             let (id, art) = (s.id, s.art.clone());
                             this.arm_signature(Some(id), art, cx);
                         }
@@ -1165,7 +1242,7 @@ impl FolioApp {
                         let limit = Duration::from_secs_f64(arg.parse().unwrap_or(20.));
                         let start = Instant::now();
                         while start.elapsed() < limit {
-                            if !this.update(cx, |this, _| this.markup.saving.is_some()).unwrap_or(false) {
+                            if !this.update(cx, |this, _| this.doc.markup.saving.is_some()).unwrap_or(false) {
                                 break;
                             }
                             cx.background_executor().timer(Duration::from_millis(20)).await;
@@ -1211,7 +1288,7 @@ async fn wait_sharp(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, li
         let done = this
             // Only looks: frames come from the app itself, as they would without this step
             .update(cx, |this, _| {
-                this.viewer.as_ref().is_some_and(|v| (v.opened && v.all_sharp() && !v.animating()) || v.error.is_some())
+                this.doc.viewer.as_ref().is_some_and(|v| (v.opened && v.all_sharp() && !v.animating()) || v.error.is_some())
             })
             .unwrap_or(true);
         if done {
@@ -1225,6 +1302,41 @@ async fn wait_sharp(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, li
     }
 }
 
+/// Go to the `i`th tab (from 0) and measure it: when its first frame was drawn and how many
+/// pages in it had nothing to show, and when every page was sharp
+async fn tab_time(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, i: usize) {
+    let t = Instant::now();
+    let Ok((frames, blanks)) = this.update(cx, |this, cx| {
+        let p = this.perf.borrow();
+        let at = (p.frames.frames_total, p.blank_frames);
+        drop(p);
+        this.nth_tab(i, cx);
+        at
+    }) else {
+        return;
+    };
+    let switched = t.elapsed().as_secs_f64() * 1000.;
+    let mut shown = -1.;
+    while t.elapsed() < Duration::from_secs(5) {
+        if this.update(cx, |this, _| this.perf.borrow().frames.frames_total > frames).unwrap_or(true) {
+            shown = t.elapsed().as_secs_f64() * 1000.;
+            break;
+        }
+        cx.background_executor().timer(Duration::from_millis(1)).await;
+    }
+    let first_blank = this.update(cx, |this, _| this.perf.borrow().blank_frames - blanks).unwrap_or(0);
+    wait_sharp(this, cx, Duration::from_secs(20)).await;
+    let sharp = t.elapsed().as_secs_f64() * 1000.;
+    this.update(cx, |this, _| {
+        let file = this.doc.viewer.as_ref().map(|v| v.title.to_string()).unwrap_or_default();
+        let blank = this.perf.borrow().blank_frames - blanks;
+        bench_line(format!(
+            "{{\"kind\":\"switch\",\"file\":{file:?},\"switched_ms\":{switched:.1},\"shown_ms\":{shown:.1},\"first_blank\":{first_blank},\"blank\":{blank},\"sharp_ms\":{sharp:.1}}}"
+        ));
+    })
+    .ok();
+}
+
 async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &str) {
     let mut parts = arg.split(':');
     let speed: f64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(20000.);
@@ -1232,7 +1344,7 @@ async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
     let ok = this.update(cx, |this, cx| {
         let now = Instant::now();
         let p = this.perf.borrow();
-        let pages0 = this.viewer.as_ref().map_or(0, |v| v.current_page());
+        let pages0 = this.doc.viewer.as_ref().map_or(0, |v| v.current_page());
         this.dev.fling = Some(Fling {
             speed,
             until: now + Duration::from_secs_f64(secs),
@@ -1264,7 +1376,7 @@ async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
                 f.gaps.extend(g[g.len() - new..].iter().filter(|(_, animating)| *animating).map(|(gap, _)| *gap));
                 seen = total;
             }
-            let v = this.viewer.as_ref();
+            let v = this.doc.viewer.as_ref();
             Instant::now() >= f.until || v.is_some_and(|v| !v.opened || v.sy >= v.max_y() - 0.5)
         }) else {
             return;
@@ -1277,7 +1389,7 @@ async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
     // least one never drawn sharp in this look (the time includes rendering it)
     let Ok(Some((f, cached))) = this.update(cx, |this, cx| {
         cx.notify();
-        let cached = this.viewer.as_ref().is_some_and(|v| v.all_sharp());
+        let cached = this.doc.viewer.as_ref().is_some_and(|v| v.all_sharp());
         this.dev.fling.take().map(|f| (f, cached))
     }) else {
         return;
@@ -1285,7 +1397,7 @@ async fn fling(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
     let settle = wait_sharp(this, cx, Duration::from_secs(15)).await;
     let _ = this.update(cx, |this, _| {
         let p = this.perf.borrow();
-        let v = this.viewer.as_ref();
+        let v = this.doc.viewer.as_ref();
         let gaps = folio_core::perf::summarize(&f.gaps);
         let period = p.frames.period_ms;
         let over = f.gaps.iter().filter(|g| **g > period * 1.5).count();
@@ -1318,7 +1430,7 @@ async fn pinch(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
         let p = this.perf.borrow();
         let (blank0, dropped0) = (p.blank_frames, p.frames.dropped_total);
         drop(p);
-        let Some(v) = this.viewer.as_ref() else { return };
+        let Some(v) = this.doc.viewer.as_ref() else { return };
         this.dev.pinch = Some(Pinch {
             factor,
             start_zoom: v.layout.zoom,
@@ -1342,7 +1454,7 @@ async fn pinch(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
     let settle = wait_sharp(this, cx, Duration::from_secs(15)).await;
     let _ = this.update(cx, |this, _| {
         let perf = this.perf.borrow();
-        let zoom = this.viewer.as_ref().map_or(0., |v| v.zoom_percent());
+        let zoom = this.doc.viewer.as_ref().map_or(0., |v| v.zoom_percent());
         bench_line(format!(
             "{{\"kind\":\"pinch\",\"factor\":{factor},\"ms\":{ms},\"zoom_pct\":{zoom:.0},\"dropped\":{},\"blank_frames\":{},\"sharp_after_ms\":{:.1}}}",
             perf.frames.dropped_total - p.dropped0,
@@ -1358,8 +1470,8 @@ async fn slide(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
         let base = (p.frames.frames_total, p.frames.dropped_total, p.blank_frames);
         drop(p);
         match crate::panels::Panel::parse(arg) {
-            Some(panel) => this.sidebar.show(Some(panel), true),
-            None => this.sidebar.set_open(false, true),
+            Some(panel) => this.doc.sidebar.show(Some(panel), true),
+            None => this.doc.sidebar.set_open(false, true),
         }
         cx.notify();
         base
@@ -1379,7 +1491,7 @@ async fn slide(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
                 gaps.extend(g[g.len() - new..].iter().filter(|(_, animating)| *animating).map(|(gap, _)| *gap));
                 seen = total;
             }
-            !this.sidebar.animating()
+            !this.doc.sidebar.animating()
         }) else {
             return;
         };
@@ -1393,7 +1505,7 @@ async fn slide(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &s
         let g = folio_core::perf::summarize(&gaps);
         bench_line(format!(
             "{{\"kind\":\"slide\",\"panel\":{arg:?},\"file\":{:?},\"frames\":{},\"dropped\":{},\"gap_p95\":{:.2},\"gap_max\":{:.2},\"blank_frames\":{},\"sharp_after_ms\":{:.1}}}",
-            this.viewer.as_ref().map_or(String::new(), |v| v.title.to_string()),
+            this.doc.viewer.as_ref().map_or(String::new(), |v| v.title.to_string()),
             p.frames.frames_total - frames0,
             p.frames.dropped_total - dropped0,
             g.p95,
@@ -1447,7 +1559,7 @@ async fn motion(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, arg: &
                 gaps.extend(g[g.len() - new..].iter().filter(|(_, animating)| *animating).map(|(gap, _)| *gap));
                 seen = total;
             }
-            this.viewer.as_ref().is_some_and(|v| v.animating())
+            this.doc.viewer.as_ref().is_some_and(|v| v.animating())
         }) else {
             return;
         };
@@ -1478,7 +1590,7 @@ async fn wait_text(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, pag
     while start.elapsed() < Duration::from_secs(5) {
         let here = this
             .update(cx, |this, _| {
-                let Some(v) = this.viewer.as_mut() else { return true };
+                let Some(v) = this.doc.viewer.as_mut() else { return true };
                 if v.text(page).is_some() {
                     return true;
                 }
@@ -1499,7 +1611,7 @@ async fn wait_text(this: &WeakEntity<FolioApp>, cx: &mut AsyncWindowContext, pag
 /// Where on the canvas the text `needle` on `page` starts (or ends): the middle of its first
 /// (or last) character's left (or right) edge
 fn text_point(this: &FolioApp, page: usize, needle: &str, end: bool) -> Option<(f64, f64)> {
-    let v = this.viewer.as_ref()?;
+    let v = this.doc.viewer.as_ref()?;
     let t = v.text(page)?;
     let s = t.text.find(needle)?;
     let (a, b) = t.chars_of(s, s + needle.len());
@@ -1512,7 +1624,7 @@ fn text_point(this: &FolioApp, page: usize, needle: &str, end: bool) -> Option<(
 
 /// Find's state as a bench line
 fn find_line(this: &FolioApp) {
-    let (Some(f), Some(v)) = (this.find.as_ref(), this.viewer.as_ref()) else { return };
+    let (Some(f), Some(v)) = (this.doc.find.as_ref(), this.doc.viewer.as_ref()) else { return };
     bench_line(format!(
         "{{\"kind\":\"find\",\"file\":{:?},\"query\":{:?},\"matches\":{},\"current\":{},\"pages\":{},\"pages_searched\":{},\"indexed\":{},\"index_ms\":{},\"first_match_ms\":{},\"first_shown_ms\":{},\"all_searched_ms\":{}}}",
         v.title.to_string(),

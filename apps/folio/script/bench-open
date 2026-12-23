@@ -2,7 +2,8 @@
 # Open times (SPEC §2), first page sharp on screen, measured by the app from FOLIO_T0, which
 # this script sets just before it starts the process:
 #   cold: a fresh Folio started with the file (process start, GPUI, window, workers, pdfium)
-#   warm: a second launch handing the file to a running Folio (single-instance hand-off)
+#   warm: a second launch handing the file to a running Folio (single-instance hand-off). Each
+#         run opens a copy of its own: a file that's open already is only a tab to go to
 #
 #   script/bench-open [files…]      default: every corpus file; RUNS=5 each
 # Prints a table and, with BENCH_JSON=<file>, writes every measurement as JSON lines.
@@ -56,7 +57,9 @@ for f in "${FILES[@]}"; do
     vals=()
     for _ in $(seq "$RUNS"); do
         n=$((n + 1))
-        run_folio "$WORK/hand.log" FOLIO_T0="$(now_ns)" -- "$f"
+        copy=$WORK/warm-$n/$(basename "$f")
+        mkdir -p "$WORK/warm-$n" && cp "$f" "$copy"
+        run_folio "$WORK/hand.log" FOLIO_T0="$(now_ns)" -- "$copy"
         wait "$APP_PID" 2>/dev/null || true
         wait_lines "$n" 30 || say "no measurement for $f"
         v=$(grep '"kind":"open"' "$OUT" | sed -n "${n}p" | json_field first_sharp_ms || echo nan)

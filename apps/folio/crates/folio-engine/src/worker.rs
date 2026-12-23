@@ -5,6 +5,7 @@
 use crate::backend::{Outcome, PdfBackend, PdfDocument, Target};
 use crate::pdfium::Pdfium;
 use crate::protocol::{DocId, FrameBuf, FromWorker, Message, Region, RenderSpec, ReqId, ToWorker};
+use crate::secret::Password;
 use crate::shm::{Arena, Control, Shm, ARENA_BYTES, CONTROL_BYTES, SLOTS, SLOT_BYTES};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read};
@@ -154,7 +155,7 @@ impl Worker {
             if let Some(m) = self.next_job() {
                 let rendered = matches!(m, ToWorker::Render { .. } | ToWorker::RenderFit { .. });
                 match m {
-                    ToWorker::Open { doc, path } => self.open(doc, &path)?,
+                    ToWorker::Open { doc, path, password } => self.open(doc, &path, password.as_ref())?,
                     ToWorker::Close { doc } => {
                         self.docs.remove(&doc);
                         self.sizes.retain(|s| s.0 != doc);
@@ -206,9 +207,10 @@ impl Worker {
                         let items = self.docs.get_mut(&doc).map_or(Vec::new(), |d| d.lift(page));
                         self.send(&FromWorker::Lifted { doc, page, items })?
                     }
-                    ToWorker::Save { id, src, out, pages } => {
-                        let result = self.backend.save(&src, &out, &pages);
-                        self.send(&FromWorker::Saved { id, result })?
+                    ToWorker::Save { id, src, out, password, pages } => {
+                        let result = self.backend.save(&src, &out, password.as_ref(), &pages);
+                        self.send(&FromWorker::Saved { id, result })?;
+                        give_back();
                     }
                     _ => {}
                 }
@@ -295,7 +297,7 @@ impl Worker {
         self.queue.remove(pos)
     }
 
-    fn open(&mut self, doc: DocId, path: &std::path::Path) -> io::Result<()> {
+    fn open(&mut self, doc: DocId, path: &std::path::Path, password: Option<&Password>) -> io::Result<()> {
         let t = Instant::now();
         // The first page's render comes right after the open: while pdfium parses, commit the
         // memory it will draw into
@@ -311,7 +313,7 @@ impl Worker {
             })
         });
         self.trimmed = false;
-        let result = open_any(&*self.backend, path);
+        let result = open_any(&*self.backend, path, password);
         if let Some(t) = prefault {
             let _ = t.join();
         }
@@ -424,18 +426,38 @@ impl Worker {
 
 
 
+/// Hand memory that's free again back to the system: what a save took (up to the file's size)
+/// stays with this process otherwise, and it may be kept for hours before the next
+fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: a call into the allocator, which takes its own locks
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: as above; no zone means all of them, and a goal of 0 as much as there is
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+}
+
 /// Open `path` even if it isn't UTF-8 (pdfium takes a C string through pdfium-render's `&str`):
 /// such a file is opened here and pdfium reads it through its descriptor's path
-fn open_any(backend: &dyn PdfBackend, path: &std::path::Path) -> Result<Box<dyn crate::backend::PdfDocument>, (crate::protocol::OpenError, String)> {
+fn open_any(backend: &dyn PdfBackend, path: &std::path::Path, password: Option<&Password>) -> Result<Box<dyn crate::backend::PdfDocument>, (crate::protocol::OpenError, String)> {
     if let Some(p) = path.to_str() {
-        return backend.open(p);
+        return backend.open(p, password);
     }
     let file = std::fs::File::open(path).map_err(|e| {
         let kind = if e.kind() == io::ErrorKind::NotFound { crate::protocol::OpenError::NotFound } else { crate::protocol::OpenError::Other };
         (kind, e.to_string())
     })?;
     let dir = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
-    let r = backend.open(&format!("{dir}/{}", file.as_raw_fd()));
+    let r = backend.open(&format!("{dir}/{}", file.as_raw_fd()), password);
     // pdfium has its own descriptor by now
     drop(file);
     r

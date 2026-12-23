@@ -1,0 +1,114 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Metadata 11 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 9 0 R >> >> /Contents 6 0 R /Annots [13 0 R 14 0 R 15 0 R] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 9 0 R >> >> /Contents 8 0 R >>
+endobj
+6 0 obj
+<<  /Length 79 >>
+stream
+BT /F1 28 Tf 72 670 Td (Structure page 1) Tj 0 -40 Td (Set in Helvetica.) Tj ET
+endstream
+endobj
+7 0 obj
+<<  /Length 79 >>
+stream
+BT /F1 28 Tf 72 670 Td (Structure page 2) Tj 0 -40 Td (Set in Helvetica.) Tj ET
+endstream
+endobj
+8 0 obj
+<<  /Length 79 >>
+stream
+BT /F1 28 Tf 72 670 Td (Structure page 3) Tj 0 -40 Td (Set in Helvetica.) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+10 0 obj
+<< /Title (Secret title in the Info) >>
+endobj
+11 0 obj
+<< /Type /Metadata /Subtype /XML /Length 327 >>
+stream
+<?xpacket begin="Ôªø" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Secret title of the document</dc:title></rdf:Description>
+</rdf:RDF></x:xmpmeta>
+<?xpacket end="w"?>
+endstream
+endobj
+12 0 obj
+(gone)
+endobj
+13 0 obj
+<< /Type /Annot /Subtype /Highlight /Rect [50 700 250 720] /QuadPoints [50 720 250 720 50 700 250 700] /C [0 0.8 0] /Contents (Their words) /Popup 14 0 R >>
+endobj
+14 0 obj
+<< /Type /Annot /Subtype /Popup /Rect [300 600 500 700] /Parent 13 0 R >>
+endobj
+15 0 obj
+<< /Type /Annot /Subtype /Text /Rect [400 740 420 760] /Contents (Their note) /C [1 0.85 0] >>
+endobj
+xref
+0 16
+0000000000 65535 f 
+0000000015 00000 n 
+0000000081 00000 n 
+0000000150 00000 n 
+0000000307 00000 n 
+0000000378 00000 n 
+0000000504 00000 n 
+0000000634 00000 n 
+0000000764 00000 n 
+0000000894 00000 n 
+0000000991 00000 n 
+0000001047 00000 n 
+0000001456 00000 n 
+0000001479 00000 n 
+0000001652 00000 n 
+0000001742 00000 n 
+trailer
+<< /Root 1 0 R /Info 10 0 R /ID [<0123456789abcdef0123456789abcdef> <0123456789abcdef0123456789abcdef>] /Size 16 >>
+startxref
+1853
+%%EOF
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 1 R 5 0 R] /Count 3 >>
+endobj
+4 1 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 9 0 R >> >> /Contents 7 0 R /Metadata 12 1 R >>
+endobj
+12 1 obj
+<< /Type /Metadata /Subtype /XML /Length 321 >>
+stream
+<?xpacket begin="Ôªø" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Secret title of page 2</dc:title></rdf:Description>
+</rdf:RDF></x:xmpmeta>
+<?xpacket end="w"?>
+endstream
+endobj
+xref
+2 1
+0000002328 00000 n 
+4 1
+0000002397 00001 n 
+12 1
+0000002540 00001 n 
+trailer
+<< /Root 1 0 R /Info 10 0 R /ID [<0123456789abcdef0123456789abcdef> <0123456789abcdef0123456789abcdef>] /Size 16 /Prev 1853 >>
+startxref
+2943
+%%EOF

@@ -1811,10 +1811,14 @@ dependencies = [
 name = "folio-engine"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "libc",
  "log",
+ "memchr",
+ "memmap2",
  "pdfium-render",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

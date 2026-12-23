@@ -17,30 +17,36 @@ use std::time::{Duration, Instant};
 /// What a second launch asks for
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
-    pub path: Option<PathBuf>,
+    /// The files to open (none: just come forward)
+    pub paths: Vec<PathBuf>,
     /// Wall-clock nanoseconds when the asking process started (FOLIO_T0), if known
     pub t0_ns: Option<u128>,
 }
 
 impl Request {
-    /// One line: `open <t0 or -> <path as hex bytes, or ->` (paths are bytes, not always UTF-8)
+    /// One line: `open <t0 or -> <each path as hex bytes, or ->` (paths are bytes, not always
+    /// UTF-8)
     pub fn encode(&self) -> String {
         use std::os::unix::ffi::OsStrExt;
         let t0 = self.t0_ns.map_or("-".into(), |t| t.to_string());
-        let path = self.path.as_ref().map_or("-".into(), |p| hex(p.as_os_str().as_bytes()));
-        format!("open\t{t0}\t{path}\n")
+        let paths: Vec<String> = self.paths.iter().map(|p| hex(p.as_os_str().as_bytes())).collect();
+        format!("open\t{t0}\t{}\n", if paths.is_empty() { "-".into() } else { paths.join("\t") })
     }
 
     pub fn decode(line: &str) -> Option<Request> {
         use std::os::unix::ffi::OsStrExt;
-        let mut parts = line.trim_end_matches('\n').splitn(3, '\t');
+        let mut parts = line.trim_end_matches('\n').split('\t');
         if parts.next()? != "open" {
             return None;
         }
         let t0 = parts.next()?;
-        let path = parts.next()?;
-        let path = if path == "-" { None } else { Some(PathBuf::from(std::ffi::OsStr::from_bytes(&unhex(path)?))) };
-        Some(Request { t0_ns: (t0 != "-").then(|| t0.parse().ok()).flatten(), path })
+        let paths: Vec<&str> = parts.collect();
+        let paths = match paths[..] {
+            [] => return None,
+            ["-"] => Vec::new(),
+            _ => paths.iter().map(|p| unhex(p).map(|b| PathBuf::from(std::ffi::OsStr::from_bytes(&b)))).collect::<Option<Vec<_>>>()?,
+        };
+        Some(Request { t0_ns: (t0 != "-").then(|| t0.parse().ok()).flatten(), paths })
     }
 }
 
@@ -251,16 +257,16 @@ mod tests {
     fn requests_round_trip() {
         use std::os::unix::ffi::OsStrExt;
         for r in [
-            Request { path: Some("/a b/ü.pdf".into()), t0_ns: Some(1_765_000_000_123_456_789) },
-            Request { path: None, t0_ns: None },
-            Request { path: Some("/x\ty\n.pdf".into()), t0_ns: None },
-            Request { path: Some(PathBuf::from(std::ffi::OsStr::from_bytes(b"/caf\xe9.pdf"))), t0_ns: None },
+            Request { paths: vec!["/a b/ü.pdf".into()], t0_ns: Some(1_765_000_000_123_456_789) },
+            Request { paths: vec![], t0_ns: None },
+            Request { paths: vec!["/x\ty\n.pdf".into(), "/second.pdf".into()], t0_ns: None },
+            Request { paths: vec![PathBuf::from(std::ffi::OsStr::from_bytes(b"/caf\xe9.pdf"))], t0_ns: None },
         ] {
             assert_eq!(Request::decode(&r.encode()), Some(r));
         }
         assert_eq!(Request::decode("close\t-\t-"), None);
         assert_eq!(Request::decode("open\t-\tzz"), None);
-        assert_eq!(Request::decode("open\tjunk\t2f"), Some(Request { path: Some("/".into()), t0_ns: None }));
+        assert_eq!(Request::decode("open\tjunk\t2f"), Some(Request { paths: vec!["/".into()], t0_ns: None }));
     }
 
     #[test]
@@ -296,7 +302,7 @@ mod tests {
         listen(listener, move |r| tx.send(r).unwrap());
         let Claim::Running(sock) = claim(&dir) else { panic!("second copy got the lock") };
         assert!(sock.exists());
-        let req = Request { path: Some("/tmp/a.pdf".into()), t0_ns: Some(42) };
+        let req = Request { paths: vec!["/tmp/a.pdf".into()], t0_ns: Some(42) };
         hand_off(&sock, &req).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), req);
         // Quitting leaves no socket behind
@@ -314,7 +320,7 @@ mod tests {
         let _l = UnixListener::bind(&sock).unwrap();
         // Accepts (the kernel does) but never reads or answers: a squatter or a hung copy
         let t = Instant::now();
-        let r = hand_off(&sock, &Request { path: Some("/tmp/a.pdf".into()), t0_ns: None });
+        let r = hand_off(&sock, &Request { paths: vec!["/tmp/a.pdf".into()], t0_ns: None });
         assert!(r.is_err());
         assert!(t.elapsed() < Duration::from_secs(3));
         std::fs::remove_dir_all(&dir).ok();

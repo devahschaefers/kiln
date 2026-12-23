@@ -79,11 +79,11 @@ impl Find {
 impl FolioApp {
     /// ⌘F: open the bar (or put the caret back in it, its text selected)
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.viewer.as_ref().is_none_or(|v| !v.opened) {
+        if self.doc.viewer.as_ref().is_none_or(|v| !v.opened) {
             return;
         }
-        self.text.menu = None;
-        if let Some(f) = self.find.as_mut().filter(|f| f.closing.is_none()) {
+        self.doc.text.menu = None;
+        if let Some(f) = self.doc.find.as_mut().filter(|f| f.closing.is_none()) {
             let input = f.input.clone();
             input.update(cx, |s, cx| {
                 s.focus(window, cx);
@@ -97,14 +97,14 @@ impl FolioApp {
             InputEvent::PressEnter { shift, .. } => this.find_step(!*shift, cx),
             _ => {}
         });
-        let (last, case, word) = self.last_find.clone();
+        let (last, case, word) = self.doc.last_find.clone();
         input.update(cx, |s, cx| {
             s.set_value(last.clone(), window, cx);
             s.focus(window, cx);
             s.select_all(window, cx);
         });
-        let pages = self.viewer.as_ref().map_or(0, |v| v.pages);
-        self.find = Some(Find {
+        let pages = self.doc.viewer.as_ref().map_or(0, |v| v.pages);
+        self.doc.find = Some(Find {
             input,
             case,
             word,
@@ -125,7 +125,7 @@ impl FolioApp {
             task: None,
             _subs: vec![sub],
         });
-        if let Some(v) = self.viewer.as_mut() {
+        if let Some(v) = self.doc.viewer.as_mut() {
             v.start_index();
             v.pump(&mut self.engine);
         }
@@ -137,8 +137,8 @@ impl FolioApp {
 
     /// Esc in the bar, or its ×: slide it away and give the pages the keyboard again
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(f) = self.find.as_mut().filter(|f| f.closing.is_none()) {
-            self.last_find = (f.input_text.clone(), f.case, f.word);
+        if let Some(f) = self.doc.find.as_mut().filter(|f| f.closing.is_none()) {
+            self.doc.last_find = (f.input_text.clone(), f.case, f.word);
             f.closing = Some(Instant::now());
             f.task = None;
             self.focus.focus(window, cx);
@@ -148,9 +148,9 @@ impl FolioApp {
 
     /// The bar is gone once it has slid away
     pub fn find_frame(&mut self, now: Instant, window: &mut Window) {
-        if let Some(f) = &self.find {
+        if let Some(f) = &self.doc.find {
             if f.closing.is_some() && f.shown(now) <= 0. {
-                self.find = None;
+                self.doc.find = None;
             } else if f.animating(now) {
                 window.request_animation_frame();
             }
@@ -158,7 +158,7 @@ impl FolioApp {
     }
 
     pub fn set_find_option(&mut self, case: Option<bool>, word: Option<bool>, cx: &mut Context<Self>) {
-        if let Some(f) = self.find.as_mut() {
+        if let Some(f) = self.doc.find.as_mut() {
             f.case = case.unwrap_or(f.case);
             f.word = word.unwrap_or(f.word);
         }
@@ -171,7 +171,7 @@ impl FolioApp {
 
     /// Set the query from the bar (the dev steps type through here too)
     pub fn set_find_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(f) = self.find.as_ref() else { return };
+        let Some(f) = self.doc.find.as_ref() else { return };
         let input = f.input.clone();
         input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
         self.restart_search(false, cx);
@@ -179,8 +179,8 @@ impl FolioApp {
 
     /// Search again from scratch: the query or its options changed
     fn restart_search(&mut self, force: bool, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_mut() else { return };
-        let Some(f) = self.find.as_mut() else { return };
+        let Some(v) = self.doc.viewer.as_mut() else { return };
+        let Some(f) = self.doc.find.as_mut() else { return };
         let text = f.input.read(cx).value().to_string();
         let q = Query::new(&text, f.case, f.word);
         f.input_text = text;
@@ -210,6 +210,7 @@ impl FolioApp {
         let n = v.pages;
         let order: Vec<usize> = (from..n).chain(0..from).filter(|&p| snapshot.get(p).is_some_and(|t| t.is_some())).collect();
         let gen = f.gen;
+        let tab = self.doc.id;
         f.task = Some(cx.spawn(async move |this, cx| {
             for chunk in order.chunks(BATCH) {
                 let (snap, q, chunk) = (snapshot.clone(), q.clone(), chunk.to_vec());
@@ -222,7 +223,7 @@ impl FolioApp {
                             .collect::<Vec<_>>()
                     })
                     .await;
-                if this.update(cx, |this, cx| this.take_hits(gen, found, cx)).is_err() {
+                if this.update(cx, |this, cx| this.in_doc(tab, |this| this.take_hits(gen, found, cx))).is_err() {
                     break;
                 }
             }
@@ -233,7 +234,7 @@ impl FolioApp {
 
     /// Matches for some pages came in
     fn take_hits(&mut self, gen: u64, found: Vec<(usize, PageHits)>, cx: &mut Context<Self>) {
-        let Some(f) = self.find.as_mut().filter(|f| f.gen == gen) else { return };
+        let Some(f) = self.doc.find.as_mut().filter(|f| f.gen == gen) else { return };
         for (p, h) in found {
             if f.hits[p].is_none() {
                 f.total += h.len();
@@ -247,7 +248,7 @@ impl FolioApp {
         if f.current.is_none() && f.total > 0 {
             self.pick_current();
             self.reveal(cx);
-            if let Some(f) = self.find.as_mut().filter(|f| f.current.is_some() && f.shown_ms.is_none()) {
+            if let Some(f) = self.doc.find.as_mut().filter(|f| f.current.is_some() && f.shown_ms.is_none()) {
                 f.shown_ms = Some(f.started.elapsed().as_secs_f64() * 1000.);
             }
         }
@@ -257,9 +258,9 @@ impl FolioApp {
 
     /// After workers' answers: search the pages the index has just read
     pub fn find_fresh(&mut self, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_mut() else { return };
+        let Some(v) = self.doc.viewer.as_mut() else { return };
         let fresh = std::mem::take(&mut v.index.fresh);
-        let Some(f) = self.find.as_mut() else { return };
+        let Some(f) = self.doc.find.as_mut() else { return };
         let Some(q) = f.query.clone() else { return };
         let mut found = Vec::new();
         for p in fresh {
@@ -283,7 +284,7 @@ impl FolioApp {
     }
 
     fn check_done(&mut self) {
-        let (Some(v), Some(f)) = (self.viewer.as_ref(), self.find.as_mut()) else { return };
+        let (Some(v), Some(f)) = (self.doc.viewer.as_ref(), self.doc.find.as_mut()) else { return };
         if f.done_ms.is_none() && f.query.is_some() && v.index.is_complete() && f.searched == v.pages {
             f.done_ms = Some(f.started.elapsed().as_secs_f64() * 1000.);
         }
@@ -292,13 +293,13 @@ impl FolioApp {
     /// The first match at or after the page in view, once every page from there to it has been
     /// searched (the index reads in two places at once: a match further on can come first)
     fn pick_current(&mut self) {
-        let (Some(v), Some(f)) = (self.viewer.as_ref(), self.find.as_mut()) else { return };
+        let (Some(v), Some(f)) = (self.doc.viewer.as_ref(), self.doc.find.as_mut()) else { return };
         f.current = first_from(&f.hits, v.current_page()).map(|p| (p as u32, 0));
     }
 
     /// Enter / ⌘G: the next match (or the previous), wrapping around
     pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(f) = self.find.as_mut() else { return };
+        let Some(f) = self.doc.find.as_mut() else { return };
         if f.total == 0 {
             return;
         }
@@ -325,7 +326,7 @@ impl FolioApp {
 
     /// Scroll the current match into view (smoothly when it's near), a third of the way down
     fn reveal(&mut self, cx: &mut Context<Self>) {
-        let (Some(v), Some(f)) = (self.viewer.as_mut(), self.find.as_mut()) else { return };
+        let (Some(v), Some(f)) = (self.doc.viewer.as_mut(), self.doc.find.as_mut()) else { return };
         let Some((p, k)) = f.current else { return };
         let page = p as usize;
         let Some(&(s, e)) = f.hits_on(page).get(k as usize) else { return };
@@ -365,8 +366,8 @@ impl FolioApp {
 
     /// What the bar says about the matches
     fn find_status(&self) -> String {
-        let Some(f) = &self.find else { return String::new() };
-        let Some(v) = &self.viewer else { return String::new() };
+        let Some(f) = &self.doc.find else { return String::new() };
+        let Some(v) = &self.doc.viewer else { return String::new() };
         if f.query.is_none() {
             return String::new();
         }
@@ -383,11 +384,11 @@ impl FolioApp {
     }
 
     pub fn find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let f = self.find.as_ref()?;
+        let f = self.doc.find.as_ref()?;
         let now = Instant::now();
         let shown = f.shown(now);
         let status = self.find_status();
-        let reading = self.viewer.as_ref().is_some_and(|v| f.query.is_some() && !v.index.is_complete());
+        let reading = self.doc.viewer.as_ref().is_some_and(|v| f.query.is_some() && !v.index.is_complete());
         let toggle = |id: &'static str, icon: &'static str, on: bool, tip: &'static str| {
             div()
                 .id(id)
@@ -451,11 +452,11 @@ impl FolioApp {
             )
             .child(div().w(px(1.)).h(zpx(18.)).mx(zpx(4.)).bg(theme::hairline()))
             .child(toggle("find-case", "icons/case-sensitive.svg", f.case, "Match Case").on_click(cx.listener(|this, _, _, cx| {
-                let on = this.find.as_ref().is_some_and(|f| !f.case);
+                let on = this.doc.find.as_ref().is_some_and(|f| !f.case);
                 this.set_find_option(Some(on), None, cx);
             })))
             .child(toggle("find-word", "icons/folio/whole-word.svg", f.word, "Whole Words").on_click(cx.listener(|this, _, _, cx| {
-                let on = this.find.as_ref().is_some_and(|f| !f.word);
+                let on = this.doc.find.as_ref().is_some_and(|f| !f.word);
                 this.set_find_option(None, Some(on), cx);
             })))
             .child(
@@ -469,7 +470,7 @@ impl FolioApp {
             .child(button("find-close", "icons/folio/x.svg", "Close (Esc)").on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))))
             // While the index reads: how far, as a hairline along the bar's foot
             .when(reading, |d| {
-                let done = self.viewer.as_ref().map_or(0., |v| v.index.progress()) as f32;
+                let done = self.doc.viewer.as_ref().map_or(0., |v| v.index.progress()) as f32;
                 d.child(
                     div()
                         .absolute()

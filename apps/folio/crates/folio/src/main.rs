@@ -29,14 +29,17 @@ mod panels;
 mod settings;
 mod signin;
 mod tables;
+mod tabs;
 mod text;
 mod texmath;
 mod theme;
 mod view;
 mod place;
 mod quit;
+mod saver;
 mod saving;
 mod sign;
+mod unlock;
 mod viewer;
 
 use app::{FolioApp, OpenRequest};
@@ -74,7 +77,7 @@ fn main() {
     init_logging();
     trace(format_args!("main"));
 
-    let file = file_arg(&args);
+    let files = file_args(&args);
     let t0_ns = kiln_core::env::parse::<u128>("FOLIO_T0");
 
     // One Folio: a second launch hands its file over and leaves before loading anything heavy
@@ -82,7 +85,7 @@ fn main() {
     let mut first_copy = false;
     let listener = match handoff::claim(&dir) {
         handoff::Claim::Running(sock) => {
-            let req = handoff::Request { path: file.clone().map(|f| std::fs::canonicalize(&f).unwrap_or(f)), t0_ns };
+            let req = handoff::Request { paths: files.iter().map(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())).collect(), t0_ns };
             match handoff::hand_off(&sock, &req) {
                 Ok(()) => return,
                 Err(e) => {
@@ -114,30 +117,30 @@ fn main() {
     if let Some(listener) = listener {
         handoff::listen(listener, move |req| {
             let t0 = req.t0_ns.and_then(instant_of).unwrap_or_else(Instant::now);
-            if let Some(path) = req.path {
-                let _ = ho_tx.unbounded_send(OpenRequest { path, t0 });
-            } else {
-                let _ = ho_tx.unbounded_send(OpenRequest { path: PathBuf::new(), t0 });
-            }
+            let _ = ho_tx.unbounded_send(OpenRequest { paths: req.paths, t0 });
         });
     }
-    // The workers start parsing the file now, while GPUI and the window come up
-    let first = file.or_else(dev::first_file).map(|path| {
-        let path = std::fs::canonicalize(&path).unwrap_or(path);
-        let doc = engine.open(&path);
+    // The workers start parsing the file now, while GPUI and the window come up (of several, the
+    // first; the others are tabs behind it)
+    let mut files: Vec<PathBuf> = files.into_iter().map(|f| std::fs::canonicalize(&f).unwrap_or(f)).collect();
+    if files.is_empty() {
+        files.extend(dev::first_file().map(|f| std::fs::canonicalize(&f).unwrap_or(f)));
+    }
+    let first = files.first().cloned().map(|path| {
+        let doc = engine.open(&path, None);
         // And worker 0 renders the first page at the size the window will want, so it can be
         // sharp in the window's first frame
         let (w, _) = window_size();
         let scale = guess_scale();
         let cfg = folio_core::scheduler::Config::default();
         let pad = folio_core::layout::Layout::new(0, (1., 1.)).pad_x;
-        let guess = engine.render_fit(0, f64::from(w), pad, scale, cfg.sharp_max_px).map(|id| viewer::FirstGuess {
+        let guess = engine.render_fit(0, doc, f64::from(w), pad, scale, cfg.sharp_max_px).map(|id| viewer::FirstGuess {
             id,
             worker: 0,
             view_w: f64::from(w),
             scale,
         });
-        (OpenRequest { path, t0 }, doc, guess)
+        (OpenRequest { paths: files, t0 }, doc, guess)
     });
 
     // The store opens (and finds the first file in it, or the recents) on its own thread while
@@ -148,8 +151,9 @@ fn main() {
     });
     match first.as_ref() {
         Some((r, _, _)) => {
-            let title = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            store.send(folio_core::store_thread::Cmd::Open { id: 0, path: r.path.clone(), title });
+            let path = &r.paths[0];
+            let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            store.send(folio_core::store_thread::Cmd::Open { id: 0, path: path.clone(), title });
         }
         None => store.send(folio_core::store_thread::Cmd::Recents { limit: 8 }),
     }
@@ -157,8 +161,9 @@ fn main() {
 
     let application = gpui_kit::application().with_assets(theme::Assets);
     application.on_open_urls(move |urls| {
-        for path in urls.iter().filter_map(|u| path_of_file_url(u)) {
-            let _ = os_open.unbounded_send(OpenRequest { path, t0: Instant::now() });
+        let paths: Vec<PathBuf> = urls.iter().filter_map(|u| path_of_file_url(u)).collect();
+        if !paths.is_empty() {
+            let _ = os_open.unbounded_send(OpenRequest { paths, t0: Instant::now() });
         }
     });
     // Before the app runs: macOS reads its delegate's answers as it starts
@@ -182,7 +187,7 @@ fn main() {
         }
         app::bind_keys(cx);
         shell::bind_app_menu_actions(cx);
-        cx.set_menus(app::menus(&[]));
+        cx.set_menus(app::menus(&[], &[], 0));
         shell::quit_when_last_window_closes(cx);
 
         trace(format_args!("keys and menus"));
@@ -248,10 +253,10 @@ fn path_of_file_url(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
 }
 
-/// The file to open: the first argument that isn't a `--flag`
-fn file_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
+/// The files to open: the arguments that aren't `--flags`
+fn file_args(args: &[std::ffi::OsString]) -> Vec<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
-    args.iter().skip(1).find(|a| !a.as_bytes().starts_with(b"--")).map(PathBuf::from)
+    args.iter().skip(1).filter(|a| !a.as_bytes().starts_with(b"--")).map(PathBuf::from).collect()
 }
 
 /// The window's scale factor, before there is a window: what GPUI will use on X11 when it's
@@ -296,7 +301,7 @@ fn init_logging() {
 
 #[cfg(test)]
 mod tests {
-    use super::{file_arg, path_of_file_url};
+    use super::{file_args, path_of_file_url};
     use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
@@ -305,8 +310,10 @@ mod tests {
     fn a_file_name_that_is_not_utf8_is_taken_as_it_is() {
         let name = OsStr::from_bytes(b"/tmp/caf\xe9 \xfc.pdf");
         let args = vec![OsString::from("folio"), OsString::from("--x"), name.to_owned()];
-        assert_eq!(file_arg(&args), Some(PathBuf::from(name)));
-        assert_eq!(file_arg(&[OsString::from("folio")]), None);
+        assert_eq!(file_args(&args), [PathBuf::from(name)]);
+        assert!(file_args(&[OsString::from("folio")]).is_empty());
+        let two = ["folio", "a.pdf", "--flag", "b.pdf"].map(OsString::from);
+        assert_eq!(file_args(&two), [PathBuf::from("a.pdf"), PathBuf::from("b.pdf")]);
     }
 
     #[test]

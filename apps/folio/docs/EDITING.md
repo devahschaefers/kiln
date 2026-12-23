@@ -43,11 +43,13 @@ M3 slot in without rework; how is said at the end.
   Save keeps it for later documents and starts placing it.
 - **Undo/redo** ⌘Z / ⇧⌘Z (Ctrl+Z / Ctrl+Shift+Z) for every edit while the document is open,
   and in the strip.
-- **Unsaved.** The title gets a quiet "— Edited" (and macOS's edited dot via the window title,
+- **Unsaved.** The title gets a quiet "— Edited", or "— Saving…" while a save has taken more
+  than half a second, also when quitting or closing waits for it (and macOS's edited dot via the window title,
   which GPUI can't set separately). ⌘S saves in place; ⇧⌘S "Save As…" (it was Save a Copy…:
-  with edits it now writes them, and the window follows the new file). Close, quit, the window's
-  close button and opening another file with unsaved edits ask: **Save / Don't Save / Cancel**,
-  in a Folio sheet (same on every platform, so scripts can drive it). So do the system's own
+  with edits it now writes them, and the tab follows the new file). Closing a tab, quitting and the
+  window's close button ask about unsaved edits: **Save / Don't Save / Cancel**, in a Folio sheet
+  (same on every platform, so scripts can drive it); quitting asks about each document that has
+  some, one after another. Opening another file doesn't ask: it gets its own tab. So do the system's own
   quits on macOS (the Dock's Quit, logging out, restarting): see "As built".
 - **When editing isn't possible**, the Markup button says why in its tooltip and a press tells
   the reader plainly: a PDF whose author forbids changes ("The author of this PDF doesn't allow
@@ -126,18 +128,34 @@ other apps aren't touched: they render as before and M1 doesn't edit them.
 
 ## 5. Saving
 
-`ToWorker::Save { id, src, out, pages }` goes to one worker (the others keep rendering), which:
+`ToWorker::Save { id, src, out, password, pages }` goes to a worker process kept for saves (`saver.rs`;
+a render worker only if there can be none), which:
 1. opens `src` afresh (not its rendering copy), refuses if the document is encrypted and its
    permissions don't allow annotations (bit 6), or `FPDF_GetSecurityHandlerRevision` says a
    handler pdfium can't write;
 2. on each touched page removes the file's Folio annotations and creates the stamps;
-3. writes with `FPDF_SaveAsCopy`: **incremental** when the cross-reference table is valid
+3. writes with `FPDF_SaveAsCopy` (to memory): **incremental** when the cross-reference table is valid
    (`FPDF_DocumentHasValidCrossReferenceTable`): the original bytes stay as they are and a save
-   of huge.pdf takes ~30 ms; a full rewrite took 5 s and doubled it to 58 MB. A damaged file
+   of huge.pdf is written in ~30 ms; a full rewrite took 5 s and doubled it to 58 MB. A damaged file
    (pdfium repaired it to open it) is written whole, so the result isn't an update of a broken
-   file;
-4. fsyncs, closes, then opens what it wrote and checks it: same page count, and each touched
-   page holds exactly the stamps sent. Only then does it answer `Saved { ok }`.
+   file; a signed one never is, whatever is wrong with it (a signature holds only for the very
+   bytes it was made for);
+4. makes a correct PDF of that (`finish.rs`; DECISIONS, "What pdfium writes is put right"): of an
+   update only Folio's own objects are kept, under a cross-reference section of Folio's making
+   that leads on to the original's; metadata is always the original's own bytes. If other readers
+   would stumble over the original's cross-reference, the new section lists the whole file
+   instead and leads nowhere. Should what comes of it not pass 5, it tries again keeping
+   everything pdfium wrote, then with the whole file (`How`); a signed file is refused before
+   that (`SaveError::Signed`). A panic in here is one more try that failed;
+5. fsyncs, closes, then checks what it wrote: first its structure, strictly and without pdfium
+   (every section and object well formed and where it's said to be, nothing legible that should
+   be encrypted), then opened again: same page count, each touched page holds exactly the
+   stamps sent, and every object pdfium can reach in the document with its edits is in the file
+   too, unchanged (`seen.rs`, which shares nothing with the writer; huge.pdf: 0.4 s). Only then
+   does it answer `Saved { ok }`. A protected file
+   must also come out locked as it went in (same handler, same permissions, still asking for its
+   password if it did); if it doesn't, nothing is saved and the reader is told
+   (`SaveError::Protected`).
 
 The app writes into `<dir>/.<name>.folio-save-<pid>-<n>.pdf` (same directory, so the rename is
 atomic), gives it what the original has that a new file wouldn't (attributes, owner, mode: "As

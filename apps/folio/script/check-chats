@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Ask panel's chats, end to end against script/mock-openai (never OpenAI), two launches
+# The Ask panel's chats, end to end against script/mock-openai (never OpenAI), launches
 # sharing one store:
 #
 #   1. Two questions about paper.pdf; another document opened: the panel is empty (no turns, no
@@ -8,7 +8,8 @@
 #      word in none. The paper's chat opened from the list: paper.pdf opens with its two turns,
 #      and a follow-up is kept in that same chat.
 #   2. Next launch: the chats are still there, the paper's with three questions. An answer still
-#      coming when another document is opened stops, and what came of it is kept.
+#      coming when its tab is closed stops, and what came of it is kept; so is one coming in a
+#      tab behind when Folio quits (launches three and four).
 #
 #   script/check-chats
 source "$(dirname "$0")/common.sh"
@@ -37,9 +38,12 @@ open:$CORPUS/spec.pdf,sharp,askstate,askq:What is this document for?,askwait,\
 chats,wait:500,chatsstate,chatsq:confidence,wait:500,chatsstate,chatsq:zebra,wait:500,chatsstate,\
 chatsq:paragraph,wait:500,chatsstate,chat:0,sharp,wait:800,where,askstate,askq:And the result?,askwait,chatsstate"
 launch two "sharp,chats,wait:800,chatsstate,chatsq:,wait:300,\
-askclose,$SEL,ask,askq:Say it slowly #slow,askstream,open:$CORPUS/spec.pdf,sharp,askstate,wait:300,chats,wait:800,chatsstate"
-cat "$WORK/one.jsonl" "$WORK/two.jsonl"
-python3 -I - "$WORK/one.jsonl" "$WORK/two.jsonl" <<'PY'
+askclose,$SEL,ask,askq:Say it slowly #slow,askstream,open:$CORPUS/spec.pdf,sharp,askstate,tab:1,closetab,wait:300,chats,wait:800,chatsstate"
+# An answer that was coming in a tab behind when Folio quit
+launch three "sharp,$SEL,ask,askq:Say it slowly again #slow,askstream,open:$CORPUS/spec.pdf,sharp"
+launch four "sharp,chats,wait:800,chatsstate"
+cat "$WORK"/{one,two,four}.jsonl
+python3 -I - "$WORK/one.jsonl" "$WORK/two.jsonl" "$WORK/four.jsonl" <<'PY'
 import json, sys
 def lines(p, kind):
     return [json.loads(l) for l in open(p) if f'"kind":"{kind}"' in l]
@@ -74,9 +78,11 @@ hits = c2[0].get("hits", [])
 check(len(hits) == 2 and {h["id"]: h["turns"] for h in hits}.get(paper) == 3, f"next launch: {[(h['title'], h['turns']) for h in hits]}")
 # (askstream writes one as the first words come; the last is after the other document opened)
 stopped = asks2[-1] if asks2 else {}
-check(stopped.get("turns") == 0 and stopped.get("state") == "none", f"an answer coming, another document: the panel empty ({stopped.get('turns')}, {stopped.get('state')})")
+check(stopped.get("turns") == 0 and stopped.get("state") == "none", f"an answer coming, another document: its panel empty ({stopped.get('turns')}, {stopped.get('state')})")
 hits = c2[1].get("hits", [])
 check(len(hits) == 3 and hits[0]["first"] == "Say it slowly #slow" and hits[0]["turns"] == 1,
-      f"what came of it is kept: {[(h['first'], h['turns']) for h in hits]}")
+      f"its tab closed, what came of it is kept: {[(h['first'], h['turns']) for h in hits]}")
+hits = (lines(sys.argv[3], "chats") or [{}])[0].get("hits", [])
+check(len(hits) == 4 and hits[0]["first"] == "Say it slowly again #slow", f"and so is one still coming when Folio quit ({[h['first'] for h in hits][:1]})")
 sys.exit(0 if ok else 1)
 PY

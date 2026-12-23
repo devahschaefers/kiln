@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Several documents in one window, as tabs, end to end through the dev steps:
+#   1. one document has no strip; opening more makes tabs, and opening one that's open (by any
+#      of its names) goes to its tab; each keeps its page, zoom, find, panel, selection and undo;
+#   2. the keys: Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+{ and Ctrl+}, Ctrl+W, and Ctrl+1/2 still the
+#      reading modes;
+#   3. many big documents cost no more than one: the pictures behind share a budget, only a few
+#      stay open in the workers, nothing hidden is rendered; going back shows pages at once;
+#   4. quitting asks about each document with edits; Cancel stops it all; closing a tab asks too;
+#   5. a second launch's files become tabs in the Folio that's running;
+#   6. each document has its own Ask thread, which goes on in a tab that's been left, and so
+#      does a save;
+#   7. a file replaced, or deleted, while its tab was put away: the new version, or the one
+#      that was open;
+#   8. with more tabs than fit, the one in front is scrolled into sight; the mouse drags them,
+#      and closes one that's behind.
+#
+#   FOLIO_BIN=… script/check-tabs
+source "$(dirname "$0")/common.sh"
+build
+display
+OUT=$WORK/out.jsonl
+: >"$OUT"
+D=$WORK/docs
+mkdir -p "$D/x" "$D/y"
+for f in a b c e; do cp "$CORPUS/paper.pdf" "$D/$f.pdf"; done
+cp "$CORPUS/paper.pdf" "$D/x/same.pdf"
+cp "$CORPUS/tricky-pagetree.pdf" "$D/y/same.pdf"
+ln -s "$D/a.pdf" "$D/link.pdf"
+rm -f "$WORK/mock.port"
+python3 -I "$HERE/mock-openai" --port-file "$WORK/mock.port" --log "$WORK/mock.jsonl" 2>>"$WORK/mock.log" &
+PIDS+=($!)
+for _ in $(seq 400); do [[ -s $WORK/mock.port ]] && break; sleep 0.05; done
+BASE=FOLIO_OPENAI_BASE=http://127.0.0.1:$(cat "$WORK/mock.port")/v1
+KEY=sk-mock-0123456789abcdefghijklmn
+declare -A PID
+# (The first open: step is the file opened at launch)
+start() { # start <name> <steps> <file> [VAR=value…]: its own instance and store
+    local name=$1 steps=$2 file=$3; shift 3
+    say "run $name"
+    FOLIO_STORE=$WORK/$name.sqlite run_folio "$WORK/$name.log" FOLIO_INSTANCE_DIR="$WORK/i-$name" "$@" FOLIO_BENCH_OUT="$WORK/$name.jsonl" FOLIO_OPEN="open:$file,$steps" -- "$file"
+    PID[$name]=$APP_PID
+}
+finish() {
+    local name
+    for name in "$@"; do
+        timeout 60 tail --pid="${PID[$name]}" -f /dev/null || say "$name didn't end"
+        [[ -f $WORK/$name.jsonl ]] && sed "s/^{/{\"run\":\"$name\",/" "$WORK/$name.jsonl" >>"$OUT"
+    done
+}
+when_line() { # when_line <run> <kind> <n> <command…>: run it once the run has written n of them
+    local run=$1 kind=$2 n=$3; shift 3
+    (
+        for _ in $(seq 900); do
+            [[ $(grep -c "\"$kind\"" "$WORK/$run.jsonl" 2>/dev/null) -ge $n ]] && { "$@"; break; }
+            sleep 0.05
+        done
+    ) &
+}
+
+T=textbox:1:0.3:0.3
+start life "sharp,tabs,page:7,zoom:150,panel:outline!,find:polarization,findwait,findnext,sharp,where,findstat,open:$CORPUS/spec.pdf,sharp,page:40,sharp,where,open:$D/y/same.pdf,sharp,tabs,open:$D/link.pdf,sharp,where,findstat,tabs,findnext,findstat,tab:2,sharp,where,tabmove:2:1,tabs,close,tabs,close,tabs,close,wait:300,tabs,quit" "$D/a.pdf"
+start edits "sharp,markup,liftwait,$T:First,open:$D/c.pdf,sharp,markup,liftwait,$T:Second,open:$D/e.pdf,sharp,tabs,\
+quitask,tabs,answer:dontsave,tabs,answer:cancel,tabs,quitask,tabs,answer:cancel,tab:1,undo,edits,redo,edits,close,tabs,answer:cancel,tab:3,close,tabs,\
+quitask,answer:save,savewait,wait:300,tabs,answer:dontsave" "$D/b.pdf"
+start ask "sharp,page:5,sharp,aikey:$KEY,closesettings,seltext:5:Before summarizing:compared to 2015.,ask,askq:Say it at length #long,askstream,open:$CORPUS/spec.pdf,sharp,askstate,tab:1,askwait,open:$CORPUS/scan.pdf,sharp,tab:1,sharp,askstate,quit" "$CORPUS/paper.pdf" "$BASE"
+start handoff "sharp,wait:4000,tabs,quit" "$D/x/same.pdf"
+for _ in $(seq 200); do grep -q '"open"' "$WORK/handoff.jsonl" 2>/dev/null && break; sleep 0.05; done
+env DISPLAY="$DISPLAY_NUM" FOLIO_INSTANCE_DIR="$WORK/i-handoff" FOLIO_STORE="$WORK/none.sqlite" "$BIN" "$D/y/same.pdf" "$D/x/same.pdf" "$CORPUS/spec.pdf" >"$WORK/second.log" 2>&1
+finish life edits ask handoff
+
+when_line away tabs 1 sh -c "cp '$CORPUS/tricky-pagetree.pdf' '$D/x/.t' && mv '$D/x/.t' '$D/x/same.pdf'; rm '$D/y/same.pdf'"
+start away "sharp,page:3,open:$D/y/same.pdf,sharp,open:$CORPUS/paper.pdf,sharp,open:$CORPUS/spec.pdf,sharp,open:$CORPUS/images.pdf,sharp,tabs,wait:900,tab:1,sharp,wait:300,where,tab:2,wait:300,sharp,where,tabs,quit" "$D/x/same.pdf" TMPDIR="$WORK"
+start saving "sharp,markup,liftwait,$T:Kept,save,open:$CORPUS/spec.pdf,sharp,wait:2200,tabs,tab:1,sharp,edits,quit" "$D/c.pdf" FOLIO_SAVE_FAULT=slow
+# Save As over a file that's opened while it's being written
+cp "$D/b.pdf" "$D/onto.pdf"
+start race "sharp,open:$D/y/same.pdf,sharp,tab:1,sharp,markup,liftwait,$T:Moved,saveas:$D/onto.pdf,open:$D/onto.pdf,tabs,savewait,wait:300,tabs,edits,quit" "$D/e.pdf" FOLIO_SAVE_FAULT=slow
+MANY=
+for i in $(seq 12); do cp "$CORPUS/tricky-pagetree.pdf" "$D/many-$i.pdf"; MANY+=",open:$D/many-$i.pdf,sharp"; done
+start many "sharp$MANY,wait:300,tabs,tab:1,wait:300,tabs,tab:prev,wait:300,tabs,tabmove:13:2,closetab,wait:300,tabs,quit" "$CORPUS/paper.pdf"
+finish away saving race many
+
+# The keys as pressed, then the memory and the speed of it, alone
+start keys "sharp,open:$CORPUS/spec.pdf,sharp,open:$CORPUS/scan.pdf,sharp,xkey:ctrl+Tab,tabs,xkey:ctrl+shift+Tab,tabs,xkey:ctrl+shift+bracketleft,tabs,xkey:ctrl+shift+bracketright,tabs,xkey:ctrl+2,tabs,xkey:ctrl+1,xkey:ctrl+f,xkey:ctrl+Tab,tabs,xkey:ctrl+w,tabs,xkey:ctrl+w,tabs,xkey:ctrl+w,wait:3000,tabs,quit" "$CORPUS/paper.pdf"
+focus_window "${PID[keys]}"
+finish keys
+
+# The same with a mouse: the first tab dragged past the third, then a close button, then a middle click
+start mouse "sharp,open:$CORPUS/spec.pdf,sharp,open:$D/c.pdf,sharp,open:$D/e.pdf,sharp,wait:500,tabs,wait:3500,tabs,wait:2500,tabs,wait:2000,tabs,quit" "$CORPUS/paper.pdf"
+mouse() { DISPLAY="$DISPLAY_NUM" xdotool "$@"; }
+until_tabs() { # until_tabs <n>: until the run has printed its n-th tabs line
+    for _ in $(seq 600); do [[ $(grep -c '"kind":"tabs"' "$WORK/mouse.jsonl" 2>/dev/null) -ge $1 ]] && return; sleep 0.05; done
+}
+focus_window "${PID[mouse]}"
+WIN=$(DISPLAY=$DISPLAY_NUM xdotool search --onlyvisible --pid "${PID[mouse]}" | head -1)
+tab_at() { # tab_at <tabs along> <px from there>: its place in the window
+    grep '"kind":"tabs"' "$WORK/mouse.jsonl" | tail -1 | python3 -I -c 'import json,sys; x,y,w=json.loads(sys.stdin.readline())["strip_at"]; k=float(sys.argv[3]); print(round((x+w*float(sys.argv[1])+float(sys.argv[2]))*k), round(y*k))' "$1" "$2" "$SCALE"
+}
+go() { mouse mousemove --window "$WIN" $(tab_at "$@"); sleep 0.06; }
+until_tabs 1
+go 0 40; mouse mousedown 1; sleep 0.1
+for x in 0.1 0.4 0.8 1.2 1.6 2 2.2; do go "$x" 40; done
+sleep 0.4; DISPLAY="$DISPLAY_NUM" import -window "$WIN" "$WORK/dragging.png" 2>/dev/null || true
+mouse mouseup 1
+until_tabs 2
+go 1 40; go 2 -16; sleep 1; mouse click 1   # (its button shows with the next frame)
+until_tabs 3
+go 0 40; sleep 0.3; mouse click 2
+finish mouse
+start cost "sharp,zoom:300,sharp,at:0.5,sharp,open:$CORPUS/scan.pdf,sharp,at:0.4,sharp,zoom:250,sharp,open:$CORPUS/images.pdf,sharp,at:0.3,sharp,open:$CORPUS/huge.pdf,sharp,at:0.5,sharp,open:$CORPUS/spec.pdf,sharp,at:0.2,sharp,open:$CORPUS/map.pdf,sharp,tabs,\
+tabtime:5,tabtime:4,tabtime:5,tabtime:4,tabtime:1,tabtime:2,wait:500,tabs,quit" "$CORPUS/paper.pdf"
+focus_window "${PID[cost]}"
+finish cost
+
+python3 -I - "$WORK" "$D" "$VK" <<'PY'
+import json, pathlib, sys
+w, d = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+out = [json.loads(l) for l in open(w / "out.jsonl")]
+def get(run, kind, n=0):
+    m = [l for l in out if l["run"] == run and l["kind"] == kind]
+    return m[n] if -len(m) <= n < len(m) else {}
+def names(run, n):
+    return [t["name"] for t in get(run, "tabs", n).get("tabs", [])]
+def front(run, n):
+    return next((t["name"] for t in get(run, "tabs", n).get("tabs", []) if t["front"]), None)
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+
+# 1
+t = [get("life", "tabs", i) for i in range(7)]
+check(t[0].get("count") == 1 and t[0]["strip"] is False, "one document has no tab strip")
+check(names("life", 1) == ["a", "spec", "same"] and t[1]["strip"] and front("life", 1) == "same", f"each file opened gets a tab, in front ({names('life', 1)})")
+check(names("life", 2) == ["a", "spec", "same"] and front("life", 2) == "a", "a file that's open already, by another name, goes to its tab")
+a, b, c, e = (get("life", "where", i) for i in range(4))
+keep = ("page", "zoom_pct", "panel", "visible")
+check(all(a.get(k) == c.get(k) for k in keep) and a.get("page", 0) >= 7, f"it's as it was left ({ {k: a.get(k) for k in keep} } then { {k: c.get(k) for k in keep} })")
+f = [get("life", "find", i) for i in range(1, 4)]
+check(f[0].get("matches", 0) > 1 and all(f[0].get(k) == f[1].get(k) for k in ("matches", "current")) and f[2].get("current") != f[1].get("current"), f"with its find, which goes on ({f[1]} then {f[2].get('current')})")
+check(b.get("page") == 40 and all(b.get(k) == e.get(k) for k in keep), f"and so is the other ({e.get('page')})")
+check(names("life", 3) == ["spec", "a", "same"] and front("life", 3) == "spec", f"a tab moves ({names('life', 3)})")
+check(names("life", 4) == ["a", "same"] and front("life", 4) == "a" and names("life", 5) == ["same"] and t[5]["strip"] is False and t[6]["count"] == 0,
+      f"closing one shows its neighbour, and the last leaves the start screen ({names('life', 4)}, {names('life', 5)})")
+# 4
+s = [get("edits", "tabs", i) for i in range(8)]
+flags = lambda i: [x["edited"] for x in s[i].get("tabs", [])]
+check(flags(0) == [True, True, False], f"tabs with unsaved edits say so ({flags(0)})")
+check(s[1].get("ask") == "unsaved" and front("edits", 1) == "b", f"quitting asks about the first ({front('edits', 1)})")
+check(s[2].get("ask") == "unsaved" and front("edits", 2) == "c", f"Don't Save, and it asks about the next ({front('edits', 2)})")
+check(s[3].get("ask") == "" and flags(3) == [True, True, False], "Cancel stops it, and nothing is lost")
+check(s[4].get("ask") == "unsaved" and front("edits", 4) == "c", f"quitting again asks about each again, the one in front first ({front('edits', 4)})")
+u = [get("edits", "edits", i) for i in range(2)]
+check("First" not in str(u[0].get("items")) and "First" in str(u[1].get("items")), "undo and redo are each document's own")
+check(s[5].get("ask") == "unsaved" and s[5]["count"] == 3, "closing a tab with edits asks")
+check(names("edits", 6) == ["b", "c"], f"one without goes at once ({names('edits', 6)})")
+check(s[7].get("ask") == "unsaved" and flags(7).count(True) == 1, "Save saves one, and it asks about the next")
+saved = [n for n in ("b", "c") if (d / f"{n}.pdf").stat().st_size != (d / "a.pdf").stat().st_size]
+check("c" in saved and "b" not in saved, f"the one saved has its edit, the one let go doesn't ({saved})")
+# 5
+h = get("handoff", "tabs")
+check([(x["name"], x["folder"]) for x in h.get("tabs", [])] == [("same", "x"), ("same", "y"), ("spec", None)] and front("handoff", 0) == "same",
+      f"a second launch's files are tabs beside the first, told apart by folder ({[(x['name'], x['folder'], x['front']) for x in h.get('tabs', [])]})")
+# 6
+q = [get("ask", "ask", i) for i in range(4)]
+check(q[0].get("state") == "streaming" and q[1].get("turns") == 0, f"another tab has its own thread ({q[1].get('turns')} turns)")
+check(q[2].get("state") == "done" and q[2].get("answer_chars", 0) > q[0].get("answer_chars", 0) and q[3].get("turns") == 1, f"an answer goes on coming in a tab that was left, and stays ({q[0].get('answer_chars')} characters, then {q[3].get('answer_chars')})")
+v = get("saving", "tabs").get("tabs", [{}])
+check(v[0].get("edited") is False and get("saving", "edits").get("dirty") is False, "a save finishes in a tab that was left")
+r1, r2 = names("race", 0), names("race", 1)
+check(len(r1) == 2 and "onto" in r2 and len(r2) == 2 and front("race", 1) == "onto" and get("race", "edits").get("dirty") is False, f"the file a tab is being saved as, opened meanwhile, is that tab ({r1} then {r2})")
+# 7
+x = get("away", "tabs")
+check(x.get("tabs") and [y["warm"] for y in x["tabs"]].count(True) == 3, f"only the last few documents stay open in the workers ({[y['warm'] for y in x.get('tabs', [])]})")
+r = get("away", "tabs", 1).get("tabs", [])
+check(r and r[0]["opened"] and r[0]["pages"] != x["tabs"][0]["pages"], f"a file replaced meanwhile is read again ({x['tabs'][0]['pages']} pages, then {r[0]['pages'] if r else None})")
+check(r and r[1]["opened"] and r[1]["warm"], "one deleted meanwhile is still shown")
+check(not list(w.glob("folio-*.pdf")) and not [p for p in w.iterdir() if p.is_file() and p.suffix == ".pdf"], "and its private copy goes when Folio quits")
+# 2
+k = [front("keys", i) for i in range(8)]
+check(k[0] == "paper" and k[1] == "scan", f"Ctrl+Tab goes on round to the first, Ctrl+Shift+Tab back ({k[:2]})")
+check(k[2] == "spec" and k[3] == "scan", f"Ctrl+{{ and Ctrl+}} do too ({k[2:4]})")
+check(k[4] == "scan", "Ctrl+2 is still Page by Page")
+check(k[5] == "paper", f"and the keys work from the find bar ({k[5]})")
+check(names("keys", 6) == ["spec", "scan"] and names("keys", 7) == ["scan"], f"Ctrl+W closes the tab ({names('keys', 6)}, {names('keys', 7)})")
+check(not get("keys", "tabs", 8), "and the window with the last one")
+m = [names("mouse", i) for i in range(4)]
+check(m[0] == ["paper", "spec", "c", "e"] and m[1] == ["spec", "c", "paper", "e"] and front("mouse", 1) == "paper", f"a tab dragged past two others stays there ({m[1]})")
+check(m[2] == ["spec", "paper", "e"], f"its close button closes one that's behind ({m[2]})")
+check(m[3] == ["paper", "e"], f"and so does a middle click ({m[3]})")
+n = [get("many", "tabs", i) for i in range(4)]
+check([x.get("count") for x in n] == [13, 13, 13, 12] and all(x.get("in_sight") for x in n), f"with too many for the strip, the one in front is always in sight ({[x.get('in_sight') for x in n]})")
+# 3
+for i in (0, 1):
+    c = get("cost", "tabs", i)
+    mb = c.get("behind_mb", 999)
+    behind = [y for y in c.get("tabs", []) if not y["front"]]
+    check(mb <= 128 and len(behind) == 5, f"six big documents: the five behind keep {mb} MB of pictures ({[y['mb'] for y in behind]}), the front one's sharp budget is {c.get('sharp_budget_mb')} MB")
+    check([y["warm"] for y in c.get("tabs", [])].count(True) == 3, "three are open in the workers")
+    check(not any(y["flying"] for y in behind), "and nothing hidden is being rendered")
+sw = [l for l in out if l["run"] == "cost" and l["kind"] == "switch"]
+for l in sw:
+    print(f"     to {l['file']}: first frame {l['shown_ms']} ms, {l['first_blank']} blank, sharp {l['sharp_ms']} ms")
+check(len(sw) == 6 and all(l["first_blank"] == 0 and l["blank"] == 0 for l in sw), "going to a tab never shows a blank page")
+if sys.argv[3] == "lavapipe":
+    print("skip and shows it in under 100 ms (a frame alone takes longer on software Vulkan)")
+else:
+    check(sw and max(l["shown_ms"] for l in sw) < 100, "and shows it in under 100 ms")
+sys.exit(0 if ok else 1)
+PY

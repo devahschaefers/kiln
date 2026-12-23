@@ -1379,7 +1379,7 @@ where M1 differs from the plan).
 - **Undo** is a list of steps (add, change, remove), each with an id; "Edited" is "the last step
   isn't the one saved", so undoing back to the save clears it. ⌘Z / ⇧⌘Z / Delete are document
   keys: a text box being typed in keeps its own.
-- **Saving** (⌘S): one worker opens the file afresh, replaces the Folio stamps on the touched
+- **Saving** (⌘S): a worker (one of its own, below) opens the file afresh, replaces the Folio stamps on the touched
   pages, writes an incremental update when the cross-reference table is valid (else the whole
   file), fsyncs, and reads it back (page count, each page's stamps). The app then renames it over
   the original (permissions copied, folder fsynced). The write goes to a hidden file beside the
@@ -1482,3 +1482,155 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
   annotations are its own.
 - **Tool keys only with Markup on** (V T H U S P R O L A N, in a `FolioMarkup` key context):
   reading keeps every letter free, and fields always get their keys.
+
+## PDFs that need a password
+
+- **The question takes the pages' place**, in the document's own tab: a masked field, Cancel and
+  Open. Return opens; a wrong password is said under the field, which keeps the keyboard with
+  its text selected. Esc or Cancel closes that tab (the start screen after the last).
+- **The password is in memory only**, while its document is open: in `Doc::password` and the
+  app's list of open documents, so whatever opens the file again (a worker that's replaced, a
+  save, a tab that was put away) can. It goes to the workers over their private socket, never as
+  an argument or in the environment. `folio_engine::Password` wipes itself when dropped and
+  prints as dots, so no log line can hold it. GPUI's text field and the message buffers keep
+  their own copies, which aren't wiped.
+- **No picture of it in the recents**: a document that asked for a password never has its first
+  page saved for the start screen. (A picture saved before the file had a password went when the
+  store saw that the file had changed: entries are known by their content.) Its name, place and
+  bookmarks are remembered as any document's are, and so are the Ask chats about it, which hold
+  what was asked and answered. A file with only an owner's password opens for everyone, so it's
+  treated as any other.
+- **Saving keeps the protection or refuses.** An update (pdfium's incremental save) keeps the
+  file's own encryption, whichever password opened it. A damaged file has to be written whole,
+  and keeps it too, except one with no `/ID`: pdfium would make one up and new keys from the one
+  password it was given, so the other would stop working. That's refused. After every save the
+  copy is opened and its security handler, permissions and whether it asks are compared with the
+  original's; any difference and nothing is saved.
+- **What pdfium writes is put right before it counts** (`folio-engine/src/finish.rs`; unprotected
+  files too). pdfium's writer leaves faults it doesn't notice when it opens the file again: XMP
+  metadata goes back unencrypted into an encrypted file, so title, author and keywords could be
+  read without the password; packed metadata loses its `/Filter`, so no reader could read it; a
+  file with a cross-reference stream gets one with no `/Type` and no `endobj`, which qpdf calls
+  damaged and Ghostscript can't open; an object whose number has been used before gets the wrong
+  generation. And it writes again whatever it happened to read. So:
+  - **A save never does worse by a file than pdfium's own update did**, and a fault the file
+    already has is healed or left, never a reason to refuse (`tests/no_worse.rs` holds what the
+    old save did with each kind).
+  - An update holds only Folio's work: the new objects, the touched pages, and the annotation
+    lists they point at. Everything else, metadata and signatures included, stays in force where
+    it lies in the original's bytes. Folio writes the cross-reference itself, a table or a stream
+    as the original has.
+  - Where the original's cross-reference is one other readers stumble over (a stream with no
+    `/Type` or `endobj`, as Folio's own saves used to leave; no `/Size`; hostile sizes), the
+    update lists the whole file itself and leads to no older section. Every byte stays, and
+    nobody reads the faulty part again.
+  - Metadata that lies open though the file says it's encrypted (Folio's saves did that too): if
+    the file still holds an encrypted copy from before that says the same, that one counts again;
+    else it's left as it is (another program may have written newer metadata). The open copy stays
+    in the older bytes either way.
+  - **Only a file pdfium had to repair is written whole**, or one with an object that can't be
+    updated in place (RC4 or AES-128, its number used before, with text in it: pdfium encrypts for
+    the wrong generation). It gets its metadata's original bytes back, still encrypted, and its
+    `/Info` (title, author) with whatever that points at, which pdfium drops. That needs no
+    cryptography of Folio's own: the key and the object's number and generation haven't changed.
+  - **A signed file is never written whole.** A signature holds only for the very bytes it was
+    made for, so everything in the file stays, what comes before its header too; if pdfium could
+    make nothing of its cross-reference, the file is read through and listed anew in the update.
+    Signed means `/ByteRange` anywhere in the bytes, or a signature field. If nothing right can be
+    added, the save is refused and says why.
+  - The original can say anything, so nothing is sized by what it says: rows, object numbers
+    (pdfium's limit, 4 M, and what it adds past that), what a stream unpacks to, how deep and how
+    many values. A place past the end of the file is nothing, and no rows are written for objects
+    that don't exist (a false `/Size` made a few KB 84 MB).
+  - **An object is known by its number alone**, as pdfium knows it: its own generation needn't be
+    the one its cross-reference gives. A list of the whole file gives the object's own (its key is
+    made from that). If the file asks for generation 0 and the object says another, strict
+    readers can't find it: it's written once more as 0, unless the file is signed or that object is
+    encrypted by its generation. Words that don't belong in a dictionary are read past, as pdfium
+    does.
+  - pdfium's own copy, with its open metadata, stays in memory (only an unprotected damaged file
+    of over 256 MB goes by way of the disk).
+  - The check before a save counts reads the bytes by their structure, not through pdfium
+    (`finish::check`). pdfium's raw output fails it (`tests/save_raw.rs`).
+  - **Then a second check that shares nothing with the writer** (`seen.rs`), because the first
+    once missed what the writer missed, and a page came out blank. pdfium writes a whole copy of
+    the document with the edits in it, and one of the saved file opened again; every object that
+    can be reached in the first (contents, fonts, fields, attached files, annotations) has to be in
+    the second, the same byte for byte, and the title, author and dates too. If not, the next way
+    of saving is tried, and in the end the save is refused. The copies are unprotected, so they're
+    only hashed as they go by, never kept. `tests/save_drop.rs` breaks the writer on purpose.
+  - What that costs: huge.pdf (5,364 pages) saves in 0.45 s, not 0.04; a 420 MB scan in 1.2 s, not
+    0.6. While it's checked pdfium holds the document in memory, up to the file's size. Data that
+    isn't packed is slow, as pdfium packs it: 420 MB of raw pictures took 20 s.
+  - Refused, the original untouched: a signed file as above; a damaged protected file with no
+    `/ID` (above); and whatever fails the check every way it's tried, as a file whose `/Size` hides
+    an annotation did before.
+  - Known: of a damaged file whose objects have no `endobj`, pdfium loses some, and so the file
+    it writes whole does. Metadata of a damaged protected file that can't be made out is left out
+    rather than left open.
+- **Saves have a worker process of their own** (`saver.rs`), which nothing of the viewer's reaches.
+  They used to go to one of the render workers, which the viewer went on sending pages: turning
+  pages cancelled those, a worker busy saving couldn't answer in 1.5 s, and the watchdog killed
+  it as stuck, and the save with it.
+  - It's started once the first page is there (launch to first page is as it was: 285 ms and 290
+    for spec.pdf, 307 and 299 for huge.pdf, medians of 10 in a debug build) and kept for the next
+    saves. Started at each save instead, it couldn't be once Folio had been moved or updated while
+    open: nothing at the path, or a build that speaks another protocol, and the edits couldn't be
+    kept at all.
+  - So another is only ever started from the very file Folio was started from (device, inode, size,
+    time): for a second save while the first is busy (4 at most), or after one has died. If that
+    can't be, the save waits for the busy one; with none left, a render worker is lent for it. The
+    viewer sends that one nothing more, it gets the save once it has answered everything, and the
+    others go on showing pages. (With one render worker, the pages then wait for the save.)
+  - A save's time, 2 minutes and a second for each MB of the file, counts from when it's given to
+    its worker. After that the worker is killed. A worker that dies fails its save: it's told, and
+    the file is as it was. One that takes 20 s to get ready is given up.
+  - After a save a worker gives its memory back (`give_back`): it kept 408 MB after a 400 MB scan,
+    and 3 MB now. (Measured on Linux; macOS has its own call for it, not tried on a Mac.)
+  - The title says "— Saving…" once a save has taken half a second, also while closing or
+    quitting waits for it.
+  - A save asked for while one is under way (a Save As chooser left open) waits its turn; it used
+    to take the other's place, whose hidden file was then left behind.
+  - `script/check-slow-save` holds the saver up and turns pages, zooms, finds, quits and
+    kills it; and moves and replaces Folio while it's open.
+- **Two tabs are never one file**: opening the file a tab is being saved as goes to that tab, and
+  a Save As asks again just before it replaces anything.
+- **Ask sends nearby pages' text, not the file**: OpenAI couldn't open it, and the password isn't
+  Folio's to pass on. The answer's note says so.
+- **Proof:** `tests/protected.rs` on samples made by `tests/fixtures/make-protected.py` (RC4 40
+  and 128, AES 128 and 256, user and owner-only, a password that isn't ASCII, a damaged one),
+  cross-checked with poppler; `script/check-password`. `tests/structure.rs`: every cipher with
+  every layout (tables, object streams, linearized, both; made by `make-structures.py`), each
+  saved three times over, and damaged; what's written is read byte by byte, then by qpdf and
+  Ghostscript where they're installed (`FOLIO_GS` names a Ghostscript).
+
+## Tabs: several documents in one window
+
+- **`Doc` is one document's whole state** (its view, find, selection, edits and undo, panels, Ask
+  thread, password). The front one is `FolioApp::doc`, the others wait in `others`; all the code
+  that works on "the document" works on the front one, and what comes in for another (a save, an
+  answer's words, find's matches) runs with that one standing in (`in_doc`).
+- **Opening never replaces a document**: it goes to the tab that has that file (by its real
+  path), or gets a new one after the front tab. A tab whose document didn't open is reused. Of
+  several files opened at once the first is in front, and the rest are read when first shown.
+- **The strip shows only with two or more**, in its own row under the toolbar, so one document
+  looks as it always has. Tabs share the row down to 112 pt each, then it scrolls, and a button at
+  its end lists them all. Two files of the same name also show their folders.
+- **Keys:** ⌘W closes the tab, or the window with the last one (it used to go back to the start
+  screen); ⇧⌘W closes the window; ⌃Tab, ⌃⇧Tab, ⌘{ and ⌘} move. ⌘1 to ⌘5 stay the reading modes, so
+  tabs have no number keys; the Window menu lists them.
+- **What a tab behind costs.** Nothing of it is rendered. It keeps the pictures of the pages it
+  was showing, which is why going back shows them at once; all tabs together may keep 128 MB, taken
+  out of the front document's 320 MB for sharp pages, and the ones left longest ago give way
+  first (sharp pictures, then previews). Their textures are freed on leaving. The two last used
+  stay open in the render workers; the others are closed there and opened again when shown,
+  unless they have unsaved edits, a save or an answer under way.
+- **A file that changed while its tab was put away**: a new version is read, at the same place; a
+  deleted one is read from the handle held since it was opened, through a private copy removed
+  when the tab closes.
+- **One document that keeps stopping the workers doesn't take the others along**: it's taken out,
+  the reader is told, and going back to its tab tries again.
+- **Save As onto a file open in another tab is refused**: two tabs would be the same file.
+- **Quitting asks about each document with edits**, bringing it forward. Don't Save on one lets
+  go of it only if the quit goes through; Cancel at any of them stops it, with nothing lost.
+- **Proof:** `script/check-tabs`; `tabs::tests` (the row's arithmetic, names, widths).

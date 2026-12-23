@@ -3,7 +3,7 @@
 # the repo small. Each render starts with a fresh home (and so an empty store). Stops the
 # display at the end.
 #
-#   script/shots [m1|m2|m3|m4|signin|clean|clean2|clean3|clean4|clean5|clean6|chats] [out dir]       default m1, docs/shots/<set>
+#   script/shots [m1|m2|m3|m4|signin|clean|clean2|clean3|clean4|clean5|clean6|chats|tabs] [out dir]       default m1, docs/shots/<set>
 #   ONLY=scan,zoomed-tiles script/shots m1  just those
 #   PNG8=1 script/shots looks docs/shots/m5   256-colour PNGs (M5's sets: looks, then modes)
 set -euo pipefail
@@ -374,6 +374,29 @@ case $SET in
         # Settings with a key and no ChatGPT sign-in; the welcome
         shot d-settings-key "$p5,$key,wait:800" "${P[@]}"
         RENDER_SETTLE_MS=6000 shot d-welcome "$p5,$in,wait:800" "${P[@]}" ;;
+    tabs)
+        # A PDF's password asked for, and several documents as tabs. Light, then dark.
+        PDFS=$OUT/.pdfs
+        trap 'rm -rf "$PDFS"; "$RENDER" --stop >/dev/null 2>&1 || true' EXIT
+        python3 -I "$APP_DIR/crates/folio-engine/tests/fixtures/make-protected.py" "$PDFS" 6
+        mkdir -p "$PDFS/2024" "$PDFS/2025"
+        cp "$CORPUS/paper.pdf" "$PDFS/2024/Report.pdf"
+        cp "$CORPUS/scan.pdf" "$PDFS/2025/Report.pdf"
+        two="open:$CORPUS/paper.pdf,sharp,open:$CORPUS/spec.pdf,sharp,page:12,sharp"
+        many="open:$CORPUS/paper.pdf,sharp"
+        for f in spec scan images map huge; do many+=",open:$CORPUS/$f.pdf,sharp"; done
+        for f in rc4-40-owner rc4-128-owner aes-128-owner aes-256-owner; do many+=",open:$PDFS/$f.pdf,sharp"; done
+        lock="open:$PDFS/aes-256.pdf,wait:600"
+        for look in "" -dark; do
+            L=(); [[ $look ]] && L=(FOLIO_APPEARANCE=dark)
+            shot "password$look" "$lock" "${L[@]}"
+            shot "password-wrong$look" "$lock,password:nope,wait:600" "${L[@]}"
+            shot "two$look" "$two,wait:400" "${L[@]}"
+            shot "mixed$look" "$two,open:$PDFS/2024/Report.pdf,open:$PDFS/2025/Report.pdf,sharp,open:$PDFS/aes-256.pdf,wait:500,tab:1,sharp,markup,liftwait,textbox:1:0.2:0.3:A note,wait:500,tab:2,sharp,wait:400" "${L[@]}"
+            shot "many$look" "$many,wait:400" "${L[@]}"
+            shot "many-list$look" "$many,tab:4,sharp,tabmenu,wait:500" "${L[@]}"
+        done
+        shot narrow "$two,open:$CORPUS/scan.pdf,sharp,wait:400" FOLIO_SIZE=560x800 ;;
     chats)
         # The Ask panel's chats: questions as bubbles, a new document's empty panel, the list of
         # chats, a search, and a chat about another document opened again. Run with

@@ -4,6 +4,7 @@
 
 use crate::backend::{Outcome, PdfBackend, PdfDocument, Target};
 use crate::markup::{Lifted, PageMarks, SaveError, Saved};
+use crate::secret::Password;
 use crate::protocol::{Dest, Link, LinkTarget, OpenError, OutlineItem, Region, RenderSpec};
 use crate::text::{Glyph, PageText, GENERATED, MAX_CHARS, ROTATED, SOFT_HYPHEN};
 use pdfium_render::prelude::*;
@@ -59,13 +60,14 @@ impl Pdfium {
 }
 
 impl PdfBackend for Pdfium {
-    fn open(&self, path: &str) -> Result<Box<dyn PdfDocument>, (OpenError, String)> {
+    fn open(&self, path: &str, password: Option<&Password>) -> Result<Box<dyn PdfDocument>, (OpenError, String)> {
         let b = self.b;
         let bytes = snapshot(Path::new(path));
+        let password = password.map(Password::expose);
         let doc = match &bytes {
             // SAFETY: Doc owns the allocation until after Drop closes the PDFium document.
-            Some(data) => unsafe { b.FPDF_LoadMemDocument64(data, None) },
-            None => unsafe { b.FPDF_LoadDocument(path, None) },
+            Some(data) => unsafe { b.FPDF_LoadMemDocument64(data, password) },
+            None => unsafe { b.FPDF_LoadDocument(path, password) },
         };
         if doc.is_null() {
             let code = unsafe { b.FPDF_GetLastError() };
@@ -88,8 +90,8 @@ impl PdfBackend for Pdfium {
         Ok(Box::new(Doc { b, doc, _bytes: bytes, pages, loaded: Vec::new(), walk: None }))
     }
 
-    fn save(&self, src: &Path, out: &Path, pages: &[(u32, PageMarks)]) -> Result<Saved, (SaveError, String)> {
-        crate::pdfium_edit::save(self.b, src, out, pages)
+    fn save(&self, src: &Path, out: &Path, password: Option<&Password>, pages: &[(u32, PageMarks)]) -> Result<Saved, (SaveError, String)> {
+        crate::pdfium_edit::save(self.b, src, out, password, pages)
     }
 }
 

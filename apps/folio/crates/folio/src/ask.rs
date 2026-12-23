@@ -119,7 +119,7 @@ pub const SET_MODEL: &str = "ai_model";
 pub const SET_HINT: &str = "ai_key_hint";
 const SET_FILE: &str = "ai_file:";
 
-/// Ask AI's state: settings, the key once read, the panel
+/// Ask AI's state for the whole app: settings, the key once read (each tab has its own [`Panel`])
 pub struct Ai {
     pub connected: bool,
     pub model: String,
@@ -140,10 +140,6 @@ pub struct Ai {
     pub store: Option<Arc<secrets::Store>>,
     /// Uploaded copies by document: file id, expiry (Unix s), the key's tag
     files: HashMap<i64, (String, u64, String)>,
-    pub panel: Panel,
-    /// The selection settled at (the pill waits a moment after)
-    pub settled: Option<Instant>,
-    flash: Option<Flash>,
     pub settings: Option<crate::settings::Sheet>,
     /// The thread, drawn as a cached view: the pages scrolling beside it don't lay it out again
     thread: Option<Entity<AskThread>>,
@@ -160,7 +156,11 @@ pub struct Ai {
 /// Where something was last painted, and what it said
 pub type Painted = std::rc::Rc<std::cell::RefCell<Option<(Bounds<Pixels>, SharedString)>>>;
 
+/// One document's Ask panel: its conversation, and the pill and flash on its pages
 pub struct Panel {
+    /// The selection settled at (the pill waits a moment after)
+    pub settled: Option<Instant>,
+    flash: Option<Flash>,
     pub open: bool,
     anim: Option<(f32, f32, Instant)>,
     pub turns: Vec<UiTurn>,
@@ -270,9 +270,6 @@ impl Ai {
             apply_timer: false,
             store: None,
             files: HashMap::new(),
-            panel: Panel { open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, w: PANEL_W, fit_w: PANEL_W, squeezed: false, max_w: PANEL_MAX, hint: "", drag: None, chat: None, next_n: 0, history: None, loading: None },
-            settled: None,
-            flash: None,
             settings: None,
             thread: None,
             thread_sig: 0,
@@ -309,11 +306,19 @@ impl Ai {
     pub fn key_now(&self) -> Option<String> {
         self.key.clone()
     }
+}
 
+impl Default for Panel {
+    fn default() -> Panel {
+        Panel { settled: None, flash: None, open: false, anim: None, turns: Vec::new(), pending: None, input: None, running: None, gen: 0, scroll: ScrollHandle::new(), follow: true, w: PANEL_W, fit_w: PANEL_W, squeezed: false, max_w: PANEL_MAX, hint: "", drag: None, chat: None, next_n: 0, history: None, loading: None }
+    }
+}
+
+impl Panel {
     /// The width now (it eases open and shut like the side panel)
     pub fn width(&mut self, now: Instant, cx: &App) -> f32 {
-        let full = if self.panel.squeezed { 0. } else { f32::from(zpx(self.panel.fit_w)) };
-        let p = &mut self.panel;
+        let full = if self.squeezed { 0. } else { f32::from(zpx(self.fit_w)) };
+        let p = &mut *self;
         let Some((from, to, t0)) = p.anim else { return if p.open { full } else { 0. } };
         let t = (now - t0).as_secs_f32() / Duration::from_millis(motion_ms(cx)).as_secs_f32();
         if t >= 1. {
@@ -324,11 +329,11 @@ impl Ai {
     }
 
     pub fn animating(&self) -> bool {
-        self.panel.anim.is_some() || self.flash.as_ref().is_some_and(|f| f.start.elapsed() < FLASH)
+        self.anim.is_some() || self.flash.as_ref().is_some_and(|f| f.start.elapsed() < FLASH)
     }
 
-    fn set_open(&mut self, open: bool) {
-        let p = &mut self.panel;
+    pub fn set_open(&mut self, open: bool) {
+        let p = &mut *self;
         if p.open == open {
             return;
         }
@@ -349,12 +354,12 @@ impl Ai {
 
     /// The panel is sliding
     pub fn sliding(&self) -> bool {
-        self.panel.anim.is_some()
+        self.anim.is_some()
     }
 
     /// A question is on its way: its key being read, its PDF uploading, or its answer coming
     pub fn running(&self) -> bool {
-        self.panel.running.is_some() || self.panel.turns.last().is_some_and(|t| matches!(t.state, State::Waiting(_) | State::Streaming))
+        self.running.is_some() || self.turns.last().is_some_and(|t| matches!(t.state, State::Waiting(_) | State::Streaming))
     }
 }
 
@@ -431,9 +436,9 @@ impl FolioApp {
     /// The passage under the selection: its text, pages and surroundings. None without a
     /// selection, or while its pages' text hasn't come.
     fn passage(&mut self) -> Option<Passage> {
-        let sel = self.text.sel.filter(|s| !s.is_empty())?;
+        let sel = self.doc.text.sel.filter(|s| !s.is_empty())?;
         let text = self.selection_text(&sel)?;
-        let v = self.viewer.as_ref()?;
+        let v = self.doc.viewer.as_ref()?;
         let (a, b) = sel.range();
         let (pa, pb) = (a.page as usize, (b.page as usize).min(v.pages.saturating_sub(1)));
         let before = v.text(pa).and_then(|t| sel.on_page(pa, t.chars.len()).map(|(s, _)| t.copy(0, s).to_string())).unwrap_or_default();
@@ -444,43 +449,43 @@ impl FolioApp {
 
     /// ⌘↩, the pill, or the menu: open the panel about the selection
     pub fn ask_about_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.text.menu = None;
-        if self.viewer.as_ref().is_none_or(|v| !v.opened) {
+        self.doc.text.menu = None;
+        if self.doc.viewer.as_ref().is_none_or(|v| !v.opened) {
             return;
         }
         let passage = self.passage();
-        if passage.is_none() && self.text.sel.is_some_and(|s| !s.is_empty()) {
+        if passage.is_none() && self.doc.text.sel.is_some_and(|s| !s.is_empty()) {
             self.tell("The selection's text isn't ready yet. Try again in a moment.", cx);
         }
         if passage.is_some() {
-            self.ai.panel.pending = passage;
+            self.doc.ask.pending = passage;
         }
-        self.ai.settled = None;
+        self.doc.ask.settled = None;
         self.open_ask(window, cx);
     }
 
     pub fn open_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ai.set_open(true);
+        self.doc.ask.set_open(true);
         // Asked for last: in a window too narrow for both, the side panel steps aside for it
-        self.sidebar.first = false;
+        self.doc.sidebar.first = false;
         let input = self.ask_input(window, cx);
         input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
 
     pub fn close_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ai.set_open(false);
+        self.doc.ask.set_open(false);
         self.focus.focus(window, cx);
         cx.notify();
     }
 
     pub fn toggle_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ai.panel.open && self.ai.panel.squeezed {
+        if self.doc.ask.open && self.doc.ask.squeezed {
             // Hidden for the side panel: the button shows it again
             self.open_ask(window, cx);
-        } else if self.ai.panel.open {
+        } else if self.doc.ask.open {
             self.close_ask(window, cx);
-        } else if self.text.sel.is_some_and(|s| !s.is_empty()) {
+        } else if self.doc.text.sel.is_some_and(|s| !s.is_empty()) {
             self.ask_about_selection(window, cx);
         } else {
             self.open_ask(window, cx);
@@ -488,24 +493,24 @@ impl FolioApp {
     }
 
     fn ask_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
-        if let Some((i, _)) = &self.ai.panel.input {
+        if let Some((i, _)) = &self.doc.ask.input {
             return i.clone();
         }
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).placeholder(placeholder(self.ai.panel.pending.is_some(), false)));
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).placeholder(placeholder(self.doc.ask.pending.is_some(), false)));
         let sub = cx.subscribe_in(&input, window, |this: &mut FolioApp, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { shift: false, .. } = ev {
                 this.ask_send(window, cx);
             }
         });
-        self.ai.panel.input = Some((input.clone(), sub));
+        self.doc.ask.input = Some((input.clone(), sub));
         input
     }
 
     /// The field's question, asked
     pub fn ask_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.ai.panel.input.as_ref().map(|(i, _)| i.clone()) else { return };
+        let Some(input) = self.doc.ask.input.as_ref().map(|(i, _)| i.clone()) else { return };
         let q = input.read(cx).value().trim().to_string();
-        if q.is_empty() || self.ai.running() {
+        if q.is_empty() || self.doc.ask.running() {
             return;
         }
         if self.ai_provider().is_none() {
@@ -518,23 +523,26 @@ impl FolioApp {
 
     /// Ask `question` (about the pending passage, if any) as the thread's next turn
     pub fn ask(&mut self, question: String, cx: &mut Context<Self>) {
-        let context = self.ai.panel.pending.take();
+        let context = self.doc.ask.pending.take();
         let t = UiTurn::new(Turn { question, context, answer: String::new() }, State::Waiting("Reading the PDF…"), cx);
-        self.ai.panel.turns.push(t);
+        self.doc.ask.turns.push(t);
         // The question shows at once, under the thread, wherever it was scrolled to
-        self.ai.panel.follow = true;
-        self.ai.panel.scroll.scroll_to_bottom();
-        let gen = self.ai.panel.gen;
-        let n = self.ai.panel.turns.len();
+        self.doc.ask.follow = true;
+        self.doc.ask.scroll.scroll_to_bottom();
+        let gen = self.doc.ask.gen;
+        let n = self.doc.ask.turns.len();
+        let tab = self.doc.id;
         self.with_auth(cx, move |this, auth, cx| {
-            // Unless stopped, or the thread was replaced, while the key or sign-in was being read
-            let p = &this.ai.panel;
-            if p.gen == gen && p.turns.len() == n && p.turns.last().is_some_and(|t| matches!(t.state, State::Waiting(_))) {
-                match auth {
-                    Ok(a) => this.ask_start(a, cx),
-                    Err(e) => this.ask_failed(e, cx),
+            this.in_doc(tab, |this| {
+                // Unless stopped, or the thread was replaced, while the key or sign-in was being read
+                let p = &this.doc.ask;
+                if p.gen == gen && p.turns.len() == n && p.turns.last().is_some_and(|t| matches!(t.state, State::Waiting(_))) {
+                    match auth {
+                        Ok(a) => this.ask_start(a, cx),
+                        Err(e) => this.ask_failed(e, cx),
+                    }
                 }
-            }
+            });
         });
         cx.notify();
     }
@@ -574,8 +582,8 @@ impl FolioApp {
 
     /// The pages around the passage (1-based) whose text goes when the file can't
     fn fallback_range(&self) -> Option<std::ops::RangeInclusive<usize>> {
-        let v = self.viewer.as_ref()?;
-        let (pa, pb) = self.ai.panel.turns.iter().rev().find_map(|t| t.turn.context.as_ref().map(|c| c.pages)).unwrap_or_else(|| {
+        let v = self.doc.viewer.as_ref()?;
+        let (pa, pb) = self.doc.ask.turns.iter().rev().find_map(|t| t.turn.context.as_ref().map(|c| c.pages)).unwrap_or_else(|| {
             let p = v.current_page() + 1;
             (p, p)
         });
@@ -594,8 +602,8 @@ impl FolioApp {
     fn ask_start(&mut self, key: session::Auth, cx: &mut Context<Self>) {
         let Some(range) = self.fallback_range() else { return };
         let cancel = Arc::new(AtomicBool::new(false));
-        self.ai.panel.running = Some(cancel.clone());
-        let missing: Vec<usize> = match self.viewer.as_mut() {
+        self.doc.ask.running = Some(cancel.clone());
+        let missing: Vec<usize> = match self.doc.viewer.as_mut() {
             Some(v) => {
                 let missing: Vec<usize> = range.clone().filter(|&p| Self::page_text(v, p).is_none()).collect();
                 for &p in &missing {
@@ -609,27 +617,34 @@ impl FolioApp {
             return self.ask_go(key, cancel, cx);
         }
         log::info!("ask: reading pages {missing:?} first");
-        let gen = self.ai.panel.gen;
-        let n = self.ai.panel.turns.len();
+        let tab = self.doc.id;
+        let gen = self.doc.ask.gen;
+        let n = self.doc.ask.turns.len();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let deadline = Instant::now() + Duration::from_millis(FALLBACK_WAIT_MS);
             loop {
                 cx.background_executor().timer(Duration::from_millis(40)).await;
                 let go = this
-                    .update(cx, |this, cx| {
-                        let ready = this.viewer.as_ref().is_some_and(|v| missing.iter().all(|&p| Self::page_text(v, p).is_some()));
+                    .update(cx, |this, cx| this.in_doc(tab, |this| {
+                        let ready = this.doc.viewer.as_ref().is_some_and(|v| missing.iter().all(|&p| Self::page_text(v, p).is_some()));
                         if !ready && Instant::now() < deadline {
-                            // Keep the frames coming: the viewer asks its workers on a frame
+                            // Keep the frames coming: the viewer asks its workers on a frame (or
+                            // now, in a tab that has been left)
+                            if let Some(v) = this.doc.viewer.as_mut() {
+                                v.pump(&mut this.engine);
+                            }
                             cx.notify();
                             return false;
                         }
-                        let p = &this.ai.panel;
+                        let p = &this.doc.ask;
                         if p.gen == gen && p.turns.len() == n && !cancel.load(Ordering::Relaxed) {
                             this.ask_go(key.clone(), cancel.clone(), cx);
                         }
                         true
-                    })
+                    }))
+                    .ok()
+                    .flatten()
                     .unwrap_or(true);
                 if go {
                     break;
@@ -642,7 +657,7 @@ impl FolioApp {
     /// The thread as sent: a failed turn isn't (its passage goes with the next question), and
     /// an answer stopped part way says it was cut short (VERIFY-M4 L-5)
     fn turns_to_send(&self) -> Vec<Turn> {
-        let all = &self.ai.panel.turns;
+        let all = &self.doc.ask.turns;
         let mut out: Vec<Turn> = Vec::new();
         let mut carry = None;
         for (j, t) in all.iter().enumerate() {
@@ -672,9 +687,9 @@ impl FolioApp {
     }
 
     fn ask_go(&mut self, auth: session::Auth, cancel: Arc<AtomicBool>, cx: &mut Context<Self>) {
-        let (Some(v), Some(i), Some(range)) = (self.viewer.as_ref(), self.ai.panel.turns.len().checked_sub(1), self.fallback_range()) else { return };
+        let (Some(v), Some(i), Some(range)) = (self.doc.viewer.as_ref(), self.doc.ask.turns.len().checked_sub(1), self.fallback_range()) else { return };
         let now_s = kiln_core::time::now_ms() / 1000;
-        let doc = self.doc_key;
+        let doc = self.doc.doc_key;
         // An uploaded copy is the key's alone; the ChatGPT plan sends the PDF each time
         let (tag, file_id, model) = match &auth {
             session::Auth::Key(key) => {
@@ -708,13 +723,15 @@ impl FolioApp {
             turns: self.turns_to_send(),
             file_id,
             pages,
+            locked: self.doc.password.is_some(),
         };
         if crate::dev::requested() {
             let got: Vec<usize> = job.pages.iter().map(|(p, _)| *p).collect();
             log::info!("ask: the pages' text at hand: {got:?}");
         }
-        self.ai.panel.running = Some(cancel.clone());
-        let gen = self.ai.panel.gen;
+        self.doc.ask.running = Some(cancel.clone());
+        let gen = self.doc.ask.gen;
+        let tab = self.doc.id;
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Update>();
         std::thread::Builder::new()
             .name("folio-ask".into())
@@ -723,7 +740,8 @@ impl FolioApp {
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             while let Some(u) = rx.next().await {
-                let alive = this.update(cx, |this, cx| this.ask_update(gen, i, doc, &tag, u, cx)).is_ok();
+                // (Its tab may be behind another by now, or closed)
+                let alive = this.update(cx, |this, cx| this.in_doc(tab, |this| this.ask_update(gen, i, doc, &tag, u, cx)).is_some()).unwrap_or(false);
                 if !alive {
                     break;
                 }
@@ -733,10 +751,10 @@ impl FolioApp {
     }
 
     fn ask_update(&mut self, gen: u64, i: usize, doc: Option<i64>, tag: &str, u: Update, cx: &mut Context<Self>) {
-        if gen != self.ai.panel.gen {
+        if gen != self.doc.ask.gen {
             return;
         }
-        let Some(t) = self.ai.panel.turns.get_mut(i) else { return };
+        let Some(t) = self.doc.ask.turns.get_mut(i) else { return };
         let ms = t.started.elapsed().as_secs_f64() * 1000.;
         match u {
             Update::Uploading => t.state = State::Waiting("Sending the PDF…"),
@@ -757,6 +775,7 @@ impl FolioApp {
                     Sent::File => None,
                     Sent::TextTooLarge(_) => Some("Sent the nearby pages\u{2019} text: the PDF is over 50 MB.".into()),
                     Sent::TextUploadFailed(why) => Some(format!("Sent the nearby pages\u{2019} text: the PDF couldn\u{2019}t be sent ({why}).")),
+                    Sent::TextLocked => Some("Sent the nearby pages\u{2019} text: the PDF itself needs its password.".into()),
                     Sent::TextTooLong => Some("Sent the nearby pages\u{2019} text: the PDF is too long for the model.".into()),
                 };
             }
@@ -772,13 +791,13 @@ impl FolioApp {
                 t.state = State::Done;
                 t.done_ms = Some(ms);
                 t.dirty = true;
-                self.ai.panel.running = None;
+                self.doc.ask.running = None;
                 self.keep_turn(i);
             }
             Update::Cancelled => {
                 t.state = State::Stopped;
                 t.dirty = true;
-                self.ai.panel.running = None;
+                self.doc.ask.running = None;
                 self.keep_turn(i);
             }
             Update::Failed(e) => {
@@ -788,7 +807,7 @@ impl FolioApp {
                 let wait = e.retry_after();
                 t.state = State::Failed(e);
                 t.dirty = true;
-                self.ai.panel.running = None;
+                self.doc.ask.running = None;
                 // What came before it failed (too long, too slow) is kept, as a stopped answer is
                 self.keep_turn(i);
                 if let Some(s) = wait {
@@ -811,7 +830,7 @@ impl FolioApp {
     /// A wait OpenAI asked for (VERIFY-CLEAN2 L-3): Try Again counts it down, a second at a
     /// time, and is pressable once it's over
     fn ask_countdown(&mut self, i: usize, secs: u64, cx: &mut Context<Self>) {
-        let Some(t) = self.ai.panel.turns.get_mut(i) else { return };
+        let Some(t) = self.doc.ask.turns.get_mut(i) else { return };
         let until = Instant::now() + Duration::from_secs(secs);
         t.until = Some(until);
         t._tick = Some(cx.spawn(async move |this, cx| {
@@ -836,24 +855,24 @@ impl FolioApp {
     }
 
     pub(crate) fn ask_failed(&mut self, e: AskError, cx: &mut Context<Self>) {
-        if let Some(t) = self.ai.panel.turns.last_mut() {
+        if let Some(t) = self.doc.ask.turns.last_mut() {
             t.state = State::Failed(e);
             t.dirty = true;
         }
-        self.ai.panel.running = None;
+        self.doc.ask.running = None;
         cx.notify();
     }
 
     /// Stop the answer coming in (what came stays)
     pub fn ask_stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(c) = self.ai.panel.running.take() {
+        if let Some(c) = self.doc.ask.running.take() {
             c.store(true, Ordering::Relaxed);
         }
-        if let Some(t) = self.ai.panel.turns.last_mut().filter(|t| matches!(t.state, State::Waiting(_) | State::Streaming)) {
+        if let Some(t) = self.doc.ask.turns.last_mut().filter(|t| matches!(t.state, State::Waiting(_) | State::Streaming)) {
             t.state = State::Stopped;
             t.dirty = true;
             // Kept now: a new thread or another document drops the stopped answer's last word
-            let i = self.ai.panel.turns.len() - 1;
+            let i = self.doc.ask.turns.len() - 1;
             self.keep_turn(i);
         }
         cx.notify();
@@ -862,7 +881,7 @@ impl FolioApp {
     /// The thread stops and goes (it's kept, to be found among the chats)
     pub(crate) fn ask_clear(&mut self, cx: &mut Context<Self>) {
         self.ask_stop(cx);
-        let p = &mut self.ai.panel;
+        let p = &mut self.doc.ask;
         p.gen += 1;
         p.turns.clear();
         p.chat = None;
@@ -875,20 +894,20 @@ impl FolioApp {
     /// open or shut, empty.
     pub fn ask_leave_document(&mut self, cx: &mut Context<Self>) {
         self.ask_clear(cx);
-        self.ai.panel.pending = None;
-        self.ai.panel.history = None;
-        self.ai.flash = None;
-        self.ai.settled = None;
+        self.doc.ask.pending = None;
+        self.doc.ask.history = None;
+        self.doc.ask.flash = None;
+        self.doc.ask.settled = None;
     }
 
     /// A new thread: the old one stops and goes
     pub fn ask_new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_clear(cx);
-        self.ai.panel.history = None;
+        self.doc.ask.history = None;
         if let Some(p) = self.passage() {
-            self.ai.panel.pending = Some(p);
+            self.doc.ask.pending = Some(p);
         }
-        if let Some((i, _)) = &self.ai.panel.input {
+        if let Some((i, _)) = &self.doc.ask.input {
             i.update(cx, |s, cx| s.focus(window, cx));
         }
         cx.notify();
@@ -896,7 +915,7 @@ impl FolioApp {
 
     /// Ask the last question again (after an error)
     pub fn ask_retry(&mut self, cx: &mut Context<Self>) {
-        if self.ai.running() {
+        if self.doc.ask.running() {
             return;
         }
         self.ask_retry_any(cx);
@@ -905,7 +924,7 @@ impl FolioApp {
     /// A way to ask is back (signed in again, or the key chosen): the question that failed for
     /// want of one goes again, as its card promised
     pub fn ask_resume(&mut self, cx: &mut Context<Self>) {
-        let waiting = self.ai.panel.turns.last().is_some_and(|t| {
+        let waiting = self.doc.ask.turns.last().is_some_and(|t| {
             matches!(t.state, State::Failed(AskError::SignedOut | AskError::Refused { .. } | AskError::PlanOff | AskError::NoKey))
         });
         if waiting && self.ai_ready() {
@@ -914,11 +933,11 @@ impl FolioApp {
     }
 
     fn ask_retry_any(&mut self, cx: &mut Context<Self>) {
-        let Some(t) = self.ai.panel.turns.pop() else { return };
-        self.ai.panel.pending = t.turn.context;
+        let Some(t) = self.doc.ask.turns.pop() else { return };
+        self.doc.ask.pending = t.turn.context;
         self.ask(t.turn.question, cx);
         // In its place in the chat, if what it got before was kept
-        if let Some(last) = self.ai.panel.turns.last_mut() {
+        if let Some(last) = self.doc.ask.turns.last_mut() {
             last.n = t.n;
         }
     }
@@ -928,7 +947,8 @@ impl FolioApp {
         let store = self.ai.store.clone();
         let item = if self.ai_provider() == Some(crate::signin::Provider::Plan) { secrets::CHATGPT } else { secrets::OPENAI_KEY };
         let dir = crate::DIRS.data_dir();
-        if let Some(t) = self.ai.panel.turns.last_mut() {
+        let tab = self.doc.id;
+        if let Some(t) = self.doc.ask.turns.last_mut() {
             t.state = State::Waiting("Waiting for the keyring…");
         }
         cx.notify();
@@ -947,11 +967,11 @@ impl FolioApp {
                     Ok(()) => {
                         this.ai.locked = false;
                         this.ai.chatgpt.account = None;
-                        this.ask_retry_any(cx);
+                        this.in_doc(tab, |this| this.ask_retry_any(cx));
                     }
                     Err(e) => {
                         log::info!("ask: the keyring stayed locked ({e})");
-                        this.ask_failed(AskError::Locked, cx);
+                        this.in_doc(tab, |this| this.ask_failed(AskError::Locked, cx));
                     }
                 }
             })
@@ -961,10 +981,10 @@ impl FolioApp {
     }
 
     pub fn ask_copy(&mut self, i: usize, cx: &mut Context<Self>) {
-        let Some(t) = self.ai.panel.turns.get(i) else { return };
+        let Some(t) = self.doc.ask.turns.get(i) else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(t.turn.answer.clone()));
         if crate::dev::requested() {
-            self.text.copied = Some(t.turn.answer.clone());
+            self.doc.text.copied = Some(t.turn.answer.clone());
         }
         self.notice("Copied", cx);
     }
@@ -978,25 +998,25 @@ impl FolioApp {
             }
             return;
         };
-        let Some(v) = self.viewer.as_mut() else { return };
+        let Some(v) = self.doc.viewer.as_mut() else { return };
         let page = (c.page - 1).min(v.pages.saturating_sub(1));
         v.go_to_page_remembering(page);
         v.want_text(page);
-        self.ai.flash = Some(Flash { page, quote: c.quote, rects: Vec::new(), resolved: false, start: Instant::now() });
+        self.doc.ask.flash = Some(Flash { page, quote: c.quote, rects: Vec::new(), resolved: false, start: Instant::now() });
         cx.notify();
     }
 
     /// Once a frame: answer views catch up, a citation's words are found once its page's text
     /// is here
     pub fn ask_frame(&mut self, cx: &mut Context<Self>) {
-        let pages = self.viewer.as_ref().map_or(usize::MAX, |v| v.pages);
+        let pages = self.doc.viewer.as_ref().map_or(usize::MAX, |v| v.pages);
         // New words reach the answer's view a few times a second, not per token, and wait while
         // the pages are flung: each time, the whole answer is parsed and laid out again, and
         // its words fade in, which would cost the flinging pages frames (VERIFY-M4 bench)
         let now = Instant::now();
-        let moving = self.viewer.as_ref().is_some_and(|v| v.fast(now));
+        let moving = self.doc.viewer.as_ref().is_some_and(|v| v.fast(now));
         let due = self.ai.applied.is_none_or(|t| now - t >= APPLY_EVERY);
-        let dirty = self.ai.panel.turns.iter().any(|t| t.dirty);
+        let dirty = self.doc.ask.turns.iter().any(|t| t.dirty);
         if dirty && (moving || !due) {
             if !self.ai.apply_timer {
                 self.ai.apply_timer = true;
@@ -1013,7 +1033,7 @@ impl FolioApp {
         } else if dirty {
             self.ai.applied = Some(now);
         }
-        for t in self.ai.panel.turns.iter_mut().filter(|t| t.dirty && !moving && due) {
+        for t in self.doc.ask.turns.iter_mut().filter(|t| t.dirty && !moving && due) {
             t.dirty = false;
             let md = display(&t.turn.answer, pages, t.state == State::Streaming);
             t.view.update(cx, |v, cx| v.set_text(&md, cx));
@@ -1026,8 +1046,8 @@ impl FolioApp {
                 t.update(cx, |_, cx| cx.notify());
             }
         }
-        let Some(f) = self.ai.flash.as_mut().filter(|f| !f.resolved) else { return };
-        let Some(t) = self.viewer.as_ref().and_then(|v| v.text(f.page)) else { return };
+        let Some(f) = self.doc.ask.flash.as_mut().filter(|f| !f.resolved) else { return };
+        let Some(t) = self.doc.viewer.as_ref().and_then(|v| v.text(f.page)) else { return };
         f.resolved = true;
         let Some(q) = f.quote.as_deref() else { return };
         // The words, or failing that their first few
@@ -1047,7 +1067,7 @@ impl FolioApp {
 
     /// The flash's highlights on `page`: (rect as page fractions, strength 0–1)
     pub fn flash_on(&self, page: usize) -> Vec<([f32; 4], f32)> {
-        let Some(f) = self.ai.flash.as_ref().filter(|f| f.page == page && f.resolved) else { return Vec::new() };
+        let Some(f) = self.doc.ask.flash.as_ref().filter(|f| f.page == page && f.resolved) else { return Vec::new() };
         let t = f.start.elapsed().as_secs_f32() / FLASH.as_secs_f32();
         if t >= 1. {
             return Vec::new();
@@ -1063,11 +1083,11 @@ impl FolioApp {
 
     /// Where the Ask pill goes (canvas left and top) and in which form; None when it doesn't show
     pub fn pill_place(&self) -> Option<(f64, f64, PillKind)> {
-        if self.text.drag.is_some() || self.text.menu.is_some() || self.ai.panel.pending.is_some() && self.ai.panel.open {
+        if self.doc.text.drag.is_some() || self.doc.text.menu.is_some() || self.doc.ask.pending.is_some() && self.doc.ask.open {
             return None;
         }
-        let sel = self.text.sel.filter(|s| !s.is_empty())?;
-        let v = self.viewer.as_ref()?;
+        let sel = self.doc.text.sel.filter(|s| !s.is_empty())?;
+        let v = self.doc.viewer.as_ref()?;
         let (_, b) = sel.range();
         let page = b.page as usize;
         if !v.visible_pages().contains(&page) {
@@ -1144,7 +1164,7 @@ impl FolioApp {
 
     /// The small "Ask" pill at the selection's end, once it has settled
     pub fn ask_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let since = self.ai.settled?;
+        let since = self.doc.ask.settled?;
         let age = since.elapsed();
         if age < PILL_DELAY {
             return None;
@@ -1188,11 +1208,11 @@ impl FolioApp {
 
     /// After a selection is made: the pill comes once it has been still a moment
     pub fn selection_settled(&mut self, cx: &mut Context<Self>) {
-        if self.ai_provider().is_none() || self.text.sel.is_none_or(|s| s.is_empty()) {
-            self.ai.settled = None;
+        if self.ai_provider().is_none() || self.doc.text.sel.is_none_or(|s| s.is_empty()) {
+            self.doc.ask.settled = None;
             return;
         }
-        self.ai.settled = Some(Instant::now());
+        self.doc.ask.settled = Some(Instant::now());
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PILL_DELAY).await;
             for _ in 0..12 {
@@ -1207,15 +1227,15 @@ impl FolioApp {
     pub fn ask_panel(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let input = self.ask_input(window, cx);
         // What the field is for right now (VERIFY-CLEAN M-3: it said "the selection" with none)
-        let hint = placeholder(self.ai.panel.pending.is_some(), !self.ai.panel.turns.is_empty());
-        if self.ai.panel.hint != hint {
-            self.ai.panel.hint = hint;
+        let hint = placeholder(self.doc.ask.pending.is_some(), !self.doc.ask.turns.is_empty());
+        if self.doc.ask.hint != hint {
+            self.doc.ask.hint = hint;
             input.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
         }
-        let full = zpx(self.ai.panel.fit_w);
+        let full = zpx(self.doc.ask.fit_w);
         // The answers' column, for displays fitting themselves to it
         crate::texmath::set_column(full - zpx(32.));
-        let running = self.ai.running();
+        let running = self.doc.ask.running();
         let icon_button = |id: &'static str, icon: &'static str, tip: &'static str| {
             div()
                 .id(id)
@@ -1237,7 +1257,7 @@ impl FolioApp {
             openai::MODELS.iter().find(|m| m.0 == self.ai.model).map_or(self.ai.model.clone(), |m| m.1.to_string())
         };
 
-        let listing = self.ai.panel.history.is_some();
+        let listing = self.doc.ask.history.is_some();
         let header = div()
             .h(zpx(44.))
             .flex_none()
@@ -1261,7 +1281,7 @@ impl FolioApp {
             .when(!listing, |d| {
                 d.child(icon_button("ask-history", "icons/folio/history.svg", "Chats").on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))))
             })
-            .when(!listing && !self.ai.panel.turns.is_empty(), |d| {
+            .when(!listing && !self.doc.ask.turns.is_empty(), |d| {
                 d.child(icon_button("ask-new", "icons/folio/square-pen.svg", "New Chat").on_click(cx.listener(|this, _, window, cx| this.ask_new_thread(window, cx))))
             })
             .child(icon_button("ask-close", "icons/folio/x.svg", "Close").on_click(cx.listener(|this, _, window, cx| this.close_ask(window, cx))));
@@ -1277,7 +1297,7 @@ impl FolioApp {
         let composer = if self.ai_provider().is_some() {
             // A follow-up's passage, as a chip by the field (the first question's shows as its
             // quote, at the top of the empty thread)
-            let pending = self.ai.panel.pending.as_ref().filter(|_| !self.ai.panel.turns.is_empty()).map(|c| {
+            let pending = self.doc.ask.pending.as_ref().filter(|_| !self.doc.ask.turns.is_empty()).map(|c| {
                 div()
                     .flex()
                     .items_center()
@@ -1297,14 +1317,14 @@ impl FolioApp {
                             .cursor_pointer()
                             .tooltip(kiln_ui::tooltip("Ask Without This Passage"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.ai.panel.pending = None;
+                                this.doc.ask.pending = None;
                                 cx.notify();
                             }))
                             .child(svg().flex_none().path("icons/folio/x.svg").size(zpx(11.)).text_color(theme::ink_subtle())),
                     )
             });
             // Send, or Stop while an answer comes: a filled round button
-            let has_text = self.ai.panel.input.as_ref().is_some_and(|(i, _)| !i.read(cx).value().trim().is_empty());
+            let has_text = self.doc.ask.input.as_ref().is_some_and(|(i, _)| !i.read(cx).value().trim().is_empty());
             let send = div()
                 .id(if running { "ask-stop" } else { "ask-send" })
                 .flex_none()
@@ -1393,7 +1413,7 @@ impl FolioApp {
         };
 
         // The left edge: dragged to resize, like the side panel's right edge
-        let edge_on = self.ai.panel.drag.is_some();
+        let edge_on = self.doc.ask.drag.is_some();
         let edge = div()
             .id("ask-edge")
             .absolute()
@@ -1407,8 +1427,8 @@ impl FolioApp {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     // From the width it has now, which a narrow window may have made less than chosen
-                    this.ai.panel.w = this.ai.panel.fit_w;
-                    this.ai.panel.drag = Some((f32::from(ev.position.x), this.ai.panel.w));
+                    this.doc.ask.w = this.doc.ask.fit_w;
+                    this.doc.ask.drag = Some((f32::from(ev.position.x), this.doc.ask.w));
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -1422,7 +1442,7 @@ impl FolioApp {
             // Nor the pointer moving over it, which is where it goes when the edge is dragged
             // right: the panel only grew, and never shrank again
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if this.ai.panel.drag.is_none() {
+                if this.doc.ask.drag.is_none() {
                     return;
                 }
                 if ev.pressed_button != Some(MouseButton::Left) {
@@ -1450,7 +1470,7 @@ impl FolioApp {
             .child(if listing {
                 let list = self.history_view(cx);
                 div().w(full).h_full().flex().flex_col().child(header).child(list)
-            } else if self.ai_provider().is_none() && self.ai.panel.turns.is_empty() {
+            } else if self.ai_provider().is_none() && self.doc.ask.turns.is_empty() {
                 // Nothing to ask with yet, and nothing asked: the passage at the top, where the
                 // question about it will be, and the way to connect in the middle of the panel,
                 // not a tall empty column with everything at its foot (VERIFY-CLEAN3 design pass)
@@ -1460,7 +1480,7 @@ impl FolioApp {
                     .flex()
                     .flex_col()
                     .child(header)
-                    .children(self.ai.panel.pending.as_ref().map(|c| div().flex_none().px(zpx(16.)).pt(zpx(14.)).child(self.pending_quote(c, cx))))
+                    .children(self.doc.ask.pending.as_ref().map(|c| div().flex_none().px(zpx(16.)).pt(zpx(14.)).child(self.pending_quote(c, cx))))
                     .child(div().flex_1().min_h_0().flex().flex_col().justify_center().child(composer))
             } else {
                 div().w(full).h_full().flex().flex_col().child(header).child(thread).child(composer)
@@ -1487,7 +1507,7 @@ impl FolioApp {
             .hover(|s| s.bg(theme::hover_bg()))
             .tooltip(kiln_ui::tooltip("Ask Without This Passage"))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.ai.panel.pending = None;
+                this.doc.ask.pending = None;
                 cx.notify();
             }))
             .child(svg().flex_none().path("icons/folio/x.svg").size(zpx(9.)).text_color(theme::ink_subtle()));
@@ -1542,7 +1562,7 @@ impl FolioApp {
             }
         }
         // Back to the question
-        if let Some((i, _)) = &self.ai.panel.input {
+        if let Some((i, _)) = &self.doc.ask.input {
             i.update(cx, |s, cx| s.focus(window, cx));
         }
         cx.notify();
@@ -1629,22 +1649,22 @@ impl FolioApp {
 
     /// The left edge dragged to window x `x`
     pub fn drag_ask_edge(&mut self, x: f32, cx: &mut Context<Self>) {
-        let Some((x0, w0)) = self.ai.panel.drag else { return };
+        let Some((x0, w0)) = self.doc.ask.drag else { return };
         let point = f32::from(zpx(1.)).max(0.1);
-        let max = self.ai.panel.max_w.clamp(PANEL_MIN.min(self.ai.panel.fit_w), PANEL_MAX);
+        let max = self.doc.ask.max_w.clamp(PANEL_MIN.min(self.doc.ask.fit_w), PANEL_MAX);
         let w = (w0 + (x0 - x) / point).clamp(PANEL_MIN.min(max), max).round();
-        if w != self.ai.panel.w {
-            self.ai.panel.w = w;
+        if w != self.doc.ask.w {
+            self.doc.ask.w = w;
             cx.notify();
         }
     }
 
     /// The left edge let go: the width is remembered
     pub fn end_ask_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, w0)) = self.ai.panel.drag.take() {
-            if (w0 - self.ai.panel.w).abs() >= 1. {
-                self.remember_setting("ask_w", self.ai.panel.w.to_string());
-                if let Some(v) = self.viewer.as_mut() {
+        if let Some((_, w0)) = self.doc.ask.drag.take() {
+            if (w0 - self.doc.ask.w).abs() >= 1. {
+                self.remember_setting("ask_w", self.doc.ask.w.to_string());
+                if let Some(v) = self.doc.viewer.as_mut() {
                     v.zoom_ended();
                 }
             }
@@ -1657,7 +1677,7 @@ impl FolioApp {
         // Signed out of the plan without choosing to, with a key that could pay instead
         let lapsed = self.ai_plan_lapsed() && self.ai.connected;
         // A question just failed for it: its card above already says the sign-in ended
-        let said = self.ai.panel.turns.last().is_some_and(|t| matches!(t.state, State::Failed(AskError::SignedOut | AskError::Refused { .. })));
+        let said = self.doc.ask.turns.last().is_some_and(|t| matches!(t.state, State::Failed(AskError::SignedOut | AskError::Refused { .. })));
         let status = if c.signing_in.is_some() {
             Some(("Waiting for your browser\u{2026}".to_string(), false))
         } else {
@@ -1833,7 +1853,7 @@ impl FolioApp {
             return;
         }
         let mut parts: Vec<String> = Vec::new();
-        for t in &self.ai.panel.turns {
+        for t in &self.doc.ask.turns {
             let question = t.question.read(cx).selected_text();
             if !question.trim().is_empty() {
                 parts.push(question.trim().to_string());
@@ -1856,7 +1876,7 @@ impl FolioApp {
         cx.stop_propagation();
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         if crate::dev::requested() {
-            self.text.copied = Some(text);
+            self.doc.text.copied = Some(text);
         }
     }
 
@@ -1875,11 +1895,11 @@ impl FolioApp {
 
     /// A line for the dev steps: the thread's state
     pub fn ask_state_line(&self) -> String {
-        let p = &self.ai.panel;
+        let p = &self.doc.ask;
         let last = p.turns.last();
         let cites: Vec<String> = last
             .map(|t| {
-                let l = linked(&t.turn.answer, self.viewer.as_ref().map_or(usize::MAX, |v| v.pages));
+                let l = linked(&t.turn.answer, self.doc.viewer.as_ref().map_or(usize::MAX, |v| v.pages));
                 l.match_indices("folio://page/").map(|(i, _)| l[i..].split(')').next().unwrap_or("").to_string()).collect()
             })
             .unwrap_or_default();
@@ -1907,7 +1927,7 @@ impl FolioApp {
             last.and_then(|t| t.note.clone()).map_or("null".into(), |n| format!("{n:?}")),
             cites,
             p.pending.as_ref().map_or("null".into(), |c| format!("{{\"pages\":[{},{}],\"chars\":{}}}", c.pages.0, c.pages.1, c.selection.chars().count())),
-            self.ai.flash.as_ref().map_or("null".into(), |f| format!("{{\"page\":{},\"rects\":{}}}", f.page + 1, f.rects.len())),
+            self.doc.ask.flash.as_ref().map_or("null".into(), |f| format!("{{\"page\":{},\"rects\":{}}}", f.page + 1, f.rects.len())),
         )
     }
 
@@ -1918,21 +1938,21 @@ impl FolioApp {
         // Before the first question: the passage it will be about, at the top, where its quote
         // stands once asked and where it stood before there was a way to ask (VERIFY-CLEAN4 L-4);
         // else nothing. No mark of its own: the header's sparkle already says what this is.
-        if self.ai.panel.turns.is_empty() {
+        if self.doc.ask.turns.is_empty() {
             return div()
                 .id("ask-thread")
                 .size_full()
-                .children(self.ai.panel.pending.as_ref().map(|c| div().px(zpx(16.)).pt(zpx(14.)).child(self.pending_quote(c, cx))))
+                .children(self.doc.ask.pending.as_ref().map(|c| div().px(zpx(16.)).pt(zpx(14.)).child(self.pending_quote(c, cx))))
                 .into_any_element();
         }
         // Following the newest words: at the end, as laid out this time. Asked for on every
         // drawing, not once when words arrive: an answer's text settles its height over the
         // next frames (wrapping, formulas), and a scroll measured before that falls short.
-        if self.ai.panel.follow {
-            self.ai.panel.scroll.scroll_to_bottom();
+        if self.doc.ask.follow {
+            self.doc.ask.scroll.scroll_to_bottom();
         }
         let mut body = div().flex().flex_col().gap(zpx(26.)).px(zpx(16.)).pt(zpx(14.)).pb(zpx(18.));
-        for (i, t) in self.ai.panel.turns.iter().enumerate() {
+        for (i, t) in self.doc.ask.turns.iter().enumerate() {
             let mut turn = div().flex().flex_col().gap(zpx(10.));
             // The reader's question, and the passage it's about, in a bubble at the right; the
             // answer below is plain text across the column, so which is which shows at a glance
@@ -1960,7 +1980,7 @@ impl FolioApp {
             }
             let e = entity.clone();
             if !t.turn.answer.is_empty() {
-                let seen = (i + 1 == self.ai.panel.turns.len()).then(|| self.ai.answer_painted.clone());
+                let seen = (i + 1 == self.doc.ask.turns.len()).then(|| self.ai.answer_painted.clone());
                 turn = turn.child(
                     div()
                         .relative()
@@ -2021,7 +2041,7 @@ impl FolioApp {
                             }),
                     );
                 }
-                State::Failed(e) => turn = turn.child(self.error_card(e, t.until, i + 1 == self.ai.panel.turns.len(), cx)),
+                State::Failed(e) => turn = turn.child(self.error_card(e, t.until, i + 1 == self.doc.ask.turns.len(), cx)),
             }
             body = body.child(turn);
         }
@@ -2029,7 +2049,7 @@ impl FolioApp {
             .id("ask-thread")
             .size_full()
             .overflow_y_scroll()
-            .track_scroll(&self.ai.panel.scroll)
+            .track_scroll(&self.doc.ask.scroll)
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Copy, window, cx| this.copy_answer_selection(window, cx)))
             // Where a drag over the answers goes, for the displays it sweeps (texmath)
             .capture_any_mouse_down(|ev, _, _| {
@@ -2043,11 +2063,11 @@ impl FolioApp {
                 // Scrolling up stops following the newest words; back at the bottom resumes
                 let dy = f32::from(ev.delta.pixel_delta(px(16.)).y);
                 if dy > 0. {
-                    this.ai.panel.follow = false;
+                    this.doc.ask.follow = false;
                 } else {
-                    let s = &this.ai.panel.scroll;
+                    let s = &this.doc.ask.scroll;
                     let max = f32::from(s.max_offset().y);
-                    this.ai.panel.follow = max - (-f32::from(s.offset().y)) < 24.;
+                    this.doc.ask.follow = max - (-f32::from(s.offset().y)) < 24.;
                 }
             }))
             .child(body)
@@ -2067,8 +2087,8 @@ impl FolioApp {
     fn thread_sig(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        let p = &self.ai.panel;
-        (p.gen, p.turns.len(), p.pending.is_some(), self.ai_provider().is_some(), theme::is_dark(), kiln_ui::zoom::zoom().to_bits()).hash(&mut h);
+        let p = &self.doc.ask;
+        (self.doc.id, p.gen, p.turns.len(), p.pending.is_some(), self.ai_provider().is_some(), theme::is_dark(), kiln_ui::zoom::zoom().to_bits()).hash(&mut h);
         for t in &p.turns {
             let state = match &t.state {
                 State::Waiting(w) => format!("w{w}"),
@@ -2084,8 +2104,8 @@ impl FolioApp {
 
     /// The first citation link in the last answer (dev steps follow it)
     pub fn first_citation(&self, n: usize) -> Option<String> {
-        let t = self.ai.panel.turns.last()?;
-        let l = linked(&t.turn.answer, self.viewer.as_ref().map_or(usize::MAX, |v| v.pages));
+        let t = self.doc.ask.turns.last()?;
+        let l = linked(&t.turn.answer, self.doc.viewer.as_ref().map_or(usize::MAX, |v| v.pages));
         l.match_indices("folio://page/").nth(n).map(|(i, _)| l[i..].split(')').next().unwrap_or("").to_string())
     }
 
@@ -2147,7 +2167,7 @@ pub struct AskThread {
 impl Render for AskThread {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(app) = self.app.upgrade() else { return div().into_any_element() };
-        let views: Vec<Entity<TextViewState>> = app.read(cx).ai.panel.turns.iter().flat_map(|t| [t.question.clone(), t.view.clone()]).collect();
+        let views: Vec<Entity<TextViewState>> = app.read(cx).doc.ask.turns.iter().flat_map(|t| [t.question.clone(), t.view.clone()]).collect();
         self.watched.retain(|id, _| views.iter().any(|v| v.entity_id() == *id));
         for v in views {
             self.watched.entry(v.entity_id()).or_insert_with(|| cx.observe(&v, |_, _, cx| cx.notify()));

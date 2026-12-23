@@ -145,7 +145,8 @@ To make Folio your PDF viewer, select any PDF in Finder, press ⌘I, choose Foli
   running app as an "open documents" event, not as arguments; Folio opens those files as it
   opens one handed over by a second launch. Folio.app declares PDFs at rank Alternate, so it
   shows in Open With without taking over from Preview.
-- A Window menu (Minimize ⌘M, Zoom), as every Mac app has.
+- A Window menu (Minimize ⌘M, Zoom), as every Mac app has. It lists the open documents, on every
+  platform, with ⌃Tab and ⌘⇧[ / ⌘⇧] to go between them.
 
 ## Not done yet on macOS
 

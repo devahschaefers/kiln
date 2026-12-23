@@ -174,6 +174,16 @@ pub fn field_bg() -> Hsla {
     pick(hsl(0., 0., 100.), hsl(30., 4., 20.))
 }
 
+/// Something didn't work: a field's edge and the words under it
+pub fn error_ink() -> Hsla {
+    pick(hsl(4., 62., 46.), hsl(4., 70., 64.))
+}
+
+/// The front tab: a step up from the bar it sits in
+pub fn tab_bg() -> Hsla {
+    pick(hsl(36., 7., 88.5), hsl(30., 4., 24.))
+}
+
 /// The page: always paper
 pub fn paper() -> Hsla {
     hsla(0., 0., 1., 1.)
@@ -348,6 +358,7 @@ const OWN: &[(&str, &[u8])] = &[
     ("icons/folio/search.svg", include_bytes!("../assets/icons/search.svg")),
     ("icons/folio/shield-check.svg", include_bytes!("../assets/icons/shield-check.svg")),
     ("icons/folio/key-round.svg", include_bytes!("../assets/icons/key-round.svg")),
+    ("icons/folio/lock.svg", include_bytes!("../assets/icons/lock.svg")),
     ("icons/folio/spread.svg", include_bytes!("../assets/icons/spread.svg")),
     ("icons/folio/page.svg", include_bytes!("../assets/icons/page.svg")),
     ("icons/folio/scroll.svg", include_bytes!("../assets/icons/scroll.svg")),

@@ -31,7 +31,7 @@ pub struct Sheet {
 impl FolioApp {
     /// ⌘, (and Settings… in the menu); `ai`: opened for Ask AI (its models are fetched)
     pub fn open_settings(&mut self, ai: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.text.menu = None;
+        self.doc.text.menu = None;
         if self.ai.settings.is_some() {
             cx.notify();
             return;

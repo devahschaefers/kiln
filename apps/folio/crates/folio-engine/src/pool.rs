@@ -81,6 +81,8 @@ struct Worker {
     big: Option<Big>,
     control: Option<Arc<Control>>,
     spawned: Instant,
+    /// It won't read its socket for long (it's saving): every message goes the big ones' way
+    aside: bool,
 }
 
 pub struct Pool {
@@ -94,7 +96,7 @@ impl Pool {
     pub fn spawn(cfg: PoolConfig, sink: Sink) -> io::Result<Pool> {
         let mut pool = Pool { cfg, sink, workers: Vec::new() };
         for i in 0..pool.cfg.workers {
-            pool.workers.push(Worker { life: 0, child: None, tx: None, big: None, control: None, spawned: Instant::now() });
+            pool.workers.push(Worker { life: 0, child: None, tx: None, big: None, control: None, spawned: Instant::now(), aside: false });
             pool.start(i)?;
         }
         Ok(pool)
@@ -178,6 +180,7 @@ impl Pool {
         w.child = Some(child);
         w.control = Some(control.clone());
         w.spawned = Instant::now();
+        w.aside = false;
         let sink = self.sink.clone();
         std::thread::Builder::new()
             .name(format!("folio-worker-{i}"))
@@ -192,7 +195,7 @@ impl Pool {
         let bytes = msg.encode();
         if let Some(big) = w.big.as_ref() {
             use std::sync::atomic::Ordering;
-            if bytes.len() >= BIG || big.queued.load(Ordering::Acquire) > 0 {
+            if w.aside || bytes.len() >= BIG || big.queued.load(Ordering::Acquire) > 0 {
                 big.queued.fetch_add(bytes.len(), Ordering::AcqRel);
                 return big.tx.send(bytes).is_ok();
             }
@@ -204,6 +207,16 @@ impl Pool {
                 false
             }
         }
+    }
+
+    /// Whether `worker` is busy for long, so that what's sent to it must not wait for it
+    pub fn set_aside(&mut self, worker: usize, on: bool) {
+        self.workers[worker].aside = on;
+    }
+
+    /// Whether the worker's process still runs (its death may not have been reported yet)
+    pub fn alive(&mut self, worker: usize) -> bool {
+        self.workers[worker].child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
     }
 
     pub fn broadcast(&mut self, msg: &ToWorker) {

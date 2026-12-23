@@ -37,7 +37,7 @@ fn main() {
     if cmd == "glyphs" {
         use folio_engine::backend::PdfBackend;
         let pdfium = folio_engine::pdfium::Pdfium::load(&lib).unwrap();
-        let mut doc = pdfium.open(&pdf).map_err(|e| e.1).unwrap();
+        let mut doc = pdfium.open(&pdf, None).map_err(|e| e.1).unwrap();
         let page = opt("--page", 1).saturating_sub(1) as u32;
         let (from, to) = (opt("--from", 0), opt("--to", usize::MAX));
         let (w, h, glyphs, _) = doc.glyphs(page).unwrap();
@@ -57,7 +57,7 @@ fn main() {
     });
     let mut pool = Pool::spawn(PoolConfig { workers, exe, lib }, sink).unwrap();
     let path = std::fs::canonicalize(&pdf).unwrap().to_string_lossy().into_owned();
-    pool.broadcast(&ToWorker::Open { doc: 1, path: path.into() });
+    pool.broadcast(&ToWorker::Open { doc: 1, path: path.into(), password: None });
     let recv = || rx.recv_timeout(Duration::from_secs(60)).expect("worker timed out");
     let mut ready = 0;
     let mut opened = Vec::new();

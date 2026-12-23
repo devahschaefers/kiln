@@ -319,6 +319,7 @@ fn asking_with_the_plan_sends_the_pdf_inline_and_refreshes_once_when_refused() {
         turns: vec![Turn { question: "Q?".into(), context: None, answer: String::new() }],
         file_id: Some("file-ignored".into()),
         pages: vec![(2, "two".into())],
+        locked: false,
     };
     let mut out = Vec::new();
     session::run(job(""), &AtomicBool::new(false), |u| out.push(u));
@@ -366,6 +367,7 @@ fn a_request_refused_with_the_token_is_retried_once_with_a_fresh_one() {
         turns: vec![Turn { question: "Q?".into(), context: None, answer: String::new() }],
         file_id: None,
         pages: vec![],
+        locked: false,
     };
     let mut out = Vec::new();
     session::run(job, &AtomicBool::new(false), |u| out.push(u));
@@ -399,6 +401,7 @@ fn a_request_refused_with_the_token_is_retried_once_with_a_fresh_one() {
         turns: vec![Turn { question: "Q?".into(), context: None, answer: String::new() }],
         file_id: None,
         pages: vec![],
+        locked: false,
     };
     let mut out = Vec::new();
     session::run(job, &AtomicBool::new(false), |u| out.push(u));

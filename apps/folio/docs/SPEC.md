@@ -61,7 +61,9 @@ tiles with a matrix, text with char boxes).
   in the app bundle on macOS, or via `FOLIO_PDFIUM`. Never commit the binary.
 - **Persistence:** `kiln-sqlite` for recents, per-document state (keyed by content hash + path),
   bookmarks, settings. `kiln-core` for `AppDirs`, atomic writes, log, single-instance lock (a
-  second launch hands its file to the running instance and exits).
+  second launch hands its files to the running instance and exits).
+- **Documents:** one window, a tab for each document (`tabs.rs`); caches are bounded across all of
+  them, and only the one in front renders (DECISIONS.md, Tabs).
 - **Theme:** Folio installs its own `kiln_ui::Theme` once at startup (see `docs/theme-api.md`);
   no Folio look goes into `crates/`. Use kiln-ui components (buttons, popovers, toasts, modal,
   tooltips, motion, shell) before writing new ones.

@@ -6,6 +6,9 @@
 //! only what happens to the file's own annotations differs (hidden in a worker's copy, removed
 //! in a save). Other apps' annotations are only ever touched when the reader took one off.
 
+use crate::finish::{self, Fault, Healed, Made};
+use crate::secret::Password;
+use crate::seen::{Differs, Seen};
 use crate::markup::{
     appearance, content_map, quad, swap_rb, user_rect, Affine, AnnotKey, Lifted, PageMarks, PathCmd, Rgba, SaveError, Saved, Stamp, Theirs, NM_PREFIX,
     THEIRS,
@@ -28,6 +31,8 @@ const OBJ_IMAGE: i32 = 3;
 const FILL_WINDING: i32 = 2;
 const FPDF_INCREMENTAL: u32 = 1;
 const FPDF_NO_INCREMENTAL: u32 = 2;
+/// Which of a file's two `/ID` strings: the one it keeps through every save
+const FPDF_FILEID_PERMANENT: u32 = 0;
 /// The permission bit that allows annotations (ISO 32000 table 22, bit 6)
 const PERM_ANNOTATE: u64 = 1 << 5;
 /// Folio's description of the edit
@@ -451,40 +456,78 @@ pub(crate) fn editable(b: B, doc: FPDF_DOCUMENT) -> bool {
     unsafe { b.FPDF_GetSecurityHandlerRevision(doc) == -1 || (b.FPDF_GetDocPermissions(doc) as u64) & PERM_ANNOTATE != 0 }
 }
 
-/// pdfium's file-writing interface over a `File`. `repr(C)` with the interface first, so
+/// A damaged file bigger than this is written by way of the disk
+const MOST_IN_MEMORY: usize = 256 << 20;
+
+/// Where pdfium's own copy goes until it's put right
+enum Raw {
+    /// Memory, always so for a protected file: pdfium leaves its metadata open, which is never to
+    /// lie on a disk
+    Memory(Vec<u8>),
+    /// Beside the document, where the saved file goes too
+    File(std::fs::File),
+}
+
+/// pdfium's file-writing interface over a `Raw`. `repr(C)` with the interface first, so
 /// pdfium's pointer to the interface is a pointer to this.
 #[repr(C)]
-struct Writer {
+struct Writer<'a> {
     iface: FPDF_FILEWRITE,
-    file: *mut std::fs::File,
-    failed: bool,
+    /// What an update starts with, not kept: the original's own bytes
+    base: &'a [u8],
+    seen: usize,
+    to: Raw,
+    failed: Option<Fault>,
+}
+
+impl Writer<'_> {
+    fn take(&mut self, mut bytes: &[u8]) -> Result<(), Fault> {
+        let still = &self.base[self.seen..];
+        if !still.is_empty() {
+            let (same, rest) = bytes.split_at(bytes.len().min(still.len()));
+            if !still.starts_with(same) {
+                return Err(Fault::Update("what pdfium wrote doesn't start with the original".into()));
+            }
+            self.seen += same.len();
+            bytes = rest;
+        }
+        let io = |e: String| Fault::Io(e);
+        match &mut self.to {
+            Raw::Memory(v) => {
+                v.try_reserve(bytes.len()).map_err(|e| io(e.to_string()))?;
+                v.extend_from_slice(bytes);
+            }
+            Raw::File(f) => f.write_all(bytes).map_err(|e| io(e.to_string()))?,
+        }
+        Ok(())
+    }
 }
 
 unsafe extern "C" fn write_block(this: *mut FPDF_FILEWRITE, data: *const std::ffi::c_void, size: std::ffi::c_ulong) -> std::ffi::c_int {
-    // SAFETY: `this` is the `iface` field of a live `Writer` (save() below)
+    // SAFETY: `this` is the `iface` field of a live `Writer` (write() below)
     let w = &mut *(this as *mut Writer);
     if size == 0 {
         return 1;
     }
-    let bytes = std::slice::from_raw_parts(data as *const u8, size as usize);
-    match (*w.file).write_all(bytes) {
+    match w.take(std::slice::from_raw_parts(data as *const u8, size as usize)) {
         Ok(()) => 1,
-        Err(_) => {
-            w.failed = true;
+        Err(e) => {
+            w.failed = Some(e);
             0
         }
     }
 }
 
 /// Open `path` (not always UTF-8) as a pdfium document
-fn load(b: B, path: &Path) -> Result<FPDF_DOCUMENT, String> {
+fn load(b: B, path: &Path, password: Option<&Password>) -> Result<FPDF_DOCUMENT, String> {
     use std::os::fd::AsRawFd;
+    let password = password.map(Password::expose);
     let (doc, _keep) = match path.to_str() {
-        Some(p) => (unsafe { b.FPDF_LoadDocument(p, None) }, None),
+        Some(p) => (unsafe { b.FPDF_LoadDocument(p, password) }, None),
         None => {
             let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
             let dir = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
-            (unsafe { b.FPDF_LoadDocument(&format!("{dir}/{}", f.as_raw_fd()), None) }, Some(f))
+            (unsafe { b.FPDF_LoadDocument(&format!("{dir}/{}", f.as_raw_fd()), password) }, Some(f))
         }
     };
     if doc.is_null() {
@@ -493,81 +536,271 @@ fn load(b: B, path: &Path) -> Result<FPDF_DOCUMENT, String> {
     Ok(doc)
 }
 
-/// Write `src` with each listed page's stamps to `out` and check what was written
-pub(crate) fn save(b: B, src: &Path, out: &Path, pages: &[(u32, PageMarks)]) -> Result<Saved, (SaveError, String)> {
-    // Scripts' look at edits made while a save is written (never set in a real run)
-    if std::env::var_os("FOLIO_SAVE_FAULT").is_some_and(|v| v == "slow") {
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-    }
-    let doc = load(b, src).map_err(|e| (SaveError::Open, e))?;
-    // Only what this save made is ever removed
-    let mut made = false;
-    let r = write(b, doc, out, pages, &mut made);
-    unsafe { b.FPDF_CloseDocument(doc) };
-    let (incremental, count, expect) = match r {
-        Ok(v) => v,
-        Err(e) => {
-            if made {
-                let _ = std::fs::remove_file(out);
-            }
-            return Err(e);
-        }
-    };
-    if let Err(e) = verify(b, out, count, pages, &expect) {
-        let _ = std::fs::remove_file(out);
-        return Err((SaveError::Verify, e));
-    }
-    // How long it is, checked again just before it's put in place (save::commit)
-    let bytes = match std::fs::metadata(out) {
-        Ok(m) if m.len() > 0 => m.len(),
-        r => {
-            let _ = std::fs::remove_file(out);
-            return Err((SaveError::Verify, r.map_or_else(|e| e.to_string(), |_| "what was written is empty".into())));
-        }
-    };
-    Ok(Saved { incremental, bytes })
+/// How a document is protected, to compare what was written with what it came from
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Lock {
+    /// The security handler's revision (-1: not encrypted)
+    revision: i32,
+    /// It doesn't open without a password
+    asks: bool,
+    /// What the password allows (a user's rights, or everything for the owner)
+    permissions: u32,
 }
 
-/// The edits put in and the file written; whether incrementally, the page count, and how many
-/// annotations each listed page should have
-fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, PageMarks)], made: &mut bool) -> Result<(bool, i32, Vec<i32>), (SaveError, String)> {
+impl Lock {
+    fn of(b: B, doc: FPDF_DOCUMENT, path: &Path, password: Option<&Password>) -> Lock {
+        #[allow(clippy::unnecessary_cast)]
+        let permissions = unsafe { b.FPDF_GetDocPermissions(doc) } as u32;
+        let revision = unsafe { b.FPDF_GetSecurityHandlerRevision(doc) };
+        let asks = password.is_some()
+            && match load(b, path, None) {
+                Ok(open) => {
+                    unsafe { b.FPDF_CloseDocument(open) };
+                    false
+                }
+                Err(_) => true,
+            };
+        Lock { revision, asks, permissions }
+    }
+}
+
+/// Whether the file says which it is (`/ID`). Without one pdfium makes one up when it writes the
+/// whole file, and new keys with it, from the one password it was given.
+fn identified(b: B, doc: FPDF_DOCUMENT) -> bool {
+    unsafe { b.FPDF_GetFileIdentifier(doc, FPDF_FILEID_PERMANENT, std::ptr::null_mut(), 0) > 1 }
+}
+
+/// Whether the document is signed, or has a place to sign. (pdfium lists no signature that's a
+/// field within a field, nor one that isn't a field: a look at the bytes finds those.)
+fn signed(b: B, doc: FPDF_DOCUMENT, original: &[u8]) -> bool {
+    unsafe { b.FPDF_GetSignatureCount(doc) > 0 || finish::may_be_signed(original) }
+}
+
+/// How a save is written: each is tried only if what's before it can't be a correct file
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// Folio's own objects, appended: every byte of the original stays
+    Update,
+    /// Whatever pdfium wrote again as well (Folio can't tell which objects its work is in)
+    UpdateAll,
+    /// The whole file anew
+    Whole,
+}
+
+/// Why a try came to nothing, and whether another way might do
+struct Failed {
+    again: bool,
+    /// Nothing went wrong: this file isn't for this way
+    passed: bool,
+    /// Metadata that lay open was newer than the encrypted copy that took its place
+    newer: bool,
+    error: SaveError,
+    why: String,
+}
+
+fn stop(error: SaveError, why: impl Into<String>) -> Failed {
+    Failed { again: false, passed: false, newer: false, error, why: why.into() }
+}
+
+fn retry(error: SaveError, why: impl Into<String>) -> Failed {
+    Failed { again: true, passed: false, newer: false, error, why: why.into() }
+}
+
+impl From<Fault> for Failed {
+    fn from(f: Fault) -> Failed {
+        match f {
+            Fault::Protection(why) => retry(SaveError::Protected, why),
+            Fault::Update(why) | Fault::Broken(why) => retry(SaveError::Verify, why),
+            Fault::Io(why) => stop(SaveError::Write, why),
+        }
+    }
+}
+
+/// Folio's own reading and writing of a file that can hold anything at all: should it panic after
+/// all, that way of saving failed, and the worker goes on
+fn guarded<T>(f: impl FnOnce() -> Result<T, Fault>) -> Result<T, Fault> {
+    let f = || {
+        // Tests' look at that (never set in a real run)
+        assert!(std::env::var_os("FOLIO_SAVE_FAULT").is_none_or(|v| v != "panic"), "asked to");
+        f()
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(Fault::Broken("Folio's writer stopped".into())))
+}
+
+/// Write `src` with each listed page's stamps to `out` and check what was written
+pub(crate) fn save(b: B, src: &Path, out: &Path, password: Option<&Password>, pages: &[(u32, PageMarks)]) -> Result<Saved, (SaveError, String)> {
+    // Scripts' look at edits made while a save is written (never set in a real run)
+    let slow = std::env::var("FOLIO_SAVE_FAULT").ok().and_then(|v| v.strip_prefix("slow").map(|ms| ms.trim_start_matches(':').parse().unwrap_or(1500)));
+    if let Some(ms) = slow {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    // The first thing that went wrong is what's told
+    let mut first: Option<(SaveError, String)> = None;
+    let mut ways = [How::Update, How::UpdateAll, How::Whole].into_iter();
+    let mut heal = true;
+    let mut next = ways.next();
+    while let Some(how) = next {
+        // Only what this save made is ever removed
+        let mut made = false;
+        let e = match attempt(b, src, out, password, pages, (how, heal), &mut made) {
+            Ok(saved) => return Ok(saved),
+            Err(e) => e,
+        };
+        if made {
+            let _ = std::fs::remove_file(out);
+        }
+        log::info!("not saved this way: {}", e.why);
+        if !e.again {
+            // (A file that's never to be written whole fails for what went wrong before)
+            return Err(match first {
+                Some(first) if e.passed => first,
+                Some((_, before)) => (e.error, format!("{} (before that: {before})", e.why)),
+                None => (e.error, e.why),
+            });
+        }
+        if e.newer {
+            // (Once more, leaving the metadata as it is)
+            heal = false;
+            continue;
+        }
+        next = ways.next();
+        if !e.passed {
+            first.get_or_insert((e.error, e.why));
+        }
+    }
+    Err(first.unwrap_or((SaveError::Other, "there's no way to write it".into())))
+}
+
+/// What was written, to hold it against
+struct Written {
+    made: Made,
+    /// The original from its first byte on is what the file starts with, whatever comes before
+    /// its header
+    from_start: bool,
+    pages: i32,
+    /// How many annotations each listed page should have
+    expect: Vec<i32>,
+    /// All that's in the document with the edits in it, and what the save did to it on purpose
+    seen: Seen,
+    healed: Healed,
+}
+
+fn attempt(b: B, src: &Path, out: &Path, password: Option<&Password>, pages: &[(u32, PageMarks)], (how, heal): (How, bool), made: &mut bool) -> Result<Saved, Failed> {
+    let original = std::fs::File::open(src).and_then(|f| map(&f)).map_err(|e| stop(SaveError::Open, e.to_string()))?;
+    let doc = load(b, src, password).map_err(|e| stop(SaveError::Open, e))?;
+    let lock = Lock::of(b, doc, src, password);
+    let written = write(b, doc, &original, out, pages, &lock, (how, heal), made);
+    unsafe { b.FPDF_CloseDocument(doc) };
+    let written = written?;
+    verify(b, &original, out, password, &lock, pages, &written)?;
+    // How long it is, checked again just before it's put in place (save::commit)
+    match std::fs::metadata(out) {
+        Ok(m) if m.len() > 0 => Ok(Saved { incremental: written.made != Made::Whole, bytes: m.len() }),
+        r => Err(stop(SaveError::Verify, r.map_or_else(|e| e.to_string(), |_| "what was written is empty".into()))),
+    }
+}
+
+/// A new file only its owner can read: the original's mode goes on just before the rename (a
+/// private document never sits open to others, nor if this is cut short)
+fn new_file(out: &Path, made: &mut bool) -> Result<std::fs::File, Failed> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let f = o.open(out).map_err(|e| stop(SaveError::Write, e.to_string()))?;
+    *made = true;
+    Ok(f)
+}
+
+/// A file's bytes, read as they're needed
+fn map(f: &std::fs::File) -> std::io::Result<memmap2::Mmap> {
+    // SAFETY: `out` is this save's own. The original could be cut short by another app just now:
+    // that stops this worker, and the app says the save failed.
+    unsafe { memmap2::Mmap::map(f) }
+}
+
+/// The edits put in and the file written
+#[allow(clippy::too_many_arguments)]
+fn write(b: B, doc: FPDF_DOCUMENT, original: &[u8], out: &Path, pages: &[(u32, PageMarks)], lock: &Lock, (how, heal): (How, bool), made: &mut bool) -> Result<Written, Failed> {
     if !editable(b, doc) {
-        return Err((SaveError::Forbidden, "the document's permissions don't allow changes".into()));
+        return Err(stop(SaveError::Forbidden, "the document's permissions don't allow changes"));
+    }
+    // An update, unless pdfium had to repair the file to read it: then the whole file. But a
+    // signature holds only for the very bytes it was made for, so a signed file is never
+    // written whole.
+    let base = finish::from_header(original);
+    let repaired = unsafe { b.FPDF_DocumentHasValidCrossReferenceTable(doc) } == 0;
+    let signed = (repaired || how == How::Whole || base.len() != original.len()) && signed(b, doc, original);
+    if how == How::Whole && signed {
+        return Err(stop(SaveError::Signed, "it's signed, and nothing can be added to it as it is"));
+    }
+    if how != How::Whole && repaired && !signed {
+        return Err(Failed { passed: true, ..retry(SaveError::Verify, "pdfium had to repair the file") });
+    }
+    if how == How::Whole && lock.revision != -1 && !identified(b, doc) {
+        // The file's other password would stop working, and nothing could tell
+        return Err(Failed { passed: true, ..stop(SaveError::Protected, "a damaged protected file with no identifier can't be written whole with both its passwords") });
     }
     let count = unsafe { b.FPDF_GetPageCount(doc) };
     let mut expect = Vec::with_capacity(pages.len());
     for (p, marks) in pages {
         if *p as i32 >= count {
-            return Err((SaveError::Other, format!("page {} isn't in the document", p + 1)));
+            return Err(stop(SaveError::Other, format!("page {} isn't in the document", p + 1)));
         }
         let page = unsafe { b.FPDF_LoadPage(doc, *p as i32) };
         if page.is_null() {
-            return Err((SaveError::Other, format!("page {} didn't load", p + 1)));
+            return Err(stop(SaveError::Other, format!("page {} didn't load", p + 1)));
         }
         let mut s = FS_SIZEF { width: 0., height: 0. };
         unsafe { b.FPDF_GetPageSizeByIndexF(doc, *p as i32, &mut s) };
         let r = apply(b, doc, page, (s.width, s.height), Some(marks), true);
         unsafe { b.FPDF_ClosePage(page) };
-        expect.push(r.map_err(|e| (SaveError::Other, e))?);
+        expect.push(r.map_err(|e| stop(SaveError::Other, e))?);
     }
-    // An update appended to the file, unless pdfium had to repair the file to read it (an
-    // update to a broken file would leave it broken for other readers): then the whole file
-    let incremental = unsafe { b.FPDF_DocumentHasValidCrossReferenceTable(doc) } != 0;
-    // Readable by its owner only while it's being written: the original's mode goes on just
-    // before the rename (a private document never sits open to others, nor if this is cut short)
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    let mut file = o.open(out).map_err(|e| (SaveError::Write, e.to_string()))?;
-    *made = true;
-    let mut w = Writer { iface: FPDF_FILEWRITE { version: 1, WriteBlock: Some(write_block) }, file: &mut file, failed: false };
-    let flags = if incremental { FPDF_INCREMENTAL } else { FPDF_NO_INCREMENTAL };
+    let io = |e: std::io::Error| stop(SaveError::Write, e.to_string());
+    let whole = how == How::Whole;
+    // (A very big one that's protected still goes through memory: it's a damaged file, and rare)
+    let to = if whole && lock.revision == -1 && original.len() > MOST_IN_MEMORY { Raw::File(new_file(out, made)?) } else { Raw::Memory(Vec::new()) };
+    let mut w = Writer { iface: FPDF_FILEWRITE { version: 1, WriteBlock: Some(write_block) }, base: if whole { &[] } else { base }, seen: 0, to, failed: None };
+    let flags = if whole { FPDF_NO_INCREMENTAL } else { FPDF_INCREMENTAL };
     let ok = unsafe { b.FPDF_SaveAsCopy(doc, &mut w.iface, flags as _) } != 0;
-    if !ok || w.failed {
-        return Err((SaveError::Write, if w.failed { "the file couldn't be written".into() } else { "pdfium couldn't write the document".into() }));
+    if let Some(e) = w.failed {
+        return Err(e.into());
     }
-    file.flush().and_then(|_| file.sync_all()).map_err(|e| (SaveError::Write, e.to_string()))?;
+    if !ok || w.seen != w.base.len() {
+        return Err(retry(SaveError::Write, "pdfium couldn't write the document"));
+    }
+    let mapped;
+    let theirs: &[u8] = match &w.to {
+        Raw::Memory(v) => v,
+        Raw::File(f) => {
+            mapped = map(f).map_err(io)?;
+            // It loses its name, and goes when it's been read
+            std::fs::remove_file(out).map_err(io)?;
+            *made = false;
+            &mapped
+        }
+    };
+    // Tests' look at what pdfium leaves: the check after has to refuse it (never set in a real run)
+    let raw = std::env::var_os("FOLIO_SAVE_FAULT").is_some_and(|v| v == "raw");
+    // Make a correct file of it (finish.rs)
+    let from_start = !whole && signed;
+    let mut file;
+    let mut healed = Healed::default();
+    if whole {
+        file = new_file(out, made)?;
+        if raw {
+            file.write_all(theirs).map_err(io)?;
+        } else {
+            healed = guarded(|| finish::whole(base, theirs, std::io::BufWriter::new(&file), heal))?;
+        }
+    } else {
+        let tail;
+        (tail, healed) = if raw { (theirs.to_vec(), healed) } else { guarded(|| finish::update(base, theirs, repaired, how == How::UpdateAll, heal))? };
+        file = new_file(out, made)?;
+        file.write_all(if from_start { original } else { base }).and_then(|_| file.write_all(&tail)).map_err(io)?;
+    }
+    file.sync_all().map_err(io)?;
     drop(file);
     // Tests' look at the file while it's written (never set in a real run)
     if std::env::var_os("FOLIO_SAVE_FAULT").is_some_and(|v| v == "hold") {
@@ -576,22 +809,45 @@ fn write(b: B, doc: FPDF_DOCUMENT, out: &Path, pages: &[(u32, PageMarks)], made:
     // Scripts' look at a write gone wrong (never set in a real run)
     if std::env::var_os("FOLIO_SAVE_FAULT").is_some_and(|v| v == "truncate") {
         let len = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
-        let f = std::fs::OpenOptions::new().write(true).open(out).map_err(|e| (SaveError::Write, e.to_string()))?;
+        let f = std::fs::OpenOptions::new().write(true).open(out).map_err(io)?;
         let _ = f.set_len(len / 2);
     }
-    Ok((incremental, count, expect))
+    let seen = Seen::of(b, doc).map_err(|e| retry(SaveError::Verify, e))?;
+    Ok(Written { made: if whole { Made::Whole } else { Made::Appended { repaired } }, from_start, pages: count, expect, seen, healed })
 }
 
 /// What was written opens, has every page, and holds exactly the stamps on each listed page
 /// (and as many annotations in all as there should be: none lost, none left that was taken off)
-fn verify(b: B, out: &Path, count: i32, pages: &[(u32, PageMarks)], expect: &[i32]) -> Result<(), String> {
-    let doc = load(b, out).map_err(|e| format!("what was written doesn't open ({e})"))?;
-    let r = (|| {
-        let n = unsafe { b.FPDF_GetPageCount(doc) };
-        if n != count {
-            return Err(format!("what was written has {n} pages, not {count}"));
+///
+/// First of all: its structure is right, for readers less forgiving than pdfium too, with nothing
+/// legible that was encrypted (finish::check), and it is protected just as the source was. A copy
+/// anyone can open is never left in a protected document's place.
+///
+/// Last: everything pdfium finds in the document with the edits in it, it finds in the saved
+/// file too, the same (seen.rs, which knows nothing of how the file was written).
+fn verify(b: B, original: &[u8], out: &Path, password: Option<&Password>, lock: &Lock, pages: &[(u32, PageMarks)], written: &Written) -> Result<(), Failed> {
+    {
+        let new = std::fs::File::open(out).and_then(|f| map(&f)).map_err(|e| retry(SaveError::Verify, e.to_string()))?;
+        if written.from_start && !new.starts_with(original) {
+            return Err(retry(SaveError::Verify, "the signed bytes aren't all there"));
         }
-        for ((p, marks), want) in pages.iter().zip(expect) {
+        guarded(|| finish::check(finish::from_header(&new), finish::from_header(original), written.made))?;
+    }
+    let doc = load(b, out, password).map_err(|e| retry(SaveError::Verify, format!("what was written doesn't open ({e})")))?;
+    let now = Lock::of(b, doc, out, password);
+    if now != *lock {
+        unsafe { b.FPDF_CloseDocument(doc) };
+        return Err(retry(SaveError::Protected, format!("what was written is protected differently ({now:?}, not {lock:?})")));
+    }
+    let r = (|| {
+        if unsafe { b.FPDF_DocumentHasValidCrossReferenceTable(doc) } == 0 {
+            return Err("pdfium had to repair what was written".into());
+        }
+        let n = unsafe { b.FPDF_GetPageCount(doc) };
+        if n != written.pages {
+            return Err(format!("what was written has {n} pages, not {}", written.pages));
+        }
+        for ((p, marks), want) in pages.iter().zip(&written.expect) {
             let page = unsafe { b.FPDF_LoadPage(doc, *p as i32) };
             if page.is_null() {
                 return Err(format!("page {} of what was written doesn't load", p + 1));
@@ -608,6 +864,13 @@ fn verify(b: B, out: &Path, count: i32, pages: &[(u32, PageMarks)], expect: &[i3
         }
         Ok(())
     })();
+    let r = r.map_err(|e: String| retry(SaveError::Verify, e)).and_then(|()| {
+        let now = Seen::of(b, doc).map_err(|e| retry(SaveError::Verify, e))?;
+        written.seen.same(&now, &written.healed).map_err(|d| match d {
+            Differs::Metadata(why) => Failed { newer: true, ..retry(SaveError::Verify, why) },
+            Differs::Other(why) => retry(SaveError::Verify, why),
+        })
+    });
     unsafe { b.FPDF_CloseDocument(doc) };
     r
 }
