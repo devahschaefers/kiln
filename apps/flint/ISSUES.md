@@ -125,9 +125,11 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - ~~**Low** — HTML mail: an inline button came out up to 2 px off its height with some fonts
   (Helvetica and Times on the Mac), and two `flint-html` tests failed there.~~ `8dc525b` (the other
   test's limit left no room for the body margin). `crates/flint-html/src/boxes.rs`.
-- **Medium** — GPUI app: there is no find-in-message (⌘F) for any body, HTML or plain.
-  `crates/flint/src/views/mailview.rs`, `crates/flint-html/src/select.rs` (the flows it
-  builds already hold every visible line of text and where it is).
+- ~~**Medium** — GPUI app: there is no find-in-message (⌘F) for any body, HTML or plain.~~
+  `bfc7085`: `crates/flint/src/views/find.rs`, `crates/flint-html/src/find.rs`.
+- **Low** — Find in conversation looks through the messages only: not the reply being written
+  nor the original folded under it, and a word split over two blocks (`<div>Fr</div><div>iday</div>`)
+  isn't one match. `crates/flint/src/views/find.rs`.
 - **Low** — HTML mail selection: a drag after a double or triple click extends by
   character, not by word or paragraph as in a browser (the window selection only knows
   word units for text it lays out itself). A caret inside an inline block (a button) counts

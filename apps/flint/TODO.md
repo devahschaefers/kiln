@@ -22,6 +22,15 @@
   - Keep a reply as a real draft (it lives in memory until sent) and attach files to it.
   - Drag a chip between To, Cc and Bcc; forward as an attachment (`message/rfc822`).
 
+## Search and find
+- ~~Search operators, a full results list and the mail servers' own search.~~ Done
+  (2026-12-22): `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `is:`, `has:attachment`, `filename:`,
+  `in:`, `before:`/`after:`/`older_than:`/`newer_than:`, "quoted phrases" and `-` to leave out
+  (`flint-core/src/search/`, `views/results.rs`). Next: `OR` and brackets, `larger:`,
+  complete an operator and its value while typing, saved searches, select several results.
+- ~~Find in the open conversation (⌘F, Ctrl+F on Linux).~~ Done (2026-12-22, `views/find.rs`).
+  Next: open a conversation from a search with its words already lit up.
+
 ## 2. HTML support
 Interpretation to confirm: full HTML *email rendering* — incoming mail with real HTML bodies
 (newsletters, GitHub notifications with styled markup, tables, buttons, images) rendered
