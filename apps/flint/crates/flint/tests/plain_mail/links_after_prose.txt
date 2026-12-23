@@ -1,0 +1,6 @@
+These are the pages I would read before the meeting on Thursday, the first one matters most:
+https://docs.northwind.example/guides/importing-parts
+https://docs.northwind.example/guides/merging-suppliers
+https://docs.northwind.example/guides/nightly-builds?from=mail_list
+
+Dana

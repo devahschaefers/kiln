@@ -56,22 +56,87 @@ fn wrap_width(lines: &[&str]) -> Option<usize> {
     (width >= WRAP_MIN).then_some(width)
 }
 
-/// Add a paragraph's lines, with a space for each break wrapping made. The
-/// lengths alone could fit two full lines of a list, so a paragraph needs
-/// at least one break that's surely a wrap: in the middle of a sentence, or
-/// after a space (in `raw`), which is how `format=flowed` mail marks them.
+/// How sure it is that wrapping made a line break
+#[derive(Clone, Copy, PartialEq)]
+enum Break {
+    /// The sender's own: it stays
+    Meant,
+    /// The lengths fit wrapping, but two full lines of a list would too
+    Maybe,
+    /// The line stops in the middle of a sentence, or ends in the one space
+    /// `format=flowed` mail marks its wraps with
+    Wrap,
+}
+
+/// Add a paragraph's lines (`raw`: as sent), with a space for each break
+/// wrapping made. A [`Break::Maybe`] counts as one only between breaks that
+/// are, so a list right after wrapped prose stays a list.
 fn push_paragraph(out: &mut String, lines: &[&str], raw: &[&str], width: Option<usize>) {
-    let wraps: Vec<bool> = lines.windows(2).map(|w| width.is_some_and(|width| may_wrap(w[0], w[1], width))).collect();
-    let prose = wraps.iter().zip(raw).zip(&lines[1..]).any(|((wrap, line), next)| *wrap && (line.ends_with(' ') || mid_sentence(next)));
+    let mut breaks = Vec::with_capacity(lines.len());
+    // The first line since a break that's surely meant
+    let mut opener = lines[0];
+    for (pair, raw) in lines.windows(2).zip(raw) {
+        let kind = width.map_or(Break::Meant, |width| judge(opener, pair[0], raw, pair[1], width));
+        if kind == Break::Meant {
+            opener = pair[1];
+        }
+        breaks.push(kind);
+    }
     out.push_str(lines[0]);
-    for (wrap, next) in wraps.iter().zip(&lines[1..]) {
-        if *wrap && prose {
-            out.push(' ');
+    let mut item = marker(lines[0]) > 0;
+    for (i, next) in lines[1..].iter().enumerate() {
+        let line = lines[i];
+        let before = i.checked_sub(1).map(|i| breaks[i]);
+        let after = breaks.get(i + 1).copied();
+        let ends_sentence = line.ends_with(['.', '!', '?']);
+        let join = match breaks[i] {
+            Break::Meant => false,
+            Break::Wrap => true,
+            // A list item's next line has no marker of its own
+            Break::Maybe if item => !ends_sentence,
+            Break::Maybe => match (before, after) {
+                (None, None) => false,
+                (_, None) => before == Some(Break::Wrap) && !ends_sentence,
+                (None, _) => after == Some(Break::Wrap),
+                _ => before == Some(Break::Wrap) && after == Some(Break::Wrap),
+            },
+        };
+        if join {
+            // "well-" and "known" were one word
+            if !line.ends_with('-') || line.ends_with(" -") {
+                out.push(' ');
+            }
             out.push_str(next.trim_start());
         } else {
             out.push('\n');
             out.push_str(next);
+            item = marker(next) > 0;
         }
+    }
+}
+
+fn judge(opener: &str, line: &str, raw: &str, next: &str, width: usize) -> Break {
+    if !may_wrap(line, next, width) || !prose(line) || !prose(next) {
+        return Break::Meant;
+    }
+    match raw.len() - line.len() {
+        1 if raw.ends_with(' ') => return Break::Wrap,
+        // Markdown's hard line break
+        n if n > 1 && raw.ends_with("  ") => return Break::Meant,
+        _ => {}
+    }
+    // Lines that all start lowercase are a list, a poem or commands, unless
+    // there are sentences in them (German goes on so after "Guten Tag,")
+    let sentences = [opener, line].iter().any(|l| {
+        l.match_indices(['.', '!', '?']).any(|(i, _)| l[i + 1..].strip_prefix(' ').is_some_and(|l| l.starts_with(char::is_uppercase)))
+    });
+    let capitals = sentences || marker(opener) > 0 || !opener.trim_start_matches(OPENING).starts_with(char::is_lowercase);
+    if !mid_sentence(next) {
+        Break::Maybe
+    } else if capitals {
+        Break::Wrap
+    } else {
+        Break::Meant
     }
 }
 
@@ -88,15 +153,56 @@ fn may_wrap(line: &str, next: &str, width: usize) -> bool {
         && !starts_item(next)
         && !columns(line)
         && !columns(next)
+        // Rows of a table with commas
+        && (commas(line) < 3 || commas(line) != commas(next))
         // Under the line, or under a list item's text
-        && (indent(next) == indent(line) || indent(next) == indent(line) + marker(line.trim_start()))
+        && (indent(next) == indent(line) || indent(next) == indent(line) + marker(line))
 }
+
+/// Written for people: hardly anything but words and numbers, and nothing
+/// only code and commands have
+fn prose(line: &str) -> bool {
+    if line.ends_with([';', '{', '}', '\\']) {
+        return false;
+    }
+    let (mut all, mut odd, mut capitals) = (0, 0, 0);
+    for word in line.split_whitespace().skip(usize::from(marker(line) > 0)) {
+        let code = word.contains(['_', '=', '{', '}', '`', '\\']) || word.contains("()") || word.contains("::")
+            || word.contains("&&") || word.contains("||") || word.starts_with("--") && word.len() > 2;
+        // An underscore or `=` is common in links
+        if code && !is_link(word) {
+            return false;
+        }
+        let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let plain = !bare.is_empty() && bare.chars().all(|c| c.is_alphanumeric() || matches!(c, '\'' | '’' | '-' | '.' | ',' | ':' | '/' | '@' | '–' | '—'));
+        all += 1;
+        odd += usize::from(!plain && !is_link(word));
+        capitals += usize::from(bare.starts_with(char::is_uppercase));
+    }
+    // Names, titles and addresses, as in a signature
+    if all >= 4 && capitals * 5 > all * 3 {
+        return false;
+    }
+    // One is no evidence: a dash, an `&`
+    odd <= 1 || odd * 5 <= all
+}
+
+fn is_link(word: &str) -> bool {
+    word.contains("://") || word.trim_start_matches(OPENING).starts_with("www.")
+}
+
+/// What can stand before a sentence's first letter
+const OPENING: [char; 7] = ['"', '\'', '“', '‘', '(', '[', '<'];
 
 /// The line goes on with a sentence: its first word is a plain lowercase one
 fn mid_sentence(line: &str) -> bool {
-    let word = line.split_whitespace().next().unwrap_or("");
-    let word = word.trim_end_matches(|c: char| c.is_ascii_punctuation());
+    let word = line.split_whitespace().next().unwrap_or("").trim_start_matches(OPENING);
+    let word = word.trim_end_matches(|c: char| !c.is_alphanumeric());
     word.starts_with(char::is_lowercase) && word.chars().all(|c| c.is_alphabetic() || matches!(c, '\'' | '’' | '-'))
+}
+
+fn commas(line: &str) -> usize {
+    line.matches([',', ';']).count()
 }
 
 fn indent(line: &str) -> usize {
@@ -108,21 +214,25 @@ fn columns(line: &str) -> bool {
     line.trim_start().contains("   ") || line.contains('\t')
 }
 
-/// A list item, a quote, a rule, a table row: starts its own line
+/// A list item, a quote, a rule, a table row, a link: starts its own line
 fn starts_item(line: &str) -> bool {
-    let line = line.trim_start();
-    marker(line) > 0 || line.starts_with(['>', '|', '#', '=', '_', '~', '*', '•', '·', '▪', '◦', '●']) || line.starts_with("--")
+    let first = line.split_whitespace().next().unwrap_or("");
+    marker(line) > 0
+        || first.starts_with(['>', '|', '#', '=', '_', '~', '*', '•', '·', '▪', '◦', '●'])
+        || first.starts_with("--")
+        || is_link(first)
 }
 
-/// How many characters a list marker (`- `, `* `, `3. `, `b) `) and the
-/// space after it take, 0 without one
+/// How many characters a list marker (`- `, `* `, `3. `, `b) `, `(1) `) and
+/// the space after it take, 0 without one
 fn marker(line: &str) -> usize {
-    let Some((first, _)) = line.split_once(' ') else { return 0 };
-    let number = first.strip_suffix(['.', ')']).is_some_and(|n| {
-        (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) || n.len() == 1 && first.ends_with(')') && n.is_ascii()
+    let Some((first, _)) = line.trim_start().split_once(' ') else { return 0 };
+    let label = first.strip_suffix(['.', ')']).map(|n| n.strip_prefix('(').unwrap_or(n));
+    let label = label.is_some_and(|n| {
+        (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) || n.len() == 1 && n.bytes().all(|b| b.is_ascii_alphabetic())
     });
     let bullet = matches!(first, "-" | "*" | "+" | "•" | "–" | "·" | "▪" | "◦" | "●");
-    if number || bullet { first.chars().count() + 1 } else { 0 }
+    if label || bullet { first.chars().count() + 1 } else { 0 }
 }
 
 #[cfg(test)]
@@ -168,6 +278,24 @@ mod tests {
         let long = "a line the sender's program left alone, however long it got, and so nothing in this mail was wrapped";
         let text = format!("This line is close to seventy characters and ends mid sentence, so\nit could be a wrap.\n\n{long}");
         assert_eq!(body(&text), text);
+    }
+
+    #[test]
+    fn a_word_wrapped_at_its_hyphen_is_whole_again() {
+        let text = "We bought the parts from Northwind, who are a small but well-\nknown shop.";
+        assert_eq!(body(text), text.replace('\n', ""));
+    }
+
+    #[test]
+    fn hard_line_breaks_and_sign_offs_stay() {
+        for text in [
+            "The first of these lines is as long as the mail program allows  \nand the second one follows it.",
+            "We could not have opened the workshop on time without the two\nof you there, so thank you again for every bit of all your help.\nBest regards,\nDana",
+        ] {
+            let got = body(text);
+            assert_eq!(got.lines().last(), text.lines().last());
+            assert!(got.lines().any(|l| l == "Best regards," || l.starts_with("and the second")), "{got}");
+        }
     }
 
     /// Every message in `tests/plain_mail/` (made up) as its bytes arrive:

@@ -1216,6 +1216,12 @@ mod tests {
     }
 
     #[test]
+    fn bigger_text_in_an_inline_button_gets_its_own_line_height() {
+        let html = "<body style='margin:0'><a style='font-size:0;padding:10px;background:#000'><span style='font-size:20px'>Go</span></a></body>";
+        assert_eq!(HtmlWorker::spawn().render(86, html.into(), original()).unwrap().height, 33.0);
+    }
+
+    #[test]
     fn data_urls() {
         assert_eq!(decode_data_url("data:text/plain;base64,aGk=").unwrap(), b"hi");
         assert_eq!(decode_data_url("data:,a%20b").unwrap(), b"a b");

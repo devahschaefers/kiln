@@ -1,0 +1,26 @@
+From: Dana Whitfield <dana@northwind.example>
+To: Alex Rivera <alex@northwind.example>
+Subject: The invoice total
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+I looked at the total on the last invoice and it was wrong because the
+shipping was counted twice, once for each supplier on the order.
+
+def total(order, shipping):
+    subtotal = sum(item.price * item.quantity for item in order.items)
+    return subtotal + shipping
+
+const total = items.reduce((sum, item) => sum + item.price, startingAt);
+return total;
+
+row = table_reserve(table, source_rows(src), TABLE_GROW | TABLE_ZERO);
+return row;
+
+ssh deploy@parts.northwind.example
+pg_dump --format=custom --file=/srv/backup/parts.dump --no-owner parts
+scp /srv/backup/parts.dump newhost:/srv/backup/
+exit
+
+Dana

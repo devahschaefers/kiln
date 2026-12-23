@@ -106,7 +106,8 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - ~~**Low** — Plain mail wrapped by the sender's program at about 72 characters (`format=flowed`
   or not) shows those breaks as line breaks, so prose stops short of the window's width.~~
   `8dc525b`: wrapped prose is rejoined. It goes by the text, not the `format=flowed` parameter
-  (the parsers don't keep it), and leaves a break it isn't sure of.
+  (the parsers don't keep it), and leaves a break it isn't sure of: lists without markers, code,
+  commands, addresses. So some wrapped mail, such as prose next to code, still stops short.
   `crates/flint/src/util/plaintext.rs`; test mail in `crates/flint/tests/plain_mail/`.
 - ~~**Low** — GPUI app: copying several paragraphs of plain mail lost the blank lines between
   them.~~ `8dc525b`: a body is one run of text. `crates/flint/src/views/thread.rs`.

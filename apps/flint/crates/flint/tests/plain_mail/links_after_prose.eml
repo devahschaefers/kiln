@@ -1,0 +1,14 @@
+From: Dana Whitfield <dana@northwind.example>
+To: Alex Rivera <alex@northwind.example>
+Subject: Reading list
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+These are the pages I would read before the meeting on Thursday, the
+first one matters most:
+https://docs.northwind.example/guides/importing-parts
+https://docs.northwind.example/guides/merging-suppliers
+https://docs.northwind.example/guides/nightly-builds?from=mail_list
+
+Dana
