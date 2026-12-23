@@ -59,6 +59,7 @@ impl Render for FlintApp {
             .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(Self::on_find_next))
             .on_action(cx.listener(Self::on_find_previous))
+            .capture_any_mouse_up(cx.listener(|this, _, window, cx| this.keys_back_after_click(window, cx)))
             .when(self.reply_dragging(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| this.reply_drag_move(ev.position, window, cx)))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.reply_drag_end(window, cx)))

@@ -757,6 +757,31 @@ impl FlintApp {
         body.update(cx, |s, cx| s.focus(window, cx));
     }
 
+    /// A press anywhere, on a message to select its text or on a menu, may take the keys from
+    /// the draft on screen. Once it has done its work they go back, unless it put them in some
+    /// other field. (What's selected in a message can still be copied: the window's root sees
+    /// to that when the draft has nothing selected.)
+    pub fn keys_back_after_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = window.focused(cx);
+        let in_a_field = window.context_stack().iter().any(|c| c.contains("Input"));
+        cx.defer_in(window, move |this, window, cx| {
+            if this.search.is_some() || this.popover.is_some() || this.context_menu.is_some() {
+                return;
+            }
+            if !in_a_field && window.focused(cx) == before {
+                window.focus(&this.focus, cx);
+                this.keep_writing(window, cx);
+                let selected = !gpui_kit::base::TextSelection::selected_text(window, cx).is_empty();
+                if let (true, None, Some(t)) = (selected, &this.composer, this.thread()) {
+                    // One selection at a time, or Copy would take the other
+                    t.reply.clone().update(cx, |s, cx| s.set_selected_range(s.cursor()..s.cursor(), cx));
+                }
+            } else {
+                this.keep_writing(window, cx);
+            }
+        });
+    }
+
     pub fn reply_dragging(&self) -> bool {
         self.thread().is_some_and(|t| t.drag.is_some())
     }

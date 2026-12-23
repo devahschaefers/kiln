@@ -125,7 +125,10 @@ impl ThreadState {
     }
 
     pub fn restore_reply(&mut self, d: ReplyDraft, window: &mut Window, cx: &mut Context<FlintApp>) {
-        self.reply.update(cx, |s, cx| s.set_value(d.text.clone(), window, cx));
+        self.reply.update(cx, |s, cx| {
+            s.set_value(d.text.clone(), window, cx);
+            s.set_selected_range(d.text.len()..d.text.len(), cx);
+        });
         self.reply_text = d.text;
         self.reply_kind = d.kind;
         self.reply_target = d.target;
