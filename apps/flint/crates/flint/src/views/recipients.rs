@@ -379,8 +379,7 @@ impl FlintApp {
         let popped = self.fields_mut().and_then(|f| {
             let i = f.focused?;
             let row = &mut f.rows[i];
-            let gone = if row.text.is_empty() { row.chips.pop() } else { None };
-            gone
+            if row.text.is_empty() { row.chips.pop() } else { None }
         });
         if popped.is_none() {
             cx.propagate();

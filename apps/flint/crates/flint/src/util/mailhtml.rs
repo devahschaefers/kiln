@@ -533,7 +533,7 @@ mod tests {
             assert_eq!(markdown_to_text(md), md, "text");
             let html = markdown_to_html(md);
             let shown = decode_entities(&html.replace("<p>", "").replace("</p>", "\n").replace("<br />\n", "\n"));
-            assert_eq!(shown.trim_end(), md.replace("\n\n", "\n\n"), "html {html:?}");
+            assert_eq!(shown.trim_end(), md, "html {html:?}");
             let back = html_to_markdown(&html);
             assert_eq!((markdown_to_text(&back), markdown_to_html(&back)), (md.to_string(), html), "reopened as {back:?}");
         }
