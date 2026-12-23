@@ -32,14 +32,17 @@ a playlist made twice, esc during a drag, a 404 greying the volume, and an empty
 Flint and Folio too). ISSUES.md has what's left of each.
 
 ## Checked
-- Tests at dc76589: 602 passed, 0 failed, 3 ignored; with `--features markify/screenshots`: 619
+- Tests at ce5cd49: 612 passed, 0 failed, 3 ignored; with `--features markify/screenshots`: 634
   passed, 0 failed, 3 ignored. The test programs were run one by one, three at a time, not through a
-  single `cargo test`. Kiln's root `crates/` wasn't changed or tested.
+  single `cargo test`. Kiln's root `crates/`: 177 passed, 0 failed, 9 ignored,
+  clippy clean; Flint and Folio build with the changed `kiln-core` (their tests weren't run).
 - Clippy (`--workspace --all-targets`, with and without that feature): no errors, one warning, an
   unused method `route` (`app.rs`), which 46e2b7f has too.
 - Four whole-app tests sign out, among them with edits on their way.
 - A fixture sign-out in a throwaway folder left only `volume` there; after a new sign-in there were
   `credentials.json` and `volume`.
+- With real keys: ↩ held from ⌘K doesn't sign out. Signing out with a change that hangs ends after 5 s
+  on the signed-out screen, with "Some playlist changes didn't reach Spotify".
 - Looked at in renders: the question, "Signing out…", the signed-out screen, signed in again without
   a restart, the artist page (1440 and 900 wide, "Show all", 200% zoom), the slider on another
   device, moved and greyed out.

@@ -36,13 +36,19 @@ cover's three steps. Inferred: `MOV` by index inside a playlist. No capture says
 `to_index` counts in, so only upward moves are sent, which mean the same either way.
 
 ## Checked
-- Tests, on the joined branch (dc76589): 602 passed, 0 failed, 3 ignored; with
-  `--features markify/screenshots`, which adds the whole-app tests: 619 passed, 0 failed, 3 ignored.
+- Tests, on the joined branch (ce5cd49): 612 passed, 0 failed, 3 ignored; with
+  `--features markify/screenshots`, which adds the whole-app tests: 634 passed, 0 failed, 3 ignored.
 - Clippy (`--workspace --all-targets`, with and without that feature): no errors, one warning, an
   unused method `route` (`app.rs`), which 46e2b7f has too.
 - With a real pointer on a display of its own: one song and three moved, a drop on a playlist, on a
   followed one (refused), in a shut folder and at the end of a long sidebar, the page scrolling
   under a drag, and a refused move put back.
+- With real keys and pointer, at ce5cd49's code: ↩ held 0.7 to 4 s from ⌘K and 1.5 s from the "…" menu
+  deletes nothing, and a fresh press does; closing the window right after ⌥↓ sends the move, with three
+  changes queued all three land, and with one that hangs the app is gone after 5 s; a change without an
+  answer is put back after about 20 s with an error that stays up while the next one lands; esc during a
+  drag, tapped or held, adds nothing and stays on the page. (X11 only: macOS repeats keys its own way,
+  covered by tests.)
 - Found that way and fixed: the drag's label hid the playlist it was over, a song dropped at the very
   bottom could land out of sight, a playlist looked as if it were in a nested folder (library grid),
   a noisy picture could come out over Spotify's cover size limit, and a tooltip over the "…" menu.
