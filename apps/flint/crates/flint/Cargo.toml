@@ -21,6 +21,8 @@ chrono = "0.4"
 ammonia = "4"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 regex = "1"
+# Cursor movement in the message editor
+unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }
 # Set up through kiln_core::log; named here for its default features (filter
 # regexes, colours, timestamps), which kiln-core leaves to the app
@@ -33,6 +35,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 [dev-dependencies]
 # Test mail as Gmail hands it over
 base64 = "0.22"
+# TestAppContext, for the message editor (as kiln-ui does)
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 
 [features]
 # Debug aid: FLINT_SHOT=<file.png> saves the window's frame and quits (needs no screen-recording permission)

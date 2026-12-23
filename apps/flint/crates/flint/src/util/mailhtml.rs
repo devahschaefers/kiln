@@ -122,17 +122,74 @@ fn md_options() -> pulldown_cmark::Options {
     Options::ENABLE_STRIKETHROUGH
 }
 
+/// What the composer's Markdown means, with each event's place in the source. Sending and the
+/// editor (`crate::markdown`) both read this, so what's shown while writing is what's sent.
+///
+/// It is CommonMark, except that a line of `-` or `=` under text doesn't make the text a
+/// heading: in mail that's a rule, a sign-off (`--`) or a list being started, never a title.
+pub fn compose_events(md: &str) -> Vec<(pulldown_cmark::Event<'_>, std::ops::Range<usize>)> {
+    use pulldown_cmark::{Event, Tag, TagEnd};
+    let mut out = Vec::new();
+    // The underline of the heading being undone
+    let mut underline: Option<std::ops::Range<usize>> = None;
+    for (ev, range) in pulldown_cmark::Parser::new_ext(md, md_options()).into_offset_iter() {
+        match ev {
+            Event::Start(Tag::Heading { .. }) if !md[range.clone()].trim_start().starts_with('#') => {
+                let end = range.start + md[range.clone()].trim_end().len();
+                let mark = md.as_bytes()[end - 1];
+                let len = md.as_bytes()[range.start..end].iter().rev().take_while(|b| **b == mark).count();
+                underline = Some(end - len..end);
+                out.push((Event::Start(Tag::Paragraph), range));
+            }
+            Event::End(TagEnd::Heading(_)) if underline.is_some() => {
+                let line = underline.take().unwrap_or_default();
+                let dashes = md.as_bytes()[line.start] == b'-';
+                if dashes && line.len() >= 3 {
+                    out.push((Event::End(TagEnd::Paragraph), range));
+                    out.push((Event::Rule, line));
+                } else if dashes && line.len() == 1 && md[line.end..].starts_with(' ') {
+                    // A list under the text, nothing in it yet
+                    let item = line.start..line.end + 1;
+                    out.push((Event::End(TagEnd::Paragraph), range));
+                    out.push((Event::Start(Tag::List(None)), item.clone()));
+                    out.push((Event::Start(Tag::Item), item.clone()));
+                    out.push((Event::End(TagEnd::Item), item.clone()));
+                    out.push((Event::End(TagEnd::List(false)), item));
+                } else {
+                    out.push((Event::SoftBreak, line.start..line.start));
+                    out.push((Event::Text(md[line.clone()].into()), line));
+                    out.push((Event::End(TagEnd::Paragraph), range));
+                }
+            }
+            ev => out.push((ev, range)),
+        }
+    }
+    out
+}
+
 pub fn markdown_to_html(md: &str) -> String {
-    let parser = pulldown_cmark::Parser::new_ext(md, md_options()).map(|ev| match ev {
+    use pulldown_cmark::{Event, HeadingLevel, Tag, TagEnd};
+    // `# Title` is the message's largest heading, an h2 (the subject is its title), and so on down
+    let lower = |level| match level {
+        HeadingLevel::H1 => HeadingLevel::H2,
+        HeadingLevel::H2 => HeadingLevel::H3,
+        HeadingLevel::H3 => HeadingLevel::H4,
+        HeadingLevel::H4 => HeadingLevel::H5,
+        HeadingLevel::H5 | HeadingLevel::H6 => HeadingLevel::H6,
+    };
+    let events = compose_events(md).into_iter().map(|(ev, _)| match ev {
         // One Enter is one line break, as in the rich editor
-        pulldown_cmark::Event::SoftBreak => pulldown_cmark::Event::HardBreak,
+        Event::SoftBreak => Event::HardBreak,
+        Event::Start(Tag::Heading { level, id, classes, attrs }) => {
+            Event::Start(Tag::Heading { level: lower(level), id, classes, attrs })
+        }
+        Event::End(TagEnd::Heading(level)) => Event::End(TagEnd::Heading(lower(level))),
         other => other,
     });
     let mut out = String::new();
-    pulldown_cmark::html::push_html(&mut out, parser);
-    // `# Title` in the editor meant the editor's largest heading (h2)
-    static H1: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(/?)h1>").unwrap());
-    H1.replace_all(out.trim_end(), "<${1}h2>").into_owned()
+    pulldown_cmark::html::push_html(&mut out, events);
+    out.truncate(out.trim_end().len());
+    out
 }
 
 /// The text/plain part: what the reader sees, without Markdown syntax
@@ -140,7 +197,7 @@ pub fn markdown_to_text(md: &str) -> String {
     use pulldown_cmark::{Event, Tag, TagEnd};
     let mut out = String::new();
     let mut list_stack: Vec<Option<u64>> = Vec::new();
-    for ev in pulldown_cmark::Parser::new_ext(md, md_options()) {
+    for (ev, _) in compose_events(md) {
         match ev {
             Event::Text(t) | Event::Code(t) => out.push_str(&t),
             Event::SoftBreak | Event::HardBreak => out.push('\n'),
@@ -170,6 +227,7 @@ pub fn markdown_to_text(md: &str) -> String {
             }
             Event::End(TagEnd::CodeBlock) => out.push('\n'),
             Event::Start(Tag::BlockQuote(_)) => out.push_str("> "),
+            Event::Rule => out.push_str("---\n\n"),
             _ => {}
         }
     }
@@ -209,6 +267,8 @@ pub fn html_to_markdown(html: &str) -> String {
         let tag = c[2].to_ascii_lowercase();
         let attrs = &c[3];
         let line_start = |out: &mut String| {
+            // (A line break in the HTML before this tag was read as a space)
+            out.truncate(out.trim_end_matches(' ').len());
             if !out.is_empty() && !out.ends_with('\n') {
                 out.push('\n');
             }
@@ -225,7 +285,7 @@ pub fn html_to_markdown(html: &str) -> String {
                     out.push_str("> ");
                 }
             }
-            ("p" | "div" | "h1" | "h2" | "h3" | "h4" | "blockquote", true) => {
+            ("p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote", true) => {
                 if lists.is_empty() {
                     out.push_str("\n\n");
                 }
@@ -237,9 +297,17 @@ pub fn html_to_markdown(html: &str) -> String {
                 line_start(&mut out);
                 out.push_str("# ");
             }
-            ("h3" | "h4", false) => {
+            ("h3", false) => {
                 line_start(&mut out);
                 out.push_str("## ");
+            }
+            ("h4" | "h5" | "h6", false) => {
+                line_start(&mut out);
+                out.push_str("### ");
+            }
+            ("hr", _) => {
+                line_start(&mut out);
+                out.push_str("---\n\n");
             }
             ("blockquote", false) => quote = true,
             ("strong" | "b", _) => out.push_str("**"),
@@ -273,8 +341,11 @@ pub fn html_to_markdown(html: &str) -> String {
             }
             ("li", false) => {
                 line_start(&mut out);
-                let depth = lists.len().saturating_sub(1);
-                out.push_str(&"  ".repeat(depth));
+                // Under the parent item's text, which is where Markdown reads a nested list
+                for (ordered, next) in &lists[..lists.len().saturating_sub(1)] {
+                    let marker = if *ordered { format!("{}. ", next - 1).len() } else { 2 };
+                    out.push_str(&" ".repeat(marker));
+                }
                 match lists.last_mut() {
                     Some((true, n)) => {
                         out.push_str(&format!("{n}. "));
@@ -383,6 +454,34 @@ mod tests {
         let back = html_to_markdown(&html);
         assert!(back.starts_with("# Plan\n\nHello **there**\nsecond line"), "{back}");
         assert!(back.contains("- one\n- two"), "{back}");
+    }
+
+    #[test]
+    fn headings_keep_their_levels() {
+        let md = "# One\n\n## Two\n\n### Three";
+        let html = markdown_to_html(md);
+        assert_eq!(html, "<h2>One</h2>\n<h3>Two</h3>\n<h4>Three</h4>");
+        assert_eq!(html_to_markdown(&html), md);
+    }
+
+    #[test]
+    fn dashes_under_text_are_not_a_heading() {
+        assert_eq!(markdown_to_html("Thanks\n---\nAnna"), "<p>Thanks</p>\n<hr />\n<p>Anna</p>");
+        assert_eq!(markdown_to_html("Thanks\n-- \nAnna"), "<p>Thanks<br />\n--</p>\n<p>Anna</p>");
+        assert_eq!(markdown_to_html("Total\n==="), "<p>Total<br />\n===</p>");
+        assert_eq!(markdown_to_html("List:\n- "), "<p>List:</p>\n<ul>\n<li></li>\n</ul>");
+        assert_eq!(markdown_to_text("Thanks\n---\nAnna"), "Thanks\n\n---\n\nAnna");
+        assert_eq!(html_to_markdown("<p>Thanks</p>\n<hr />\n<p>Anna</p>"), "Thanks\n\n---\n\nAnna");
+    }
+
+    #[test]
+    fn nested_lists_survive_a_saved_draft() {
+        for md in ["1. one\n   - a\n   - b\n2. two", "- one\n  1. a\n     - deep\n  2. b\n- two"] {
+            let html = markdown_to_html(md);
+            let back = html_to_markdown(&html);
+            assert_eq!(back, md);
+            assert_eq!(markdown_to_html(&back), html);
+        }
     }
 
     #[test]

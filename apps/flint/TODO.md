@@ -27,6 +27,8 @@ Interpretation to confirm: full HTML *email rendering* — incoming mail with re
 (newsletters, GitHub notifications with styled markup, tables, buttons, images) rendered
 sanitized and dark-mode-friendly in the thread view, with mock data upgraded to include
 genuine HTML messages. (Compose already produces a text/html part from its Markdown.)
+- Composer, now that it formats as you write: ⌘B/⌘I/⌘K on the selection, a small menu over a
+  selection, pasting rich text as Markdown, ⌘-click to open a link, checklists and tables.
 
 ## 3. Real-mail follow-ups (post Gmail sync)
 Gmail read sync + action writeback landed (SQLite, PKCE OAuth, backfill + history

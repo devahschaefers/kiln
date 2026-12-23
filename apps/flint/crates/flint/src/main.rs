@@ -8,6 +8,7 @@ mod attachments;
 mod dev;
 mod http;
 mod images;
+mod markdown;
 mod menus;
 mod prefetch;
 mod single;

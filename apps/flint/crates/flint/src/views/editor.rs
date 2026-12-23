@@ -1,10 +1,10 @@
 //! The compose editor shared by the reply composer and New Message: a text
 //! area holding Markdown, the glyph toolbar above it, and the `/` insert
-//! menu. The toolbar writes Markdown (`# `, `- `, `1. `, `> `, fences, `**bold**`), and sending converts it
-//! to the text/html part (see util::mailhtml).
+//! menu. The toolbar writes Markdown (`# `, `- `, `1. `, `> `, fences, `**bold**`), which the text area
+//! shows formatted (`crate::markdown`) and sending converts to the text/html part (see util::mailhtml).
 
+use crate::markdown::BodyEditor;
 use crate::theme::*;
-use gpui_kit::base::input::TextareaState;
 use gpui_kit::*;
 use crate::zoom::px;
 
@@ -24,10 +24,11 @@ pub enum EditOp {
     Image,
 }
 
-const LINE_PREFIXES: [&str; 5] = ["### ", "## ", "# ", "- ", "> "];
+const LINE_PREFIXES: [&str; 8] = ["### ", "## ", "# ", "- ", "* ", "+ ", "> ", "#### "];
 
 /// The line without any block marker ("## ", "- ", "3. ", "> ")
 fn strip_block_prefix(line: &str) -> &str {
+    let line = line.trim_start_matches(' ');
     for p in LINE_PREFIXES {
         if let Some(rest) = line.strip_prefix(p) {
             return rest;
@@ -50,56 +51,93 @@ fn current_line(text: &str, cursor: usize) -> (usize, usize) {
 }
 
 /// Is the caret's line exactly "/" (the insert menu's trigger)?
-pub fn slash_active(state: &TextareaState) -> bool {
+pub fn slash_active(state: &BodyEditor) -> bool {
     let text = state.value();
     let (s, e) = current_line(&text, state.cursor());
     &text[s..e] == "/"
 }
 
-fn set_line_prefix(state: &mut TextareaState, prefix: &str, window: &mut Window, cx: &mut Context<TextareaState>) {
-    let text = state.value().to_string();
-    let (start, end) = current_line(&text, state.cursor());
-    let line = &text[start..end];
-    let stripped = strip_block_prefix(line);
-    let replacement = if !prefix.is_empty() && line.starts_with(prefix) && stripped.len() + prefix.len() == line.len() {
-        stripped.to_string()
-    } else {
-        format!("{prefix}{stripped}")
+/// The lines a selection touches with `prefix` on each (numbered on, for a
+/// numbered list), or without it when they all have it. Blank lines between
+/// others are left alone.
+fn with_line_prefix(lines: &str, prefix: &str) -> String {
+    let numbered = prefix == "1. ";
+    let has = |line: &str| {
+        let stripped = strip_block_prefix(line);
+        let marker = line[..line.len() - stripped.len()].trim_start_matches(' ');
+        !marker.is_empty() && if numbered { marker.starts_with(|c: char| c.is_ascii_digit()) } else { marker == prefix }
     };
-    state.set_selected_range(start..end, cx);
-    state.replace(replacement, window, cx);
+    let several = lines.contains('\n');
+    let skip = |line: &str| several && line.trim().is_empty();
+    let off = !prefix.is_empty() && lines.split('\n').filter(|l| !skip(l)).all(has);
+    let mut n = 0;
+    let done: Vec<String> = lines
+        .split('\n')
+        .map(|line| {
+            let stripped = strip_block_prefix(line);
+            if skip(line) {
+                line.to_string()
+            } else if off {
+                stripped.to_string()
+            } else if numbered {
+                n += 1;
+                format!("{n}. {stripped}")
+            } else {
+                format!("{prefix}{stripped}")
+            }
+        })
+        .collect();
+    done.join("\n")
 }
 
-fn wrap_selection(state: &mut TextareaState, before: &str, after: &str, window: &mut Window, cx: &mut Context<TextareaState>) {
-    let range = state.selected_range();
-    let text = state.value().to_string();
-    let selected = text.get(range.clone()).unwrap_or("").to_string();
-    state.replace(format!("{before}{selected}{after}"), window, cx);
-    if selected.is_empty() {
-        let at = range.start + before.len();
-        state.set_selected_range(at..at, cx);
-    }
+fn set_line_prefix(state: &mut BodyEditor, prefix: &str, cx: &mut Context<BodyEditor>) {
+    let text = state.value();
+    let selection = state.selected_range();
+    let start = current_line(&text, selection.start).0;
+    let end = current_line(&text, selection.end).1;
+    let new = with_line_prefix(&text[start..end], prefix);
+    let after = start + new.len();
+    // One line: the caret keeps its place in the text. Several stay selected.
+    let select = if text[start..end].contains('\n') {
+        start..after
+    } else {
+        let caret = after - (end - state.cursor()).min(strip_block_prefix(&new).len());
+        caret..caret
+    };
+    state.replace_range(start..end, new, select, cx);
 }
 
-pub fn apply(state: &Entity<TextareaState>, op: EditOp, window: &mut Window, cx: &mut App) {
+pub fn apply(state: &Entity<BodyEditor>, op: EditOp, window: &mut Window, cx: &mut App) {
     state.update(cx, |s, cx| {
         match op {
-            EditOp::Paragraph => set_line_prefix(s, "", window, cx),
-            EditOp::Heading => set_line_prefix(s, "# ", window, cx),
-            EditOp::Subheading => set_line_prefix(s, "## ", window, cx),
-            EditOp::Bullets => set_line_prefix(s, "- ", window, cx),
-            EditOp::Numbers => set_line_prefix(s, "1. ", window, cx),
-            EditOp::Quote => set_line_prefix(s, "> ", window, cx),
-            EditOp::Bold => wrap_selection(s, "**", "**", window, cx),
-            EditOp::Italic => wrap_selection(s, "*", "*", window, cx),
-            EditOp::Underline => wrap_selection(s, "<u>", "</u>", window, cx),
-            EditOp::Code => wrap_selection(s, "\n```\n", "\n```\n", window, cx),
+            EditOp::Paragraph => set_line_prefix(s, "", cx),
+            EditOp::Heading => set_line_prefix(s, "# ", cx),
+            EditOp::Subheading => set_line_prefix(s, "## ", cx),
+            EditOp::Bullets => set_line_prefix(s, "- ", cx),
+            EditOp::Numbers => set_line_prefix(s, "1. ", cx),
+            EditOp::Quote => set_line_prefix(s, "> ", cx),
+            EditOp::Bold => s.wrap("**", "**", cx),
+            EditOp::Italic => s.wrap("*", "*", cx),
+            EditOp::Underline => s.wrap("<u>", "</u>", cx),
+            EditOp::Code => {
+                // Fences sit on lines of their own; the caret goes between them
+                let range = s.selected_range();
+                let text = s.value();
+                let selected = &text[range.clone()];
+                let before = if text[..range.start].is_empty() || text[..range.start].ends_with('\n') { "```\n" } else { "\n```\n" };
+                let after = if text[range.end..].starts_with('\n') { "\n```" } else { "\n```\n" };
+                let start = range.start + before.len();
+                let select = start..start + selected.len();
+                s.replace_range(range.clone(), format!("{before}{selected}{after}"), select, cx);
+            }
             EditOp::Link => {
                 let range = s.selected_range();
-                let text = s.value().to_string();
-                let selected = text.get(range).unwrap_or("").to_string();
-                let label = if selected.is_empty() { "link".to_string() } else { selected };
-                s.replace(format!("[{label}](https://)"), window, cx);
+                let text = s.value();
+                let selected = &text[range.clone()];
+                let label = if selected.is_empty() { "link" } else { selected };
+                // Ready for the address to be typed after `https://`
+                let at = range.start + label.len() + "[](https://".len();
+                s.replace_range(range.clone(), format!("[{label}](https://)"), at..at, cx);
             }
             EditOp::Image => s.insert("\n[image]\n", window, cx),
         }
@@ -108,11 +146,9 @@ pub fn apply(state: &Entity<TextareaState>, op: EditOp, window: &mut Window, cx:
 }
 
 /// Replace the "/" line with the chosen block
-pub fn apply_slash(state: &Entity<TextareaState>, op: EditOp, window: &mut Window, cx: &mut App) {
+pub fn apply_slash(state: &Entity<BodyEditor>, op: EditOp, window: &mut Window, cx: &mut App) {
     state.update(cx, |s, cx| {
-        let text = s.value().to_string();
-        let (start, end) = current_line(&text, s.cursor());
-        s.set_selected_range(start..end, cx);
+        let (start, end) = current_line(&s.value(), s.cursor());
         let replacement = match op {
             EditOp::Heading => "# ",
             EditOp::Bullets => "- ",
@@ -121,16 +157,13 @@ pub fn apply_slash(state: &Entity<TextareaState>, op: EditOp, window: &mut Windo
             EditOp::Image => "[image]\n",
             _ => "",
         };
-        s.replace(replacement, window, cx);
-        if op == EditOp::Code {
-            let at = start + 4;
-            s.set_selected_range(at..at, cx);
-        }
+        let at = start + if op == EditOp::Code { 4 } else { replacement.len() };
+        s.replace_range(start..end, replacement.to_string(), at..at, cx);
         s.focus(window, cx);
     });
 }
 
-fn chip(id: impl Into<ElementId>, label: impl IntoElement, state: Entity<TextareaState>, op: EditOp) -> Stateful<Div> {
+fn chip(id: impl Into<ElementId>, label: impl IntoElement, state: Entity<BodyEditor>, op: EditOp) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -154,7 +187,7 @@ fn divider() -> Div {
 }
 
 /// Persistent formatting toolbar: glyphs, not icons
-pub fn toolbar(prefix: &'static str, state: &Entity<TextareaState>) -> Div {
+pub fn toolbar(prefix: &'static str, state: &Entity<BodyEditor>) -> Div {
     let bold = |s: &'static str| div().font_weight(FontWeight::BOLD).child(s);
     let s = || state.clone();
     div()
@@ -183,7 +216,7 @@ pub fn toolbar(prefix: &'static str, state: &Entity<TextareaState>) -> Div {
 }
 
 /// The `/` menu: shown while the caret's line is exactly "/"
-pub fn slash_menu(prefix: &'static str, state: &Entity<TextareaState>) -> kiln_ui::PopoverPanel {
+pub fn slash_menu(prefix: &'static str, state: &Entity<BodyEditor>) -> kiln_ui::PopoverPanel {
     let items: [(&str, &str, EditOp); 5] = [
         ("Heading", "H1", EditOp::Heading),
         ("Bulleted list", "≡", EditOp::Bullets),
@@ -220,7 +253,7 @@ pub fn slash_menu(prefix: &'static str, state: &Entity<TextareaState>) -> kiln_u
 }
 
 /// The text area itself, styled like the `.rt-editor` surface
-pub fn editor_surface(state: &Entity<TextareaState>) -> Div {
+pub fn editor_surface(state: &Entity<BodyEditor>) -> Div {
     div()
         .px(px(16.))
         .pt(px(8.))
@@ -228,11 +261,11 @@ pub fn editor_surface(state: &Entity<TextareaState>) -> Div {
         .text_size(px(14.5))
         .line_height(px(24.))
         .text_color(c(BODY))
-        .child(gpui_kit::base::Textarea::new(state))
+        .child(BodyEditor::area(state, false))
 }
 
 /// `editor_surface` for a fixed area: the text fills its parent and scrolls itself
-pub fn editor_surface_fill(state: &Entity<TextareaState>) -> Div {
+pub fn editor_surface_fill(state: &Entity<BodyEditor>) -> Div {
     div()
         .size_full()
         .px(px(16.))
@@ -241,7 +274,7 @@ pub fn editor_surface_fill(state: &Entity<TextareaState>) -> Div {
         .text_size(px(14.5))
         .line_height(px(24.))
         .text_color(c(BODY))
-        .child(gpui_kit::base::Textarea::new(state))
+        .child(BodyEditor::area(state, true))
 }
 
 pub fn word_count(text: &str) -> usize {
@@ -258,7 +291,7 @@ pub fn hint(word_count: Option<usize>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{current_line, strip_block_prefix};
+    use super::{current_line, strip_block_prefix, with_line_prefix};
 
     #[test]
     fn prefixes() {
@@ -267,5 +300,17 @@ mod tests {
         assert_eq!(strip_block_prefix("plain"), "plain");
         assert_eq!(current_line("a\nbc\nd", 3), (2, 4));
         assert_eq!(current_line("abc", 3), (0, 3));
+    }
+    #[test]
+    fn line_prefixes_go_on_every_line_and_off_again() {
+        assert_eq!(with_line_prefix("a", "- "), "- a");
+        assert_eq!(with_line_prefix("- a", "- "), "a");
+        assert_eq!(with_line_prefix("- a", "1. "), "1. a");
+        assert_eq!(with_line_prefix("## a", "# "), "# a");
+        assert_eq!(with_line_prefix("", "> "), "> ");
+        assert_eq!(with_line_prefix("a\n\nb", "1. "), "1. a\n\n2. b");
+        assert_eq!(with_line_prefix("1. a\n2. b", "1. "), "a\nb");
+        assert_eq!(with_line_prefix("- a\nb", "- "), "- a\n- b");
+        assert_eq!(with_line_prefix("- a", ""), "a");
     }
 }

@@ -90,11 +90,15 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   (a9fda75881b22fd6); an image chosen from `srcset` gets the default square placeholder
   instead of its sized one (5c7bebb9b0f05fa6). All are reference artifacts, not Flint
   defects.
-- **Medium** — GPUI app: compose is a Markdown text area, not a rich editor. The
-  toolbar and `/` menu write Markdown (`# `, `- `, `**…**`, fences), converted to the
-  text/html part on send; there is no live formatting and no selection bubble menu. Drafts
-  saved as rich HTML by older builds are converted back to Markdown on open (lossy for markup
-  the converter doesn't know). `crates/flint/src/views/editor.rs`, `util/mailhtml.rs`.
+- **Low** — Composer, a reopened draft: `html_to_markdown` doesn't escape text that happens to
+  be Markdown, so a literal `*` or `_` pair in the body can turn into formatting; blank lines
+  beyond one between paragraphs are lost (Markdown has no way to say them, so what's sent
+  doesn't have them either); and rich HTML from other mail apps loses markup the converter
+  doesn't know. The text/plain part shows a link's words without its address.
+  `crates/flint/src/util/mailhtml.rs`.
+- **Low** — Composer: the live-formatted body was tried with keys, pointer and GPUI's input
+  handler on Linux only; a real input method (Japanese, dead keys, the emoji panel) and
+  VoiceOver on a Mac are untried. `crates/flint/src/markdown/`.
 - ~~**Medium** — GPUI app: HTML bodies are painted images (Blitz → pixels), so their text
   can't be selected or copied, links show no pointer cursor or hover state.~~ `5b92908`
   (plain-text bodies weren't selectable either; they are now).
@@ -243,6 +247,13 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   one is saved or queued. `1680e14`
 - ~~**Medium** — Reopening a draft with Cc recipients and closing it saved it without them.~~
   `1680e14`
+- ~~**Medium** — GPUI app: compose was a plain Markdown text area with no live formatting.
+  `crates/flint/src/views/editor.rs`, `util/mailhtml.rs`.~~ The body formats as you write
+  (`crates/flint/src/markdown/`): the text is still the Markdown, markers hide away from the
+  caret, lists continue on Enter. `31c25f0`
+- ~~**Low** — Composer: a line of dashes under text (a sign-off) was sent as a big heading, and
+  a reopened draft lost its heading levels and the nesting of its lists.
+  `crates/flint/src/util/mailhtml.rs`.~~ `31c25f0`
 - ~~**Medium** — GPUI app: a sender's name came from the newest mail with that address, over
   the name on the message itself (`Contacts::resolve`), so one address that sends for many
   people named them all after the latest: after a Google Drive share from one person, every
