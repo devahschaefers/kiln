@@ -1199,8 +1199,9 @@ mod tests {
         let one_line = worker.render(81, lone.into(), original()).unwrap().height;
         let narrow = "<body style='margin:0'><div style='width:100px'>aaa bbb ccc ddd</div></body>";
         assert!(one_line < worker.render(82, narrow.into(), original()).unwrap().height);
+        // (the line is as tall as the block: cells centre, so a taller font would move it)
         let split = "<body style='margin:0'><table width=400 cellpadding=0 cellspacing=0><tr>\
-            <td width='50%'><div style='height:10px;background:#ff0000'></div></td><td width='50%'>x</td></tr></table></body>";
+            <td width='50%'><div style='height:10px;background:#ff0000'></div></td><td width='50%' style='line-height:10px'>x</td></tr></table></body>";
         let p = worker.render(83, split.into(), original()).unwrap();
         assert_eq!(pixel(&p, 190, 5), [255, 0, 0, 255]);
         assert_eq!(pixel(&p, 210, 5)[0..3], [0, 0, 0], "second column starts at 200");
