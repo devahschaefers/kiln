@@ -25,6 +25,7 @@
 
 pub mod collection;
 pub mod covers;
+mod create;
 pub mod http;
 pub mod metadata;
 pub mod pathfinder;
@@ -152,6 +153,8 @@ pub struct Live {
     /// asks for the preview and the URIs back to back, one paging serves
     /// both. A write here forgets them.
     liked: Arc<Mutex<Option<LikedPage>>>,
+    /// A playlist that was made but isn't in the library yet
+    unlisted: Arc<create::Unlisted>,
 }
 
 /// One paging of Liked Songs and when it was taken
@@ -177,6 +180,7 @@ impl Live {
             me: Arc::new(Mutex::new(None)),
             covers: Arc::new(covers::CoverCache::new(Some(covers::CoverCache::default_path()))),
             liked: Arc::new(Mutex::new(None)),
+            unlisted: Arc::default(),
         }
     }
 
@@ -345,6 +349,7 @@ impl Live {
     pub fn rootlist(&self) -> Result<Vec<RootEntry>> {
         let me = self.me()?;
         let mut entries = self.sp.rootlist()?;
+        self.unlisted.seen(entries.iter().map(|e| e.playlist.uri.as_str()));
         for e in &mut entries {
             if e.owner_id == me.id {
                 e.playlist.owner = me.name.clone();
@@ -630,11 +635,10 @@ impl Source for Live {
     }
 
     /// Made first, then put in the library: Spotify's apps do it in these
-    /// two steps too
+    /// two steps too ([`create`])
     fn create_playlist(&self, name: &str, description: &str) -> Result<Playlist> {
         let me = self.me()?;
-        let (uri, _) = writes::created(&self.sp.library_write(&writes::playlist_create(name, description))?)?;
-        self.write(writes::rootlist_add(&self.session.username(), &uri, writes::now_secs() * 1000))?;
+        let uri = self.unlisted.create(self, name, description)?;
         Ok(Playlist {
             uri,
             name: name.into(),
@@ -660,6 +664,24 @@ impl Source for Live {
 
     fn delete_playlist(&self, playlist: &str) -> Result<()> {
         self.write(writes::rootlist_remove(&self.session.username(), playlist, writes::now_secs() * 1000))
+    }
+}
+
+impl create::Maker for Live {
+    fn make(&self, name: &str, description: &str) -> Result<String> {
+        Ok(writes::created(&self.sp.library_write(&writes::playlist_create(name, description))?)?.0)
+    }
+
+    fn describe(&self, uri: &str, edit: &PlaylistEdit) -> Result<()> {
+        self.edit_playlist(uri, edit)
+    }
+
+    fn list(&self, uri: &str) -> Result<()> {
+        self.write(writes::rootlist_add(&self.session.username(), uri, writes::now_secs() * 1000))
+    }
+
+    fn is_listed(&self, uri: &str) -> Result<bool> {
+        Ok(self.sp.rootlist()?.iter().any(|e| e.playlist.uri == uri))
     }
 }
 

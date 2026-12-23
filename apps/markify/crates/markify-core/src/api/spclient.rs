@@ -8,7 +8,10 @@
 //! which saves to Liked Songs and edits the owner's playlists when they ask
 //! (a playlist's cover goes to Spotify's image host first,
 //! [`Spclient::upload_image`]).
+//!
+//! No request outlasts the time its thread was given ([`crate::deadline`]).
 
+use crate::deadline::{self, NoAnswer};
 use crate::session::Session;
 use anyhow::{anyhow, Result};
 
@@ -74,7 +77,10 @@ impl Spclient {
                 Ok(r) => (Some(r.status), r.retry_after),
                 Err(_) => (None, None),
             };
-            match next_step(status, retry_after, attempt) {
+            if res.as_ref().is_err_and(|e| e.is::<NoAnswer>()) {
+                return res.map(|r| r.body);
+            }
+            match in_time(next_step(status, retry_after, attempt), status, deadline::left()) {
                 Step::Done => return Ok(res.expect("a response").body),
                 Step::Retry(wait) => {
                     log::info!("[spclient] {} {}: {status:?}; retrying in {wait:?}", method, strip(endpoint));
@@ -115,7 +121,7 @@ impl Spclient {
         self.session.ensure_connected()?;
         let s = self.session.librespot();
         let endpoint = endpoint.to_string();
-        self.session.block_on(async move {
+        self.session.block_on(deadline::answer(deadline::left(), async move {
             let sp = s.spclient();
             let base = match host {
                 Some(h) => h.to_string(),
@@ -136,7 +142,7 @@ impl Spclient {
                 }
             }
             response(&s, req).await
-        })
+        }))
     }
 }
 
@@ -190,6 +196,15 @@ pub fn next_step(status: Option<u16>, retry_after: Option<std::time::Duration>, 
         S::NotFound => Step::NotFound,
         S::RateLimited(wait) => Step::RateLimited(wait),
         S::Fail => Step::Fail,
+    }
+}
+
+/// `step`, unless its wait is longer than the time left
+fn in_time(step: Step, status: Option<u16>, left: Option<std::time::Duration>) -> Step {
+    match (step, left) {
+        (Step::Retry(wait), Some(left)) if wait >= left && status == Some(429) => Step::RateLimited(wait),
+        (Step::Retry(wait), Some(left)) if wait >= left => Step::Fail,
+        (step, _) => step,
     }
 }
 
@@ -298,5 +313,15 @@ mod tests {
         assert!(matches!(next_step(Some(401), None, 1), Step::Retry(_)));
         assert_eq!(next_step(Some(401), None, 2), Step::Fail);
         assert_eq!(next_step(Some(400), None, 1), Step::Fail);
+    }
+
+    #[test]
+    fn no_wait_outlasts_the_time_left() {
+        let (short, long) = (Duration::from_secs(1), Duration::from_secs(20));
+        assert_eq!(in_time(Step::Retry(long), Some(503), None), Step::Retry(long));
+        assert_eq!(in_time(Step::Retry(short), Some(503), Some(long)), Step::Retry(short));
+        assert_eq!(in_time(Step::Retry(long), Some(503), Some(short)), Step::Fail);
+        assert_eq!(in_time(Step::Retry(long), Some(429), Some(short)), Step::RateLimited(long));
+        assert_eq!(in_time(Step::Done, Some(200), Some(Duration::ZERO)), Step::Done);
     }
 }

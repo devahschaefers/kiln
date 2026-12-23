@@ -4,9 +4,11 @@
 //! gradients and shapes. Nothing here is real or copyrighted.
 //!
 //! The owner's writes (likes, playlist edits) change this run's copy in
-//! memory and are gone at quit. [`FAIL_WRITES`] makes them fail instead, to
-//! see how the app takes a failed write.
+//! memory and are gone at quit. [`FAIL_WRITES`] makes them fail instead, and
+//! [`LOSE_ANSWERS`] lets them land without an answer, to see how the app
+//! takes that.
 
+use crate::deadline::{self, NoAnswer};
 use crate::model::*;
 use crate::source::{PlaylistEdit, PlaylistRow, Source};
 use anyhow::{anyhow, Result};
@@ -17,7 +19,12 @@ use std::sync::Mutex;
 /// Set: every write fails as if offline (the dev step `fail-writes`)
 pub static FAIL_WRITES: AtomicBool = AtomicBool::new(false);
 
-/// How long a write takes, in milliseconds (the dev step `slow-writes`)
+/// Set: every write lands and nobody hears of it (the dev step
+/// `lose-answers`)
+pub static LOSE_ANSWERS: AtomicBool = AtomicBool::new(false);
+
+/// How long a write takes, in milliseconds (the dev step `slow-writes`).
+/// It isn't cut short when its time is up, but nothing lands after that.
 pub static WRITE_MS: AtomicU64 = AtomicU64::new(0);
 
 /// What the owner changed this run, over the generated library
@@ -343,12 +350,24 @@ impl Fixture {
         if FAIL_WRITES.load(Ordering::Relaxed) {
             anyhow::bail!("error trying to connect: dns error");
         }
+        if deadline::is_over() {
+            return Err(NoAnswer.into());
+        }
+        Ok(())
+    }
+
+    /// What the app hears of a write that landed
+    fn landed(&self, what: &str) -> Result<()> {
+        log::info!("[fixture] {what}");
+        if LOSE_ANSWERS.load(Ordering::Relaxed) {
+            return Err(NoAnswer.into());
+        }
         Ok(())
     }
 
     /// Change one of the playlists the owner may change (`owned`: only
     /// their own)
-    fn edit(&self, uri: &str, owned: bool, change: impl FnOnce(&mut Playlist) -> Result<()>) -> Result<()> {
+    fn edit(&self, what: &str, uri: &str, owned: bool, change: impl FnOnce(&mut Playlist) -> Result<()>) -> Result<()> {
         let mut all = self.playlists_now();
         let p = all.iter_mut().find(|p| p.uri == uri).ok_or_else(|| anyhow!("no playlist {uri}"))?;
         if !(p.editable && (p.owned || !owned)) {
@@ -357,8 +376,9 @@ impl Fixture {
         self.write()?;
         change(p)?;
         p.track_count = p.tracks.len() as u32;
+        let what = format!("{what} “{}”", p.name);
         self.edits().playlists = Some(all);
-        Ok(())
+        self.landed(&what)
     }
 
     fn made(&self) -> usize {
@@ -468,18 +488,18 @@ impl Source for Fixture {
     }
 
     fn add_to_playlist(&self, playlist: &str, tracks: &[Track]) -> Result<()> {
-        self.edit(playlist, false, |p| {
+        self.edit("added to", playlist, false, |p| {
             p.tracks.extend(tracks.iter().cloned());
             Ok(())
         })
     }
 
     fn remove_from_playlist(&self, playlist: &str, rows: &[PlaylistRow]) -> Result<()> {
-        self.edit(playlist, false, |p| PlaylistRow::remove_from(rows, &mut p.tracks))
+        self.edit("removed from", playlist, false, |p| PlaylistRow::remove_from(rows, &mut p.tracks))
     }
 
     fn move_in_playlist(&self, playlist: &str, rows: &[PlaylistRow], before: Option<&PlaylistRow>) -> Result<()> {
-        self.edit(playlist, false, |p| {
+        self.edit("moved in", playlist, false, |p| {
             let uris: Vec<&str> = p.tracks.iter().map(|t| t.uri.as_str()).collect();
             let order = PlaylistRow::moved_order(rows, before, uris.iter().copied())?;
             p.tracks = order.into_iter().map(|i| p.tracks[i].clone()).collect();
@@ -501,11 +521,12 @@ impl Source for Fixture {
         let mut all = self.playlists_now();
         all.insert(0, p.clone());
         self.edits().playlists = Some(all);
+        self.landed(&format!("made “{name}”"))?;
         Ok(p)
     }
 
     fn edit_playlist(&self, playlist: &str, edit: &PlaylistEdit) -> Result<()> {
-        self.edit(playlist, true, |p| {
+        self.edit("changed", playlist, true, |p| {
             if let Some(name) = &edit.name {
                 p.name = name.clone();
             }
@@ -519,7 +540,7 @@ impl Source for Fixture {
     /// The picture itself isn't kept: only the app that sent it shows it
     fn set_playlist_cover(&self, playlist: &str, _jpeg: &[u8]) -> Result<Art> {
         let art = Art::Urls(vec![(format!("fixture:cover:{}", self.made()), 0)]);
-        self.edit(playlist, true, |p| {
+        self.edit("a cover for", playlist, true, |p| {
             p.art = art.clone();
             Ok(())
         })?;
@@ -527,9 +548,11 @@ impl Source for Fixture {
     }
 
     fn delete_playlist(&self, playlist: &str) -> Result<()> {
-        self.edit(playlist, true, |_| Ok(()))?;
-        self.edits().playlists.iter_mut().for_each(|all| all.retain(|p| p.uri != playlist));
-        Ok(())
+        let answer = self.edit("deleted", playlist, true, |_| Ok(()));
+        if answer.is_ok() || LOSE_ANSWERS.load(Ordering::Relaxed) {
+            self.edits().playlists.iter_mut().for_each(|all| all.retain(|p| p.uri != playlist));
+        }
+        answer
     }
 
     fn search(&self, query: &str) -> Result<SearchResults> {
