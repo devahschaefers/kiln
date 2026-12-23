@@ -71,7 +71,8 @@ delta). Still open, roughly in order:
     images become attachments when Flint saves it; Contacts enumeration has no autoreleasepool.
   - Trim the download cache (cap + least recently used, as the image cache does).
   - Quick Look on space over a chip; drag a chip out to Finder.
-  - Search by attachment name and type (`has:attachment`, `filename:pdf`).
+  - ~~Search by attachment name and type (`has:attachment`, `filename:pdf`).~~ Done with the
+    other operators (2026-12-22, `flint-core/src/search/`).
   - Show inline images that failed to load as a placeholder with their alt text.
 - \Answered flag: Gmail doesn't expose it via labels; derive from own replies in-thread.
 - iCloud account support: landed. IMAP/SMTP behind the same `GmailApi` interface

@@ -56,6 +56,9 @@ impl Render for FlintApp {
             .on_action(cx.listener(Self::on_reply_all_letter))
             .on_action(cx.listener(Self::on_forward_letter))
             .on_action(cx.listener(Self::on_attach_files))
+            .on_action(cx.listener(Self::on_find))
+            .on_action(cx.listener(Self::on_find_next))
+            .on_action(cx.listener(Self::on_find_previous))
             .when(self.reply_dragging(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| this.reply_drag_move(ev.position, window, cx)))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.reply_drag_end(cx)))
@@ -66,6 +69,7 @@ impl Render for FlintApp {
             .child(kiln_ui::shell::drag_band().h(px(DRAG_BAND)).flex_shrink_0())
             .child(div().relative().flex_1().min_h_0().child(page))
             .child(self.render_strip(cx))
+            .children(self.render_find(cx))
             .children(self.render_outbox_banner(cx))
             .children(self.render_reply_overlay(cx))
             .children(self.render_composer(window, cx))

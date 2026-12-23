@@ -7,6 +7,7 @@ use super::Db;
 use crate::imap::mailboxes::Role;
 use crate::types::{AccountId, MsgIdHeader, Provider, ThreadKey};
 use anyhow::Result;
+use std::collections::HashMap;
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub(crate) const IMAP_DDL: &str = "
@@ -190,6 +191,17 @@ impl Db {
                 .query_map(params![account_id, mailbox], |r| {
                     Ok((r.get::<_, i64>(0)? as u32, r.get(1)?, r.get::<_, i64>(2)? as u8))
                 })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Every UID known in a mailbox → its message's key and date
+    pub fn imap_keys_in(&self, account_id: &AccountId, mailbox: &str) -> Result<HashMap<u32, (String, i64)>> {
+        self.read(|c| {
+            let mut stmt = c.prepare_cached("SELECT uid, msg_key, date FROM imap_uids WHERE account_id = ? AND mailbox = ?")?;
+            let rows = stmt
+                .query_map(params![account_id, mailbox], |r| Ok((r.get::<_, i64>(0)? as u32, (r.get(1)?, r.get(2)?))))?
                 .collect::<rusqlite::Result<_>>()?;
             Ok(rows)
         })

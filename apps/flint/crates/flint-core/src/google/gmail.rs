@@ -8,6 +8,7 @@
 //! because callers branch on it: 404 means gone (or history expired), 429
 //! and 5xx are transient.
 
+use crate::search::SearchQuery;
 use crate::db::{BodyState, LabelState, ParsedMessage};
 use crate::google::oauth::TokenSource;
 use crate::storage::html_to_text::best_plain_text;
@@ -101,6 +102,12 @@ pub struct DraftRef {
 pub trait GmailApi: Send + Sync {
     async fn get_profile(&self) -> GResult<Profile>;
     async fn list_message_ids(&self, page_token: Option<&str>, opts: ListOpts) -> GResult<IdPage>;
+    /// Ids of the messages the server finds for a search, a page at a time,
+    /// newest first. It may find more than match exactly (see `crate::search`).
+    async fn search(&self, query: &SearchQuery, page_token: Option<&str>) -> GResult<IdPage> {
+        let Some(q) = crate::search::gmail::query(query) else { return Ok(IdPage::default()) };
+        self.list_message_ids(page_token, ListOpts { q: Some(q), ..ListOpts::default() }).await
+    }
     /// Every message id carrying a label (or every id at all), across pages,
     /// deduplicated, in listing order (newest first, like the TS Set)
     async fn list_all_message_ids(&self, label_ids: Option<Vec<String>>) -> GResult<Vec<String>>;

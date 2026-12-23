@@ -50,7 +50,9 @@ pub struct ThreadState {
     pub messages: Rc<[WireMessage]>,
     pub loaded: bool,
     seq: u64,
-    expanded: MessageSet,
+    pub expanded: MessageSet,
+    /// The find bar, while it is open (see find.rs)
+    pub find: Option<crate::views::find::FindState>,
     pub reply_mode: ReplyMode,
     pub reply: Entity<BodyEditor>,
     pub reply_text: String,
@@ -105,6 +107,7 @@ impl ThreadState {
             loaded: false,
             seq: 0,
             expanded: MessageSet::default(),
+            find: None,
             reply_mode: ReplyMode::Collapsed,
             reply,
             reply_text: String::new(),
@@ -182,6 +185,7 @@ impl FlintApp {
 
     pub fn render_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.run_pending_reply(window, cx);
+        self.find_sync(cx);
         let Some(t) = self.thread() else { return div().into_any_element() };
         let messages = t.messages.clone();
         let r = t.thread_ref.clone();
@@ -363,9 +367,9 @@ impl FlintApp {
                 Some(div().mt(px(8.)).child(content).into_any_element())
             }
             None => {
-                let text = if m.body_text.trim().is_empty() { &m.snippet } else { &m.body_text };
+                let text = crate::views::find::plain_text(m);
                 // A message that is only its attachments shows just the chips
-                (!text.trim().is_empty() || chips.is_none()).then(|| div().mt(px(8.)).child(plain_body(i, text)).into_any_element())
+                (!text.trim().is_empty() || chips.is_none()).then(|| div().mt(px(8.)).child(self.with_marks(m, plain_body(i, text), cx)).into_any_element())
             }
         };
 

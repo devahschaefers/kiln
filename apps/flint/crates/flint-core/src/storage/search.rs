@@ -80,6 +80,12 @@ pub fn parse_search_terms(raw: &str) -> Vec<SearchTerm> {
     terms
 }
 
+/// The words of `text` as one FTS5 phrase; None when it holds none
+pub(crate) fn phrase(text: &str, prefix: bool) -> Option<String> {
+    let words = tokenize_words(text);
+    (!words.is_empty()).then(|| format!("\"{}\"{}", words.join(" "), if prefix { " *" } else { "" }))
+}
+
 /// The MATCH expression, or None when the input holds no searchable word
 /// (the caller then returns no results rather than matching everything)
 pub fn build_match_expression(raw: &str) -> Option<String> {

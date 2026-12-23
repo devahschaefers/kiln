@@ -21,6 +21,7 @@
 use crate::app::*;
 use crate::attachments::MessageParts;
 use crate::theme::*;
+use crate::views::find::{self, Marks, Spots};
 use crate::zoom::px;
 use flint_core::{MessageId, MessageMap, ThreadRef, WireMessage};
 use flint_html::select::{Edge, Hover, Rect, Selected, Unit};
@@ -79,6 +80,8 @@ pub struct HtmlBody {
     /// Images it was missing have landed since: render again
     stale: bool,
     failed: bool,
+    /// Counts the documents laid out for it
+    renderings: u64,
     pointer: Rc<Pointer>,
     /// This body's part in the window's text selection (made on first show)
     selection: Option<TextSelectionHandle>,
@@ -103,6 +106,8 @@ struct Pointer {
     /// window's selection doesn't track
     picked: Cell<bool>,
     hover: RefCell<Hover>,
+    /// What the find bar lights up in it (see find.rs)
+    marks: RefCell<Option<Marks>>,
     /// Where the left button went down, to tell a click from a drag
     press: Cell<Option<Point<Pixels>>>,
 }
@@ -129,6 +134,7 @@ impl HtmlBody {
             in_flight: None,
             stale: false,
             failed: false,
+            renderings: 0,
             pointer: Rc::new(Pointer::default()),
             selection: None,
             _subscriptions: Vec::new(),
@@ -137,6 +143,16 @@ impl HtmlBody {
 
     pub fn doc_id(&self) -> u64 {
         self.doc_id
+    }
+
+    /// Which document is on screen: changes when it is laid out anew, None
+    /// before there is one
+    pub fn rendering(&self) -> Option<u64> {
+        self.shown.map(|_| self.renderings)
+    }
+
+    pub fn set_marks(&self, marks: Option<Marks>) {
+        self.pointer.marks.replace(marks);
     }
 
     pub fn failed(&self) -> bool {
@@ -221,6 +237,7 @@ impl FlintApp {
                         body.height = height;
                         body.content_width = content_width;
                         body.shown = Some(target);
+                        body.renderings += 1;
                     }
                     Ok((None, ..)) => body.failed = true,
                     Err(err) => {
@@ -466,6 +483,13 @@ impl FlintApp {
                             let highlight = ca(ACCENT, 0.3);
                             for rect in &pointer.selected.borrow().rects {
                                 window.paint_quad(fill(to_window(rect, bounds, rendered_width), highlight));
+                            }
+                            if let Some(marks) = &*pointer.marks.borrow() {
+                                if let Spots::Html(found) = &marks.spots {
+                                    let spots: Vec<Vec<_>> =
+                                        found.iter().map(|m| m.iter().map(|r| to_window(r, bounds, rendered_width)).collect()).collect();
+                                    find::paint(marks, &spots, &app, window, cx);
+                                }
                             }
                             let hover = pointer.hover.borrow();
                             if hover.link.is_some() {

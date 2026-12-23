@@ -1,6 +1,8 @@
-//! ⌘K: full-text search over every folder (FTS5 in the store, best match
-//! first), keyboard-first, with a "Compose to …" shortcut. Every open starts
-//! empty.
+//! ⌘K: search over every folder in the store (operators and all, see
+//! `flint_core::search`), best match first, keyboard-first, with a "Compose
+//! to …" shortcut. It shows the best few; Enter opens them all as a list
+//! (results.rs), which also asks the mail servers. Every open starts empty,
+//! but for one from a results list, which starts with its search.
 
 use crate::app::*;
 use crate::theme::*;
@@ -27,13 +29,23 @@ pub struct SearchState {
     pub settled: String,
     /// Shared with each render, which takes a reference count
     pub results: Rc<[SearchResult]>,
+    /// 0 is "See all results"; the rows follow from 1
     pub selected: usize,
     pub loading: bool,
-    /// The results list; its children are the "Conversations" label, then one per row
+    /// The results list; its children are "See all results", the
+    /// "Conversations" label, then one per row
     scroll: ScrollHandle,
     seq: u64,
     _debounce: Option<Task<()>>,
     _subs: Vec<Subscription>,
+}
+
+impl SearchState {
+    fn select(&mut self, ix: usize) {
+        self.selected = ix;
+        // The label above the first row isn't one
+        self.scroll.scroll_to_item(if ix == 0 { 0 } else { ix + 1 });
+    }
 }
 
 impl FlintApp {
@@ -61,8 +73,12 @@ impl FlintApp {
             cx.notify();
         });
         input.update(cx, |s, cx| s.focus(window, cx));
+        let again = match &self.view {
+            Screen::Results(q) => Some(q.to_string()),
+            _ => None,
+        };
         self.search = Some(SearchState {
-            input,
+            input: input.clone(),
             settled: String::new(),
             results: Rc::from([]),
             selected: 0,
@@ -72,6 +88,13 @@ impl FlintApp {
             _debounce: None,
             _subs: vec![sub],
         });
+        if let Some(query) = again {
+            input.update(cx, |s, cx| {
+                s.set_value(query.clone(), window, cx);
+                s.select_all(window, cx);
+            });
+            self.run_search(query, cx);
+        }
         cx.notify();
     }
 
@@ -112,7 +135,7 @@ impl FlintApp {
                 search.loading = false;
                 match result {
                     Ok(results) => {
-                        search.selected = search.selected.min(results.len().saturating_sub(1));
+                        search.selected = search.selected.min(results.len());
                         search.results = results.into();
                     }
                     Err(err) => log::error!("search failed: {err:#}"),
@@ -153,18 +176,25 @@ impl FlintApp {
         }
     }
 
+    /// The full list for what is in the box now, typing settled or not
+    fn search_see_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.search.as_ref() else { return };
+        let query = s.input.read(cx).value().trim().to_string();
+        if query.chars().count() >= MIN_QUERY && self.connected() {
+            self.open_results(query, window, cx);
+        }
+    }
+
     pub fn on_search_up(&mut self, _: &SearchUp, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = self.search.as_mut() {
-            s.selected = s.selected.saturating_sub(1);
-            s.scroll.scroll_to_item(s.selected + 1);
+            s.select(s.selected.saturating_sub(1));
             cx.notify();
         }
     }
 
     pub fn on_search_down(&mut self, _: &SearchDown, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = self.search.as_mut() {
-            s.selected = (s.selected + 1).min(s.results.len().saturating_sub(1));
-            s.scroll.scroll_to_item(s.selected + 1);
+            s.select((s.selected + 1).min(s.results.len()));
             cx.notify();
         }
     }
@@ -174,11 +204,9 @@ impl FlintApp {
             cx.propagate();
             return;
         };
-        if s.results.is_empty() {
-            self.search_compose(window, cx);
-        } else {
-            let ix = s.selected;
-            self.search_open_result(ix, window, cx);
+        match s.selected.checked_sub(1) {
+            Some(ix) => self.search_open_result(ix, window, cx),
+            None => self.search_see_all(window, cx),
         }
     }
 
@@ -188,21 +216,51 @@ impl FlintApp {
         let settled = search.settled.clone();
         let active = settled.chars().count() >= MIN_QUERY;
         let results = search.results.clone();
-        let selected = search.selected.min(results.len().saturating_sub(1));
+        let selected = search.selected.min(results.len());
         let loading = search.loading;
         let compose = self.compose_target();
         let contacts = self.contacts.clone();
         let cap = |s: &str| div().px(px(20.)).pt(px(10.)).pb(px(4.)).text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(c(LABEL)).child(s.to_uppercase());
 
         let mut list = div().id("search-results").min_h_0().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&search.scroll);
+        if active {
+            let label = if results.is_empty() && !loading { "Search the server for" } else { "See all results for" };
+            list = list.child(
+                div().px(px(10.)).py(px(8.)).child(
+                    div()
+                        .id("search-all")
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .rounded(px(7.))
+                        .px(px(10.))
+                        .py(px(7.))
+                        .cursor_pointer()
+                        .text_size(px(14.))
+                        .text_color(c(if selected == 0 { INK } else { BODY }))
+                        .when(selected == 0, |d| d.bg(c(HOVER_STRONG)))
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if let (true, Some(s)) = (*hovered, this.search.as_mut()) {
+                                s.selected = 0;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(|this, _, window, cx| this.search_see_all(window, cx)))
+                        .child(div().flex_shrink_0().whitespace_nowrap().child(label))
+                        .child(div().min_w_0().truncate().text_color(c(QUIET)).child(format!("“{settled}”")))
+                        .child(spacer())
+                        .child(key_hint("⏎")),
+                ),
+            );
+        }
         if active && !results.is_empty() {
-            list = list.child(cap("Conversations"));
+            list = list.child(cap("Conversations").pt(px(2.)));
             let n = results.len();
             for (i, r) in results.iter().enumerate() {
                 let t = &r.thread;
                 let mailbox = t.counterpart.clone().or_else(|| t.latest.to.first().cloned()).unwrap_or_else(|| t.latest.from.clone());
                 let id = contacts.resolve(&mailbox);
-                let current = i == selected;
+                let current = i + 1 == selected;
                 let subject = Some(normalize_subject(if r.matched.subject.is_empty() { &t.subject } else { &r.matched.subject }))
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| "(no subject)".into());
@@ -220,7 +278,7 @@ impl FlintApp {
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             if *hovered {
                                 if let Some(s) = this.search.as_mut() {
-                                    s.selected = i;
+                                    s.selected = i + 1;
                                     cx.notify();
                                 }
                             }
@@ -251,7 +309,22 @@ impl FlintApp {
         }
         if active && results.is_empty() && !loading {
             list = list.child(
-                div().px(px(18.)).py(px(24.)).text_center().text_size(px(14.)).text_color(c(META)).child(format!("No matches for “{settled}”")),
+                div().px(px(18.)).pt(px(8.)).pb(px(22.)).text_center().text_size(px(14.)).text_color(c(META)).child("No matches on this computer"),
+            );
+        }
+        if settled.is_empty() {
+            // What a search can say, for whoever hasn't met it elsewhere
+            const NARROW: [&str; 8] = ["from:", "to:", "subject:", "is:unread", "has:attachment", "in:sent", "newer_than:7d", "-word"];
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(14.))
+                    .px(px(20.))
+                    .py(px(14.))
+                    .text_size(px(12.5))
+                    .text_color(c(META))
+                    .children(NARROW.map(|s| div().whitespace_nowrap().child(s))),
             );
         }
         if let Some((_, name)) = compose {

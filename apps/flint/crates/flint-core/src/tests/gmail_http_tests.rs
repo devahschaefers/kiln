@@ -132,6 +132,34 @@ async fn profile_and_listing_requests() {
 }
 
 #[tokio::test]
+async fn a_search_arrives_as_one_q_whatever_is_typed() {
+    let m = mock(vec![(200, r#"{"messages":[{"id":"a"}],"nextPageToken":"n1"}"#), (200, "{}")]).await;
+    let (c, _) = client(&m);
+    let search = |s: &str| crate::search::SearchQuery::parse(s, 0);
+    let page = c.search(&search(r#"a&labelIds=X #1 from:"zoë&q=in:trash" 100%"#), Some("p&0")).await.unwrap();
+    assert_eq!(page, IdPage { ids: vec!["a".into()], next_page_token: Some("n1".into()) });
+    c.search(&search("is:unread"), None).await.unwrap();
+    let seen = m.seen.lock().unwrap().clone();
+    let pairs = |i: usize| -> Vec<(String, String)> {
+        url::Url::parse(&format!("http://x{}", seen[i].target)).unwrap().query_pairs().into_owned().collect()
+    };
+    let is = |k: &str, v: &str| (k.to_string(), v.to_string());
+    assert_eq!(
+        pairs(0),
+        [
+            is("maxResults", "100"),
+            is("includeSpamTrash", "true"),
+            is("q", r#""a labelIds X" "1" from:"zoë q in trash" "100""#),
+            is("pageToken", "p&0"),
+        ]
+    );
+    assert!(pairs(1).contains(&is("q", "is:unread")));
+    // Too long to ask: not asked, and not an error
+    assert_eq!(c.search(&search(&"abcdefghijklmnop ".repeat(100)), None).await.unwrap(), IdPage::default());
+    assert_eq!(m.seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn list_all_follows_pages_and_dedupes_in_order() {
     let m = mock(vec![
         (200, r#"{"messages":[{"id":"c"},{"id":"a"}],"nextPageToken":"n"}"#),

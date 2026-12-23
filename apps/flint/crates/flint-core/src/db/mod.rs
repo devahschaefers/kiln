@@ -595,6 +595,7 @@ impl Db {
     fn open_reader(&self) -> Result<Connection> {
         let c = Connection::open(&self.path)?;
         kiln_sqlite::configure(&c, &reader_options(), true)?;
+        crate::search::sql::add_functions(&c)?;
         Ok(c)
     }
 
