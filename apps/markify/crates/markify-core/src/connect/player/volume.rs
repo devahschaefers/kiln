@@ -184,11 +184,17 @@ fn a_refused_volume_isnt_tried_again_on_that_device() {
     rig.wait(|s| s.volume_fixed && near(s.volume, 0.5));
 }
 
-/// The network fails: the slider goes back and says so, and the next try
-/// goes out
+/// The network fails, or the device has gone for a moment: the slider goes
+/// back and says so, and the next try goes out
 #[test]
 fn a_volume_that_didnt_go_through_can_be_tried_again() {
-    let rig = rig(|f| f.refuse_volume(Some(0)));
+    for status in [0, 404] {
+        tried_again_after(status);
+    }
+}
+
+fn tried_again_after(status: u16) {
+    let rig = rig(|f| f.refuse_volume(Some(status)));
     rig.player.send(Command::Volume(0.9));
     let s = rig.wait(|s| s.error.is_some());
     assert!(s.error.as_deref().is_some_and(|e| e.starts_with("Couldn't change the volume")), "{:?}", s.error);

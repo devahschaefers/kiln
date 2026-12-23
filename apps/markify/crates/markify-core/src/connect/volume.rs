@@ -3,9 +3,10 @@
 //!
 //! A drag asks for many values. They go one at a time, at most one every
 //! [`EVERY`], and only the newest that hasn't gone matters, so the last one
-//! always goes. A device whose request Spotify refuses isn't asked again
-//! until Markify is restarted ([`Volumes::refused`]); no answer, a server
-//! error or a 429 says nothing about the device, so it stays allowed.
+//! always goes. A device Spotify doesn't allow it on (403) isn't asked again
+//! until Markify is restarted ([`Volumes::refused`]). Anything else is about
+//! that request, or a device that has gone (404) and may come back, so it
+//! stays allowed.
 
 use super::link::{Link, Refused};
 use crate::api::RateLimited;
@@ -75,7 +76,8 @@ pub enum Outcome {
     Taken,
     /// This device doesn't take volume changes
     Refused,
-    /// Nothing about the device: the network, a 5xx, a long 429
+    /// It may take the next one: the network, a 5xx, a long 429, a device
+    /// that has gone
     Failed(String),
 }
 
@@ -191,8 +193,7 @@ impl Volumes {
             s.done.insert(wish.device, Sent::Failed);
             return Some(Outcome::Failed(e.to_string()));
         }
-        // A 401 or a 408 is about the request, not the device
-        let refused = e.downcast_ref::<Refused>().is_some_and(|r| (400..500).contains(&r.status) && !matches!(r.status, 401 | 408));
+        let refused = e.downcast_ref::<Refused>().is_some_and(|r| r.status == 403);
         if refused {
             log::warn!("[connect] volume: {e:#}; {} isn't asked again in this run", wish.device);
             s.wanted.retain(|w| w.device != wish.device);
@@ -238,18 +239,17 @@ mod tests {
     }
 
     #[test]
-    fn a_4xx_is_about_the_device_and_the_rest_isnt() {
-        for status in [400, 403, 404, 405, 422] {
-            let v = Volumes::default();
-            let w = wish(&v, "a", 1);
-            v.want("a", 2);
-            assert!(matches!(v.finish(w, Instant::now(), Err(refusal(status))), Some(Outcome::Refused)), "{status}");
-            assert_eq!(v.sent("a"), Sent::Refused);
-            assert!(!v.want("a", 3), "{status}: not asked again");
-            assert!(v.state().wanted.is_empty(), "what waited is dropped too");
-            assert!(v.want("b", 3), "other devices are");
-        }
-        for e in [refusal(401), refusal(408), refusal(500), refusal(503), anyhow::anyhow!("no route to host")] {
+    fn only_not_allowed_sticks_to_the_device() {
+        let v = Volumes::default();
+        let w = wish(&v, "a", 1);
+        v.want("a", 2);
+        assert!(matches!(v.finish(w, Instant::now(), Err(refusal(403))), Some(Outcome::Refused)));
+        assert_eq!(v.sent("a"), Sent::Refused);
+        assert!(!v.want("a", 3), "not asked again");
+        assert!(v.state().wanted.is_empty(), "what waited is dropped too");
+        assert!(v.want("b", 3), "other devices are");
+        let others = [400, 401, 404, 405, 408, 409, 410, 422, 500, 503].map(refusal);
+        for e in others.into_iter().chain([anyhow::anyhow!("no route to host")]) {
             let v = Volumes::default();
             let w = wish(&v, "a", 1);
             assert!(matches!(v.finish(w, Instant::now(), Err(e)), Some(Outcome::Failed(_))));
