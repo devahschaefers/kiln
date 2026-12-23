@@ -1274,6 +1274,7 @@ impl FlintApp {
             subject: if m.subject.trim().is_empty() { "(no subject)".into() } else { m.subject.to_string() },
             text: replying::with_quote_text(text.trim_start_matches('\n'), m.quote),
             html: replying::with_quote_html(html, m.quote),
+            source: Some(m.markdown.to_string()),
             in_reply_to: m.link.in_reply_to.clone(),
             references: m.link.references.clone(),
             thread_id: m.link.thread_on(&account.id),

@@ -3,6 +3,7 @@
 //! its problem. We set our own Message-ID so the copy Gmail hands back can
 //! be matched to the local row it came from.
 
+use crate::address::one_line;
 use crate::types::Mailbox;
 use anyhow::Result;
 use mail_builder::headers::address::Address;
@@ -42,13 +43,44 @@ pub struct InlinePart {
     pub bytes: Vec<u8>,
 }
 
-/// `<id@host>` → `id@host` (mail-builder adds the brackets)
-fn bare_id(id: &str) -> String {
-    id.trim().trim_start_matches('<').trim_end_matches('>').to_string()
+impl OutgoingMail {
+    /// Everyone it goes to: To, Cc and Bcc, each address once
+    pub fn recipients(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for m in self.to.iter().chain(&self.cc).chain(&self.bcc) {
+            let address = bare_address(&m.address);
+            if !out.iter().any(|a| a.eq_ignore_ascii_case(&address)) {
+                out.push(address);
+            }
+        }
+        out
+    }
+}
+
+// mail-builder writes line breaks in header values as they are, and a value
+// can come from someone's mail (its subject, names, ids and file names go
+// into a reply or a forward). So every value passes through one of these.
+
+/// An id as mail-builder wants it, `<id@host>` → `id@host`: the first, if
+/// there are several, and nothing that could end it early
+fn bare_id(id: &str) -> Option<String> {
+    let id = id.split_once('<').map_or(id, |(_, rest)| rest);
+    let id: String = id.trim_start_matches(|c: char| c == '<' || c.is_whitespace() || c.is_control())
+        .chars()
+        .take_while(|c| !matches!(c, '<' | '>') && !c.is_whitespace() && !c.is_control())
+        .collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// An address that stays between its brackets. One that isn't an address
+/// without what is dropped here isn't one with it either: the server refuses it.
+fn bare_address(address: &str) -> String {
+    address.trim().chars().filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '\u{2028}' | '\u{2029}')).collect()
 }
 
 fn address(m: &Mailbox) -> Address<'static> {
-    Address::new_address(m.name.clone().filter(|n| !n.is_empty()), m.address.clone())
+    let name = m.name.as_deref().map(|n| one_line(n).trim().to_string()).filter(|n| !n.is_empty());
+    Address::new_address(name, bare_address(&m.address))
 }
 
 fn address_list(list: &[Mailbox]) -> Address<'static> {
@@ -56,7 +88,7 @@ fn address_list(list: &[Mailbox]) -> Address<'static> {
 }
 
 pub fn build_mime(mail: &OutgoingMail) -> Result<Vec<u8>> {
-    let mut b = MessageBuilder::new().from(address(&mail.from)).subject(mail.subject.clone());
+    let mut b = MessageBuilder::new().from(address(&mail.from)).subject(one_line(&mail.subject).into_owned());
     if !mail.to.is_empty() {
         b = b.to(address_list(&mail.to));
     }
@@ -66,14 +98,15 @@ pub fn build_mime(mail: &OutgoingMail) -> Result<Vec<u8>> {
     if !mail.bcc.is_empty() {
         b = b.bcc(address_list(&mail.bcc));
     }
-    if let Some(id) = &mail.message_id {
-        b = b.message_id(MessageId::new(bare_id(id)));
+    if let Some(id) = mail.message_id.as_deref().and_then(bare_id) {
+        b = b.message_id(MessageId::new(id));
     }
-    if let Some(parent) = mail.in_reply_to.as_deref().filter(|p| !p.is_empty()) {
-        b = b.in_reply_to(MessageId::new(bare_id(parent)));
+    if let Some(parent) = mail.in_reply_to.as_deref().and_then(bare_id) {
+        b = b.in_reply_to(MessageId::new(parent));
     }
-    if !mail.references.is_empty() {
-        b = b.references(MessageId::new_list(mail.references.iter().map(|r| bare_id(r))));
+    let references: Vec<_> = mail.references.iter().filter_map(|r| bare_id(r)).collect();
+    if !references.is_empty() {
+        b = b.references(MessageId::new_list(references.into_iter()));
     }
     b = b.text_body(mail.text.clone());
     if let Some(html) = &mail.html {
@@ -87,20 +120,29 @@ pub fn build_mime(mail: &OutgoingMail) -> Result<Vec<u8>> {
         });
     }
     for (name, mime, bytes) in &mail.attachments {
-        b = b.attachment(mime_or_bytes(mime), name.clone(), bytes.clone());
+        b = b.attachment(mime_or_bytes(mime), one_line(name).into_owned(), bytes.clone());
     }
     Ok(b.write_to_vec()?)
 }
 
+/// A file's type, `type/subtype` and nothing more; bytes if it isn't one, or
+/// says it is made of parts (these go out as one)
 fn mime_or_bytes(mime: &str) -> String {
-    if mime.trim().is_empty() { "application/octet-stream".into() } else { mime.to_string() }
+    let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&b));
+    let bare = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    match bare.split_once('/') {
+        Some((kind, sub)) if token(kind) && token(sub) && kind != "multipart" => bare,
+        _ => "application/octet-stream".into(),
+    }
 }
 
 fn inline_part(p: &InlinePart) -> MimePart<'static> {
-    let shown = ContentType::new("inline").attribute("filename", p.filename.clone());
-    MimePart::new(mime_or_bytes(&p.mime_type), p.bytes.clone())
-        .cid(bare_id(&p.content_id))
-        .header("Content-Disposition", shown)
+    let shown = ContentType::new("inline").attribute("filename", one_line(&p.filename).into_owned());
+    let part = MimePart::new(mime_or_bytes(&p.mime_type), p.bytes.clone()).header("Content-Disposition", shown);
+    match bare_id(&p.content_id) {
+        Some(id) => part.cid(id),
+        None => part,
+    }
 }
 
 /// The message as its recipients may see it: the same bytes without the Bcc
@@ -163,6 +205,69 @@ mod tests {
         assert!(raw.contains("hello there"));
         assert!(!raw.contains("Cc:"));
         assert!(!raw.contains("multipart/alternative"));
+    }
+
+    /// Every value a header is made of, each ending its line and starting others
+    #[test]
+    fn no_value_can_add_a_header() {
+        for eol in ["\r\n", "\n", "\r", "\r\n\r\n", "\0\n", "\u{85}\r\n"] {
+            // Plain, long enough to be folded, and in both of the encodings
+            for own in ["Trip".to_string(), "a long one ".repeat(12), "Grüße".into(), "日本語の件名".into()] {
+                let bad = format!("{own}{eol}To: evil@x.com{eol}Bcc: evil@x.com{eol}Content-Type: text/evil");
+                let who = |a: &str| Mailbox { name: Some(bad.clone()), address: a.into() };
+                let m = OutgoingMail {
+                    from: who("me@example.com"),
+                    to: vec![who("you@example.com")],
+                    cc: vec![who("c@example.com")],
+                    bcc: vec![who("b@example.com")],
+                    subject: bad.clone(),
+                    html: Some("<p>hello</p>".into()),
+                    in_reply_to: Some(format!("<p@x{eol}Bcc: evil@x.com>")),
+                    references: vec![format!("<a@x>{eol}Bcc: evil@x.com"), format!("{eol}Bcc: evil@x.com"), "<p@x>".into()],
+                    message_id: Some(format!("<abc@flint.local>{eol}Bcc: evil@x.com")),
+                    attachments: vec![
+                        (bad.clone(), format!("application/pdf{eol}X-Evil: 1"), vec![1]),
+                        ("b".into(), format!("text/plain; x={eol}X-Evil: 1"), vec![2]),
+                    ],
+                    inline: vec![InlinePart { content_id: format!("i@x{eol}X-Evil: 1"), filename: bad.clone(), mime_type: bad.clone(), bytes: vec![3] }],
+                    ..mail()
+                };
+                let raw = build_mime(&m).unwrap();
+                let text = String::from_utf8_lossy(&raw).replace("\r\n", "\n");
+                for line in text.split(['\n', '\r']) {
+                    let lower = line.to_lowercase();
+                    let starts = ["to:", "bcc:", "x-evil", "content-type: text/evil"].iter().find(|h| lower.starts_with(**h));
+                    let ours = lower.starts_with("to:") && text.matches("\nTo:").count() == 1 || lower.starts_with("bcc:") && text.matches("\nBcc:").count() == 1;
+                    assert!(starts.is_none() || ours, "{line:?} in {text}");
+                }
+                let info = crate::imap::parse::parse_header_block(&raw);
+                let addresses = |l: &[Mailbox]| l.iter().map(|m| m.address.clone()).collect::<Vec<_>>();
+                assert_eq!(addresses(&info.to), ["you@example.com"], "{text}");
+                assert_eq!(addresses(&info.cc), ["c@example.com"], "{text}");
+                assert_eq!(addresses(&info.bcc), ["b@example.com"], "{text}");
+                assert_eq!(info.message_id.as_deref(), Some("<abc@flint.local>"));
+                assert_eq!(info.in_reply_to.as_deref(), Some("<p@x>"));
+                assert_eq!(info.references[0], "<a@x>");
+                let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+                assert_eq!(parsed.attachments().count(), 3, "{text}");
+            }
+        }
+        // An address can't end early either: what is left is refused, not split
+        let m = OutgoingMail { to: vec![Mailbox { name: None, address: "a@x.com>\r\nBcc: <evil@x.com".into() }], ..mail() };
+        assert_eq!(m.recipients(), ["a@x.comBcc: evil@x.com"]);
+        assert!(m.recipients()[0].parse::<lettre::Address>().is_err());
+        assert!(!String::from_utf8(build_mime(&m).unwrap()).unwrap().contains("\nBcc"));
+    }
+
+    #[test]
+    fn ids_and_types_are_only_that() {
+        let id = |s: &str| bare_id(s).unwrap_or_default();
+        assert_eq!([id("<a@x>"), id(" a@x "), id("<a@x> <b@x>"), id("<<a@x>>"), id("junk <a@x> (note)"), id("<>"), id("")], ["a@x", "a@x", "a@x", "a@x", "a@x", "", ""]);
+        assert_eq!(mime_or_bytes("Image/PNG; name=x"), "image/png");
+        assert_eq!(mime_or_bytes("application/vnd.oasis.opendocument.text"), "application/vnd.oasis.opendocument.text");
+        for odd in ["", "pdf", "text/", "a/b/c", "text/pl ain", "multipart/mixed"] {
+            assert_eq!(mime_or_bytes(odd), "application/octet-stream", "{odd}");
+        }
     }
 
     #[test]

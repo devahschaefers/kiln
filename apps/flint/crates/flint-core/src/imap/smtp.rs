@@ -3,7 +3,6 @@
 //! retried), 401 for rejected credentials, 400 for other permanent refusals.
 
 use super::config::{ImapConfig, Security};
-use super::parse::HeaderInfo;
 use crate::google::gmail::{GResult, GmailError};
 use lettre::address::Envelope;
 use lettre::transport::smtp::authentication::Credentials;
@@ -47,17 +46,6 @@ pub async fn check_login(cfg: &ImapConfig, password: &str) -> GResult<()> {
     } else {
         Err(GmailError::new(0, format!("SMTP: {} did not answer", cfg.smtp_host)))
     }
-}
-
-/// Everyone a message goes to: To, Cc and Bcc, each address once
-pub fn recipients(info: &HeaderInfo) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for m in info.to.iter().chain(&info.cc).chain(&info.bcc) {
-        if !out.iter().any(|a| a.eq_ignore_ascii_case(&m.address)) {
-            out.push(m.address.clone());
-        }
-    }
-    out
 }
 
 /// Hand a built message to the server for these recipients. Its Bcc header
@@ -134,23 +122,22 @@ mod tests {
             server_may_save_sent: false,
         };
         let who = |a: &str| Mailbox { name: Some("Someone Hidden".into()), address: a.into() };
-        let raw = build_mime(&OutgoingMail {
+        let mail = OutgoingMail {
             from: Mailbox { name: None, address: me },
             to: vec![Mailbox { name: None, address: "to@example.com".into() }],
             cc: vec![Mailbox { name: None, address: "TO@example.com".into() }, Mailbox { name: None, address: "cc@example.com".into() }],
             bcc: vec![who("one@secret.example"), who("two@secret.example")],
-            subject: "Hi".into(),
+            // Were this written as it is, the headers would name someone else
+            subject: "Hi\r\nTo: evil@example.com".into(),
             text: "hello".into(),
             ..Default::default()
-        })
-        .unwrap();
-        let to = recipients(&crate::imap::parse::parse_header_block(&raw));
-        send(&cfg, "pw", &to, &raw).await.unwrap();
+        };
+        send(&cfg, "pw", &mail.recipients(), &build_mime(&mail).unwrap()).await.unwrap();
 
         let (commands, message) = server.join().unwrap();
         let told: Vec<_> = commands.iter().filter_map(|c| c.strip_prefix("RCPT TO:<")?.split('>').next()).collect();
         assert_eq!(told, ["to@example.com", "cc@example.com", "one@secret.example", "two@secret.example"]);
-        assert!(message.contains("Subject: Hi") && message.contains("cc@example.com") && message.contains("hello"), "{message}");
+        assert!(message.contains("Subject: Hi To: evil@example.com\n") && message.contains("cc@example.com") && message.contains("hello"), "{message}");
         assert!(!message.to_lowercase().contains("bcc") && !message.contains("secret.example") && !message.contains("Hidden"), "{message}");
     }
 }

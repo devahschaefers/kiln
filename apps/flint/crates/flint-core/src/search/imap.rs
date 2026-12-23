@@ -7,8 +7,9 @@
 //!
 //! IMAP matches parts of words, takes dates by the day in the server's time
 //! zone, and can't look for file names. Asked a little loosely it only finds
-//! too much, which the store then drops. That goes for finding: a name that
-//! leaves mail *out* would lose some, so those aren't sent.
+//! too much, which the store then drops. That goes for finding: a word or a
+//! name that leaves mail *out* would lose some (`-art` everything about a
+//! party), so those aren't sent and the store alone applies them.
 
 use super::{Place, SearchQuery, Test, Words};
 use crate::imap::mailboxes::Role;
@@ -95,7 +96,6 @@ pub fn program(q: &SearchQuery) -> Option<Program> {
     for part in &q.parts {
         match (&part.test, part.negated) {
             (Test::Text(w), false) => k.with("TEXT", w),
-            (Test::Text(w), true) => k.with("NOT TEXT", w),
             (Test::From(w), false) => k.with("FROM", w),
             (Test::To(w), false) => k.with("TO", w),
             (Test::Cc(w), false) => k.with("CC", w),
@@ -125,7 +125,10 @@ pub fn program(q: &SearchQuery) -> Option<Program> {
                     k.key(&format!("SINCE {d}"));
                 }
             }
-            (Test::From(_) | Test::To(_) | Test::Cc(_) | Test::Bcc(_) | Test::Subject(_) | Test::Filename(_) | Test::HasAttachment, true) => {}
+            (
+                Test::Text(_) | Test::From(_) | Test::To(_) | Test::Cc(_) | Test::Bcc(_) | Test::Subject(_) | Test::Filename(_) | Test::HasAttachment,
+                true,
+            ) => {}
         }
     }
     if k.text.is_empty() && k.pieces.is_empty() {

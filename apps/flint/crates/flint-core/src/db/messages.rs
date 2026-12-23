@@ -468,6 +468,15 @@ fn write_bcc(c: &Connection, id: i64, bcc: &[Mailbox]) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Record what the user typed in a local message (no row when it isn't known)
+fn write_source(c: &Connection, id: i64, source: Option<&str>) -> rusqlite::Result<()> {
+    match source {
+        None => c.prepare_cached("DELETE FROM draft_source WHERE message_id = ?")?.execute([id])?,
+        Some(s) => c.prepare_cached("INSERT OR REPLACE INTO draft_source (message_id, source) VALUES (?, ?)")?.execute(params![id, s])?,
+    };
+    Ok(())
+}
+
 fn query_messages(c: &Connection, sql_tail: &str, p: impl rusqlite::Params) -> Result<Vec<MessageRow>> {
     let mut stmt = c.prepare_cached(&format!("SELECT {MSG_COLS} FROM {MSG_FROM} {sql_tail}"))?;
     let rows = stmt.query_map(p, message_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1010,15 +1019,22 @@ impl Db {
         })
     }
 
-    /// Forget a message's attached files (once it is sent, Gmail's copy
-    /// describes them)
-    pub fn clear_outgoing_files(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
-        self.write(|c| {
-            c.execute(
-                "DELETE FROM outgoing_files WHERE message_id IN
-                   (SELECT id FROM messages WHERE account_id = ? AND message_id_hdr = ?)",
-                (account_id, hdr),
-            )?;
+    /// What the user typed in a draft written here. The draft may have been
+    /// changed elsewhere since: it holds for the HTML it still makes.
+    pub fn draft_source(&self, id: MessageId) -> Result<Option<String>> {
+        self.read(|c| Ok(c.prepare_cached("SELECT source FROM draft_source WHERE message_id = ?")?.query_row([id.get()], |r| r.get(0)).optional()?))
+    }
+
+    /// Forget what only an unsent message needs: its attached files (Gmail's
+    /// copy describes them) and what was typed
+    pub fn clear_outgoing(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
+        self.write_tx(|tx| {
+            for table in ["outgoing_files", "draft_source"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE message_id IN (SELECT id FROM messages WHERE account_id = ? AND message_id_hdr = ?)"),
+                    (account_id, hdr),
+                )?;
+            }
             Ok(())
         })
     }
@@ -1099,6 +1115,7 @@ impl Db {
             )?;
             write_bodies(tx, id, &input.text, input.html.as_deref(), BodyWrite::Replace)?;
             write_bcc(tx, id, &input.bcc)?;
+            write_source(tx, id, input.source.as_deref())?;
             write_outgoing_files(tx, id, &input.files)?;
             index_row(tx, id)
         })

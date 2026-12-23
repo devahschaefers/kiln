@@ -674,6 +674,9 @@ pub struct LocalMessageInput {
     pub text: String,
     /// text/html part, when composed rich
     pub html: Option<String>,
+    /// What the user typed, that both parts were made from; kept here only,
+    /// so that a draft can be taken up exactly as it was left
+    pub source: Option<String>,
     /// Parent Message-ID header, for reply threading
     pub in_reply_to: Option<MsgIdHeader>,
     pub references: Vec<MsgIdHeader>,

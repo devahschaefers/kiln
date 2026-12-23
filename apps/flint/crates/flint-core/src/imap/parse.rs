@@ -16,11 +16,14 @@
 //!   IMPORTANT label either, mail from people counts as important (the smart
 //!   inbox's main list), everything else waits in its bundle.
 
+use crate::address::{one_line, parse_address_list};
 use crate::db::{BodyState, ParsedMessage};
 use crate::storage::html_to_text::best_plain_text;
 use crate::types::{Category, Mailbox, MsgIdHeader};
 use mail_parser::{Message, MessageParser, MessagePart, PartKind};
+use regex::Regex;
 use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
 
 /// Hash a value into a short id: 20 hex digits (80 bits) after a one-letter kind
 fn short_hash(kind: char, value: &str) -> String {
@@ -31,6 +34,7 @@ fn short_hash(kind: char, value: &str) -> String {
 
 /// `<id>` exactly once
 pub fn bracket(id: &str) -> String {
+    let id = one_line(id);
     let t = id.trim().trim_start_matches('<').trim_end_matches('>');
     format!("<{t}>")
 }
@@ -90,18 +94,49 @@ impl HeaderInfo {
     }
 }
 
-fn mailboxes(list: Option<mail_parser::AddressList<'_>>) -> Vec<Mailbox> {
-    let Some(list) = list else { return Vec::new() };
-    list.mailboxes()
-        .filter_map(|m| {
-            let address = m.address()?.trim().to_lowercase();
-            if !address.contains('@') {
-                return None;
+/// The people in the header `name`. Encoded words (`=?utf-8?Q?Doe,_Jane?=`)
+/// are a name's text whatever is in them, so they are set aside while the
+/// list is read and decoded after.
+fn mailboxes(msg: &Message<'_>, name: &str) -> Vec<Mailbox> {
+    static ENCODED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"=\?[^?\s]+\?[bBqQ]\?[^?\r\n]*\?=").unwrap());
+    /// The first of 65,534 characters no text uses
+    const ASIDE: u32 = 0xF0000;
+    let Some(header) = msg.headers().get(name) else { return Vec::new() };
+    let raw = String::from_utf8_lossy(header.raw_value());
+    let mut words: Vec<String> = Vec::new();
+    let list = ENCODED.replace_all(&raw, |c: &regex::Captures| match char::from_u32(ASIDE + words.len() as u32) {
+        Some(stand_in) if words.len() < 0xFFFE => {
+            words.push(c[0].to_string());
+            stand_in.to_string()
+        }
+        _ => String::new(),
+    });
+    let mut people = parse_address_list(Some(&list));
+    if words.is_empty() {
+        return people;
+    }
+    let restore = |s: &str| -> String {
+        s.chars().fold(String::with_capacity(s.len()), |mut out, c| {
+            match (c as u32).checked_sub(ASIDE).and_then(|i| words.get(i as usize)) {
+                Some(word) => out.push_str(word),
+                None => out.push(c),
             }
-            let name = m.name().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
-            Some(Mailbox { name, address })
+            out
         })
-        .collect()
+    };
+    for m in &mut people {
+        m.address = restore(&m.address);
+        m.name = m.name.as_deref().map(|n| decoded(&restore(n))).filter(|n| !n.is_empty());
+    }
+    people
+}
+
+/// Header text with its encoded words read, on one line
+fn decoded(text: &str) -> String {
+    let field = format!("Subject: {text}\r\n\r\n");
+    let msg = MessageParser::new().parse_headers(field.as_bytes());
+    let subject = msg.as_ref().and_then(|m| m.subject()).unwrap_or(text);
+    one_line(subject).trim().to_string()
 }
 
 pub fn header_info(msg: &Message<'_>) -> HeaderInfo {
@@ -120,12 +155,12 @@ pub fn header_info(msg: &Message<'_>) -> HeaderInfo {
             .references()
             .map(|l| l.iter().filter(|s| !s.is_empty()).map(bracket).collect())
             .unwrap_or_default(),
-        from: mailboxes(msg.from()).into_iter().next(),
-        to: mailboxes(msg.to()),
-        cc: mailboxes(msg.cc()),
-        bcc: mailboxes(msg.bcc()),
-        reply_to: mailboxes(msg.reply_to()).into_iter().next(),
-        subject: msg.subject().unwrap_or("").trim().to_string(),
+        from: mailboxes(msg, "From").into_iter().next(),
+        to: mailboxes(msg, "To"),
+        cc: mailboxes(msg, "Cc"),
+        bcc: mailboxes(msg, "Bcc"),
+        reply_to: mailboxes(msg, "Reply-To").into_iter().next(),
+        subject: one_line(msg.subject().unwrap_or("")).trim().to_string(),
         date_ms: msg.date().map(|d| d.to_timestamp() * 1000),
         bulk,
         calendar: msg.is_content_type("text", "calendar"),
@@ -246,7 +281,7 @@ pub fn decode_filename(ctype: &str, ctype_params: &[(&str, &str)], disposition: 
     raw.push_str("\r\n");
     MessageParser::new()
         .parse(raw.as_bytes())
-        .and_then(|m| m.root().parts().next().and_then(|p| p.attachment_name().map(|n| n.trim().to_string())))
+        .and_then(|m| m.root().parts().next().and_then(|p| p.attachment_name().map(|n| one_line(n).trim().to_string())))
         .unwrap_or_default()
 }
 
@@ -372,6 +407,44 @@ Sch=F6ne Gr=FC=DFe aus   Berlin.\r\n";
         assert!(!p.seen);
         assert_eq!(p.category, Category::People);
         assert!(p.important);
+    }
+
+    /// IMAP mail comes through another parser: the same people either way
+    #[test]
+    fn reads_the_same_address_lists() {
+        let mut differ = Vec::new();
+        // In a raw message, a line that doesn't start with a space is another header
+        for (header, want) in crate::address::tests::LISTS.iter().filter(|(h, _)| !h.contains("\r\nBcc")) {
+            let p = parse_full(format!("From: a@x.com\r\nTo: {header}\r\nSubject: s\r\n\r\nhi").as_bytes(), &env("k1"));
+            let got: Vec<(&str, &str)> = p.to.iter().map(|m| (m.name.as_deref().unwrap_or_default(), m.address.as_str())).collect();
+            if got != *want {
+                differ.push(format!("{header:?}\n   {got:?}"));
+            }
+        }
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
+
+        // Names in encoded words, which may hold anything
+        let to = concat!(
+            "=?utf-8?Q?Doe,_Jane_=3Cx@y.com=3E?= <jane@x.com>, \"=?UTF-8?B?SsO8cmdlbg==?=\" <j@x.com>,\r\n",
+            " =?utf-8?Q?Ann?=\r\n =?utf-8?Q?a_Lee?= (=?utf-8?Q?caf=C3=A9?=) <ann@x.com>, =?utf-8?Q??= <n@x.com>"
+        );
+        let p = parse_full(format!("From: a@x.com\r\nTo: {to}\r\n\r\nhi").as_bytes(), &env("k1"));
+        let got: Vec<(&str, &str)> = p.to.iter().map(|m| (m.name.as_deref().unwrap_or_default(), m.address.as_str())).collect();
+        assert_eq!(got, [("Doe, Jane <x@y.com>", "jane@x.com"), ("Jürgen", "j@x.com"), ("Anna Lee (café)", "ann@x.com"), ("", "n@x.com")]);
+    }
+
+    /// An encoded word can hide a line break; none of it gets past the parser
+    #[test]
+    fn line_breaks_hidden_in_headers_do_not_get_in() {
+        let info = parse_header_block(
+            b"Subject: =?utf-8?Q?Trip=0D=0ATo:_evil@x.com?=\r\nFrom: =?utf-8?Q?Al=0ABcc:_evil@x.com?= <al@x.com>\r\nMessage-ID: <1@x>\r\n\r\n",
+        );
+        assert_eq!(info.subject, "Trip To: evil@x.com");
+        let from = info.from.unwrap();
+        assert_eq!((from.name.as_deref(), from.address.as_str()), (Some("Al Bcc: evil@x.com"), "al@x.com"));
+        let name = "=?utf-8?Q?a=0D=0AX-Evil:_1=0D=0A.pdf?=";
+        let file = decode_filename("application/pdf", &[("name", name)], Some(("attachment", &[("filename", name)])));
+        assert_eq!(file, "a X-Evil: 1 .pdf");
     }
 
     #[test]

@@ -159,6 +159,27 @@ async fn files_ride_along_with_drafts_and_sends_then_are_let_go() {
 }
 
 #[tokio::test]
+async fn what_was_typed_is_kept_until_it_is_sent() {
+    let c = setup();
+    let typed = |s: &str| LocalMessageInput { source: Some(s.into()), ..input(A) };
+    let hdr = c.outbox.save_draft(&typed("5. *five*")).unwrap();
+    let source = || c.db().draft_source(c.wire(&hdr).id).unwrap();
+    assert_eq!(source().as_deref(), Some("5. *five*"));
+    c.drain().await;
+    assert!(!c.api.args_of("createDraft")[0][0].as_str().unwrap().contains("*five*"), "it stays here");
+    // Queued to go, it can still be taken back and edited
+    let again = LocalMessageInput { message_id_hdr: Some(hdr.clone()), ..typed("6. six") };
+    c.outbox.queue_send(&again, c.now() + 5000).unwrap();
+    assert_eq!(source().as_deref(), Some("6. six"));
+    c.advance(5000);
+    c.drain().await;
+    assert_eq!(source(), None);
+    // Written by something that doesn't say
+    c.outbox.save_draft(&LocalMessageInput { message_id_hdr: Some(hdr.clone()), ..input(A) }).unwrap();
+    assert_eq!(source(), None);
+}
+
+#[tokio::test]
 async fn blind_copies_stay_with_the_draft_and_reach_gmail() {
     let c = setup();
     let who = |a: &str| vec![Mailbox { name: None, address: a.into() }];
@@ -182,6 +203,32 @@ async fn blind_copies_stay_with_the_draft_and_reach_gmail() {
     let raw = c.api.args_of("send")[0][0].as_str().unwrap().to_string();
     assert!(raw.contains("Bcc: <hidden@example.com>"), "{raw}");
     assert_eq!(c.wire(&hdr).bcc, copied.bcc);
+}
+
+/// A reply takes its subject and its people's names from the mail it answers.
+/// Stored with line breaks in them (by an older Flint, or already queued),
+/// they still add no header, and the message goes to its own recipients
+#[tokio::test]
+async fn a_stored_line_break_adds_no_recipient() {
+    let c = setup();
+    let bad = "Re: Trip\r\nTo: evil@x.com\r\nBcc: evil@x.com";
+    let who = |a: &str| Mailbox { name: Some(bad.into()), address: a.into() };
+    let hostile = LocalMessageInput {
+        to: vec![who("ann@x.com")],
+        cc: vec![who("bob@x.com"), who("ANN@x.com")],
+        bcc: vec![who("cy@x.com")],
+        subject: bad.into(),
+        in_reply_to: Some("<p@x>\r\nBcc: evil@x.com".into()),
+        ..input(A)
+    };
+    let hdr = c.outbox.queue_send(&hostile, c.now()).unwrap();
+    assert_eq!(c.local(&hdr).unwrap().subject, bad, "kept as it came");
+    c.drain().await;
+    let sent = &c.api.args_of("send")[0];
+    assert_eq!(sent[2], json!(["ann@x.com", "bob@x.com", "cy@x.com"]));
+    let info = crate::imap::parse::parse_header_block(sent[0].as_str().unwrap().as_bytes());
+    let all: Vec<_> = info.to.iter().chain(&info.cc).chain(&info.bcc).map(|m| m.address.as_str()).collect();
+    assert_eq!(all, ["ann@x.com", "bob@x.com", "ann@x.com", "cy@x.com"]);
 }
 
 #[tokio::test]

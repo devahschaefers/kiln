@@ -101,6 +101,11 @@ CREATE TABLE IF NOT EXISTS message_bcc (
   message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
   bcc_json TEXT NOT NULL
 );
+-- What the user typed in a draft or an unsent message, as they typed it
+CREATE TABLE IF NOT EXISTS draft_source (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  source TEXT NOT NULL
+);
 ";
 
 /// `messages` (metadata only; bodies are in `bodies`) under `table`, so the
@@ -214,7 +219,7 @@ fn schema() -> String {
 // `outgoing_files` and `outgoing_known` (files attached to local drafts and
 // sends) came without a version step: they are only new tables, made by the schema block on open, and
 // a build from before it opens the store as before and never looks at it.
-// `message_bcc` came the same way, and so did `outgoing_files.content_id`,
+// `message_bcc` and `draft_source` came the same way, and so did `outgoing_files.content_id`,
 // a nullable column added on open ([`add_content_id`]).
 
 /// `outgoing_files.content_id`, for stores made before it

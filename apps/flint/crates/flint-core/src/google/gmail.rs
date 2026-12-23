@@ -14,16 +14,16 @@ use crate::google::oauth::TokenSource;
 use crate::storage::html_to_text::best_plain_text;
 use crate::attachments::{guess_inline, mark_inline};
 use crate::imap::parse::is_file_part;
-use crate::types::{Attachment, Category, Folder, Mailbox, MsgIdHeader};
+use crate::address::{one_line, parse_address_list};
+use crate::types::{Attachment, Category, Folder, MsgIdHeader};
 use async_trait::async_trait;
 use base64::Engine as _;
-use regex::Regex;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +119,9 @@ pub trait GmailApi: Send + Sync {
     async fn get_message_metadata(&self, id: &str) -> GResult<Option<ParsedMessage>>;
     async fn list_history(&self, start_history_id: &str, page_token: Option<&str>) -> GResult<HistoryPage>;
     async fn batch_modify(&self, ids: &[String], add: &[&str], remove: &[&str]) -> GResult<()>;
-    async fn send(&self, raw: &[u8], thread_id: Option<&str>) -> GResult<SentRef>;
+    /// Send a built message to `recipients` (To, Cc and Bcc alike). Gmail reads
+    /// them from the headers; over SMTP this list is the envelope.
+    async fn send(&self, raw: &[u8], recipients: &[String], thread_id: Option<&str>) -> GResult<SentRef>;
     async fn create_draft(&self, raw: &[u8], thread_id: Option<&str>) -> GResult<DraftRef>;
     async fn update_draft(&self, draft_id: &str, raw: &[u8], thread_id: Option<&str>) -> GResult<DraftRef>;
     /// A 404 means it is already gone, which is the goal
@@ -497,7 +499,7 @@ impl GmailApi for GmailClient {
         Ok(())
     }
 
-    async fn send(&self, raw: &[u8], thread_id: Option<&str>) -> GResult<SentRef> {
+    async fn send(&self, raw: &[u8], _recipients: &[String], thread_id: Option<&str>) -> GResult<SentRef> {
         let res: SendResponse = if raw.len() > INLINE_RAW_MAX {
             let url = self.upload_url("/messages/send");
             let (content_type, body) = related_upload(&with_thread(json!({}), thread_id), raw);
@@ -693,56 +695,6 @@ struct AttachmentBody {
     data: Option<String>,
 }
 
-static ANGLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*?)<([^<>]+)>\s*$").unwrap());
-static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^"(.*)"$"#).unwrap());
-static BRACKETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<|>$").unwrap());
-
-fn js_trim(s: &str) -> &str {
-    s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-}
-
-/// Minimal RFC 5322 address-list parser (same forms the TS parser handles)
-pub fn parse_address_list(input: Option<&str>) -> Vec<Mailbox> {
-    let Some(input) = input.filter(|s| !s.is_empty()) else { return Vec::new() };
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut in_angle = false;
-    for ch in input.chars() {
-        if ch == '"' {
-            in_quotes = !in_quotes;
-        } else if ch == '<' && !in_quotes {
-            in_angle = true;
-        } else if ch == '>' && !in_quotes {
-            in_angle = false;
-        }
-        if ch == ',' && !in_quotes && !in_angle {
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.push(ch);
-        }
-    }
-    parts.push(current);
-
-    let mut out = Vec::new();
-    for raw in parts {
-        let trimmed = js_trim(&raw);
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(c) = ANGLE.captures(trimmed) {
-            let name = js_trim(&QUOTED.replace(js_trim(&c[1]), "$1")).to_string();
-            let address = js_trim(&c[2]).to_lowercase();
-            if address.contains('@') {
-                out.push(Mailbox { name: (!name.is_empty()).then_some(name), address });
-            }
-        } else if trimmed.contains('@') {
-            out.push(Mailbox { name: None, address: BRACKETS.replace_all(trimmed, "").to_lowercase() });
-        }
-    }
-    out
-}
-
 /// Node's lenient base64url decode (padding optional, standard alphabet tolerated)
 fn decode_part_data(data: &str) -> String {
     String::from_utf8_lossy(&decode_part_bytes(data)).into_owned()
@@ -836,7 +788,7 @@ pub fn extract_attachments(part: Option<&MessagePart>) -> Vec<Attachment> {
             }
             return;
         }
-        let filename = p.filename.as_deref().unwrap_or("").trim().to_string();
+        let filename = one_line(p.filename.as_deref().unwrap_or("")).trim().to_string();
         let disposition = disposition_of(p);
         let is_file = is_file_part(disposition.as_deref(), Some(&filename));
         // Bodies, and a calendar alternative to them (invites attach the .ics again)
@@ -855,7 +807,7 @@ pub fn extract_attachments(part: Option<&MessagePart>) -> Vec<Attachment> {
             return;
         }
         let content_id = part_header(p, "content-id")
-            .map(|c| c.trim().trim_start_matches('<').trim_end_matches('>').trim().to_string())
+            .map(|c| one_line(c).trim().trim_start_matches('<').trim_end_matches('>').trim().to_string())
             .filter(|c| !c.is_empty());
         out.push(Attachment {
             idx: out.len() as u32,
@@ -984,8 +936,8 @@ pub fn parse_gmail_message(res: &GmailMessage, body_state: BodyState) -> ParsedM
     ParsedMessage {
         gmail_id: res.id.as_deref().unwrap_or_default().into(),
         thread_id: res.thread_id.as_deref().unwrap_or_default().into(),
-        message_id_hdr: header("message-id").map(MsgIdHeader::from),
-        in_reply_to: header("in-reply-to").map(MsgIdHeader::from),
+        message_id_hdr: header("message-id").map(|id| MsgIdHeader::from(one_line(id).into_owned())),
+        in_reply_to: header("in-reply-to").map(|id| MsgIdHeader::from(one_line(id).into_owned())),
         references,
         from_name: from.name,
         from_addr: from.address,
@@ -993,7 +945,7 @@ pub fn parse_gmail_message(res: &GmailMessage, body_state: BodyState) -> ParsedM
         cc: parse_address_list(header("cc")),
         bcc: parse_address_list(header("bcc")),
         reply_to,
-        subject: header("subject").unwrap_or("").to_string(),
+        subject: one_line(header("subject").unwrap_or("")).into_owned(),
         date_ms,
         snippet: decode_snippet(res.snippet.as_deref().unwrap_or("")),
         body_text: bodies.text,
@@ -1104,15 +1056,25 @@ mod tests {
         assert!(!p.seen);
     }
 
+    /// The API hands header values over decoded, so a line break a sender hid in
+    /// an encoded word arrives as one
     #[test]
-    fn parses_address_lists() {
-        let mb = |n: Option<&str>, a: &str| Mailbox { name: n.map(str::to_string), address: a.into() };
-        assert_eq!(
-            parse_address_list(Some(r#""Doe, Jane" <Jane@X.com>, bob@y.com, <c@z.com>, Name Only, Al <al@q.io> "#)),
-            vec![mb(Some("Doe, Jane"), "jane@x.com"), mb(None, "bob@y.com"), mb(None, "c@z.com"), mb(Some("Al"), "al@q.io")]
+    fn line_breaks_hidden_in_headers_do_not_get_in() {
+        let mut m = message(json!({ "mimeType": "text/plain" }));
+        m.payload.as_mut().unwrap().headers = Some(
+            [
+                ("Subject", "Trip\r\nTo: evil@x.com"),
+                ("From", "\"Al\r\nBcc: evil@x.com\" <al@x.com>"),
+                ("Message-ID", "<1@x>\r\nBcc: evil@x.com"),
+                ("In-Reply-To", "<0@x>\nBcc: evil@x.com"),
+            ]
+            .map(|(n, v)| Header { name: Some(n.into()), value: Some(v.into()) })
+            .into(),
         );
-        assert_eq!(parse_address_list(None), vec![]);
-        assert_eq!(parse_address_list(Some("<nobody>")), vec![]);
+        let p = parse_gmail_message(&m, BodyState::Full);
+        assert_eq!(p.subject, "Trip To: evil@x.com");
+        assert_eq!((p.from_name.as_deref(), p.from_addr.as_str()), (Some("Al Bcc: evil@x.com"), "al@x.com"));
+        assert!(![p.message_id_hdr, p.in_reply_to].iter().flatten().any(|id| id.contains(['\r', '\n'])));
     }
 
     #[test]

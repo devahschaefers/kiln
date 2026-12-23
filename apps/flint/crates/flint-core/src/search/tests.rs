@@ -161,13 +161,15 @@ fn imap_q(s: &str) -> String {
 fn imap_gets_the_same_operators() {
     assert_eq!(
         imap_q(r#"invoice from:ann to:bob cc:eve bcc:zed subject:"q3 plan" is:unread is:read -is:unread is:starred -is:starred -lunch"#),
-        r#"TEXT "invoice" FROM "ann" TO "bob" CC "eve" BCC "zed" SUBJECT "q3 plan" UNSEEN SEEN SEEN FLAGGED UNFLAGGED NOT TEXT "lunch""#
+        r#"TEXT "invoice" FROM "ann" TO "bob" CC "eve" BCC "zed" SUBJECT "q3 plan" UNSEEN SEEN SEEN FLAGGED UNFLAGGED"#
     );
     assert_eq!(imap_q("has:attachment"), r#"HEADER Content-Type "multipart""#);
     // By the server's days, so a day to spare; the store has the exact time
     assert_eq!(imap_q("after:2026/10/01"), "SINCE 30-Sep-2026");
     assert_eq!(imap_q("before:2026/10/01"), "BEFORE 3-Oct-2026");
+    // IMAP would find these inside longer words, and leave those out too
     assert_eq!(imap_q("-from:ann"), "ALL");
+    assert_eq!(imap_q("plan -art"), r#"TEXT "plan""#);
     assert_eq!(imap_q("in:sent"), "ALL");
 }
 
@@ -191,6 +193,6 @@ fn nothing_typed_can_break_out_of_an_imap_string() {
     assert_eq!(imap_q("from:x)(y"), r#"FROM "x)(y""#);
     // Anything beyond ASCII goes as a UTF-8 literal, its length in bytes
     assert_eq!(imap_q("résumé from:ann"), "CHARSET UTF-8 TEXT {8}⏎résumé FROM \"ann\"");
-    assert_eq!(imap_q("from:ann -é"), "CHARSET UTF-8 FROM \"ann\" NOT TEXT {2}⏎é");
+    assert_eq!(imap_q("from:ann -é"), r#"FROM "ann""#);
     assert_eq!(imap_q("\"é\r\nx\""), "CHARSET UTF-8 TEXT {5}⏎é  x");
 }

@@ -1091,9 +1091,9 @@ impl GmailApi for ImapClient {
         Ok(())
     }
 
-    async fn send(&self, raw: &[u8], thread_id: Option<&str>) -> GResult<SentRef> {
+    async fn send(&self, raw: &[u8], recipients: &[String], thread_id: Option<&str>) -> GResult<SentRef> {
         let info = parse::parse_header_block(raw);
-        smtp::send(&self.cfg, &self.password, &smtp::recipients(&info), raw).await?;
+        smtp::send(&self.cfg, &self.password, recipients, raw).await?;
         // It has left: from here on, trouble filing the copy must not fail
         // the send (a retry would send it twice)
         let key = info.key();

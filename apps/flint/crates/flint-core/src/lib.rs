@@ -19,6 +19,7 @@
 //! edge, 800 ms), user-initiated writes fire immediately. The UI re-runs
 //! whatever queries it has on screen when it fires.
 
+pub mod address;
 pub mod attachments;
 pub mod clock;
 pub mod db;
@@ -39,6 +40,7 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
+pub use address::one_line;
 pub use imap::{looks_like_app_password, ImapConfig};
 pub use sync::NewImapAccount;
 pub use types::*;
@@ -133,6 +135,11 @@ impl Store {
     /// One message in full, by its row (a draft opened from the list)
     pub fn message(&self, id: MessageId) -> Result<Option<WireMessage>> {
         self.db.get_message_wire_by_id(id)
+    }
+
+    /// What the user typed in a draft written here (see [`Db::draft_source`])
+    pub fn draft_source(&self, id: MessageId) -> Result<Option<String>> {
+        self.db.draft_source(id)
     }
 
     pub fn list_contacts(&self, account_id: Option<&AccountId>) -> Result<Vec<WireContact>> {

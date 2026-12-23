@@ -282,8 +282,8 @@ impl GmailApi for FakeGmail {
         }
     }
 
-    async fn send(&self, raw: &[u8], thread_id: Option<&str>) -> GResult<SentRef> {
-        self.record("send", vec![json!(String::from_utf8_lossy(raw)), opt(thread_id)]).await;
+    async fn send(&self, raw: &[u8], recipients: &[String], thread_id: Option<&str>) -> GResult<SentRef> {
+        self.record("send", vec![json!(String::from_utf8_lossy(raw)), opt(thread_id), json!(recipients)]).await;
         match &self.scripts.lock().unwrap().send {
             Some(f) => f((raw.to_vec(), thread_id.map(str::to_string))),
             None => Ok(SentRef { id: "gm-sent".into(), thread_id: "th-sent".into() }),
