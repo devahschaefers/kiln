@@ -61,7 +61,7 @@ Before: e772f93 (what the owner ran on the Mac). After: this commit. Screens bef
 | Start screen | "Open a PDF" + "Choose a File…" | button "Open a PDF…" (tooltip "Open  Ctrl+O") |
 | Can't-open screen | "The file isn't there any more. It may have been moved or renamed." | "The file was moved or deleted." |
 | Can't-open screen | "It doesn't look like a PDF, or it's damaged beyond reading." | "It isn't a PDF, or it's damaged." |
-| Can't-open screen | "It's protected with a password. Folio can't open protected PDFs yet." | "It's protected with a password." |
+| Can't-open screen | "It's protected with a password. Folio can't open protected PDFs yet." | "It's protected with a password." (since replaced by the password question: "“x.pdf” is protected with a password", and "That password didn't open it. Try again.") |
 | Outline panel | "Reading the outline…" / "This document has no outline." | "Reading…" / "No outline" |
 | Bookmarks panel | (see Removed) | "No bookmarks" |
 | Ask notes | "The PDF is 55 MB, over OpenAI's 50 MB limit, so Folio sent the text of the pages around the selection instead." | "The PDF is 55 MB, over the 50 MB limit, so the text of the nearby pages went instead." |

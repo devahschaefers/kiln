@@ -45,9 +45,10 @@ M3 slot in without rework; how is said at the end.
   and in the strip.
 - **Unsaved.** The title gets a quiet "— Edited" (and macOS's edited dot via the window title,
   which GPUI can't set separately). ⌘S saves in place; ⇧⌘S "Save As…" (it was Save a Copy…:
-  with edits it now writes them, and the window follows the new file). Close, quit, the window's
-  close button and opening another file with unsaved edits ask: **Save / Don't Save / Cancel**,
-  in a Folio sheet (same on every platform, so scripts can drive it). So do the system's own
+  with edits it now writes them, and the tab follows the new file). Closing a tab, quitting and the
+  window's close button ask about unsaved edits: **Save / Don't Save / Cancel**, in a Folio sheet
+  (same on every platform, so scripts can drive it); quitting asks about each document that has
+  some, one after another. Opening another file doesn't ask: it gets its own tab. So do the system's own
   quits on macOS (the Dock's Quit, logging out, restarting): see "As built".
 - **When editing isn't possible**, the Markup button says why in its tooltip and a press tells
   the reader plainly: a PDF whose author forbids changes ("The author of this PDF doesn't allow
@@ -126,7 +127,7 @@ other apps aren't touched: they render as before and M1 doesn't edit them.
 
 ## 5. Saving
 
-`ToWorker::Save { id, src, out, pages }` goes to one worker (the others keep rendering), which:
+`ToWorker::Save { id, src, out, password, pages }` goes to one worker (the others keep rendering), which:
 1. opens `src` afresh (not its rendering copy), refuses if the document is encrypted and its
    permissions don't allow annotations (bit 6), or `FPDF_GetSecurityHandlerRevision` says a
    handler pdfium can't write;
@@ -137,7 +138,10 @@ other apps aren't touched: they render as before and M1 doesn't edit them.
    (pdfium repaired it to open it) is written whole, so the result isn't an update of a broken
    file;
 4. fsyncs, closes, then opens what it wrote and checks it: same page count, and each touched
-   page holds exactly the stamps sent. Only then does it answer `Saved { ok }`.
+   page holds exactly the stamps sent. Only then does it answer `Saved { ok }`. A protected file
+   must also come out locked as it went in (same handler, same permissions, still asking for its
+   password if it did); if it doesn't, nothing is saved and the reader is told
+   (`SaveError::Protected`).
 
 The app writes into `<dir>/.<name>.folio-save-<pid>-<n>.pdf` (same directory, so the rename is
 atomic), gives it what the original has that a new file wouldn't (attributes, owner, mode: "As

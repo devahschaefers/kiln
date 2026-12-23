@@ -1482,3 +1482,62 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
   annotations are its own.
 - **Tool keys only with Markup on** (V T H U S P R O L A N, in a `FolioMarkup` key context):
   reading keeps every letter free, and fields always get their keys.
+
+## PDFs that need a password
+
+- **The question takes the pages' place**, in the document's own tab: a masked field, Cancel and
+  Open. Return opens; a wrong password is said under the field, which keeps the keyboard with
+  its text selected. Esc or Cancel closes that tab (the start screen after the last).
+- **The password is in memory only**, while its document is open: in `Doc::password` and the
+  app's list of open documents, so whatever opens the file again (a worker that's replaced, a
+  save, a tab that was put away) can. It goes to the workers over their private socket, never as
+  an argument or in the environment. `folio_engine::Password` wipes itself when dropped and
+  prints as dots, so no log line can hold it. GPUI's text field and the message buffers keep
+  their own copies, which aren't wiped.
+- **No picture of it in the recents**: a document that asked for a password never has its first
+  page saved for the start screen. (One picture saved while the file had no password stays until
+  it's forgotten.) Its name, place and bookmarks are remembered as any document's are, and so are
+  the Ask chats about it, which hold what was asked and answered. A file with only an owner's
+  password opens for everyone, so it's treated as any other.
+- **Saving keeps the protection or refuses.** An update (pdfium's incremental save) keeps the
+  file's own encryption, whichever password opened it. A damaged file has to be written whole;
+  pdfium then keeps the encryption if the reader's password opened it, but with the owner's
+  password it would write a file its reader can't open, so that's refused. After every save the
+  copy is opened and its security handler, permissions and whether it asks are compared with the
+  original's; any difference and nothing is saved.
+- **Ask sends nearby pages' text, not the file**: OpenAI couldn't open it, and the password isn't
+  Folio's to pass on. The answer's note says so.
+- **Proof:** `tests/protected.rs` on samples made by `tests/fixtures/make-protected.py` (RC4 40
+  and 128, AES 128 and 256, user and owner-only, a password that isn't ASCII, a damaged one),
+  cross-checked with poppler; `script/check-password`.
+
+## Tabs: several documents in one window
+
+- **`Doc` is one document's whole state** (its view, find, selection, edits and undo, panels, Ask
+  thread, password). The front one is `FolioApp::doc`, the others wait in `others`; all the code
+  that works on "the document" works on the front one, and what comes in for another (a save, an
+  answer's words, find's matches) runs with that one standing in (`in_doc`).
+- **Opening never replaces a document**: it goes to the tab that has that file (by its real
+  path), or gets a new one after the front tab. A tab whose document didn't open is reused. Of
+  several files opened at once the first is in front, and the rest are read when first shown.
+- **The strip shows only with two or more**, in its own row under the toolbar, so one document
+  looks as it always has. Tabs share the row down to 112 pt each, then it scrolls, and a button at
+  its end lists them all. Two files of the same name also show their folders.
+- **Keys:** ⌘W closes the tab, or the window with the last one (it used to go back to the start
+  screen); ⇧⌘W closes the window; ⌃Tab, ⌃⇧Tab, ⌘{ and ⌘} move. ⌘1 to ⌘5 stay the reading modes, so
+  tabs have no number keys; the Window menu lists them.
+- **What a tab behind costs.** Nothing of it is rendered. It keeps the pictures of the pages it
+  was showing, which is why going back shows them at once; all tabs together may keep 128 MB, taken
+  out of the front document's 320 MB for sharp pages, and the ones left longest ago give way
+  first (sharp pictures, then previews). Their textures are freed on leaving. The two last used
+  stay open in the render workers; the others are closed there and opened again when shown,
+  unless they have unsaved edits, a save or an answer under way.
+- **A file that changed while its tab was put away**: a new version is read, at the same place; a
+  deleted one is read from the handle held since it was opened, through a private copy removed
+  when the tab closes.
+- **One document that keeps stopping the workers doesn't take the others along**: it's taken out,
+  the reader is told, and going back to its tab tries again.
+- **Save As onto a file open in another tab is refused**: two tabs would be the same file.
+- **Quitting asks about each document with edits**, bringing it forward. Don't Save on one lets
+  go of it only if the quit goes through; Cancel at any of them stops it, with nothing lost.
+- **Proof:** `script/check-tabs`; `tabs::tests` (the row's arithmetic, names, widths).
