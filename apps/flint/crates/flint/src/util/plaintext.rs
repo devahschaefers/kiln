@@ -22,10 +22,11 @@ pub fn paragraphs(text: &str) -> Vec<String> {
     out
 }
 
-/// The first paragraph on one line, for a folded message
+/// The first paragraph on one line, for a folded message (reads no further:
+/// this runs on every render)
 pub fn first_paragraph(text: &str) -> String {
-    let first = paragraphs(text).into_iter().next().unwrap_or_default();
-    first.lines().map(str::trim).collect::<Vec<_>>().join(" ")
+    let lines = text.lines().map(str::trim).skip_while(|l| l.is_empty()).take_while(|l| !l.is_empty());
+    lines.collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

@@ -330,13 +330,13 @@ def main(path: str, threads: int = 0) -> None:
 
     # Plain text whose line breaks matter: a list and a signature, and an
     # auto-reply with \r\n line ends
-    msg(W, "t-outreach", WORK, [dana], "A spring project with Northwind?", 4 * D,
+    msg(W, "t-outreach", WORK, [dana], "A spring project with Northwind?", 13 * D,
         "Hi Dana,\n\nWe would love to take on a project with Northwind next cycle, from February to May.\n\n"
         "Past projects include:\n- Tracking penguins in wildlife footage with a computer vision pipeline that runs on the ship itself.\n"
         "- A semester of environmental data science.\n- Forest fire prediction.\n\n"
         "Wishing you a great rest of your day,\nAlex Rivera\nVP Projects\nalex@northwind.example",
         seen=True, important=True)
-    msg(W, "t-outreach", dana, [WORK], "Out of office until January 4th", 4 * D - 2 * 60 * 1000,
+    msg(W, "t-outreach", dana, [WORK], "Out of office until January 4th", 13 * D - 2 * 60 * 1000,
         "Hi,\r\n\r\nI’m currently out of the office, returning on Monday, January 4th. I\r\n"
         "look forward to responding when I’m back.\r\n\r\nBest,\r\nDana\r\n\r\n-- \r\n\r\n"
         "Dana Whitfield | *Chief Financial Officer (CFO)*\r\nPhone: 555 0100\r\nEmail: dana@northwind.example\r\n",
