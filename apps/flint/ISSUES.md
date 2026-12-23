@@ -9,8 +9,8 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   is converted back from what was sent, and there `!` right before a link comes back as an image.
 - **Low** — A reply left unsent in a conversation is kept only while the app runs: quitting
   forgets it. The composer's drafts are saved. (Before this branch too.)
-- **Low** — Undo Send, and opening the "Draft" pill, put the caret before the text, not after it
-  (`BodyEditor::set_value`).
+- **Low** — The composer opened with ⌘N over a list redraws all the time (about 80% of a core
+  on the Linux render machine; not when it's opened at launch). Before this branch too.
 - **Low** — Dragging a docked reply's top edge up over the message above also selects that
   message's text.
 
@@ -260,6 +260,17 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Fixed
 
+- ~~**Low** — Undo Send, and opening the "Draft" pill, put the caret before the text, not after it
+  (`BodyEditor::set_value`).~~ `d013588`
+- ~~**Medium** — After Esc from search or find, closing a menu, or selecting text in a message,
+  what was typed next didn't go into the open draft.~~ The keys go back to it; what's selected
+  in the message can still be copied. `d013588`, `dbba3a4`
+- ~~**Medium** — An address holding an encoded word was sent as it was, though some readers find
+  two addresses in it; one with a stray `<` or `>` was sent without it, to someone other than
+  the card showed.~~ Both are refused. `08e1e12`
+- ~~**Medium** — `[t](<data:…>)` was sent as a live link, `![x](javascript:…)` as an image, and
+  3,000 bad links in one another took over 12 s to read.~~ They go as typed, read in one
+  pass. `148faa2`
 - ~~**High** — While a reply was open but its text had lost the keys (after resizing it,
   selecting text above, clicking a blank part of the card, or switching accounts), the next
   letters typed acted as shortcuts: `a` made it a Reply all, `f` opened Forward and put the

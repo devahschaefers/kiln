@@ -1382,6 +1382,7 @@ impl FlintApp {
         } else if self.context_menu.is_some() || self.popover.is_some() {
             self.context_menu = None;
             self.popover = None;
+            self.keep_writing(window, cx);
             cx.notify();
         } else if self.composer.is_some() {
             self.composer_close(window, cx);

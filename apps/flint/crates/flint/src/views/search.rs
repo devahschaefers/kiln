@@ -113,12 +113,8 @@ impl FlintApp {
     pub fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search = None;
         // Hand focus back to whatever sits underneath
-        if let Some(comp) = &self.composer {
-            let body = comp.body.clone();
-            body.update(cx, |s, cx| s.focus(window, cx));
-        } else {
-            window.focus(&self.focus, cx);
-        }
+        window.focus(&self.focus, cx);
+        self.keep_writing(window, cx);
         cx.notify();
     }
 

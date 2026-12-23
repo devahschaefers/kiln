@@ -132,8 +132,7 @@ fn md_options() -> pulldown_cmark::Options {
 /// - `&` of an entity: `&copy;` isn't ©
 /// - `:` of a reference's definition, `[1]: https://…`: the line would vanish
 ///
-/// A `[text](address)` that [`leads_nowhere`] is found by reading it
-/// ([`compose_events`]), and its `[` hidden then.
+/// Links and images that aren't to be any are undone later ([`undo_links`]).
 fn literal_marks(md: &str) -> Vec<usize> {
     static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^<(?:(?i:https?|mailto|tel):[^\s<>[:cntrl:]]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+)>").unwrap()
@@ -166,48 +165,57 @@ fn literal_marks(md: &str) -> Vec<usize> {
             }
             b'&' if ENTITY.is_match(&md[i..]) => out.push(i),
             b':' if i > 0 && bytes[i - 1] == b']' => out.push(i),
-            b'(' if i > 0 && bytes[i - 1] == b']' && !leads_nowhere(&md[i + 1..], &["cid:", "data:"]) => address_end = i + 1 + address_len(&md[i + 1..]),
+            b'(' if i > 0 && bytes[i - 1] == b']' => {
+                let address = md[i + 1..].trim_start_matches('<');
+                if is_link(address) || is_image(address) {
+                    address_end = i + 1 + address_len(&md[i + 1..]);
+                }
+            }
             _ => {}
         }
     }
     out
 }
 
-/// Not an address a link in mail may have: only the web, mail and phone
-/// numbers are, never `javascript:`, a file, or an address with no scheme
-fn leads_nowhere(address: &str, also: &[&str]) -> bool {
-    let address = address.trim_start().trim_start_matches('<');
-    !["http://", "https://", "mailto:", "tel:"].iter().chain(also).any(|s| address.get(..s.len()).is_some_and(|a| a.eq_ignore_ascii_case(s)))
+fn starts_with_one_of(address: &str, schemes: &[&str]) -> bool {
+    schemes.iter().any(|s| address.get(..s.len()).is_some_and(|a| a.eq_ignore_ascii_case(s)))
 }
 
-/// `address` can be a link's
+/// `address` can be a link's: only the web, mail and phone numbers are, never
+/// `javascript:`, `data:`, a file, or an address with no scheme
 pub fn is_link(address: &str) -> bool {
-    !leads_nowhere(address, &[])
+    starts_with_one_of(address.trim_start(), &["http://", "https://", "mailto:", "tel:"])
 }
 
-/// How long the address at the start of `s`, after a link's `](`, is
+/// `address` can be an image's: on the web, or a file of the mail itself
+pub fn is_image(address: &str) -> bool {
+    starts_with_one_of(address.trim_start(), &["http://", "https://", "cid:"])
+}
+
+/// How long the address at the start of `s`, after a link's `](`, is: 0 when it never ends.
+/// (Markdown has no `<` in one between `<>`, and no more than 32 brackets in one another.)
 fn address_len(s: &str) -> usize {
-    if s.starts_with('<') {
-        return s.find(['>', '\n']).unwrap_or(0);
+    if let Some(inside) = s.strip_prefix('<') {
+        return inside.find(['<', '>', '\n']).filter(|i| !inside[*i..].starts_with('<')).map_or(0, |i| i + 1);
     }
     let mut depth = 0;
-    let end = s.find(|c: char| {
-        depth += match c {
-            '(' => 1,
-            ')' => -1,
-            _ => 0,
-        };
-        depth < 0 || c.is_whitespace()
-    });
-    end.unwrap_or(0)
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' if depth == 32 => return 0,
+            '(' => depth += 1,
+            ')' if depth == 0 => return i,
+            ')' => depth -= 1,
+            c if c.is_whitespace() => return i,
+            _ => {}
+        }
+    }
+    0
 }
 
-/// `md` with each of [`literal_marks`], and what's at `also`, replaced by a
-/// character that means nothing, and what those stand for. None when there's
+/// `md` with each of [`literal_marks`] replaced by a character that means nothing, and what those stand for. None when there's
 /// nothing to replace.
-fn masked(md: &str, also: &[usize]) -> Option<(String, Vec<(char, char)>)> {
-    let mut marks = literal_marks(md);
-    marks.extend(also);
+fn masked(md: &str) -> Option<(String, Vec<(char, char)>)> {
+    let marks = literal_marks(md);
     if marks.is_empty() {
         return None;
     }
@@ -292,6 +300,43 @@ fn html_as_text(events: &mut [Placed<'_>]) {
     }
 }
 
+/// Links and images with an address that can't be one ([`is_link`], [`is_image`]) are what was
+/// typed: `[x](javascript:…)`, `<data:…>`, `![x](file:…)`
+fn undo_links(md: &str, events: &mut [Placed<'_>]) {
+    use pulldown_cmark::{Event, LinkType, Tag, TagEnd};
+    // The links and images open, and which of them are being undone
+    let mut open: Vec<Option<LinkType>> = Vec::new();
+    // Where what was read last ends
+    let mut read = 0;
+    for (ev, range) in events.iter_mut() {
+        let undone = match ev {
+            Event::Start(Tag::Link { link_type, dest_url, .. }) => {
+                open.push((*link_type != LinkType::Email && !is_link(dest_url)).then_some(*link_type));
+                open[open.len() - 1].map(|_| range.start..range.start + 1)
+            }
+            Event::Start(Tag::Image { link_type, dest_url, .. }) => {
+                open.push((!is_image(dest_url)).then_some(*link_type));
+                open[open.len() - 1].map(|_| range.start..range.start + 2)
+            }
+            // The rest of it, from the `]` or the `>`
+            Event::End(TagEnd::Link | TagEnd::Image) => open.pop().flatten().map(|kind| {
+                let close = if kind == LinkType::Autolink { '>' } else { ']' };
+                md[read..range.end].find(close).map_or(read, |i| read + i)..range.end
+            }),
+            _ => None,
+        };
+        if let Some(typed) = undone {
+            *ev = Event::Text(md[typed.clone()].to_string().into());
+            *range = typed;
+        }
+        read = match ev {
+            Event::Start(Tag::Image { .. }) => range.start + 2,
+            Event::Start(_) => range.start,
+            _ => range.end,
+        };
+    }
+}
+
 /// What the composer's Markdown means, with each event's place in the source. Sending and the
 /// editor (`crate::markdown`) both read this, so what's shown while writing is what's sent.
 ///
@@ -300,24 +345,13 @@ fn html_as_text(events: &mut [Placed<'_>]) {
 /// And that nothing typed is lost: HTML, entities and link definitions are only text
 /// ([`literal_marks`]); the one tag is `<u>`, which Markdown has no mark for.
 pub fn compose_events(md: &str) -> Vec<Placed<'_>> {
-    use pulldown_cmark::{Event, LinkType, Tag};
-    // The `[` of links that aren't to be links; without one, another around it may show
-    let mut not_links = Vec::new();
-    loop {
-        let mut events = match masked(md, &not_links) {
-            None => read_events(md, md),
-            Some((hidden, stand_ins)) => read_events(md, &hidden).into_iter().map(|(ev, r)| (unmasked(ev, &stand_ins), r)).collect(),
-        };
-        let known = not_links.len();
-        not_links.extend(events.iter().filter_map(|(ev, r)| match ev {
-            Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }) if !is_link(dest_url) => Some(r.start),
-            _ => None,
-        }));
-        if not_links.len() == known {
-            html_as_text(&mut events);
-            return events;
-        }
-    }
+    let mut events = match masked(md) {
+        None => read_events(md, md),
+        Some((hidden, stand_ins)) => read_events(md, &hidden).into_iter().map(|(ev, r)| (unmasked(ev, &stand_ins), r)).collect(),
+    };
+    undo_links(md, &mut events);
+    html_as_text(&mut events);
+    events
 }
 
 /// The events of `parsed`, which is `md` but for characters hidden in it
@@ -576,6 +610,17 @@ mod tests {
                 assert_eq!(html, format!("<p>{}</p>", escape_html(md)), "{md}");
             }
         }
+        // Nor do autolinks and images, whatever is around them
+        for md in ["[t](<data:text/html,x>)", "<data:text/html,x>", "<javascript:alert(1)>", "![x](javascript:alert(1))", "![x](data:image/png;base64,AA)", "![](DATA:x)",
+            "![a *b*](file:///x)", "![x](y.png)", "`[a](http://(`](javascript:x) [b](javascript:y) <data:z>", "[a\\]](js:x)", "![![x](data:a)](data:b)", "[[x](js:a)](js:b)", "> [a](js:x) b"] {
+            let html = markdown_to_html(md);
+            assert!(!html.contains("href=") && !html.contains("<img"), "{md} {html}");
+            let shown = md.replace(['*', '`'], "").replace("\\]", "]");
+            assert_eq!(markdown_to_text(md), shown, "{md}");
+        }
+        assert_eq!(markdown_to_html("**a [b](js:x) c** d"), "<p><strong>a [b](js:x) c</strong> d</p>");
+        assert_eq!(markdown_to_html("[![a](data:x)](http://x.io)"), "<p><a href=\"http://x.io\">![a](data:x)</a></p>");
+        assert_eq!(markdown_to_html("![a](cid:b) ![c](https://x.io/d)"), "<p><img src=\"cid:b\" alt=\"a\" /> <img src=\"https://x.io/d\" alt=\"c\" /></p>");
         for md in ["[x](HTTPS://x.io)", "[x](mailto:a@x.io)", "[x](tel:+123)", "[x](<http://x.io/a b>)"] {
             assert!(markdown_to_html(md).contains("<a href="), "{md}");
         }
@@ -589,6 +634,60 @@ mod tests {
         // Addresses are still links
         assert_eq!(markdown_to_html("<https://x.io/?a=1&b;c> <a@x.io>"), "<p><a href=\"https://x.io/?a=1&amp;b;c\">https://x.io/?a=1&amp;b;c</a> <a href=\"mailto:a@x.io\">a@x.io</a></p>");
         assert_eq!(markdown_to_html("[a](http://x?a=1&amp;b=2) [b](http://[::1]:80/)"), "<p><a href=\"http://x?a=1&amp;b=2\">a</a> <a href=\"http://%5B::1%5D:80/\">b</a></p>");
+    }
+
+    /// Bad links in one another, and other things that could take long to read
+    #[test]
+    fn deep_nesting_takes_no_time() {
+        let start = std::time::Instant::now();
+        for (open, close) in [("[", "](js:x)"), ("![", "](data:x)"), ("[", "](cid:x)"), ("<data:", ">"), ("[<u>", "](js:x)"), ("[", "](http://x)"), ("`[a](http://(`[", "](js:x)"), ("[a](<http://x", ")"), ("[a](http://x", "")] {
+            let md = format!("{}w{}", open.repeat(5000), close.repeat(5000));
+            let html = markdown_to_html(&md);
+            assert!(!html.contains("\"js:") && !html.contains("\"data:") && !html.contains("\"cid:"));
+            if !open.contains(['`', '(']) && !close.contains("http") {
+                assert_eq!(markdown_to_text(&md), md, "nothing is lost");
+            }
+        }
+        // Reading it anew for each took minutes
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    }
+
+    /// Whatever is typed, only good addresses go out, and every word does
+    #[test]
+    fn no_bad_address_gets_out() {
+        let bits = [
+            "[", "![", "]", "](", ")", "(", "<", ">", "`", "``", "\\", "\n", "\n\n", "> ", "- ", "*", "_", " ", "&", "&#58;", "\"", "javascript:", "data:", "http://", "cid:", "mailto:", "<u>", "</u>", "w1", "w2", "w3", "é", "\u{1}",
+        ];
+        let mut n = 7u64;
+        for _ in 0..30_000 {
+            let mut md = String::new();
+            for _ in 0..14 {
+                n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                md.push_str(bits[(n >> 33) as usize % bits.len()]);
+            }
+            let mut all = String::new();
+            for (ev, range) in compose_events(&md) {
+                use pulldown_cmark::{CodeBlockKind, Event, Tag};
+                match &ev {
+                    Event::Text(t) | Event::Code(t) | Event::InlineHtml(t) | Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(t))) => all.push_str(t),
+                    Event::Start(Tag::Link { dest_url, title, .. } | Tag::Image { dest_url, title, .. }) => all.extend([dest_url, title].map(|s| s.to_string())),
+                    _ => {}
+                }
+                assert!(md.get(range).is_some(), "{md:?}");
+                match ev {
+                    pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { link_type, dest_url, .. }) if link_type != pulldown_cmark::LinkType::Email => assert!(is_link(&dest_url), "{md:?}"),
+                    pulldown_cmark::Event::Start(pulldown_cmark::Tag::Image { dest_url, .. }) => assert!(is_image(&dest_url), "{md:?}"),
+                    _ => {}
+                }
+            }
+            let html = markdown_to_html(&md);
+            for bad in ["href=\"javascript", "href=\"data", "src=\"javascript", "src=\"data"] {
+                assert!(!html.contains(bad), "{md:?} {html}");
+            }
+            for word in ["javascript:", "data:", "w1", "w2", "w3"] {
+                assert!(all.matches(word).count() >= md.matches(word).count(), "{md:?} {all:?}");
+            }
+        }
     }
 
     #[test]

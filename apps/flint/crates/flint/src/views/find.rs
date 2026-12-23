@@ -215,6 +215,7 @@ impl FlintApp {
             body.set_marks(None);
         }
         window.focus(&back, cx);
+        self.keep_writing(window, cx);
         cx.notify();
         true
     }

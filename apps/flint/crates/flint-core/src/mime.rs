@@ -53,7 +53,7 @@ impl OutgoingMail {
     pub fn recipients(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for m in self.to.iter().chain(&self.cc).chain(&self.bcc) {
-            let address = bare_address(&m.address);
+            let address = m.address.trim().to_string();
             if !out.iter().any(|a| a.eq_ignore_ascii_case(&address)) {
                 out.push(address);
             }
@@ -77,11 +77,6 @@ fn bare_id(id: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
-/// An address that stays between its brackets
-fn bare_address(address: &str) -> String {
-    address.trim().chars().filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '\u{2028}' | '\u{2029}')).collect()
-}
-
 /// Text that means itself between quotes in a header. Anything else goes in
 /// encoded words, also what only looks like one already.
 fn quotable(text: &str) -> bool {
@@ -103,8 +98,9 @@ fn encoded_words(text: &str, max: usize) -> Vec<String> {
 
 /// `"Ann Lee" <ann@x.com>`, as every reader of the header will see it
 fn mailbox(m: &Mailbox) -> Result<String> {
-    let address = bare_address(&m.address);
-    ensure!(is_plain_address(&address), "“{address}” isn't an email address");
+    // As the card shows it, or not at all: with anything taken out it could be someone else's
+    let address = m.address.trim();
+    ensure!(is_plain_address(address), "“{address}” isn't an email address");
     let name = one_line(m.name.as_deref().unwrap_or_default());
     let name = name.trim();
     Ok(if name.is_empty() {
@@ -310,9 +306,13 @@ mod tests {
         }
         // An address can't end early either: what is left is refused, not split
         let m = OutgoingMail { to: vec![Mailbox { name: None, address: "a@x.com>\r\nBcc: <evil@x.com".into() }], ..mail() };
-        assert_eq!(m.recipients(), ["a@x.comBcc: evil@x.com"]);
+        assert_eq!(m.recipients(), ["a@x.com>\r\nBcc: <evil@x.com"]);
         assert!(m.recipients()[0].parse::<lettre::Address>().is_err());
-        assert!(build_mime(&m).unwrap_err().to_string().contains("isn't an email address"));
+        // Nor is it mended into another address than the one on the card
+        for address in ["a@x.com>\r\nBcc: <evil@x.com", "a>bob@ok.com", "<bob@ok.com>", "=?utf-8?Q?a=2C_b?=victim@ok.com"] {
+            let m = OutgoingMail { to: vec![Mailbox { name: None, address: address.into() }], ..mail() };
+            assert!(build_mime(&m).unwrap_err().to_string().contains("isn't an email address"), "{address}");
+        }
     }
 
     /// A header's mailboxes by the letter of RFC 5322 (with RFC 2047 words in

@@ -265,6 +265,7 @@ impl FlintApp {
             if let Some(comp) = self.composer.as_mut() {
                 comp.from_menu = false;
             }
+            self.keep_writing(window, cx);
             cx.notify();
             return;
         }
