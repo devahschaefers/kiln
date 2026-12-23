@@ -277,9 +277,13 @@ pub fn parse_address_list(input: Option<&str>) -> Vec<Mailbox> {
 }
 
 /// An address that every reader of a header takes for exactly that one: no
-/// character in it means anything else there, unless its local part is quoted
+/// character in it means anything else there, unless its local part is quoted,
+/// and nothing (`=?`) that could start an encoded word, which some decode
 pub fn is_plain_address(address: &str) -> bool {
-    let word = |s: &str, also: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || also.contains(c) || (!c.is_ascii() && !c.is_whitespace() && !breaks_line(c)));
+    if address.contains("=?") {
+        return false;
+    }
+    let word = |s: &str, also: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || also.contains(c) || (!c.is_ascii() && !c.is_whitespace() && !c.is_control() && !breaks_line(c)));
     let Some((local, domain)) = address.rsplit_once('@') else { return false };
     let quoted = || {
         let inner: Vec<char> = local.strip_prefix('"')?.strip_suffix('"')?.chars().collect();
@@ -397,7 +401,8 @@ pub(crate) mod tests {
         for good in ["ann@x.com", "a.b+c@x-y.co.uk", "o'neil@x.com", r#""a b,<c>"@x.com"#, r#""a\"b"@x.com"#, "a@[127.0.0.1]", "zoë@exämple.com", "a..b@docomo.ne.jp"] {
             assert!(is_plain_address(good), "{good}");
         }
-        for bad in ["", "a", "@x.com", "a@", "a b@x.com", "a@x.com,b@y.com", "a,b@x.com", "a@x.com b@y.com", "a@b@x.com", "a(c)@x.com", r#""a"b"@x.com"#, r#""a\"@x.com"#, "a@x.com;", "a:b@x.com", "a@x\u{a0}.com", "a@x.com\r\n"] {
+        for bad in ["", "a", "@x.com", "a@", "a b@x.com", "a@x.com,b@y.com", "a,b@x.com", "a@x.com b@y.com", "a@b@x.com", "a(c)@x.com", r#""a"b"@x.com"#, r#""a\"@x.com"#, "a@x.com;", "a:b@x.com", "a@x\u{a0}.com", "a@x.com\r\n", "a>bob@x.com", "<a@x.com>", "a@x.com>",
+            "=?utf-8?Q?a=2C_b?=victim@ok.com", r#""=?utf-8?Q?a?="@x.com"#, "a=?b@x.com", "a@=?x.com"] {
             assert!(!is_plain_address(bad), "{bad}");
         }
     }
