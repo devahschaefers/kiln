@@ -444,7 +444,9 @@ impl FolioApp {
         }
         if v.error.is_some() && !v.opened {
             let path = v.path.clone();
-            return self.load(path, t0, None, cx);
+            // (What opened it before the version that failed, if anything did)
+            let password = self.doc.password.clone();
+            return self.load(path, t0, password, cx);
         }
         let changed = self.doc.markup.source.as_ref().is_some_and(|s| matches!(s.now(&v.path), Now::Replaced | Now::ChangedInPlace));
         if changed && v.opened && !self.has_edits(cx) && self.doc.markup.saving.is_none() {
@@ -598,7 +600,9 @@ impl FolioApp {
         if !v.opened {
             // Its first showing: the open is timed from here
             v.t0 = Instant::now();
-            self.engine.reopen(doc, &path, None, marks);
+            // (With the password being tried as the tab was left, if one was)
+            let password = self.doc.unlock.as_ref().and_then(|u| u.trying()).or_else(|| self.doc.password.clone());
+            self.engine.reopen(doc, &path, password, marks);
             return;
         }
         let password = self.doc.password.clone();

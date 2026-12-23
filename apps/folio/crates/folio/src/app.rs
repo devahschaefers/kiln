@@ -838,10 +838,16 @@ impl FolioApp {
             }
         }
         for tab in touched {
-            self.in_doc(tab, |this| this.events_done(cx));
+            self.in_doc(tab, |this| {
+                this.unlock_answered();
+                this.events_done(cx);
+            });
         }
         self.events_done(cx);
-        self.unlock_answered();
+        // (Only the front one's answer moves the keyboard)
+        if self.unlock_answered() {
+            self.later.focus = true;
+        }
         self.save_thumb(false);
         self.take_gave_up(cx);
         self.run_after(cx);

@@ -28,6 +28,10 @@ impl Unlock {
     pub fn busy(&self) -> bool {
         self.trying.is_some()
     }
+
+    pub fn trying(&self) -> Option<Password> {
+        self.trying.clone()
+    }
 }
 
 impl FolioApp {
@@ -84,10 +88,11 @@ impl FolioApp {
         cx.notify();
     }
 
-    /// The workers answered: the pages, or the field again
-    pub fn unlock_answered(&mut self) {
-        let Some(u) = self.doc.unlock.as_mut().filter(|u| u.trying.is_some()) else { return };
-        let Some(v) = self.doc.viewer.as_ref() else { return };
+    /// The workers answered: the pages, or the field again (in a tab that has been left since,
+    /// too: `in_doc`). Whether they had.
+    pub fn unlock_answered(&mut self) -> bool {
+        let Some(u) = self.doc.unlock.as_mut().filter(|u| u.trying.is_some()) else { return false };
+        let Some(v) = self.doc.viewer.as_ref() else { return false };
         if v.opened {
             self.doc.password = u.trying.take();
             self.doc.unlock = None;
@@ -98,9 +103,9 @@ impl FolioApp {
                 self.doc.unlock = None;
             }
         } else {
-            return;
+            return false;
         }
-        self.later.focus = true;
+        true
     }
 
     /// The question, in the pages' place

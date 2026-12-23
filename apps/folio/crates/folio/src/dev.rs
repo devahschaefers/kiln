@@ -25,7 +25,8 @@
 //!   them; `tabtime:<n>` go there and measure it (`kind: "switch"`: its first frame, pages blank
 //!   in it, all sharp); (`kind: "tabs"`: each one's name, edits, page, find, chat, and what it costs)
 //! - `password:<text>`      give a protected document that password, and wait for the answer (never
-//!   logged); `unlockstat` write whether it's asked for (`kind: "unlock"`)
+//!   logged); `passwordgo:<text>` doesn't wait; `unlockstat` write whether it's asked for
+//!   (`kind: "unlock"`)
 //! - `panel:thumbs|outline|bookmarks|none`  show a side panel, or none (`panel:thumbs!`: at
 //!   once, without sliding)
 //! - `slide:<panel>|none`   slide a panel in (or the open one out) and measure it
@@ -248,7 +249,7 @@ impl FolioApp {
             for step in steps {
                 let (name, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
                 // Never a password, nor a key, set (`aikey`) or typed (`xtype:sk-…`)
-                let secret = matches!(name, "aikey" | "password") || arg.starts_with("sk-");
+                let secret = matches!(name, "aikey" | "password" | "passwordgo") || arg.starts_with("sk-");
                 log::info!("dev step {}", if secret { format!("{name}:…") } else { step.clone() });
                 let ok = match name {
                     "open" => {
@@ -375,7 +376,7 @@ impl FolioApp {
                         this.dev.first_sharp = false;
                         this.open_paths(arg.split('|').map(PathBuf::from).collect(), Instant::now(), cx)
                     }),
-                    "password" => {
+                    "password" | "passwordgo" => {
                         let typed = this.update_in(cx, |this, window, cx| {
                             let input = this.doc.unlock.as_ref().map(|u| u.input.clone());
                             if let Some(i) = &input {
@@ -385,7 +386,8 @@ impl FolioApp {
                             input.is_some()
                         });
                         // Until it's opened, or refused
-                        for _ in 0..400 {
+                        let tries = if name == "password" { 400 } else { 0 };
+                        for _ in 0..tries {
                             cx.background_executor().timer(Duration::from_millis(10)).await;
                             if !this.update(cx, |this, _| this.doc.unlock.as_ref().is_some_and(|u| u.busy())).unwrap_or(false) {
                                 break;

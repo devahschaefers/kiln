@@ -1495,10 +1495,11 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
   prints as dots, so no log line can hold it. GPUI's text field and the message buffers keep
   their own copies, which aren't wiped.
 - **No picture of it in the recents**: a document that asked for a password never has its first
-  page saved for the start screen. (One picture saved while the file had no password stays until
-  it's forgotten.) Its name, place and bookmarks are remembered as any document's are, and so are
-  the Ask chats about it, which hold what was asked and answered. A file with only an owner's
-  password opens for everyone, so it's treated as any other.
+  page saved for the start screen. (A picture saved before the file had a password went when the
+  store saw that the file had changed: entries are known by their content.) Its name, place and
+  bookmarks are remembered as any document's are, and so are the Ask chats about it, which hold
+  what was asked and answered. A file with only an owner's password opens for everyone, so it's
+  treated as any other.
 - **Saving keeps the protection or refuses.** An update (pdfium's incremental save) keeps the
   file's own encryption, whichever password opened it. A damaged file has to be written whole,
   and keeps it too, except one with no `/ID`: pdfium would make one up and new keys from the one
