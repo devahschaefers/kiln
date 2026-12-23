@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn markers_show_only_under_the_caret() {
-        let md = "a **bold** and [site](x)";
+        let md = "a **bold** and [site](tel:1)";
         let away = show(md, 0, None);
         assert_eq!(away.text, "a bold and site");
         assert_eq!(away.runs, [(2, 0), (4, BOLD), (5, 0), (4, LINK)]);
@@ -177,7 +177,7 @@ mod tests {
         }
         assert_eq!(show(md, 0, Some(11)).text, "a bold and site");
         assert_eq!(show(md, 0, Some(12)).text, "a bold and site");
-        assert_eq!(show(md, 0, Some(md.len())).text, "a bold and [site](x)");
+        assert_eq!(show(md, 0, Some(md.len())).text, "a bold and [site](tel:1)");
         assert_eq!(show(md, 0, Some(3)).runs[1], (2, MARKER));
     }
 
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn every_drawn_place_maps_back_to_itself() {
-        let md = "**a** *b*`c` \t[d **e**](x) \\*f\\* ~~g~~**h**";
+        let md = "**a** *b*`c` \t[d **e**](tel:1) \\*f\\* ~~g~~**h**";
         for caret in std::iter::once(None).chain((0..=md.len()).map(Some)) {
             let s = show(md, 0, caret);
             for (i, _) in s.text.char_indices().chain([(s.text.len(), ' ')]) {

@@ -9,7 +9,7 @@
 //! the HTML did ([`spelled`]).
 
 use crate::util::blocks::{Block, Blocks, Holder};
-use crate::util::mailhtml::{compose_events, decode_entities};
+use crate::util::mailhtml::{compose_events, decode_entities, is_link};
 use pulldown_cmark::{Event, Tag, TagEnd};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -287,7 +287,7 @@ impl Writer {
             }
             "code" | "tt" => self.code = Some(self.code.take().unwrap_or_default()),
             "a" => {
-                let href = attribute(attributes, "href").filter(|h| !h.trim().is_empty());
+                let href = attribute(attributes, "href").filter(|h| is_link(h));
                 let href = href.filter(|_| self.links.iter().all(Option::is_none));
                 if href.is_some() {
                     self.line.push(Piece::LinkOpen);
@@ -837,6 +837,7 @@ mod tests {
             ("</p></li></ul>x</b><li>y", "x\ny"),
             // In a list, but in none of its items
             ("<ol start=3>one<li>two</li>more<blockquote>q</blockquote></ol>", "3. one\n4. two\n   more\n   > q"),
+            (r#"<a href="javascript:alert(1)">x</a> <a href="page.html">y</a>"#, "x y"),
             ("", ""),
             ("<div><br></div>", ""),
         ] {

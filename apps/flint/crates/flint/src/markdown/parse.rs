@@ -449,7 +449,7 @@ mod tests {
     fn nested_and_odd_inline() {
         assert_eq!(styled("***both***", BOLD), ["both"]);
         assert_eq!(styled("***both***", ITALIC), ["**both**"]);
-        assert_eq!(marks("[a **b**](x)"), ["[", "**", "**", "](x)"]);
+        assert_eq!(marks("[a **b**](tel:1)"), ["[", "**", "**", "](tel:1)"]);
         assert_eq!(marks("<https://x.io> `` a`b ``"), ["<", ">", "``", "``"]);
         assert_eq!(marks("2 * 3 * 4 and snake_case_name"), [""; 0]);
         assert_eq!(marks(r"\*not\*"), ["\\", "\\"]);
@@ -458,7 +458,7 @@ mod tests {
         assert!(styled("a <u>x", FAINT | UNDERLINE).is_empty());
         // Across lines, as it's sent
         assert_eq!(styled("**a\nb**", BOLD), ["a\nb"]);
-        assert_eq!(marks("[](x)"), ["[", "](x)"]);
+        assert_eq!(marks("[](tel:1)"), ["[", "](tel:1)"]);
     }
 
     #[test]

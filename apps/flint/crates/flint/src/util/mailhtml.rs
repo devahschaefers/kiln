@@ -131,9 +131,12 @@ fn md_options() -> pulldown_cmark::Options {
 ///   `](<…>)` keep theirs.
 /// - `&` of an entity: `&copy;` isn't ©
 /// - `:` of a reference's definition, `[1]: https://…`: the line would vanish
+///
+/// A `[text](address)` that [`leads_nowhere`] is found by reading it
+/// ([`compose_events`]), and its `[` hidden then.
 fn literal_marks(md: &str) -> Vec<usize> {
     static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^<(?:(?i:https?|ftp|mailto|tel):[^\s<>[:cntrl:]]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+)>").unwrap()
+        Regex::new(r"^<(?:(?i:https?|mailto|tel):[^\s<>[:cntrl:]]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+)>").unwrap()
     });
     static ENTITY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);").unwrap());
     static MARKERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>*+\-0-9.)]*$").unwrap());
@@ -163,11 +166,23 @@ fn literal_marks(md: &str) -> Vec<usize> {
             }
             b'&' if ENTITY.is_match(&md[i..]) => out.push(i),
             b':' if i > 0 && bytes[i - 1] == b']' => out.push(i),
-            b'(' if i > 0 && bytes[i - 1] == b']' => address_end = i + 1 + address_len(&md[i + 1..]),
+            b'(' if i > 0 && bytes[i - 1] == b']' && !leads_nowhere(&md[i + 1..], &["cid:", "data:"]) => address_end = i + 1 + address_len(&md[i + 1..]),
             _ => {}
         }
     }
     out
+}
+
+/// Not an address a link in mail may have: only the web, mail and phone
+/// numbers are, never `javascript:`, a file, or an address with no scheme
+fn leads_nowhere(address: &str, also: &[&str]) -> bool {
+    let address = address.trim_start().trim_start_matches('<');
+    !["http://", "https://", "mailto:", "tel:"].iter().chain(also).any(|s| address.get(..s.len()).is_some_and(|a| a.eq_ignore_ascii_case(s)))
+}
+
+/// `address` can be a link's
+pub fn is_link(address: &str) -> bool {
+    !leads_nowhere(address, &[])
 }
 
 /// How long the address at the start of `s`, after a link's `](`, is
@@ -187,10 +202,12 @@ fn address_len(s: &str) -> usize {
     end.unwrap_or(0)
 }
 
-/// `md` with each of [`literal_marks`] replaced by a character that means
-/// nothing, and what those stand for. None when there's nothing to replace.
-fn masked(md: &str) -> Option<(String, Vec<(char, char)>)> {
-    let marks = literal_marks(md);
+/// `md` with each of [`literal_marks`], and what's at `also`, replaced by a
+/// character that means nothing, and what those stand for. None when there's
+/// nothing to replace.
+fn masked(md: &str, also: &[usize]) -> Option<(String, Vec<(char, char)>)> {
+    let mut marks = literal_marks(md);
+    marks.extend(also);
     if marks.is_empty() {
         return None;
     }
@@ -283,12 +300,24 @@ fn html_as_text(events: &mut [Placed<'_>]) {
 /// And that nothing typed is lost: HTML, entities and link definitions are only text
 /// ([`literal_marks`]); the one tag is `<u>`, which Markdown has no mark for.
 pub fn compose_events(md: &str) -> Vec<Placed<'_>> {
-    let mut events = match masked(md) {
-        None => read_events(md, md),
-        Some((hidden, stand_ins)) => read_events(md, &hidden).into_iter().map(|(ev, r)| (unmasked(ev, &stand_ins), r)).collect(),
-    };
-    html_as_text(&mut events);
-    events
+    use pulldown_cmark::{Event, LinkType, Tag};
+    // The `[` of links that aren't to be links; without one, another around it may show
+    let mut not_links = Vec::new();
+    loop {
+        let mut events = match masked(md, &not_links) {
+            None => read_events(md, md),
+            Some((hidden, stand_ins)) => read_events(md, &hidden).into_iter().map(|(ev, r)| (unmasked(ev, &stand_ins), r)).collect(),
+        };
+        let known = not_links.len();
+        not_links.extend(events.iter().filter_map(|(ev, r)| match ev {
+            Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }) if !is_link(dest_url) => Some(r.start),
+            _ => None,
+        }));
+        if not_links.len() == known {
+            html_as_text(&mut events);
+            return events;
+        }
+    }
 }
 
 /// The events of `parsed`, which is `md` but for characters hidden in it
@@ -537,11 +566,24 @@ mod tests {
             let back = html_to_markdown(&html);
             assert_eq!((markdown_to_text(&back), markdown_to_html(&back)), (md.to_string(), html), "reopened as {back:?}");
         }
+        // Links that lead nowhere a link in mail should
+        for md in ["[x](javascript:alert(1))", "[x](JavaScript:alert)", "[x](<javascript:a b>)", "[a](file:///etc/passwd)", "[a](x.html)", "[a](#b)", "[a]()", "[x](data:text/html,<b>)",
+            "[x](vbscript:&copy;)", "[x [y](http://ok.io)](js:x)", "<ftp://x.io/a>", "[x](cid:a@b)", "[x](java\tscript:a)"] {
+            let html = markdown_to_html(md);
+            assert!(!html.to_lowercase().contains("href=\"") || html.contains("href=\"http://ok.io\""), "{html}");
+            if !md.contains("ok.io") {
+                assert_eq!(markdown_to_text(md), md);
+                assert_eq!(html, format!("<p>{}</p>", escape_html(md)), "{md}");
+            }
+        }
+        for md in ["[x](HTTPS://x.io)", "[x](mailto:a@x.io)", "[x](tel:+123)", "[x](<http://x.io/a b>)"] {
+            assert!(markdown_to_html(md).contains("<a href="), "{md}");
+        }
         // Next to what is Markdown
-        let md = "**<b>** *a<b* `c<d>` <u>e<f></u> [g<h>](<i j>) \\<k>\n\n    <l>\n\n```<m>\n<n>\n```";
+        let md = "**<b>** *a<b* `c<d>` <u>e<f></u> [g<h>](<http://i/j k>) \\<k>\n\n    <l>\n\n```<m>\n<n>\n```";
         assert_eq!(
             markdown_to_html(md),
-            "<p><strong>&lt;b&gt;</strong> <em>a&lt;b</em> <code>c&lt;d&gt;</code> <u>e&lt;f&gt;</u> <a href=\"i%20j\">g&lt;h&gt;</a> &lt;k&gt;</p>\n<pre><code>&lt;l&gt;\n</code></pre>\n<pre><code class=\"language-&lt;m&gt;\">&lt;n&gt;\n</code></pre>"
+            "<p><strong>&lt;b&gt;</strong> <em>a&lt;b</em> <code>c&lt;d&gt;</code> <u>e&lt;f&gt;</u> <a href=\"http://i/j%20k\">g&lt;h&gt;</a> &lt;k&gt;</p>\n<pre><code>&lt;l&gt;\n</code></pre>\n<pre><code class=\"language-&lt;m&gt;\">&lt;n&gt;\n</code></pre>"
         );
         assert_eq!(markdown_to_text(md), "<b> a<b c<d> e<f> g<h> <k>\n\n<l>\n\n<n>");
         // Addresses are still links
