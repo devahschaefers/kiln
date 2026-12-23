@@ -101,12 +101,18 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - ~~**High** — GPUI app: plain-text mail lost its layout. Single line breaks were shown as
   spaces, so lists, signatures and footers ran together; and mail with `\r\n` line ends
   (Gmail hands many over that way) lost its paragraphs too, since only `\n\n` counted as a
-  blank line.~~ Line breaks are shown as sent, as Gmail does.
-  `crates/flint/src/util/plaintext.rs`, branch `t3/fix-markify-playback`
-- **Low** — Plain mail sent as `format=flowed` (Thunderbird, Apple Mail) shows its soft
-  breaks as line breaks, at about 72 characters: the parsers don't keep the parameter, so
-  the view can't tell them from real ones. `crates/flint-core/src/google/gmail.rs`,
-  `imap/parse.rs`.
+  blank line.~~ `a25f8f5`: line breaks are shown as sent, as Gmail does.
+  `crates/flint/src/util/plaintext.rs`
+- ~~**Low** — Plain mail wrapped by the sender's program at about 72 characters (`format=flowed`
+  or not) shows those breaks as line breaks, so prose stops short of the window's width.~~
+  `8dc525b`: wrapped prose is rejoined. It goes by the text, not the `format=flowed` parameter
+  (the parsers don't keep it), and leaves a break it isn't sure of.
+  `crates/flint/src/util/plaintext.rs`; test mail in `crates/flint/tests/plain_mail/`.
+- ~~**Low** — GPUI app: copying several paragraphs of plain mail lost the blank lines between
+  them.~~ `8dc525b`: a body is one run of text. `crates/flint/src/views/thread.rs`.
+- ~~**Low** — HTML mail: an inline button came out up to 2 px off its height with some fonts
+  (Helvetica and Times on the Mac), and two `flint-html` tests failed there.~~ `8dc525b` (the other
+  test's limit left no room for the body margin). `crates/flint-html/src/boxes.rs`.
 - **Medium** — GPUI app: there is no find-in-message (⌘F) for any body, HTML or plain.
   `crates/flint/src/views/mailview.rs`, `crates/flint-html/src/select.rs` (the flows it
   builds already hold every visible line of text and where it is).

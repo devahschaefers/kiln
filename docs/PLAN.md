@@ -71,7 +71,7 @@ Each step: build agent (Opus) in a worktree under ~/Dev/.worktrees/Kiln/<step> �
 - Flint assets.rs:10-15 omits icons/check.svg (both auditors; verified).
 - Markify no menu bar/⌘Q; installed app loses panic output (no dup2); _tasks Vec grows forever (app.rs:276); ArtStore never evicts (art.rs); Artwork::prefetch permanent-fail; pathfinder.rs:193 non-atomic write; lyrics tmp name collision; Flint gmail 429 ignores Retry-After; Flint FLINT_SHOT lacks draw fix; Flint main script/app lacks target_dir guard; Markify zoom not persisted; Flint strip glyph doesn't brighten on hover; committed __pycache__ in Flint.
 
-- Flint flint-html: 2 tests fail on macOS (inline_buttons_get_their_padding_without_changing_the_line: 38 vs 40; quirks_mode_keeps_lines_of_nbsp_and_br: 96 vs 64), pass on Linux. Same at upstream 33de4a1; font-metric dependent (found by the lead on the Mac, 2026-12-06).
+- ~~Flint flint-html: 2 tests fail on macOS (inline_buttons_get_their_padding_without_changing_the_line: 38 vs 40; quirks_mode_keeps_lines_of_nbsp_and_br: 96 vs 64), pass on Linux. Same at upstream 33de4a1; font-metric dependent (found by the lead on the Mac, 2026-12-06).~~ Fixed in Kiln (`8dc525b`).
 
 ## lemonstuff facts
 - ~/.worktrees and ~/.cache are symlinks to /mnt/hdd (spinning) — contrary to the brief. Use ~/Dev/Kiln, ~/Dev/.worktrees/Kiln/<branch>, ~/.local/share/kiln-render for everything. Check `readlink -f`.
