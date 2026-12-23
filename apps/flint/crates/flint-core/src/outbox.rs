@@ -14,7 +14,7 @@
 
 use crate::db::{Db, LocalMessage, LocalPatch, OpPayload, OpRow};
 use crate::google::gmail::{GmailApi, GmailError};
-use crate::mime::{build_mime, OutgoingMail};
+use crate::mime::{build_mime, InlinePart, OutgoingMail};
 use crate::notify::Notifier;
 use crate::sync::gmail_status;
 use crate::types::{
@@ -502,17 +502,26 @@ impl Outbox {
 
     fn build_raw(&self, local: &LocalMessage) -> Result<Vec<u8>> {
         let account = self.db.get_account(&local.account_id)?.ok_or_else(|| GmailError::new(400, "Unknown account"))?;
+        let (inline, files): (Vec<_>, Vec<_>) = local.files.iter().cloned().partition(|f| f.content_id.is_some());
+        let shown = read_files(&inline)?.into_iter().zip(&inline).map(|((filename, mime_type, bytes), f)| InlinePart {
+            content_id: f.content_id.clone().unwrap_or_default(),
+            filename,
+            mime_type,
+            bytes,
+        });
         build_mime(&OutgoingMail {
             from: Mailbox { name: Some(account.name), address: account.email },
             to: local.to.clone(),
             cc: local.cc.clone(),
+            bcc: local.bcc.clone(),
             subject: local.subject.clone(),
             text: local.body_text.clone(),
             html: local.body_html.clone(),
             in_reply_to: local.in_reply_to.as_ref().map(MsgIdHeader::to_string),
             references: local.references.iter().map(MsgIdHeader::to_string).collect(),
             message_id: Some(local.message_id_hdr.to_string()),
-            attachments: read_files(&local.files)?,
+            inline: shown.collect(),
+            attachments: read_files(&files)?,
         })
     }
 

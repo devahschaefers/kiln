@@ -984,6 +984,7 @@ pub fn parse_gmail_message(res: &GmailMessage, body_state: BodyState) -> ParsedM
         from_addr: from.address,
         to: parse_address_list(header("to")),
         cc: parse_address_list(header("cc")),
+        bcc: parse_address_list(header("bcc")),
         reply_to,
         subject: header("subject").unwrap_or("").to_string(),
         date_ms,

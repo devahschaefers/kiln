@@ -72,6 +72,7 @@ pub fn rec(gmail_id: &str) -> ParsedMessage {
         from_addr: "sender@example.com".into(),
         to: vec![mbox(None, "me@example.com")],
         cc: vec![],
+        bcc: vec![],
         reply_to: None,
         subject: format!("Subject {gmail_id}"),
         date_ms: 1_700_000_000_000,

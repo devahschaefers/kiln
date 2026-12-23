@@ -54,7 +54,7 @@ pub fn describe(path: &Path) -> Option<OutgoingFile> {
         return None;
     }
     let filename = path.file_name()?.to_string_lossy().into_owned();
-    Some(OutgoingFile { mime_type: mime_for(&filename), filename, size: meta.len(), path: path.to_path_buf() })
+    Some(OutgoingFile { mime_type: mime_for(&filename), filename, size: meta.len(), path: path.to_path_buf(), content_id: None })
 }
 
 /// A file name safe to create (no separators, no leading dots, not empty)

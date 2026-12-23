@@ -464,3 +464,33 @@ fn a_file_that_cant_be_read_keeps_the_message() {
     assert!(err.contains("“gone.pdf”") && err.contains("saved without it"), "{err}");
     assert_eq!(t.db().get_local_message(&A.into(), &hdr).unwrap().unwrap().files.len(), 1);
 }
+
+/// What a forward takes along: every file and in-body image, fetched if need
+/// be, and all of them or an error
+#[test]
+fn a_messages_files_are_ready_to_go_out_again() {
+    let t = setup();
+    let engine = Engine::build_with_attachment_dir(t.store.clone(), t.dir.path().join("cache"));
+    let api = FakeGmail::new();
+    engine.sync_engine().apis.lock().unwrap().insert(A.into(), api.clone());
+    let sheet = Attachment { idx: 0, ..att("sheet.csv", "text/csv") };
+    let chart = Attachment { idx: 1, part_id: "2".into(), content_id: Some("chart@x".into()), inline: true, ..att("chart.png", "image/png") };
+    let with = |a: Vec<Attachment>, id: &str| ParsedMessage { attachments: Some(a), ..in_thread(id, id, 1) };
+    t.db().upsert_messages(&A.into(), &[with(vec![sheet, chart], "g1"), with(vec![], "g2")]).unwrap();
+    let id_of = |key: &str| engine.get_thread(&ThreadRef { account_id: A.into(), thread_key: key.into() }).unwrap()[0].id;
+
+    api.script(|s| s.get_attachment = reject(503, "backend error"));
+    assert!(engine.message_files(id_of("g1")).is_err(), "never quietly without a file");
+    api.script(|s| s.get_attachment = Some(Box::new(|_| Ok(b"bytes".to_vec()))));
+    let files = engine.message_files(id_of("g1")).unwrap();
+    let shown: Vec<_> = files.iter().map(|f| (f.filename.as_str(), f.size, f.content_id.as_deref())).collect();
+    assert_eq!(shown, [("sheet.csv", 5, None), ("chart.png", 5, Some("chart@x"))]);
+    assert!(files.iter().all(|f| std::fs::read(&f.path).unwrap() == b"bytes"));
+    assert!(engine.message_files(id_of("g2")).unwrap().is_empty());
+
+    // Forwarded, they are the new message's own; and it can be passed on in turn before it is sent
+    let hdr = engine.save_draft(LocalMessageInput { files, ..input(A) }).unwrap();
+    let draft = engine.store().message_by_hdr(&A.into(), &hdr).unwrap().unwrap();
+    let again = engine.message_files(draft.id).unwrap();
+    assert_eq!(again.iter().map(|f| f.content_id.as_deref()).collect::<Vec<_>>(), [None, Some("chart@x")]);
+}

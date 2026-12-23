@@ -308,6 +308,7 @@ pub fn to_parsed(info: &HeaderInfo, bodies: Option<Bodies>, env: &Envelope) -> P
         from_addr: from.address,
         to: info.to.clone(),
         cc: info.cc.clone(),
+        bcc: info.bcc.clone(),
         reply_to: info.reply_to.clone(),
         subject: info.subject.clone(),
         date_ms: env.internal_date.or(info.date_ms).unwrap_or(0),

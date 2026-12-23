@@ -105,6 +105,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
     let run = &uuid::Uuid::new_v4().to_string()[..8];
     let me = format!("me-{run}@example.com");
     let friend = format!("friend-{run}@example.com");
+    let hidden = format!("hidden-{run}@example.com");
     let my_cfg = config(&me, &srv, true);
     let friend_cfg = config(&friend, &srv, false);
     let t = fresh();
@@ -261,6 +262,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
         message_id_hdr: hdr,
         to: vec![mb(&friend)],
         cc: vec![],
+        bcc: vec![],
         subject: "Draft".into(),
         text: text.into(),
         html: None,
@@ -291,6 +293,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
         message_id_hdr: hdr,
         to: vec![mb(&friend)],
         cc: vec![],
+        bcc: vec![mb(&hidden)],
         subject: "Re: Plans".into(),
         text: "Friday works.".into(),
         html: Some("<p>Friday works.</p>".into()),
@@ -318,6 +321,16 @@ fn imap_live_add_backfill_act_send_and_delta() {
     let mut friend_probe = rt().block_on(conn::connect(&friend_cfg, &friend, PASSWORD)).unwrap();
     let friend_state = rt().block_on(server_state(&mut friend_probe));
     assert_eq!(ids_in_state(&friend_state, "INBOX"), vec![sent_hdr.to_string()]);
+    // The blind copy arrived, and only the user's own message says so
+    assert_eq!(sent.bcc, vec![mb(&hidden)]);
+    let mut hidden_probe = rt().block_on(conn::connect(&config(&hidden, &srv, false), &hidden, PASSWORD)).unwrap();
+    assert_eq!(ids_in_state(&rt().block_on(server_state(&mut hidden_probe)), "INBOX"), vec![sent_hdr.to_string()]);
+    let received = rt().block_on(async {
+        friend_probe.select("INBOX").await.unwrap();
+        friend_probe.uid_fetch("1:*", "(UID BODY.PEEK[HEADER])").await.unwrap()
+    });
+    let header = String::from_utf8_lossy(received[0].header().unwrap_or_default()).into_owned();
+    assert!(header.contains("Subject") && !header.to_lowercase().contains("bcc") && !header.contains(&hidden), "{header}");
 
     // ---- changes made elsewhere arrive with the next delta ----
     deliver(raw_mail(

@@ -452,7 +452,9 @@ impl Db {
             let mut stmt = c.prepare_cached(&format!(
                 "WITH own AS (SELECT LOWER(email) AS e FROM accounts),
                  out_msgs AS (
-                   SELECT to_json, cc_json, date FROM messages
+                   SELECT to_json, cc_json, date,
+                          (SELECT bcc_json FROM message_bcc b WHERE b.message_id = messages.id) AS bcc_json
+                     FROM messages
                     WHERE LOWER(from_addr) IN (SELECT e FROM own)
                       AND folder != 'drafts' AND state != 'draft'
                  ),
@@ -466,6 +468,10 @@ impl Db {
                    UNION ALL
                    SELECT LOWER(json_extract(j.value, '$.address')), COALESCE(json_extract(j.value, '$.name'), ''), m.date, 1
                      FROM out_msgs m, json_each(m.cc_json) j
+                   UNION ALL
+                   SELECT LOWER(json_extract(j.value, '$.address')), COALESCE(json_extract(j.value, '$.name'), ''), m.date, 1
+                     FROM out_msgs m, json_each(m.bcc_json) j
+                    WHERE m.bcc_json IS NOT NULL
                  )
                  SELECT address, name, SUM(sent), SUM(1 - sent), MAX(date)
                    FROM ev

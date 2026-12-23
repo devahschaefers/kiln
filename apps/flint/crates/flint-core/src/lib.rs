@@ -319,6 +319,42 @@ impl Engine {
         self.inner.store.db.outgoing_files(id)
     }
 
+    /// A message's files and in-body images, ready to go out with another
+    /// one (a forward, or a draft made elsewhere): downloaded now if they
+    /// aren't on disk yet. All of them or an error: a forward never quietly
+    /// loses a file.
+    pub fn message_files(&self, id: MessageId) -> Result<Vec<OutgoingFile>> {
+        let m = self.inner.store.message(id)?.ok_or_else(|| anyhow::anyhow!("This message is no longer here"))?;
+        // Not sent yet: Flint's own copies
+        let gmail_id = match (&m.gmail_id, m.state) {
+            (Some(g), MessageState::Synced | MessageState::Sent) => g.clone(),
+            (Some(g), _) if self.outgoing_files(id)?.is_none() => g.clone(),
+            _ => return Ok(self.outgoing_files(id)?.unwrap_or_default()),
+        };
+        let mut parts = m.attachments;
+        // Not recorded yet (mail synced before attachments were, or sent just now)
+        if !m.attachments_known || m.state == MessageState::Sent {
+            let sync = self.inner.sync.clone();
+            let (a, ids) = (m.account_id.clone(), [gmail_id.to_string()]);
+            self.block_on(async move { sync.fetch_attachment_meta(&a, &ids).await })?;
+            parts = self.inner.store.db.message_attachments(&m.account_id, &gmail_id)?;
+        }
+        parts
+            .iter()
+            .map(|att| {
+                let path = self.download_attachment(&m.account_id, &gmail_id, att)?;
+                let size = std::fs::metadata(&path).map(|f| f.len()).unwrap_or(att.size);
+                Ok(OutgoingFile {
+                    filename: att.display_name(),
+                    mime_type: att.mime_type.clone(),
+                    size,
+                    path,
+                    content_id: att.content_id.clone().filter(|_| att.inline),
+                })
+            })
+            .collect()
+    }
+
     /// Delete copies of attached files no message refers to any more
     pub fn sweep_outgoing(&self) {
         match self.inner.store.db.outgoing_paths() {

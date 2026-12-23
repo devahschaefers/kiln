@@ -245,6 +245,41 @@ fn adopts_a_local_row_by_message_id_instead_of_twinning() {
     assert_eq!(local.state, MessageState::Synced);
 }
 
+/// A draft written elsewhere brings its Bcc; one edited here isn't undone by
+/// the copy Gmail still holds
+#[test]
+fn bcc_comes_with_synced_drafts_and_local_edits_stand() {
+    let t = with_account();
+    let db = t.db();
+    let who = |a: &str| vec![Mailbox { name: Some("B".into()), address: a.into() }];
+    let copy = |id: &str, hdr: &str, bcc: &str| ParsedMessage { message_id_hdr: Some(hdr.into()), folder: Folder::Drafts, bcc: who(bcc), ..rec(id) };
+    db.upsert_messages(&"a".into(), &[copy("G1", "<web@x>", "one@x.com")]).unwrap();
+    let bcc_of = |hdr: &str| wire(db, "a", hdr).unwrap().bcc;
+    assert_eq!(bcc_of("<web@x>"), who("one@x.com"));
+
+    let edit = LocalMessageInput { message_id_hdr: Some("<web@x>".into()), bcc: vec![], ..local_input() };
+    db.put_local_message(&edit, &"<web@x>".into(), &me(), MessageState::Draft, Folder::Drafts, None).unwrap();
+    assert!(bcc_of("<web@x>").is_empty());
+    db.upsert_messages(&"a".into(), &[copy("G1", "<web@x>", "one@x.com")]).unwrap();
+    db.upsert_messages(&"a".into(), &[copy("G2", "<web@x>", "one@x.com")]).unwrap();
+    assert!(bcc_of("<web@x>").is_empty(), "an older copy doesn't bring them back");
+}
+
+/// `outgoing_files.content_id` came after the table: a store made before it
+/// gets the column, and keeps its files
+#[test]
+fn an_older_store_learns_about_inline_images() {
+    let mut t = with_account();
+    let f = OutgoingFile { filename: "a.txt".into(), mime_type: "text/plain".into(), size: 1, path: "/tmp/a.txt".into(), content_id: None };
+    let input = LocalMessageInput { files: vec![f.clone()], ..local_input() };
+    t.db().put_local_message(&input, &H.into(), &me(), MessageState::Draft, Folder::Drafts, None).unwrap();
+    let raw = Connection::open(t.path()).unwrap();
+    raw.execute_batch("ALTER TABLE outgoing_files DROP COLUMN content_id; DROP TABLE message_bcc;").unwrap();
+    drop(raw);
+    t.reopen();
+    assert_eq!(t.db().get_local_message(&"a".into(), &H.into()).unwrap().unwrap().files, vec![f]);
+}
+
 #[test]
 fn keeps_a_queued_row_queued_when_gmail_only_holds_a_draft() {
     let t = with_account();

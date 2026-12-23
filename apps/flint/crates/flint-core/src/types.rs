@@ -271,6 +271,8 @@ pub struct WireMessage {
     pub from: Mailbox,
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
+    /// Blind copies: only on the user's own drafts and sent mail
+    pub bcc: Vec<Mailbox>,
     pub reply_to: Option<Mailbox>,
     pub subject: String,
     pub date_ms: i64,
@@ -592,6 +594,9 @@ pub struct OutgoingFile {
     /// Where its bytes are: the user's own file until the message is first
     /// saved, Flint's copy after that (see [`crate::outgoing`])
     pub path: std::path::PathBuf,
+    /// Set for an image the HTML shows in place (`cid:`), as in forwarded
+    /// mail; None for a file
+    pub content_id: Option<String>,
 }
 
 /// A locally-authored message: what the UI hands the engine for drafts and sends
@@ -602,6 +607,8 @@ pub struct LocalMessageInput {
     pub message_id_hdr: Option<MsgIdHeader>,
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
+    /// Blind copies: they get the message, the others never see them
+    pub bcc: Vec<Mailbox>,
     pub subject: String,
     /// text/plain part
     pub text: String,
@@ -689,7 +696,7 @@ mod size_tests {
     #[test]
     fn hot_types_stay_small() {
         assert!(size_of::<WireThread>() <= 208, "WireThread {}", size_of::<WireThread>());
-        assert!(size_of::<WireMessage>() <= 440, "WireMessage {}", size_of::<WireMessage>());
+        assert!(size_of::<WireMessage>() <= 464, "WireMessage {}", size_of::<WireMessage>());
         assert!(size_of::<ThreadRef>() <= 32, "ThreadRef {}", size_of::<ThreadRef>());
         assert!(size_of::<ThreadLatest>() <= 80, "ThreadLatest {}", size_of::<ThreadLatest>());
         assert!(size_of::<ThreadCursor>() <= 40, "ThreadCursor {}", size_of::<ThreadCursor>());
