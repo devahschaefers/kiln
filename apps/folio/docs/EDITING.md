@@ -132,15 +132,19 @@ other apps aren't touched: they render as before and M1 doesn't edit them.
    permissions don't allow annotations (bit 6), or `FPDF_GetSecurityHandlerRevision` says a
    handler pdfium can't write;
 2. on each touched page removes the file's Folio annotations and creates the stamps;
-3. writes with `FPDF_SaveAsCopy`: **incremental** when the cross-reference table is valid
+3. writes with `FPDF_SaveAsCopy` (to memory): **incremental** when the cross-reference table is valid
    (`FPDF_DocumentHasValidCrossReferenceTable`): the original bytes stay as they are and a save
    of huge.pdf takes ~30 ms; a full rewrite took 5 s and doubled it to 58 MB. A damaged file
    (pdfium repaired it to open it) is written whole, so the result isn't an update of a broken
-   file;
+   file; a signed one never is, whatever is wrong with it (a signature holds only for the very
+   bytes it was made for);
 4. makes a correct PDF of that (`finish.rs`; DECISIONS, "What pdfium writes is put right"): of an
-   update only Folio's own objects are kept, under a cross-reference section of Folio's making;
-   metadata is always the original's own bytes. If the original can't take an update (its last
-   cross-reference is malformed, say), it goes back to 1 and writes the whole file;
+   update only Folio's own objects are kept, under a cross-reference section of Folio's making
+   that leads on to the original's; metadata is always the original's own bytes. If other readers
+   would stumble over the original's cross-reference, the new section lists the whole file
+   instead and leads nowhere. Should what comes of it not pass 5, it tries again keeping
+   everything pdfium wrote, then with the whole file (`How`); a signed file is refused before
+   that (`SaveError::Signed`). A panic in here is one more try that failed;
 5. fsyncs, closes, then checks what it wrote: first its structure, strictly and without pdfium
    (every section and object well formed and where it's said to be, nothing legible that should
    be encrypted), then opened again: same page count, and each touched page holds exactly the

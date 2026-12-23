@@ -1513,22 +1513,43 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
   file with a cross-reference stream gets one with no `/Type` and no `endobj`, which qpdf calls
   damaged and Ghostscript can't open; an object whose number has been used before gets the wrong
   generation. And it writes again whatever it happened to read. So:
+  - **A save never does worse by a file than pdfium's own update did**, and a fault the file
+    already has is healed or left, never a reason to refuse (`tests/no_worse.rs` holds what the
+    old save did with each kind).
   - An update holds only Folio's work: the new objects, the touched pages, and the annotation
     lists they point at. Everything else, metadata and signatures included, stays in force where
     it lies in the original's bytes. Folio writes the cross-reference itself, a table or a stream
     as the original has.
-  - A file written whole gets its metadata's original bytes back, still encrypted, and its
-    `/Info` (title, author), which pdfium drops from a file it had to repair. That needs no
-    cryptography of Folio's own: the key and the object's number haven't changed.
-  - A file that can't take a correct update is written whole instead: its cross-reference is
-    malformed, or its metadata lies open though the file says it's encrypted. Folio's own earlier
-    saves did both, so the next save heals them. (Written whole, a signed document's signatures
-    no longer hold, as with a damaged one.)
+  - Where the original's cross-reference is one other readers stumble over (a stream with no
+    `/Type` or `endobj`, as Folio's own saves used to leave; no `/Size`; hostile sizes), the
+    update lists the whole file itself and leads to no older section. Every byte stays, and
+    nobody reads the faulty part again.
+  - Metadata that lies open though the file says it's encrypted (Folio's saves did that too): if
+    the file still holds the encrypted copy from before, that one counts again; else it's left
+    as it is. The open copy stays in the older bytes either way.
+  - **Only a file pdfium had to repair is written whole**, or one with an object that can't be
+    updated in place (RC4 or AES-128, its number used before, with text in it: pdfium encrypts for
+    the wrong generation). It gets its metadata's original bytes back, still encrypted, and its
+    `/Info` (title, author) with whatever that points at, which pdfium drops. That needs no
+    cryptography of Folio's own: the key and the object's number and generation haven't changed.
+  - **A signed file is never written whole.** A signature holds only for the very bytes it was
+    made for, so everything in the file stays, what comes before its header too; if pdfium could
+    make nothing of its cross-reference, the file is read through and listed anew in the update.
+    Signed means `/ByteRange` anywhere in the bytes, or a signature field. If nothing right can be
+    added, the save is refused and says why.
+  - The original can say anything, so nothing is sized by what it says: rows, object numbers
+    (pdfium's limit, 4 M), what a stream unpacks to, how deep and how many values. A place past
+    the end of the file is nothing.
+  - pdfium's own copy, with its open metadata, stays in memory (only an unprotected damaged file
+    of over 256 MB goes by way of the disk).
   - The check before a save counts reads the bytes by their structure, not through pdfium
     (`finish::check`). pdfium's raw output fails it (`tests/save_raw.rs`).
-  - Refused, the original untouched: a damaged protected file with no `/ID` (above), one whose
-    encrypted metadata can't be found again, or one with a stream encrypted in its own way
-    (`/Crypt`).
+  - Refused, the original untouched: a signed file as above; a damaged protected file with no
+    `/ID` (above); and whatever fails the check every way it's tried, as a file whose `/Size` hides
+    an annotation did before.
+  - Known: of a damaged file whose objects have no `endobj`, pdfium loses some, and so the file
+    it writes whole does. Metadata of a damaged protected file that can't be made out is left out
+    rather than left open.
 - **Two tabs are never one file**: opening the file a tab is being saved as goes to that tab, and
   a Save As asks again just before it replaces anything.
 - **Ask sends nearby pages' text, not the file**: OpenAI couldn't open it, and the password isn't
