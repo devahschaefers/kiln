@@ -135,6 +135,10 @@ fn an_open_dialog_closes_and_esc_stays_signed_in() {
     s.run.act(|app, window, cx| app.ask_sign_out(window, cx));
     // ↩ still held from ⌘K doesn't answer
     s.run.hold("enter");
+    s.run.tap(gpui::Modifiers::shift());
+    s.run.press("enter", false);
+    s.run.leave_for(Duration::from_secs(5));
+    s.run.press("enter", false);
     assert!(s.run.act(|app, _, _| app.playlist_dialog.is_none() && app.sign_out == Some(SignOutStep::Asking)));
     // The app's own keys are off behind it
     s.run.cx.simulate_keystrokes("cmd-n q escape");

@@ -395,9 +395,9 @@ fn writable(path: &str) -> bool {
 
 impl Spclient {
     /// Send one library write (see the module docs); Spotify's answer.
-    /// Idempotent writes get spclient's usual retries; the others go once,
-    /// and a lost answer is an error (the change may or may not have
-    /// landed).
+    /// Idempotent writes get spclient's usual retries; the others go once.
+    /// A change to a playlist that may have landed is never sent again: it's
+    /// [`crate::deadline::NoAnswer`].
     pub fn library_write(&self, req: &WriteRequest) -> Result<Vec<u8>> {
         if !writable(&req.path) {
             return Err(anyhow!("library_write writes Liked Songs and playlists only"));
@@ -411,7 +411,7 @@ impl Spclient {
         // The user's name isn't for the log
         let shown = if req.path.starts_with("/playlist/v2/user/") { "/playlist/v2/user/…/rootlist/changes" } else { req.path.as_str() };
         if req.idempotent {
-            let res = self.post_with_retries(&req.path, headers, req.body.clone());
+            let res = self.post_with_retries(&req.path, headers, req.body.clone(), req.path == "/collection/v2/write");
             match &res {
                 Ok(_) => log::info!("[write] POST {shown}: ok"),
                 Err(e) => log::warn!("[write] POST {shown}: {e:#}"),

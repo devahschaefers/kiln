@@ -22,12 +22,14 @@ fixture; nothing was sent to the owner's account.
   the revision read just before it. A refused one is put back with the reason in a toast; if later
   edits sat on top of it, the playlist is read again. The local mirror takes each edit after Spotify
   does. No schema change.
-- **When Spotify doesn't answer.** A change gets 20 s. After that it's put back with an error and never
+- **When Spotify doesn't answer.** A change gets 20 s. After that, or when the connection goes once it's
+  sent, or on a server error (5xx), it's put back with an error and never
   sent again, as it may have landed; the playlist and the library are read again, and the next change
   goes out. Quitting sends a move still settling and gives the queue up to 5 s. A playlist that was
-  made but couldn't be added to the library is added on the next try, not made twice.
+  made but couldn't be added to the library is added on the next try, not made twice (if it can't take the new name, it's let go).
 - **Keys.** A held ↩ never answers a playlist dialog, not even one held since before it opened. Esc
-  during a drag gives the drag up and does nothing else.
+  during a drag gives the drag up and does nothing else. A modifier tapped during the hold, or another window
+  coming to the front, doesn't change that.
 
 ## Requests, and what is inferred
 Listed with their sources in `crates/markify-core/src/api/writes.rs`. From captures of the web
@@ -36,15 +38,16 @@ cover's three steps. Inferred: `MOV` by index inside a playlist. No capture says
 `to_index` counts in, so only upward moves are sent, which mean the same either way.
 
 ## Checked
-- Tests, on the joined branch (ce5cd49): 612 passed, 0 failed, 3 ignored; with
-  `--features markify/screenshots`, which adds the whole-app tests: 634 passed, 0 failed, 3 ignored.
+- Tests, on the joined branch, after the second round: 614 passed, 0 failed, 3 ignored; with
+  `--features markify/screenshots`, which adds the whole-app tests: 636 passed, 0 failed, 3 ignored.
 - Clippy (`--workspace --all-targets`, with and without that feature): no errors, one warning, an
   unused method `route` (`app.rs`), which 46e2b7f has too.
 - With a real pointer on a display of its own: one song and three moved, a drop on a playlist, on a
   followed one (refused), in a shut folder and at the end of a long sidebar, the page scrolling
   under a drag, and a refused move put back.
 - With real keys and pointer, at ce5cd49's code: ↩ held 0.7 to 4 s from ⌘K and 1.5 s from the "…" menu
-  deletes nothing, and a fresh press does; closing the window right after ⌥↓ sends the move, with three
+  deletes nothing, and a fresh press does; nor with ⇧, ⌃, ⌥ or ⌘ tapped during it, or the focus lost
+  and back (the build before deleted in each case); closing the window right after ⌥↓ sends the move, with three
   changes queued all three land, and with one that hangs the app is gone after 5 s; a change without an
   answer is put back after about 20 s with an error that stays up while the next one lands; esc during a
   drag, tapped or held, adds nothing and stays on the page. (X11 only: macOS repeats keys its own way,

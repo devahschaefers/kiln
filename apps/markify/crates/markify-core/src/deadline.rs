@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 thread_local!(static UNTIL: Cell<Option<Instant>> = const { Cell::new(None) });
 
-/// Spotify didn't answer in time: whether it did what was asked isn't known
+/// Spotify didn't answer, or not in time: whether it did what was asked
+/// isn't known
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoAnswer;
 
