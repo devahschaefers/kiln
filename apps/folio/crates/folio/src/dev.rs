@@ -118,7 +118,8 @@
 //!   `signmenu` the picker; `sigpick:<i>` arm the ith saved one; `place:<page>:<fx>:<fy>` put the
 //!   armed one there
 //! - Saving: `save` (⌘S), `saveas:<file>` (Save As…'s answer), `savewait[:<s>]` wait for it;
-//!   `savestop`, `savego`, `savekill` hang the worker that's saving, let it go on, or kill it;
+//!   `savestop`, `savego`, `savekill` hang the workers that save, let them go on, or kill them;
+//!   `waitfor:<file>` wait until a script has made that file (30 s at most);
 //!   `close` and `quitask` ask about unsaved edits as ⌘W and ⌘Q do; `quitsys` is the system
 //!   asking Folio to quit (macOS's Dock Quit, a logout); `answer:save|dontsave|cancel|anyway|
 //!   saveas|replace` the question's buttons; `edits` write Markup's state (`kind: "edits"`)
@@ -345,6 +346,13 @@ impl FolioApp {
                             unsafe { libc::kill(pid as libc::pid_t, sig) };
                         }
                     }),
+                    "waitfor" => {
+                        let start = Instant::now();
+                        while start.elapsed() < Duration::from_secs(30) && !std::path::Path::new(arg).exists() {
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        Ok(())
+                    }
                     "savestop" | "savego" | "savekill" => this.update(cx, |this, _| {
                         let signal = match name {
                             "savestop" => libc::SIGSTOP,

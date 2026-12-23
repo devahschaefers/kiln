@@ -373,13 +373,23 @@ impl FolioApp {
         let failed = match src {
             Err(e) => format!("Folio couldn't read \u{201c}{doc_name}\u{201d} again to save it ({e}). Nothing was changed."),
             Ok(src) => match self.engine.save(src, temp, self.doc.password.clone(), pages) {
-                Some((id, limit)) => {
+                Some(id) => {
                     if let Some(s) = self.doc.markup.saving.as_mut() {
                         s.id = Some(id);
                     }
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(limit).await;
-                        this.update(cx, |this, _| this.engine.stop_save(id)).ok();
+                    cx.spawn(async move |this, cx| loop {
+                        cx.background_executor().timer(SLOW).await;
+                        let on = this.update(cx, |this, cx| {
+                            let on = this.engine.save_tick(id);
+                            if this.saves_answered(cx) {
+                                this.run_after(cx);
+                                cx.notify();
+                            }
+                            on
+                        });
+                        if !matches!(on, Ok(true)) {
+                            return;
+                        }
                     })
                     .detach();
                     cx.notify();
@@ -410,6 +420,18 @@ impl FolioApp {
             return self.next_save(cx);
         }
         self.save_to_now(to, then, cx);
+    }
+
+    /// Take the answers to the saves that are over, each to its tab; whether there were any
+    pub fn saves_answered(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut any = false;
+        while let Some((id, result)) = self.engine.answer() {
+            any = true;
+            if let Some(tab) = self.tab_where(|d| d.markup.saving.as_ref().is_some_and(|s| s.id == Some(id))) {
+                self.in_doc(tab, |this| this.on_saved(id, result, cx));
+            }
+        }
+        any
     }
 
     /// A worker finished writing

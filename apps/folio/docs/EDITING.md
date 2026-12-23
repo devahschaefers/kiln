@@ -128,8 +128,8 @@ other apps aren't touched: they render as before and M1 doesn't edit them.
 
 ## 5. Saving
 
-`ToWorker::Save { id, src, out, password, pages }` goes to a worker process started for that save
-(the render workers never save), which:
+`ToWorker::Save { id, src, out, password, pages }` goes to a worker process kept for saves (`saver.rs`;
+a render worker only if there can be none), which:
 1. opens `src` afresh (not its rendering copy), refuses if the document is encrypted and its
    permissions don't allow annotations (bit 6), or `FPDF_GetSecurityHandlerRevision` says a
    handler pdfium can't write;

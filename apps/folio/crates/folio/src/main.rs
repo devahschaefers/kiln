@@ -36,6 +36,7 @@ mod theme;
 mod view;
 mod place;
 mod quit;
+mod saver;
 mod saving;
 mod sign;
 mod unlock;

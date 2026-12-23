@@ -796,6 +796,19 @@ impl FolioApp {
         }
         app.open_behind(more, cx);
         app.dev_start(window, cx);
+        // What saves is started once the first page is there (or there is none to wait for)
+        cx.spawn(async move |this, cx| {
+            for _ in 0..100 {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                match this.update(cx, |this, _| this.doc.viewer.as_ref().is_none_or(|v| v.times.first_sharp_ms.is_some() || v.error.is_some())) {
+                    Ok(false) => {}
+                    Ok(true) => break,
+                    Err(_) => return,
+                }
+            }
+            this.update(cx, |this, _| this.engine.have_saver()).ok();
+        })
+        .detach();
         app
     }
 
@@ -805,11 +818,9 @@ impl FolioApp {
         for ev in batch {
             let doc = self.engine.on_event(&ev);
             match ev {
-                Event::Saved { id, result, .. } => {
-                    if let Some(tab) = self.tab_where(|d| d.markup.saving.as_ref().is_some_and(|s| s.id == Some(id))) {
-                        self.in_doc(tab, |this| this.on_saved(id, result, cx));
-                    }
-                }
+                // (Savers': see saves_answered)
+                Event::Saved { .. } => {}
+                Event::Died { worker, .. } if worker >= crate::saver::SAVERS => {}
                 Event::Died { worker, life } => {
                     let tabs: Vec<u64> = self.docs().map(|d| d.id).collect();
                     for tab in tabs {
@@ -837,6 +848,7 @@ impl FolioApp {
                 }
             }
         }
+        self.saves_answered(cx);
         for tab in touched {
             self.in_doc(tab, |this| {
                 this.unlock_answered();

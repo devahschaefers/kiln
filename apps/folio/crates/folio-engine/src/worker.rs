@@ -209,7 +209,8 @@ impl Worker {
                     }
                     ToWorker::Save { id, src, out, password, pages } => {
                         let result = self.backend.save(&src, &out, password.as_ref(), &pages);
-                        self.send(&FromWorker::Saved { id, result })?
+                        self.send(&FromWorker::Saved { id, result })?;
+                        give_back();
                     }
                     _ => {}
                 }
@@ -424,6 +425,26 @@ impl Worker {
 }
 
 
+
+/// Hand memory that's free again back to the system: what a save took (up to the file's size)
+/// stays with this process otherwise, and it may be kept for hours before the next
+fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: a call into the allocator, which takes its own locks
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: as above; no zone means all of them, and a goal of 0 as much as there is
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+}
 
 /// Open `path` even if it isn't UTF-8 (pdfium takes a C string through pdfium-render's `&str`):
 /// such a file is opened here and pdfium reads it through its descriptor's path

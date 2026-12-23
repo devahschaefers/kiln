@@ -1568,18 +1568,31 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
   - Known: of a damaged file whose objects have no `endobj`, pdfium loses some, and so the file
     it writes whole does. Metadata of a damaged protected file that can't be made out is left out
     rather than left open.
-- **A save has a worker process of its own**, started for it and gone after it (`Engine::save`).
-  It used to go to one of the render workers, which the viewer went on sending pages: turning
+- **Saves have a worker process of their own** (`saver.rs`), which nothing of the viewer's reaches.
+  They used to go to one of the render workers, which the viewer went on sending pages: turning
   pages cancelled those, a worker busy saving couldn't answer in 1.5 s, and the watchdog killed
-  it as stuck, and the save with it. Now nothing of the viewer's (pages, text, thumbnails, find,
-  the watchdog, the 25 s a render may take) has to do with it, and with one render worker the
-  viewer goes on too. If it dies, the save is said to have failed and the file is as it was; if it
-  hangs, it's stopped after 2 minutes and a second for each MB of the file (`save_limit`).
+  it as stuck, and the save with it.
+  - It's started once the first page is there (launch to first page is as it was: 285 ms and 290
+    for spec.pdf, 307 and 299 for huge.pdf, medians of 10 in a debug build) and kept for the next
+    saves. Started at each save instead, it couldn't be once Folio had been moved or updated while
+    open: nothing at the path, or a build that speaks another protocol, and the edits couldn't be
+    kept at all.
+  - So another is only ever started from the very file Folio was started from (device, inode, size,
+    time): for a second save while the first is busy (4 at most), or after one has died. If that
+    can't be, the save waits for the busy one; with none left, a render worker is lent for it. The
+    viewer sends that one nothing more, it gets the save once it has answered everything, and the
+    others go on showing pages. (With one render worker, the pages then wait for the save.)
+  - A save's time, 2 minutes and a second for each MB of the file, counts from when it's given to
+    its worker. After that the worker is killed. A worker that dies fails its save: it's told, and
+    the file is as it was. One that takes 20 s to get ready is given up.
+  - After a save a worker gives its memory back (`give_back`): it kept 408 MB after a 400 MB scan,
+    and 3 MB now. (Measured on Linux; macOS has its own call for it, not tried on a Mac.)
   - The title says "— Saving…" once a save has taken half a second, also while closing or
     quitting waits for it.
   - A save asked for while one is under way (a Save As chooser left open) waits its turn; it used
     to take the other's place, whose hidden file was then left behind.
-  - `script/check-slow-save` holds the saver up and turns pages, zooms, finds, quits and kills it.
+  - `script/check-slow-save` holds the saver up and turns pages, zooms, finds, quits and
+    kills it; and moves and replaces Folio while it's open.
 - **Two tabs are never one file**: opening the file a tab is being saved as goes to that tab, and
   a Save As asks again just before it replaces anything.
 - **Ask sends nearby pages' text, not the file**: OpenAI couldn't open it, and the password isn't
