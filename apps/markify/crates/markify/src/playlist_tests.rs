@@ -116,6 +116,20 @@ impl Run {
         self.settle();
     }
 
+    /// A modifier tapped by itself
+    pub fn tap(&mut self, modifier: Modifiers) {
+        self.cx.simulate_modifiers_change(modifier);
+        self.cx.simulate_modifiers_change(Modifiers::default());
+    }
+
+    /// Another window comes to the front for `time`, then this one again
+    pub fn leave_for(&mut self, time: Duration) {
+        self.cx.deactivate_window();
+        self.cx.executor().advance_clock(time);
+        self.cx.update(|window, _| window.activate_window());
+        self.settle();
+    }
+
     pub fn stored(&self, uri: &str) -> Vec<String> {
         songs(&self.source.playlist(uri).unwrap())
     }
@@ -408,6 +422,20 @@ fn return_held_from_before_never_answers_a_dialog() {
     run.hold("enter");
     assert!(asks(&mut run));
     assert_eq!(run.listed(), listed);
+    // A modifier tapped meanwhile, or another window in front, doesn't end it
+    for modifier in [Modifiers::shift(), Modifiers::control(), Modifiers::alt(), Modifiers::command()] {
+        run.tap(modifier);
+        run.press("enter", false);
+        assert!(asks(&mut run), "{modifier:?}");
+    }
+    run.leave_for(Duration::from_secs(5));
+    run.cx.executor().advance_clock(Duration::from_millis(700));
+    for _ in 0..3 {
+        run.press("enter", false);
+        run.cx.executor().advance_clock(Duration::from_secs(2));
+    }
+    assert!(asks(&mut run));
+    assert_eq!(run.listed(), listed);
     run.release("enter");
     run.cx.simulate_keystrokes("escape");
     assert!(!asks(&mut run));
@@ -420,8 +448,9 @@ fn return_held_from_before_never_answers_a_dialog() {
     run.hold("enter");
     assert!(asks(&mut run));
     assert_eq!(run.listed(), listed);
-    // Let go and pressed again, it answers
-    run.release("enter");
+    // Let go (in another window) and pressed again, it answers
+    run.leave_for(Duration::from_secs(5));
+    run.cx.executor().advance_clock(Duration::from_secs(2));
     run.press("enter", false);
     run.settle();
     assert!(!asks(&mut run));
