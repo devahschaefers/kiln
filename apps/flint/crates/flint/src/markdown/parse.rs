@@ -14,7 +14,7 @@ pub const STRIKE: Style = 1 << 2;
 pub const CODE: Style = 1 << 3;
 pub const LINK: Style = 1 << 4;
 pub const UNDERLINE: Style = 1 << 5;
-/// Markup shown as typed: HTML tags, an image's address
+/// Markup shown as typed: an image and its address, the `\` of a line break
 pub const FAINT: Style = 1 << 6;
 /// A marker shown because the caret is on it (set by `shown`, never here)
 pub const MARKER: Style = 1 << 7;
@@ -263,21 +263,15 @@ impl<'a> Reader<'a> {
                     }
                     read_to = range.end;
                 }
+                // `<u>` and `</u>`, always in pairs. Any other tag is text.
                 Event::InlineHtml(tag) => {
-                    if tag.eq_ignore_ascii_case("<u>") {
+                    if !tag.starts_with("</") {
                         underline.push(range.clone());
-                        self.style(range.clone(), FAINT);
-                    } else if let (true, Some(start)) = (tag.eq_ignore_ascii_case("</u>"), underline.pop()) {
-                        for s in &mut self.doc.styles[start.clone()] {
-                            *s &= !FAINT;
-                        }
+                    } else if let Some(start) = underline.pop() {
                         self.wrap(&(start.start..range.end), start.len(), range.len(), UNDERLINE);
-                    } else {
-                        self.style(range.clone(), FAINT);
                     }
                     read_to = range.end;
                 }
-                Event::Html(_) => self.style(range, FAINT),
                 Event::HardBreak => {
                     if self.md.as_bytes()[range.start] == b'\\' {
                         self.style(range.start..range.start + 1, FAINT);
@@ -459,8 +453,9 @@ mod tests {
         assert_eq!(marks("<https://x.io> `` a`b ``"), ["<", ">", "``", "``"]);
         assert_eq!(marks("2 * 3 * 4 and snake_case_name"), [""; 0]);
         assert_eq!(marks(r"\*not\*"), ["\\", "\\"]);
-        assert_eq!(styled("a <b>x</b>", FAINT), ["<b>", "</b>"]);
-        assert_eq!(styled("a <u>x", FAINT), ["<u>"]);
+        // Only a pair of `<u>` means anything; the rest is what it says
+        assert!(styled("a <b>x</b> a<b and c>d <!-- x -->", FAINT).is_empty());
+        assert!(styled("a <u>x", FAINT | UNDERLINE).is_empty());
         // Across lines, as it's sent
         assert_eq!(styled("**a\nb**", BOLD), ["a\nb"]);
         assert_eq!(marks("[](x)"), ["[", "](x)"]);

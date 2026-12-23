@@ -11,9 +11,10 @@
 //! Compose: the GPUI editor is a plain text area where the user writes the
 //! usual Markdown shortcuts (`#`, `-`, `1.`, `>`,
 //! fences, `**bold**`). `markdown_to_html` makes the text/html part,
-//! `markdown_to_text` the text/plain part, and `html_to_markdown` turns a
-//! stored draft's HTML back into editable text.
+//! `markdown_to_text` the text/plain part. A draft's HTML is turned back into
+//! editable text by `util/from_html.rs`.
 
+use crate::util::blocks::{Block, Blocks, Holder};
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -122,17 +123,181 @@ fn md_options() -> pulldown_cmark::Options {
     Options::ENABLE_STRIKETHROUGH
 }
 
+/// Characters of `md` that Markdown would read as something no one writing
+/// mail means by them, each to be hidden from the parser:
+///
+/// - `<` of HTML. `if a<b and c>d`, `Vec<String>` and `<name>` are what they
+///   say. Only addresses (`<https://…>`, `<ann@x.com>`), `<u>`, and a link's
+///   `](<…>)` keep theirs.
+/// - `&` of an entity: `&copy;` isn't ©
+/// - `:` of a reference's definition, `[1]: https://…`: the line would vanish
+fn literal_marks(md: &str) -> Vec<usize> {
+    static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^<(?:(?i:https?|ftp|mailto|tel):[^\s<>[:cntrl:]]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+)>").unwrap()
+    });
+    static ENTITY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);").unwrap());
+    static MARKERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>*+\-0-9.)]*$").unwrap());
+    let bytes = md.as_bytes();
+    let mut out = Vec::new();
+    // Where the address being passed over ends, and the last `\`-escape
+    let (mut address_end, mut escaped) = (0, None);
+    for (i, b) in md.bytes().enumerate() {
+        match b {
+            b'\\' if escaped != Some(i) => escaped = Some(i + 1),
+            _ if escaped == Some(i) || i < address_end => {}
+            b'<' => {
+                let rest = &md[i..];
+                if let Some(address) = ADDRESS.find(rest) {
+                    address_end = i + address.end();
+                    continue;
+                }
+                let tag = ["<u>", "</u>"].into_iter().find(|t| rest.get(..t.len()).is_some_and(|r| r.eq_ignore_ascii_case(t)));
+                // Alone on its line, it would start a block of HTML
+                let alone = tag.is_some_and(|t| {
+                    let line = md[..i].rfind('\n').map_or(0, |n| n + 1);
+                    rest[t.len()..].lines().next().is_none_or(|l| l.trim().is_empty()) && MARKERS.is_match(&md[line..i])
+                });
+                if tag.is_none() || alone {
+                    out.push(i);
+                }
+            }
+            b'&' if ENTITY.is_match(&md[i..]) => out.push(i),
+            b':' if i > 0 && bytes[i - 1] == b']' => out.push(i),
+            b'(' if i > 0 && bytes[i - 1] == b']' => address_end = i + 1 + address_len(&md[i + 1..]),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// How long the address at the start of `s`, after a link's `](`, is
+fn address_len(s: &str) -> usize {
+    if s.starts_with('<') {
+        return s.find(['>', '\n']).unwrap_or(0);
+    }
+    let mut depth = 0;
+    let end = s.find(|c: char| {
+        depth += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        depth < 0 || c.is_whitespace()
+    });
+    end.unwrap_or(0)
+}
+
+/// `md` with each of [`literal_marks`] replaced by a character that means
+/// nothing, and what those stand for. None when there's nothing to replace.
+fn masked(md: &str) -> Option<(String, Vec<(char, char)>)> {
+    let marks = literal_marks(md);
+    if marks.is_empty() {
+        return None;
+    }
+    let mut free = (1u8..9).chain(14..32).filter(|c| !md.as_bytes().contains(c));
+    let mut bytes = md.as_bytes().to_vec();
+    let mut stand_ins: Vec<(char, char)> = Vec::new();
+    for i in marks {
+        let real = bytes[i] as char;
+        let known = stand_ins.iter().find(|(_, r)| *r == real).map(|(c, _)| *c);
+        let Some(c) = known.or_else(|| {
+            let c = free.next()? as char;
+            stand_ins.push((c, real));
+            Some(c)
+        }) else {
+            continue;
+        };
+        bytes[i] = c as u8;
+    }
+    Some((String::from_utf8(bytes).ok()?, stand_ins))
+}
+
+/// Put back what [`masked`] took out, wherever an event has text
+fn unmasked(ev: pulldown_cmark::Event<'_>, stand_ins: &[(char, char)]) -> pulldown_cmark::Event<'static> {
+    use pulldown_cmark::{CodeBlockKind, CowStr, Event, Tag};
+    let real = |s: CowStr<'_>| -> CowStr<'static> {
+        match s.contains(|c: char| stand_ins.iter().any(|(m, _)| *m == c)) {
+            true => s.chars().map(|c| stand_ins.iter().find(|(m, _)| *m == c).map_or(c, |(_, r)| *r)).collect::<String>().into(),
+            false => s.into_static(),
+        }
+    };
+    match ev {
+        Event::Text(s) => Event::Text(real(s)),
+        Event::Code(s) => Event::Code(real(s)),
+        Event::Html(s) => Event::Html(real(s)),
+        Event::InlineHtml(s) => Event::InlineHtml(real(s)),
+        Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
+            Event::Start(Tag::Link { link_type, dest_url: real(dest_url), title: real(title), id: real(id) })
+        }
+        Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
+            Event::Start(Tag::Image { link_type, dest_url: real(dest_url), title: real(title), id: real(id) })
+        }
+        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(real(info)))),
+        other => other.into_static(),
+    }
+}
+
+type Placed<'a> = (pulldown_cmark::Event<'a>, std::ops::Range<usize>);
+
+/// Any HTML left is text too, but for `<u>` and the `</u>` that ends it (in
+/// the same block, and not half inside something else)
+fn html_as_text(events: &mut [Placed<'_>]) {
+    use pulldown_cmark::{Event, Tag, TagEnd};
+    // The `<u>`s open, by how many elements around each were
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut paired = Vec::new();
+    let mut depth = 0;
+    for (i, (ev, _)) in events.iter().enumerate() {
+        match ev {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => {
+                open.retain(|(d, _)| *d < depth);
+                depth -= 1;
+            }
+            Event::InlineHtml(tag) if tag.eq_ignore_ascii_case("<u>") => open.push((depth, i)),
+            Event::InlineHtml(tag) if tag.eq_ignore_ascii_case("</u>") => {
+                if let Some((_, start)) = open.pop_if(|(d, _)| *d == depth) {
+                    paired.extend([start, i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    paired.sort_unstable();
+    for (i, (ev, _)) in events.iter_mut().enumerate() {
+        match ev {
+            Event::InlineHtml(s) if paired.binary_search(&i).is_err() => *ev = Event::Text(std::mem::replace(s, "".into())),
+            Event::Html(s) => *ev = Event::Text(std::mem::replace(s, "".into())),
+            Event::Start(Tag::HtmlBlock) => *ev = Event::Start(Tag::Paragraph),
+            Event::End(TagEnd::HtmlBlock) => *ev = Event::End(TagEnd::Paragraph),
+            _ => {}
+        }
+    }
+}
+
 /// What the composer's Markdown means, with each event's place in the source. Sending and the
 /// editor (`crate::markdown`) both read this, so what's shown while writing is what's sent.
 ///
 /// It is CommonMark, except that a line of `-` or `=` under text doesn't make the text a
 /// heading: in mail that's a rule, a sign-off (`--`) or a list being started, never a title.
-pub fn compose_events(md: &str) -> Vec<(pulldown_cmark::Event<'_>, std::ops::Range<usize>)> {
+/// And that nothing typed is lost: HTML, entities and link definitions are only text
+/// ([`literal_marks`]); the one tag is `<u>`, which Markdown has no mark for.
+pub fn compose_events(md: &str) -> Vec<Placed<'_>> {
+    let mut events = match masked(md) {
+        None => read_events(md, md),
+        Some((hidden, stand_ins)) => read_events(md, &hidden).into_iter().map(|(ev, r)| (unmasked(ev, &stand_ins), r)).collect(),
+    };
+    html_as_text(&mut events);
+    events
+}
+
+/// The events of `parsed`, which is `md` but for characters hidden in it
+fn read_events<'a>(md: &'a str, parsed: &'a str) -> Vec<Placed<'a>> {
     use pulldown_cmark::{Event, Tag, TagEnd};
     let mut out = Vec::new();
     // The underline of the heading being undone
     let mut underline: Option<std::ops::Range<usize>> = None;
-    for (ev, range) in pulldown_cmark::Parser::new_ext(md, md_options()).into_offset_iter() {
+    for (ev, range) in pulldown_cmark::Parser::new_ext(parsed, md_options()).into_offset_iter() {
         match ev {
             Event::Start(Tag::Heading { .. }) if !md[range.clone()].trim_start().starts_with('#') => {
                 let end = range.start + md[range.clone()].trim_end().len();
@@ -192,190 +357,74 @@ pub fn markdown_to_html(md: &str) -> String {
     out
 }
 
-/// The text/plain part: what the reader sees, without Markdown syntax
+/// The text/plain part: what the reader sees, without Markdown syntax. Every
+/// line of a quote has its `>`, and what's in a list lines up under its item.
 pub fn markdown_to_text(md: &str) -> String {
     use pulldown_cmark::{Event, Tag, TagEnd};
-    let mut out = String::new();
-    let mut list_stack: Vec<Option<u64>> = Vec::new();
+    let mut blocks = Blocks::new();
+    // The block being read, and where the links and images in it start
+    let mut line = String::new();
+    let mut links: Vec<(usize, String)> = Vec::new();
+    // Text right in a tight list's item, with no paragraph around it
+    let bare = |blocks: &mut Blocks, line: &mut String| {
+        if !line.is_empty() {
+            blocks.add(&std::mem::take(line), Block::Line);
+        }
+    };
     for (ev, _) in compose_events(md) {
         match ev {
-            Event::Text(t) | Event::Code(t) => out.push_str(&t),
-            Event::SoftBreak | Event::HardBreak => out.push('\n'),
-            Event::Start(Tag::List(start)) => list_stack.push(start),
-            Event::End(TagEnd::List(_)) => {
-                list_stack.pop();
-                if list_stack.is_empty() {
-                    out.push('\n');
-                }
-            }
-            Event::Start(Tag::Item) => {
-                let marker = match list_stack.last_mut() {
-                    Some(Some(n)) => {
-                        let s = format!("{n}. ");
-                        *n += 1;
-                        s
+            Event::Text(t) | Event::Code(t) | Event::InlineMath(t) | Event::DisplayMath(t) => line.push_str(&t),
+            Event::SoftBreak | Event::HardBreak => line.push('\n'),
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => links.push((line.len(), dest_url.to_string())),
+            // Nothing to read in it: then its address
+            Event::End(TagEnd::Link | TagEnd::Image) => match links.pop() {
+                Some((start, url)) if line.len() == start => line.push_str(&url),
+                _ => {}
+            },
+            Event::Start(tag) => {
+                let holder = match tag {
+                    Tag::List(first) => Holder::List(first),
+                    Tag::Item => Holder::Item,
+                    Tag::BlockQuote(_) => Holder::Quote,
+                    Tag::Paragraph => {
+                        blocks.loosen();
+                        continue;
                     }
-                    _ => "- ".to_string(),
+                    Tag::Heading { .. } | Tag::CodeBlock(_) => {
+                        bare(&mut blocks, &mut line);
+                        continue;
+                    }
+                    _ => continue,
                 };
-                out.push_str(&marker);
+                bare(&mut blocks, &mut line);
+                blocks.open(holder);
             }
-            Event::End(TagEnd::Item) => out.push('\n'),
-            Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => {
-                if list_stack.is_empty() {
-                    out.push_str("\n\n");
-                }
+            Event::End(TagEnd::Paragraph) => blocks.add(&std::mem::take(&mut line), Block::Own),
+            Event::End(TagEnd::Heading(_)) => blocks.add(&std::mem::take(&mut line), blocks.snug()),
+            Event::End(TagEnd::CodeBlock) => {
+                let code = std::mem::take(&mut line);
+                blocks.add(code.strip_suffix('\n').unwrap_or(&code), blocks.snug());
             }
-            Event::End(TagEnd::CodeBlock) => out.push('\n'),
-            Event::Start(Tag::BlockQuote(_)) => out.push_str("> "),
-            Event::Rule => out.push_str("---\n\n"),
-            _ => {}
-        }
-    }
-    static BLANKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
-    BLANKS.replace_all(out.trim(), "\n\n").into_owned()
-}
-
-/// Stored draft HTML (ours, or an older build's rich editor) back to editable Markdown.
-/// Handles the tags the editors produce; anything else contributes its text.
-pub fn html_to_markdown(html: &str) -> String {
-    static TOKEN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?s)<(/?)([a-zA-Z][a-zA-Z0-9]*)([^>]*)>|([^<]+)").unwrap());
-    static HREF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"href="([^"]*)""#).unwrap());
-    let mut out = String::new();
-    let mut lists: Vec<(bool, u32)> = Vec::new();
-    let mut link: Option<String> = None;
-    let mut in_pre = false;
-    let mut quote = false;
-    // Just wrote a list marker: the item's own <p> must not start a new line
-    let mut after_marker = false;
-    for c in TOKEN.captures_iter(html) {
-        if let Some(text) = c.get(4) {
-            after_marker = false;
-            let t = decode_entities(text.as_str());
-            if in_pre {
-                out.push_str(&t);
-            } else if t.trim().is_empty() && t.contains('\n') {
-                // Whitespace between block tags, not content
-            } else {
-                let t = t.replace('\n', " ");
-                let t = if out.is_empty() || out.ends_with('\n') { t.trim_start() } else { &t };
-                out.push_str(t);
+            Event::End(TagEnd::List(_) | TagEnd::Item | TagEnd::BlockQuote(_)) => {
+                bare(&mut blocks, &mut line);
+                blocks.close();
             }
-            continue;
-        }
-        let closing = &c[1] == "/";
-        let tag = c[2].to_ascii_lowercase();
-        let attrs = &c[3];
-        let line_start = |out: &mut String| {
-            // (A line break in the HTML before this tag was read as a space)
-            out.truncate(out.trim_end_matches(' ').len());
-            if !out.is_empty() && !out.ends_with('\n') {
-                out.push('\n');
-            }
-        };
-        match (tag.as_str(), closing) {
-            ("p" | "div", false) => {
-                if !after_marker {
-                    line_start(&mut out);
-                }
-                if attrs.contains("imgph") {
-                    out.push_str("[image]");
-                }
-                if quote {
-                    out.push_str("> ");
-                }
-            }
-            ("p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote", true) => {
-                if lists.is_empty() {
-                    out.push_str("\n\n");
-                }
-                if tag == "blockquote" {
-                    quote = false;
-                }
-            }
-            ("h1" | "h2", false) => {
-                line_start(&mut out);
-                out.push_str("# ");
-            }
-            ("h3", false) => {
-                line_start(&mut out);
-                out.push_str("## ");
-            }
-            ("h4" | "h5" | "h6", false) => {
-                line_start(&mut out);
-                out.push_str("### ");
-            }
-            ("hr", _) => {
-                line_start(&mut out);
-                out.push_str("---\n\n");
-            }
-            ("blockquote", false) => quote = true,
-            ("strong" | "b", _) => out.push_str("**"),
-            ("em" | "i", _) => out.push('*'),
-            ("u", false) => out.push_str("<u>"),
-            ("u", true) => out.push_str("</u>"),
-            ("s" | "del", _) => out.push_str("~~"),
-            ("code", _) if !in_pre => out.push('`'),
-            ("pre", false) => {
-                line_start(&mut out);
-                out.push_str("```\n");
-                in_pre = true;
-            }
-            ("pre", true) => {
-                if !out.ends_with('\n') {
-                    out.push('\n');
-                }
-                out.push_str("```\n\n");
-                in_pre = false;
-            }
-            ("br", _) => out.push('\n'),
-            ("ul", false) => lists.push((false, 1)),
-            ("ol", false) => lists.push((true, 1)),
-            ("ul" | "ol", true) => {
-                lists.pop();
-                if lists.is_empty() {
-                    while !out.ends_with("\n\n") {
-                        out.push('\n');
-                    }
-                }
-            }
-            ("li", false) => {
-                line_start(&mut out);
-                // Under the parent item's text, which is where Markdown reads a nested list
-                for (ordered, next) in &lists[..lists.len().saturating_sub(1)] {
-                    let marker = if *ordered { format!("{}. ", next - 1).len() } else { 2 };
-                    out.push_str(&" ".repeat(marker));
-                }
-                match lists.last_mut() {
-                    Some((true, n)) => {
-                        out.push_str(&format!("{n}. "));
-                        *n += 1;
-                    }
-                    _ => out.push_str("- "),
-                }
-                after_marker = true;
-                continue;
-            }
-            ("a", false) => {
-                link = HREF.captures(attrs).map(|h| decode_entities(&h[1]));
-                out.push('[');
-            }
-            ("a", true) => {
-                out.push(']');
-                out.push_str(&format!("({})", link.take().unwrap_or_default()));
+            Event::Rule => {
+                bare(&mut blocks, &mut line);
+                blocks.add("---", blocks.snug());
             }
             _ => {}
         }
     }
-    static BLANKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
-    static EMPTY_P: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^[ \t]+$").unwrap());
-    let s = EMPTY_P.replace_all(&out, "");
-    BLANKS.replace_all(s.trim(), "\n\n").into_owned()
+    bare(&mut blocks, &mut line);
+    let out = blocks.finish();
+    out.trim_end().trim_start_matches('\n').to_string()
 }
 
-fn decode_entities(s: &str) -> String {
+/// Entities as the characters they stand for
+pub fn decode_entities(s: &str) -> String {
     static ENT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);").unwrap());
+        LazyLock::new(|| Regex::new(r"&(#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);").unwrap());
     ENT.replace_all(s, |c: &regex::Captures| {
         let body = &c[1];
         if let Some(hex) = body.strip_prefix("#x").or_else(|| body.strip_prefix("#X")) {
@@ -391,11 +440,19 @@ fn decode_entities(s: &str) -> String {
             "quot" => "\"",
             "apos" => "'",
             "nbsp" => " ",
-            _ => return c[0].to_string(),
+            _ => return named_entity(&c[0]),
         }
         .to_string()
     })
     .into_owned()
+}
+
+/// The Markdown parser has the whole table of them
+fn named_entity(entity: &str) -> String {
+    match pulldown_cmark::Parser::new(entity).nth(1) {
+        Some(pulldown_cmark::Event::Text(t)) => t.to_string(),
+        _ => entity.to_string(),
+    }
 }
 
 pub fn escape_html(text: &str) -> String {
@@ -405,6 +462,7 @@ pub fn escape_html(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::from_html::html_to_markdown;
 
     #[test]
     fn blocks_remote_images_and_scripts() {
@@ -462,6 +520,62 @@ mod tests {
         let html = markdown_to_html(md);
         assert_eq!(html, "<h2>One</h2>\n<h3>Two</h3>\n<h4>Three</h4>");
         assert_eq!(html_to_markdown(&html), md);
+    }
+
+    /// What was typed is what is sent, in both parts and after a reopen
+    #[test]
+    fn nothing_that_looks_like_html_is_lost() {
+        for md in [
+            "if a<b and c>d", "use Vec<String> here", "call <name> at <time>", "<name>", "a <!-- b --> c", "<!-- never closed", "<div>hello</div>\nworld",
+            "<div>\nhello\n</div>", "std::vec<foo::Bar>", "<script>x</script>", "<pre>\n\nstill here", "<br>", "<img src=x>", "a </u> b", "a <u> b", "<u>\n\nx",
+            "<?php x ?>", "<![CDATA[x]]>", "&copy; &amp; &#65; AT&T", "[1]: https://x.io", "see [1]\n\n[1]: <b>", "x](<b>", "<B>loud</B>", "a<b", "< b>", "<>",
+        ] {
+            assert_eq!(markdown_to_text(md), md, "text");
+            let html = markdown_to_html(md);
+            let shown = decode_entities(&html.replace("<p>", "").replace("</p>", "\n").replace("<br />\n", "\n"));
+            assert_eq!(shown.trim_end(), md.replace("\n\n", "\n\n"), "html {html:?}");
+            let back = html_to_markdown(&html);
+            assert_eq!((markdown_to_text(&back), markdown_to_html(&back)), (md.to_string(), html), "reopened as {back:?}");
+        }
+        // Next to what is Markdown
+        let md = "**<b>** *a<b* `c<d>` <u>e<f></u> [g<h>](<i j>) \\<k>\n\n    <l>\n\n```<m>\n<n>\n```";
+        assert_eq!(
+            markdown_to_html(md),
+            "<p><strong>&lt;b&gt;</strong> <em>a&lt;b</em> <code>c&lt;d&gt;</code> <u>e&lt;f&gt;</u> <a href=\"i%20j\">g&lt;h&gt;</a> &lt;k&gt;</p>\n<pre><code>&lt;l&gt;\n</code></pre>\n<pre><code class=\"language-&lt;m&gt;\">&lt;n&gt;\n</code></pre>"
+        );
+        assert_eq!(markdown_to_text(md), "<b> a<b c<d> e<f> g<h> <k>\n\n<l>\n\n<n>");
+        // Addresses are still links
+        assert_eq!(markdown_to_html("<https://x.io/?a=1&b;c> <a@x.io>"), "<p><a href=\"https://x.io/?a=1&amp;b;c\">https://x.io/?a=1&amp;b;c</a> <a href=\"mailto:a@x.io\">a@x.io</a></p>");
+        assert_eq!(markdown_to_html("[a](http://x?a=1&amp;b=2) [b](http://[::1]:80/)"), "<p><a href=\"http://x?a=1&amp;b=2\">a</a> <a href=\"http://%5B::1%5D:80/\">b</a></p>");
+    }
+
+    #[test]
+    fn underlines_pair_up_within_what_they_are_in() {
+        assert_eq!(markdown_to_html("a <u>b\nc</u>"), "<p>a <u>b<br />\nc</u></p>");
+        assert_eq!(markdown_to_html("**a <u>b** c</u>"), "<p><strong>a &lt;u&gt;b</strong> c&lt;/u&gt;</p>");
+        assert_eq!(markdown_to_html("<u>a\n\nb</u>"), "<p>&lt;u&gt;a</p>\n<p>b&lt;/u&gt;</p>");
+        assert_eq!(markdown_to_text("- <u>a</u>\n- <u>b"), "- a\n- <u>b");
+    }
+
+    /// (as typed, the plain part)
+    #[test]
+    fn the_plain_part_keeps_its_shape() {
+        for (md, text) in [
+            ("> q1\n> q2\n>\n> q3\n\nafter", "> q1\n> q2\n>\n> q3\n\nafter"),
+            ("> a\nlazy", "> a\n> lazy"),
+            ("> - x\n>   y\n> - z\n>\n> > in\n> > in", "> - x\n>   y\n> - z\n>\n>> in\n>> in"),
+            ("> ```\n> a\n>\n>   b\n> ```", "> a\n>\n>   b"),
+            ("- a\n- b\n\n  para in b\n- c", "- a\n\n- b\n\n  para in b\n\n- c"),
+            ("1. a\n\n   ```\n   c\n   ```\n2. b", "1. a\n\n   c\n\n2. b"),
+            ("9. nine\n   - x\n10. ten\n    more", "9. nine\n   - x\n10. ten\n    more"),
+            ("Hi,\n- x\n- y\n\nbye", "Hi,\n\n- x\n- y\n\nbye"),
+            ("    indented\n\ntext", "indented\n\ntext"),
+            ("```\na\n\n\n\nb\n```", "a\n\n\n\nb"),
+            ("![pic](http://x/y.png) ![](http://x/z.png) [](http://x)", "pic http://x/z.png http://x"),
+            ("", ""),
+        ] {
+            assert_eq!(markdown_to_text(md), text, "{md:?}");
+        }
     }
 
     #[test]

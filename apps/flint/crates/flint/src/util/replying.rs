@@ -5,14 +5,15 @@
 //! recipients and `app.rs` puts the message together.
 //!
 //! A draft keeps its quote inside its own body, as every other client does.
-//! [`split_quote`] takes the two apart again when it is reopened, so a draft
+//! [`taken_apart`] parts the two again when it is reopened, so a draft
 //! started here can be finished in Gmail and the other way round.
 
 use crate::util::dates::long_date;
+use crate::util::from_html::html_to_markdown;
 use crate::util::identity::{address_key, format_address_list, format_mailbox, normalize_subject};
-use crate::util::mailhtml::{escape_html, markdown_to_text};
+use crate::util::mailhtml::{escape_html, markdown_to_html, markdown_to_text};
 use flint_core::storage::html_to_text::html_to_text;
-use flint_core::{AccountId, Category, Folder, Mailbox, MessageState, MsgIdHeader, ThreadKey, WireMessage};
+use flint_core::{one_line, AccountId, Category, Folder, Mailbox, MessageState, MsgIdHeader, ThreadKey, WireMessage};
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -38,7 +39,7 @@ impl Recipients {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.to.is_empty() && self.cc.is_empty() && self.bcc.is_empty()
+        self.iter().next().is_none()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Mailbox> {
@@ -161,23 +162,8 @@ pub fn has_others(m: &WireMessage, is_own: impl Fn(&str) -> bool + Copy) -> bool
     reply_recipients(m, true, is_own) != reply_recipients(m, false, is_own)
 }
 
-/// Recipients after switching a reply from one kind to another: the new
-/// kind's, plus whoever the user had added by hand
-pub fn switch_recipients(now: &Recipients, was: &Recipients, next: Recipients) -> Recipients {
-    let key = |m: &Mailbox| m.address.to_lowercase();
-    let computed: HashSet<String> = was.iter().map(key).collect();
-    let mut there: HashSet<String> = next.iter().map(key).collect();
-    let mut added = |list: &[Mailbox]| -> Vec<Mailbox> {
-        list.iter().filter(|m| !computed.contains(&key(m)) && there.insert(key(m))).cloned().collect()
-    };
-    let mut out = next;
-    out.to.extend(added(&now.to));
-    out.cc.extend(added(&now.cc));
-    out.bcc.extend(added(&now.bcc));
-    out
-}
-
 pub fn reply_subject(subject: &str) -> String {
+    let subject = one_line(subject);
     if subject.trim_start().to_ascii_lowercase().starts_with("re:") {
         subject.to_string()
     } else {
@@ -186,7 +172,7 @@ pub fn reply_subject(subject: &str) -> String {
 }
 
 pub fn forward_subject(subject: &str) -> String {
-    format!("Fwd: {}", normalize_subject(subject)).trim_end().to_string()
+    format!("Fwd: {}", normalize_subject(&one_line(subject))).trim_end().to_string()
 }
 
 // ---------- the quoted original ----------
@@ -206,7 +192,7 @@ const BLOCKQUOTE: &str =
 /// "On Wed, Nov 4, 2026 at 9:12 AM, Priya Raghavan wrote:" and the original
 /// under it. `name` is the sender as Flint shows them.
 pub fn reply_quote(m: &WireMessage, name: &str) -> Quote {
-    let line = format!("On {}, {name} wrote:", long_date(m.date_ms));
+    let line = format!("On {}, {} wrote:", long_date(m.date_ms), one_line(name));
     let html = without_cid_images(&original_html(m));
     Quote {
         html: format!(
@@ -241,7 +227,7 @@ pub fn forward_quote(m: &WireMessage) -> Quote {
     }
     let title = "---------- Forwarded message ---------";
     let head_html: String = rows.iter().map(|(k, v, _)| format!("{k}: {v}<br>")).collect();
-    let head_text: String = rows.iter().map(|(k, _, v)| format!("{k}: {v}\n")).collect();
+    let head_text: String = rows.iter().map(|(k, _, v)| format!("{k}: {}\n", one_line(v))).collect();
     Quote {
         html: format!(
             r#"<div class="gmail_quote"><div dir="ltr" class="gmail_attr">{title}<br>{head_html}</div><br>{}</div>"#,
@@ -357,17 +343,54 @@ pub fn with_quote_html(own: Option<String>, quote: Option<&Quote>) -> Option<Str
 /// it, so nothing written between or under quoted lines elsewhere is lost.
 /// `text` is the draft's plain part, `markdown` turns its own HTML editable.
 pub fn split_quote(html: &str, text: &str, markdown: impl Fn(&str) -> String) -> (String, Option<Quote>) {
-    static GMAIL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?i)<div\b[^>]*\bclass\s*=\s*["'][^"']*\bgmail_quote\b[^>]*>"#).unwrap());
-    static CITE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?i)<blockquote\b[^>]*\btype\s*=\s*["']?cite\b[^>]*>"#).unwrap());
-    let Some(at) = GMAIL.find(html).or_else(|| CITE.find(html)).map(|m| m.start()) else {
+    let Some(at) = quote_start(html) else {
         return (markdown(html), None);
     };
     let own = markdown(&html[..at]);
     let quoted = sanitize_quoted(&html[at..]);
     let text = quote_text(&own, text).unwrap_or_else(|| html_to_text(&quoted));
     (own, Some(Quote { html: quoted, text }))
+}
+
+/// Where the first element marked as a quote starts
+fn quote_start(html: &str) -> Option<usize> {
+    static GMAIL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)<div\b[^>]*\bclass\s*=\s*["'][^"']*\bgmail_quote\b[^>]*>"#).unwrap());
+    static CITE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)<blockquote\b[^>]*\btype\s*=\s*["']?cite\b[^>]*>"#).unwrap());
+    GMAIL.find(html).or_else(|| CITE.find(html)).map(|m| m.start())
+}
+
+/// What goes under the user's text when a message is sent
+#[derive(Clone, Copy)]
+pub struct Signature<'a> {
+    pub html: &'a str,
+    pub text: &'a str,
+}
+
+/// [`split_quote`] for a stored draft (or a message that failed to go), with
+/// what the user typed in it if it was written here. That is what comes back,
+/// as long as it still makes the HTML that is stored: a draft changed in
+/// another program is read from its HTML. A signature under it is left out,
+/// since sending adds it again.
+pub fn taken_apart(html: &str, text: &str, source: Option<&str>, signature: Signature) -> (String, Option<Quote>) {
+    let plain = |s: &str| s.replace("\r\n", "\n").trim_end().to_string();
+    let made = source.map(|s| (s, markdown_to_html(s)));
+    let is_made = |own: &str, under: &str| made.as_ref().is_some_and(|(_, m)| plain(own) == plain(&format!("{m}{under}")));
+    let own_html = &html[..quote_start(html).unwrap_or(html.len())];
+    let signed = !signature.html.is_empty() && !is_made(own_html, "") && is_made(own_html, signature.html);
+    let mut text = plain(text);
+    if let (true, Some(s)) = (signed, source) {
+        // The quote's text is what follows the user's own: take the signature from between them
+        let own = markdown_to_text(s);
+        if let Some(rest) = text.strip_prefix(&own).and_then(|r| r.trim_start().strip_prefix(signature.text.trim())) {
+            text = format!("{own}{rest}");
+        }
+    }
+    split_quote(html, &text, |own| match source {
+        Some(s) if signed || is_made(own, "") => s.to_string(),
+        _ => html_to_markdown(own),
+    })
 }
 
 /// The quote's half of a draft's plain part: what follows the user's own
@@ -391,9 +414,8 @@ pub fn own_among<'a>(accounts: impl Iterator<Item = &'a str>, address: &str) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::util::mailhtml::{html_to_markdown, markdown_to_html};
 
     fn mb(name: &str, address: &str) -> Mailbox {
         Mailbox { name: (!name.is_empty()).then(|| name.into()), address: address.into() }
@@ -412,7 +434,7 @@ mod tests {
         own_among(["me@home.com", "Me@Work.com"].into_iter(), a)
     }
 
-    fn msg(id: i64, from: &str, to: &[&str], cc: &[&str]) -> WireMessage {
+    pub(crate) fn msg(id: i64, from: &str, to: &[&str], cc: &[&str]) -> WireMessage {
         WireMessage {
             id: flint_core::MessageId::new(id),
             account_id: "a".into(),
@@ -502,20 +524,6 @@ mod tests {
     }
 
     #[test]
-    fn switching_kind_keeps_people_added_by_hand() {
-        let m = msg(1, "p@x.com", &["me@home.com", "j@x.com"], &["s@x.com"]);
-        let (one, all) = (reply_recipients(&m, false, own), reply_recipients(&m, true, own));
-        let mut edited = one.clone();
-        edited.cc = list(&["boss@x.com", "S@x.com"]);
-        edited.bcc = list(&["b@x.com"]);
-        let r = switch_recipients(&edited, &one, all.clone());
-        assert_eq!(addrs(&r.to), ["p@x.com", "j@x.com"]);
-        assert_eq!(addrs(&r.cc), ["s@x.com", "boss@x.com"]);
-        assert_eq!(addrs(&r.bcc), ["b@x.com"]);
-        assert_eq!(switch_recipients(&all, &all, one.clone()), one);
-    }
-
-    #[test]
     fn subjects_and_threading() {
         assert_eq!(reply_subject("Trip"), "Re: Trip");
         assert_eq!(reply_subject("RE: Trip"), "RE: Trip");
@@ -601,6 +609,35 @@ mod tests {
         }
         // Nothing quoted: all of it is the user's
         assert_eq!(split_quote("<p>Hi</p><blockquote><p>q</p></blockquote>", "Hi", html_to_markdown).1, None);
+    }
+
+    /// Written here: exactly what was typed, whatever HTML makes of it
+    #[test]
+    fn a_draft_written_here_comes_back_as_it_was_typed() {
+        let q = reply_quote(&msg(1, "p@x.com", &["me@home.com"], &[]), "Priya");
+        let signature = Signature { html: "<p>Ann<br />x</p>", text: "Ann\nx" };
+        for typed in ["5. five\n5. six\n\n\n\n* a\n\n  b", "__x__ \\*y\\* ![pic](u) if a<b and c>d", "> - q\nlazy", "", "   \n"] {
+            for quote in [None, Some(&q)] {
+                for signed in [false, true] {
+                    let (mut html, mut text) = ((!typed.trim().is_empty()).then(|| markdown_to_html(typed)), markdown_to_text(typed));
+                    if signed {
+                        html = Some(html.unwrap_or_default() + signature.html);
+                        text = format!("{}\n\n{}", text.trim_end(), signature.text).trim_start().to_string();
+                    }
+                    let Some(html) = with_quote_html(html, quote) else { continue };
+                    let text = with_quote_text(&text, quote);
+                    let back = taken_apart(&html.replace('\n', "\r\n"), &text.replace('\n', "\r\n"), Some(typed), signature);
+                    let quote = quote.map(|q| q.text.clone());
+                    assert_eq!((back.0.as_str(), back.1.map(|q| q.text)), (typed, quote), "signed {signed}");
+                }
+            }
+        }
+        // Changed elsewhere since: what's there now
+        let (own, _) = taken_apart("<p>new</p>", "new", Some("old"), signature);
+        assert_eq!(own, "new");
+        let (own, _) = taken_apart("<p>old</p><p>and more</p>", "old", Some("old"), signature);
+        assert_eq!(own, "old\n\nand more");
+        assert_eq!(taken_apart("<p>a</p>", "a", None, Signature { html: "", text: "" }).0, "a");
     }
 
     #[test]

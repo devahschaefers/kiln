@@ -154,7 +154,7 @@ impl FlintApp {
             }
             "reopen" => {
                 if let Some(draft) = self.dev_draft.take() {
-                    self.open_compose(Some(draft), None, window, cx);
+                    self.open_draft(draft.id, window, cx);
                 }
             }
             // Files dragged from the file manager onto the composer, through the

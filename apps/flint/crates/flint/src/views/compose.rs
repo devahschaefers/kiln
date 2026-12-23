@@ -7,8 +7,7 @@ use crate::markdown::BodyEditor;
 use crate::theme::*;
 use crate::util::chips::Chips;
 use crate::util::identity::parse_address_list;
-use crate::util::mailhtml::html_to_markdown;
-use crate::util::replying::{split_quote, Quote, Recipients, ThreadLink};
+use crate::util::replying::{taken_apart, Quote, Recipients, Signature, ThreadLink};
 use crate::views::editor::{self, editor_surface_fill, slash_active, slash_menu, toolbar};
 use crate::views::quote::QuoteState;
 use crate::views::recipients::{RecipientFields, RECIPIENT_LABEL};
@@ -100,6 +99,13 @@ impl ComposerState {
     }
 }
 
+/// A draft as it is stored
+pub struct StoredDraft {
+    pub message: WireMessage,
+    /// What the user typed in it, if that was here
+    pub source: Option<String>,
+}
+
 /// What the composer opens with
 pub struct Opening {
     pub draft: Option<WireMessage>,
@@ -125,7 +131,11 @@ impl FlintApp {
     /// the message is read in full off the UI thread first
     pub fn open_draft(&mut self, id: MessageId, window: &mut Window, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
-        let load = cx.background_spawn(async move { engine.store().message(id) });
+        let load = cx.background_spawn(async move {
+            let store = engine.store();
+            let Some(message) = store.message(id)? else { return Ok(None) };
+            anyhow::Ok(Some(StoredDraft { message, source: store.draft_source(id)? }))
+        });
         cx.spawn_in(window, async move |this, cx| match load.await {
             Ok(Some(draft)) => {
                 this.update_in(cx, |this, window, cx| {
@@ -141,15 +151,16 @@ impl FlintApp {
     }
 
     /// Open the composer: blank, editing `draft`, or prefilled with a recipient
-    pub fn open_compose(&mut self, draft: Option<WireMessage>, prefill_to: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_compose(&mut self, draft: Option<StoredDraft>, prefill_to: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.connected() {
             return;
         }
         let opening = match draft {
-            Some(d) => {
+            Some(StoredDraft { message: d, source }) => {
+                let signature = Signature { html: &self.with_signature_html(""), text: &self.signature };
                 // Its quoted original is kept apart from what the user wrote
                 let (body, quote) = match &d.body_html {
-                    Some(html) => split_quote(html, &d.body_text, html_to_markdown),
+                    Some(html) => taken_apart(html, &d.body_text, source.as_deref(), signature),
                     None => (d.body_text.clone(), None),
                 };
                 Opening {
@@ -515,7 +526,7 @@ impl FlintApp {
                     .flex()
                     .flex_col()
                     .child(div().flex_1().min_h_0().overflow_hidden().pt(px(6.)).child(editor_surface_fill(&body)))
-                    .when(slash, |d| d.child(div().absolute().left(px(16.)).top(px(36.)).child(slash_menu("compose-slash", &body)))),
+                    .when(slash, |d| d.child(slash_menu("compose-slash", &body))),
             )
             .children(quote)
             .children(files)
