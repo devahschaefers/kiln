@@ -315,6 +315,11 @@ pub struct HeldKeys {
 
 /// A key pressed this soon after it was let go was held all along
 const REPEATS_WITHIN: std::time::Duration = std::time::Duration::from_millis(20);
+/// A key held while the window was away repeats again this soon after it's
+/// back; one that doesn't was let go in the meantime
+const BACK_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+/// What GPUI calls a modifier tapped by itself
+const MODIFIERS: [&str; 5] = ["shift", "control", "alt", "platform", "function"];
 
 impl HeldKeys {
     pub fn watch(window: &mut Window, cx: &mut Context<MarkifyApp>) -> HeldKeys {
@@ -324,9 +329,10 @@ impl HeldKeys {
             app.update(cx, |app, cx| app.key_pressed(&ev.keystroke.key, window, cx)).ok();
         });
         // A key let go in another app isn't heard of
-        let away = cx.observe_window_activation(window, |app, _, _| {
-            app.held_keys.down = None;
-            app.held_keys.esc_spent = false;
+        let away = cx.observe_window_activation(window, |app, window, cx| {
+            if window.is_window_active() {
+                app.let_go_in(BACK_WITHIN, cx);
+            }
         });
         HeldKeys { down: None, letting_go: None, repeats: false, esc_spent: false, _watch: [pressed, away] }
     }
@@ -339,6 +345,10 @@ impl HeldKeys {
 
 impl MarkifyApp {
     fn key_pressed(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Tapped while another key is held, it doesn't end that
+        if MODIFIERS.contains(&key) {
+            return;
+        }
         let keys = &mut self.held_keys;
         keys.letting_go = None;
         keys.repeats = keys.down.as_deref() == Some(key);
@@ -361,17 +371,19 @@ impl MarkifyApp {
     }
 
     pub fn key_let_go(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
-        let esc = ev.keystroke.key == "escape";
-        if self.held_keys.down.as_ref() != Some(&ev.keystroke.key) && !esc {
-            return;
+        if self.held_keys.down.as_ref() == Some(&ev.keystroke.key) || ev.keystroke.key == "escape" {
+            self.let_go_in(REPEATS_WITHIN, cx);
         }
+    }
+
+    /// The key that's down counts as let go after `wait`, unless one is
+    /// pressed (or repeats) before
+    fn let_go_in(&mut self, wait: std::time::Duration, cx: &mut Context<Self>) {
         self.held_keys.letting_go = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(REPEATS_WITHIN).await;
+            cx.background_executor().timer(wait).await;
             this.update(cx, |this, _| {
                 this.held_keys.down = None;
-                if esc {
-                    this.held_keys.esc_spent = false;
-                }
+                this.held_keys.esc_spent = false;
             })
             .ok();
         }));
