@@ -49,6 +49,10 @@ pub struct ThreadState {
     /// Shared with each render and send, which take a reference count
     pub messages: Rc<[WireMessage]>,
     pub loaded: bool,
+    /// The usual load is back: bodies still missing couldn't be downloaded
+    pub fetched: bool,
+    /// Asked for before the message's body was here; started once it is
+    pub waiting_reply: Option<(ReplyKind, Option<MessageId>)>,
     seq: u64,
     pub expanded: MessageSet,
     /// The find bar, while it is open (see find.rs)
@@ -105,6 +109,8 @@ impl ThreadState {
             thread_ref,
             messages: Rc::from([]),
             loaded: false,
+            fetched: false,
+            waiting_reply: None,
             seq: 0,
             expanded: MessageSet::default(),
             find: None,
@@ -143,7 +149,7 @@ impl FlintApp {
                 if t.seq != seq {
                     return;
                 }
-                t.loaded = true;
+                (t.loaded, t.fetched) = (true, true);
                 match result {
                     Ok(mut messages) => {
                         messages.sort_by_key(|m| m.date_ms);

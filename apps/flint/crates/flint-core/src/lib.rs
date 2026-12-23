@@ -374,9 +374,10 @@ impl Engine {
             (Some(g), _) if self.outgoing_files(id)?.is_none() => g.clone(),
             _ => return Ok(self.outgoing_files(id)?.unwrap_or_default()),
         };
-        let mut parts = m.attachments;
         // Not recorded yet (mail synced before attachments were, or sent just now)
-        if !m.attachments_known || m.state == MessageState::Sent {
+        let unknown = !m.attachments_known() || m.state == MessageState::Sent;
+        let mut parts = m.attachments;
+        if unknown {
             let sync = self.inner.sync.clone();
             let (a, ids) = (m.account_id.clone(), [gmail_id.to_string()]);
             self.block_on(async move { sync.fetch_attachment_meta(&a, &ids).await })?;

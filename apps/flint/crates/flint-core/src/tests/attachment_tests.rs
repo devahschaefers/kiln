@@ -66,7 +66,7 @@ fn attachments_are_stored_with_the_message_and_read_back_with_the_thread() {
         .unwrap();
     let ms = thread(&t, "T1");
     let g1 = ms.iter().find(|m| m.gmail_id.as_deref() == Some("g1")).unwrap();
-    assert!(g1.attachments_known);
+    assert!(g1.attachments_known());
     assert_eq!(g1.attachments.len(), 2);
     assert_eq!(g1.attachments[0].filename, "Q3 plan.pdf");
     assert_eq!(g1.attachments[0].fetch_id.as_deref(), Some("id-Q3 plan.pdf"));
@@ -183,7 +183,7 @@ fn local_mail_counts_as_known() {
     let li = LocalMessageInput { account_id: A.into(), subject: "s".into(), text: "t".into(), ..Default::default() };
     t.db().put_local_message(&li, &"<d@flint.local>".into(), &mbox(None, "me@example.com"), MessageState::Draft, Folder::Drafts, None).unwrap();
     let m = t.db().get_message_wire_by_hdr(&A.into(), &"<d@flint.local>".into()).unwrap().unwrap();
-    assert!(m.attachments_known);
+    assert!(m.attachments_known());
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn unknown_attachments_are_listed_newest_first_and_wait_for_bodies() {
     t.db().mark_attachments_none(&A.into(), &"new".into()).unwrap();
     assert_eq!(t.db().count_unknown_attachments(&A.into()).unwrap(), 2);
     let m = t.db().get_message_wire(&A.into(), &"new".into()).unwrap().unwrap();
-    assert!(m.attachments_known && m.attachments.is_empty());
+    assert!(m.attachments_known() && m.attachments.is_empty());
 }
 
 /// A store as v4 left it: no att_count column, no attachments table
@@ -310,7 +310,7 @@ async fn the_fill_records_parts_for_mail_stored_without_them_newest_first() {
     assert_eq!(t.db().message_attachments(&A.into(), &"g2".into()).unwrap()[0].filename, "deck.pdf");
     for id in ["g1", "g3"] {
         let m = t.db().get_message_wire(&A.into(), &id.into()).unwrap().unwrap();
-        assert!(m.attachments_known && m.attachments.is_empty(), "{id}");
+        assert!(m.attachments_known() && m.attachments.is_empty(), "{id}");
     }
     // Nothing is fetched twice, and no bodies are fetched at all
     sync.attachment_fill_loop(&A.into()).await.unwrap();

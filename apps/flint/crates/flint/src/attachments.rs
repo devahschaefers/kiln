@@ -407,7 +407,7 @@ mod tests {
             send_after_ms: None,
             send_error: None,
             attachments: vec![Attachment { filename: "a.pdf".into(), ..Default::default() }],
-            attachments_known: true,
+            downloaded: flint_core::Downloaded::ALL,
         };
         assert!(MessageParts::of(&m).is_none());
         m.attachments.push(Attachment { content_id: Some("x".into()), inline: true, ..Default::default() });

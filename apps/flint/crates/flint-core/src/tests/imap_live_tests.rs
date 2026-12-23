@@ -191,7 +191,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
     let wire = |m: &WireMessage| t.db().get_message_wire(&id, &RemoteId::from(m.gmail_id.as_deref().unwrap())).unwrap().unwrap();
     let big_files = wire(big);
     assert_eq!(big_files.file_attachments().map(|a| a.filename.as_str()).collect::<Vec<_>>(), vec!["deck.pdf"]);
-    assert!(wire(root).attachments_known && wire(root).attachments.is_empty());
+    assert!(wire(root).attachments_known() && wire(root).attachments.is_empty());
     let files_msg = wire(by_hdr(&ms, "<files@test>"));
     assert!(files_msg.body_html.as_deref().unwrap().contains("cid:chart@test"));
     let summary: Vec<(&str, &str, &str, bool, Option<&str>)> = files_msg

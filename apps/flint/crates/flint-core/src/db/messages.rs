@@ -6,7 +6,7 @@ use crate::storage::bodies::{decode_body, encode_body, stored_size, StoredBody, 
 use crate::storage::html_to_text::best_plain_text;
 use crate::storage::search::build_match_expression;
 use crate::types::{
-    text_enum, AccountId, Attachment, Category, DraftId, DraftRow, Folder, LocalMessageInput, MailAction, Mailbox, MessageId,
+    text_enum, AccountId, Attachment, Category, DraftId, DraftRow, Downloaded, Folder, LocalMessageInput, MailAction, Mailbox, MessageId,
     MessageState, MsgIdHeader, OutgoingFile, PrefetchCandidate, RemoteId, ThreadKey,
     SenderReads, WireMessage,
 };
@@ -264,7 +264,7 @@ fn unindex_row(c: &Connection, id: i64) -> Result<()> {
 pub(crate) const MSG_COLS: &str = "id, account_id, gmail_id, gmail_draft_id, thread_id, thread_key, message_id_hdr, \
 in_reply_to, refs, from_name, from_addr, to_json, cc_json, reply_to_json, subject, date, snippet, \
 body_text, body_html, COALESCE(body_codec, 'none') AS body_codec, folder, seen, flagged, answered, category, \
-important, state, send_after, send_error, att_count, \
+important, state, send_after, send_error, att_count, body_state, \
 (SELECT bcc_json FROM message_bcc WHERE message_id = messages.id) AS bcc_json";
 
 /// A message with its bodies (a row without one reads as empty bodies)
@@ -302,6 +302,7 @@ pub(crate) struct MessageRow {
     send_after: Option<i64>,
     send_error: Option<String>,
     att_count: Option<i64>,
+    body_state: BodyState,
     bcc_json: Option<String>,
 }
 
@@ -337,6 +338,7 @@ pub(crate) fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow>
         send_after: r.get("send_after")?,
         send_error: r.get("send_error")?,
         att_count: r.get("att_count")?,
+        body_state: r.get("body_state")?,
         bcc_json: r.get("bcc_json")?,
     })
 }
@@ -388,7 +390,7 @@ impl MessageRow {
             send_after_ms: self.send_after,
             send_error: self.send_error,
             attachments: Vec::new(),
-            attachments_known: self.att_count.is_some(),
+            downloaded: Downloaded::new(self.body_state == BodyState::Full, self.att_count.is_some()),
         }
     }
 

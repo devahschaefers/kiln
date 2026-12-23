@@ -214,6 +214,16 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   own list does. `crates/flint-core/src/imap/mod.rs` (`file_sent`).
 - **Low** — Text in To, Cc or Bcc that isn't an address (shown red) holds Send back, but saving
   the draft drops it. `crates/flint/src/util/chips.rs`.
+- **Low** — Composer: the `/` menu always opens under the first line, so further down it covers
+  the text above the caret instead of sitting by it. `crates/flint/src/views/compose.rs`,
+  `crates/flint/src/views/thread.rs` (`slash_menu`).
+- **Low** — Composer: the word count takes Markdown markers standing alone (`#`, `-`, `>`) for
+  words. `crates/flint/src/views/editor.rs` (`word_count`).
+- **Low** — Drafts list: a draft with people only in Cc or Bcc says "(no recipient)".
+  `crates/flint/src/views/list.rs`.
+- **Low** — Replying offline to a message whose body was never downloaded leaves the original
+  out of the reply (a forward is refused with a toast instead).
+  `crates/flint/src/views/reply.rs` (`original`).
 - **Low** — IMAP accounts: a message another client moves while a delta is scanning (after
   its new mailbox was scanned, before its old one) looks deleted for one delta and comes
   back with the next, bodies re-downloaded. Harmless but wasteful.

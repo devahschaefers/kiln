@@ -27,6 +27,27 @@ pub struct ReplyDraft {
     pub quote: QuoteState,
 }
 
+/// What a new reply or forward does about the message it carries
+#[derive(Debug, PartialEq)]
+enum Original {
+    Here,
+    /// Its body is being downloaded: start once it's here
+    Awaited,
+    /// It can't be downloaded now; a reply goes without the quote
+    LeftOut,
+    /// A forward without it would be empty
+    Needed,
+}
+
+fn original(kind: ReplyKind, body_known: bool, fetched: bool) -> Original {
+    match (body_known, fetched, kind) {
+        (true, ..) => Original::Here,
+        (false, false, _) => Original::Awaited,
+        (false, true, ReplyKind::Forward) => Original::Needed,
+        (false, true, _) => Original::LeftOut,
+    }
+}
+
 impl ThreadState {
     pub fn reply_draft(&self) -> ReplyDraft {
         ReplyDraft {
@@ -112,10 +133,26 @@ impl FlintApp {
             return;
         }
         let Some(m) = self.reply_target(t, chosen).cloned() else { return };
+        if kind == ReplyKind::Forward || t.reply_target != Some(m.id) {
+            match original(kind, m.body_known(), t.fetched) {
+                Original::Here | Original::LeftOut => {}
+                Original::Awaited => {
+                    if let PageState::Thread(t) = &mut self.page {
+                        t.waiting_reply = Some((kind, chosen));
+                    }
+                    return;
+                }
+                Original::Needed => {
+                    self.show_toast("Couldn't download this message to forward it", None, cx);
+                    return;
+                }
+            }
+        }
         if kind == ReplyKind::Forward {
             self.start_forward(&m, window, cx);
             return;
         }
+        let PageState::Thread(t) = &self.page else { return };
         let own = |a: &str| self.is_own_address(a);
         let same_message = t.reply_target == Some(m.id);
         let refill = (!same_message || t.reply_kind != kind).then(|| {
@@ -125,7 +162,7 @@ impl FlintApp {
         });
         let quote = (!same_message).then(|| {
             let name = self.contacts.resolve(&m.from).name;
-            QuoteState::new(Some(reply_quote(&m, &name)))
+            QuoteState::new(m.body_known().then(|| reply_quote(&m, &name)))
         });
         let PageState::Thread(t) = &mut self.page else { return };
         if let Some(r) = refill {
@@ -163,7 +200,7 @@ impl FlintApp {
             window,
             cx,
         );
-        if !m.attachments_known || !m.attachments.is_empty() {
+        if !m.attachments_known() || !m.attachments.is_empty() {
             self.load_files_of(m.id, m.attachments.len(), cx);
         }
     }
@@ -174,12 +211,18 @@ impl FlintApp {
         self.open_thread(r, window, cx);
     }
 
-    /// Start the reply a list row asked for, once its conversation is here
+    /// Start the reply a list row asked for, once its conversation is here,
+    /// or one that waited for the message's body
     pub fn run_pending_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let PageState::Thread(t) = &self.page else {
+        let PageState::Thread(t) = &mut self.page else {
             self.pending_reply = None;
             return;
         };
+        if t.fetched {
+            if let Some((kind, chosen)) = t.waiting_reply.take() {
+                cx.defer_in(window, move |this, window, cx| this.start_reply(kind, chosen, window, cx));
+            }
+        }
         if self.pending_reply.is_none() || !t.loaded {
             return;
         }
@@ -239,5 +282,20 @@ impl FlintApp {
 
     pub fn on_forward_letter(&mut self, _: &ForwardLetter, window: &mut Window, cx: &mut Context<Self>) {
         self.reply_shortcut(ReplyKind::Forward, true, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{original, Original, ReplyKind};
+
+    #[test]
+    fn a_message_without_its_body_is_never_forwarded_empty() {
+        for kind in [ReplyKind::Reply, ReplyKind::ReplyAll, ReplyKind::Forward] {
+            assert_eq!(original(kind, true, false), Original::Here);
+            assert_eq!(original(kind, false, false), Original::Awaited);
+        }
+        assert_eq!(original(ReplyKind::Forward, false, true), Original::Needed);
+        assert_eq!(original(ReplyKind::ReplyAll, false, true), Original::LeftOut);
     }
 }

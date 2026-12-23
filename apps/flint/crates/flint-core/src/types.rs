@@ -292,9 +292,8 @@ pub struct WireMessage {
     /// Its attachments, inline images included (see [`Attachment::inline`]);
     /// empty when it has none or they are not known yet
     pub attachments: Vec<Attachment>,
-    /// Whether `attachments` is known (filled in the background for mail
-    /// synced before attachments were recorded)
-    pub attachments_known: bool,
+    /// What of it the store holds
+    pub downloaded: Downloaded,
 }
 
 /// A row of the Drafts list: what it shows, without the body. Opening one
@@ -309,7 +308,30 @@ pub struct DraftRow {
     pub date_ms: i64,
 }
 
+/// Which parts of a message are here, in one byte
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Downloaded(u8);
+
+impl Downloaded {
+    pub const ALL: Self = Self::new(true, true);
+
+    pub const fn new(body: bool, attachments: bool) -> Self {
+        Self(body as u8 | (attachments as u8) << 1)
+    }
+}
+
 impl WireMessage {
+    /// Whether the body was downloaded; until then the two bodies are empty
+    pub fn body_known(&self) -> bool {
+        self.downloaded.0 & 1 != 0
+    }
+
+    /// Whether `attachments` is known (filled in the background for mail
+    /// synced before attachments were recorded)
+    pub fn attachments_known(&self) -> bool {
+        self.downloaded.0 & 2 != 0
+    }
+
     /// The attachments offered as files (inline images the body shows are not)
     pub fn file_attachments(&self) -> impl Iterator<Item = &Attachment> {
         self.attachments.iter().filter(|a| !a.inline)

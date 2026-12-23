@@ -267,7 +267,8 @@ fn metadata_only_row_is_indexed_by_subject_then_by_body() {
     )
     .unwrap();
     assert_eq!(db.count_missing_bodies(&"a".into()).unwrap(), 1);
-    assert_eq!(db.get_message_wire(&"a".into(), &"g9".into()).unwrap().unwrap().body_text, "");
+    let w = db.get_message_wire(&"a".into(), &"g9".into()).unwrap().unwrap();
+    assert_eq!((w.body_text.as_str(), w.body_known()), ("", false));
     assert_eq!(db.search_messages("pending", None, None).unwrap().len(), 1);
     assert!(db.search_messages("ignored", None, None).unwrap().is_empty());
 
@@ -283,7 +284,7 @@ fn metadata_only_row_is_indexed_by_subject_then_by_body() {
     )
     .unwrap();
     let w = db.get_message_wire(&"a".into(), &"g9".into()).unwrap().unwrap();
-    assert_eq!((w.body_text.as_str(), w.seen), ("now arrived", true));
+    assert_eq!((w.body_text.as_str(), w.body_known(), w.seen), ("now arrived", true, true));
 }
 
 #[test]

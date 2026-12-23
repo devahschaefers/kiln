@@ -442,7 +442,7 @@ mod tests {
             send_after_ms: None,
             send_error: None,
             attachments: vec![],
-            attachments_known: true,
+            downloaded: flint_core::Downloaded::ALL,
         }
     }
 
