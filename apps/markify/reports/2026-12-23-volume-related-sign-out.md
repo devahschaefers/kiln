@@ -26,9 +26,20 @@ three merged in. Not merged to `main`. Everything ran on the fixture and throwaw
 - The open folders weren't deleted at sign-out, and Now Playing stayed open over the signed-out screen.
 
 ## Checked
-RESULTS
+- Tests at dc76589: 602 passed, 0 failed, 3 ignored; with `--features markify/screenshots`: 619
+  passed, 0 failed, 3 ignored. The test programs were run one by one, three at a time, not through a
+  single `cargo test`. Kiln's root `crates/` wasn't changed or tested.
+- Clippy (`--workspace --all-targets`, with and without that feature): no errors, one warning, an
+  unused method `route` (`app.rs`), which 46e2b7f has too.
+- Four whole-app tests sign out, among them with edits on their way.
+- A fixture sign-out in a throwaway folder left only `volume` there; after a new sign-in there were
+  `credentials.json` and `volume`.
+- Looked at in renders: the question, "Signing out…", the signed-out screen, signed in again without
+  a restart, the artist page (1440 and 900 wide, "Show all", 200% zoom), the slider on another
+  device, moved and greyed out.
 
 ## Not checked
+- With a real pointer: the volume slider, "Show all" and a related artist (dev steps and tests only).
 - Nothing was sent to Spotify, and no real sign-in, Keychain or Soloist was touched: ISSUES.md lists
   what to look at on the first real use of each.
 - The "Markify" app menu itself (Linux draws none), and macOS altogether.
@@ -38,3 +49,10 @@ RESULTS
   the Connect controller's id, and the logs.
 - Edits that don't reach Spotify in 5 s are dropped with only a line in the log.
 - Signing in is still the Terminal command; the window only notices it (TODO.md).
+
+## Screenshots
+![Fans also like, all of them](2026-12-23-volume-related-sign-out/fans-also-like-all.png)
+![The question before signing out](2026-12-23-volume-related-sign-out/sign-out.png)
+![Signed out](2026-12-23-volume-related-sign-out/signed-out.png)
+![Volume on another device](2026-12-23-volume-related-sign-out/volume-elsewhere.png)
+![A device with a fixed volume](2026-12-23-volume-related-sign-out/volume-fixed.png)

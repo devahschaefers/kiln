@@ -1,5 +1,6 @@
 # Playlist management 2026-12-22
-Branch: `t3/markify-playlist-management` (from 46e2b7f), not merged. Everything below ran on the
+Branch: `t3/markify-playlist-management` (from 46e2b7f), now part of `t3/gap-markify`
+(reports/2026-12-23-volume-related-sign-out.md), not merged to `main`. Everything below ran on the
 fixture; nothing was sent to the owner's account.
 
 ## Done
@@ -29,8 +30,10 @@ cover's three steps. Inferred: `MOV` by index inside a playlist. No capture says
 `to_index` counts in, so only upward moves are sent, which mean the same either way.
 
 ## Checked
-- `cargo test`: TESTS
-- `cargo clippy`: CLIPPY
+- Tests, on the joined branch (dc76589): 602 passed, 0 failed, 3 ignored; with
+  `--features markify/screenshots`, which adds the whole-app tests: 619 passed, 0 failed, 3 ignored.
+- Clippy (`--workspace --all-targets`, with and without that feature): no errors, one warning, an
+  unused method `route` (`app.rs`), which 46e2b7f has too.
 - With a real pointer on a display of its own: one song and three moved, a drop on a playlist, on a
   followed one (refused), in a shut folder and at the end of a long sidebar, the page scrolling
   under a drag, and a refused move put back.
