@@ -117,6 +117,12 @@ impl Doc {
         self.viewer.as_ref().map(|v| v.path.as_path())
     }
 
+    /// Whether this tab has the file at `path` (its real one), or is being saved as it: two tabs
+    /// can't be the same file, so that's already this tab's
+    pub fn has_file(&self, path: &Path) -> bool {
+        self.path() == Some(path) || self.markup.saving.as_ref().is_some_and(|s| s.as_new && crate::saving::real_path(&s.target) == path)
+    }
+
     /// Edits not saved, or a save under way
     pub fn unsettled(&self) -> bool {
         self.markup.dirty() || self.markup.saving.is_some()
@@ -304,7 +310,7 @@ impl FolioApp {
         let mut after = None;
         for path in paths {
             let path = std::fs::canonicalize(&path).unwrap_or(path);
-            if let Some(id) = self.tab_where(|d| d.path() == Some(&path)) {
+            if let Some(id) = self.tab_where(|d| d.has_file(&path)) {
                 if after.is_none() {
                     self.show_tab(id, cx);
                     self.freshen(t0, cx);
@@ -339,7 +345,7 @@ impl FolioApp {
         let mut at = self.at;
         for path in paths {
             let path = std::fs::canonicalize(&path).unwrap_or(path);
-            if self.tab_where(|d| d.path() == Some(&path)).is_none() {
+            if self.tab_where(|d| d.has_file(&path)).is_none() {
                 let d = self.background(path);
                 self.others.insert(at, d);
                 at += 1;

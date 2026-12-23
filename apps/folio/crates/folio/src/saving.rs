@@ -58,6 +58,14 @@ fn name_of(p: &Path) -> String {
     p.file_name().map_or_else(|| "the document".into(), |n| n.to_string_lossy().into_owned())
 }
 
+/// Where a file is once every link is followed, even one that's not there yet
+pub fn real_path(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| match (p.parent().and_then(|d| std::fs::canonicalize(d).ok()), p.file_name()) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => p.to_path_buf(),
+    })
+}
+
 const FORBIDDEN: &str = "This document's permissions don't allow changes, so its edits can't be saved.";
 
 impl FolioApp {
@@ -262,8 +270,8 @@ impl FolioApp {
             };
         }
         // Two tabs can't be the same file
-        let real = std::fs::canonicalize(&to).unwrap_or_else(|_| to.clone());
-        if self.tab_where(|d| d.id != self.doc.id && d.path() == Some(&real)).is_some() {
+        let real = real_path(&to);
+        if self.tab_where(|d| d.id != self.doc.id && d.has_file(&real)).is_some() {
             self.tell(format!("\u{201c}{}\u{201d} is open in another tab. Close it first, or choose another name.", name_of(&to)), cx);
             return;
         }
@@ -382,6 +390,10 @@ impl FolioApp {
                 SaveError::Other => format!("Folio couldn't save \u{201c}{name}\u{201d}: {why}. Nothing was changed."),
             }
         });
+        // Asked again, now it's about to be replaced: two tabs can't be the same file
+        let real = real_path(&s.target);
+        let taken = s.as_new && self.tab_where(|d| d.id != self.doc.id && d.has_file(&real)).is_some();
+        let done = done.and_then(|saved| if taken { Err(format!("\u{201c}{name}\u{201d} was opened in another tab meanwhile, so Folio didn't replace it. Close it first, or choose another name.")) } else { Ok(saved) });
         let done = done.and_then(|saved| {
             save::commit(&s.temp, &s.target, saved.bytes).map(|()| saved).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::PermissionDenied {

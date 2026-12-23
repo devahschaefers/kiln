@@ -72,10 +72,13 @@ finish life edits ask handoff
 when_line away tabs 1 sh -c "cp '$CORPUS/tricky-pagetree.pdf' '$D/x/.t' && mv '$D/x/.t' '$D/x/same.pdf'; rm '$D/y/same.pdf'"
 start away "sharp,page:3,open:$D/y/same.pdf,sharp,open:$CORPUS/paper.pdf,sharp,open:$CORPUS/spec.pdf,sharp,open:$CORPUS/images.pdf,sharp,tabs,wait:900,tab:1,sharp,wait:300,where,tab:2,wait:300,sharp,where,tabs,quit" "$D/x/same.pdf" TMPDIR="$WORK"
 start saving "sharp,markup,liftwait,$T:Kept,save,open:$CORPUS/spec.pdf,sharp,wait:2200,tabs,tab:1,sharp,edits,quit" "$D/c.pdf" FOLIO_SAVE_FAULT=slow
+# Save As over a file that's opened while it's being written
+cp "$D/b.pdf" "$D/onto.pdf"
+start race "sharp,open:$D/y/same.pdf,sharp,tab:1,sharp,markup,liftwait,$T:Moved,saveas:$D/onto.pdf,open:$D/onto.pdf,tabs,savewait,wait:300,tabs,edits,quit" "$D/e.pdf" FOLIO_SAVE_FAULT=slow
 MANY=
 for i in $(seq 12); do cp "$CORPUS/tricky-pagetree.pdf" "$D/many-$i.pdf"; MANY+=",open:$D/many-$i.pdf,sharp"; done
 start many "sharp$MANY,wait:300,tabs,tab:1,wait:300,tabs,tab:prev,wait:300,tabs,tabmove:13:2,closetab,wait:300,tabs,quit" "$CORPUS/paper.pdf"
-finish away saving many
+finish away saving race many
 
 # The keys as pressed, then the memory and the speed of it, alone
 start keys "sharp,open:$CORPUS/spec.pdf,sharp,open:$CORPUS/scan.pdf,sharp,xkey:ctrl+Tab,tabs,xkey:ctrl+shift+Tab,tabs,xkey:ctrl+shift+bracketleft,tabs,xkey:ctrl+shift+bracketright,tabs,xkey:ctrl+2,tabs,xkey:ctrl+1,xkey:ctrl+f,xkey:ctrl+Tab,tabs,xkey:ctrl+w,tabs,xkey:ctrl+w,tabs,xkey:ctrl+w,wait:3000,tabs,quit" "$CORPUS/paper.pdf"
@@ -165,6 +168,8 @@ check(q[0].get("state") == "streaming" and q[1].get("turns") == 0, f"another tab
 check(q[2].get("state") == "done" and q[2].get("answer_chars", 0) > q[0].get("answer_chars", 0) and q[3].get("turns") == 1, f"an answer goes on coming in a tab that was left, and stays ({q[0].get('answer_chars')} characters, then {q[3].get('answer_chars')})")
 v = get("saving", "tabs").get("tabs", [{}])
 check(v[0].get("edited") is False and get("saving", "edits").get("dirty") is False, "a save finishes in a tab that was left")
+r1, r2 = names("race", 0), names("race", 1)
+check(len(r1) == 2 and "onto" in r2 and len(r2) == 2 and front("race", 1) == "onto" and get("race", "edits").get("dirty") is False, f"the file a tab is being saved as, opened meanwhile, is that tab ({r1} then {r2})")
 # 7
 x = get("away", "tabs")
 check(x.get("tabs") and [y["warm"] for y in x["tabs"]].count(True) == 3, f"only the last few documents stay open in the workers ({[y['warm'] for y in x.get('tabs', [])]})")
