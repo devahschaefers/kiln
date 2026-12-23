@@ -107,26 +107,6 @@ fn set_line_prefix(state: &mut BodyEditor, prefix: &str, cx: &mut Context<BodyEd
     state.replace_range(start..end, new, select, cx);
 }
 
-/// Put the selection between two markers, or take them off when it is
-fn wrap_selection(state: &mut BodyEditor, before: &str, after: &str, cx: &mut Context<BodyEditor>) {
-    let range = state.selected_range();
-    let text = state.value();
-    let selected = &text[range.clone()];
-    let around = range.start.checked_sub(before.len()).filter(|s| {
-        // `*` inside `**` is bold's, not italic's
-        let single = before == "*" && text[..*s].ends_with('*') && !text[..*s].ends_with("**");
-        !single && text[..range.start].ends_with(before) && text[range.end..].starts_with(after)
-    });
-    if let Some(start) = around {
-        let select = start..start + selected.len();
-        state.replace_range(start..range.end + after.len(), selected.to_string(), select, cx);
-        return;
-    }
-    let start = range.start + before.len();
-    let select = start..start + selected.len();
-    state.replace_range(range.clone(), format!("{before}{selected}{after}"), select, cx);
-}
-
 pub fn apply(state: &Entity<BodyEditor>, op: EditOp, window: &mut Window, cx: &mut App) {
     state.update(cx, |s, cx| {
         match op {
@@ -136,9 +116,9 @@ pub fn apply(state: &Entity<BodyEditor>, op: EditOp, window: &mut Window, cx: &m
             EditOp::Bullets => set_line_prefix(s, "- ", cx),
             EditOp::Numbers => set_line_prefix(s, "1. ", cx),
             EditOp::Quote => set_line_prefix(s, "> ", cx),
-            EditOp::Bold => wrap_selection(s, "**", "**", cx),
-            EditOp::Italic => wrap_selection(s, "*", "*", cx),
-            EditOp::Underline => wrap_selection(s, "<u>", "</u>", cx),
+            EditOp::Bold => s.wrap("**", "**", cx),
+            EditOp::Italic => s.wrap("*", "*", cx),
+            EditOp::Underline => s.wrap("<u>", "</u>", cx),
             EditOp::Code => {
                 // Fences sit on lines of their own; the caret goes between them
                 let range = s.selected_range();

@@ -247,10 +247,11 @@ impl Layout {
         let ix = doc.line_at(place.at);
         let (Some(placed), Some(line)) = (self.lines.get(ix), doc.lines.get(ix)) else { return place };
         let s = &placed.shaped;
-        if place.at < line.content {
-            return Place { at: if end { line.content } else { line.range.start }, upper: false };
+        if place.at < line.content && !end {
+            return Place { at: line.range.start, upper: false };
         }
-        let row = s.row_of(s.key.shown.to_drawn(place.at - line.content), place.upper);
+        // (From in the marker, the end is its row's too)
+        let row = s.row_of(s.key.shown.to_drawn(place.at.saturating_sub(line.content)), place.upper);
         match (end, row) {
             (true, _) if row + 1 == s.rows.len() => Place { at: line.range.end, upper: false },
             (true, _) => Place { at: line.content + s.key.shown.to_source(s.rows[row].end), upper: true },

@@ -102,6 +102,12 @@ pub fn enter(md: &str, doc: &Doc, selection: &Range<usize>, soft: bool) -> Chang
         return plain(String::new());
     }
     let text = &md[line.content..line.range.end];
+    if selection.is_empty() && selection.start == line.range.end {
+        if let Some(end) = closed_by_hand(md, doc, ix) {
+            let prefix = continuation(doc, line, false);
+            return Change::new(line.content..end, format!("{}\n{prefix}", text.trim()));
+        }
+    }
     match &line.kind {
         Kind::Fence { open: true, closed: false, .. } if selection.is_empty() && selection.start == line.range.end => {
             // Close the block too, so what's below it stays as it was
@@ -141,6 +147,34 @@ pub fn enter(md: &str, doc: &Doc, selection: &Range<usize>, soft: bool) -> Chang
     plain(continuation(doc, line, !soft))
 }
 
+/// Line `ix` is a closing fence someone typed, perhaps as far in as the code
+/// (too far to close it) or over the one Enter put there. Returns the end of
+/// what it stands for: itself, or the fence below it too.
+fn closed_by_hand(md: &str, doc: &Doc, ix: usize) -> Option<usize> {
+    let line = &doc.lines[ix];
+    let text = |l: &Line| md[l.content..l.range.end].trim();
+    let typed = text(line);
+    let bare = |s: &str| s.len() >= 3 && (s.bytes().all(|b| b == b'`') || s.bytes().all(|b| b == b'~'));
+    if !bare(typed) {
+        return None;
+    }
+    let next = doc.lines.get(ix + 1);
+    match &line.kind {
+        Kind::Code { .. } => {
+            let first = &doc.lines[doc.line_at(block_start(line))];
+            let fence = text(first).trim_end_matches(|c| !typed.starts_with(c));
+            let closes = matches!(first.kind, Kind::Fence { .. }) && !fence.is_empty() && typed.starts_with(fence);
+            let end = next.filter(|l| matches!(l.kind, Kind::Fence { open: false, .. })).unwrap_or(line);
+            closes.then_some(end.range.end)
+        }
+        // What was the closing fence now opens a block that never ends
+        Kind::Fence { open: false, .. } => {
+            next.filter(|l| matches!(l.kind, Kind::Fence { open: true, closed: false, .. }) && bare(text(l))).map(|l| l.range.end)
+        }
+        _ => None,
+    }
+}
+
 fn block_start(line: &Line) -> usize {
     match &line.kind {
         Kind::Code { block } | Kind::Fence { block, .. } => block.start,
@@ -162,6 +196,85 @@ pub fn backspace(md: &str, doc: &Doc, caret: usize) -> Option<Change> {
     // A further line of an item: onto the end of the line above
     let above = doc.lines.get(ix.checked_sub(1)?)?;
     Some(Change::new(above.range.end..caret, ""))
+}
+
+/// Put a selection between two markers, or take them off when it already is.
+/// Markers don't reach from one line's block to the next, so each line gets its
+/// own pair, around its words: `**this **` isn't bold.
+pub fn wrap(md: &str, doc: &Doc, selection: &Range<usize>, before: &str, after: &str) -> Change {
+    let mut pieces: Vec<Range<usize>> = Vec::new();
+    for line in &doc.lines[doc.line_at(selection.start)..=doc.line_at(selection.end)] {
+        let text = &md[line.content..line.range.end];
+        let hashes = if matches!(line.kind, Kind::Heading(_)) { text.len() - text.trim_start_matches([' ', '#']).len() } else { 0 };
+        let (from, to) = (selection.start.max(line.content + hashes), selection.end.min(line.range.end));
+        if from < to && matches!(line.kind, Kind::Text | Kind::Heading(_)) {
+            let text = &md[from..to];
+            let start = from + text.len() - text.trim_start().len();
+            pieces.push(start..start + text.trim().len());
+        }
+    }
+    pieces.retain(|p| !p.is_empty());
+    if pieces.is_empty() {
+        let end = selection.end;
+        pieces.push(end..end);
+    }
+    let (b, a) = (before.len(), after.len());
+    // The same markers already within a stretch
+    let within = |r: &Range<usize>| -> Vec<Range<usize>> {
+        let same = |m: &Range<usize>| r.start <= m.start && m.end <= r.end && [before, after].contains(&&md[m.clone()]);
+        doc.marks.iter().map(|m| m.range.clone()).filter(same).collect()
+    };
+    // Each with its markers, where it has them: just outside it, or its own ends
+    let marked: Vec<Option<(Range<usize>, Range<usize>)>> = pieces
+        .iter()
+        .map(|p| {
+            let starts = [p.start.checked_sub(b).map(|s| (s, p.start)), Some((p.start, p.start + b))];
+            let ends = [(p.end, p.end + a), (p.end.saturating_sub(a), p.end)];
+            let ways = starts.into_iter().flatten().flat_map(|s| ends.map(|e| (s.0..e.1, s.1..e.0)));
+            ways.filter(|(_, inner)| inner.start <= inner.end).find(|(outer, inner)| {
+                let (Some(open), Some(close)) = (md.get(outer.start..inner.start), md.get(inner.end..outer.end)) else {
+                    return false;
+                };
+                // A `*` of `**` is bold's, not italic's: italic's are odd ones
+                let stars = md[..inner.start].bytes().rev().take_while(|b| *b == b'*').count();
+                open == before && close == after && (before != "*" || stars % 2 == 1) && within(inner).is_empty()
+            })
+        })
+        .collect();
+    let take_off = marked.iter().all(Option::is_some);
+
+    let mut out = String::new();
+    let mut range: Option<Range<usize>> = None;
+    let mut select = 0..0;
+    for (piece, marked) in pieces.iter().zip(marked) {
+        let (outer, inner, add) = match marked {
+            Some((outer, inner)) if take_off => (outer, inner, false),
+            Some((outer, _)) => (outer.clone(), outer, false),
+            None => (piece.clone(), piece.clone(), true),
+        };
+        let done = range.get_or_insert(outer.start..outer.start);
+        out.push_str(&md[done.end..outer.start]);
+        let at = done.start + out.len() + if add { before.len() } else { 0 };
+        if done.start == done.end {
+            select.start = at;
+        }
+        if add {
+            out.push_str(before);
+        }
+        // Bold in what's all to be bold would end it instead
+        let mut from = inner.start;
+        for m in if add { within(&inner) } else { Vec::new() } {
+            out.push_str(&md[from..m.start]);
+            from = m.end;
+        }
+        out.push_str(&md[from..inner.end]);
+        select.end = done.start + out.len();
+        if add {
+            out.push_str(after);
+        }
+        done.end = outer.end;
+    }
+    Change { range: range.unwrap_or(selection.clone()), text: out, select }
 }
 
 /// What Tab does here
@@ -572,6 +685,18 @@ mod tests {
     }
 
     #[test]
+    fn a_fence_typed_by_hand_ends_the_block() {
+        // Over the one Enter put there, at the edge or as far in as the code
+        assert_eq!(after_enter("```rust\na\n```|\n```\nbelow"), "```rust\na\n```\n|\nbelow");
+        assert_eq!(after_enter("```\n    a\n    ```|\n```"), "```\n    a\n```\n|");
+        assert_eq!(after_enter("```\n    a\n    ```|"), "```\n    a\n```\n|");
+        assert_eq!(after_enter("- ```\n  a\n  ```|\n  ```"), "- ```\n  a\n  ```\n  |");
+        // Not a fence of this block's, and two blocks in a row
+        assert_eq!(after_enter("````\n    ```|\n````"), "````\n    ```\n    |\n````");
+        assert_eq!(after_enter("```\na\n```|\n```\nb\n```"), "```\na\n```\n|\n```\nb\n```");
+    }
+
+    #[test]
     fn backspace_takes_the_marker_off() {
         assert_eq!(after_backspace("- |a").as_deref(), Some("|a"));
         assert_eq!(after_backspace("- a\n- |b").as_deref(), Some("- a\n\n|b"));
@@ -582,6 +707,33 @@ mod tests {
         for md in ["- a|", "a|", "# |a", "-| a", "|- a", "a\n|b"] {
             assert_eq!(after_backspace(md), None, "{md}");
         }
+    }
+
+    fn wrapped(md: &str, with: &str) -> String {
+        let (md, sel) = read(md);
+        write(&md, &wrap(&md, &Doc::parse(&md), &sel, with, with))
+    }
+
+    #[test]
+    fn markers_go_around_the_words_of_each_line() {
+        assert_eq!(wrapped("a |b| c", "**"), "a **|b|** c");
+        assert_eq!(wrapped("a **|b|** c", "**"), "a |b| c");
+        assert_eq!(wrapped("a |**b**| c", "**"), "a |b| c");
+        assert_eq!(wrapped("a |b |c", "**"), "a **|b|** c");
+        assert_eq!(wrapped("a |c", "**"), "a **|**c");
+        assert_eq!(wrapped("a **|**c", "**"), "a |c");
+        // Bold's stars aren't italic's
+        assert_eq!(wrapped("**|b|**", "*"), "***|b|***");
+        assert_eq!(wrapped("***|b|***", "*"), "**|b|**");
+        assert_eq!(wrapped("***|b|***", "**"), "*|b|*");
+        // Over several lines, markers and code stay out of it
+        assert_eq!(wrapped("a |b\n\n- c\n> # d| e", "*"), "a *|b*\n\n- *c*\n> # *d|* e");
+        assert_eq!(wrapped("a *|b*\n\n- *c*\n> # *d|* e", "*"), "a |b\n\n- c\n> # d| e");
+        assert_eq!(wrapped("|é\n```\nx\n```\n🙂|", "**"), "**|é**\n```\nx\n```\n**🙂|**");
+        // Some of it already: the rest too
+        assert_eq!(wrapped("|**a** and **b**|", "**"), "**|a and b|**");
+        assert_eq!(wrapped("|*a* 2 * 3|", "*"), "*|a 2 * 3|*");
+        assert_eq!(wrapped("|**a**\nb|", "**"), "|**a**\n**b|**");
     }
 
     #[test]

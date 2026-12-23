@@ -322,7 +322,9 @@ impl<'a> Reader<'a> {
         let closing = end.bytes().rev().take_while(|b| *b == fence).count();
         // Only quote and list markers may come before the closing fence
         let before = end[..end.len() - closing].trim_start_matches([' ', '>']);
-        let closed = last > first && closing >= ticks && before.is_empty();
+        // Four further in than the opening one and it's code
+        let too_far = end.len() - closing > range.start - self.doc.lines[first].range.start + 3;
+        let closed = last > first && closing >= ticks && before.is_empty() && !too_far;
         self.doc.lines[first].kind = Kind::Fence { block: block.clone(), open: true, closed };
         if closed {
             self.doc.lines[last].kind = Kind::Fence { block, open: false, closed };

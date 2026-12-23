@@ -5,6 +5,7 @@ use super::layout::Place;
 use super::BodyEditor;
 use crate::theme::kiln_theme;
 use gpui_kit::base::input::InputEvent;
+use core::prelude::v1::test; // (what `gpui::test` expands to, not the one below)
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -72,7 +73,7 @@ fn point_of(e: &Entity<BodyEditor>, at: usize, cx: &mut VisualTestContext) -> Po
 
 const MOD: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
 
-#[gpui::test]
+#[::gpui::test]
 fn typing_a_list_and_leaving_it(cx: &mut TestAppContext) {
     let (e, cx) = open("", cx);
     cx.simulate_input("- one");
@@ -86,7 +87,7 @@ fn typing_a_list_and_leaving_it(cx: &mut TestAppContext) {
     assert_eq!(text(&e, cx), "- one\n  - two\n- three\n\ndone|");
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn undo_and_redo_keep_the_caret(cx: &mut TestAppContext) {
     let (e, cx) = open("", cx);
     cx.simulate_input("- one two");
@@ -101,7 +102,7 @@ fn undo_and_redo_keep_the_caret(cx: &mut TestAppContext) {
     assert_eq!(text(&e, cx), "- one two\n- |");
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn copy_cut_and_paste_are_the_markdown(cx: &mut TestAppContext) {
     let (e, cx) = open("a **b** c", cx);
     cx.simulate_keystrokes(&format!("{MOD}-a {MOD}-x"));
@@ -113,11 +114,11 @@ fn copy_cut_and_paste_are_the_markdown(cx: &mut TestAppContext) {
     assert_eq!(text(&e, cx), "x\ny|");
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn the_caret_steps_through_shown_markers(cx: &mut TestAppContext) {
     let (e, cx) = open("é **🙂** x", cx);
-    // x, space, then onto the bold's closing marker, one key each
-    cx.simulate_keystrokes("left left left left left left");
+    // x, the space, each star of the closing marker, the emoji: one key each
+    cx.simulate_keystrokes("left left left left left");
     assert_eq!(text(&e, cx), "é **|🙂** x");
     cx.simulate_keystrokes("shift-right");
     assert_eq!(text(&e, cx), "é **|🙂|** x");
@@ -125,7 +126,7 @@ fn the_caret_steps_through_shown_markers(cx: &mut TestAppContext) {
     assert_eq!(text(&e, cx), "|é **** x");
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn home_goes_to_the_text_then_the_marker(cx: &mut TestAppContext) {
     let (e, cx) = open("- item", cx);
     cx.simulate_keystrokes("home");
@@ -136,7 +137,7 @@ fn home_goes_to_the_text_then_the_marker(cx: &mut TestAppContext) {
     assert_eq!(text(&e, cx), "- item|");
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn up_and_down_cross_headings_wraps_and_blocks(cx: &mut TestAppContext) {
     let long = "word ".repeat(60);
     let md = format!("top\n# Title\n{long}\n```\ncode\n```\nend");
@@ -155,7 +156,7 @@ fn up_and_down_cross_headings_wraps_and_blocks(cx: &mut TestAppContext) {
     assert_eq!(e.read_with(cx, |e, _| e.cursor()), md.len());
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn a_wrapped_row_has_its_own_end(cx: &mut TestAppContext) {
     let (e, cx) = open(&"word ".repeat(60), cx);
     cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-up" } else { "ctrl-home" });
@@ -167,7 +168,7 @@ fn a_wrapped_row_has_its_own_end(cx: &mut TestAppContext) {
     assert_eq!(e.read_with(cx, |e, _| e.cursor()), 0);
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn clicks_land_where_the_text_is(cx: &mut TestAppContext) {
     let md = "# Title\n- one **two** three\n> quoted\n\nlast";
     let (e, cx) = open(md, cx);
@@ -180,7 +181,7 @@ fn clicks_land_where_the_text_is(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn a_dragged_selection_ignores_markers_appearing(cx: &mut TestAppContext) {
     let md = "a **bold** word\nlast";
     let (e, cx) = open(md, cx);
@@ -193,7 +194,21 @@ fn a_dragged_selection_ignores_markers_appearing(cx: &mut TestAppContext) {
     assert!(!e.read_with(cx, |e, _| e.dragging()));
 }
 
-#[gpui::test]
+/// The press and the release of a quick click come between two frames
+#[::gpui::test]
+fn a_quick_click_is_no_drag(cx: &mut TestAppContext) {
+    let (e, cx) = open("a **bold** word", cx);
+    let position = point_of(&e, 6, cx);
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| {
+        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
+    });
+    assert!(!e.read_with(cx, |e, _| e.dragging()));
+}
+
+#[::gpui::test]
 fn double_click_takes_the_word(cx: &mut TestAppContext) {
     let (e, cx) = open("a **bold** word", cx);
     let position = point_of(&e, 6, cx);
@@ -203,7 +218,7 @@ fn double_click_takes_the_word(cx: &mut TestAppContext) {
     assert_eq!(text(&e, cx), "a **|bold|** word");
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn an_input_method_composes_in_place(cx: &mut TestAppContext) {
     let (e, cx) = open("é🙂 ", cx);
     let step = |s: &str, cx: &mut VisualTestContext| {
@@ -229,7 +244,7 @@ fn an_input_method_composes_in_place(cx: &mut TestAppContext) {
     assert_eq!(text(&e, cx), "é🙂 |", "the whole composition is one step");
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn only_what_changed_is_shaped_again(cx: &mut TestAppContext) {
     let md: String = (0..2000).map(|i| format!("Line {i} with **bold** and `code`\n- item {i}\n\n")).collect();
     let (e, cx) = open(&md, cx);
@@ -245,7 +260,7 @@ fn only_what_changed_is_shaped_again(cx: &mut TestAppContext) {
     assert!(e.read_with(cx, |e, _| e.layout().shaped) <= 2);
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn the_caret_stays_in_view(cx: &mut TestAppContext) {
     let (e, cx) = open("", cx);
     for _ in 0..40 {
@@ -260,7 +275,7 @@ fn the_caret_stays_in_view(cx: &mut TestAppContext) {
     assert_eq!(e.read_with(cx, |e, _| e.scroll_y()), px(0.));
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn setting_the_value_is_not_an_edit(cx: &mut TestAppContext) {
     let (e, cx) = open("old", cx);
     let changes = Rc::new(Cell::new(0));
@@ -279,7 +294,7 @@ fn setting_the_value_is_not_an_edit(cx: &mut TestAppContext) {
     assert_eq!(changes.get(), 1);
 }
 
-#[gpui::test]
+#[::gpui::test]
 fn the_toolbar_wraps_and_unwraps(cx: &mut TestAppContext) {
     use crate::views::editor::{apply, apply_slash, EditOp};
     let (e, cx) = open("one two", cx);

@@ -107,7 +107,7 @@ impl Element for EditorElement {
     ) {
         let focus = self.editor.read(cx).focus_ref().clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.editor.clone()), cx);
-        self.listen_for_drags(window, cx);
+        self.listen_for_drags(window);
 
         // Room at the sides for a caret or a highlight at the text's edge
         let mask = Bounds::from_corners(bounds.origin - point(px(3.), px(0.)), bounds.bottom_right() + point(px(3.), px(0.)));
@@ -179,14 +179,12 @@ impl Element for EditorElement {
 }
 
 impl EditorElement {
-    /// A selection goes on being dragged wherever the pointer goes
-    fn listen_for_drags(&self, window: &mut Window, cx: &App) {
-        if !self.editor.read(cx).dragging() {
-            return;
-        }
+    /// A selection goes on being dragged wherever the pointer goes. Always
+    /// listening: a quick click is over before the next frame.
+    fn listen_for_drags(&self, window: &mut Window) {
         let editor = self.editor.clone();
         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-            if phase == DispatchPhase::Capture {
+            if phase == DispatchPhase::Capture && editor.read(cx).dragging() {
                 editor.update(cx, |e, cx| match ev.pressed_button {
                     Some(MouseButton::Left) => e.mouse_drag(ev.position, cx),
                     // Let go outside the window
@@ -196,7 +194,7 @@ impl EditorElement {
         });
         let editor = self.editor.clone();
         window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-            if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+            if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && editor.read(cx).dragging() {
                 editor.update(cx, |e, cx| e.mouse_up(cx));
             }
         });

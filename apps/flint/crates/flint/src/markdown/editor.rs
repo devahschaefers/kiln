@@ -242,6 +242,12 @@ impl BodyEditor {
         self.apply(Change { range, text, select }, Intent::Whole, cx);
     }
 
+    /// Put the selection between two markers, or take them off when it is
+    pub fn wrap(&mut self, before: &str, after: &str, cx: &mut Context<Self>) {
+        let change = edit::wrap(&self.text, &self.doc, &self.selected_range(), before, after);
+        self.apply(change, Intent::Whole, cx);
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
     }
