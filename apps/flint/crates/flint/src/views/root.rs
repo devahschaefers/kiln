@@ -85,17 +85,19 @@ impl Render for FlintApp {
                         .occlude()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, window, cx| {
                                 this.popover = None;
                                 this.context_menu = None;
+                                this.keys_back_after_click(window, cx);
                                 cx.notify();
                             }),
                         )
                         .on_mouse_down(
                             MouseButton::Right,
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, window, cx| {
                                 this.popover = None;
                                 this.context_menu = None;
+                                this.keys_back_after_click(window, cx);
                                 cx.notify();
                             }),
                         ),
@@ -283,6 +285,7 @@ impl FlintApp {
                             false,
                             Box::new(cx.listener(move |this, _, window, cx| {
                                 this.context_menu = None;
+                                this.keys_back_after_click(window, cx);
                                 handler(this, window, cx);
                                 cx.notify();
                             })),

@@ -746,7 +746,7 @@ impl FlintApp {
 
     /// Focus the text of the draft on screen, if nothing in it has the focus
     pub fn keep_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing(window, cx) {
+        if self.editing(window, cx) && in_a_field(window) {
             return;
         }
         let body = match (&self.composer, self.thread()) {
@@ -763,21 +763,21 @@ impl FlintApp {
     /// to that when the draft has nothing selected.)
     pub fn keys_back_after_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = window.focused(cx);
-        let in_a_field = window.context_stack().iter().any(|c| c.contains("Input"));
+        let in_a_field = in_a_field(window);
         cx.defer_in(window, move |this, window, cx| {
             if this.search.is_some() || this.popover.is_some() || this.context_menu.is_some() {
                 return;
             }
-            if !in_a_field && window.focused(cx) == before {
-                window.focus(&this.focus, cx);
-                this.keep_writing(window, cx);
+            if window.focused(cx) != before {
+                return;
+            }
+            this.keep_writing(window, cx);
+            if !in_a_field {
                 let selected = !gpui_kit::base::TextSelection::selected_text(window, cx).is_empty();
                 if let (true, None, Some(t)) = (selected, &this.composer, this.thread()) {
                     // One selection at a time, or Copy would take the other
                     t.reply.clone().update(cx, |s, cx| s.set_selected_range(s.cursor()..s.cursor(), cx));
                 }
-            } else {
-                this.keep_writing(window, cx);
             }
         });
     }
@@ -785,6 +785,11 @@ impl FlintApp {
     pub fn reply_dragging(&self) -> bool {
         self.thread().is_some_and(|t| t.drag.is_some())
     }
+}
+
+/// The keys go to some text field
+fn in_a_field(window: &Window) -> bool {
+    window.context_stack().iter().any(|c| c.contains("Input"))
 }
 
 /// Where message `i` falls in a text selection that runs across the
