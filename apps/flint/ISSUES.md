@@ -5,6 +5,15 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Open
 
+- **Low** — A draft whose stored source is gone (made elsewhere, or reopened on another machine)
+  is converted back from what was sent, and there `!` right before a link comes back as an image.
+- **Low** — A reply left unsent in a conversation is kept only while the app runs: quitting
+  forgets it. The composer's drafts are saved. (Before this branch too.)
+- **Low** — Undo Send, and opening the "Draft" pill, put the caret before the text, not after it
+  (`MarkdownEditor::set_value`).
+- **Low** — Dragging a docked reply's top edge up over the message above also selects that
+  message's text.
+
 - **Low** — Composer, a draft made in Gmail on the web with files: while its files download
   (one after another, each up to the HTTP client's 120 s), closing waits with a toast and
   there's no Cancel; quitting meanwhile loses the edits. A file too large to fetch in 120 s
@@ -251,6 +260,19 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Fixed
 
+- ~~**High** — While a reply was open but its text had lost the keys (after resizing it,
+  selecting text above, clicking a blank part of the card, or switching accounts), the next
+  letters typed acted as shortcuts: `a` made it a Reply all, `f` opened Forward and put the
+  rest in To.~~ Single-letter keys do nothing while a draft is on screen, and a press on the
+  card or a switch of accounts leaves the keys in the text. `f82b23b`, `79b6250`
+- ~~**High** — A name with quotes, commas or angle brackets in it (or a long one) could add a
+  recipient to the header it was written in, or break it; file names likewise.~~ Names are
+  written quoted and escaped, or as base64. `297bb88`
+- ~~**Medium** — Reading an address list took time in the square of its length (5 s for 100 KB
+  of brackets), which could stall sync.~~ One pass. `297bb88`
+- ~~**Low** — `Ann <a@x.com> Lee` was read as the address `a@x.com>lee`.~~ `297bb88`
+- ~~**Medium** — `[x](javascript:…)` was sent as a live link.~~ Only http, https, mailto and
+  tel become links; others go as typed. `3b8ea95`
 - ~~**High** — After Reply all and Esc, the "Reply to Priya…" pill reopened the reply still
   addressed to everyone, and someone added by hand to one message's reply went along to a reply
   to another.~~ Every way into a reply fills in the people it names, plus those added by hand
