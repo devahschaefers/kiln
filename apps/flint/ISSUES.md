@@ -109,6 +109,13 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   (the parsers don't keep it), and leaves a break it isn't sure of: lists without markers, code,
   commands, addresses. So some wrapped mail, such as prose next to code, still stops short.
   `crates/flint/src/util/plaintext.rs`; test mail in `crates/flint/tests/plain_mail/`.
+- **Low** — Plain mail, unwrapping still joins a few breaks it shouldn't: a comment of about 70
+  characters (`# …`) with the code under it, a full line ending in `?` or `.` with a lowercase
+  answer or sign-off (`yes`, `regards,`), and `pre-` / `and post-` loses its space. Keeping the
+  break after a line that starts with `#` or `//`, or ends a sentence before a lowercase word,
+  would cover most. `judge` also rereads the paragraph's first line for every line (slow only
+  when that line is 100 KB or more). `crates/flint/src/util/plaintext.rs`. From the verifier of
+  3a1f2fa, 2026-12-22.
 - ~~**Low** — GPUI app: copying several paragraphs of plain mail lost the blank lines between
   them.~~ `8dc525b`: a body is one run of text. `crates/flint/src/views/thread.rs`.
 - ~~**Low** — HTML mail: an inline button came out up to 2 px off its height with some fonts
