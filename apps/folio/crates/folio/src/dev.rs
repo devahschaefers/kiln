@@ -344,6 +344,13 @@ impl FolioApp {
                             unsafe { libc::kill(pid as libc::pid_t, sig) };
                         }
                     }),
+                    // The worker that's saving: `savestop` hangs it, `savekill` kills it
+                    "savestop" | "savekill" => this.update(cx, |this, _| {
+                        for pid in this.engine.saver_pids() {
+                            // SAFETY: a signal to our own worker process
+                            unsafe { libc::kill(pid as libc::pid_t, if name == "savestop" { libc::SIGSTOP } else { libc::SIGKILL }) };
+                        }
+                    }),
                     "stats" => this.update(cx, |this, _| {
                         let v = this.doc.viewer.as_ref();
                         bench_line(format!(

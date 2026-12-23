@@ -2,8 +2,11 @@
 //! each has open, how many requests each has in flight, and keeping them alive (a worker that
 //! dies is replaced and reopens its documents, with their passwords and the reader's edits; one
 //! that hangs is killed by the watchdog).
+//!
+//! A save has a worker process of its own, started for it and gone after it: it can take many
+//! seconds, and neither the viewer's requests nor their time limits have any business with it.
 
-use folio_engine::markup::PageMarks;
+use folio_engine::markup::{PageMarks, SaveError};
 use folio_engine::{DocId, Event, Password, Pool, PoolConfig, ReqId, RenderSpec, Sink, ToWorker};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -36,7 +39,21 @@ struct Open {
     blame: u32,
 }
 
+/// How long a save of a file of so many bytes may take before its worker is taken to be stuck:
+/// far longer than a slow machine and a slow disk need
+fn save_limit(bytes: u64) -> Duration {
+    match kiln_core::env::parse::<u64>("FOLIO_SAVE_LIMIT_MS") {
+        // (Scripts' look at one that hangs)
+        Some(ms) => Duration::from_millis(ms),
+        None => Duration::from_secs(120 + (bytes >> 20)),
+    }
+}
+
 pub struct Engine {
+    /// What starts a worker, and where what it says goes
+    start: Option<(PoolConfig, Sink)>,
+    /// Each save's own worker
+    savers: HashMap<u64, Pool>,
     pool: Option<Pool>,
     /// Why there's no engine (no pdfium), for the empty state
     pub error: Option<String>,
@@ -62,6 +79,8 @@ impl Engine {
     pub fn start(sink: Sink) -> Engine {
         let n = worker_count();
         let mut e = Engine {
+            start: None,
+            savers: HashMap::new(),
             pool: None,
             error: None,
             workers: (0..n).map(|_| Worker::default()).collect(),
@@ -78,7 +97,9 @@ impl Engine {
             return e;
         };
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("folio"));
-        match Pool::spawn(PoolConfig { workers: n, exe, lib }, sink) {
+        let cfg = PoolConfig { workers: n, exe, lib };
+        e.start = Some((PoolConfig { workers: 1, ..cfg.clone() }, sink.clone()));
+        match Pool::spawn(cfg, sink) {
             Ok(p) => e.pool = Some(p),
             Err(err) => e.error = Some(format!("Folio couldn't start its PDF engine: {err}")),
         }
@@ -264,7 +285,13 @@ impl Engine {
             | Event::Text { doc, .. }
             | Event::PageString { doc, .. }
             | Event::Lifted { doc, .. } => Some(*doc),
-            Event::Saved { .. } => None,
+            Event::Saved { id, .. } => {
+                if let Some(p) = self.savers.remove(id) {
+                    // (It may take a moment to give its memory back)
+                    std::thread::spawn(move || drop(p));
+                }
+                None
+            }
         }
     }
 
@@ -320,13 +347,34 @@ impl Engine {
         self.send(w, &ToWorker::Lift { doc, page })
     }
 
-    /// Write `src` (a version of `doc`) with `pages`' edits to `out` (answered by `Event::Saved`
-    /// with the id): the id, and the worker doing it
-    pub fn save(&mut self, doc: DocId, src: PathBuf, out: PathBuf, password: Option<Password>, pages: Vec<(u32, PageMarks)>) -> Option<(u64, usize)> {
-        let w = self.any_open_worker(doc).or_else(|| (0..self.workers.len()).find(|&i| self.workers[i].ready))?;
+    /// Write `src` with `pages`' edits to `out`, in a worker of its own: the save's id
+    /// (`Event::Saved` answers with it, also if the worker dies), and how long it may take
+    pub fn save(&mut self, src: PathBuf, out: PathBuf, password: Option<Password>, pages: Vec<(u32, PageMarks)>) -> Option<(u64, Duration)> {
+        let (cfg, sink) = self.start.clone()?;
         let id = self.next_save;
         self.next_save += 1;
-        self.send(w, &ToWorker::Save { id, src, out, password, pages }).then_some((id, w))
+        let limit = save_limit(std::fs::metadata(&src).map_or(0, |m| m.len()));
+        let told: Sink = std::sync::Arc::new(move |e| match e {
+            Event::Saved { .. } => sink(e),
+            // (After its answer this says nothing new, and nobody waits for it any more)
+            Event::Died { worker, .. } => sink(Event::Saved { worker, id, result: Err((SaveError::Other, "Folio's PDF reader stopped while saving".into())) }),
+            _ => {}
+        });
+        let mut pool = Pool::spawn(cfg, told).map_err(|e| log::error!("can't start a worker to save with: {e}")).ok()?;
+        if !pool.send(0, &ToWorker::Save { id, src, out, password, pages }) {
+            return None;
+        }
+        self.savers.insert(id, pool);
+        Some((id, limit))
+    }
+
+    /// Give up on a save that has taken far too long, if it's still going (its worker's death
+    /// answers it)
+    pub fn stop_save(&mut self, id: u64) {
+        if let Some(p) = self.savers.get_mut(&id) {
+            log::warn!("save {id} is stuck; stopping it");
+            p.kill(0);
+        }
     }
 
     /// `doc` is now at `path` (saved there): a worker that replaces one opens it there
@@ -356,13 +404,30 @@ impl Engine {
         self.pool.as_ref().map_or(Vec::new(), |p| (0..p.len()).filter_map(|i| p.pid(i)).collect())
     }
 
+    /// The process ids of the workers that are saving (for the dev steps)
+    pub fn saver_pids(&self) -> Vec<u32> {
+        self.savers.values().filter_map(|p| p.pid(0)).collect()
+    }
+
     pub fn life(&self, worker: usize) -> u32 {
         self.workers[worker].life
     }
 
     pub fn shutdown(&mut self) {
+        self.savers.clear();
         if let Some(mut p) = self.pool.take() {
             p.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_save_may_take_longer_the_bigger_the_file() {
+        assert_eq!(save_limit(0), Duration::from_secs(120));
+        assert_eq!(save_limit(400 << 20), Duration::from_secs(520));
     }
 }

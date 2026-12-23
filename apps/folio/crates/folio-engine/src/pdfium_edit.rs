@@ -630,8 +630,9 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, Fault>) -> Result<T, Fault> {
 /// Write `src` with each listed page's stamps to `out` and check what was written
 pub(crate) fn save(b: B, src: &Path, out: &Path, password: Option<&Password>, pages: &[(u32, PageMarks)]) -> Result<Saved, (SaveError, String)> {
     // Scripts' look at edits made while a save is written (never set in a real run)
-    if std::env::var_os("FOLIO_SAVE_FAULT").is_some_and(|v| v == "slow") {
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+    let slow = std::env::var("FOLIO_SAVE_FAULT").ok().and_then(|v| v.strip_prefix("slow").map(|ms| ms.trim_start_matches(':').parse().unwrap_or(1500)));
+    if let Some(ms) = slow {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
     }
     // The first thing that went wrong is what's told
     let mut first: Option<(SaveError, String)> = None;

@@ -99,6 +99,75 @@ fn refs(b: &[u8]) -> Vec<u32> {
     memmem::find_iter(b, b" 0 R").filter_map(number_before).collect()
 }
 
+/// What follows `key` in the dictionary `head` is, if it's that dictionary's own and not one's
+/// within it
+fn own<'a>(head: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let start = memmem::find(head, b"<<")? + 2;
+    let mut at = start;
+    // How deep in it `at` is, and whether the last key has its value yet
+    let (mut depth, mut valued) = (0u32, true);
+    while at < head.len() {
+        let b = &head[at..];
+        let word = |b: &[u8]| 1 + b[1..].iter().take_while(|c| !b" \r\n\t\0\x0c()<>[]{}/%".contains(c)).count();
+        match b[0] {
+            b'(' => {
+                let mut open = 0;
+                while at < head.len() {
+                    match head[at] {
+                        b'\\' => at += 1,
+                        b'(' => open += 1,
+                        b')' => open -= 1,
+                        _ => {}
+                    }
+                    at += 1;
+                    if open == 0 {
+                        break;
+                    }
+                }
+                valued |= depth == 0;
+            }
+            b'<' if b.starts_with(b"<<") => {
+                depth += 1;
+                at += 2;
+            }
+            b'>' if b.starts_with(b">>") => {
+                depth = depth.checked_sub(1)?;
+                valued |= depth == 0;
+                at += 2;
+            }
+            b'<' => {
+                at += memchr::memchr(b'>', b)? + 1;
+                valued |= depth == 0;
+            }
+            b'[' => {
+                depth += 1;
+                at += 1;
+            }
+            b']' => {
+                depth = depth.checked_sub(1)?;
+                valued |= depth == 0;
+                at += 1;
+            }
+            b'/' => {
+                let n = word(b);
+                at += n;
+                if depth == 0 {
+                    if valued && b[..n] == *key {
+                        return Some(b[n..].trim_ascii_start());
+                    }
+                    valued = !valued;
+                }
+            }
+            b' ' | b'\r' | b'\n' => at += 1,
+            _ => {
+                at += word(b);
+                valued |= depth == 0;
+            }
+        }
+    }
+    None
+}
+
 impl Reader {
     fn take(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
@@ -135,13 +204,13 @@ impl Reader {
                     self.put();
                     return Some(head.len() + END.len());
                 }
-                if memmem::find(head, b"/Type/Metadata").is_some() {
+                if own(head, b"/Type").is_some_and(|v| v.starts_with(b"/Metadata")) {
                     self.thing.metadata = Some(Vec::new());
                 } else {
                     self.hash.write(head);
                 }
                 // (Not `/Length 8 0 R`)
-                let told = memmem::find(head, b"/Length ").map(|i| &head[i + 8..]).and_then(|l| number(l).filter(|(_, n)| l.get(*n) != Some(&b' ')));
+                let told = own(head, b"/Length").and_then(|l| number(l).filter(|(_, n)| l.get(*n) != Some(&b' ')));
                 self.at = At::Data(told.map(|(len, _)| len));
                 Some(head.len() - 2 + DATA.len())
             }
@@ -277,6 +346,15 @@ mod tests {
         let mut r = Reader { iface: FPDF_FILEWRITE { version: 1, WriteBlock: None }, at: At::Start, buf: Vec::new(), num: 0, thing: Thing::default(), hash: DefaultHasher::new(), objs: HashMap::new() };
         FILE.chunks(block).for_each(|c| r.take(c));
         r
+    }
+
+    #[test]
+    fn a_dictionarys_own_keys_are_told_from_those_within_it() {
+        let d = br"<</A(/Length 1 \) )/B<2F4C>/DecodeParms[<</Length 5/Type/Metadata>>]/F/Length/Length1 7/G<</Length 6>>/Length 30/Type/XObject>>";
+        assert!(own(d, b"/Length").unwrap().starts_with(b"30/"));
+        assert!(own(d, b"/Type").unwrap().starts_with(b"/XObject"));
+        assert_eq!(own(b"3 0 obj\r\n<</P<</Length 5>>>>", b"/Length"), None);
+        assert!(own(b"3 0 obj\r\n<</P 8 0 R /Length 9 0 R >>", b"/Length").unwrap().starts_with(b"9 0 R"));
     }
 
     #[test]

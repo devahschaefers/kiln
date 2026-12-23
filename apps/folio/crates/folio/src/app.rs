@@ -525,7 +525,7 @@ pub struct FolioApp {
     /// The View menu, open at this point of the window
     pub view_menu: Option<Point<Pixels>>,
     /// What the window's title was last set to
-    win_title: SharedString,
+    pub win_title: SharedString,
     /// Where the window is (when it last moved or changed size)
     win_bounds: Option<WindowBounds>,
     _tasks: Vec<Task<()>>,
@@ -814,7 +814,7 @@ impl FolioApp {
                     let tabs: Vec<u64> = self.docs().map(|d| d.id).collect();
                     for tab in tabs {
                         self.in_doc(tab, |this| {
-                            this.markup_worker_died(worker, cx);
+                            this.doc.markup.forget_asked();
                             if let Some(v) = this.doc.viewer.as_mut() {
                                 v.on_event(Event::Died { worker, life }, &mut this.engine);
                             }
@@ -1527,8 +1527,8 @@ impl FolioApp {
         // Padding that moves the title's middle to the window's, as far as room allows: a
         // long title gives up the centring before it's cut short (its width estimated from its
         // length; 13 px text runs about 7 px a character)
-        let edited = self.has_edits(cx);
-        let shown = self.doc.viewer.as_ref().map_or(0, |v| v.doc_title.as_ref().unwrap_or(&v.title).chars().count()) + if edited { 9 } else { 0 };
+        let state = self.save_state(cx);
+        let shown = self.doc.viewer.as_ref().map_or(0, |v| v.doc_title.as_ref().unwrap_or(&v.title).chars().count()) + state.map_or(0, |s| s.chars().count() + 3);
         let title_w = (shown as f32 * 7.).min(TITLE_W) + 16.;
         let pad = (right_w - left_w).max(0.).min((room - title_w).max(0.));
         let pad_after = (left_w - right_w).max(0.).min((room - title_w).max(0.));
@@ -1610,9 +1610,9 @@ impl FolioApp {
                         // The name on disk, under the document's own title
                         .when(v.doc_title.is_some(), |d| d.tooltip(kiln_ui::tooltip(v.title.clone()))),
                 )
-                // Unsaved edits, said quietly
-                .when(edited, |d| {
-                    d.child(div().id("doc-edited").flex_none().ml(zpx(6.)).text_size(zpx(13.)).text_color(theme::ink_subtle()).child("\u{2014} Edited"))
+                // Unsaved edits, or a save under way, said quietly
+                .when_some(state, |d, state| {
+                    d.child(div().id("doc-edited").flex_none().ml(zpx(6.)).text_size(zpx(13.)).text_color(theme::ink_subtle()).child(format!("\u{2014} {state}")))
                 })
                 .child(spacer(pad_after)),
         );
@@ -2626,7 +2626,10 @@ impl Render for FolioApp {
         let now = Instant::now();
         // The window's title (task bars, window switchers): the document's, else its file's
         let title: SharedString = self.doc.viewer.as_ref().map_or("Folio".into(), |v| v.doc_title.clone().unwrap_or_else(|| v.title.clone()));
-        let title: SharedString = if self.doc.viewer.is_some() && self.has_edits(cx) { format!("{title} \u{2014} Edited").into() } else { title };
+        let title: SharedString = match self.save_state(cx) {
+            Some(state) if self.doc.viewer.is_some() => format!("{title} \u{2014} {state}").into(),
+            _ => title,
+        };
         // A quit from outside Folio (the Dock, a logout) waits for the question while there's
         // something it would lose
         crate::quit::hold(self.unsettled(cx));

@@ -125,6 +125,9 @@ pub struct MarkupUi {
     /// File before rewriting any external annotation page. Undo needs its original objects.
     pub annotation_base: Option<folio_core::save::Source>,
     pub saving: Option<crate::saving::Saving>,
+    /// Saves asked for while one is under way (a file chooser left open): each starts when the
+    /// one before it is done
+    pub save_next: std::collections::VecDeque<(std::path::PathBuf, Option<crate::saving::Then>)>,
     /// A question about saving (Save / Don't Save / Cancel…)
     pub ask: Option<crate::saving::Ask>,
     images: HashMap<String, Arc<RenderImage>>,
@@ -164,6 +167,7 @@ impl Default for MarkupUi {
             source: None,
             annotation_base: None,
             saving: None,
+            save_next: Default::default(),
             ask: None,
             images: HashMap::new(),
             prefs: Prefs::default(),
@@ -453,14 +457,6 @@ impl FolioApp {
             if !self.doc.markup.edits.is_lifted(p) && !self.doc.markup.lift_asked.contains(&p) && self.engine.lift(doc, p) {
                 self.doc.markup.lift_asked.insert(p);
             }
-        }
-    }
-
-    /// A worker died: what it was asked for is asked again (a save it was writing failed)
-    pub fn markup_worker_died(&mut self, worker: usize, cx: &mut Context<Self>) {
-        self.doc.markup.forget_asked();
-        if let Some(id) = self.doc.markup.saving.as_ref().filter(|s| s.worker == Some(worker)).and_then(|s| s.id) {
-            self.on_saved(id, Err((folio_engine::markup::SaveError::Other, "Folio's PDF reader stopped while saving".into())), cx);
         }
     }
 
@@ -1355,6 +1351,9 @@ impl FolioApp {
             "mark_bar": self.mark_bar_shown(),
             "sheet": m.sheet.is_some(),
             "saving": m.saving.is_some(),
+            "title": self.win_title,
+            "respawns": self.engine.respawns,
+            "sharp": self.doc.viewer.as_ref().is_some_and(|v| v.all_sharp()),
             "ask": ask,
             "file": self.doc.viewer.as_ref().map(|v| v.path.display().to_string()),
             "message": self.message.as_ref().map(|m| m.text.to_string()),

@@ -9,6 +9,7 @@ use folio_engine::markup::{SaveError, Saved};
 use gpui_kit::*;
 use kiln_ui::{px as zpx, Button, ButtonVariant, ModalPanel, Scrim};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// What was asked for when edits stood in the way (done once they're saved or let go)
 #[derive(Clone, Debug)]
@@ -35,10 +36,9 @@ pub enum Ask {
 
 /// A save under way
 pub struct Saving {
-    /// The save's id and the worker writing it (if it dies, the save failed); None while the
-    /// version shown is still being copied out for it
+    /// The save's id; None while the version shown is still being copied out for it
     pub id: Option<u64>,
-    pub worker: Option<usize>,
+    pub since: Instant,
     pub target: PathBuf,
     pub temp: PathBuf,
     /// A new file (Save As): the document is that file from now on
@@ -53,6 +53,9 @@ pub struct Saving {
     /// gone or been replaced (removed when the save ends)
     pub private: Option<PathBuf>,
 }
+
+/// A save that takes longer than this is said to be under way
+const SLOW: Duration = Duration::from_millis(500);
 
 fn name_of(p: &Path) -> String {
     p.file_name().map_or_else(|| "the document".into(), |n| n.to_string_lossy().into_owned())
@@ -73,6 +76,15 @@ impl FolioApp {
     pub fn has_edits(&self, cx: &App) -> bool {
         self.doc.markup.dirty() || self.doc.markup.editing.as_ref().is_some_and(|e| !e.input.read(cx).value().trim().is_empty())
             || self.doc.markup.note.as_ref().is_some_and(|n| n.changed(cx))
+    }
+
+    /// What the title says after the document's name: a save that takes a while, else edits not
+    /// saved yet
+    pub fn save_state(&self, cx: &App) -> Option<&'static str> {
+        if self.doc.markup.saving.as_ref().is_some_and(|s| s.since.elapsed() >= SLOW) {
+            return Some("Saving\u{2026}");
+        }
+        self.has_edits(cx).then_some("Edited")
     }
 
     /// Whether any tab has something quitting would lose (edits, or a save under way)
@@ -288,6 +300,11 @@ impl FolioApp {
     }
 
     fn start_save(&mut self, target: PathBuf, temp: PathBuf, as_new: bool, then: Option<Then>, cx: &mut Context<Self>) {
+        if self.doc.markup.saving.is_some() {
+            // (Asked for in a file chooser that was open when this save began)
+            self.doc.markup.save_next.push_back((target, then));
+            return;
+        }
         let Some(v) = self.doc.viewer.as_ref() else { return };
         let path = v.path.clone();
         if self.doc.markup.edits.touched().any(|page| !self.doc.markup.edits.editable(page)) {
@@ -318,8 +335,13 @@ impl FolioApp {
             },
             _ => None,
         };
-        self.doc.markup.saving = Some(Saving { id: None, worker: None, target, temp, as_new, then, generation, doc_name, private: None });
+        self.doc.markup.saving = Some(Saving { id: None, since: Instant::now(), target, temp, as_new, then, generation, doc_name, private: None });
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SLOW + Duration::from_millis(10)).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
         let Some(copy) = copy else {
             return self.send_save(Ok(path), pages, cx);
         };
@@ -348,14 +370,18 @@ impl FolioApp {
     fn send_save(&mut self, src: std::io::Result<PathBuf>, pages: Vec<(u32, folio_engine::markup::PageMarks)>, cx: &mut Context<Self>) {
         let Some(s) = self.doc.markup.saving.as_ref() else { return };
         let (temp, doc_name) = (s.temp.clone(), s.doc_name.clone());
-        let Some(doc) = self.doc.viewer.as_ref().map(|v| v.doc) else { return };
         let failed = match src {
             Err(e) => format!("Folio couldn't read \u{201c}{doc_name}\u{201d} again to save it ({e}). Nothing was changed."),
-            Ok(src) => match self.engine.save(doc, src, temp, self.doc.password.clone(), pages) {
-                Some((id, worker)) => {
+            Ok(src) => match self.engine.save(src, temp, self.doc.password.clone(), pages) {
+                Some((id, limit)) => {
                     if let Some(s) = self.doc.markup.saving.as_mut() {
-                        (s.id, s.worker) = (Some(id), Some(worker));
+                        s.id = Some(id);
                     }
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(limit).await;
+                        this.update(cx, |this, _| this.engine.stop_save(id)).ok();
+                    })
+                    .detach();
                     cx.notify();
                     return;
                 }
@@ -368,7 +394,22 @@ impl FolioApp {
             }
         }
         self.tell(failed, cx);
+        self.next_save(cx);
         cx.notify();
+    }
+
+    /// Start the save that waited for the last one
+    fn next_save(&mut self, cx: &mut Context<Self>) {
+        let Some((to, then)) = self.doc.markup.save_next.pop_front() else { return };
+        // What waited for the last save waits for this one too
+        let then = then.or(self.after.take());
+        let here = self.doc.viewer.as_ref().is_some_and(|v| real_path(&v.path) == real_path(&to));
+        if here && !self.doc.markup.dirty() {
+            // (All of it was just saved there)
+            self.after = then;
+            return self.next_save(cx);
+        }
+        self.save_to_now(to, then, cx);
     }
 
     /// A worker finished writing
@@ -444,6 +485,7 @@ impl FolioApp {
                 self.tell(msg, cx);
             }
         }
+        self.next_save(cx);
         cx.notify();
     }
 
