@@ -1520,7 +1520,9 @@ impl FolioApp {
         // (with Markup's button: 34)
         let full_right = 434. + ask_w;
         let compact = win_w < left_w + full_right + 150.;
-        let right_w = if compact { 297. + ask_w } else { full_right };
+        // (Until the document opens, or while its password is asked for, there's nothing there)
+        let opened = self.doc.viewer.as_ref().is_some_and(|v| v.opened);
+        let right_w = if !opened { 0. } else if compact { 297. + ask_w } else { full_right };
         let room = win_w - left_w - right_w;
         // Padding that moves the title's middle to the window's, as far as room allows: a
         // long title gives up the centring before it's cut short (its width estimated from its
@@ -1529,6 +1531,7 @@ impl FolioApp {
         let shown = self.doc.viewer.as_ref().map_or(0, |v| v.doc_title.as_ref().unwrap_or(&v.title).chars().count()) + if edited { 9 } else { 0 };
         let title_w = (shown as f32 * 7.).min(TITLE_W) + 16.;
         let pad = (right_w - left_w).max(0.).min((room - title_w).max(0.));
+        let pad_after = (left_w - right_w).max(0.).min((room - title_w).max(0.));
         let traffic = if cfg!(target_os = "macos") { 78. } else { 12. };
         let icon_button = |id: &'static str, icon: &'static str| {
             Button::bare(id)
@@ -1579,8 +1582,11 @@ impl FolioApp {
         // The title, centred on the window where there's room. The centring is a spacer that
         // gives way long before the title does, so an estimate a little off costs the centring,
         // never the name
-        let mut spacer = div().flex_none().w(zpx(pad)).min_w_0();
-        spacer.style().flex_shrink = Some(1000.);
+        let spacer = |w: f32| {
+            let mut s = div().flex_none().w(zpx(w)).min_w_0();
+            s.style().flex_shrink = Some(1000.);
+            s
+        };
         bar = bar.child(
             div()
                 .flex_1()
@@ -1591,7 +1597,7 @@ impl FolioApp {
                 .items_center()
                 .justify_center()
                 .when(room < 70., |d| d.invisible())
-                .child(spacer)
+                .child(spacer(pad))
                 .child(
                     div()
                         .id("doc-title")
@@ -1607,7 +1613,8 @@ impl FolioApp {
                 // Unsaved edits, said quietly
                 .when(edited, |d| {
                     d.child(div().id("doc-edited").flex_none().ml(zpx(6.)).text_size(zpx(13.)).text_color(theme::ink_subtle()).child("\u{2014} Edited"))
-                }),
+                })
+                .child(spacer(pad_after)),
         );
         if !v.opened {
             return bar;
