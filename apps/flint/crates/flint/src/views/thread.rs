@@ -7,16 +7,17 @@
 //! fullscreen.
 
 use crate::app::*;
+use crate::markdown::BodyEditor;
 use crate::theme::*;
 use crate::util::dates::short_date;
 use crate::util::identity::normalize_subject;
 use crate::util::mailhtml::sanitize_for_display;
 use crate::util::plaintext::{self, first_paragraph};
-use crate::views::editor::{self, editor_surface, slash_active, slash_menu, toolbar};
+use crate::views::editor::{self, editor_surface, editor_surface_fill, slash_active, slash_menu, toolbar};
 use crate::views::list::send_status;
 use crate::views::widgets::*;
 use flint_core::*;
-use gpui_kit::base::input::{InputEvent, TextareaState};
+use gpui_kit::base::input::InputEvent;
 use gpui_kit::base::text::{TextView, TextViewStyle};
 use gpui_kit::base::SelectableText;
 use gpui_kit::prelude::FluentBuilder;
@@ -46,7 +47,7 @@ pub struct ThreadState {
     seq: u64,
     expanded: MessageSet,
     pub reply_mode: ReplyMode,
-    pub reply: Entity<TextareaState>,
+    pub reply: Entity<BodyEditor>,
     pub reply_text: String,
     placeholder: String,
     custom_height: Option<Pixels>,
@@ -75,7 +76,7 @@ impl ThreadState {
     }
 
     pub fn new(thread_ref: ThreadRef, app: &FlintApp, window: &mut Window, cx: &mut Context<FlintApp>) -> Self {
-        let reply = cx.new(|cx| TextareaState::new(window, cx).placeholder("Reply…").auto_grow(4, 18));
+        let reply = cx.new(|cx| BodyEditor::new(window, cx).placeholder("Reply…").auto_grow(4, 18).on_page(app.scroll.clone()));
         // Text left behind the last time this conversation was open
         let saved = app.reply_drafts.get(&thread_ref).cloned().unwrap_or_default();
         if !saved.is_empty() {
@@ -574,7 +575,8 @@ impl FlintApp {
                 Some(h) => d.h(h),
                 None => d.min_h(px(110.)).max_h(relative(0.58)),
             })
-            .child(editor_surface(&reply));
+            // Full screen or dragged to a height, the text fills it and scrolls itself
+            .child(if full || custom.is_some() { editor_surface_fill(&reply) } else { editor_surface(&reply) });
 
         div()
             .id("reply-card")

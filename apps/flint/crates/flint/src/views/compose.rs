@@ -3,13 +3,14 @@
 //! typed (or attached), or deletes the draft when every field was cleared.
 
 use crate::app::*;
+use crate::markdown::BodyEditor;
 use crate::theme::*;
 use crate::util::identity::{format_address_list, parse_address_list};
 use crate::util::mailhtml::html_to_markdown;
 use crate::views::editor::{self, editor_surface_fill, slash_active, slash_menu, toolbar};
 use crate::views::widgets::*;
 use flint_core::*;
-use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use crate::zoom::px;
@@ -19,7 +20,7 @@ pub struct ComposerState {
     pub draft: Option<WireMessage>,
     pub to: Entity<InputState>,
     pub subject: Entity<InputState>,
-    pub body: Entity<TextareaState>,
+    pub body: Entity<BodyEditor>,
     pub account_id: AccountId,
     pub from_menu: bool,
     /// Files attached, in order (see views/compose_files.rs)
@@ -113,7 +114,7 @@ impl FlintApp {
         let to_state = input_with(window, cx, "To", to.clone());
         let subject_state = input_with(window, cx, "Subject", subject.clone());
         let body_state = cx.new(|cx| {
-            let mut s = TextareaState::new(window, cx).placeholder("Write something...");
+            let mut s = BodyEditor::new(window, cx).placeholder("Write something...");
             s.set_value(body.clone(), window, cx);
             s
         });
