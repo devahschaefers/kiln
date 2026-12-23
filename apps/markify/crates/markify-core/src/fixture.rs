@@ -430,6 +430,16 @@ impl Source for Fixture {
         })
     }
 
+    /// The others, starting after this one; the last artist has none (a
+    /// page without the shelf)
+    fn related_artists(&self, uri: &str) -> Result<Vec<Artist>> {
+        let at = self.artists.iter().position(|a| a.uri == uri).ok_or_else(|| anyhow!("no artist {uri}"))?;
+        if at + 1 == self.artists.len() {
+            return Ok(Vec::new());
+        }
+        Ok(self.artists.iter().cycle().skip(at + 1).take(self.artists.len().min(21) - 1).cloned().collect())
+    }
+
     fn made_for_you(&self) -> Result<Vec<Playlist>> {
         Ok(self.mixes.iter().map(|p| Playlist { tracks: Vec::new(), ..p.clone() }).collect())
     }

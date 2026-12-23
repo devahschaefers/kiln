@@ -6,7 +6,7 @@ Features and ideas. Milestones live in PLAN.md.
 - ~~Soloist as a Spotify Connect controller: transfer, `set_queue`, insert next and `skip_to` through connect-state (librespot-core has `put_connect_state_request` and `transfer`; player commands go to `/connect-state/v1/player/command/from/{from}/to/{to}`). Spotify would then see the real queue and context. Needs the owner's OK, because Markify registers as a Connect device on their account. Trade-offs are in reports/2026-12-05-core.md.~~ Done on branch `connect` (reports/2026-12-06-connect.md). Left: the one supervised live check listed there.
 - ~~Playing elsewhere: control the other device (pause, next, previous, seek, "play here"). The bar shows it read-only today (`crates/markify/src/elsewhere.rs`). It needs either Web API writes (`PUT /me/player/pause` …, which breaks the GET-only transport and meets the 429s) or the Connect-controller route above. The owner decides; reports/2026-12-05-remote-playback.md has the details.~~ Done through the Connect controller: the transport, the queue and a device picker act on whichever device plays.
 - ~~Playing elsewhere: check live that `GET /me/player` answers (the public Web API has said 429 to this client id before). If it never does, read the cluster through connect-state instead (same OK as above).~~ Moot: the cluster comes from connect-state, pushed; the `/me/player` poller is gone.
-- Playing elsewhere: podcast episodes in the bar and queue (the other device's queue shows now, from the cluster). The bar shows an episode's title and show since `connect-fixes`; its art, chapters and the queue's episode rows are still to do. Its volume from the bar: the slider shows the other device's volume and is inert; setting it needs the endpoint confirmed (ISSUES.md).
+- Playing elsewhere: podcast episodes in the bar and queue (the other device's queue shows now, from the cluster). The bar shows an episode's title and show since `connect-fixes`; its art, chapters and the queue's episode rows are still to do. ~~Its volume from the bar.~~ Done 2026-12-22; the request is unverified (ISSUES.md).
 - Soloist: once it's run live, check the real event shapes against `soloist/protocol.rs` (`MARKIFY_SOLOIST_TRACE=1`) and turn the mock into a replay of a recorded session.
 - Soloist: offer `playback update` in the app when fewer than 14 days are left (the CLI already warns).
 - Playlist covers: prefetch covers for the next screen of playlists while scrolling (`Live::playlist_cover` is cached for a day).
@@ -15,7 +15,7 @@ Features and ideas. Milestones live in PLAN.md.
 - Queue: undo for play now and new contexts (needs the previous track and position), and editing of tracks that are only upcoming because repeat wraps around.
 - Artwork: let the UI pass its scale factor and prefetch the next screen of covers while scrolling.
 - Recently played: per-track history (spclient gives 50 contexts with their last track; the Recents shelf may give more).
-- Later (owner, 2026-12-06): features Spotify's public API retired for new apps, all available the way Spotify's own clients get them (pathfinder / spclient, no developer app): "Fans also like" on artist pages (`queryArtistOverview`'s `relatedContent.relatedArtists`, 20 of ~40, with pictures; or `queryArtistRelated` from the artist route's chunk. The overview takes 300-1100 ms of server time, so fetch it after the page draws, not before), song and artist radio, Browse genres & moods on the empty Search page, and per-song details (tempo, key, energy; least certain). Autoplay should come with the Connect controller work.
+- Later (owner, 2026-12-06): features Spotify's public API retired for new apps, all available the way Spotify's own clients get them (pathfinder / spclient, no developer app): ~~"Fans also like" on artist pages~~ (done 2026-12-22 from `queryArtistOverview`: 20 of ~40; `queryArtistRelated` from the artist route's chunk would have them all), song and artist radio, Browse genres & moods on the empty Search page, and per-song details (tempo, key, energy; least certain). Autoplay should come with the Connect controller work.
 
 ## From design review round 1 (still open)
 
@@ -90,6 +90,7 @@ Still open:
 - Search and ⌘K through the mirror's `search()` (typo-tolerant, every song in every playlist), not only the liked songs in memory.
 - `record_play()` when a song starts, so Home's "Recently played" updates at once.
 - Sync on window focus as well as every 15 min.
-- Sign-out: `mirror.library().clear()`.
+- ~~Sign-out: `mirror.library().clear()`.~~ Done 2026-12-22 (`crates/markify/src/account.rs`): Sign Out… in the app menu and ⌘K.
+- Signing in from the app itself, in the browser, in place of the Terminal command. The signed-out window already picks up a new sign-in without a restart.
 - Made for you: hide the section if every mix fails to open (see docs/library-integration.md, risk 2).
 - First real sync: in the morning, with the owner. About 420 requests; check the log for `resuming failed` lines and that Liked Songs' count matches the official client.

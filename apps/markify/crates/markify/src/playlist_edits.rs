@@ -44,9 +44,16 @@ pub struct Writes {
     moving: Option<Moving>,
     moves: u64,
     made: u64,
+    /// Signing out: nothing more is sent, nor any answer listened to
+    closed: bool,
 }
 
 impl Writes {
+    /// Drop what hasn't been sent, and take no more (signing out)
+    pub fn close(&mut self) {
+        *self = Writes { closed: true, ..Default::default() };
+    }
+
     /// Something is on its way (or about to be)
     pub fn busy(&self) -> bool {
         self.running || !self.waiting.is_empty() || self.moving.is_some()
@@ -167,6 +174,9 @@ impl MarkifyApp {
         cx: &mut Context<Self>,
     ) {
         self.send_move(cx);
+        if self.writes.closed {
+            return;
+        }
         let uri = playlist.to_string();
         self.writes.on.entry(uri.clone()).or_default().0 += 1;
         self.writes.waiting.push_back(Box::new(move |this, cx| {
@@ -175,6 +185,9 @@ impl MarkifyApp {
             this.push_task(cx.spawn(async move |this, cx| {
                 let answer = sent.await;
                 this.update(cx, |this, cx| {
+                    if this.writes.closed {
+                        return;
+                    }
                     if let Some((under_way, finished)) = this.writes.on.get_mut(&uri) {
                         *under_way -= 1;
                         *finished += 1;

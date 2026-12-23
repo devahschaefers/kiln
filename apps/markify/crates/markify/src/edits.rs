@@ -70,6 +70,9 @@ impl MarkifyApp {
     /// Changes to the library only come from the owner: a development run
     /// (steps or a screenshot) changes the fixture's, never a real account's
     pub(crate) fn writes_allowed(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_leaving() {
+            return false;
+        }
         let dev = crate::dev::open_request().is_some() || crate::dev::shot_requested();
         if dev && !crate::session::fixture_requested() {
             log::warn!("[write] refused: a development run changes the library only with MARKIFY_FIXTURE=1");

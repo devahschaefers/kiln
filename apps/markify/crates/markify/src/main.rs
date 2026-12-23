@@ -10,6 +10,7 @@
 // Fields and hooks only the `screenshots` feature or later milestones use
 #![cfg_attr(not(feature = "screenshots"), allow(dead_code))]
 
+mod account;
 mod app;
 mod art;
 mod dev;
@@ -28,11 +29,12 @@ mod prefetch;
 mod recents;
 mod selection;
 mod session;
+#[cfg(all(test, feature = "screenshots"))]
+mod sign_out_tests;
 mod song_drag;
 mod views;
 mod wash;
 
-use app::MarkifyApp;
 use gpui_kit::*;
 use kiln_ui::shell::{self, WindowSpec};
 
@@ -56,6 +58,10 @@ fn main() {
             hearth::caret::show_in_inactive_windows(true);
         }
         app::bind_keys(cx);
+        // The app menu: Sign Out… (dimmed while there's nobody signed in),
+        // then the usual Hide and Quit
+        shell::bind_app_menu_actions(cx);
+        cx.set_menus([shell::app_menu("Markify", [MenuItem::action("Sign Out…", keys::SignOut), MenuItem::separator()])]);
         shell::quit_when_last_window_closes(cx);
 
         dev::apply_zoom();
@@ -67,7 +73,7 @@ fn main() {
             .kind(dev::DEV.window_kind())
             .open(cx, |window, cx| {
                 let start = start.take().expect("one window");
-                cx.new(|cx| MarkifyApp::new(start, window, cx))
+                cx.new(|cx| account::Shell::new(start, window, cx))
             });
     });
 }

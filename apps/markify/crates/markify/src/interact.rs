@@ -36,6 +36,16 @@ pub(crate) fn or_stored<T>(fresh: anyhow::Result<Vec<T>>, stored: impl FnOnce() 
     }
 }
 
+/// Where unmuting `device` goes: back to its level before, if it was muted
+/// here; else a level that surprises nobody on somebody else's speaker
+fn unmuted(before: Option<(Option<String>, f32)>, device: Option<String>) -> f32 {
+    match before {
+        Some((muted, v)) if muted == device => v,
+        _ if device.is_some() => 0.3,
+        _ => 0.7,
+    }
+}
+
 /// A tenth up or down from `v`, on the tenths, within 0 to 1
 pub(crate) fn nudged(v: f32, delta: f32) -> f32 {
     (((v + delta) * 10.).round() / 10.).clamp(0., 1.)
@@ -519,6 +529,12 @@ impl MarkifyApp {
         }
         let f = ((x - b.origin.x) / b.size.width).clamp(0., 1.);
         if slider == Slider::Volume {
+            // Refused mid-drag: the slider lets go
+            if self.now.volume_fixed {
+                self.sliding = None;
+                cx.notify();
+                return;
+            }
             self.set_volume(f);
         }
         self.sliding = Some((slider, f));
@@ -757,11 +773,17 @@ impl MarkifyApp {
         if self.now.volume > 0.001 {
             let before = self.now.volume;
             self.set_volume(0.);
-            self.unmute_to = Some(before);
+            self.unmute_to = Some((self.volume_device(), before));
         } else {
-            let v = self.unmute_to.take().unwrap_or(0.7);
+            let v = unmuted(self.unmute_to.take(), self.volume_device());
             self.set_volume(v);
         }
+    }
+
+    /// Whose volume the slider moves: another device's id, or None for
+    /// Markify's own speaker
+    fn volume_device(&self) -> Option<String> {
+        self.playing_elsewhere().map(|d| d.id.clone())
     }
 
     /// ⌘↑ / ⌘↓: a tenth up or down
@@ -773,14 +795,17 @@ impl MarkifyApp {
     /// ⌘↑ ⌘↑ steps twice before the player reports; and a level set by hand
     /// replaces the one unmute would go back to.
     pub fn set_volume(&mut self, v: f32) {
-        // Another device's volume isn't Markify's: the slider stands still
-        if self.playing_elsewhere().is_some() {
+        // A device that doesn't take it: the slider stands still
+        if self.now.volume_fixed {
             return;
         }
         let v = v.clamp(0., 1.);
         self.unmute_to = None;
         self.now.volume = v;
-        self.speaker_volume = Some(v);
+        // Another device's level isn't the one to start this Mac's with
+        if self.playing_elsewhere().is_none() {
+            self.speaker_volume = Some(v);
+        }
         self.send(Command::Volume(v));
     }
 
@@ -1149,7 +1174,7 @@ pub fn resume_plan(last: bool, recent: &[Track], context: Option<&str>, liked: &
 
 #[cfg(test)]
 mod queue_start_tests {
-    use super::resume_plan;
+    use super::{resume_plan, unmuted};
     use markify_core::model::{AlbumRef, Art, Track};
     use markify_core::player::{Command, Player, PlayerState, SimBackend};
     use std::time::{Duration, Instant};
@@ -1304,6 +1329,16 @@ mod queue_start_tests {
         assert_eq!(undo_now(false, false), UndoNow::Nothing);
         assert!(crate::app::is_queue_edit(&Command::ClearQueue));
         assert!(!crate::app::is_queue_edit(&Command::Undo));
+    }
+
+    #[test]
+    fn unmuting_goes_back_on_the_same_device_only() {
+        let phone = || Some("phone".to_string());
+        assert_eq!(unmuted(Some((None, 0.9)), None), 0.9);
+        assert_eq!(unmuted(Some((phone(), 0.9)), phone()), 0.9);
+        assert_eq!(unmuted(Some((None, 0.9)), phone()), 0.3, "this Mac's level isn't the phone's");
+        assert_eq!(unmuted(None, phone()), 0.3);
+        assert_eq!(unmuted(None, None), 0.7);
     }
 
     #[test]

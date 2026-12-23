@@ -70,6 +70,11 @@ pub fn start_sync_from(
             .name("library-sync".into())
             .spawn(move || {
                 let result = (|| -> anyhow::Result<SyncReport> {
+                    // Stopped before it began (a sign-out): the file must
+                    // not come back
+                    if cancel.load(Ordering::Relaxed) {
+                        anyhow::bail!("the sync was stopped");
+                    }
                     let mut lib = Library::open(&path)?;
                     let source = connect()?;
                     let opts = SyncOptions {
@@ -338,6 +343,10 @@ impl Source for MirrorSource {
     /// library" section.
     fn artist(&self, uri: &str) -> anyhow::Result<core::ArtistPage> {
         self.live.artist(uri)
+    }
+
+    fn related_artists(&self, uri: &str) -> anyhow::Result<Vec<core::Artist>> {
+        self.live.related_artists(uri)
     }
 
     /// The catalog only. Library Search and the palette search the mirror

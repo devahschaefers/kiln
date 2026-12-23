@@ -184,6 +184,13 @@ impl Live {
         &self.session
     }
 
+    /// Sign-out: end the session for good and write nothing more to disk.
+    /// Calls still on their way fail.
+    pub fn close(&self) {
+        self.covers.close();
+        self.session.shutdown();
+    }
+
     /// A playlist's cover for playlists without a picture of their own
     /// (Spotify's mosaic of its first album covers; see [`covers`]). Ask
     /// only for playlists on screen: an uncached cover costs a playlist
@@ -570,6 +577,10 @@ impl Source for Live {
         lap.mark("top tracks + releases");
         lap.done();
         Ok(artist_page(meta, top_tracks?, albums?))
+    }
+
+    fn related_artists(&self, uri: &str) -> Result<Vec<Artist>> {
+        self.pathfinder.related_artists(uri)
     }
 
     fn search(&self, query: &str) -> Result<SearchResults> {

@@ -3,9 +3,11 @@
 //! screenshots` brings: `cargo test -p markify --features screenshots
 //! playlist_tests`.
 
+use crate::account::Shell;
 use crate::app::*;
 use crate::folders::ListRow;
 use crate::playlist_edits::{being_made, NewCover};
+use crate::session::Start;
 use gpui_kit::*;
 use markify_core::fixture::{Fixture, FAIL_WRITES};
 use markify_core::source::PlaylistEdit;
@@ -17,15 +19,21 @@ use std::time::Duration;
 /// Whether writes fail is every fixture's: one test at a time
 static TURN: Mutex<()> = Mutex::new(());
 
-struct Run {
-    app: Entity<MarkifyApp>,
-    source: Arc<Fixture>,
-    cx: gpui::VisualTestContext,
+pub(crate) struct Run {
+    pub app: Entity<MarkifyApp>,
+    pub source: Arc<Fixture>,
+    pub shell: Entity<Shell>,
+    pub cx: gpui::VisualTestContext,
     _turn: MutexGuard<'static, ()>,
 }
 
 impl Run {
-    fn new() -> Run {
+    pub fn new() -> Run {
+        Run::with(|start| start)
+    }
+
+    /// Started as `with` changes the fixture's start
+    pub fn with(with: impl FnOnce(Start) -> Start) -> Run {
         let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         FAIL_WRITES.store(false, Ordering::Relaxed);
         let mut cx = gpui::TestAppContext::single();
@@ -36,50 +44,52 @@ impl Run {
             crate::keys::bind_keys(cx);
         });
         let source = Arc::new(Fixture::generate(1));
-        let start = crate::session::fixture_over(source.clone());
-        let (app, window) = cx.add_window_view(|window, cx| MarkifyApp::new(start, window, cx));
-        let cx = window.clone();
-        let mut run = Run { app, source, cx, _turn: turn };
+        let start = with(crate::session::fixture_over(source.clone()));
+        // In its shell, as `main` opens it
+        let (shell, window) = cx.add_window_view(|window, cx| Shell::new(start, window, cx));
+        let mut cx = window.clone();
+        let app = cx.update(|_, cx| shell.read(cx).app.clone());
+        let mut run = Run { app, shell, source, cx, _turn: turn };
         run.settle();
         run
     }
 
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         self.cx.run_until_parked();
     }
 
-    fn act<R>(&mut self, act: impl FnOnce(&mut MarkifyApp, &mut Window, &mut Context<MarkifyApp>) -> R) -> R {
+    pub fn act<R>(&mut self, act: impl FnOnce(&mut MarkifyApp, &mut Window, &mut Context<MarkifyApp>) -> R) -> R {
         let app = self.app.clone();
         self.cx.update(|window, cx| app.update(cx, |app, cx| act(app, window, cx)))
     }
 
-    fn open(&mut self, i: usize) -> Playlist {
+    pub fn open(&mut self, i: usize) -> Playlist {
         self.act(|app, _, cx| app.navigate(Route::Playlist(app.library.playlists[i].uri.clone()), cx));
         self.settle();
         self.page()
     }
 
-    fn page(&mut self) -> Playlist {
+    pub fn page(&mut self) -> Playlist {
         self.act(|app, _, _| match &app.page {
             Page::Playlist(p) => (**p).clone(),
             _ => panic!("no playlist on screen: {:?}", app.route),
         })
     }
 
-    fn listed(&mut self) -> Vec<(String, String)> {
+    pub fn listed(&mut self) -> Vec<(String, String)> {
         self.act(|app, _, _| app.library.playlists.iter().map(|p| (p.uri.clone(), p.name.clone())).collect())
     }
 
-    fn toast(&mut self) -> String {
+    pub fn toast(&mut self) -> String {
         self.act(|app, _, _| app.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default())
     }
 
-    fn stored(&self, uri: &str) -> Vec<String> {
+    pub fn stored(&self, uri: &str) -> Vec<String> {
         songs(&self.source.playlist(uri).unwrap())
     }
 }
 
-fn songs(p: &Playlist) -> Vec<String> {
+pub(crate) fn songs(p: &Playlist) -> Vec<String> {
     p.tracks.iter().map(|t| t.uri.clone()).collect()
 }
 

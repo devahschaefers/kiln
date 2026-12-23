@@ -293,17 +293,22 @@ impl MarkifyApp {
                 }
             }
         }
-        let muted = self.now.volume <= 0.001;
-        out.push(cmd(
-            if muted { "icons/volume-2.svg" } else { "icons/volume-x.svg" },
-            if muted { "Unmute" } else { "Mute" },
-            None,
-            Rc::new(|this, _, _| this.toggle_mute()),
-        ));
-        out.push(cmd("icons/volume-2.svg", "Volume up", Some("⌘↑"), Rc::new(|this, _, _| this.nudge_volume(0.1))));
-        out.push(cmd("icons/volume-1.svg", "Volume down", Some("⌘↓"), Rc::new(|this, _, _| this.nudge_volume(-0.1))));
+        if !self.now.volume_fixed {
+            let muted = self.now.volume <= 0.001;
+            out.push(cmd(
+                if muted { "icons/volume-2.svg" } else { "icons/volume-x.svg" },
+                if muted { "Unmute" } else { "Mute" },
+                None,
+                Rc::new(|this, _, _| this.toggle_mute()),
+            ));
+            out.push(cmd("icons/volume-2.svg", "Volume up", Some("⌘↑"), Rc::new(|this, _, _| this.nudge_volume(0.1))));
+            out.push(cmd("icons/volume-1.svg", "Volume down", Some("⌘↓"), Rc::new(|this, _, _| this.nudge_volume(-0.1))));
+        }
         if matches!(self.playback, crate::session::Playback::NeedsSetup { .. }) {
             out.push(cmd("icons/info.svg", "Set up playback", None, Rc::new(|this, _, cx| this.navigate(Route::Setup, cx))));
+        }
+        if self.can_sign_out() {
+            out.push(cmd("icons/log-out.svg", "Sign out", None, Rc::new(|this, w, cx| this.ask_sign_out(w, cx))));
         }
         out.push(cmd("icons/plus.svg", "Zoom in", Some("⌘="), Rc::new(|_, _, cx| {
             hearth::zoom::step(1);

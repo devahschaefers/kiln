@@ -626,6 +626,20 @@ pub struct Cached<S> {
     /// Writes since the cache was made; `usize::MAX` until its first use
     writes: AtomicUsize,
     pruning: Arc<AtomicBool>,
+    /// True once nothing may be written any more; held while writing
+    closed: Arc<Mutex<bool>>,
+}
+
+/// Stops a [`Cached`] source from writing (see [`Cached::closer`])
+#[derive(Clone)]
+pub struct CacheCloser(Arc<Mutex<bool>>);
+
+impl CacheCloser {
+    /// Nothing is written from now on. A write on its way finishes first,
+    /// so the directory can be deleted after this.
+    pub fn close(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
 }
 
 /// `~/Library/Caches/markify/lyrics` (or the platform's cache directory)
@@ -638,7 +652,12 @@ pub fn default_cache_dir() -> Option<PathBuf> {
 
 impl<S: LyricsSource> Cached<S> {
     pub fn new(inner: S, dir: impl Into<PathBuf>) -> Self {
-        Cached { inner, dir: dir.into(), limits: CACHE_LIMITS, writes: AtomicUsize::new(usize::MAX), pruning: Arc::new(AtomicBool::new(false)) }
+        Cached { inner, dir: dir.into(), limits: CACHE_LIMITS, writes: AtomicUsize::new(usize::MAX), pruning: Arc::new(AtomicBool::new(false)), closed: Arc::default() }
+    }
+
+    /// What ends this cache's writing (sign-out)
+    pub fn closer(&self) -> CacheCloser {
+        CacheCloser(self.closed.clone())
     }
 
     /// Keep the directory within `limits` instead of [`CACHE_LIMITS`]
@@ -691,6 +710,10 @@ impl<S: LyricsSource> Cached<S> {
         let bytes = serde_json::to_vec(&file).unwrap_or_default();
         if bytes.len() as u64 > CACHE_ENTRY_BYTES {
             log::warn!("lyrics cache: {} KB for one track is not kept ({})", bytes.len() / 1024, query.uri);
+            return;
+        }
+        let closed = self.closed.lock().unwrap_or_else(|e| e.into_inner());
+        if *closed {
             return;
         }
         let result = std::fs::create_dir_all(&self.dir).and_then(|_| {
@@ -1047,6 +1070,21 @@ mod tests {
 
     const HOUR: Duration = Duration::from_secs(3600);
     const DAY: Duration = Duration::from_secs(24 * 3600);
+
+    #[test]
+    fn a_closed_cache_still_answers_but_writes_nothing() {
+        let dir = scratch_dir("closed");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cached = Cached::new(Fixed("a", Some(SyncKind::Line), calls), &dir);
+        let closer = cached.closer();
+        assert!(cached.fetch(&query()).unwrap().is_some());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // Signed out: the folder is deleted, and a late answer doesn't bring it back
+        closer.close();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(cached.fetch(&query()).unwrap().is_some());
+        assert!(!dir.exists());
+    }
 
     #[test]
     fn prune_removes_what_has_expired() {

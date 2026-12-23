@@ -35,6 +35,7 @@
 use crate::app::*;
 use crate::folders::{row_of, ListRow};
 use crate::interact::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use markify_core::player::Command;
 
@@ -77,6 +78,7 @@ gpui_kit::actions!(
         ZoomOut,
         ZoomReset,
         RevealPlaying,
+        SignOut,
         GoBack,
         VolumeUp,
         VolumeDown,
@@ -345,6 +347,8 @@ impl MarkifyApp {
                 this.reveal_playing(cx)
             }
         }));
+        // (Not handled when nobody is signed in: the menu dims it)
+        let el = el.when(self.can_sign_out(), |el| el.on_action(cx.listener(|this, _: &SignOut, w, cx| this.ask_sign_out(w, cx))));
         let el = el.on_action(cx.listener(|this, _: &LikePlaying, w, cx| {
             if !this.menu_holds(w, cx) {
                 this.toggle_like_playing(cx)
