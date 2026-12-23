@@ -45,6 +45,9 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        Find,
+        FindNext,
+        FindPrevious,
     ]
 );
 
@@ -73,6 +76,27 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", RecipientAccept, Some("Recipients > Input")),
         KeyBinding::new("tab", RecipientAccept, Some("Recipients > Input")),
         KeyBinding::new("escape", RecipientDismiss, Some("Recipients > Input")),
+    ]);
+    // Find in the open conversation. A text field has a find of its own on
+    // these keys, which here means the conversation's too.
+    for context in [KEY_CONTEXT, "Compose > Input", "Find > Input"] {
+        cx.bind_keys([
+            KeyBinding::new("cmd-f", Find, Some(context)),
+            KeyBinding::new("cmd-g", FindNext, Some(context)),
+            KeyBinding::new("cmd-shift-g", FindPrevious, Some(context)),
+        ]);
+        // Not on macOS, where Ctrl+F moves the caret
+        if !cfg!(target_os = "macos") {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-f", Find, Some(context)),
+                KeyBinding::new("ctrl-g", FindNext, Some(context)),
+                KeyBinding::new("ctrl-shift-g", FindPrevious, Some(context)),
+            ]);
+        }
+    }
+    cx.bind_keys([
+        KeyBinding::new("enter", FindNext, Some("Find > Input")),
+        KeyBinding::new("shift-enter", FindPrevious, Some("Find > Input")),
     ]);
     // Zoom: ⌘ on macOS, Super on Linux (both are GPUI's `cmd`), Ctrl on Windows.
     // Global (no context) so it works inside text fields too.
@@ -126,6 +150,8 @@ pub enum Screen {
     Inbox,
     Group(Category),
     Folder(FolderView),
+    /// Everything a search finds (see views/results.rs)
+    Results(std::sync::Arc<str>),
     Thread(ThreadRef),
     Settings,
 }
@@ -167,6 +193,8 @@ pub struct ListPage {
     pub has_more: bool,
     pub loading: bool,
     pub loaded_once: bool,
+    /// Set on a results list
+    pub results: Option<crate::views::results::ResultsState>,
     /// Which reload this page last started (unique across pages, see `list_seq`)
     seq: u64,
     /// A reload is under way; changes meanwhile set `reload_again` instead of
@@ -187,6 +215,7 @@ impl ListPage {
             has_more: false,
             loading: true,
             loaded_once: false,
+            results: None,
             seq: 0,
             reloading: false,
             reload_again: false,
@@ -227,7 +256,7 @@ pub struct FlintApp {
     pub focus: FocusHandle,
     pub scroll: ScrollHandle,
     /// The list a thread or Settings was opened from, restored on the way back
-    saved_list: Option<(Screen, ListPage, ScrollHandle)>,
+    pub saved_list: Option<(Screen, ListPage, ScrollHandle)>,
     /// Window content size, refreshed at the top of every render
     pub viewport: Size<Pixels>,
     /// Unsent reply text by conversation, kept while the app is running
@@ -235,6 +264,8 @@ pub struct FlintApp {
 
     pub view: Screen,
     pub prev_view: Option<Screen>,
+    /// Where the results list was opened, and that screen's own `prev_view`
+    pub results_from: Option<(Screen, Option<Screen>)>,
     pub popover: Option<Popover>,
     /// None = every account
     pub active_account: Option<AccountId>,
@@ -326,6 +357,7 @@ impl FlintApp {
             reply_drafts: Default::default(),
             view: Screen::Inbox,
             prev_view: None,
+            results_from: None,
             popover: None,
             active_account: None,
             accounts: Vec::new(),
@@ -530,6 +562,13 @@ impl FlintApp {
             Screen::Folder(FolderView::Trash) => Some(ThreadListView::Folder(Folder::Trash)),
             Screen::Folder(FolderView::Spam) => Some(ThreadListView::Folder(Folder::Spam)),
             Screen::Folder(FolderView::Archive) => Some(ThreadListView::Folder(Folder::Archive)),
+            Screen::Results(query) => {
+                let hits = match &self.page {
+                    PageState::List(ListPage { results: Some(r), .. }) => r.hits(),
+                    _ => Vec::new(),
+                };
+                Some(ThreadListView::Search(std::sync::Arc::new(SearchView { query: query.to_string(), server_hits: hits })))
+            }
             Screen::Thread(_) | Screen::Settings => None,
         }
     }
@@ -554,6 +593,8 @@ impl FlintApp {
                 // list are fetched but not counted, or a clear of the top of the
                 // list would reload only rows that then hide, leaving it blank.
                 let target = list.threads.len().max(THREAD_PAGE);
+                // Results keep their rows in place, so they are read down to the last one shown
+                let until = list.results.as_ref().and(list.threads.last()).map(WireThread::cursor);
                 let filter = self.row_filter();
                 let scope = self.active_account.clone();
                 let is_inbox = self.view == Screen::Inbox;
@@ -587,7 +628,8 @@ impl FlintApp {
                                 shown += page.threads.iter().filter(|t| filter.shows(t, now)).count();
                                 threads.extend(page.threads);
                                 cursor = page.next_cursor;
-                                if cursor.is_none() || shown >= target {
+                                let reached = until.as_ref().is_none_or(|u| cursor.as_ref().is_none_or(|at| !at.is_before(u)));
+                                if cursor.is_none() || (shown >= target && reached) {
                                     break;
                                 }
                             }
@@ -609,7 +651,10 @@ impl FlintApp {
                             Ok((overview, threads, cursor, drafts)) => {
                                 list.overview = overview.map(Rc::new);
                                 list.has_more = cursor.is_some();
-                                list.threads = Rc::new(threads);
+                                list.threads = Rc::new(match &mut list.results {
+                                    Some(r) => r.take_in(&list.threads, threads),
+                                    None => threads,
+                                });
                                 list.cursor = cursor;
                                 list.drafts = Rc::new(drafts);
                             }
@@ -685,7 +730,7 @@ impl FlintApp {
 
     // ---------- navigation ----------
 
-    fn enter(&mut self, view: Screen, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn enter(&mut self, view: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
         self.context_menu = None;
         self.hovered_row = None;
@@ -732,6 +777,8 @@ impl FlintApp {
             self.page = PageState::List(list);
             self.scroll = scroll;
             self.drop_hidden_rows();
+        } else if matches!(self.view, Screen::Results(_)) {
+            self.start_results(cx);
         }
         if self.composer.is_none() && self.search.is_none() {
             window.focus(&self.focus, cx);
@@ -777,6 +824,10 @@ impl FlintApp {
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.view, Screen::Results(_)) {
+            self.leave_results(window, cx);
+            return;
+        }
         let target = match self.view {
             Screen::Thread(_) | Screen::Settings => self.prev_view.take().unwrap_or(Screen::Inbox),
             _ => Screen::Inbox,
@@ -1289,7 +1340,7 @@ impl FlintApp {
     }
 
     pub fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        // Topmost layer only: search > menus > composer > reply > back
+        // Topmost layer only: search > menus > composer > find > reply > back
         if self.search.is_some() {
             self.close_search(window, cx);
         } else if self.context_menu.is_some() || self.popover.is_some() {
@@ -1298,8 +1349,8 @@ impl FlintApp {
             cx.notify();
         } else if self.composer.is_some() {
             self.composer_close(window, cx);
-        } else if self.reply_escape(window, cx) {
-        } else if matches!(self.view, Screen::Thread(_) | Screen::Settings) {
+        } else if self.close_find(window, cx) || self.reply_escape(window, cx) {
+        } else if matches!(self.view, Screen::Thread(_) | Screen::Settings | Screen::Results(_)) {
             self.back(window, cx);
         } else if matches!(self.view, Screen::Group(_)) {
             self.go_inbox(window, cx);

@@ -1,8 +1,9 @@
 //! Debug-build hook for screenshots: `FLINT_OPEN=<screen>` opens a screen once
 //! the first data arrives. Screens: `thread:<n>` (nth inbox row), `compose`,
 //! `compose-to:<typed>[|<keys>]`, `compose-attach[:big]`,
-//! `compose-drop[:hover]`, `draft`, `search:<query>`, `settings`, `menu`, `filter`, `folder:<name>`,
-//! `group:<category>`, `reply`, `reply-full`, `context`.
+//! `compose-drop[:hover]`, `draft`, `search:<query>`, `results:<query>`,
+//! `find:<n>:<words>[|<keys>]` (find bar in the nth row), `settings`, `menu`, `filter`,
+//! `folder:<name>`, `group:<category>`, `reply`, `reply-full`, `context`.
 
 use crate::app::*;
 use crate::views::thread::ReplyMode;
@@ -15,7 +16,7 @@ impl FlintApp {
         if !self.connected() {
             return;
         }
-        let ready = if cmd.starts_with("mode:") {
+        let ready = if cmd.starts_with("mode:") || cmd.starts_with("find-in:") {
             matches!(&self.page, PageState::Thread(t) if t.loaded)
         } else {
             matches!(&self.page, PageState::List(l) if l.loaded_once)
@@ -157,6 +158,29 @@ impl FlintApp {
                 }
                 self.run_search(arg.to_string(), cx);
             }
+            // The find bar opened with its key and `words` typed in; `|<keys>` are
+            // then pressed (the words are let settle first)
+            "find" => {
+                let (n, words) = arg.split_once(':').unwrap_or((arg, ""));
+                if let Some(r) = first_thread(self, n.parse().unwrap_or(0)) {
+                    self.open_thread(r, window, cx);
+                    self.dev_open = Some(format!("find-in:{words}"));
+                }
+            }
+            "find-in" => {
+                let (words, keys) = arg.split_once('|').unwrap_or((arg, ""));
+                let open = if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" };
+                let typed = words.chars().map(|c| if c == ' ' { "space".to_string() } else { c.to_string() });
+                let first = std::iter::once(open.to_string()).chain(typed).collect::<Vec<_>>().join(" ");
+                self.dev_apply(&format!("keys:{first}"), window, cx);
+                let keys = keys.to_string();
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+                    this.update_in(cx, |this, window, cx| this.dev_apply(&format!("keys:{keys}"), window, cx)).ok();
+                })
+                .detach();
+            }
+            "results" => self.open_results(arg.to_string(), window, cx),
             "settings" => self.open_settings(window, cx),
             "menu" => self.set_popover(Some(Popover::Menu), cx),
             "filter" => self.set_popover(Some(Popover::Filter), cx),

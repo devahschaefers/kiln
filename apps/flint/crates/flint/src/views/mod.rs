@@ -1,9 +1,11 @@
 pub mod compose;
 pub mod compose_files;
 pub mod editor;
+pub mod find;
 pub mod list;
 pub mod mailview;
 pub mod recipients;
+pub mod results;
 pub mod root;
 pub mod search;
 pub mod settings;

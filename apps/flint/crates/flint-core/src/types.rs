@@ -393,6 +393,27 @@ pub enum ThreadListView {
     Folder(Folder),
     /// Flagged conversations not in Trash or Spam
     Pins,
+    /// Conversations with a message that matches, in any folder
+    Search(std::sync::Arc<SearchView>),
+}
+
+/// A search as a list (see [`crate::search`] for what a query may say)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct SearchView {
+    pub query: String,
+    /// Messages a server said match, whose text isn't all here to tell by
+    pub server_hits: Vec<MessageId>,
+}
+
+/// What one round of asking the servers brought (see `Engine::search_servers`)
+#[derive(Debug, Clone, Default)]
+pub struct ServerSearch {
+    /// For [`SearchView::server_hits`], with those of earlier rounds
+    pub hits: Vec<MessageId>,
+    /// Accounts with more to find, and where to go on; empty when done
+    pub next: Vec<(AccountId, Option<String>)>,
+    /// Accounts that couldn't be asked (offline, signed out)
+    pub failed: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -490,6 +511,23 @@ pub struct WireThread {
 impl WireThread {
     pub fn thread_ref(&self) -> ThreadRef {
         ThreadRef { account_id: self.account_id.clone(), thread_key: self.thread_key.clone() }
+    }
+
+    /// Where it stands in a newest-first list
+    pub fn cursor(&self) -> ThreadCursor {
+        ThreadCursor {
+            latest_date_ms: self.latest_date_ms,
+            account_id: self.account_id.clone(),
+            thread_key: self.thread_key.clone(),
+        }
+    }
+}
+
+impl ThreadCursor {
+    /// Does `self` come before `other` in a newest-first list?
+    pub fn is_before(&self, other: &ThreadCursor) -> bool {
+        let key = |c: &ThreadCursor| (std::cmp::Reverse(c.latest_date_ms), c.account_id.clone(), c.thread_key.clone());
+        key(self) < key(other)
     }
 }
 

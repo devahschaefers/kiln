@@ -82,6 +82,8 @@ impl FlintApp {
             if let PageState::List(list) = &self.page {
                 if list.has_more && !list.loading {
                     self.load_more(cx);
+                } else if !list.has_more && list.loaded_once {
+                    self.results_reached_end(cx);
                 }
             }
         }
@@ -91,6 +93,7 @@ impl FlintApp {
             Screen::Group(category) => self.render_group(category, cx),
             Screen::Folder(FolderView::Drafts) => self.render_drafts(cx),
             Screen::Folder(folder) => self.render_folder(folder, cx),
+            Screen::Results(query) => self.render_results(query, cx),
             _ => div().into_any_element(),
         };
         self.page("page-list", content)
@@ -226,7 +229,7 @@ impl FlintApp {
         col.into_any_element()
     }
 
-    fn thread_sections(&mut self, threads: &[WireThread], cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub fn thread_sections(&mut self, threads: &[WireThread], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let mut ix = 0;
         let clearable = matches!(self.view, Screen::Inbox | Screen::Group(_));
@@ -297,9 +300,15 @@ impl FlintApp {
 
     /// "← Inbox", or wherever the reader came from
     pub fn back_link(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = match &self.prev_view {
+        let from = match (&self.view, &self.results_from) {
+            (Screen::Results(_), Some((from, _))) => Some(from),
+            _ => self.prev_view.as_ref(),
+        };
+        let label = match from {
             Some(Screen::Group(c)) => c.label().to_string(),
             Some(Screen::Folder(f)) => f.title().to_string(),
+            Some(Screen::Results(_)) => "Results".to_string(),
+            Some(Screen::Thread(_)) => "Conversation".to_string(),
             _ => "Inbox".to_string(),
         };
         div()

@@ -778,6 +778,22 @@ impl Db {
         })
     }
 
+    /// Of the messages a server found, the ones it has to be believed about:
+    /// held without their text or their list of files
+    pub fn unread_by_index(&self, account_id: &AccountId, gmail_ids: &[String]) -> Result<Vec<MessageId>> {
+        let ids = serde_json::to_string(gmail_ids)?;
+        self.read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT id FROM messages
+                 WHERE account_id = ? AND gmail_id IN (SELECT value FROM json_each(?))
+                   AND (body_state = 'missing' OR att_count IS NULL)
+                 ORDER BY id",
+            )?;
+            let rows = stmt.query_map(params![account_id, ids], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            Ok(rows)
+        })
+    }
+
     /// Every Gmail id we hold for an account (synced rows only)
     pub fn list_gmail_ids(&self, account_id: &AccountId) -> Result<Vec<String>> {
         self.read(|c| {

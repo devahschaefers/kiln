@@ -30,6 +30,7 @@ pub mod notify;
 pub mod outbox;
 pub mod outgoing;
 pub mod queries;
+pub mod search;
 pub mod secrets;
 pub mod storage;
 pub mod sync;
@@ -277,6 +278,48 @@ impl Engine {
             log::warn!("[engine] body fetch on open failed: {e:#}");
         }
         self.inner.store.thread_messages(thread)
+    }
+
+    /// Look for `query` on the mail servers: every account in scope, or go on
+    /// from an earlier round's `next`. Mail found that the store didn't hold
+    /// is in it when this returns. An account that can't be asked is counted,
+    /// not an error; the local results stand without it.
+    pub fn search_servers(&self, query: &str, account_id: Option<&AccountId>, next: Option<Vec<(AccountId, Option<String>)>>) -> Result<ServerSearch> {
+        let db = &self.inner.store.db;
+        let parsed = search::SearchQuery::parse(query, db.now());
+        let mut out = ServerSearch::default();
+        if parsed.is_empty() {
+            return Ok(out);
+        }
+        let ask = match next {
+            Some(next) => next,
+            None => db
+                .list_accounts()?
+                .into_iter()
+                .filter(|a| account_id.is_none_or(|id| *id == a.id))
+                .map(|a| (a.id, None))
+                .collect(),
+        };
+        let sync = &self.inner.sync;
+        let rounds = ask.into_iter().map(|(id, token)| {
+            let parsed = &parsed;
+            async move { (sync.search_server(&id, parsed, token).await, id) }
+        });
+        for (round, id) in self.block_on(futures::future::join_all(rounds)) {
+            match round {
+                Ok((hits, token)) => {
+                    out.hits.extend(hits);
+                    if token.is_some() {
+                        out.next.push((id, token));
+                    }
+                }
+                Err(e) => {
+                    log::warn!("[engine] search on the server failed for {id}: {e:#}");
+                    out.failed += 1;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Apply an intent to whole conversations: mirrored locally at once, queued for Gmail
