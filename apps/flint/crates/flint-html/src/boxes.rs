@@ -15,13 +15,14 @@ use blitz_dom::{BaseDocument, CopyStyleGetters, NodeId};
 use style::values::computed::Display;
 
 /// `line-height: normal` as a multiple of the font size, for the common mail
-/// fonts (Arial/Helvetica ~1.15)
+/// fonts (Arial ~1.15). Set on the box rather than left to the font: the
+/// Mac's own Helvetica and Times say 1.0, which browsers there raise to this.
 const NORMAL_LINE_HEIGHT: f32 = 1.15;
 
 /// Promote every inline element with visible horizontal padding or borders
 /// to an inline-block; returns whether any was (the document needs resolving)
 pub(crate) fn promote_inline_boxes(doc: &mut BaseDocument) -> bool {
-    let mut promote: Vec<(NodeId, f32, f32)> = Vec::new();
+    let mut promote: Vec<(NodeId, f32, f32, f32)> = Vec::new();
     let mut stack = vec![doc.root_node().id];
     while let Some(id) = stack.pop() {
         let Some(node) = doc.get_node(id) else { continue };
@@ -70,11 +71,11 @@ pub(crate) fn promote_inline_boxes(doc: &mut BaseDocument) -> bool {
         let half_leading = (line - normal) / 2.0;
         let top = px(&padding.padding_top.0) + side(border.border_top_width.0, border.border_top_style) - half_leading;
         let bottom = px(&padding.padding_bottom.0) + side(border.border_bottom_width.0, border.border_bottom_style) - half_leading;
-        promote.push((id, top, bottom));
+        promote.push((id, normal, top, bottom));
     }
-    for (id, top, bottom) in &promote {
+    for (id, normal, top, bottom) in &promote {
         doc.set_style_property(*id, "display", "inline-block");
-        doc.set_style_property(*id, "line-height", "normal");
+        doc.set_style_property(*id, "line-height", &format!("{normal}px"));
         doc.set_style_property(*id, "margin-top", &format!("{}px", -top));
         doc.set_style_property(*id, "margin-bottom", &format!("{}px", -bottom));
     }

@@ -1,0 +1,11 @@
+Has anyone managed to get the old lathe running on the new motor? The mounting holes do not line up and I would rather not drill the bed.
+
+There is a drawing here, page four has the measurements:
+https://files.northwind.example/lathe.pdf
+
+Thanks
+Dana
+_______________________________________________
+Workshop mailing list
+workshop@lists.northwind.example
+https://lists.northwind.example/workshop

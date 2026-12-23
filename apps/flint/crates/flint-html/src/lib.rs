@@ -1034,10 +1034,11 @@ mod tests {
 
     #[test]
     fn quirks_mode_keeps_lines_of_nbsp_and_br() {
-        let html = "<div>one</div><div>&nbsp;</div><div>two</div><div><br></div><div>three</div>";
+        let body = |lines: &str| format!("<body style='margin:0'>{lines}</body>");
+        let html = body("<div>one</div><div>&nbsp;</div><div>two</div><div><br></div><div>three</div>");
         let worker = HtmlWorker::spawn();
         let five_lines = worker.render(52, html.into(), original()).unwrap().height;
-        let three = worker.render(53, "<div>one</div><div>two</div><div>three</div>".into(), original()).unwrap().height;
+        let three = worker.render(53, body("<div>one</div><div>two</div><div>three</div>").into(), original()).unwrap().height;
         assert!(five_lines > three * 1.5, "{five_lines} vs {three}");
     }
 
@@ -1207,6 +1208,11 @@ mod tests {
         let p = worker.render(85, html.into(), original()).unwrap();
         assert_eq!(p.height, 40.0);
         assert_eq!(pixel(&p, 5, 20), [0, 0, 0, 255], "the left padding is painted");
+        // Whatever line height the font itself asks for
+        for (n, font) in ["Arial", "Helvetica", "Times New Roman", "Georgia", "Courier New", "Verdana"].iter().enumerate() {
+            let html = html.replace("line-height:40px", &format!("line-height:40px;font-family:{font}"));
+            assert_eq!(worker.render(850 + n as u64, html.into(), original()).unwrap().height, 40.0, "{font}");
+        }
     }
 
     #[test]

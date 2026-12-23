@@ -11,7 +11,7 @@ use crate::theme::*;
 use crate::util::dates::short_date;
 use crate::util::identity::normalize_subject;
 use crate::util::mailhtml::sanitize_for_display;
-use crate::util::plaintext::{first_paragraph, paragraphs};
+use crate::util::plaintext::{self, first_paragraph};
 use crate::views::editor::{self, editor_surface, slash_active, slash_menu, toolbar};
 use crate::views::list::send_status;
 use crate::views::widgets::*;
@@ -688,17 +688,14 @@ pub fn selection_order(i: usize) -> u64 {
     (i as u64 + 1) * 100_000
 }
 
-/// text/plain body as paragraphs, keeping the sender's line breaks
+/// A text/plain body. One run of text, blank lines and all, so what's
+/// copied from it is what's shown.
 fn plain_body(i: usize, text: &str) -> Div {
-    let mut col = div().flex().flex_col().gap(px(10.)).text_size(px(15.)).line_height(px(24.)).text_color(c(BODY));
-    for (k, p) in paragraphs(text).into_iter().enumerate() {
-        col = col.child(
-            SelectableText::new(ElementId::Name(format!("plain-{i}-{k}").into()), p)
-                .document_order(selection_order(i) + k as u64 + 1)
-                .selection_color(ca(ACCENT, 0.3).into()),
-        );
-    }
-    col
+    div().text_size(px(15.)).line_height(px(24.)).text_color(c(BODY)).child(
+        SelectableText::new(("plain", i), plaintext::body(text))
+            .document_order(selection_order(i) + 1)
+            .selection_color(ca(ACCENT, 0.3).into()),
+    )
 }
 
 fn html_view(id: impl Into<ElementId>, html: String) -> impl IntoElement {

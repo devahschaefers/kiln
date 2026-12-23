@@ -1,0 +1,16 @@
+Thank you for your order!
+
+Order number: 10482
+Placed on: March 2
+Paid with: card ending 0000
+
+Item                                   Qty      Price
+Hex bolts M6, box of 100                 2     14.00
+Workbench clamp, 300 mm                  1     23.50
+Shipping                                         4.90
+                                       Total    56.40
+
+Deliver to:
+Alex Rivera
+12 Harbour Road, Unit 4
+Port Example 00000

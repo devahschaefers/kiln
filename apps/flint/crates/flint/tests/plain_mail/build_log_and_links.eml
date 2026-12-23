@@ -1,0 +1,21 @@
+From: Dana Whitfield <dana@northwind.example>
+To: Alex Rivera <alex@northwind.example>
+Subject: [parts-db] Nightly build failed
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+The nightly build failed on 2 of 5 targets.
+
+Changes since the last good build:
+4be19a0 importer: keep the supplier's own part numbers when merging rows
+c02d7fe search: rank exact matches first, then prefixes, then the others
+e88a013 docs: spell out which columns the importer needs and which it skips
+
+Failing step:
+    cargo test --workspace
+        parts::merge::keeps_supplier_numbers ... FAILED
+
+Full log:
+https://ci.northwind.example/projects/parts-db/builds/20270302-0114/targets/linux/logs/full.txt
+Turn these off: https://ci.northwind.example/settings
