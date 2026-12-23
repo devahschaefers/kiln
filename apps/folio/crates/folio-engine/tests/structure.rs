@@ -10,7 +10,7 @@
 mod common;
 
 use common::*;
-use folio_engine::markup::{AnnotKey, PageMarks, PathCmd, SaveError, Saved, Stamp, VPath};
+use folio_engine::markup::{AnnotKey, PageMarks};
 use folio_engine::*;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -21,58 +21,6 @@ const LAYOUTS: [&str; 4] = ["table", "packed", "web", "webpacked"];
 
 fn sample(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/structures").join(format!("{name}.pdf"))
-}
-
-fn stamp(nm: &str) -> Stamp {
-    let cmds = vec![PathCmd::Move(0., 0.), PathCmd::Line(60., 0.), PathCmd::Line(60., 40.), PathCmd::Close];
-    Stamp {
-        nm: nm.into(),
-        rect: [0.6, 0.5, 0.8, 0.6],
-        contents: "A private note".into(),
-        meta: "{\"kind\":\"text\"}".into(),
-        paths: vec![VPath { cmds, fill: Some(0xE010_10FF), stroke: None }],
-        ..Stamp::default()
-    }
-}
-
-fn pw(s: &str) -> Option<Password> {
-    (!s.is_empty()).then(|| Password::new(s).unwrap())
-}
-
-fn save(h: &mut Harness, src: &Path, out: &Path, password: &str, pages: Vec<(u32, PageMarks)>) -> Result<Saved, (SaveError, String)> {
-    h.pool.send(0, &ToWorker::Save { id: 9, src: src.into(), out: out.into(), password: pw(password), pages });
-    loop {
-        if let Event::Saved { result, .. } = h.next() {
-            return result;
-        }
-    }
-}
-
-/// Opens it and answers each page's annotations as Folio lists them: its own by name, others' by
-/// what they say
-fn listed(h: &mut Harness, path: &Path, password: &str) -> Result<Vec<Vec<String>>, OpenError> {
-    static DOC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-    let doc = DOC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    h.pool.send(0, &ToWorker::Open { doc, path: path.into(), password: pw(password) });
-    let pages = loop {
-        match h.next() {
-            Event::Opened { doc: d, pages, .. } if d == doc => break pages,
-            Event::OpenFailed { doc: d, error, .. } if d == doc => return Err(error),
-            _ => {}
-        }
-    };
-    let mut out = Vec::new();
-    for page in 0..pages {
-        h.pool.send(0, &ToWorker::Lift { doc, page });
-        out.push(loop {
-            if let Event::Lifted { doc: d, page: p, items, .. } = h.next() {
-                if d == doc && p == page {
-                    break items.into_iter().map(|i| i.theirs.map_or(i.nm, |t| t.contents)).collect();
-                }
-            }
-        });
-    }
-    Ok(out)
 }
 
 // --- a look at the bytes ----------------------------------------------------------------------------
@@ -351,21 +299,40 @@ fn a_file_with_something_before_its_header_is_sound() {
 }
 
 /// Files saved by a Folio that left pdfium's work as it was (`old-…`: metadata open, or its
-/// `/Filter` lost; a cross-reference stream that isn't one): the next save puts them right
+/// `/Filter` lost; a cross-reference stream that isn't one): the next save, an update like any
+/// other, puts them right for every reader
 #[test]
 fn what_an_earlier_folio_spoiled_is_put_right() {
     let mut h = harness!(1);
-    for (name, cipher, password) in [("old-aes-256-table", "aes-256", "reader"), ("old-aes-128-packed", "aes-128", "owner"), ("old-clear-packed", "clear", "")] {
+    for (name, password) in [("old-aes-256-table", "reader"), ("old-aes-128-packed", "owner"), ("old-clear-packed", "")] {
         let bytes = std::fs::read(sample(name)).unwrap();
-        let out = h.dir.join(format!("{name}-again.pdf"));
-        let saved = save(&mut h, &sample(name), &out, password, vec![(1, put("folio-0000000000000007"))]).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        assert!(!saved.incremental, "{name}: only a new file is without what was left open");
-        sound(&bytes, &out, cipher, false, name);
-        let marks = listed(&mut h, &out, password).unwrap();
-        assert_eq!((marks[0].len(), marks[1].as_slice()), (3, &["folio-0000000000000007".to_string()][..]), "{name}");
-        // …and the save after that is an update again
-        let next = h.dir.join(format!("{name}-next.pdf"));
-        assert!(save(&mut h, &out, &next, password, vec![(2, put("folio-0000000000000008"))]).unwrap().incremental, "{name}");
-        sound(&std::fs::read(&out).unwrap(), &next, cipher, true, name);
+        let mut from = sample(name);
+        for (n, page) in [(1, 1), (2, 2)] {
+            let what = format!("{name}, save {n}");
+            let out = h.dir.join(format!("{name}-{n}.pdf"));
+            let saved = save(&mut h, &from, &out, password, vec![(page, put(&format!("folio-000000000000000{n}")))]).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!(saved.incremental, "{what}");
+            let b = std::fs::read(&out).unwrap();
+            assert!(b.starts_with(&bytes), "{what}");
+            if n > 1 || !name.ends_with("packed") {
+                // (The first lists the whole file, whose own cross-reference isn't one)
+                last_section(&b, &what);
+            }
+            assert_eq!(listed(&mut h, &out, password).unwrap()[page as usize].len(), 1, "{what}");
+            // The metadata reads as what it is again, and no reader finds fault with the file
+            let clear = out.with_extension("clear");
+            let p = format!("--password={password}");
+            let Ok(o) = Command::new("qpdf").args(["--check", &p]).arg(&out).output() else {
+                eprintln!("skipped: no qpdf");
+                return;
+            };
+            assert_eq!(o.status.code(), Some(0), "{what}: {}", String::from_utf8_lossy(&o.stderr));
+            assert!(Command::new("qpdf").args([&p, "--decrypt", "--stream-data=uncompress", "--object-streams=disable"]).arg(&out).arg(&clear).status().unwrap().success());
+            let t = std::fs::read(&clear).unwrap();
+            for kept in ["Secret title of the document", "Secret title of page 2", "Secret title in the Info"] {
+                assert!(has(&t, kept), "{what}: {kept:?}");
+            }
+            from = out;
+        }
     }
 }

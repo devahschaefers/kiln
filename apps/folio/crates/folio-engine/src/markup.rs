@@ -191,6 +191,8 @@ pub enum SaveError {
     Verify,
     /// The document is protected, and what would be written wouldn't be, or not the same way
     Protected,
+    /// The document is signed, and can't be saved without breaking its signatures
+    Signed,
     Other,
 }
 
@@ -203,6 +205,7 @@ impl SaveError {
             SaveError::Verify => 4,
             SaveError::Other => 5,
             SaveError::Protected => 6,
+            SaveError::Signed => 7,
         }
     }
 
@@ -213,6 +216,7 @@ impl SaveError {
             3 => SaveError::Write,
             4 => SaveError::Verify,
             6 => SaveError::Protected,
+            7 => SaveError::Signed,
             _ => SaveError::Other,
         }
     }

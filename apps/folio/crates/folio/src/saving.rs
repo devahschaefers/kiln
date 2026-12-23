@@ -383,6 +383,7 @@ impl FolioApp {
             match e {
                 SaveError::Forbidden => FORBIDDEN.to_string(),
                 SaveError::Protected => format!("Folio can't save these edits and keep \u{201c}{}\u{201d} protected with its password, so it saved nothing.", s.doc_name),
+                SaveError::Signed => format!("\u{201c}{}\u{201d} is digitally signed and damaged. Saving these edits would break its signature, so Folio saved nothing.", s.doc_name),
                 // What's read is the document (maybe no longer where it was), not the target
                 SaveError::Open => format!("Folio couldn't read \u{201c}{}\u{201d} again to save it. Nothing was changed.", s.doc_name),
                 SaveError::Write => format!("Folio couldn't write \u{201c}{name}\u{201d} ({why}). Nothing was changed."),
