@@ -299,7 +299,7 @@ impl FlintApp {
             && self.search.is_none()
             && self.context_menu.is_none()
             && self.popover.is_none();
-        if !reading || (bare && self.editing(window, cx)) {
+        if !reading || (bare && !self.bare_keys_act(window, cx)) {
             cx.propagate();
             return;
         }

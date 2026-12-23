@@ -61,7 +61,7 @@ impl Render for FlintApp {
             .on_action(cx.listener(Self::on_find_previous))
             .when(self.reply_dragging(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| this.reply_drag_move(ev.position, window, cx)))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.reply_drag_end(cx)))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.reply_drag_end(window, cx)))
             })
             // The window's ground and text (RootLook in theme.rs)
             .map(|d| kiln_ui::shell::root_frame(d, cx))

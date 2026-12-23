@@ -639,6 +639,7 @@ impl FlintApp {
             .border_color(c(EDGE))
             .bg(c(PANEL))
             .key_context("Compose")
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.press_on_draft(window, cx)))
             // When the wrapped toolbar leaves no room, scroll rather than crush the editor
             .when(full, |d| d.flex_1().min_h_0().overflow_y_scroll().restrict_scroll_to_axis())
             .when(!full, |d| d.shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.25), offset: point(px(0.), px(4.)), blur_radius: px(15.), spread_radius: px(0.), inset: false, }]))
@@ -657,6 +658,7 @@ impl FlintApp {
                         .justify_center()
                         .cursor(CursorStyle::ResizeUpDown)
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            // (The card's own handler keeps the focus)
                             if let Some(t) = this.thread_mut() {
                                 let start_h = t.custom_height.unwrap_or(px(160.));
                                 t.drag = Some((ev.position.y, start_h));
@@ -724,12 +726,35 @@ impl FlintApp {
         }
     }
 
-    pub fn reply_drag_end(&mut self, cx: &mut Context<Self>) {
+    pub fn reply_drag_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = self.thread_mut() {
             if t.drag.take().is_some() {
+                self.keep_writing(window, cx);
                 cx.notify();
             }
         }
+    }
+
+    /// A press on a draft's card that nothing in it took for itself: the
+    /// keys stay where they were, or go back to the text
+    pub fn press_on_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.default_prevented() {
+            window.prevent_default();
+            self.keep_writing(window, cx);
+        }
+    }
+
+    /// Focus the text of the draft on screen, if nothing in it has the focus
+    fn keep_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing(window, cx) {
+            return;
+        }
+        let body = match (&self.composer, self.thread()) {
+            (Some(comp), _) => comp.body.clone(),
+            (None, Some(t)) if t.reply_mode != ReplyMode::Collapsed => t.reply.clone(),
+            _ => return,
+        };
+        body.update(cx, |s, cx| s.focus(window, cx));
     }
 
     pub fn reply_dragging(&self) -> bool {

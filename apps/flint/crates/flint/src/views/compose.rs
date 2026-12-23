@@ -470,6 +470,7 @@ impl FlintApp {
         let card = div()
             .id("composer-card")
             .key_context("Compose")
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.press_on_draft(window, cx)))
             .relative()
             .w(px(720.))
             .max_w(relative(0.92))

@@ -15,7 +15,7 @@ use crate::views::compose::ComposerState;
 use crate::views::list::can_mark_done;
 use crate::views::search::SearchState;
 use crate::views::settings::SettingsState;
-use crate::views::thread::ThreadState;
+use crate::views::thread::{ReplyMode, ThreadState};
 use flint_core::*;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::StreamExt;
@@ -75,6 +75,15 @@ pub struct Composition<'a> {
     pub with_signature: bool,
 }
 
+/// No composer, and no reply open or about to open (its mode, and whether it
+/// waits for the message)
+fn nothing_being_written(composing: bool, (mode, waiting): (ReplyMode, bool)) -> bool {
+    !composing && mode == ReplyMode::Collapsed && !waiting
+}
+
+/// Every key without ⌘ or Ctrl here that isn't for a text field's own context
+/// is only for while nothing is being written ([`FlintApp::bare_keys_act`]),
+/// but for Escape
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Escape, Some(KEY_CONTEXT)),
@@ -1348,6 +1357,17 @@ impl FlintApp {
         }
     }
 
+    /// A key that is only a character does something: nothing is being
+    /// written. A draft on screen may have lost the focus (text was selected
+    /// above it, say) with its user still typing.
+    pub fn bare_keys_act(&self, window: &Window, cx: &App) -> bool {
+        let reply = match &self.page {
+            PageState::Thread(t) => (t.reply_mode, t.waiting_reply.is_some()),
+            _ => (ReplyMode::Collapsed, false),
+        };
+        !self.editing(window, cx) && self.search.is_none() && nothing_being_written(self.composer.is_some(), reply)
+    }
+
     pub fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         // Topmost layer only: search > menus > composer > find > reply > back
         if self.search.is_some() {
@@ -1373,7 +1393,7 @@ impl FlintApp {
     }
 
     pub fn on_open_search_slash(&mut self, _: &OpenSearchSlash, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing(window, cx) || self.search.is_some() {
+        if !self.bare_keys_act(window, cx) {
             cx.propagate();
             return;
         }
@@ -1402,7 +1422,7 @@ impl FlintApp {
     }
 
     fn folder_shortcut(&mut self, folder: FolderView, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing(window, cx) || self.composer.is_some() || self.search.is_some() {
+        if !self.bare_keys_act(window, cx) {
             cx.propagate();
             return;
         }
@@ -1521,5 +1541,19 @@ fn removes_from(action: ThreadAction, view: &Screen, hide_done: bool) -> bool {
         Screen::Folder(FolderView::Trash) => matches!(action, Inbox | Spam),
         Screen::Folder(FolderView::Spam) => matches!(action, Inbox | Trash),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nothing_being_written;
+    use crate::views::thread::ReplyMode::{Collapsed, Full, Open};
+
+    #[test]
+    fn letters_do_nothing_while_something_is_being_written() {
+        assert!(nothing_being_written(false, (Collapsed, false)));
+        for (composing, reply) in [(true, (Collapsed, false)), (false, (Open, false)), (false, (Full, false)), (false, (Collapsed, true)), (true, (Open, true))] {
+            assert!(!nothing_being_written(composing, reply), "{composing} {reply:?}");
+        }
     }
 }
