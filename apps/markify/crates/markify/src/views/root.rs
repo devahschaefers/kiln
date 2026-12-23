@@ -256,8 +256,10 @@ impl Render for MarkifyApp {
         } else {
             let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
             self.now_playing_actions(self.register_actions(root, cx), cx)
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.playlist_dialog_key(ev, window, cx)))
         };
         root
+            .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| this.key_let_go(ev, cx)))
             // A slider being dragged follows the pointer anywhere in the window
             .when(self.sliding.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {

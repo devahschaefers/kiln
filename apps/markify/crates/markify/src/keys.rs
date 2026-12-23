@@ -298,7 +298,85 @@ pub fn bind_keys(cx: &mut App) {
     crate::views::now_playing::bind_keys(cx);
 }
 
+/// What keys do while they're held down. macOS and Wayland say so with each
+/// repeat (`is_held`). On X11 GPUI hands on plain presses: the same key
+/// again, and either no release in between or one a moment before.
+pub struct HeldKeys {
+    /// The key that went down last, until it's let go
+    down: Option<String>,
+    /// It was let go just now, or X11 says so
+    letting_go: Option<Task<()>>,
+    /// The key going down now was down already
+    repeats: bool,
+    /// Esc ended a drag, and does no more until it's let go
+    esc_spent: bool,
+    _watch: [Subscription; 2],
+}
+
+/// A key pressed this soon after it was let go was held all along
+const REPEATS_WITHIN: std::time::Duration = std::time::Duration::from_millis(20);
+
+impl HeldKeys {
+    pub fn watch(window: &mut Window, cx: &mut Context<MarkifyApp>) -> HeldKeys {
+        // Before any field or view that has the keyboard
+        let app = cx.weak_entity();
+        let pressed = cx.intercept_keystrokes(move |ev, window, cx| {
+            app.update(cx, |app, cx| app.key_pressed(&ev.keystroke.key, window, cx)).ok();
+        });
+        // A key let go in another app isn't heard of
+        let away = cx.observe_window_activation(window, |app, _, _| {
+            app.held_keys.down = None;
+            app.held_keys.esc_spent = false;
+        });
+        HeldKeys { down: None, letting_go: None, repeats: false, esc_spent: false, _watch: [pressed, away] }
+    }
+
+    /// Whether this key was down already
+    pub fn repeats(&self, ev: &KeyDownEvent) -> bool {
+        ev.is_held || self.repeats
+    }
+}
+
 impl MarkifyApp {
+    fn key_pressed(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = &mut self.held_keys;
+        keys.letting_go = None;
+        keys.repeats = keys.down.as_deref() == Some(key);
+        // macOS says it with the press, and tells of no release while ⌘ is held
+        keys.down = cfg!(target_os = "linux").then(|| key.to_string());
+        if key != "escape" {
+            keys.esc_spent = false;
+            return;
+        }
+        // Esc gives a drag up, and that's all it does
+        if cx.stop_active_drag(window) {
+            self.held_keys.esc_spent = true;
+            self.song_drag = None;
+            self.folders.unspring();
+            cx.notify();
+        }
+        if self.held_keys.esc_spent {
+            cx.stop_propagation();
+        }
+    }
+
+    pub fn key_let_go(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        let esc = ev.keystroke.key == "escape";
+        if self.held_keys.down.as_ref() != Some(&ev.keystroke.key) && !esc {
+            return;
+        }
+        self.held_keys.letting_go = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REPEATS_WITHIN).await;
+            this.update(cx, |this, _| {
+                this.held_keys.down = None;
+                if esc {
+                    this.held_keys.esc_spent = false;
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// True when keys go to a text field (search or the palette)
     pub fn typing(&self, window: &Window, cx: &App) -> bool {
         self.search.input.read(cx).focus_handle(cx).is_focused(window)
@@ -875,7 +953,8 @@ impl MarkifyApp {
     fn enter(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
         if self.playlist_dialog.is_some() {
             if placement == Placement::Now {
-                self.accept_playlist_dialog(window, cx);
+                // On to `playlist_dialog_key`, which can tell a held key
+                cx.propagate();
             }
             return;
         }

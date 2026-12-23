@@ -323,6 +323,10 @@ pub struct MarkifyApp {
     pub leaving: Option<std::thread::JoinHandle<()>>,
     /// What replaces this app in its window (`account::Shell`)
     pub next: Option<crate::account::Next>,
+    /// Keys that are held down (keys.rs)
+    pub held_keys: crate::keys::HeldKeys,
+    /// The wait before the next sync
+    next_sync: Option<Task<()>>,
 }
 
 impl MarkifyApp {
@@ -343,12 +347,17 @@ impl MarkifyApp {
         // must not outlive the app)
         cx.on_app_quit(|this, cx| {
             this.keep_speaker_volume();
+            // Edits still on their way get their time while the rest stops
+            let edits = this.send_last_edits(crate::account::EDITS_WAIT);
             // The DELETE that takes Markify's controller off the account goes
             // out first thing; the wait covers its round trip and Soloist stopping
             if !this.player.shutdown(Duration::from_secs(2)) {
                 log::warn!("the player didn't stop within 2 s of quitting");
             }
             this.stop_sync(Duration::from_secs(2));
+            if let Some(edits) = edits {
+                edits.wait();
+            }
             this.finish_leaving(Duration::from_secs(6), cx);
             async {}
         })
@@ -485,6 +494,8 @@ impl MarkifyApp {
             sign_out: None,
             leaving: None,
             next: None,
+            held_keys: crate::keys::HeldKeys::watch(window, cx),
+            next_sync: None,
         };
         app.load_library(cx);
         app.start_sync(cx);
@@ -950,8 +961,10 @@ impl MarkifyApp {
             }
             Route::Playlist(uri) => {
                 let mirror = self.mirror.as_ref().map(|m| m.source.clone());
+                // Not for ever, when Spotify has just left a change unanswered
+                let end = self.writes.unsure.then(|| std::time::Instant::now() + crate::playlist_edits::REREAD_WAIT);
                 Some(cx.background_executor().spawn(async move {
-                    match source.playlist(&uri) {
+                    match markify_core::deadline::until(end, || source.playlist(&uri)) {
                         Ok(p) => Ok(Loaded::Playlist(p)),
                         // Spotify failed too: what the mirror has beats an error page
                         Err(e) => match mirror.and_then(|m| m.stored_playlist(&uri)) {
@@ -1580,6 +1593,10 @@ pub fn local_library_search(lib: &Library, query: &str) -> SearchResults {
 impl Drop for MarkifyApp {
     fn drop(&mut self) {
         self.player.send(Command::Shutdown);
+        // Its window closed: this goes before the quit is heard of
+        if let Some(edits) = self.send_last_edits(crate::account::EDITS_WAIT) {
+            edits.wait();
+        }
     }
 }
 
@@ -1602,6 +1619,8 @@ pub struct SyncRun {
 const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
 /// And after one that a change to a playlist overtook
 const SYNC_AGAIN: Duration = Duration::from_secs(2);
+/// And after one that failed while it isn't known whether a change landed
+const SYNC_UNSURE: Duration = Duration::from_secs(30);
 
 impl MarkifyApp {
     /// Sync the mirror in the background (one at a time), show its
@@ -1674,6 +1693,7 @@ impl MarkifyApp {
             // that: sync again before showing it
             Ok(_) if outdated => log::info!("library sync: playlists changed meanwhile; syncing again"),
             Ok(_) => {
+                self.writes.unsure = false;
                 if let Some(m) = &self.mirror {
                     m.source.mark_synced();
                 }
@@ -1692,11 +1712,15 @@ impl MarkifyApp {
             Err(e) => log::warn!("library sync: {e}"),
         }
         cx.notify();
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(if outdated { SYNC_AGAIN } else { SYNC_EVERY }).await;
+        let wait = match (outdated, self.writes.unsure) {
+            (true, _) => SYNC_AGAIN,
+            (_, true) => SYNC_UNSURE,
+            _ => SYNC_EVERY,
+        };
+        self.next_sync = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
             this.update(cx, |this, cx| this.start_sync(cx)).ok();
-        });
-        self.push_task(task);
+        }));
     }
 
     /// Ask a running sync to stop at its next page and wait up to `wait`

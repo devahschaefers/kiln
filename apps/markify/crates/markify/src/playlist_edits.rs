@@ -7,16 +7,26 @@
 //! refuses is put back and says why; when later changes were already made
 //! on top of it, the library and the page are read again instead, once the
 //! queue is empty.
+//!
+//! A change gets [`ANSWER_WAIT`] for all its requests, so one that hangs
+//! doesn't hold up the rest. It's never sent again: it may have landed. It's
+//! put back like a refused one, and then what Spotify holds is read again.
+//!
+//! Quitting sends what's still in the queue first ([`LastEdits`]).
 
 use crate::app::*;
 use crate::art::Decoded;
 use crate::edits::{done_note, Change};
+use futures::channel::oneshot;
+use futures::future::{select, Either};
 use gpui_kit::*;
+use markify_core::deadline::{self, NoAnswer};
 use markify_core::source::{moved, PlaylistEdit, PlaylistRow};
 use markify_core::*;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A playlist being made has a URI of the app's own until Spotify names it
 const BEING_MADE: &str = "markify:new-playlist:";
@@ -25,22 +35,83 @@ const BEING_MADE: &str = "markify:new-playlist:";
 /// change to the playlist, not one each
 const MOVE_SETTLES: Duration = Duration::from_millis(500);
 
+/// How long Spotify may take over one change, all its requests together
+const ANSWER_WAIT: Duration = Duration::from_secs(20);
+/// And how much later the queue goes on without it, whatever it hangs on (a
+/// login has no limit of its own; nothing is sent once the time is up)
+const ANSWER_GRACE: Duration = Duration::from_secs(2);
+/// How long a playlist may take to be read when a change got no answer: the
+/// next may not come either
+pub(crate) const REREAD_WAIT: Duration = Duration::from_secs(30);
+
 pub fn being_made(uri: &str) -> bool {
     uri.starts_with(BEING_MADE)
 }
 
 type StartWrite = Box<dyn FnOnce(&mut MarkifyApp, &mut Context<MarkifyApp>)>;
 
+/// Sends one change, the first time it's called. Called again, or by another
+/// thread meanwhile, it only waits until that's done.
+type Request = Arc<dyn Fn() + Send + Sync>;
+
+/// `send` as a [`Request`], and where its answer comes
+fn request<T: Send + 'static>(
+    source: Arc<dyn Source>,
+    send: impl FnOnce(&dyn Source) -> anyhow::Result<T> + Send + 'static,
+) -> (Request, oneshot::Receiver<anyhow::Result<T>>) {
+    let (tx, answer) = oneshot::channel();
+    let send = Mutex::new(Some((send, tx)));
+    let request = move || {
+        let mut held = send.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((send, tx)) = held.take() {
+            let _ = tx.send(deadline::within(ANSWER_WAIT, || send(source.as_ref())));
+        }
+    };
+    (Arc::new(request), answer)
+}
+
+/// The changes a quit still sends, on a thread of their own
+pub struct LastEdits {
+    thread: std::thread::JoinHandle<()>,
+    until: Instant,
+}
+
+impl LastEdits {
+    fn send(requests: Vec<Request>, wait: Duration) -> Option<LastEdits> {
+        if requests.is_empty() {
+            return None;
+        }
+        let until = Instant::now() + wait;
+        let send = move || deadline::until(Some(until), || requests.iter().for_each(|send| send()));
+        let thread = std::thread::Builder::new().name("markify-last-edits".into()).spawn(send);
+        thread.map(|thread| LastEdits { thread, until }).map_err(|e| log::error!("sending the last edits: {e}")).ok()
+    }
+
+    /// Until they're through, or the time is up
+    pub fn wait(self) {
+        while !self.thread.is_finished() {
+            if Instant::now() >= self.until {
+                log::warn!("quit with changes to playlists that didn't reach Spotify");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 /// The changes to playlists on their way
 #[derive(Default)]
 pub struct Writes {
-    waiting: VecDeque<StartWrite>,
-    running: bool,
+    waiting: VecDeque<(Request, StartWrite)>,
+    /// The one on its way
+    running: Option<Request>,
     /// Each playlist's changes: on their way, and finished so far
     on: HashMap<String, (usize, u64)>,
     finished: u64,
     /// What's shown may be wrong: read it again once the queue is empty
     pub reread: bool,
+    /// A change got no answer, and Spotify's library hasn't been read since
+    pub unsure: bool,
     moving: Option<Moving>,
     moves: u64,
     made: u64,
@@ -56,7 +127,7 @@ impl Writes {
 
     /// Something is on its way (or about to be)
     pub fn busy(&self) -> bool {
-        self.running || !self.waiting.is_empty() || self.moving.is_some()
+        self.running.is_some() || !self.waiting.is_empty() || self.moving.is_some()
     }
 
     /// Changes finished so far: a read that began at another count may have
@@ -144,6 +215,16 @@ struct Moving {
     seq: u64,
 }
 
+impl Moving {
+    /// What tells Spotify
+    fn send(&self) -> impl FnOnce(&dyn Source) -> anyhow::Result<()> + Send + 'static {
+        let rows = PlaylistRow::of(&self.base.tracks, &self.lift.rows);
+        let before = PlaylistRow::of(&self.base.tracks, &[self.lift.before()]).pop();
+        let uri = self.base.uri.clone();
+        move |s| s.move_in_playlist(&uri, &rows, before.as_ref())
+    }
+}
+
 /// A picture chosen as a cover: what's sent, and how it's drawn until
 /// Spotify's own copy is
 pub struct NewCover {
@@ -179,11 +260,18 @@ impl MarkifyApp {
         }
         let uri = playlist.to_string();
         self.writes.on.entry(uri.clone()).or_default().0 += 1;
-        self.writes.waiting.push_back(Box::new(move |this, cx| {
-            let source = this.source.clone();
-            let sent = cx.background_executor().spawn(async move { send(source.as_ref()) });
+        let (request, answer) = request(self.source.clone(), send);
+        let send = request.clone();
+        let start: StartWrite = Box::new(move |this, cx| {
+            let sent = cx.background_executor().spawn(async move { send() });
+            let limit = cx.background_executor().timer(ANSWER_WAIT + ANSWER_GRACE);
             this.push_task(cx.spawn(async move |this, cx| {
-                let answer = sent.await;
+                let answer = match select(answer, limit).await {
+                    Either::Left((Ok(answer), _)) => answer,
+                    // (Or it panicked)
+                    _ => Err(NoAnswer.into()),
+                };
+                drop(sent);
                 this.update(cx, |this, cx| {
                     if this.writes.closed {
                         return;
@@ -193,23 +281,37 @@ impl MarkifyApp {
                         *finished += 1;
                     }
                     this.writes.finished += 1;
-                    this.writes.running = false;
+                    this.writes.running = None;
                     done(this, answer, cx);
                     this.next_write(cx);
                     cx.notify();
                 })
                 .ok();
             }));
-        }));
+        });
+        self.writes.waiting.push_back((request, start));
         self.next_write(cx);
     }
 
+    /// Quitting: send what's shown as done and isn't through yet, a move
+    /// still waiting for its last ⌥↑↓ too, in `wait` altogether
+    pub fn send_last_edits(&mut self, wait: Duration) -> Option<LastEdits> {
+        let writes = &mut self.writes;
+        let mut requests: Vec<Request> = writes.running.take().into_iter().chain(writes.waiting.drain(..).map(|(request, _)| request)).collect();
+        if let Some(moving) = writes.moving.take().filter(|m| !m.lift.is_still()) {
+            requests.push(request(self.source.clone(), moving.send()).0);
+        }
+        // What's quitting takes no more
+        writes.close();
+        LastEdits::send(requests, wait)
+    }
+
     fn next_write(&mut self, cx: &mut Context<Self>) {
-        if self.writes.running {
+        if self.writes.running.is_some() {
             return;
         }
-        if let Some(start) = self.writes.waiting.pop_front() {
-            self.writes.running = true;
+        if let Some((request, start)) = self.writes.waiting.pop_front() {
+            self.writes.running = Some(request);
             start(self, cx);
         } else {
             self.reread_if_due(cx);
@@ -230,17 +332,35 @@ impl MarkifyApp {
             if matches!(self.route, Route::Playlist(_)) {
                 self.reload_page(cx);
             }
+            // The mirror's lists too (`sync_done` shows them)
+            if self.writes.unsure {
+                self.start_sync(cx);
+            }
+        }
+    }
+
+    /// A change landed: say so, unless that would hide why one just before
+    /// it in the queue didn't
+    pub(crate) fn write_landed(&mut self, note: String, cx: &mut Context<Self>) {
+        if !self.toast.as_ref().is_some_and(|t| t.refusal) {
+            self.show_toast(note, false, cx);
         }
     }
 
     /// Spotify refused a change: say so. `restored`: what's shown is what
     /// it was before; if not (or later changes were made on top), it's all
-    /// read again.
+    /// read again. So it is when Spotify didn't answer: the change may have
+    /// been made.
     pub(crate) fn write_refused(&mut self, what: String, error: &anyhow::Error, restored: bool, cx: &mut Context<Self>) {
         log::warn!("{what}: {error:#}");
         let why = crate::session::Problem::classify(error).in_sentence();
         self.show_toast(format!("{what}: {why}"), false, cx);
-        if !restored || !self.writes.waiting.is_empty() {
+        if let Some(toast) = &mut self.toast {
+            toast.refusal = true;
+        }
+        let unsure = error.is::<NoAnswer>();
+        self.writes.unsure |= unsure;
+        if unsure || !restored || !self.writes.waiting.is_empty() {
             self.writes.reread = true;
         }
     }
@@ -312,6 +432,9 @@ impl MarkifyApp {
                             }
                         }
                         let uri = made.uri.clone();
+                        // (One an earlier try left on Spotify may be listed)
+                        let at = at.map(|i| i - this.library.playlists[..i].iter().filter(|p| p.uri == uri).count());
+                        this.library.playlists.retain(|p| p.uri != uri);
                         match at {
                             Some(i) => this.library.playlists[i] = made.clone(),
                             None => this.library.playlists.insert(0, made.clone()),
@@ -327,7 +450,7 @@ impl MarkifyApp {
                         }
                         match added {
                             Ok(()) if songs.is_empty() => {}
-                            Ok(()) => this.show_toast(done_note(Change::Add, &songs, &made.name), false, cx),
+                            Ok(()) => this.write_landed(done_note(Change::Add, &songs, &made.name), cx),
                             Err(e) => this.write_refused(format!("Made “{}”, but couldn't add {} to it", made.name, crate::edits::songs(&songs)), &e, true, cx),
                         }
                     }
@@ -468,7 +591,7 @@ impl MarkifyApp {
                     for scope in [SearchScope::Spotify, SearchScope::Library] {
                         this.remove_recent(scope, &uri, cx);
                     }
-                    this.show_toast(format!("Deleted “{}”", gone.name), false, cx);
+                    this.write_landed(format!("Deleted “{}”", gone.name), cx);
                 }
                 Err(e) => {
                     let what = format!("Couldn't delete “{}”", gone.name);
@@ -551,16 +674,15 @@ impl MarkifyApp {
 
     /// Send the move that's been shown, if there is one
     pub(crate) fn send_move(&mut self, cx: &mut Context<Self>) {
-        let Some(Moving { base, lift, shown, .. }) = self.writes.moving.take() else { return };
-        if lift.is_still() {
+        let Some(moving) = self.writes.moving.take() else { return };
+        if moving.lift.is_still() {
             return self.next_write(cx);
         }
-        let rows = PlaylistRow::of(&base.tracks, &lift.rows);
-        let before = PlaylistRow::of(&base.tracks, &[lift.before()]).pop();
-        let uri = base.uri.clone();
+        let send = moving.send();
+        let Moving { base, lift, shown, .. } = moving;
         self.write_playlist(
-            &uri.clone(),
-            move |s| s.move_in_playlist(&uri, &rows, before.as_ref()),
+            &base.uri.clone(),
+            send,
             move |this, answer, cx| {
                 let Err(e) = answer else { return };
                 // Still on screen as moved: back as it was. Changed since,
@@ -589,6 +711,47 @@ mod tests {
     fn order(l: Lift) -> Vec<usize> {
         assert_eq!(l.order()[l.at()], l.rows[..], "they are where they say");
         l.order()
+    }
+
+    /// A request that notes it was made, and takes until `go`
+    fn slow(sent: &Arc<Mutex<Vec<u32>>>, n: u32, go: Arc<std::sync::Barrier>) -> Request {
+        let sent = sent.clone();
+        let source: Arc<dyn Source> = Arc::new(markify_core::fixture::Fixture::generate(1));
+        request(source, move |_| {
+            sent.lock().unwrap().push(n);
+            go.wait();
+            Ok(())
+        })
+        .0
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_quit_waits_for_the_change_on_its_way_and_sends_none_twice() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (go, free) = (Arc::new(std::sync::Barrier::new(2)), Arc::new(std::sync::Barrier::new(1)));
+        let (first, second) = (slow(&sent, 1, go.clone()), slow(&sent, 2, free));
+        let queue = first.clone();
+        let queue = std::thread::spawn(move || queue());
+        while sent.lock().unwrap().is_empty() {
+            std::thread::yield_now();
+        }
+        let last = LastEdits::send(vec![first, second], Duration::from_secs(5)).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(*sent.lock().unwrap(), [1], "one at a time");
+        go.wait();
+        last.wait();
+        assert_eq!(*sent.lock().unwrap(), [1, 2]);
+        queue.join().unwrap();
+        assert!(LastEdits::send(Vec::new(), Duration::from_secs(5)).is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_quit_doesnt_wait_for_ever() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let never = Arc::new(std::sync::Barrier::new(2));
+        let started = Instant::now();
+        LastEdits::send(vec![slow(&sent, 1, never)], Duration::from_millis(100)).unwrap().wait();
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[::core::prelude::v1::test]

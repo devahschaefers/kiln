@@ -124,6 +124,8 @@ pub struct Toast {
     pub text: String,
     pub action: ToastAction,
     pub seq: u64,
+    /// It says why a change was put back: the note of the next that lands doesn't replace it
+    pub refusal: bool,
 }
 
 /// The one button a toast may carry
@@ -320,7 +322,7 @@ impl MarkifyApp {
 
     pub fn show_toast_with(&mut self, text: String, action: ToastAction, cx: &mut Context<Self>) {
         let seq = self.toast.as_ref().map(|t| t.seq + 1).unwrap_or(1);
-        self.toast = Some(Toast { text, action, seq });
+        self.toast = Some(Toast { text, action, seq, refusal: false });
         cx.notify();
         // One that asks for something stays long enough to act on
         let ms = if action == ToastAction::SetUp { 8000 } else { 4500 };

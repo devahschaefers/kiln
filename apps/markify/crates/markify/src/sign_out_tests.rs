@@ -89,6 +89,7 @@ fn changes_made_just_before_signing_out_reach_spotify_first() {
     assert_eq!(s.run.stored(&page.uri), shown);
     assert!(s.closed.load(Ordering::SeqCst));
     assert_eq!(s.left(), ["volume"]);
+    assert_eq!(s.run.toast(), "");
 }
 
 #[::core::prelude::v1::test]
@@ -119,6 +120,7 @@ fn changes_that_did_not_get_through_never_run() {
         assert!(!app.writes.busy());
     });
     s.wait();
+    assert_eq!(s.run.toast(), "Some playlist changes didn't reach Spotify");
     assert_eq!(s.run.source.playlist(&owned[1]).unwrap(), before);
     let now: Vec<String> = s.run.source.playlists().unwrap().into_iter().map(|p| p.uri).collect();
     assert_eq!(now, lists.into_iter().map(|(uri, _)| uri).collect::<Vec<_>>(), "none made, none deleted");
@@ -131,6 +133,8 @@ fn an_open_dialog_closes_and_esc_stays_signed_in() {
     s.run.cx.simulate_keystrokes("cmd-n");
     s.run.cx.simulate_input("Half made");
     s.run.act(|app, window, cx| app.ask_sign_out(window, cx));
+    // ↩ still held from ⌘K doesn't answer
+    s.run.hold("enter");
     assert!(s.run.act(|app, _, _| app.playlist_dialog.is_none() && app.sign_out == Some(SignOutStep::Asking)));
     // The app's own keys are off behind it
     s.run.cx.simulate_keystrokes("cmd-n q escape");

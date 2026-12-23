@@ -34,8 +34,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// How long edits made just before signing out may take to reach Spotify
-const EDITS_WAIT: Duration = Duration::from_secs(5);
+/// How long edits made just before signing out (or quitting) may take to
+/// reach Spotify
+pub const EDITS_WAIT: Duration = Duration::from_secs(5);
 /// How long the player may take: Soloist gets 4 s to stop before it's killed
 const PLAYER_WAIT: Duration = Duration::from_secs(10);
 /// How long the sync may take: its session is gone, so its request fails
@@ -375,8 +376,13 @@ impl MarkifyApp {
     /// End everything and delete the account's files, on a thread
     fn leave(&mut self, cx: &mut Context<Self>) {
         let Some(account) = self.account.take() else { return };
-        if self.edits_under_way() {
-            log::warn!("signing out: changes to the library didn't reach Spotify in {EDITS_WAIT:?}; dropped");
+        let lost = match (self.writes.busy(), self.library.liking.is_empty()) {
+            (true, _) => Some("Some playlist changes didn't reach Spotify"),
+            (_, false) => Some("Some changes to Liked Songs didn't reach Spotify"),
+            _ => None,
+        };
+        if let Some(lost) = lost {
+            log::warn!("signing out after {EDITS_WAIT:?}: {lost}; dropped");
         }
         self.writes.close();
         // Whatever still sends commands reaches a player that does nothing
@@ -394,11 +400,13 @@ impl MarkifyApp {
             Err(e) => log::error!("signing out: {e}"),
         }
         self.push_task(cx.spawn(async move |this, cx| {
-            let note = match rx.await {
+            let kept = match rx.await {
                 Ok(Ok(())) => None,
                 Ok(Err(e)) => Some(format!("Couldn't delete everything ({e})")),
                 Err(_) => Some("Couldn't delete everything".to_string()),
             };
+            let notes: Vec<String> = lost.map(String::from).into_iter().chain(kept).collect();
+            let note = (!notes.is_empty()).then(|| notes.join(". "));
             this.update(cx, |this, cx| {
                 this.next = Some(Next { start: session::signed_out(), note });
                 cx.notify();
@@ -447,7 +455,7 @@ impl MarkifyApp {
     /// esc doesn't. The app's own keys are off meanwhile (see `render`).
     pub fn sign_out_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         match ev.keystroke.key.as_str() {
-            "enter" if !ev.is_held => self.confirm_sign_out(cx),
+            "enter" if !self.held_keys.repeats(ev) => self.confirm_sign_out(cx),
             "escape" => self.cancel_sign_out(cx),
             _ => {}
         }

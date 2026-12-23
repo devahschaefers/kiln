@@ -201,7 +201,7 @@ impl MarkifyApp {
             &playlist.uri.clone(),
             move |s| s.add_to_playlist(&uri, &sent),
             move |this, answer, cx| match answer {
-                Ok(()) => this.show_toast(done_note(Change::Add, &tracks, &playlist.name), false, cx),
+                Ok(()) => this.write_landed(done_note(Change::Add, &tracks, &playlist.name), cx),
                 Err(e) => {
                     this.show_added(&playlist.uri, &tracks, false);
                     this.write_refused(failed(Change::Add, &tracks, &playlist.name), &e, true, cx);
@@ -292,7 +292,7 @@ impl MarkifyApp {
             &playlist.uri.clone(),
             move |s| s.remove_from_playlist(&uri, &picked),
             move |this, answer, cx| match answer {
-                Ok(()) => this.show_toast(done_note(Change::Remove, &tracks, &playlist.name), false, cx),
+                Ok(()) => this.write_landed(done_note(Change::Remove, &tracks, &playlist.name), cx),
                 Err(e) => {
                     if let Some(p) = this.library.playlists.iter_mut().find(|p| p.uri == playlist.uri) {
                         p.track_count += n;

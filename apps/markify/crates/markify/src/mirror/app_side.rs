@@ -8,6 +8,7 @@
 
 use super::live_source::LiveLibrarySource;
 use markify_core::api::Live;
+use markify_core::deadline::NoAnswer;
 use markify_core::model::{self as core, AlbumKind, Art};
 use markify_core::source::{self as core_source, Source};
 use markify_library::{
@@ -249,6 +250,20 @@ impl MirrorSource {
     }
 }
 
+impl MirrorSource {
+    /// Spotify's answer to a change to `playlist`. With none, the change may
+    /// have been made: the songs held here may be old, and the next look at
+    /// the playlist asks Spotify.
+    fn sent<T>(&self, playlist: &str, answer: anyhow::Result<T>) -> anyhow::Result<T> {
+        if self.is_ready() && answer.as_ref().is_err_and(|e| e.is::<NoAnswer>()) {
+            if let Err(e) = self.library().forget_playlist_items(playlist) {
+                log::warn!("library: {playlist}: {e:#}");
+            }
+        }
+        answer
+    }
+}
+
 impl Source for MirrorSource {
     fn me(&self) -> anyhow::Result<core::User> {
         self.live.me()
@@ -376,7 +391,8 @@ impl Source for MirrorSource {
 
     // Writes go to Spotify; once it took them, the mirror shows them at
     // once (the next sync confirms). A mirror that can't follow forgets
-    // what it held, so it never shows the old state as current.
+    // what it held, so it never shows the old state as current. So does one
+    // whose Spotify didn't answer (`sent`).
 
     fn save_tracks(&self, tracks: &[core::Track]) -> anyhow::Result<()> {
         self.live.save_tracks(tracks)?;
@@ -401,7 +417,7 @@ impl Source for MirrorSource {
     }
 
     fn add_to_playlist(&self, playlist: &str, tracks: &[core::Track]) -> anyhow::Result<()> {
-        self.live.add_to_playlist(playlist, tracks)?;
+        self.sent(playlist, self.live.add_to_playlist(playlist, tracks))?;
         if self.is_ready() {
             let rows: Vec<_> = tracks.iter().map(|t| super::live_source::track(&t.uri, t.clone())).collect();
             let lib = self.library();
@@ -418,7 +434,7 @@ impl Source for MirrorSource {
     }
 
     fn remove_from_playlist(&self, playlist: &str, rows: &[core_source::PlaylistRow]) -> anyhow::Result<()> {
-        self.live.remove_from_playlist(playlist, rows)?;
+        self.sent(playlist, self.live.remove_from_playlist(playlist, rows))?;
         if self.is_ready() {
             let pairs: Vec<(String, usize)> = rows.iter().map(|r| (r.uri.clone(), r.nth)).collect();
             let lib = self.library();
@@ -436,7 +452,7 @@ impl Source for MirrorSource {
     }
 
     fn move_in_playlist(&self, playlist: &str, rows: &[core_source::PlaylistRow], before: Option<&core_source::PlaylistRow>) -> anyhow::Result<()> {
-        self.live.move_in_playlist(playlist, rows, before)?;
+        self.sent(playlist, self.live.move_in_playlist(playlist, rows, before))?;
         if self.is_ready() {
             let lib = self.library();
             let order = |uris: &[String]| core_source::PlaylistRow::moved_order(rows, before, uris.iter().map(String::as_str)).ok();
@@ -466,7 +482,7 @@ impl Source for MirrorSource {
     }
 
     fn edit_playlist(&self, playlist: &str, edit: &core_source::PlaylistEdit) -> anyhow::Result<()> {
-        self.live.edit_playlist(playlist, edit)?;
+        self.sent(playlist, self.live.edit_playlist(playlist, edit))?;
         if self.is_ready() {
             if let Err(e) = self.library().playlist_described(playlist, edit.name.as_deref(), edit.description.as_deref()) {
                 log::warn!("library: details of {playlist}: {e:#}");
@@ -476,7 +492,7 @@ impl Source for MirrorSource {
     }
 
     fn set_playlist_cover(&self, playlist: &str, jpeg: &[u8]) -> anyhow::Result<Art> {
-        let art = self.live.set_playlist_cover(playlist, jpeg)?;
+        let art = self.sent(playlist, self.live.set_playlist_cover(playlist, jpeg))?;
         if self.is_ready() {
             if let Err(e) = self.library().playlist_covered(playlist, &super::live_source::images(&art)) {
                 log::warn!("library: cover of {playlist}: {e:#}");
@@ -745,6 +761,8 @@ mod tests {
     /// and keeps a list of them; reads fail as `NoLive`'s do
     struct Takes {
         refuse: bool,
+        /// It takes them and doesn't answer
+        quiet: AtomicBool,
         log: Mutex<Vec<String>>,
     }
     impl Takes {
@@ -753,6 +771,9 @@ mod tests {
                 anyhow::bail!("error trying to connect: dns error");
             }
             self.log.lock().unwrap().push(what);
+            if self.quiet.load(Ordering::Relaxed) {
+                return Err(NoAnswer.into());
+            }
             Ok(())
         }
     }
@@ -835,7 +856,7 @@ mod tests {
     #[test]
     fn writes_go_to_spotify_and_show_in_the_mirror_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        let live = Arc::new(Takes { refuse: false, log: Mutex::new(Vec::new()) });
+        let live = Arc::new(Takes { refuse: false, quiet: false.into(), log: Mutex::new(Vec::new()) });
         let ui = synced(live.clone(), dir.path());
         let liked = ui.liked_uris().unwrap();
         let count = liked.len();
@@ -872,7 +893,7 @@ mod tests {
     #[test]
     fn playlists_are_managed_through_the_mirror_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        let live = Arc::new(Takes { refuse: false, log: Mutex::new(Vec::new()) });
+        let live = Arc::new(Takes { refuse: false, quiet: false.into(), log: Mutex::new(Vec::new()) });
         let ui = synced(live.clone(), dir.path());
         let mine = ui.playlists().unwrap().into_iter().find(|p| p.owned && p.track_count > 3).unwrap();
         let listed = ui.playlist(&mine.uri).unwrap().tracks;
@@ -927,7 +948,7 @@ mod tests {
     #[test]
     fn a_write_spotify_refused_leaves_the_mirror_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let ui = synced(Arc::new(Takes { refuse: true, log: Mutex::new(Vec::new()) }), dir.path());
+        let ui = synced(Arc::new(Takes { refuse: true, quiet: false.into(), log: Mutex::new(Vec::new()) }), dir.path());
         let before = ui.liked_uris().unwrap();
         let library = ui.playlists().unwrap();
         let mine = library.iter().find(|p| p.editable).unwrap().clone();
@@ -945,6 +966,24 @@ mod tests {
         assert_eq!(ui.playlists().unwrap(), library, "same playlists, names and covers");
         assert_eq!(ui.liked_uris().unwrap(), before);
         assert_eq!(ui.playlist(&mine.uri).unwrap().tracks, listed.tracks);
+    }
+
+    /// Whether the change landed isn't known: the next look asks Spotify,
+    /// not the copy from before it
+    #[test]
+    fn a_write_without_an_answer_makes_the_mirror_ask_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = Arc::new(Takes { refuse: false, quiet: false.into(), log: Mutex::new(Vec::new()) });
+        let ui = synced(live.clone(), dir.path());
+        let own: Vec<_> = ui.playlists().unwrap().into_iter().filter(|p| p.owned && p.track_count > 3).collect();
+        let (mine, other) = (&own[0].uri, &own[1].uri);
+        let rows = |uri: &str| core_source::PlaylistRow::of(&ui.playlist(uri).unwrap().tracks, &[0]);
+        let (row, others) = (rows(mine), ui.playlist(other).unwrap());
+        live.quiet.store(true, Ordering::Relaxed);
+        assert!(ui.move_in_playlist(mine, &row, None).unwrap_err().is::<NoAnswer>());
+        // (`Takes` has no playlist to give)
+        assert_eq!(ui.playlist(mine).unwrap_err().to_string(), NoLive.playlist(mine).unwrap_err().to_string());
+        assert_eq!(ui.playlist(other).unwrap(), others, "the rest stays");
     }
 
     #[test]

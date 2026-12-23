@@ -22,7 +22,8 @@
 //!   (the picked rows, else row 0, to the owner's i-th playlist),
 //!   `removerow:<n>` (row n out of the playlist on screen), `submenu` (the
 //!   open menu's "Add to playlist"), `fail-writes` (every later write fails
-//!   as if offline; fixture runs), `slow-writes:<ms>` (every later write
+//!   as if offline; fixture runs), `lose-answers` (every later write lands and
+//!   Spotify never says so; fixture runs), `slow-writes:<ms>` (every later write
 //!   takes that long; fixture runs), `moverow:<n>x<delta>` (row n, or the
 //!   selection it's in, moved as ⌥↑↓ do), `newplaylist[:<name>]` (the
 //!   dialog; made at once with a name), `editplaylist:<i>` /
@@ -390,6 +391,7 @@ impl DevApp for MarkifyApp {
                 self.folders.toggle(&arg.split('/').map(String::from).collect::<Vec<_>>());
                 cx.notify();
             }
+            "lose-answers" => markify_core::fixture::LOSE_ANSWERS.store(true, std::sync::atomic::Ordering::Relaxed),
             "fail-writes" => markify_core::fixture::FAIL_WRITES.store(true, std::sync::atomic::Ordering::Relaxed),
             // All of "Fans also like", as its "Show all" does
             "relatedall" => {

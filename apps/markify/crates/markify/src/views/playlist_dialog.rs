@@ -158,6 +158,17 @@ impl MarkifyApp {
         cx.notify();
     }
 
+    /// ↩ in the dialog, unless it's still held from what opened it
+    pub fn playlist_dialog_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playlist_dialog.is_none() || ev.keystroke.key != "enter" || ev.keystroke.modifiers.modified() {
+            return;
+        }
+        cx.stop_propagation();
+        if !self.held_keys.repeats(ev) {
+            self.accept_playlist_dialog(window, cx);
+        }
+    }
+
     /// ↩ or the dialog's button
     pub fn accept_playlist_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let texts = |fields: &Option<[Field; 2]>| fields.as_ref().map(|f| f.each_ref().map(|f| f.text(cx)));

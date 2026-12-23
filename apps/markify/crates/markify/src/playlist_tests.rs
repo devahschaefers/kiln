@@ -9,7 +9,7 @@ use crate::folders::ListRow;
 use crate::playlist_edits::{being_made, NewCover};
 use crate::session::Start;
 use gpui_kit::*;
-use markify_core::fixture::{Fixture, FAIL_WRITES};
+use markify_core::fixture::{Fixture, FAIL_WRITES, LOSE_ANSWERS};
 use markify_core::source::PlaylistEdit;
 use markify_core::*;
 use std::sync::atomic::Ordering;
@@ -36,6 +36,7 @@ impl Run {
     pub fn with(with: impl FnOnce(Start) -> Start) -> Run {
         let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         FAIL_WRITES.store(false, Ordering::Relaxed);
+        LOSE_ANSWERS.store(false, Ordering::Relaxed);
         let mut cx = gpui::TestAppContext::single();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -82,6 +83,37 @@ impl Run {
 
     pub fn toast(&mut self) -> String {
         self.act(|app, _, _| app.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default())
+    }
+
+    /// A key going down, or repeating as macOS tells it (`held`)
+    pub fn press(&mut self, key: &'static str, held: bool) {
+        self.cx.simulate_event(KeyDownEvent { keystroke: Keystroke::parse(key).unwrap(), is_held: held, prefer_character_input: false });
+    }
+
+    pub fn let_go(&mut self, key: &'static str) {
+        self.cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse(key).unwrap() });
+    }
+
+    /// `key`, down already, held on: as macOS tells it, then as GPUI does on
+    /// X11 (the same press again; now and then a release just before it)
+    pub fn hold(&mut self, key: &'static str) {
+        for _ in 0..5 {
+            self.press(key, true);
+        }
+        for _ in 0..5 {
+            self.press(key, false);
+        }
+        for _ in 0..5 {
+            self.let_go(key);
+            self.press(key, false);
+        }
+    }
+
+    /// Let `key` go for as long as a finger takes
+    pub fn release(&mut self, key: &'static str) {
+        self.let_go(key);
+        self.cx.executor().advance_clock(Duration::from_millis(40));
+        self.settle();
     }
 
     pub fn stored(&self, uri: &str) -> Vec<String> {
@@ -360,4 +392,191 @@ fn folders_open_and_the_sidebar_steps_past_closed_ones() {
     run.cx.simulate_keystrokes("cmd-alt-down");
     run.settle();
     assert_eq!(run.page().uri, all[2].0);
+}
+
+#[::core::prelude::v1::test]
+fn return_held_from_before_never_answers_a_dialog() {
+    let mut run = Run::new();
+    let page = run.open(0);
+    let listed = run.listed();
+    let asks = |run: &mut Run| run.act(|app, _, _| app.playlist_dialog.is_some());
+    // From ⌘K
+    run.cx.simulate_keystrokes("cmd-k");
+    run.cx.simulate_input("delete playlist");
+    run.press("enter", false);
+    assert!(asks(&mut run), "⌘K opened it");
+    run.hold("enter");
+    assert!(asks(&mut run));
+    assert_eq!(run.listed(), listed);
+    run.release("enter");
+    run.cx.simulate_keystrokes("escape");
+    assert!(!asks(&mut run));
+    // From a menu
+    let entries = run.act(|app, _, _| app.manage_entries(&page.uri));
+    run.act(|app, _, cx| app.show_context_menu(point(px(400.), px(300.)), entries, cx));
+    run.cx.simulate_keystrokes("down down");
+    run.press("enter", false);
+    assert!(asks(&mut run), "the menu opened it");
+    run.hold("enter");
+    assert!(asks(&mut run));
+    assert_eq!(run.listed(), listed);
+    // Let go and pressed again, it answers
+    run.release("enter");
+    run.press("enter", false);
+    run.settle();
+    assert!(!asks(&mut run));
+    assert_eq!(run.listed(), listed[1..]);
+    run.release("enter");
+
+    // The others too
+    let page = run.open(0);
+    run.act(|app, window, cx| app.edit_playlist_dialog(&page.uri, window, cx));
+    run.cx.simulate_input("Other");
+    run.press("enter", true);
+    run.let_go("enter");
+    run.press("enter", false);
+    assert!(asks(&mut run));
+    assert_eq!(run.page().name, page.name);
+    run.release("enter");
+    run.press("enter", false);
+    assert_eq!(run.page().name, "Other");
+    run.release("enter");
+    run.cx.simulate_keystrokes("cmd-n");
+    run.cx.simulate_input("New one");
+    run.press("enter", true);
+    assert!(asks(&mut run));
+    run.release("enter");
+    run.press("enter", false);
+    run.settle();
+    assert_eq!(run.page().name, "New one");
+}
+
+#[::core::prelude::v1::test]
+fn quitting_sends_what_is_shown_first() {
+    let mut run = Run::new();
+    let page = run.open(0);
+    let new_name = |name: &str| PlaylistEdit { name: Some(name.into()), description: None };
+    run.act(|app, _, cx| {
+        app.edit_playlist(&page.uri, new_name("Renamed"), cx);
+        app.add_to_playlist(app.library.playlists[1].clone(), page.tracks[..2].to_vec(), cx);
+        app.sel.single(4);
+        app.step_rows(-1, cx);
+    });
+    let (shown, other) = (songs(&run.page()), run.listed()[1].0.clone());
+    let had = run.stored(&other).len();
+    assert_ne!(run.stored(&page.uri), shown, "nothing went yet");
+    run.cx.quit();
+    assert_eq!(run.source.playlist(&page.uri).unwrap().name, "Renamed");
+    assert_eq!(run.stored(&page.uri), shown);
+    assert_eq!(run.stored(&other).len(), had + 2);
+}
+
+#[::core::prelude::v1::test]
+fn closing_the_window_sends_what_is_shown_first() {
+    let mut run = Run::new();
+    let page = run.open(0);
+    run.act(|app, _, cx| {
+        app.sel.single(4);
+        app.step_rows(-1, cx);
+    });
+    let shown = songs(&run.page());
+    let Run { app, shell, source, mut cx, _turn } = run;
+    drop((app, shell));
+    cx.update(|window, _| window.remove_window());
+    assert_eq!(songs(&source.playlist(&page.uri).unwrap()), shown);
+}
+
+#[::core::prelude::v1::test]
+fn a_change_without_an_answer_is_not_sent_again_and_shows_as_it_landed() {
+    let mut run = Run::new();
+    let page = run.open(0);
+    let was = songs(&page);
+    let quiet = |on| LOSE_ANSWERS.store(on, Ordering::Relaxed);
+    quiet(true);
+    run.act(|app, _, cx| app.drop_rows(&app.editable_page().unwrap(), &[0], 3, cx));
+    run.settle();
+    assert_eq!(run.stored(&page.uri), taken(&was, 0, 2), "once");
+    assert_eq!(songs(&run.page()), taken(&was, 0, 2), "read again");
+    let why = run.toast();
+    assert!(why.ends_with("Spotify didn't answer"), "{why}");
+
+    // One that lands right after it doesn't take its place
+    quiet(false);
+    let other = run.act(|app, _, _| app.library.playlists[1].clone());
+    run.act(|app, _, cx| app.add_to_playlist(other, page.tracks[..1].to_vec(), cx));
+    run.settle();
+    assert_eq!(run.toast(), why);
+
+    quiet(true);
+    run.act(|app, _, cx| app.add_to_playlist(app.library.playlists[0].clone(), page.tracks[..1].to_vec(), cx));
+    run.settle();
+    assert_eq!(run.stored(&page.uri).len(), was.len() + 1);
+    assert_eq!(songs(&run.page()), run.stored(&page.uri));
+    assert_eq!(run.act(|app, _, _| app.library.playlists[0].track_count) as usize, was.len() + 1);
+
+    // One made shows once; one deleted is gone
+    run.act(|app, _, cx| app.create_playlist("Night Drive".into(), String::new(), Vec::new(), cx));
+    run.settle();
+    let listed = run.listed();
+    assert_eq!(listed.iter().filter(|(_, name)| name == "Night Drive").count(), 1);
+    run.act(|app, _, cx| app.delete_playlist(&page.uri, cx));
+    run.settle();
+    assert!(run.listed().iter().all(|(uri, _)| *uri != page.uri));
+
+    // The changes after it go on
+    let next = run.listed()[1].0.clone();
+    run.act(|app, _, cx| {
+        app.edit_playlist(&next, PlaylistEdit { name: Some("First".into()), description: None }, cx);
+        app.edit_playlist(&next, PlaylistEdit { name: None, description: Some("Second".into()) }, cx);
+    });
+    run.settle();
+    let stored = run.source.playlist(&next).unwrap();
+    assert_eq!((stored.name.as_str(), stored.description.as_str()), ("First", "Second"));
+    assert!(!run.act(|app, _, _| app.writes.busy() || app.writes.reread));
+}
+
+#[::core::prelude::v1::test]
+fn esc_gives_up_a_drag_and_does_nothing_else() {
+    let mut run = Run::new();
+    run.open(1);
+    let page = run.open(0);
+    let was = songs(&page);
+    let left = MouseButton::Left;
+    // The page's third song, over the sidebar's second playlist
+    let (row, over) = run.act(|app, _, _| {
+        let row = app.scroll.bounds_for_item(app.rows_start + 2).unwrap();
+        // On its title
+        let row = point(row.left() + px(68.), row.center().y) + app.scroll.offset();
+        let list = app.sidebar_scroll.bounds();
+        (row, list.origin + point(px(60.), px(crate::views::root::SIDEBAR_PITCH * 2.5)))
+    });
+    let other = run.listed()[1].0.clone();
+    let had = run.stored(&other).len();
+    let drag = |run: &mut Run| {
+        run.cx.simulate_mouse_move(row, None, Modifiers::default());
+        run.cx.simulate_mouse_down(row, left, Modifiers::default());
+        for at in [row + point(px(-20.), px(0.)), over - point(px(5.), px(0.)), over] {
+            run.cx.simulate_mouse_move(at, left, Modifiers::default());
+        }
+        assert!(run.cx.update(|_, cx| cx.has_active_drag()), "being dragged");
+    };
+    drag(&mut run);
+    run.press("escape", false);
+    assert!(!run.cx.update(|_, cx| cx.has_active_drag()));
+    // Held on, it doesn't go back either
+    run.hold("escape");
+    run.cx.simulate_mouse_up(over, left, Modifiers::default());
+    run.settle();
+    assert_eq!((run.page().uri, run.stored(&other).len()), (page.uri.clone(), had));
+    assert_eq!(songs(&run.page()), was);
+    // The same without esc adds it
+    run.release("escape");
+    drag(&mut run);
+    run.cx.simulate_mouse_up(over, left, Modifiers::default());
+    run.settle();
+    assert_eq!(run.stored(&other).len(), had + 1);
+    // And esc goes back again
+    run.press("escape", false);
+    run.settle();
+    assert_eq!(run.page().uri, other);
 }
