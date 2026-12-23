@@ -1,0 +1,68 @@
+# Playlist management 2026-12-22
+Branch: `t3/markify-playlist-management` (from 46e2b7f), not merged. Everything below ran on the
+fixture; nothing was sent to the owner's account.
+
+## Done
+- **Make, edit, delete.** "+" beside Playlists in the sidebar and in Library, ⌘N, ⌘K "New
+  playlist", and "Add to playlist ▸ New playlist" with the picked songs. "Edit details" (name,
+  description, cover) and "Delete playlist" (asks first) are in the "…" on the playlist's page, its
+  sidebar and library menus and ⌘K, on the owner's own playlists only. Songs can also be added to,
+  removed from and moved in collaborative playlists.
+- **Reorder.** Drag a song or the selection: a line shows where it lands, and the page scrolls near
+  its edges. ⌥↑ ⌥↓ move them by a row and ⌥⇧↑ ⌥⇧↓ to the ends, as in the queue; a run of presses
+  is sent as one move.
+- **Folders.** Sidebar and Library show them, nested ones too, shut at first; which are open is
+  remembered (`open-folders.json` beside the recents). In the library they show in "Your order"
+  without a filter.
+- **Songs onto a sidebar playlist.** Playlists that can't take them dim, the one under the pointer
+  lights up, a shut folder opens after half a second and shuts again after the drag, and the sidebar
+  scrolls near its edges.
+- **How edits are sent.** Each shows at once and joins one queue, sent one at a time, each against
+  the revision read just before it. A refused one is put back with the reason in a toast; if later
+  edits sat on top of it, the playlist is read again. The local mirror takes each edit after Spotify
+  does. No schema change.
+
+## Requests, and what is inferred
+Listed with their sources in `crates/markify-core/src/api/writes.rs`. From captures of the web
+player and other clients' code: create, the rootlist add and remove, `UPDATE_LIST_ATTRIBUTES`, the
+cover's three steps. Inferred: `MOV` by index inside a playlist. No capture says which list
+`to_index` counts in, so only upward moves are sent, which mean the same either way.
+
+## Checked
+- `cargo test`: TESTS
+- `cargo clippy`: CLIPPY
+- With a real pointer on a display of its own: one song and three moved, a drop on a playlist, on a
+  followed one (refused), in a shut folder and at the end of a long sidebar, the page scrolling
+  under a drag, and a refused move put back.
+- Found that way and fixed: the drag's label hid the playlist it was over, a song dropped at the very
+  bottom could land out of sight, a playlist looked as if it were in a nested folder (library grid),
+  a noisy picture could come out over Spotify's cover size limit, and a tooltip over the "…" menu.
+- Not checked on screen: the system's file dialog for covers (the picture was handed in by a dev
+  step), ⌘-click selections (the bare X server passes no ⌘; ⇧-click was used), and macOS.
+
+## Screenshots
+![Dropping a song on a sidebar playlist](2026-12-22-playlist-management/drop-on-playlist.png)
+![Moving three songs](2026-12-22-playlist-management/reorder.png)
+![A shut folder opened under the drag](2026-12-22-playlist-management/drop-in-folder.png)
+![New playlist](2026-12-22-playlist-management/new-playlist.png)
+![Add to playlist, New playlist](2026-12-22-playlist-management/add-to-new-playlist.png)
+![Edit details, a new cover picked](2026-12-22-playlist-management/edit-details.png)
+![The page's menu](2026-12-22-playlist-management/more-menu.png)
+![Delete](2026-12-22-playlist-management/delete.png)
+![Library grid, a folder open](2026-12-22-playlist-management/library-folder-open.png)
+![Library grid, nested folders](2026-12-22-playlist-management/library-nested-folders.png)
+![Library list](2026-12-22-playlist-management/library-list.png)
+![A refused move](2026-12-22-playlist-management/move-refused.png)
+
+## Not done
+- Making, renaming and moving folders; dragging playlists to reorder them; undo (TODO.md).
+- Empty folders don't show, and two folders of one name side by side show as one (ISSUES.md).
+
+## Questions for the owner
+Once, on a throwaway playlist: make it (is it first in Spotify's own list too?), rename and describe
+it, then clear the description, give it a cover, add songs by dragging, drag one up and one down,
+move three together, and compare the order with Spotify's app. Then delete it, and check that only it
+went.
+
+## Next run should start with
+The answers above; a failed write logs its path and HTTP status.

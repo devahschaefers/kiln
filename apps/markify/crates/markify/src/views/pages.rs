@@ -952,7 +952,8 @@ impl MarkifyApp {
         };
         let actions = div().mt(px(20.)).mb(px(22.)).flex().items_center().gap(px(14.)).child(actions).children(own.map(|uri| {
             icon_button("page-more", "icons/ellipsis.svg", 36.)
-                .tooltip(tip("More"))
+                // Not over the menu it has opened
+                .when(self.context_menu.is_none(), |d| d.tooltip(tip("More")))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.show_context_menu(ev.position(), this.manage_entries(&uri), cx)))
         }));
         vec![head.into_any_element(), actions.into_any_element()]
