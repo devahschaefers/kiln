@@ -294,6 +294,14 @@ find_window() { # largest viewable top-level window on our private display
     app_failed "no window appeared within ${RUN_TIMEOUT}s"
 }
 
+# An xwd file without its header and colour table: xwd leaves unset bytes in the table's
+# padding, so on some machines no two files of the same frame are equal
+frame_pixels() {
+    local header colours
+    read -r header colours < <(od -An -v -tu4 --endian=big -w80 -N80 "$1" | awk '{print $1, $20}')
+    tail -c "+$((header + colours * 12 + 1))" "$1"
+}
+
 grab_stable() { # grab every 250 ms until the frame has held still for RENDER_HOLD_MS
     local prev="" sum i=0 deadline since=0 now
     sleep "$(awk "BEGIN{print $SETTLE_MS/1000}")"
@@ -303,7 +311,7 @@ grab_stable() { # grab every 250 ms until the frame has held still for RENDER_HO
         DISPLAY=$DISPLAY_NUM xwd -silent -id "$WIN" >"$WORK/frame.xwd" 2>>"$WORK/app.log" \
             || { kill -0 "$APP_PID" 2>/dev/null || app_gone "while its window was being grabbed"
                  app_failed "xwd failed on window $WIN"; }
-        sum=$(md5sum <"$WORK/frame.xwd")
+        sum=$(frame_pixels "$WORK/frame.xwd" | md5sum)
         now=$(date +%s%3N)
         i=$((i + 1))
         if [[ $sum != "$prev" ]]; then
