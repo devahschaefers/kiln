@@ -1379,7 +1379,7 @@ where M1 differs from the plan).
 - **Undo** is a list of steps (add, change, remove), each with an id; "Edited" is "the last step
   isn't the one saved", so undoing back to the save clears it. ⌘Z / ⇧⌘Z / Delete are document
   keys: a text box being typed in keeps its own.
-- **Saving** (⌘S): one worker opens the file afresh, replaces the Folio stamps on the touched
+- **Saving** (⌘S): a worker (one of its own, below) opens the file afresh, replaces the Folio stamps on the touched
   pages, writes an incremental update when the cross-reference table is valid (else the whole
   file), fsyncs, and reads it back (page count, each page's stamps). The app then renames it over
   the original (permissions copied, folder fsynced). The write goes to a hidden file beside the
@@ -1568,6 +1568,18 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
   - Known: of a damaged file whose objects have no `endobj`, pdfium loses some, and so the file
     it writes whole does. Metadata of a damaged protected file that can't be made out is left out
     rather than left open.
+- **A save has a worker process of its own**, started for it and gone after it (`Engine::save`).
+  It used to go to one of the render workers, which the viewer went on sending pages: turning
+  pages cancelled those, a worker busy saving couldn't answer in 1.5 s, and the watchdog killed
+  it as stuck, and the save with it. Now nothing of the viewer's (pages, text, thumbnails, find,
+  the watchdog, the 25 s a render may take) has to do with it, and with one render worker the
+  viewer goes on too. If it dies, the save is said to have failed and the file is as it was; if it
+  hangs, it's stopped after 2 minutes and a second for each MB of the file (`save_limit`).
+  - The title says "— Saving…" once a save has taken half a second, also while closing or
+    quitting waits for it.
+  - A save asked for while one is under way (a Save As chooser left open) waits its turn; it used
+    to take the other's place, whose hidden file was then left behind.
+  - `script/check-slow-save` holds the saver up and turns pages, zooms, finds, quits and kills it.
 - **Two tabs are never one file**: opening the file a tab is being saved as goes to that tab, and
   a Save As asks again just before it replaces anything.
 - **Ask sends nearby pages' text, not the file**: OpenAI couldn't open it, and the password isn't

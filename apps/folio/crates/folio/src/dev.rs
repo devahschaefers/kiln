@@ -118,6 +118,7 @@
 //!   `signmenu` the picker; `sigpick:<i>` arm the ith saved one; `place:<page>:<fx>:<fy>` put the
 //!   armed one there
 //! - Saving: `save` (⌘S), `saveas:<file>` (Save As…'s answer), `savewait[:<s>]` wait for it;
+//!   `savestop`, `savego`, `savekill` hang the worker that's saving, let it go on, or kill it;
 //!   `close` and `quitask` ask about unsaved edits as ⌘W and ⌘Q do; `quitsys` is the system
 //!   asking Folio to quit (macOS's Dock Quit, a logout); `answer:save|dontsave|cancel|anyway|
 //!   saveas|replace` the question's buttons; `edits` write Markup's state (`kind: "edits"`)
@@ -344,11 +345,15 @@ impl FolioApp {
                             unsafe { libc::kill(pid as libc::pid_t, sig) };
                         }
                     }),
-                    // The worker that's saving: `savestop` hangs it, `savekill` kills it
-                    "savestop" | "savekill" => this.update(cx, |this, _| {
+                    "savestop" | "savego" | "savekill" => this.update(cx, |this, _| {
+                        let signal = match name {
+                            "savestop" => libc::SIGSTOP,
+                            "savego" => libc::SIGCONT,
+                            _ => libc::SIGKILL,
+                        };
                         for pid in this.engine.saver_pids() {
                             // SAFETY: a signal to our own worker process
-                            unsafe { libc::kill(pid as libc::pid_t, if name == "savestop" { libc::SIGSTOP } else { libc::SIGKILL }) };
+                            unsafe { libc::kill(pid as libc::pid_t, signal) };
                         }
                     }),
                     "stats" => this.update(cx, |this, _| {

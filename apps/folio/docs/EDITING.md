@@ -43,7 +43,8 @@ M3 slot in without rework; how is said at the end.
   Save keeps it for later documents and starts placing it.
 - **Undo/redo** ⌘Z / ⇧⌘Z (Ctrl+Z / Ctrl+Shift+Z) for every edit while the document is open,
   and in the strip.
-- **Unsaved.** The title gets a quiet "— Edited" (and macOS's edited dot via the window title,
+- **Unsaved.** The title gets a quiet "— Edited", or "— Saving…" while a save has taken more
+  than half a second, also when quitting or closing waits for it (and macOS's edited dot via the window title,
   which GPUI can't set separately). ⌘S saves in place; ⇧⌘S "Save As…" (it was Save a Copy…:
   with edits it now writes them, and the tab follows the new file). Closing a tab, quitting and the
   window's close button ask about unsaved edits: **Save / Don't Save / Cancel**, in a Folio sheet
@@ -127,7 +128,8 @@ other apps aren't touched: they render as before and M1 doesn't edit them.
 
 ## 5. Saving
 
-`ToWorker::Save { id, src, out, password, pages }` goes to one worker (the others keep rendering), which:
+`ToWorker::Save { id, src, out, password, pages }` goes to a worker process started for that save
+(the render workers never save), which:
 1. opens `src` afresh (not its rendering copy), refuses if the document is encrypted and its
    permissions don't allow annotations (bit 6), or `FPDF_GetSecurityHandlerRevision` says a
    handler pdfium can't write;

@@ -208,6 +208,36 @@ fn open_metadata_gives_way_only_to_what_says_the_same() {
     }
 }
 
+/// Streams whose dictionary names a /Length, or a /Type, of something else before its own, as the
+/// parameters of a filter may
+#[test]
+fn a_length_within_a_streams_dictionary_isnt_its_own() {
+    let mut h = harness!(1);
+    let words = b"BT /F1 24 Tf 72 700 Td (SECRETTEXT page 1) Tj ET";
+    let content = |inner: &str| [format!("<<{inner}/Length {}>>\nstream\n", words.len()).as_bytes(), words, b"\nendstream"].concat();
+    for (name, inner) in [("nested-length", "/A<</Length 5/Type/Metadata>>"), ("nested-parms", "/DecodeParms[<</Length 3 0 R>>]"), ("nested-string", "/A(/Length 5 \\) <<)")] {
+        let objects = [
+            b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>".to_vec(),
+            content(inner),
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_vec(),
+        ];
+        let mut b = b"%PDF-1.7\n".to_vec();
+        let mut rows = String::from("0000000000 65535 f \n");
+        for (i, o) in objects.iter().enumerate() {
+            rows += &format!("{:010} 00000 n \n", b.len());
+            b.extend(format!("{} 0 obj\n", i + 1).as_bytes());
+            b.extend(o);
+            b.extend(b"\nendobj\n");
+        }
+        let at = b.len();
+        b.extend(format!("xref\n0 6\n{rows}trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n{at}\n%%EOF\n").as_bytes());
+        let src = PathBuf::from(h.file(&format!("{name}.pdf"), &b));
+        saved_as_before(&mut h, name, &src, Update);
+    }
+}
+
 /// Rows that unpack to a quarter of a gigabyte from a few hundred KB, in a hybrid file's stream
 #[test]
 fn a_cross_reference_that_unpacks_without_end_is_left_behind() {

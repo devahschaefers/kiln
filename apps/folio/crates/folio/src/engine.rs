@@ -360,10 +360,12 @@ impl Engine {
             Event::Died { worker, .. } => sink(Event::Saved { worker, id, result: Err((SaveError::Other, "Folio's PDF reader stopped while saving".into())) }),
             _ => {}
         });
+        let t = Instant::now();
         let mut pool = Pool::spawn(cfg, told).map_err(|e| log::error!("can't start a worker to save with: {e}")).ok()?;
         if !pool.send(0, &ToWorker::Save { id, src, out, password, pages }) {
             return None;
         }
+        log::info!("save {id} has worker {:?}, started in {:.1} ms", pool.pid(0), t.elapsed().as_secs_f32() * 1000.);
         self.savers.insert(id, pool);
         Some((id, limit))
     }
