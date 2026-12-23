@@ -22,6 +22,12 @@ fixture; nothing was sent to the owner's account.
   the revision read just before it. A refused one is put back with the reason in a toast; if later
   edits sat on top of it, the playlist is read again. The local mirror takes each edit after Spotify
   does. No schema change.
+- **When Spotify doesn't answer.** A change gets 20 s. After that it's put back with an error and never
+  sent again, as it may have landed; the playlist and the library are read again, and the next change
+  goes out. Quitting sends a move still settling and gives the queue up to 5 s. A playlist that was
+  made but couldn't be added to the library is added on the next try, not made twice.
+- **Keys.** A held ↩ never answers a playlist dialog, not even one held since before it opened. Esc
+  during a drag gives the drag up and does nothing else.
 
 ## Requests, and what is inferred
 Listed with their sources in `crates/markify-core/src/api/writes.rs`. From captures of the web

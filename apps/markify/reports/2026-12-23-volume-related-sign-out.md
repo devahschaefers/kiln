@@ -6,7 +6,7 @@ three merged in. Not merged to `main`. Everything ran on the fixture and throwaw
 - **Volume on another device.** The slider, mute and ⌘↑/⌘↓ act on the device that plays. A drag
   sends one request at a time, at most one every 150 ms, and always its last value; the slider stays
   where it was let go while Spotify catches up. It's greyed out when the device says its volume is
-  fixed, or once Spotify has refused it.
+  fixed, or once Spotify has said it isn't allowed (403); other errors only put the slider back.
 - **"Fans also like"** at the foot of an artist's page: one row, "Show all" when there are more. It
   loads after the page, and isn't there when nothing (or an error) comes back.
 - **Sign out**: "Sign Out…" in the app menu and "Sign out" in ⌘K, which ask first (↩ / esc).
@@ -15,7 +15,7 @@ three merged in. Not merged to `main`. Everything ran on the fixture and throwaw
   deleted. The window turns to the signed-out screen and picks up a new sign-in by itself.
 - **Signing out with playlist edits on their way.** Those already made get up to 5 s to reach
   Spotify, one still waiting for its ⌥↑↓ to settle too; none is taken after that, and what's left is
-  dropped for good. An open dialog closes. The new account starts with an empty app: no queue of
+  dropped for good, which the signed-out window says. An open dialog closes. The new account starts with an empty app: no queue of
   edits, folders, history or covers carried over.
 - Cut short (a crash, a quit), it's finished at the next launch; a sign-in made since stays.
 
@@ -24,6 +24,12 @@ three merged in. Not merged to `main`. Everything ran on the fixture and throwaw
   `LiveSource` never handed them to Spotify. A test now sends every write through it.
 - `cargo test` could have rewritten the owner's `open-folders.json`.
 - The open folders weren't deleted at sign-out, and Now Playing stayed open over the signed-out screen.
+
+## Fixed after the verifier's round on 423a351
+A held ↩ deleting a playlist, changes lost at quit, a queue held up by one request without an answer,
+a playlist made twice, esc during a drag, a 404 greying the volume, and an empty or relative
+`XDG_CACHE_HOME`/`XDG_CONFIG_HOME` (in `crates/kiln-core/src/dirs.rs`: they now count as unset, in
+Flint and Folio too). ISSUES.md has what's left of each.
 
 ## Checked
 - Tests at dc76589: 602 passed, 0 failed, 3 ignored; with `--features markify/screenshots`: 619
@@ -47,7 +53,8 @@ three merged in. Not merged to `main`. Everything ran on the fixture and throwaw
 ## Decisions for the owner
 - What stays after signing out: Soloist's program and its API key (Keychain), the speaker's volume,
   the Connect controller's id, and the logs.
-- Edits that don't reach Spotify in 5 s are dropped with only a line in the log.
+- Edits that don't reach Spotify in 5 s are dropped, at sign-out (the window says so) and at quit (the
+  window is gone: a line in the log only).
 - Signing in is still the Terminal command; the window only notices it (TODO.md).
 
 ## Screenshots
