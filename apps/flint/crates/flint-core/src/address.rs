@@ -31,61 +31,53 @@ pub fn one_line(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// The index just past the `"` closing the quoted string that opens at `at`
-fn quoted_end(s: &[char], at: usize) -> Option<usize> {
-    let mut i = at + 1;
+/// For each `"` and `(` of `s`, the index just past what closes it (comments
+/// nest); 0 where nothing does. Found in one pass, so that a header full of
+/// them takes no longer to read than any other.
+fn closings(s: &[char]) -> Vec<usize> {
+    let mut ends = vec![0; s.len()];
+    let mut comments = Vec::new();
+    let mut quote: Option<usize> = None;
+    let mut i = 0;
     while i < s.len() {
         match s[i] {
             '\\' => i += 1,
-            '"' => return Some(i + 1),
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-/// The index just past the `)` closing the comment (they nest) that opens at `at`
-fn comment_end(s: &[char], at: usize) -> Option<usize> {
-    let mut depth = 0;
-    let mut i = at;
-    while i < s.len() {
-        match s[i] {
-            '\\' => i += 1,
-            '(' => depth += 1,
+            '"' => {
+                if let Some(open) = quote.replace(i) {
+                    ends[open] = i + 1;
+                }
+            }
+            '(' => comments.push(i),
             ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i + 1);
+                if let Some(open) = comments.pop() {
+                    ends[open] = i + 1;
                 }
             }
             _ => {}
         }
         i += 1;
     }
-    None
+    ends
+}
+
+/// A `\` before a character that would open or close something
+fn escapes(s: &[char], at: usize) -> bool {
+    s[at] == '\\' && matches!(s.get(at + 1), Some('"' | '(' | ')' | '\\'))
 }
 
 /// The index just past the `>` closing the address that opens at `at`; none
 /// if another `<` opens first, so this one was only a character in a name
-fn angle_end(s: &[char], at: usize) -> Option<usize> {
+fn angle_end(s: &[char], ends: &[usize], at: usize) -> Option<usize> {
     let mut i = at + 1;
     while i < s.len() {
         match s[i] {
-            '"' => {
-                if let Some(end) = quoted_end(s, i) {
-                    i = end;
-                    continue;
-                }
-            }
-            '(' => {
-                if let Some(end) = comment_end(s, i) {
-                    i = end;
-                    continue;
-                }
+            '"' | '(' if ends[i] > 0 => {
+                i = ends[i];
+                continue;
             }
             '>' => return Some(i + 1),
             '<' => return None,
+            _ if escapes(s, i) => i += 1,
             _ => {}
         }
         i += 1;
@@ -110,6 +102,12 @@ fn collapsed(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// What was between a `<` and its `>`: as written, and as an address
+struct Angle {
+    written: String,
+    address: String,
+}
+
 /// One entry of the list, as far as it has been read
 #[derive(Default)]
 struct Entry {
@@ -117,40 +115,55 @@ struct Entry {
     name: String,
     /// The same as written, comments left out: a bare address is in here
     bare: String,
+    /// There is an `@` in it
+    has_at: bool,
     comment: String,
-    /// What was between the last `<` and `>`
-    angle: Option<Vec<char>>,
+    /// The last `<address>`, and the text after it
+    angle: Option<Angle>,
+    after: String,
 }
 
 impl Entry {
-    fn push(&mut self, c: char) {
-        self.reopen();
-        self.name.push(c);
-        self.bare.push(c);
+    /// More of its text: what it says, and as written
+    fn text(&mut self, says: &str, written: &str) {
+        if self.angle.is_some() {
+            self.after.push_str(says);
+            return;
+        }
+        self.has_at |= written.contains('@');
+        self.name.push_str(says);
+        self.bare.push_str(written);
     }
 
-    /// Text after an `<address>`: what looked like the address was part of the name
-    fn reopen(&mut self) {
+    fn push(&mut self, c: char) {
+        let mut bytes = [0; 4];
+        let c = c.encode_utf8(&mut bytes);
+        self.text(c, c);
+    }
+
+    /// An `<address>`. One before it only looked like the address, and was part of the name.
+    fn address(&mut self, angle: Angle) {
         if let Some(a) = self.angle.take() {
-            let a = format!("<{}>", a.into_iter().collect::<String>());
-            self.name.push_str(&a);
-            self.bare.push_str(&a);
+            let text = format!("<{}>{}", a.written, std::mem::take(&mut self.after));
+            self.text(&text, &text);
         }
+        self.angle = Some(angle);
     }
 
     fn finish(self, out: &mut Vec<Mailbox>) {
         let comment = Some(collapsed(&self.comment)).filter(|c| !c.is_empty());
-        let Some(angle) = self.angle else {
+        let Some(Angle { address, .. }) = self.angle else {
             return bare_addresses(&self.bare, comment, out);
         };
-        let written = without_comments(&angle);
         // An obsolete route comes first: `<@relay,@other:user@host>`
-        let address = match written.rsplit_once(':') {
+        let address = match address.rsplit_once(':') {
             Some((route, address)) if route.starts_with('@') => address.to_string(),
-            _ => written,
+            _ => address,
         };
         if address.contains('"') || !address.contains([',', ';']) {
-            let name = Some(collapsed(&self.name)).filter(|n| !n.is_empty()).or(comment);
+            // `Ann <ann@x.com> Lee`: still only the one address
+            let after = Some(self.after.as_str()).filter(|a| !a.contains('@')).unwrap_or_default();
+            let name = Some(collapsed(&format!("{} {after}", self.name))).filter(|n| !n.is_empty()).or(comment);
             out.extend(mailbox(name, &address));
         } else {
             bare_addresses(&address.replace([',', ';'], " "), None, out);
@@ -158,27 +171,22 @@ impl Entry {
     }
 }
 
-/// An address without its comments and the space around its parts
-fn without_comments(s: &[char]) -> String {
+/// `s[from..to]`, an address, without its comments and the space around its parts
+fn without_comments(s: &[char], ends: &[usize], from: usize, to: usize) -> String {
     let mut out = String::new();
-    let mut i = 0;
-    while i < s.len() {
-        let end = match s[i] {
-            '"' => quoted_end(s, i),
-            '(' => comment_end(s, i),
-            _ => None,
-        };
-        match (s[i], end) {
-            ('"', Some(end)) => {
+    let mut i = from;
+    while i < to {
+        match (s[i], ends[i]) {
+            ('"', end) if end > 0 => {
                 out.extend(&s[i..end]);
                 i = end;
                 continue;
             }
-            (_, Some(end)) => {
+            ('(', end) if end > 0 => {
                 i = end;
                 continue;
             }
-            (c, None) if !c.is_whitespace() => out.push(c),
+            (c, _) if !c.is_whitespace() => out.push(c),
             _ => {}
         }
         i += 1;
@@ -219,55 +227,75 @@ fn bare_addresses(text: &str, comment: Option<String>, out: &mut Vec<Mailbox>) {
 pub fn parse_address_list(input: Option<&str>) -> Vec<Mailbox> {
     let Some(input) = input.filter(|s| s.contains('@')) else { return Vec::new() };
     let s: Vec<char> = one_line(input).chars().collect();
+    let ends = closings(&s);
+    let last_semicolon = s.iter().rposition(|c| *c == ';').unwrap_or(0);
     let mut out = Vec::new();
     let mut entry = Entry::default();
     let mut i = 0;
     while i < s.len() {
         let c = s[i];
-        let end = match c {
-            '"' => quoted_end(&s, i),
-            '(' => comment_end(&s, i),
-            '<' => angle_end(&s, i),
-            _ => None,
-        };
-        if let Some(end) = end {
-            let inner = &s[i + 1..end - 1];
-            match c {
-                '"' => {
-                    entry.reopen();
-                    entry.name.push_str(&unescaped(inner));
-                    entry.bare.extend(&s[i..end]);
-                }
-                '(' => {
-                    // After an address it is an aside; before one, part of the name
-                    let text = unescaped(inner);
-                    if entry.angle.is_none() && !entry.name.contains('@') {
-                        entry.name.push_str(&format!("({text})"));
-                    }
-                    entry.comment.push_str(&text);
-                    entry.comment.push(' ');
-                }
-                _ => {
-                    entry.reopen();
-                    entry.angle = Some(inner.to_vec());
-                }
+        match (c, ends[i]) {
+            ('"', end) if end > 0 => {
+                entry.text(&unescaped(&s[i + 1..end - 1]), &s[i..end].iter().collect::<String>());
+                i = end;
+                continue;
             }
-            i = end;
-            continue;
-        }
-        match c {
-            ',' | ';' => std::mem::take(&mut entry).finish(&mut out),
+            ('(', end) if end > 0 => {
+                // After an address it is an aside; before one, part of the name
+                let text = unescaped(&s[i + 1..end - 1]);
+                if entry.angle.is_none() && !entry.has_at {
+                    entry.name.push_str(&format!("({text})"));
+                }
+                entry.comment.push_str(&text);
+                entry.comment.push(' ');
+                i = end;
+                continue;
+            }
+            ('<', _) => {
+                if let Some(end) = angle_end(&s, &ends, i) {
+                    entry.address(Angle { written: s[i + 1..end - 1].iter().collect(), address: without_comments(&s, &ends, i + 1, end - 1) });
+                    i = end;
+                    continue;
+                }
+                entry.push(c);
+            }
+            (',' | ';', _) => std::mem::take(&mut entry).finish(&mut out),
             // `Team:` opens a group (a `;` closes it), whose name is nobody's
-            ':' if entry.angle.is_none() && !entry.bare.contains('@') && s[i..].contains(&';') => entry = Entry::default(),
+            (':', _) if entry.angle.is_none() && !entry.has_at && last_semicolon > i => entry = Entry::default(),
             // An unclosed quote says nothing
-            '"' => {}
-            c if c.is_whitespace() && entry.angle.is_some() => {}
-            c => entry.push(c),
+            ('"', _) => {}
+            _ if escapes(&s, i) => {
+                i += 1;
+                entry.push(s[i]);
+            }
+            _ => entry.push(c),
         }
         i += 1;
     }
     entry.finish(&mut out);
     out
+}
+
+/// An address that every reader of a header takes for exactly that one: no
+/// character in it means anything else there, unless its local part is quoted
+pub fn is_plain_address(address: &str) -> bool {
+    let word = |s: &str, also: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || also.contains(c) || (!c.is_ascii() && !c.is_whitespace() && !breaks_line(c)));
+    let Some((local, domain)) = address.rsplit_once('@') else { return false };
+    let quoted = || {
+        let inner: Vec<char> = local.strip_prefix('"')?.strip_suffix('"')?.chars().collect();
+        let mut escaped = false;
+        for c in &inner {
+            escaped = match c {
+                _ if breaks_line(*c) => return None,
+                _ if escaped => false,
+                '"' => return None,
+                c => *c == '\\',
+            };
+        }
+        (!inner.is_empty() && !escaped).then_some(())
+    };
+    let literal = domain.strip_prefix('[').and_then(|d| d.strip_suffix(']'));
+    (word(local, ".!#$%&'*+-/=?^_`{|}~") || quoted().is_some()) && literal.map_or_else(|| word(domain, ".-_"), |d| word(d, ".:-"))
 }
 
 #[cfg(test)]
@@ -312,6 +340,11 @@ pub(crate) mod tests {
         ("<@relay.com,@b.com:user@x.com>", &[("", "user@x.com")]),
         ("mailto:a@x.com", &[("", "a@x.com")]),
         ("Jobs: Lisbon <a@x.com>, b@x.com", &[("Jobs: Lisbon", "a@x.com"), ("", "b@x.com")]),
+        // Text after the address isn't in it
+        ("Ann <a@x.com> Lee, b@x.com", &[("Ann Lee", "a@x.com"), ("", "b@x.com")]),
+        (r#"Ann <a@x.com> "of x" (away)"#, &[("Ann of x", "a@x.com")]),
+        ("Ann <a@x.com> evil@x.com", &[("Ann", "a@x.com")]),
+        (r#"\"Ann\" <a@x.com>, b@x.com"#, &[(r#""Ann""#, "a@x.com"), ("", "b@x.com")]),
         (r#""odd, local"@x.com, <"a b"@y.com>"#, &[("", r#""odd, local"@x.com"#), ("", r#""a b"@y.com"#)]),
         ("Al\r\n\t<al@x.com>,\r\n bea@x.com", &[("Al", "al@x.com"), ("", "bea@x.com")]),
         ("Al\r\nBcc: e@evil.com\r\n <al@x.com>", &[("Al Bcc: e@evil.com", "al@x.com")]),
@@ -342,6 +375,30 @@ pub(crate) mod tests {
                 let all = format!("{}{}", m.name.clone().unwrap_or_default(), m.address);
                 assert!(m.address.contains('@') && !all.contains(breaks_line), "{s:?} -> {m:?}");
             }
+        }
+    }
+
+    /// One hostile header can't hold up a sync
+    #[test]
+    fn long_headers_take_no_time() {
+        let start = std::time::Instant::now();
+        for bit in ["(", "\"", "<", "<(", "(<", "\\\"", "a:", "(a)", "<a@x>", "@ ", ",", "a@x.com, ", "\"(\" ", "<\"", "=?utf-8?Q?a?= "] {
+            let list = format!("{}a@x.com;", bit.repeat(200_000 / bit.len()));
+            parse_address_list(Some(&list));
+        }
+        // Quadratic, one of these alone takes many seconds
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+        let people = "Ann <ann@x.com>, ".repeat(5000);
+        assert_eq!(parse_address_list(Some(&people)).len(), 5000, "no one on a long list is left out");
+    }
+
+    #[test]
+    fn plain_addresses() {
+        for good in ["ann@x.com", "a.b+c@x-y.co.uk", "o'neil@x.com", r#""a b,<c>"@x.com"#, r#""a\"b"@x.com"#, "a@[127.0.0.1]", "zoë@exämple.com", "a..b@docomo.ne.jp"] {
+            assert!(is_plain_address(good), "{good}");
+        }
+        for bad in ["", "a", "@x.com", "a@", "a b@x.com", "a@x.com,b@y.com", "a,b@x.com", "a@x.com b@y.com", "a@b@x.com", "a(c)@x.com", r#""a"b"@x.com"#, r#""a\"@x.com"#, "a@x.com;", "a:b@x.com", "a@x\u{a0}.com", "a@x.com\r\n"] {
+            assert!(!is_plain_address(bad), "{bad}");
         }
     }
 

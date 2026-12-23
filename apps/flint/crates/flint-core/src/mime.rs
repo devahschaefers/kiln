@@ -1,14 +1,19 @@
-//! Outgoing RFC 822 construction via
-//! mail-builder: encodings, multipart/alternative, and header folding are
-//! its problem. We set our own Message-ID so the copy Gmail hands back can
+//! Outgoing RFC 822 construction via mail-builder: the parts, their
+//! encodings and most headers are its problem. The headers that say who
+//! (From, To, Cc, Bcc) are written here, and file names are made ready here:
+//! mail-builder's encoding of a name leaves `"`, `,`, `<` and `>` in it for
+//! readers to take as the end of the name and the start of a recipient.
+//! We set our own Message-ID so the copy Gmail hands back can
 //! be matched to the local row it came from.
 
-use crate::address::one_line;
+use crate::address::{is_plain_address, one_line};
 use crate::types::Mailbox;
-use anyhow::Result;
-use mail_builder::headers::address::Address;
+use anyhow::{ensure, Result};
+use base64::Engine as _;
 use mail_builder::headers::content_type::ContentType;
 use mail_builder::headers::message_id::MessageId;
+use mail_builder::headers::raw::Raw;
+use mail_builder::headers::HeaderType;
 use mail_builder::mime::MimePart;
 use mail_builder::MessageBuilder;
 
@@ -72,32 +77,82 @@ fn bare_id(id: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
-/// An address that stays between its brackets. One that isn't an address
-/// without what is dropped here isn't one with it either: the server refuses it.
+/// An address that stays between its brackets
 fn bare_address(address: &str) -> String {
     address.trim().chars().filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '\u{2028}' | '\u{2029}')).collect()
 }
 
-fn address(m: &Mailbox) -> Address<'static> {
-    let name = m.name.as_deref().map(|n| one_line(n).trim().to_string()).filter(|n| !n.is_empty());
-    Address::new_address(name, bare_address(&m.address))
+/// Text that means itself between quotes in a header. Anything else goes in
+/// encoded words, also what only looks like one already.
+fn quotable(text: &str) -> bool {
+    text.bytes().all(|b| (b' '..=b'~').contains(&b)) && !text.contains("=?")
 }
 
-fn address_list(list: &[Mailbox]) -> Address<'static> {
-    Address::new_list(list.iter().map(address).collect())
+/// RFC 2047 words in base64, which has no character a header gives a meaning.
+/// Each holds whole characters, `max` bytes of them at the most.
+fn encoded_words(text: &str, max: usize) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let end = (0..=rest.len().min(max)).rev().find(|i| rest.is_char_boundary(*i)).unwrap_or(rest.len());
+        words.push(format!("=?utf-8?B?{}?=", base64::engine::general_purpose::STANDARD.encode(&rest[..end])));
+        rest = &rest[end..];
+    }
+    words
+}
+
+/// `"Ann Lee" <ann@x.com>`, as every reader of the header will see it
+fn mailbox(m: &Mailbox) -> Result<String> {
+    let address = bare_address(&m.address);
+    ensure!(is_plain_address(&address), "“{address}” isn't an email address");
+    let name = one_line(m.name.as_deref().unwrap_or_default());
+    let name = name.trim();
+    Ok(if name.is_empty() {
+        format!("<{address}>")
+    } else if name.len() <= 60 && quotable(name) {
+        format!("\"{}\" <{address}>", name.replace('\\', r"\\").replace('"', "\\\""))
+    } else {
+        format!("{}\r\n <{address}>", encoded_words(name, 45).join("\r\n "))
+    })
+}
+
+/// The headers that say who it is from and who gets it
+fn who(mail: &OutgoingMail) -> Result<Vec<u8>> {
+    let mut out = String::new();
+    for (header, list) in [("From", std::slice::from_ref(&mail.from)), ("To", &mail.to), ("Cc", &mail.cc), ("Bcc", &mail.bcc)] {
+        if !list.is_empty() {
+            let list = list.iter().map(mailbox).collect::<Result<Vec<_>>>()?;
+            out.push_str(&format!("{header}: {}\r\n", list.join(",\r\n ")));
+        }
+    }
+    Ok(out.into_bytes())
+}
+
+/// A Content-Disposition with the file's name. What isn't plain ASCII goes in
+/// an encoded word between the quotes, as mail apps write it and read it: one
+/// however long it gets, since between two some of them see a space.
+fn disposition(kind: &'static str, filename: &str) -> HeaderType<'static> {
+    let name = one_line(filename);
+    let name = name.trim();
+    if name.len() <= 76 && quotable(name) {
+        return ContentType::new(kind).attribute("filename", name.to_string()).into();
+    }
+    Raw::new(format!("{kind}; filename=\"{}\"", encoded_words(name, 600).join(" "))).into()
+}
+
+/// A file as a part, its bytes just as they are
+fn file_part(mime: &str, kind: &'static str, filename: &str, bytes: &[u8]) -> MimePart<'static> {
+    let base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let mut lines = Vec::with_capacity(base64.len() + base64.len() / 38 + 2);
+    for line in base64.as_bytes().chunks(76) {
+        lines.extend_from_slice(line);
+        lines.extend_from_slice(b"\r\n");
+    }
+    MimePart::new(mime_or_bytes(mime), lines).transfer_encoding("base64").header("Content-Disposition", disposition(kind, filename))
 }
 
 pub fn build_mime(mail: &OutgoingMail) -> Result<Vec<u8>> {
-    let mut b = MessageBuilder::new().from(address(&mail.from)).subject(one_line(&mail.subject).into_owned());
-    if !mail.to.is_empty() {
-        b = b.to(address_list(&mail.to));
-    }
-    if !mail.cc.is_empty() {
-        b = b.cc(address_list(&mail.cc));
-    }
-    if !mail.bcc.is_empty() {
-        b = b.bcc(address_list(&mail.bcc));
-    }
+    let mut b = MessageBuilder::new().subject(one_line(&mail.subject).into_owned());
     if let Some(id) = mail.message_id.as_deref().and_then(bare_id) {
         b = b.message_id(MessageId::new(id));
     }
@@ -119,10 +174,12 @@ pub fn build_mime(mail: &OutgoingMail) -> Result<Vec<u8>> {
             MimePart::new("multipart/related", parts)
         });
     }
-    for (name, mime, bytes) in &mail.attachments {
-        b = b.attachment(mime_or_bytes(mime), one_line(name).into_owned(), bytes.clone());
+    if !mail.attachments.is_empty() {
+        b.attachments = Some(mail.attachments.iter().map(|(name, mime, bytes)| file_part(mime, "attachment", name, bytes)).collect());
     }
-    Ok(b.write_to_vec()?)
+    let mut raw = who(mail)?;
+    b.write_to(&mut raw)?;
+    Ok(raw)
 }
 
 /// A file's type, `type/subtype` and nothing more; bytes if it isn't one, or
@@ -137,8 +194,7 @@ fn mime_or_bytes(mime: &str) -> String {
 }
 
 fn inline_part(p: &InlinePart) -> MimePart<'static> {
-    let shown = ContentType::new("inline").attribute("filename", one_line(&p.filename).into_owned());
-    let part = MimePart::new(mime_or_bytes(&p.mime_type), p.bytes.clone()).header("Content-Disposition", shown);
+    let part = file_part(&p.mime_type, "inline", &p.filename, &p.bytes);
     match bare_id(&p.content_id) {
         Some(id) => part.cid(id),
         None => part,
@@ -256,7 +312,229 @@ mod tests {
         let m = OutgoingMail { to: vec![Mailbox { name: None, address: "a@x.com>\r\nBcc: <evil@x.com".into() }], ..mail() };
         assert_eq!(m.recipients(), ["a@x.comBcc: evil@x.com"]);
         assert!(m.recipients()[0].parse::<lettre::Address>().is_err());
-        assert!(!String::from_utf8(build_mime(&m).unwrap()).unwrap().contains("\nBcc"));
+        assert!(build_mime(&m).unwrap_err().to_string().contains("isn't an email address"));
+    }
+
+    /// A header's mailboxes by the letter of RFC 5322 (with RFC 2047 words in
+    /// names), or what in it isn't allowed. Written apart from the parser
+    /// Flint reads mail with, which forgives nearly anything.
+    fn strictly(value: &str) -> Result<Vec<(String, String)>, String> {
+        #[derive(Debug, PartialEq, Clone)]
+        enum T {
+            Atom(String),
+            Quoted(String),
+            Is(char),
+        }
+        // Unfolded: a line break is only allowed before a space
+        let mut s = String::new();
+        for (i, line) in value.split("\r\n").enumerate() {
+            if i > 0 && (!line.starts_with([' ', '\t']) || line.trim().is_empty()) {
+                return Err(format!("bad fold before {line:?}"));
+            }
+            if line.len() > 998 || line.contains(['\r', '\n']) {
+                return Err("bad line".into());
+            }
+            s.push_str(line);
+        }
+        let mut tokens = Vec::new();
+        let mut chars = s.chars();
+        let mut gap = true;
+        while let Some(c) = chars.next() {
+            let after_gap = std::mem::replace(&mut gap, matches!(c, ' ' | '\t'));
+            match c {
+                ' ' | '\t' => {}
+                '"' => {
+                    let mut q = String::new();
+                    loop {
+                        match chars.next().ok_or("unclosed quote")? {
+                            '"' => break,
+                            '\\' => q.push(chars.next().filter(|c| (' '..='~').contains(c)).ok_or("bad escape")?),
+                            c if (' '..='~').contains(&c) => q.push(c),
+                            c => return Err(format!("{c:?} in quotes")),
+                        }
+                    }
+                    tokens.push(T::Quoted(q));
+                }
+                '<' | '>' | '@' | ',' | ';' | ':' | '.' => tokens.push(T::Is(c)),
+                c if c.is_ascii_alphanumeric() || "!#$%&'*+-/=?^_`{|}~".contains(c) => match tokens.last_mut() {
+                    Some(T::Atom(a)) if !after_gap => a.push(c),
+                    _ => tokens.push(T::Atom(c.into())),
+                },
+                c => return Err(format!("{c:?} outside quotes")),
+            }
+        }
+        let word = |a: &str| -> Option<Vec<u8>> {
+            let inner = a.strip_prefix("=?utf-8?B?")?.strip_suffix("?=").filter(|_| a.len() <= 75)?;
+            base64::engine::general_purpose::STANDARD.decode(inner).ok()
+        };
+        tokens
+            .split(|t| *t == T::Is(','))
+            .map(|entry| {
+                let at = entry.iter().position(|t| *t == T::Is('<')).ok_or("no <")?;
+                let (phrase, rest) = entry.split_at(at);
+                let mut name = Vec::new();
+                for t in phrase {
+                    match t {
+                        T::Quoted(q) if phrase.len() == 1 => name.extend(q.bytes()),
+                        // Each word whole characters
+                        T::Atom(a) => name.extend(String::from_utf8(word(a).ok_or(format!("{a} in a name"))?).map_err(|e| e.to_string())?.bytes()),
+                        t => return Err(format!("{t:?} in a name")),
+                    }
+                }
+                let rest = rest.strip_prefix(&[T::Is('<')]).and_then(|r| r.strip_suffix(&[T::Is('>')])).ok_or("no >")?;
+                let sides: Vec<_> = rest.split(|t| *t == T::Is('@')).collect();
+                let [local, domain] = sides[..] else { return Err(format!("{rest:?} isn't one address")) };
+                let mut address = String::new();
+                for (i, side) in [local, domain].into_iter().enumerate() {
+                    for (n, t) in side.iter().enumerate() {
+                        match t {
+                            T::Atom(a) if n % 2 == 0 => address.push_str(a),
+                            T::Is('.') if n % 2 == 1 && n + 1 < side.len() => address.push('.'),
+                            T::Quoted(q) if i == 0 && side.len() == 1 => address.push_str(&format!("{q:?}")),
+                            t => return Err(format!("{t:?} in an address")),
+                        }
+                    }
+                    if i == 0 {
+                        address.push('@');
+                    }
+                }
+                Ok((String::from_utf8(name).map_err(|e| e.to_string())?, address))
+            })
+            .collect()
+    }
+
+    /// The value of a header, folds and all; there must be just one
+    fn value_of(raw: &str, header: &str) -> Option<String> {
+        let head = &raw[..raw.find("\r\n\r\n").unwrap()];
+        let mut found: Vec<String> = Vec::new();
+        let mut ours = false;
+        for line in head.split("\r\n") {
+            if line.starts_with([' ', '\t']) {
+                if let (true, Some(v)) = (ours, found.last_mut()) {
+                    v.push_str(&format!("\r\n{line}"));
+                }
+                continue;
+            }
+            ours = line.split(':').next().unwrap().eq_ignore_ascii_case(header);
+            if ours {
+                found.push(line[header.len() + 1..].to_string());
+            }
+        }
+        assert!(found.len() < 2, "{raw}");
+        found.pop()
+    }
+
+    /// Whatever people are called, the headers name exactly the recipients
+    /// there are, to a reader that goes by the letter. `FLINT_FUZZ=<seconds>`
+    /// runs it longer, and `FLINT_FUZZ_DUMP=<file>` keeps some of the headers
+    /// for another reader to try.
+    #[test]
+    fn a_name_is_only_a_name() {
+        // What mail-builder makes of the first hostile name: the reader does tell
+        let was = r#" "=?utf-8?Q?Zo=C3=AB"_<evil@x.com>,_"?=" <al@x.com>"#;
+        assert!(strictly(was).is_err() && was.contains("<evil@x.com>"));
+        let ordinary = ["Ann Lee", "Doe, Jane", "Zoë \"Zo, the boss\" Smith", "O'Neil (Sales)", "山田太郎", "a@b.com", "Dr. X", "Ann\tLee", "back\\slash", "🙂", "é"];
+        let hostile = [
+            "Zoë\" <evil@x.com>, \"", "\" <evil@x.com>, \"", "\\\" <evil@x.com>, \\\"", "x\r\nBcc: evil@x.com", "=?utf-8?Q?=22_<evil@x.com>,_?=", "=?utf-8?B?IiA8ZXZpbEB4LmNvbT4sICI=?=",
+            "é\\", "\\", "\"", "?= <evil@x.com>, =?", "é?= <evil@x.com>,", "a;b:c", ">,<evil@x.com", "(", ")", "é (", "\u{2028}evil@x.com",
+        ];
+        let long = ["a plain name that goes on for longer than a line has room for, <evil@x.com>, and on".to_string(), "é,\" <evil@x.com> ".repeat(12), "word ".repeat(300)];
+        let mut names: Vec<String> = ordinary.iter().chain(&hostile).map(|s| s.to_string()).chain(long).collect();
+        let bits = ["\"", ",", "<", ">", "\\", " ", "é", "山", "evil@x.com", "=?", "?=", "utf-8?Q?", "utf-8?B?", "=22", "_", ";", ":", "(", ")", "\r\n", "\t", "a", "Bob", "@", ".", "🙂"];
+        let mut n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 | 1;
+        let mut roll = |max: usize| {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (n >> 33) as usize % max
+        };
+        let seconds = std::env::var("FLINT_FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let mut dump = std::env::var("FLINT_FUZZ_DUMP").ok().map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
+        let start = std::time::Instant::now();
+        let mut rounds = 0;
+        while rounds < 2000 || start.elapsed().as_secs() < seconds {
+            let list = |names: &[String], tag: &str| -> Vec<Mailbox> {
+                names.iter().enumerate().map(|(i, name)| Mailbox { name: Some(name.clone()), address: format!("{tag}{i}@example.com") }).collect()
+            };
+            let some: Vec<Vec<String>> = (0..4)
+                .map(|row| (0..if row == 0 { 1 } else { 1 + roll(3) }).map(|_| {
+                    // The known ones first, each in every header, then made up
+                    match names.get(rounds) {
+                        Some(name) => name.clone(),
+                        None => (0..1 + roll(14)).map(|_| bits[roll(bits.len())]).collect(),
+                    }
+                }).collect())
+                .collect();
+            let m = OutgoingMail { from: list(&some[0], "me").remove(0), to: list(&some[1], "to"), cc: list(&some[2], "cc"), bcc: list(&some[3], "bcc"), ..mail() };
+            let raw = String::from_utf8(build_mime(&m).unwrap()).unwrap();
+            for (header, want) in [("From", std::slice::from_ref(&m.from)), ("To", &m.to), ("Cc", &m.cc), ("Bcc", &m.bcc)] {
+                let want: Vec<(String, String)> = want.iter().map(|m| (one_line(m.name.as_deref().unwrap()).trim().to_string(), m.address.clone())).collect();
+                let value = value_of(&raw, header).unwrap();
+                assert_eq!(strictly(&value).as_ref(), Ok(&want), "{header}: {value}\nfor {want:?}");
+                // Flint reads its own mail the same
+                let read: Vec<_> = crate::imap::parse::parse_header_block(format!("To:{value}\r\n\r\n").as_bytes()).to;
+                assert_eq!(read.iter().map(|m| m.address.clone()).collect::<Vec<_>>(), want.iter().map(|w| w.1.clone()).collect::<Vec<_>>(), "{value}");
+                if let (Some(d), true) = (&mut dump, rounds < 50_000) {
+                    use std::io::Write as _;
+                    writeln!(d, "{}", serde_json::json!([value, want])).unwrap();
+                }
+            }
+            rounds += 1;
+        }
+        names.clear();
+        eprintln!("{rounds} messages");
+
+        // And from someone else's mail into a reply's To, by way of From or Reply-To
+        for name in hostile.iter().chain(&ordinary) {
+            let from = Mailbox { name: Some(name.to_string()), address: "al@x.com".into() };
+            for header in ["From", "Reply-To"] {
+                for written in [mailbox(&from).unwrap(), format!("=?utf-8?Q?{}?= <al@x.com>", name.bytes().map(|b| format!("={b:02X}")).collect::<String>())] {
+                    let info = crate::imap::parse::parse_header_block(format!("{header}: {written}\r\n\r\n").as_bytes());
+                    let to = if header == "From" { info.from } else { info.reply_to }.unwrap();
+                    let raw = String::from_utf8(build_mime(&OutgoingMail { to: vec![to.clone()], ..mail() }).unwrap()).unwrap();
+                    let read = strictly(&value_of(&raw, "To").unwrap()).unwrap();
+                    assert_eq!(read, [(to.name.unwrap_or_default(), "al@x.com".to_string())], "{written}");
+                }
+            }
+        }
+    }
+
+    /// The same for the names of files: one quoted name, and the name it was
+    #[test]
+    fn a_file_name_is_only_a_name() {
+        let names = [
+            "a.pdf", "Q3, \"final\" <v2>.pdf", "é\"; x=\"y.pdf", "Résumé, \"final\"; <v2>.pdf", "back\\slash.txt", "=?utf-8?Q?=22?=.pdf", "山田.pdf",
+            "a plain name with, commas; and more words than one line of a header has room for in it.pdf", "x; filename=evil.exe", "seventy six characters or so with spaces in them, up to where it's cut.pdf",
+        ];
+        for name in names.iter().map(|s| s.to_string()).chain([format!("{}.pdf", "é,\" ".repeat(60))]) {
+            let m = OutgoingMail {
+                html: Some("<p>x</p>".into()),
+                attachments: vec![(name.clone(), "text/csv".into(), b"a\nb\r\nc =\n".to_vec())],
+                inline: vec![InlinePart { content_id: "i@x".into(), filename: name.clone(), mime_type: "image/png".into(), bytes: vec![0; 200] }],
+                ..mail()
+            };
+            let raw = build_mime(&m).unwrap();
+            let text = String::from_utf8(raw.clone()).unwrap();
+            let mut seen = 0;
+            for part in text.split("Content-Disposition: ").skip(1) {
+                let value = part.split("\r\nContent-").next().unwrap().split("\r\n\r\n").next().unwrap().replace("\r\n", "");
+                let quoted = value.split_once("filename=").unwrap().1;
+                let quoted = quoted.strip_prefix('"').and_then(|q| q.strip_suffix('"')).unwrap_or_else(|| panic!("{value}"));
+                let mut chars = quoted.chars();
+                while let Some(c) = chars.next() {
+                    assert!((' '..='~').contains(&c) || c == '\t', "{value}");
+                    assert!(c != '"' && (c != '\\' || chars.next().is_some()), "{value}");
+                }
+                seen += 1;
+            }
+            assert_eq!(seen, 2);
+            assert!(text.split("\r\n").all(|l| l.len() <= 998), "{text}");
+            let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+            let files: Vec<_> = parsed.attachments().collect();
+            assert_eq!(files.len(), 2, "{text}");
+            for f in &files {
+                assert_eq!(f.attachment_name(), Some(name.as_str()), "{text}");
+            }
+            assert!(files.iter().any(|f| *f.decoded() == *b"a\nb\r\nc =\n"), "a text file's line ends are its own");
+        }
     }
 
     #[test]
