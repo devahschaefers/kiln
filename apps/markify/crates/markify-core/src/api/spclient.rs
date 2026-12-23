@@ -36,7 +36,7 @@ impl Spclient {
         if json {
             headers.insert(http::header::ACCEPT, http::HeaderValue::from_static("application/json"));
         }
-        self.send(http::Method::GET, endpoint, headers, Vec::new())
+        self.send(http::Method::GET, endpoint, headers, Vec::new(), true)
     }
 
     /// POST a protobuf query to one of the read endpoints below
@@ -45,17 +45,20 @@ impl Spclient {
         let kind = http::HeaderValue::from_static(endpoint.content_type());
         headers.insert(http::header::CONTENT_TYPE, kind.clone());
         headers.insert(http::header::ACCEPT, kind);
-        self.send(http::Method::POST, endpoint.path(), headers, body)
+        self.send(http::Method::POST, endpoint.path(), headers, body, true)
     }
 
-    /// POST a library write with the retry rules below (idempotent writes only)
-    pub(super) fn post_with_retries(&self, endpoint: &str, headers: http::HeaderMap, body: Vec<u8>) -> Result<Vec<u8>> {
-        self.send(http::Method::POST, endpoint, headers, body)
+    /// POST a library write with the retry rules below (idempotent writes
+    /// only). `resend`: also when it may have landed already; if not, that's
+    /// [`NoAnswer`].
+    pub(super) fn post_with_retries(&self, endpoint: &str, headers: http::HeaderMap, body: Vec<u8>, resend: bool) -> Result<Vec<u8>> {
+        self.send(http::Method::POST, endpoint, headers, body, resend)
     }
 
-    /// POST once, the status as it came (writes that mustn't be sent twice)
+    /// POST once, the status as it came (writes that mustn't be sent twice);
+    /// [`NoAnswer`] when it may have landed
     pub(super) fn post_once(&self, endpoint: &str, headers: http::HeaderMap, body: Vec<u8>) -> Result<super::http::Response> {
-        self.raw(http::Method::POST, endpoint, headers, body)
+        told(self.raw(http::Method::POST, endpoint, headers, body))
     }
 
     /// POST a JPEG to Spotify's image host, for a playlist's cover (once)
@@ -67,12 +70,14 @@ impl Spclient {
 
     /// One request with Spotify's retry rules ([`next_step`]): 429 waits
     /// for Retry-After, 5xx and network errors back off, 404 is
-    /// [`super::NotFound`]
-    fn send(&self, method: http::Method, endpoint: &str, headers: http::HeaderMap, body: Vec<u8>) -> Result<Vec<u8>> {
+    /// [`super::NotFound`]. Without `resend`, one that may have landed ends
+    /// it ([`told`]).
+    fn send(&self, method: http::Method, endpoint: &str, headers: http::HeaderMap, body: Vec<u8>, resend: bool) -> Result<Vec<u8>> {
         let mut attempt = 0;
         loop {
             attempt += 1;
             let res = self.raw(method.clone(), endpoint, headers.clone(), body.clone());
+            let res = if resend { res } else { told(res) };
             let (status, retry_after) = match &res {
                 Ok(r) => (Some(r.status), r.retry_after),
                 Err(_) => (None, None),
@@ -146,8 +151,38 @@ impl Spclient {
     }
 }
 
+/// The connection went after a request was on its way: Spotify may have it
+#[derive(Debug)]
+struct Cut(anyhow::Error);
+
+impl std::fmt::Display for Cut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for Cut {}
+
+/// How a change went, when Spotify said. When it may have been made without
+/// a word (the connection went, or Spotify's own servers failed on the way),
+/// it's [`NoAnswer`], like one that took too long.
+fn told(res: Result<super::http::Response>) -> Result<super::http::Response> {
+    let why = match &res {
+        Ok(r) if r.status == 408 || r.status >= 500 => format!("HTTP {}", r.status),
+        Err(e) if e.is::<Cut>() => format!("{e:#}"),
+        _ => return res,
+    };
+    log::warn!("[write] may have landed: {why}");
+    Err(NoAnswer.into())
+}
+
 async fn response(s: &librespot_core::Session, req: http::Request<bytes::Bytes>) -> Result<super::http::Response> {
-    let res = s.http_client().request_fut(req).map_err(|e| anyhow!("{e}"))?.await?;
+    let res = match s.http_client().request_fut(req).map_err(|e| anyhow!("{e}"))?.await {
+        Ok(res) => res,
+        // Never connected: nothing was sent
+        Err(e) if e.is_connect() => return Err(e.into()),
+        Err(e) => return Err(Cut(e.into()).into()),
+    };
     let status = res.status().as_u16();
     let retry_after = res
         .headers()
@@ -156,7 +191,12 @@ async fn response(s: &librespot_core::Session, req: http::Request<bytes::Bytes>)
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(std::time::Duration::from_secs);
     use http_body_util::BodyExt;
-    let body = res.into_body().collect().await?.to_bytes().to_vec();
+    let body = match res.into_body().collect().await {
+        Ok(body) => body.to_bytes().to_vec(),
+        // Refused, whatever else it says
+        Err(_) if (400..500).contains(&status) => Vec::new(),
+        Err(e) => return Err(Cut(e.into()).into()),
+    };
     Ok(super::http::Response { status, retry_after, body })
 }
 
@@ -313,6 +353,52 @@ mod tests {
         assert!(matches!(next_step(Some(401), None, 1), Step::Retry(_)));
         assert_eq!(next_step(Some(401), None, 2), Step::Fail);
         assert_eq!(next_step(Some(400), None, 1), Step::Fail);
+    }
+
+    /// What a write to a server that reads the request, sends `says` and
+    /// hangs up comes to
+    fn write_to(says: &'static str) -> Result<super::super::http::Response> {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let serve = std::thread::spawn(move || {
+            let (mut to, _) = server.accept().unwrap();
+            let mut got = Vec::new();
+            while !got.ends_with(b"change") {
+                let mut some = [0; 512];
+                let n = to.read(&mut some).unwrap();
+                assert!(n > 0, "the whole request comes");
+                got.extend_from_slice(&some[..n]);
+            }
+            to.write_all(says.as_bytes()).unwrap();
+        });
+        let res = post(&url);
+        serve.join().unwrap();
+        res
+    }
+
+    fn post(url: &str) -> Result<super::super::http::Response> {
+        let run = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        run.block_on(async {
+            let s = librespot_core::Session::new(Default::default(), None);
+            let req = http::Request::post(url).header("content-length", 6).body(bytes::Bytes::from_static(b"change")).unwrap();
+            told(tokio::time::timeout(Duration::from_secs(20), response(&s, req)).await.expect("an end"))
+        })
+    }
+
+    #[test]
+    fn a_write_that_may_have_landed_has_no_answer() {
+        let unsure = |says| write_to(says).err().is_some_and(|e| e.is::<NoAnswer>());
+        assert!(unsure(""), "hung up on");
+        assert!(unsure("HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n"));
+        assert!(unsure("HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\ncut"));
+        // Said, and never sent
+        let status = |says| write_to(says).unwrap().status;
+        assert_eq!(status("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"), 200);
+        assert_eq!(status("HTTP/1.1 409 Conflict\r\ncontent-length: 9\r\n\r\ncut"), 409);
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let e = post(&format!("http://{closed}/")).err().unwrap();
+        assert!(!e.is::<NoAnswer>() && !e.is::<Cut>(), "{e:#}");
     }
 
     #[test]
