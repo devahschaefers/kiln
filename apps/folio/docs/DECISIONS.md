@@ -1506,11 +1506,39 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
   password it was given, so the other would stop working. That's refused. After every save the
   copy is opened and its security handler, permissions and whether it asks are compared with the
   original's; any difference and nothing is saved.
+- **What pdfium writes is put right before it counts** (`folio-engine/src/finish.rs`; unprotected
+  files too). pdfium's writer leaves faults it doesn't notice when it opens the file again: XMP
+  metadata goes back unencrypted into an encrypted file, so title, author and keywords could be
+  read without the password; packed metadata loses its `/Filter`, so no reader could read it; a
+  file with a cross-reference stream gets one with no `/Type` and no `endobj`, which qpdf calls
+  damaged and Ghostscript can't open; an object whose number has been used before gets the wrong
+  generation. And it writes again whatever it happened to read. So:
+  - An update holds only Folio's work: the new objects, the touched pages, and the annotation
+    lists they point at. Everything else, metadata and signatures included, stays in force where
+    it lies in the original's bytes. Folio writes the cross-reference itself, a table or a stream
+    as the original has.
+  - A file written whole gets its metadata's original bytes back, still encrypted, and its
+    `/Info` (title, author), which pdfium drops from a file it had to repair. That needs no
+    cryptography of Folio's own: the key and the object's number haven't changed.
+  - A file that can't take a correct update is written whole instead: its cross-reference is
+    malformed, or its metadata lies open though the file says it's encrypted. Folio's own earlier
+    saves did both, so the next save heals them. (Written whole, a signed document's signatures
+    no longer hold, as with a damaged one.)
+  - The check before a save counts reads the bytes by their structure, not through pdfium
+    (`finish::check`). pdfium's raw output fails it (`tests/save_raw.rs`).
+  - Refused, the original untouched: a damaged protected file with no `/ID` (above), one whose
+    encrypted metadata can't be found again, or one with a stream encrypted in its own way
+    (`/Crypt`).
+- **Two tabs are never one file**: opening the file a tab is being saved as goes to that tab, and
+  a Save As asks again just before it replaces anything.
 - **Ask sends nearby pages' text, not the file**: OpenAI couldn't open it, and the password isn't
   Folio's to pass on. The answer's note says so.
 - **Proof:** `tests/protected.rs` on samples made by `tests/fixtures/make-protected.py` (RC4 40
   and 128, AES 128 and 256, user and owner-only, a password that isn't ASCII, a damaged one),
-  cross-checked with poppler; `script/check-password`.
+  cross-checked with poppler; `script/check-password`. `tests/structure.rs`: every cipher with
+  every layout (tables, object streams, linearized, both; made by `make-structures.py`), each
+  saved three times over, and damaged; what's written is read byte by byte, then by qpdf and
+  Ghostscript where they're installed (`FOLIO_GS` names a Ghostscript).
 
 ## Tabs: several documents in one window
 

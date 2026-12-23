@@ -137,8 +137,14 @@ other apps aren't touched: they render as before and M1 doesn't edit them.
    of huge.pdf takes ~30 ms; a full rewrite took 5 s and doubled it to 58 MB. A damaged file
    (pdfium repaired it to open it) is written whole, so the result isn't an update of a broken
    file;
-4. fsyncs, closes, then opens what it wrote and checks it: same page count, and each touched
-   page holds exactly the stamps sent. Only then does it answer `Saved { ok }`. A protected file
+4. makes a correct PDF of that (`finish.rs`; DECISIONS, "What pdfium writes is put right"): of an
+   update only Folio's own objects are kept, under a cross-reference section of Folio's making;
+   metadata is always the original's own bytes. If the original can't take an update (its last
+   cross-reference is malformed, say), it goes back to 1 and writes the whole file;
+5. fsyncs, closes, then checks what it wrote: first its structure, strictly and without pdfium
+   (every section and object well formed and where it's said to be, nothing legible that should
+   be encrypted), then opened again: same page count, and each touched page holds exactly the
+   stamps sent. Only then does it answer `Saved { ok }`. A protected file
    must also come out locked as it went in (same handler, same permissions, still asking for its
    password if it did); if it doesn't, nothing is saved and the reader is told
    (`SaveError::Protected`).
