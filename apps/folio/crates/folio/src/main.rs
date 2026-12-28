@@ -1,6 +1,7 @@
 //! Folio: a PDF viewer that opens and scrolls instantly. See docs/SPEC.md.
 //!
-//! The binary is also its own render worker (`--folio-worker …`, started by the engine).
+//! The binary is also its own render worker (`--folio-worker …`, started by the engine), and says
+//! what build it is (`--build-info`).
 //!
 //! Environment (see dev.rs for the dev steps):
 //! - `FOLIO_OPEN=<steps>`: dev steps after start (open, wait, page, zoom, fling, quit, …)
@@ -45,6 +46,7 @@ mod viewer;
 use app::{FolioApp, OpenRequest};
 use folio_engine::worker::{self, WorkerArgs};
 use gpui_kit::*;
+use kiln_core::build_info::{build_number, BuildInfo};
 use kiln_ui::shell::{self, WindowSpec};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,7 +67,21 @@ pub fn trace(what: std::fmt::Arguments) {
 
 pub const DIRS: kiln_core::dirs::AppDirs = kiln_core::dirs::AppDirs::new("folio").logs_name("Folio");
 
+/// What `folio --build-info` answers: read by whoever publishes this build
+fn build_info() -> BuildInfo {
+    BuildInfo {
+        app: "folio",
+        build: build_number(option_env!("KILN_BUILD")),
+        version: env!("CARGO_PKG_VERSION"),
+        data_version: folio_core::store::data_version(),
+        oldest_data_version: folio_core::store::oldest_data_version(),
+    }
+}
+
 fn main() {
+    if build_info().print_if_asked() {
+        return;
+    }
     // As the OS gave them: a file's name needn't be UTF-8
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // A render worker: nothing of the app loads

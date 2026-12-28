@@ -439,6 +439,16 @@ fn migrations() -> [(i64, Migration); 5] {
     ]
 }
 
+/// The version of the store this build writes
+pub fn data_version() -> u32 {
+    SCHEMA_VERSION as u32
+}
+
+/// The oldest version of the store this build can bring up to date
+pub fn oldest_data_version() -> u32 {
+    kiln_sqlite::oldest_upgradable(&migrations()) as u32
+}
+
 fn pragma_i64(c: &Connection, name: &str) -> Result<i64> {
     Ok(c.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))?)
 }

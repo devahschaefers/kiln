@@ -20,7 +20,7 @@ mod open;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use migrate::{migrate, Marker, MigrateError, Migrated, Migrations, Step};
+pub use migrate::{migrate, oldest_upgradable, Marker, MigrateError, Migrated, Migrations, Step};
 pub use open::{configure, open, open_in_memory, Configured, Options, Synchronous, Wal};
 pub use rusqlite;
 

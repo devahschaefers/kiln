@@ -22,6 +22,12 @@ pub enum Step<E> {
     Rust(fn(&Transaction<'_>) -> Result<bool, E>),
 }
 
+/// The oldest version that `steps` can bring up to date: the one before the
+/// first of them
+pub fn oldest_upgradable<E>(steps: &[(i64, Step<E>)]) -> i64 {
+    steps.first().map_or(0, |(version, _)| version - 1)
+}
+
 /// An app's schema history and how to apply it. Start from
 /// [`Migrations::new`] and set what differs.
 pub struct Migrations<'a, E> {

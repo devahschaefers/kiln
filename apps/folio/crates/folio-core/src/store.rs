@@ -306,6 +306,16 @@ fn migrations() -> [(i64, kiln_sqlite::Step<rusqlite::Error>); 6] {
     ]
 }
 
+/// The version of the store this build writes
+pub fn data_version() -> u32 {
+    LATEST as u32
+}
+
+/// The oldest version of the store this build can bring up to date
+pub fn oldest_data_version() -> u32 {
+    kiln_sqlite::oldest_upgradable(&migrations()) as u32
+}
+
 /// Why the store couldn't be opened
 #[derive(Debug)]
 pub enum OpenError {

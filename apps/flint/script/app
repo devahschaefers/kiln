@@ -8,11 +8,14 @@
 #   script/app --pull     git pull first (what `cargo app` does)
 #   script/app --to DIR   install somewhere else (default /Applications,
 #                         ~/Applications when that isn't writable)
+#   script/app --bundle-only
+#                         build and sign the bundle and install nothing; its
+#                         path is the last line printed
 #
-# Signing: an "Apple Development" certificate in your keychain is used when
-# there is one (or FLINT_SIGN_IDENTITY). macOS then remembers "Always Allow"
-# for Flint's keychain item across rebuilds; an ad-hoc signed build is a new
-# app to the keychain each time and asks again.
+# Signing: Kiln's script/macos-sign uses an "Apple Development" certificate in
+# your keychain when there is one (or KILN_SIGN_IDENTITY, or FLINT_SIGN_IDENTITY).
+# macOS then remembers "Always Allow" for Flint's keychain item across rebuilds;
+# an ad-hoc signed build is a new app to the keychain each time and asks again.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -20,15 +23,17 @@ cd "$(dirname "$0")/.."
 
 profile=release
 open_after=1
+bundle_only=0
 pull=0
 dest=/Applications
 while (($#)); do
   case "$1" in
     --fast) profile=fast ;;
     --no-open) open_after=0 ;;
+    --bundle-only) bundle_only=1 ;;
     --pull) pull=1 ;;
     --to) dest="$2"; shift ;;
-    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1 (see script/app --help)" >&2; exit 1 ;;
   esac
   shift
@@ -36,8 +41,10 @@ done
 if [[ "$dest" == /Applications && ! -w /Applications ]]; then
   dest="$HOME/Applications"
 fi
-mkdir -p "$dest"
-dest=$(cd "$dest" && pwd -P)
+if ((!bundle_only)); then
+  mkdir -p "$dest"
+  dest=$(cd "$dest" && pwd -P)
+fi
 
 if ((pull)); then
   echo "==> git pull"
@@ -50,9 +57,10 @@ started=$(date +%s)
 # The commit this build is from, shown in Settings
 build_id=$(git rev-parse --short HEAD)
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || build_id="$build_id+changes"
+build=$(git rev-list --count HEAD)
 
 echo "==> cargo build ($profile)"
-FLINT_BUILD="$build_id" cargo build -p flint --profile "$profile"
+FLINT_BUILD="$build_id" KILN_BUILD="$build" cargo build -p flint --profile "$profile"
 
 target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
 app="$target_dir/$profile/Flint.app"
@@ -63,19 +71,15 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$target_dir/$profile/flint" "$app/Contents/MacOS/flint"
 cp packaging/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$(git rev-list --count HEAD)/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
-identity="${FLINT_SIGN_IDENTITY:-}"
-if [[ -z "$identity" ]]; then
-  identity=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)
-fi
-if [[ -n "$identity" ]]; then
-  echo "==> sign ($identity)"
-  codesign --force --sign "$identity" --identifier "$bundle_id" "$app"
-else
-  echo "==> sign (ad hoc: the keychain will ask for Flint's key again after each rebuild)"
-  codesign --force --sign - --identifier "$bundle_id" "$app"
+# Kiln's shared signer: the same identity every build
+KILN_SIGN_IDENTITY="${KILN_SIGN_IDENTITY:-${FLINT_SIGN_IDENTITY:-}}" ../../script/macos-sign "$bundle_id" "$app"
+
+if ((bundle_only)); then
+  echo "$app"
+  exit 0
 fi
 
 # A copy started with cargo run holds the mailbox lock: the app would refuse to start

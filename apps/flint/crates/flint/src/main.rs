@@ -20,9 +20,24 @@ mod zoom;
 use app::FlintApp;
 use flint_core::{Engine, Store};
 use gpui_kit::*;
+use kiln_core::build_info::{build_number, BuildInfo};
 use kiln_ui::shell::{self, WindowSpec};
 
+/// What `flint --build-info` answers: read by whoever publishes this build
+fn build_info() -> BuildInfo {
+    BuildInfo {
+        app: "flint",
+        build: build_number(option_env!("KILN_BUILD")),
+        version: env!("CARGO_PKG_VERSION"),
+        data_version: flint_core::db::data_version(),
+        oldest_data_version: flint_core::db::oldest_data_version(),
+    }
+}
+
 fn main() {
+    if build_info().print_if_asked() {
+        return;
+    }
     kiln_core::log::init(&applog::setup());
 
     let path = Store::default_path();
