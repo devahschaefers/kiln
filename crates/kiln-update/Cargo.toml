@@ -1,0 +1,18 @@
+[package]
+name = "kiln-update"
+description = "Kiln's updater, with no GPUI: downloads an app's newer release and moves the app to it, or leaves it as it was"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+kiln-core = { path = "../kiln-core" }
+kiln-registry = { path = "../kiln-registry" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# Exchanging two folders, cloning files and free space, which std has no calls for
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

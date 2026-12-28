@@ -3653,6 +3653,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-update"
+version = "0.1.0"
+dependencies = [
+ "kiln-core",
+ "kiln-registry",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
+name = "kiln-update-test-app"
+version = "0.1.0"
+dependencies = [
+ "kiln-core",
+ "kiln-registry",
+ "kiln-sqlite",
+ "kiln-update",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,18 @@
+[package]
+name = "kiln-update-test-app"
+description = "A tiny windowless app for testing kiln-update end to end: real processes, a real SQLite store"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+kiln-core = { path = "../kiln-core" }
+kiln-sqlite = { path = "../kiln-sqlite" }
+kiln-update = { path = "../kiln-update" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+kiln-registry = { path = "../kiln-registry", features = ["testing"] }
+tempfile = "3"

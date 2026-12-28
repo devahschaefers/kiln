@@ -1,0 +1,482 @@
+//! Updates end to end: the test app as real processes, in a temporary folder.
+//! After every failure the old build has to run, on the data it left.
+
+use kiln_registry::testing::FolderServer;
+use kiln_registry::{this_target, NewRelease, RegistryFolder};
+use kiln_update_test_app::{open_notes, Build, Event, Fault, TestFolders, TEST_FOLDER};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// Build 1 of the app, installed and with two notes
+struct Test {
+    folders: TestFolders,
+    /// Events already looked at
+    seen: usize,
+    dir: tempfile::TempDir,
+}
+
+const OLD_NOTES: [&str; 2] = ["1 milk", "2 bread"];
+const NEW_NOTES: [&str; 2] = ["1 MILK 4", "2 BREAD 5"];
+
+fn build(build: u64, data_version: u32, fault: Fault) -> Build {
+    Build { build, data_version, fault }
+}
+
+/// The app's program without its symbols, which are most of it
+fn small_program() -> &'static Path {
+    static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        // Renamed when done, for another run of the tests may be using it
+        let unfinished = folder.join(format!("notes-{}", std::process::id()));
+        fs::copy(env!("CARGO_BIN_EXE_kiln-update-test-app"), &unfinished).unwrap();
+        let _ = Command::new("strip").arg(&unfinished).status();
+        fs::rename(&unfinished, folder.join("notes")).unwrap();
+        folder.join("notes")
+    })
+}
+
+fn write_app(folder: &Path, build: &Build) {
+    fs::create_dir_all(folder).unwrap();
+    fs::copy(small_program(), folder.join("notes")).unwrap();
+    fs::write(folder.join("build.json"), serde_json::to_vec(build).unwrap()).unwrap();
+}
+
+impl Test {
+    fn new() -> Test {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = TestFolders(dir.path().canonicalize().unwrap());
+        let old = build(1, 1, Fault::None);
+        write_app(&folders.installed(), &old);
+        fs::create_dir(folders.data()).unwrap();
+        let notes = open_notes(&folders.data(), &old).unwrap();
+        notes.execute_batch("INSERT INTO note(text) VALUES ('milk'), ('bread')").unwrap();
+        fs::write(folders.data().join("settings"), b"dark").unwrap();
+        Test { folders, seen: 0, dir }
+    }
+
+    /// With this release published, and build 1 up
+    fn with_release(new: &Build) -> Test {
+        let mut test = Test::new();
+        test.publish(new);
+        test.open();
+        assert_eq!(test.up(), (1, notes(OLD_NOTES), "nothing".into()));
+        test
+    }
+
+    fn publish(&self, new: &Build) {
+        let folder = self.dir.path().join(format!("built/{}", new.build));
+        write_app(&folder, new);
+        RegistryFolder::new(self.folders.registry())
+            .publish(&NewRelease {
+                app: "notes".into(),
+                app_name: Some("Notes".into()),
+                build: new.build,
+                version: format!("0.{}", new.build),
+                notes: vec!["Nicer".into()],
+                data_version: new.data_version,
+                oldest_data_version: 1,
+                folders: [(this_target(), folder)].into(),
+                ..NewRelease::default()
+            })
+            .unwrap();
+    }
+
+    /// Open the installed app, as a user would
+    fn open(&self) {
+        let mut app = Command::new(self.folders.installed().join("notes"))
+            .env(TEST_FOLDER, &self.folders.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::spawn(move || app.wait());
+    }
+
+    fn tell(&self, command: &str) {
+        let mut commands = fs::OpenOptions::new().create(true).append(true).open(self.folders.commands()).unwrap();
+        commands.write_all(format!("{command}\n").as_bytes()).unwrap();
+    }
+
+    fn next_event(&mut self) -> Event {
+        let give_up = Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = fs::read_to_string(self.folders.events()).unwrap_or_default();
+            if let Some(line) = events.split_inclusive('\n').nth(self.seen).filter(|line| line.ends_with('\n')) {
+                self.seen += 1;
+                return serde_json::from_str(line).unwrap();
+            }
+            assert!(Instant::now() < give_up, "nothing happened after:\n{events}\n{}", self.log());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The updater's own log
+    fn log(&self) -> String {
+        fs::read_to_string(self.updates().join("log")).unwrap_or_default()
+    }
+
+    fn updates(&self) -> PathBuf {
+        self.folders.installed().with_file_name(".notes-updates")
+    }
+
+    fn starting(&mut self) -> (u64, String) {
+        match self.next_event() {
+            Event::Starting { build, data } => (build, data),
+            other => panic!("not starting but {other:?}\n{}", self.log()),
+        }
+    }
+
+    /// The next build to be up: its number, notes and update state
+    fn up(&mut self) -> (u64, Vec<String>, String) {
+        self.starting();
+        self.is_up()
+    }
+
+    fn is_up(&mut self) -> (u64, Vec<String>, String) {
+        match self.next_event() {
+            Event::Up { build, notes, update } => (build, notes, update),
+            other => panic!("not up but {other:?}\n{}", self.log()),
+        }
+    }
+
+    fn check(&mut self) -> String {
+        self.tell("check");
+        match self.next_event() {
+            Event::Checked { result } => result,
+            other => panic!("not checked but {other:?}"),
+        }
+    }
+
+    /// Quit the app: its data as it left it
+    fn quit(&mut self) -> String {
+        self.tell("quit");
+        match self.next_event() {
+            Event::Quit { data, .. } => data,
+            other => panic!("not quit but {other:?}"),
+        }
+    }
+
+    /// Restart into the release that is ready: the data as build 1 left it
+    fn restart(&mut self) -> String {
+        assert_eq!(self.check(), "ready 2 Nicer");
+        self.tell("restart");
+        assert_eq!(self.next_event(), Event::Restarting { result: "waiting".into() });
+        self.quit()
+    }
+
+    /// Build 1 is opened, on exactly the data it left, and says the update to
+    /// `failed` didn't work: the reason
+    fn old_build_is_back(&mut self, data: &str, failed: u64) -> String {
+        let (build, data_now) = self.starting();
+        assert_eq!(build, 1, "{}", self.log());
+        assert_eq!(data_now, data, "{}", self.log());
+        let (build, now, update) = self.is_up();
+        assert_eq!((build, now), (1, notes(OLD_NOTES)));
+        let reason = update.strip_prefix(&format!("failed {failed} ")).unwrap_or_else(|| panic!("{update}"));
+        assert!(!self.updates().join("data-copy").exists());
+        reason.to_string()
+    }
+
+    /// Said once, and not offered again, unlike the release after it
+    fn failure_is_remembered(&mut self) {
+        self.tell("failure was shown");
+        assert_eq!(self.check(), "nothing");
+        self.quit();
+        self.open();
+        assert_eq!(self.up().2, "nothing");
+        assert_eq!(self.check(), "nothing");
+        self.publish(&build(3, 1, Fault::None));
+        assert_eq!(self.check(), "ready 3 Nicer");
+    }
+
+    /// The app and the helper at once, as when the power goes
+    fn kill_everything(&self) {
+        // Every process of this test has its folder in its command line
+        let folder = self.folders.0.join("programs");
+        while Command::new("pkill").args(["-KILL", "-f"]).arg(&folder).status().unwrap().success() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn installed_build(&self) -> u64 {
+        build_in(&self.folders.installed())
+    }
+}
+
+impl Drop for Test {
+    fn drop(&mut self) {
+        self.kill_everything();
+    }
+}
+
+fn notes(notes: [&str; 2]) -> Vec<String> {
+    notes.map(String::from).to_vec()
+}
+
+fn build_in(app: &Path) -> u64 {
+    let json = fs::read(app.join("build.json")).unwrap();
+    serde_json::from_slice::<Build>(&json).unwrap().build
+}
+
+#[test]
+fn a_good_update_without_a_data_change() {
+    let mut test = Test::with_release(&build(2, 1, Fault::None));
+    let data = test.restart();
+    assert_eq!(test.starting(), (2, data));
+    assert_eq!(test.is_up(), (2, notes(OLD_NOTES), "nothing".into()));
+    assert_eq!(test.check(), "nothing");
+    assert_eq!(build_in(&test.updates().join("previous/notes")), 1, "the old build is kept");
+    assert!(!test.updates().join("next").exists());
+    // The next one, over HTTP
+    test.publish(&build(3, 1, Fault::None));
+    let server = FolderServer::start(test.folders.registry());
+    fs::write(test.folders.registry_address(), &server.url).unwrap();
+    test.quit();
+    test.open();
+    assert_eq!(test.up().0, 2);
+    assert_eq!(test.check(), "ready 3 Nicer");
+    test.tell("restart");
+    test.next_event();
+    test.quit();
+    assert_eq!(test.up().0, 3);
+    assert_eq!(build_in(&test.updates().join("previous/notes")), 2);
+}
+
+#[test]
+fn a_good_update_with_a_data_change() {
+    let mut test = Test::with_release(&build(2, 2, Fault::None));
+    test.restart();
+    assert_eq!(test.up(), (2, notes(NEW_NOTES), "nothing".into()));
+    test.quit();
+    assert!(!test.updates().join("data-copy").exists());
+    test.open();
+    assert_eq!(test.up(), (2, notes(NEW_NOTES), "nothing".into()));
+}
+
+#[test]
+fn an_update_stays_ready_until_the_app_is_restarted_into_it() {
+    let mut test = Test::with_release(&build(2, 1, Fault::None));
+    test.tell("restart");
+    assert_eq!(test.next_event(), Event::Restarting { result: "no update is ready".into() });
+    assert_eq!(test.check(), "ready 2 Nicer");
+    test.quit();
+    test.open();
+    assert_eq!(test.up(), (1, notes(OLD_NOTES), "ready 2 Nicer".into()));
+}
+
+#[test]
+fn a_migration_that_fails() {
+    let mut test = Test::with_release(&build(2, 2, Fault::MigrationFails));
+    let data = test.restart();
+    assert_eq!(test.starting().0, 2);
+    assert!(matches!(test.next_event(), Event::CannotOpenData { build: 2, .. }));
+    let reason = test.old_build_is_back(&data, 2);
+    assert!(reason.contains("ended before it was up"), "{reason}");
+    test.failure_is_remembered();
+}
+
+#[test]
+fn a_new_build_that_crashes_after_changing_the_data() {
+    let mut test = Test::with_release(&build(2, 2, Fault::CrashesAtStart));
+    let data = test.restart();
+    assert_eq!(test.starting().0, 2);
+    let reason = test.old_build_is_back(&data, 2);
+    assert!(reason.contains("ended before it was up"), "{reason}");
+    test.failure_is_remembered();
+}
+
+#[test]
+fn a_new_build_that_hangs_after_changing_the_data() {
+    let mut test = Test::with_release(&build(2, 2, Fault::HangsAtStart));
+    let data = test.restart();
+    assert_eq!(test.starting().0, 2);
+    // The user clicks the icon meanwhile: that copy leaves it to the helper
+    test.open();
+    assert_eq!(test.next_event(), Event::ExitedAtOnce);
+    let reason = test.old_build_is_back(&data, 2);
+    assert!(reason.contains("not up after 3 seconds"), "{reason}");
+}
+
+#[test]
+fn a_new_build_that_crashes_without_a_data_change() {
+    let mut test = Test::with_release(&build(2, 1, Fault::CrashesAtStart));
+    test.restart();
+    assert_eq!(test.starting().0, 2);
+    // The data isn't copied, so files SQLite had open when it was killed stay:
+    // the notes are what counts
+    assert_eq!(test.starting().0, 1);
+    let (build, now, update) = test.is_up();
+    assert_eq!((build, now), (1, notes(OLD_NOTES)));
+    assert!(update.starts_with("failed 2 "), "{update}");
+    test.failure_is_remembered();
+}
+
+#[test]
+fn bad_downloads() {
+    let mut test = Test::with_release(&build(2, 1, Fault::None));
+    let release_file = test.folders.registry().join("notes/releases/2.json");
+    let release = fs::read_to_string(&release_file).unwrap();
+    let packed_file = test.folders.registry().join(format!("notes/files/2/{}.tar.zst", this_target()));
+    let packed = fs::read(&packed_file).unwrap();
+
+    let mut corrupt = packed.clone();
+    corrupt[packed.len() / 2] ^= 1;
+    let longer = [&packed[..], b"x"].concat();
+    for (bytes, reason) in
+        [(&corrupt[..], "SHA-256"), (&packed[..packed.len() / 2], "bytes"), (&longer, "bytes"), (b"", "bytes")]
+    {
+        fs::write(&packed_file, bytes).unwrap();
+        let result = test.check();
+        assert!(result.starts_with("error: bad download") && result.contains(reason), "{result}");
+    }
+    // The release has another hash
+    fs::write(&packed_file, &packed).unwrap();
+    let sha256 = serde_json::from_str::<serde_json::Value>(&release).unwrap()["files"][this_target()]["sha256"].clone();
+    fs::write(&release_file, release.replace(sha256.as_str().unwrap(), &"0".repeat(64))).unwrap();
+    assert!(test.check().contains("SHA-256"));
+    fs::remove_file(&packed_file).unwrap();
+    assert!(test.check().contains("not in the registry"));
+
+    assert!(!test.updates().join("next").exists() && !test.updates().join("incoming").exists());
+    test.tell("restart");
+    assert_eq!(test.next_event(), Event::Restarting { result: "no update is ready".into() });
+    // And a good one after all
+    fs::write(&packed_file, &packed).unwrap();
+    fs::write(&release_file, &release).unwrap();
+    test.restart();
+    assert_eq!(test.up().0, 2);
+}
+
+#[test]
+fn a_registry_that_is_down_or_makes_no_sense() {
+    let test = Test::new();
+    test.publish(&build(2, 1, Fault::None));
+    let server = FolderServer::start(test.folders.registry());
+    fs::write(test.folders.registry_address(), &server.url).unwrap();
+    let mut test = test;
+    test.open();
+    test.up();
+    let latest = test.folders.registry().join("notes/latest.json");
+    let good = fs::read(&latest).unwrap();
+    fs::write(&latest, b"<html>Sign in to the Wi-Fi</html>").unwrap();
+    assert!(test.check().contains("makes no sense"));
+    fs::write(&latest, br#"{"format": 2, "builds": {}}"#).unwrap();
+    assert_eq!(test.check(), "nothing");
+    fs::write(&latest, &good).unwrap();
+    // What is ready stays so while the registry is down
+    assert_eq!(test.check(), "ready 2 Nicer");
+    drop(server);
+    assert!(test.check().contains("cannot reach the registry"));
+    test.tell("restart");
+    test.next_event();
+    test.quit();
+    assert_eq!(test.up().0, 2);
+}
+
+#[test]
+fn a_release_withdrawn_while_it_is_ready() {
+    let mut test = Test::with_release(&build(2, 1, Fault::None));
+    assert_eq!(test.check(), "ready 2 Nicer");
+    RegistryFolder::new(test.folders.registry()).withdraw("notes", 2).unwrap();
+    assert_eq!(test.check(), "nothing");
+    assert!(!test.updates().join("next").exists());
+    test.tell("restart");
+    assert_eq!(test.next_event(), Event::Restarting { result: "no update is ready".into() });
+}
+
+#[test]
+fn an_app_that_does_not_quit() {
+    let mut test = Test::with_release(&build(2, 1, Fault::None));
+    assert_eq!(test.check(), "ready 2 Nicer");
+    test.tell("restart");
+    assert_eq!(test.next_event(), Event::Restarting { result: "waiting".into() });
+    let give_up = Instant::now() + Duration::from_secs(10);
+    while !test.log().contains("the app didn't quit") {
+        assert!(Instant::now() < give_up);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The same process is still there, the update still ready, and quitting is only that
+    assert_eq!(test.check(), "ready 2 Nicer");
+    test.quit();
+    assert_eq!(test.installed_build(), 1);
+    test.open();
+    assert_eq!(test.up(), (1, notes(OLD_NOTES), "ready 2 Nicer".into()));
+    test.restart();
+    assert_eq!(test.up().0, 2);
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn an_install_folder_that_cannot_be_written() {
+    let mut test = Test::with_release(&build(2, 1, Fault::None));
+    let programs = test.folders.0.join("programs");
+    set_mode(&programs, 0o555);
+    let result = test.check();
+    set_mode(&programs, 0o755);
+    assert!(result.contains("Permission denied"), "{result}");
+    // Writable while it downloads, but not when it is installed
+    assert_eq!(test.check(), "ready 2 Nicer");
+    set_mode(&programs.join("notes"), 0o555);
+    let data = test.restart();
+    let reason = test.old_build_is_back(&data, 2);
+    set_mode(&programs.join("notes"), 0o755);
+    assert!(reason.contains("could not be replaced"), "{reason}");
+    // The build isn't at fault, so it is offered again
+    test.tell("failure was shown");
+    test.restart();
+    assert_eq!(test.up().0, 2);
+}
+
+/// Data no disk has room for, though it takes no space here
+fn add_big_data(test: &Test) {
+    fs::File::create(test.folders.data().join("big")).unwrap().set_len(1 << 42).unwrap();
+}
+
+#[test]
+fn no_room_for_the_copy() {
+    // The update goes on
+    let mut test = Test::with_release(&build(2, 2, Fault::None));
+    test.restart_with_big_data();
+    assert_eq!(test.up().1, notes(NEW_NOTES));
+    assert!(test.log().contains("no room to copy the data"));
+
+    // And a migration that fails undoes itself
+    let mut test = Test::with_release(&build(2, 2, Fault::MigrationFails));
+    let data = test.restart_with_big_data();
+    assert_eq!(test.starting().0, 2);
+    test.next_event();
+    test.old_build_is_back(&data, 2);
+}
+
+impl Test {
+    fn restart_with_big_data(&mut self) -> String {
+        add_big_data(self);
+        self.restart()
+    }
+}
+
+#[test]
+fn a_helper_killed_before_the_new_build_is_up() {
+    let mut test = Test::with_release(&build(2, 2, Fault::HangsAtStart));
+    test.restart();
+    assert_eq!(test.starting().0, 2);
+    test.kill_everything();
+    assert_eq!(test.installed_build(), 2);
+    // (This build would hang again; it gets better, so that it opens)
+    let better = serde_json::to_vec(&build(2, 2, Fault::None)).unwrap();
+    fs::write(test.folders.installed().join("build.json"), better).unwrap();
+    test.open();
+    assert_eq!(test.up(), (2, notes(NEW_NOTES), "nothing".into()));
+    assert_eq!(build_in(&test.updates().join("previous/notes")), 1, "the old build is kept");
+    assert!(!test.updates().join("data-copy").exists());
+}

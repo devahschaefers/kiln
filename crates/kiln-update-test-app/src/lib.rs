@@ -1,0 +1,139 @@
+//! What the test app and its tests both know. The app keeps notes in SQLite.
+//! Its folder holds the program and `build.json`, so one program serves as
+//! every build. It does what the tests write in `commands` and tells what
+//! happened in `events`.
+
+use kiln_sqlite::rusqlite::{self, Connection};
+use kiln_sqlite::{migrate, Marker, MigrateError, Migrations, Step};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// The folder everything of one test is in
+pub const TEST_FOLDER: &str = "KILN_UPDATE_TEST_FOLDER";
+
+/// `build.json`: which build this is, and what is wrong with it
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Build {
+    pub build: u64,
+    pub data_version: u32,
+    pub fault: Fault,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fault {
+    #[default]
+    None,
+    /// Its last migration fails half way
+    MigrationFails,
+    /// It crashes once its data is up to date
+    CrashesAtStart,
+    /// It hangs once its data is up to date
+    HangsAtStart,
+}
+
+/// One line of `events`
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    /// Before the data is opened; `data` is [`data_bytes`]
+    Starting {
+        build: u64,
+        data: String,
+    },
+    /// Data open, and the updater told so
+    Up {
+        build: u64,
+        notes: Vec<String>,
+        update: String,
+    },
+    /// The answer to a `check`: the state after it, or the error
+    Checked {
+        result: String,
+    },
+    /// The helper is waiting, or why not
+    Restarting {
+        result: String,
+    },
+    /// Data closed
+    Quit {
+        build: u64,
+        data: String,
+    },
+    /// `launch` said to
+    ExitedAtOnce,
+    CannotOpenData {
+        build: u64,
+        reason: String,
+    },
+}
+
+pub struct TestFolders(pub PathBuf);
+
+impl TestFolders {
+    pub fn installed(&self) -> PathBuf {
+        self.0.join("programs/notes")
+    }
+
+    pub fn data(&self) -> PathBuf {
+        self.0.join("data")
+    }
+
+    pub fn registry(&self) -> PathBuf {
+        self.0.join("registry")
+    }
+
+    /// The registry's address, when it isn't [`registry`](Self::registry)
+    pub fn registry_address(&self) -> PathBuf {
+        self.0.join("registry-address")
+    }
+
+    pub fn commands(&self) -> PathBuf {
+        self.0.join("commands")
+    }
+
+    pub fn events(&self) -> PathBuf {
+        self.0.join("events")
+    }
+}
+
+/// Every file of the data, with all its bytes
+pub fn data_bytes(folder: &Path) -> String {
+    let mut files: Vec<_> =
+        std::fs::read_dir(folder).into_iter().flatten().map(|entry| entry.unwrap().path()).collect();
+    files.sort();
+    let file = |path: &PathBuf| {
+        let bytes = std::fs::read(path).unwrap_or_default();
+        // The big file is all zeros
+        let bytes = if bytes.len() < 1 << 20 { format!("{bytes:?}") } else { bytes.len().to_string() };
+        format!("{}: {bytes}\n", path.file_name().unwrap_or_default().display())
+    };
+    files.iter().map(file).collect()
+}
+
+/// The notes, brought up to date for this build
+pub fn open_notes(data: &Path, build: &Build) -> Result<Connection, MigrateError<rusqlite::Error>> {
+    let options = kiln_sqlite::Options::default();
+    let (mut notes, _) = kiln_sqlite::open(&data.join("notes.db"), &options)?;
+    let second = match build.fault {
+        Fault::MigrationFails => "ALTER TABLE note RENAME TO old_note; INSERT INTO nowhere VALUES (1);",
+        _ => {
+            "ALTER TABLE note RENAME TO old_note;
+             CREATE TABLE note(id INTEGER PRIMARY KEY, title TEXT NOT NULL, length INTEGER NOT NULL);
+             INSERT INTO note SELECT id, upper(text), length(text) FROM old_note;
+             DROP TABLE old_note;"
+        }
+    };
+    let steps =
+        [(1, Step::Sql("CREATE TABLE note(id INTEGER PRIMARY KEY, text TEXT NOT NULL);")), (2, Step::Sql(second))];
+    let latest = i64::from(build.data_version);
+    let steps = &steps[..build.data_version as usize];
+    migrate(&mut notes, &Migrations::new(Marker::UserVersion, latest, steps))?;
+    Ok(notes)
+}
+
+/// `1 milk` in data version 1, `1 MILK 4` in 2
+pub fn read_notes(notes: &Connection, data_version: u32) -> rusqlite::Result<Vec<String>> {
+    let columns = if data_version == 1 { "id || ' ' || text" } else { "id || ' ' || title || ' ' || length" };
+    let mut rows = notes.prepare(&format!("SELECT {columns} FROM note ORDER BY id"))?;
+    let rows = rows.query_map([], |row| row.get(0))?;
+    rows.collect()
+}
