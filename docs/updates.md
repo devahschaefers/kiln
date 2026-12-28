@@ -74,13 +74,15 @@ it. The steps are in `script/release`, which runs on any Mac too:
 
 One run at a time; of those that wait GitHub keeps the newest. A run can be started again at any
 time: a published release is never changed, a second one for the same commit is `build-<N>-2`.
+Publishing fails when `main` got a change to a workflow in the meantime (GitHub's token may not release
+a commit with other workflows than `main` has): the run of that change releases both.
 
 **Going back a build:** on GitHub, edit an older release and set it as the latest. Its `apps.json` is
 then what apps see, for every app in it. Those already on the newer build stay there. This holds
 until the next push to `main`, which releases what is on `main`, so fix or revert the change there.
 
 **Adding an app:** a line in `released-apps.json`; its `script/app --bundle-only`, which passes
-`KILN_BUILD` to the compiler and prints where the bundle is; and `--build-info`
+`KILN_BUILD_NUMBER` to the compiler and prints where the bundle is; and `--build-info`
 (`kiln_core::build_info`) first thing in its `main`.
 
 **Adding a target:** a line in the list with its GitHub runner, and how to build for it in
@@ -160,4 +162,5 @@ Not rules, and not enforced by the updater. Weigh them for each app:
 - Going back by hand to a build with an older data version means losing what was done since, or
   not being able to open the data at all.
 - Offering a build again after it failed to start is annoying.
-- A power cut in the middle of 2 should leave something that opens.
+- A power cut in the middle of 2 or 3 should leave something that opens. Data that was being put back
+  is put back when the app is next opened.

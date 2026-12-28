@@ -42,7 +42,7 @@ build() {
 unused_tag() {
     local build tags tag again=2
     build=$(git rev-list --count HEAD)
-    tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/build-$build" --jq '.[].ref')
+    tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/build-$build" --jq '.[].ref') || return 1
     tag="build-$build"
     while grep -qxF "refs/tags/$tag" <<<"$tags"; do
         tag="build-$build-$again"

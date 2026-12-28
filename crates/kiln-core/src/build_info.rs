@@ -46,11 +46,11 @@ impl fmt::Display for BuildInfo {
     }
 }
 
-/// The build number in `KILN_BUILD`, as an app's `script/app` sets it when it
-/// compiles: `build_number(option_env!("KILN_BUILD"))`. Anything but a number
+/// The build number in `KILN_BUILD_NUMBER`, as an app's `script/app` sets it when it
+/// compiles: `build_number(option_env!("KILN_BUILD_NUMBER"))`. Anything but a number
 /// there is a mistake that ends the program.
 pub fn build_number(kiln_build: Option<&str>) -> Option<u64> {
-    kiln_build.map(|number| number.parse().expect("KILN_BUILD is a number"))
+    kiln_build.map(|number| number.parse().expect("KILN_BUILD_NUMBER is a number"))
 }
 
 #[cfg(test)]

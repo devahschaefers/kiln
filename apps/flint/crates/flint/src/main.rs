@@ -27,7 +27,7 @@ use kiln_ui::shell::{self, WindowSpec};
 fn build_info() -> BuildInfo {
     BuildInfo {
         app: "flint",
-        build: build_number(option_env!("KILN_BUILD")),
+        build: build_number(option_env!("KILN_BUILD_NUMBER")),
         version: env!("CARGO_PKG_VERSION"),
         data_version: flint_core::db::data_version(),
         oldest_data_version: flint_core::db::oldest_data_version(),

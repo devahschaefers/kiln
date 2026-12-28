@@ -71,7 +71,7 @@ pub const DIRS: kiln_core::dirs::AppDirs = kiln_core::dirs::AppDirs::new("folio"
 fn build_info() -> BuildInfo {
     BuildInfo {
         app: "folio",
-        build: build_number(option_env!("KILN_BUILD")),
+        build: build_number(option_env!("KILN_BUILD_NUMBER")),
         version: env!("CARGO_PKG_VERSION"),
         data_version: folio_core::store::data_version(),
         oldest_data_version: folio_core::store::oldest_data_version(),

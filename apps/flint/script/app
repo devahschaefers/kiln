@@ -60,7 +60,7 @@ build_id=$(git rev-parse --short HEAD)
 build=$(git rev-list --count HEAD)
 
 echo "==> cargo build ($profile)"
-FLINT_BUILD="$build_id" KILN_BUILD="$build" cargo build -p flint --profile "$profile"
+FLINT_BUILD="$build_id" KILN_BUILD_NUMBER="$build" cargo build -p flint --profile "$profile"
 
 target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
 app="$target_dir/$profile/Flint.app"
