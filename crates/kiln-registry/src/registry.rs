@@ -13,9 +13,8 @@ pub struct Registry {
 /// Kiln's own apps. GitHub leads this address to the release marked as latest.
 pub const KILN_REGISTRY: Registry = Registry {
     address: Cow::Borrowed("https://github.com/devahschaefers/kiln/releases/latest/download"),
-    // PLACEHOLDER: put the public key here that `kiln-registry make-key-pair`
-    // prints. Until then nothing can be read or published.
-    public_key: Cow::Borrowed("PLACEHOLDER"),
+    // Its private key is the secret KILN_REGISTRY_PRIVATE_KEY on GitHub
+    public_key: Cow::Borrowed("uh2GZfxyL7MIlrhKqZu8/bwyoJy3yjVq1xPYTLHoGxc="),
 };
 
 impl Registry {
