@@ -31,7 +31,7 @@ A release:
 
 - `build` alone orders releases. `version` is for people.
 - `data_version` is the shape of data this build writes; `oldest_data_version` the oldest it can
-  bring up to date. A build is never offered to data it can't read, older or newer.
+  bring up to date. A build isn't offered to data it can't read.
 - Unknown fields are ignored; a `format` above what the client knows means "no update", not an error.
 - Publishing writes the files, then the release, then `latest.json` (atomic rename), so a reader
   never sees a release whose files aren't there. Withdrawing a release only edits `latest.json`.
@@ -40,33 +40,34 @@ A release:
 
 An installed app is one folder (`Folio.app`, `~/.local/lib/folio`), swapped whole.
 
-| Step | App is | If it fails |
-|---|---|---|
-| 1. Check | running | say nothing, try later |
-| 2. Download; check size, SHA-256, and on macOS that the new bundle satisfies the installed one's designated requirement | running | delete it, try later |
-| 3. Staged: the client shows "Update ready" | running | |
-| 4. The user restarts; wait for the app to quit | quitting | give up, change nothing |
-| 5. Snapshot the data (clone where the filesystem can) | closed | reopen the old build |
-| 6. If `data_version` differs: the **new** build migrates a **copy** of the data (the rehearsal) | closed | reopen the old build; the real data was never touched |
-| 7. Exchange the two folders in one atomic rename | closed | reopen the old build |
-| 8. Trial launch: the new build migrates the real data, opens it and draws its window, then says it passed | open | put back the old folder and the snapshot, reopen the old build |
-| 9. Passed: keep the old folder until the next update | open | |
+1. While the app runs: check, download, verify (size, SHA-256; on macOS, that the new bundle satisfies
+   the installed one's designated requirement). The client shows "Update ready".
+2. The user restarts. Once the app has quit, exchange the two folders in one atomic rename and
+   keep the old one. If `data_version` differs, first copy the data.
+3. Open the new build. When it is up it says so. If it exits or stays silent instead, put the old
+   folder back, and the data if it was copied, and open the old build, which says the update didn't work.
 
-- A build that failed 6 or 8 is remembered and not offered again. The old build says plainly that
-  the update didn't work and that nothing was lost, once.
-- **Until the trial passes, the app does nothing that leaves the machine** (Flint sends no mail and
-  Markify changes no library). Step 8 may restore the snapshot, and a restored outbox must not
-  hold something already sent.
-- Each step is written to a journal before it happens. After a crash or power cut at any point, the
-  next launch, of either build, finishes or undoes the update.
-- Steps 4 to 9 run in a helper: a copy of the old build's program started with its own argument, so
-  there is no second program to ship, and it doesn't live in the folder being exchanged.
-- **Going back** by hand is offered only while `data_version` is the same in both builds. It swaps the
-  folders and keeps the data. Restoring a snapshot after the app has been used would lose work.
+A small helper does 2 and 3: a copy of the old build's program started with its own argument, since
+nothing in the folder being exchanged should be running.
+
+**Big data.** The copy is a clone where the filesystem has them (APFS on every Mac: instant at any size,
+no extra space until something changes). Elsewhere it is a real copy, skipped with a log line when
+there isn't room: the app's own migrations already run in one transaction (`kiln-sqlite`), so one
+that fails leaves the data as it was. The copy covers the rarer case, a migration that worked in
+a build that doesn't.
 
 ## What an app supplies
 
 - its id, build number, data version, installed folder and data paths (not caches);
-- a way to migrate and open a copy of its data at a given path, without the Keychain or network;
-- a call when its data is open and its window is drawn (the trial passed);
-- holding back outward work until then.
+- a call when it is up.
+
+## Worth keeping in mind
+
+Not rules, and not enforced by the updater. Weigh them for each app:
+
+- Data put back may hold an outbox whose mail has since been sent. Flint could wait until it is up
+  before sending.
+- Going back by hand to a build with an older data version means losing what was done since, or
+  not being able to open the data at all.
+- Offering a build again after it failed to start is annoying.
+- A power cut in the middle of 2 should leave something that opens.
