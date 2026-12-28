@@ -2,9 +2,15 @@
 
 use kiln_core::single::InstanceLock;
 use kiln_update::{launch, InstalledApp, RegistrySource, TimeLimits, UpdateState, Updater};
-use kiln_update_test_app::{data_bytes, open_notes, read_notes, Build, Event, Fault, TestFolders, TEST_FOLDER};
+use kiln_update_test_app::{data_bytes, layout, open_notes, read_notes, Build, Event, Fault, TestFolders, TEST_FOLDER};
 use std::io::Write;
 use std::time::Duration;
+
+#[cfg(target_os = "macos")]
+#[link(name = "AppKit", kind = "framework")]
+extern "C" {
+    fn NSApplicationLoad() -> bool;
+}
 
 fn main() {
     let folders = TestFolders(std::env::var_os(TEST_FOLDER).expect("run by the tests").into());
@@ -12,7 +18,7 @@ fn main() {
         let mut events = std::fs::OpenOptions::new().create(true).append(true).open(folders.events()).unwrap();
         events.write_all(format!("{}\n", serde_json::to_string(&event).unwrap()).as_bytes()).unwrap();
     };
-    let json = std::fs::read(folders.installed().join("build.json")).unwrap();
+    let json = std::fs::read(folders.installed().join(layout::BUILD)).unwrap();
     let build: Build = serde_json::from_slice(&json).unwrap();
     let registry = std::fs::read_to_string(folders.registry_address())
         .unwrap_or_else(|_| folders.registry().display().to_string());
@@ -36,6 +42,12 @@ fn main() {
         return;
     };
 
+    // Known to macOS as an app, so that opening it again finds this copy.
+    // SAFETY: called once, on the main thread
+    #[cfg(target_os = "macos")]
+    unsafe {
+        NSApplicationLoad()
+    };
     // As the real apps have: a second copy would fail here
     let _only = InstanceLock::acquire(&folders.0.join("notes.lock")).expect("the only copy running");
     tell(Event::Starting { build: build.build, data: data_bytes(&folders.data()) });

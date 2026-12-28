@@ -125,6 +125,16 @@ mod tests {
         assert!(a.exists());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_copies_a_file_of_any_size_as_a_clone() {
+        let dir = tempfile::tempdir().unwrap();
+        // Longer than the disk, so a real copy would be refused
+        fs::File::create(dir.path().join("big")).unwrap().set_len(1 << 42).unwrap();
+        copy_all(&dir.path().join("big"), &dir.path().join("clone")).unwrap();
+        assert_eq!(fs::metadata(dir.path().join("clone")).unwrap().len(), 1 << 42);
+    }
+
     #[test]
     fn a_copy_keeps_content_links_and_modes() {
         let dir = tempfile::tempdir().unwrap();

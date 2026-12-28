@@ -3,7 +3,7 @@
 
 use kiln_registry::testing::FolderServer;
 use kiln_registry::{this_target, NewRelease, RegistryFolder};
-use kiln_update_test_app::{open_notes, Build, Event, Fault, TestFolders, TEST_FOLDER};
+use kiln_update_test_app::{layout, open_notes, Build, Event, Fault, TestFolders, TEST_FOLDER};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -42,9 +42,36 @@ fn small_program() -> &'static Path {
 }
 
 fn write_app(folder: &Path, build: &Build) {
-    fs::create_dir_all(folder).unwrap();
-    fs::copy(small_program(), folder.join("notes")).unwrap();
-    fs::write(folder.join("build.json"), serde_json::to_vec(build).unwrap()).unwrap();
+    for file in [layout::PROGRAM, layout::BUILD] {
+        fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+    }
+    fs::copy(small_program(), folder.join(layout::PROGRAM)).unwrap();
+    fs::write(folder.join(layout::BUILD), serde_json::to_vec(build).unwrap()).unwrap();
+    if cfg!(target_os = "macos") {
+        fs::write(folder.join("Contents/Info.plist"), INFO_PLIST).unwrap();
+        sign(folder, "dev.kiln.UpdateTest");
+    }
+}
+
+/// `LSUIElement`: not in the Dock
+const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>notes</string>
+<key>CFBundleIdentifier</key><string>dev.kiln.UpdateTest</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>"#;
+
+/// Ad hoc, which needs no certificate, but with a requirement that every
+/// build with this identifier meets, as a certificate's would be
+fn sign(app: &Path, identifier: &str) {
+    let requirement = format!("=designated => identifier \"{identifier}\"");
+    let signed = Command::new("codesign")
+        .args(["--force", "--sign", "-", "--identifier", identifier, "--requirements", &requirement])
+        .arg(app)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
 }
 
 impl Test {
@@ -72,6 +99,10 @@ impl Test {
     fn publish(&self, new: &Build) {
         let folder = self.dir.path().join(format!("built/{}", new.build));
         write_app(&folder, new);
+        self.publish_folder(new, &folder);
+    }
+
+    fn publish_folder(&self, new: &Build, folder: &Path) {
         RegistryFolder::new(self.folders.registry())
             .publish(&NewRelease {
                 app: "notes".into(),
@@ -81,7 +112,7 @@ impl Test {
                 notes: vec!["Nicer".into()],
                 data_version: new.data_version,
                 oldest_data_version: 1,
-                folders: [(this_target(), folder)].into(),
+                folders: [(this_target(), folder.to_path_buf())].into(),
                 ..NewRelease::default()
             })
             .unwrap();
@@ -89,7 +120,7 @@ impl Test {
 
     /// Open the installed app, as a user would
     fn open(&self) {
-        let mut app = Command::new(self.folders.installed().join("notes"))
+        let mut app = Command::new(self.folders.installed().join(layout::PROGRAM))
             .env(TEST_FOLDER, &self.folders.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -123,7 +154,7 @@ impl Test {
     }
 
     fn updates(&self) -> PathBuf {
-        self.folders.installed().with_file_name(".notes-updates")
+        self.folders.installed().with_file_name(format!(".{}-updates", layout::FOLDER))
     }
 
     fn starting(&mut self) -> (u64, String) {
@@ -221,7 +252,7 @@ fn notes(notes: [&str; 2]) -> Vec<String> {
 }
 
 fn build_in(app: &Path) -> u64 {
-    let json = fs::read(app.join("build.json")).unwrap();
+    let json = fs::read(app.join(layout::BUILD)).unwrap();
     serde_json::from_slice::<Build>(&json).unwrap().build
 }
 
@@ -232,7 +263,7 @@ fn a_good_update_without_a_data_change() {
     assert_eq!(test.starting(), (2, data));
     assert_eq!(test.is_up(), (2, notes(OLD_NOTES), "nothing".into()));
     assert_eq!(test.check(), "nothing");
-    assert_eq!(build_in(&test.updates().join("previous/notes")), 1, "the old build is kept");
+    assert_eq!(build_in(&test.updates().join("previous").join(layout::FOLDER)), 1, "the old build is kept");
     assert!(!test.updates().join("next").exists());
     // The next one, over HTTP
     test.publish(&build(3, 1, Fault::None));
@@ -246,7 +277,7 @@ fn a_good_update_without_a_data_change() {
     test.next_event();
     test.quit();
     assert_eq!(test.up().0, 3);
-    assert_eq!(build_in(&test.updates().join("previous/notes")), 2);
+    assert_eq!(build_in(&test.updates().join("previous").join(layout::FOLDER)), 2);
 }
 
 #[test]
@@ -354,6 +385,31 @@ fn bad_downloads() {
     assert_eq!(test.up().0, 2);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_release_signed_by_someone_else_or_altered() {
+    let mut test = Test::with_release(&build(2, 1, Fault::None));
+    let app = test.dir.path().join("built/2");
+    let publish_again = |test: &Test| {
+        fs::remove_dir_all(test.folders.registry()).unwrap();
+        test.publish_folder(&build(2, 1, Fault::None), &app);
+    };
+    fs::write(app.join(layout::BUILD), "altered").unwrap();
+    publish_again(&test);
+    let result = test.check();
+    assert!(result.contains("a sealed resource is missing or invalid"), "{result}");
+    sign(&app, "dev.kiln.SomeoneElse");
+    publish_again(&test);
+    let result = test.check();
+    assert!(result.contains("failed to satisfy specified code requirement"), "{result}");
+    fs::remove_dir_all(app.join("Contents/_CodeSignature")).unwrap();
+    assert!(Command::new("codesign").arg("--remove-signature").arg(&app).status().unwrap().success());
+    publish_again(&test);
+    let result = test.check();
+    assert!(result.contains("not signed at all"), "{result}");
+    assert!(!test.updates().join("next").exists() && !test.updates().join("incoming").exists());
+}
+
 #[test]
 fn a_registry_that_is_down_or_makes_no_sense() {
     let test = Test::new();
@@ -426,10 +482,10 @@ fn an_install_folder_that_cannot_be_written() {
     assert!(result.contains("Permission denied"), "{result}");
     // Writable while it downloads, but not when it is installed
     assert_eq!(test.check(), "ready 2 Nicer");
-    set_mode(&programs.join("notes"), 0o555);
+    set_mode(&programs.join(layout::FOLDER), 0o555);
     let data = test.restart();
     let reason = test.old_build_is_back(&data, 2);
-    set_mode(&programs.join("notes"), 0o755);
+    set_mode(&programs.join(layout::FOLDER), 0o755);
     assert!(reason.contains("could not be replaced"), "{reason}");
     // The build isn't at fault, so it is offered again
     test.tell("failure was shown");
@@ -443,6 +499,7 @@ fn add_big_data(test: &Test) {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "there is always room: APFS clones data of any size")]
 fn no_room_for_the_copy() {
     // The update goes on
     let mut test = Test::with_release(&build(2, 2, Fault::None));
@@ -474,9 +531,9 @@ fn a_helper_killed_before_the_new_build_is_up() {
     assert_eq!(test.installed_build(), 2);
     // (This build would hang again; it gets better, so that it opens)
     let better = serde_json::to_vec(&build(2, 2, Fault::None)).unwrap();
-    fs::write(test.folders.installed().join("build.json"), better).unwrap();
+    fs::write(test.folders.installed().join(layout::BUILD), better).unwrap();
     test.open();
     assert_eq!(test.up(), (2, notes(NEW_NOTES), "nothing".into()));
-    assert_eq!(build_in(&test.updates().join("previous/notes")), 1, "the old build is kept");
+    assert_eq!(build_in(&test.updates().join("previous").join(layout::FOLDER)), 1, "the old build is kept");
     assert!(!test.updates().join("data-copy").exists());
 }

@@ -1,6 +1,6 @@
 //! What the test app and its tests both know. The app keeps notes in SQLite.
 //! Its folder holds the program and `build.json`, so one program serves as
-//! every build. It does what the tests write in `commands` and tells what
+//! every build; on macOS it is a bundle. It does what the tests write in `commands` and tells what
 //! happened in `events`.
 
 use kiln_sqlite::rusqlite::{self, Connection};
@@ -10,6 +10,20 @@ use std::path::{Path, PathBuf};
 
 /// The folder everything of one test is in
 pub const TEST_FOLDER: &str = "KILN_UPDATE_TEST_FOLDER";
+
+/// The app's folder, and where things are in it
+#[cfg(not(target_os = "macos"))]
+pub mod layout {
+    pub const FOLDER: &str = "notes";
+    pub const PROGRAM: &str = "notes";
+    pub const BUILD: &str = "build.json";
+}
+#[cfg(target_os = "macos")]
+pub mod layout {
+    pub const FOLDER: &str = "Notes.app";
+    pub const PROGRAM: &str = "Contents/MacOS/notes";
+    pub const BUILD: &str = "Contents/Resources/build.json";
+}
 
 /// `build.json`: which build this is, and what is wrong with it
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -70,7 +84,7 @@ pub struct TestFolders(pub PathBuf);
 
 impl TestFolders {
     pub fn installed(&self) -> PathBuf {
-        self.0.join("programs/notes")
+        self.0.join("programs").join(layout::FOLDER)
     }
 
     pub fn data(&self) -> PathBuf {

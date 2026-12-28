@@ -119,6 +119,8 @@ mod tests {
         assert!(fs::symlink_metadata(at("linked")).unwrap().is_symlink());
     }
 
+    /// (On a Mac there is always room: this very file is cloned)
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn no_room_is_told_and_leaves_nothing() {
         let dir = tempfile::tempdir().unwrap();
