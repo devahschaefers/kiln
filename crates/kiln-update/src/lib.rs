@@ -126,6 +126,14 @@ fn finish_putting_data_back(updates: &UpdatesFolder) {
     }
 }
 
+/// The path without links, of which the end may not exist yet
+fn where_it_leads(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => where_it_leads(parent).join(name),
+        _ => path.to_path_buf(),
+    })
+}
+
 /// This program's path within the installed folder, or why this app can't be
 /// updated
 fn program_to_update(app: &InstalledApp) -> Result<PathBuf, String> {
@@ -135,7 +143,7 @@ fn program_to_update(app: &InstalledApp) -> Result<PathBuf, String> {
         .map_err(|_| format!("{} is not the installed app in {}", program.display(), app.folder.display()))?;
     let updates = UpdatesFolder::beside(&app.folder).0;
     for path in &app.data_paths {
-        let real_path = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let real_path = where_it_leads(path);
         let apart = |other: &Path| !real_path.starts_with(other) && !other.starts_with(&real_path);
         // Else the exchange would take the data along, or the copy would copy itself
         if !path.is_absolute() || !apart(&app.folder) || !apart(&updates) {

@@ -30,7 +30,9 @@ impl DataCopy {
         remove_all(&folder)?;
         fs::create_dir_all(&folder)?;
         let mut data = DataCopy { folder, paths: Vec::new() };
-        for path in data_paths.iter().flat_map(|path| with_sqlite_files(path)) {
+        // Where a link leads: the link itself stays, and SQLite's files are beside the database
+        let originals = data_paths.iter().map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()));
+        for path in originals.flat_map(|path| with_sqlite_files(&path)) {
             if let Err(err) = data.add(&path) {
                 let _ = remove_all(&data.folder);
                 return Err(err);
@@ -39,16 +41,14 @@ impl DataCopy {
         Ok(data)
     }
 
-    fn add(&mut self, path: &Path) -> io::Result<()> {
-        // Where a link leads: the link itself stays
-        let original = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    fn add(&mut self, original: &Path) -> io::Result<()> {
         let copy = self.folder.join(self.paths.len().to_string());
-        let copy = match copy_all(&original, &copy) {
+        let copy = match copy_all(original, &copy) {
             Ok(()) => Some(copy),
             Err(err) if err.kind() == io::ErrorKind::NotFound && !original.exists() => None,
             Err(err) => return Err(err),
         };
-        self.paths.push(CopiedPath { original, copy });
+        self.paths.push(CopiedPath { original: original.to_path_buf(), copy });
         Ok(())
     }
 
@@ -57,10 +57,10 @@ impl DataCopy {
     pub fn put_back(self) -> Result<(), String> {
         // Before anything is deleted for it
         let missing = self.paths.iter().filter_map(|path| path.copy.as_ref()).find(|copy| !is_there(copy));
-        if let Some(copy) = missing {
-            return Err(format!("the data could not be put back: its copy {} is gone", copy.display()));
-        }
-        let begun = self.write_being_put_back();
+        let begun = match missing {
+            Some(copy) => Err(io::Error::other(format!("{} is gone", copy.display()))),
+            None => self.write_being_put_back(),
+        };
         self.finish(begun)
     }
 
@@ -192,14 +192,35 @@ mod tests {
     }
 
     #[test]
-    fn data_stays_when_its_copy_is_gone() {
+    fn a_linked_database_has_its_own_wal_back() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("data");
-        fs::write(&path, b"data").unwrap();
-        let copy = DataCopy::make(std::slice::from_ref(&path), dir.path().join("copy")).unwrap();
-        fs::remove_dir_all(dir.path().join("copy")).unwrap();
-        assert!(copy.put_back().is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"data");
+        let at = |name: &str| dir.path().join(name);
+        fs::create_dir(at("real")).unwrap();
+        fs::write(at("real/y.db"), b"db").unwrap();
+        std::os::unix::fs::symlink("real/y.db", at("x.db")).unwrap();
+        let copy = DataCopy::make(&[at("x.db")], at("copy")).unwrap();
+        fs::write(at("real/y.db"), b"changed").unwrap();
+        fs::write(at("real/y.db-wal"), b"new").unwrap();
+        copy.put_back().unwrap();
+        assert_eq!(fs::read(at("x.db")).unwrap(), b"db");
+        assert!(!at("real/y.db-wal").exists());
+    }
+
+    /// The data stays, and so does what is left of the copy
+    #[test]
+    fn a_copy_that_is_not_whole_is_not_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::write(at("a"), b"a").unwrap();
+        fs::write(at("b"), b"b").unwrap();
+        let copy = DataCopy::make(&[at("a"), at("b")], at("copy")).unwrap();
+        // `b`, after `a` and the three places for SQLite's files
+        fs::remove_file(at("copy/4")).unwrap();
+        let reason = copy.put_back().unwrap_err();
+        assert_eq!((fs::read(at("a")).unwrap(), fs::read(at("b")).unwrap()), (b"a".into(), b"b".into()));
+        let kept = reason.rsplit(' ').next().unwrap();
+        assert_ne!(Path::new(kept), at("copy"), "{reason}");
+        assert_eq!(fs::read(Path::new(kept).join("0")).unwrap(), b"a");
     }
 
     /// (On a Mac there is always room: this very file is cloned)
