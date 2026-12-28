@@ -95,9 +95,10 @@ impl TestFolders {
         self.0.join("registry")
     }
 
-    /// The registry's address, when it isn't [`registry`](Self::registry)
-    pub fn registry_address(&self) -> PathBuf {
-        self.0.join("registry-address")
+    /// Which registry the app asks: its address, and its public key on the
+    /// next line
+    pub fn registry_to_ask(&self) -> PathBuf {
+        self.0.join("registry-to-ask")
     }
 
     pub fn commands(&self) -> PathBuf {

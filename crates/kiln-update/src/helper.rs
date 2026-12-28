@@ -1,15 +1,16 @@
 //! The helper: moves the app to a new build once it has quit, and back if the
-//! new build doesn't come up. It is a copy of the old build's program, started
-//! by the old build, that outlives it.
+//! new build doesn't come up. It is a copy of the old build's program (on macOS,
+//! of its whole bundle), started by the old build, that outlives it.
 
 use crate::data_copy::DataCopy;
-use crate::disk::{exchange, remove_all};
+use crate::disk::{copy_all, exchange, remove_all};
 use crate::updates_folder::{FailedUpdate, UpdatesFolder};
 use kiln_core::single::InstanceLock;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -43,10 +44,21 @@ pub(crate) struct Move {
 pub(crate) fn start(to_do: &Move) -> io::Result<Child> {
     let updates = UpdatesFolder::beside(&to_do.installed);
     // One of its own: nothing in the folder being exchanged should be running
-    let program = updates.helper().join(to_do.program.file_name().unwrap_or_default());
     remove_all(&updates.helper())?;
     fs::create_dir_all(updates.helper())?;
-    fs::copy(to_do.installed.join(&to_do.program), &program)?;
+    let program = if cfg!(target_os = "macos") {
+        // With its bundle: macOS ends a program that a certificate signed as
+        // part of one when it isn't there. A clone, so it takes no space.
+        let bundle = updates.helper().join(to_do.installed.file_name().unwrap_or_default());
+        copy_all(&to_do.installed, &bundle)?;
+        // Else it could not be removed when the installed one can't be written
+        fs::set_permissions(&bundle, fs::Permissions::from_mode(0o755))?;
+        bundle.join(&to_do.program)
+    } else {
+        let program = updates.helper().join(to_do.program.file_name().unwrap_or_default());
+        fs::copy(to_do.installed.join(&to_do.program), &program)?;
+        program
+    };
     let mut helper = Command::new(program)
         .arg(ARGUMENT)
         .arg(serde_json::to_string(to_do)?)

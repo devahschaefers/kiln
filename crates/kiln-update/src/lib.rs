@@ -2,7 +2,7 @@
 //! steps, and what to weigh for each app, are in `docs/updates.md`.
 //!
 //! ```no_run
-//! use kiln_update::{launch, InstalledApp, RegistrySource, TimeLimits, UpdateState};
+//! use kiln_update::{launch, InstalledApp, TimeLimits, UpdateState, KILN_REGISTRY};
 //!
 //! // Before anything else: before the instance lock, the data and the window
 //! let Some(updater) = launch(InstalledApp {
@@ -11,7 +11,7 @@
 //!     data_version: 7,
 //!     folder: "/Applications/Notes.app".into(),
 //!     data_paths: vec!["/Users/me/Library/Application Support/notes".into()],
-//!     registry: RegistrySource::parse("https://example.org/apps"),
+//!     registry: KILN_REGISTRY,
 //!     time_limits: TimeLimits::default(),
 //! }) else {
 //!     return;
@@ -29,11 +29,12 @@
 mod data_copy;
 mod disk;
 mod helper;
-mod signature;
+#[cfg(target_os = "macos")]
+mod signing;
 mod updater;
 mod updates_folder;
 
-pub use kiln_registry::{RegistrySource, Release};
+pub use kiln_registry::{Registry, Release, KILN_REGISTRY};
 pub use updater::{CheckError, UpdateState, Updater};
 pub use updates_folder::FailedUpdate;
 
@@ -55,7 +56,7 @@ pub struct InstalledApp {
     /// Files and folders to put back if a new build doesn't come up: all the
     /// app's data, no caches. A SQLite file brings its `-wal` along.
     pub data_paths: Vec<PathBuf>,
-    pub registry: RegistrySource,
+    pub registry: Registry,
     pub time_limits: TimeLimits,
 }
 
@@ -68,12 +69,15 @@ pub struct TimeLimits {
     pub start: Duration,
     /// The same when it first has data to bring up to date. Default 10 minutes.
     pub start_with_data_change: Duration,
+    /// For macOS to sign a new build, when it may first ask the user whether
+    /// this app can use the key. Default 2 minutes.
+    pub sign: Duration,
 }
 
 impl Default for TimeLimits {
     fn default() -> TimeLimits {
         let minute = Duration::from_secs(60);
-        TimeLimits { quit: minute, start: minute, start_with_data_change: 10 * minute }
+        TimeLimits { quit: minute, start: minute, start_with_data_change: 10 * minute, sign: 2 * minute }
     }
 }
 

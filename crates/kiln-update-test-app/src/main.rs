@@ -1,7 +1,8 @@
 //! The test app: see the library beside it.
 
+use kiln_core::build_info::BuildInfo;
 use kiln_core::single::InstanceLock;
-use kiln_update::{launch, InstalledApp, RegistrySource, TimeLimits, UpdateState, Updater};
+use kiln_update::{launch, InstalledApp, Registry, TimeLimits, UpdateState, Updater};
 use kiln_update_test_app::{data_bytes, layout, open_notes, read_notes, Build, Event, Fault, TestFolders, TEST_FOLDER};
 use std::io::Write;
 use std::time::Duration;
@@ -13,6 +14,9 @@ extern "C" {
 }
 
 fn main() {
+    if build_info().is_some_and(|info| info.print_if_asked()) {
+        return;
+    }
     let folders = TestFolders(std::env::var_os(TEST_FOLDER).expect("run by the tests").into());
     let tell = |event: Event| {
         let mut events = std::fs::OpenOptions::new().create(true).append(true).open(folders.events()).unwrap();
@@ -20,19 +24,20 @@ fn main() {
     };
     let json = std::fs::read(folders.installed().join(layout::BUILD)).unwrap();
     let build: Build = serde_json::from_slice(&json).unwrap();
-    let registry = std::fs::read_to_string(folders.registry_address())
-        .unwrap_or_else(|_| folders.registry().display().to_string());
+    let registry = std::fs::read_to_string(folders.registry_to_ask()).unwrap();
+    let (address, public_key) = registry.trim().split_once('\n').expect("two lines");
     let Some(updater) = launch(InstalledApp {
         id: "notes".into(),
         build: build.build,
         data_version: build.data_version,
         folder: folders.installed(),
         data_paths: vec![folders.data()],
-        registry: RegistrySource::parse(&registry),
+        registry: Registry::new(address, public_key),
         time_limits: TimeLimits {
             quit: Duration::from_secs(2),
             start: Duration::from_secs(3),
             start_with_data_change: Duration::from_secs(3),
+            sign: Duration::from_secs(20),
         },
     }) else {
         // Of no note when this was the helper, which has an argument
@@ -101,6 +106,20 @@ fn main() {
     }
 }
 
+/// From the `build.json` in the folder this program is in, wherever that is
+fn build_info() -> Option<BuildInfo> {
+    let program = std::env::current_exe().ok()?;
+    let folder = program.ancestors().find(|folder| folder.join(layout::PROGRAM) == program)?;
+    let build: Build = serde_json::from_slice(&std::fs::read(folder.join(layout::BUILD)).ok()?).ok()?;
+    Some(BuildInfo {
+        app: "notes",
+        build: Some(build.build),
+        version: "0.1.0",
+        data_version: build.data_version,
+        oldest_data_version: 1,
+    })
+}
+
 fn check(updater: &Updater) -> String {
     updater.check().map_or_else(|err| format!("error: {err}"), |state| in_words(&state))
 }
@@ -110,6 +129,7 @@ fn in_words(state: &UpdateState) -> String {
         UpdateState::Nothing => "nothing".into(),
         UpdateState::Downloading { release, .. } => format!("downloading {}", release.build),
         UpdateState::Ready(release) => format!("ready {} {}", release.build, release.notes.join(", ")),
+        UpdateState::CannotSign(failure) => format!("cannot sign {} {}", failure.build, failure.reason),
         UpdateState::LastUpdateFailed(failure) => format!("failed {} {}", failure.build, failure.reason),
     }
 }

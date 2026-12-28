@@ -14,5 +14,10 @@ sha2 = "0.10"
 # Exchanging two folders, cloning files and free space, which std has no calls for
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# macOS names a signing identity by its certificate's SHA-1 (the version the apps lock)
+sha1 = "0.10"
+
 [dev-dependencies]
+kiln-registry = { path = "../kiln-registry", features = ["testing"] }
 tempfile = "3"

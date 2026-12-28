@@ -2,8 +2,8 @@
 //! After every failure the old build has to run, on the data it left.
 
 use kiln_core::single::{InstanceLock, LockError};
-use kiln_registry::testing::FolderServer;
-use kiln_registry::{this_target, NewRelease, RegistryFolder};
+use kiln_registry::testing::{FolderServer, TestRegistry};
+use kiln_registry::{this_target, PackedBuild, Registry, APPS_FILE};
 use kiln_update_test_app::{layout, open_notes, Build, Event, Fault, TestFolders, TEST_FOLDER};
 use std::fs;
 use std::io::Write;
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 /// Build 1 of the app, installed and with two notes
 struct Test {
     folders: TestFolders,
+    registry: TestRegistry,
     /// Events already looked at
     seen: usize,
     dir: tempfile::TempDir,
@@ -85,7 +86,15 @@ impl Test {
         let notes = open_notes(&folders.data(), &old).unwrap();
         notes.execute_batch("INSERT INTO note(text) VALUES ('milk'), ('bread')").unwrap();
         fs::write(folders.data().join("settings"), b"dark").unwrap();
-        Test { folders, seen: 0, dir }
+        let test = Test { registry: TestRegistry::new(folders.registry()), folders, seen: 0, dir };
+        test.ask(&test.registry.registry());
+        test
+    }
+
+    /// Have the app ask this registry, from when it is opened next
+    fn ask(&self, registry: &Registry) {
+        let lines = format!("{}\n{}\n", registry.address, registry.public_key);
+        fs::write(self.folders.registry_to_ask(), lines).unwrap();
     }
 
     /// With this release published, and build 1 up
@@ -104,19 +113,7 @@ impl Test {
     }
 
     fn publish_folder(&self, new: &Build, folder: &Path) {
-        RegistryFolder::new(self.folders.registry())
-            .publish(&NewRelease {
-                app: "notes".into(),
-                app_name: Some("Notes".into()),
-                build: new.build,
-                version: format!("0.{}", new.build),
-                notes: vec!["Nicer".into()],
-                data_version: new.data_version,
-                oldest_data_version: 1,
-                folders: [(this_target(), folder.to_path_buf())].into(),
-                ..NewRelease::default()
-            })
-            .unwrap();
+        self.registry.publish("Notes", &packed_build(new), &["Nicer"], folder);
     }
 
     /// Open the installed app, as a user would
@@ -255,6 +252,17 @@ impl Drop for Test {
     }
 }
 
+fn packed_build(new: &Build) -> PackedBuild {
+    PackedBuild {
+        app: "notes".into(),
+        build: new.build,
+        version: format!("0.{}", new.build),
+        data_version: new.data_version,
+        oldest_data_version: 1,
+        target: this_target(),
+    }
+}
+
 fn notes(notes: [&str; 2]) -> Vec<String> {
     notes.map(String::from).to_vec()
 }
@@ -276,7 +284,7 @@ fn a_good_update_without_a_data_change() {
     // The next one, over HTTP
     test.publish(&build(3, 1, Fault::None));
     let server = FolderServer::start(test.folders.registry());
-    fs::write(test.folders.registry_address(), &server.url).unwrap();
+    test.ask(&test.registry.at(&server.url));
     test.quit();
     test.open();
     assert_eq!(test.up().0, 2);
@@ -360,9 +368,7 @@ fn a_new_build_that_crashes_without_a_data_change() {
 #[test]
 fn bad_downloads() {
     let mut test = Test::with_release(&build(2, 1, Fault::None));
-    let release_file = test.folders.registry().join("notes/releases/2.json");
-    let release = fs::read_to_string(&release_file).unwrap();
-    let packed_file = test.folders.registry().join(format!("notes/files/2/{}.tar.zst", this_target()));
+    let packed_file = test.folders.registry().join(packed_build(&build(2, 1, Fault::None)).file_name());
     let packed = fs::read(&packed_file).unwrap();
 
     let mut corrupt = packed.clone();
@@ -375,27 +381,22 @@ fn bad_downloads() {
         let result = test.check();
         assert!(result.starts_with("error: bad download") && result.contains(reason), "{result}");
     }
-    // The release has another hash
-    fs::write(&packed_file, &packed).unwrap();
-    let sha256 = serde_json::from_str::<serde_json::Value>(&release).unwrap()["files"][this_target()]["sha256"].clone();
-    fs::write(&release_file, release.replace(sha256.as_str().unwrap(), &"0".repeat(64))).unwrap();
-    assert!(test.check().contains("SHA-256"));
     fs::remove_file(&packed_file).unwrap();
     assert!(test.check().contains("not in the registry"));
 
     assert!(!test.updates().join("next").exists() && !test.updates().join("incoming").exists());
+    assert!(!test.updates().join("download.tar.zst").exists());
     test.tell("restart");
     assert_eq!(test.next_event(), Event::Restarting { result: "no update is ready".into() });
     // And a good one after all
     fs::write(&packed_file, &packed).unwrap();
-    fs::write(&release_file, &release).unwrap();
     test.restart();
     assert_eq!(test.up().0, 2);
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-fn a_release_signed_by_someone_else_or_altered() {
+fn a_release_that_is_not_whole_or_not_signed() {
     let mut test = Test::with_release(&build(2, 1, Fault::None));
     let app = test.dir.path().join("built/2");
     let publish_again = |test: &Test| {
@@ -406,10 +407,6 @@ fn a_release_signed_by_someone_else_or_altered() {
     publish_again(&test);
     let result = test.check();
     assert!(result.contains("a sealed resource is missing or invalid"), "{result}");
-    sign(&app, "dev.kiln.SomeoneElse");
-    publish_again(&test);
-    let result = test.check();
-    assert!(result.contains("failed to satisfy specified code requirement"), "{result}");
     fs::remove_dir_all(app.join("Contents/_CodeSignature")).unwrap();
     assert!(Command::new("codesign").arg("--remove-signature").arg(&app).status().unwrap().success());
     publish_again(&test);
@@ -418,22 +415,60 @@ fn a_release_signed_by_someone_else_or_altered() {
     assert!(!test.updates().join("next").exists() && !test.updates().join("incoming").exists());
 }
 
+/// As on the owner's Mac: the installed app has their certificate's signature,
+/// a release has none
+#[cfg(target_os = "macos")]
 #[test]
-fn a_registry_that_is_down_or_makes_no_sense() {
+fn a_release_is_signed_as_the_installed_app_is() {
+    let list = Command::new("security").args(["find-identity", "-v", "-p", "codesigning"]).output().unwrap();
+    let list = String::from_utf8(list.stdout).unwrap();
+    let Some(identity) = list.lines().find(|line| line.contains('"')).and_then(|line| line.split(' ').nth(3)) else {
+        eprintln!("skipped: this Mac has no identity to sign code with");
+        return;
+    };
+    // The certificate's name stays out of what a failure prints
+    let is_signed_with_certificate = |app: &Path| {
+        let about = Command::new("codesign").args(["--display", "--verbose=2"]).arg(app).output().unwrap();
+        String::from_utf8_lossy(&about.stderr).contains("\nAuthority=")
+    };
+    let mut test = Test::new();
+    let signed =
+        Command::new("codesign").args(["--force", "--sign", identity]).arg(test.folders.installed()).output().unwrap();
+    assert!(signed.status.success());
+    // Not as the other tests have it, with a requirement every build meets
+    let app = test.dir.path().join("built/2");
+    let new = build(2, 2, Fault::None);
+    write_app(&app, &new);
+    assert!(Command::new("codesign").args(["--force", "--sign", "-"]).arg(&app).output().unwrap().status.success());
+    test.publish_folder(&new, &app);
+    test.open();
+    test.up();
+    let programs = test.folders.0.join("programs");
+    assert!(is_signed_with_certificate(&programs.join(layout::FOLDER)) && !is_signed_with_certificate(&app));
+    test.restart();
+    assert_eq!(test.up(), (2, notes(NEW_NOTES), "nothing".into()));
+    assert!(is_signed_with_certificate(&programs.join(layout::FOLDER)));
+    let installed = programs.join(layout::FOLDER);
+    let whole = Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(installed).status();
+    assert!(whole.unwrap().success());
+}
+
+#[test]
+fn a_registry_that_is_down_altered_or_makes_no_sense() {
     let test = Test::new();
     test.publish(&build(2, 1, Fault::None));
     let server = FolderServer::start(test.folders.registry());
-    fs::write(test.folders.registry_address(), &server.url).unwrap();
+    test.ask(&test.registry.at(&server.url));
     let mut test = test;
     test.open();
     test.up();
-    let latest = test.folders.registry().join("notes/latest.json");
-    let good = fs::read(&latest).unwrap();
-    fs::write(&latest, b"<html>Sign in to the Wi-Fi</html>").unwrap();
+    let apps_file = test.folders.registry().join(APPS_FILE);
+    let good = fs::read_to_string(&apps_file).unwrap();
+    fs::write(&apps_file, "<html>Sign in to the Wi-Fi</html>").unwrap();
     assert!(test.check().contains("makes no sense"));
-    fs::write(&latest, br#"{"format": 2, "builds": {}}"#).unwrap();
-    assert_eq!(test.check(), "nothing");
-    fs::write(&latest, &good).unwrap();
+    fs::write(&apps_file, good.replace("Nicer", "Nastier")).unwrap();
+    assert!(test.check().contains("not signed with the registry's key"));
+    fs::write(&apps_file, &good).unwrap();
     // What is ready stays so while the registry is down
     assert_eq!(test.check(), "ready 2 Nicer");
     drop(server);
@@ -445,10 +480,18 @@ fn a_registry_that_is_down_or_makes_no_sense() {
 }
 
 #[test]
-fn a_release_withdrawn_while_it_is_ready() {
+fn an_older_release_is_offered_again_while_a_newer_one_is_ready() {
     let mut test = Test::with_release(&build(2, 1, Fault::None));
-    assert_eq!(test.check(), "ready 2 Nicer");
-    RegistryFolder::new(test.folders.registry()).withdraw("notes", 2).unwrap();
+    let older = fs::read(test.folders.registry().join(APPS_FILE)).unwrap();
+    test.publish(&build(3, 1, Fault::None));
+    assert_eq!(test.check(), "ready 3 Nicer");
+    fs::write(test.folders.registry().join(APPS_FILE), &older).unwrap();
+    test.restart();
+    assert_eq!(test.up().0, 2);
+    // And nobody is moved back
+    test.publish(&build(4, 1, Fault::None));
+    assert_eq!(test.check(), "ready 4 Nicer");
+    fs::write(test.folders.registry().join(APPS_FILE), &older).unwrap();
     assert_eq!(test.check(), "nothing");
     assert!(!test.updates().join("next").exists());
     test.tell("restart");

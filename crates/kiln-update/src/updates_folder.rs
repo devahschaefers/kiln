@@ -34,8 +34,16 @@ impl UpdatesFolder {
         self.0.join("incoming")
     }
 
+    /// The packed app. It stays only while it can't be signed, so as not to be
+    /// downloaded again.
     pub fn download(&self) -> PathBuf {
         self.0.join("download.tar.zst")
+    }
+
+    /// For what signing an app writes
+    #[cfg(target_os = "macos")]
+    pub fn signing_scratch(&self) -> PathBuf {
+        self.0.join("signing-scratch")
     }
 
     pub fn helper(&self) -> PathBuf {
