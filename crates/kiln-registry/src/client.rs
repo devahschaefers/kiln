@@ -1,7 +1,7 @@
 //! Asking a registry what it has.
 
 use crate::release::{stays_inside, APPS_FILE};
-use crate::signed::verify;
+use crate::signed::{verify, PublicKey};
 use crate::{App, PackedFile, Registry, RegistryError, Release};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -50,6 +50,8 @@ impl RegistryClient {
 
     /// Every app (`None`: a newer format than this can read)
     pub fn apps(&self) -> Result<Option<Vec<App>>, RegistryError> {
+        // First: without a key there is no use in asking
+        let public_key = PublicKey::parse(&self.registry.public_key)?;
         let json = match self.locate(APPS_FILE)? {
             Location::File(path) => std::fs::read(&path).map_err(|err| missing_or_io(APPS_FILE, err))?,
             Location::Web(url) => {
@@ -58,7 +60,7 @@ impl RegistryClient {
                 response.body
             }
         };
-        verify(&json, &self.registry.public_key)
+        verify(&json, &public_key)
     }
 
     /// The release to move to: newer than the installed build, packed for its

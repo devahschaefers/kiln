@@ -6,8 +6,10 @@ One codebase for three GPUI desktop apps and the crates they share:
 - **Markify** (`apps/markify`): a Spotify client.
 - **Folio** (`apps/folio`): a fast PDF viewer.
 - **Shared crates** (`crates/`): app basics, theme and UI primitives, networking, SQLite, an outbox
-  queue, a registry of releases with an updater (`docs/updates.md`) and a dev harness. They hold no
-  app's look; each app installs its own theme.
+  queue, a signed registry of releases with an updater and a dev harness. They hold no app's look;
+  each app installs its own theme.
+
+Every change on `main` that touches Folio or Flint is released on GitHub (`docs/updates.md`).
 
 Each app is its own Cargo workspace with its own `Cargo.lock` and depends on the shared crates by
 path. Kiln is where all three apps are developed. Flint and Markify started in their own GitHub

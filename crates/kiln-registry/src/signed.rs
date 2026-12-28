@@ -68,20 +68,27 @@ pub(crate) fn sign(apps: Vec<App>, key: &PrivateKey) -> Vec<u8> {
     file
 }
 
+/// A [`Registry`](crate::Registry)'s public key
+pub(crate) struct PublicKey(UnparsedPublicKey<Vec<u8>>);
+
+impl PublicKey {
+    pub fn parse(text: &str) -> Result<PublicKey, RegistryError> {
+        let key = BASE64_STANDARD.decode(text).ok().filter(|key| key.len() == ED25519_PUBLIC_KEY_LEN);
+        let key = key.ok_or_else(|| RegistryError::BadKey(format!("{text:?} is not a registry's public key")))?;
+        Ok(PublicKey(UnparsedPublicKey::new(&ED25519, key)))
+    }
+}
+
 /// The apps in an `apps.json` that `public_key` verifies (`None`: a newer
 /// `format` than this crate can read)
-pub(crate) fn verify(json: &[u8], public_key: &str) -> Result<Option<Vec<App>>, RegistryError> {
-    let public_key = BASE64_STANDARD
-        .decode(public_key)
-        .ok()
-        .filter(|key| key.len() == ED25519_PUBLIC_KEY_LEN)
-        .ok_or_else(|| RegistryError::BadKey(format!("{public_key:?} is not a registry's public key")))?;
+pub(crate) fn verify(json: &[u8], public_key: &PublicKey) -> Result<Option<Vec<App>>, RegistryError> {
     let malformed =
         |err: serde_json::Error| RegistryError::Malformed { file: APPS_FILE.into(), reason: err.to_string() };
     let file: SignedFile = serde_json::from_slice(json).map_err(malformed)?;
     let content = file.signed.get();
     let signature = BASE64_STANDARD.decode(&file.signature).unwrap_or_default();
-    UnparsedPublicKey::new(&ED25519, public_key)
+    public_key
+        .0
         .verify(content.as_bytes(), &signature)
         .map_err(|_| RegistryError::NotSignedByRegistry { file: APPS_FILE.into() })?;
 
@@ -111,6 +118,10 @@ mod tests {
         PrivateKey::parse(&PrivateKey::generate().unwrap()).unwrap()
     }
 
+    fn public(key: &PrivateKey) -> PublicKey {
+        PublicKey::parse(&key.public_key()).unwrap()
+    }
+
     #[test]
     fn the_design_docs_example_reads() {
         let content = r#"{ "format": 1, "apps": [ { "id": "folio", "name": "Folio", "release": {
@@ -119,12 +130,12 @@ mod tests {
             "data_version": 6, "oldest_data_version": 0,
             "files": { "macos-aarch64": { "url": "https://example.org/folio.tar.zst", "sha256": "ab", "size": 1 } } } } ] }"#;
         let key = new_key();
-        let apps = verify(signed(content, &key).as_bytes(), &key.public_key()).unwrap().unwrap();
+        let apps = verify(signed(content, &key).as_bytes(), &public(&key)).unwrap().unwrap();
         let release = &apps[0].release;
         assert_eq!((release.build, release.data_version), (1160, 6));
         assert!(release.reads_data(0) && release.reads_data(6) && !release.reads_data(7));
         // And what is written comes back
-        assert_eq!(verify(&sign(apps.clone(), &key), &key.public_key()).unwrap().unwrap(), apps);
+        assert_eq!(verify(&sign(apps.clone(), &key), &public(&key)).unwrap().unwrap(), apps);
     }
 
     #[test]
@@ -132,32 +143,32 @@ mod tests {
         let key = new_key();
         let content = r#"{"format":1,"apps":[]}"#;
         let good = signed(content, &key);
-        assert!(verify(good.as_bytes(), &key.public_key()).unwrap().unwrap().is_empty());
-        let not_signed = |json: &str, public_key: &str| {
+        assert!(verify(good.as_bytes(), &public(&key)).unwrap().unwrap().is_empty());
+        let not_signed = |json: &str, public_key: &PublicKey| {
             let err = verify(json.as_bytes(), public_key).unwrap_err();
             assert!(matches!(err, RegistryError::NotSignedByRegistry { .. }), "{json}: {err}");
         };
-        not_signed(&good, &new_key().public_key());
+        not_signed(&good, &public(&new_key()));
         // One space more, or a newer format: refused before it is looked at
-        not_signed(&good.replace(r#""apps":["#, r#""apps": ["#), &key.public_key());
-        not_signed(&good.replace(r#""format":1"#, r#""format":2"#), &key.public_key());
-        not_signed(&format!(r#"{{"signature":"","signed":{content}}}"#), &key.public_key());
-        not_signed(&format!(r#"{{"signature":"not Base64","signed":{content}}}"#), &key.public_key());
+        not_signed(&good.replace(r#""apps":["#, r#""apps": ["#), &public(&key));
+        not_signed(&good.replace(r#""format":1"#, r#""format":2"#), &public(&key));
+        not_signed(&format!(r#"{{"signature":"","signed":{content}}}"#), &public(&key));
+        not_signed(&format!(r#"{{"signature":"not Base64","signed":{content}}}"#), &public(&key));
         // A second signed part after the good one
         let twice = good.replace(r#""apps":[]}}"#, r#""apps":[]},"signed":{"format":1,"apps":[]}}"#);
-        assert!(matches!(verify(twice.as_bytes(), &key.public_key()), Err(RegistryError::Malformed { .. })));
+        assert!(matches!(verify(twice.as_bytes(), &public(&key)), Err(RegistryError::Malformed { .. })));
     }
 
     #[test]
     fn a_newer_format_is_none_and_garbage_an_error() {
         let key = new_key();
         let newer = signed(r#"{"format": 2, "apps": {"now": "an object"}}"#, &key);
-        assert!(verify(newer.as_bytes(), &key.public_key()).unwrap().is_none());
+        assert!(verify(newer.as_bytes(), &public(&key)).unwrap().is_none());
         for garbage in ["", "<html>", "{}", "[]", r#"{"format":1,"apps":[]}"#] {
-            let err = verify(garbage.as_bytes(), &key.public_key()).unwrap_err();
+            let err = verify(garbage.as_bytes(), &public(&key)).unwrap_err();
             assert!(matches!(err, RegistryError::Malformed { .. }), "{garbage}: {err}");
         }
-        let err = verify(signed(r#"{"format":1,"apps":7}"#, &key).as_bytes(), &key.public_key()).unwrap_err();
+        let err = verify(signed(r#"{"format":1,"apps":7}"#, &key).as_bytes(), &public(&key)).unwrap_err();
         assert!(matches!(err, RegistryError::Malformed { .. }), "{err}");
     }
 
@@ -169,7 +180,7 @@ mod tests {
         // A line break after it, as files end with, is fine
         PrivateKey::parse(&format!("{key}\n")).unwrap();
         for not_a_key in ["PLACEHOLDER", "", &BASE64_STANDARD.encode([0; 31])] {
-            assert!(matches!(verify(b"{}", not_a_key), Err(RegistryError::BadKey(_))), "{not_a_key}");
+            assert!(matches!(PublicKey::parse(not_a_key), Err(RegistryError::BadKey(_))), "{not_a_key}");
         }
     }
 }

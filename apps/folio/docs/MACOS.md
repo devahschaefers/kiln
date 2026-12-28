@@ -85,6 +85,7 @@ OpenAI's request id for each step, which is what OpenAI support would ask for.
 script/app              # builds, bundles, signs and installs Folio.app, then opens it
 script/app --no-open
 script/app --to ~/Desktop
+script/app --bundle-only   # installs nothing; prints where the bundle is
 ```
 
 The bundle holds the binary in `Contents/MacOS` and pdfium in `Contents/Frameworks`, where Folio

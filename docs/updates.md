@@ -1,61 +1,99 @@
-# Updates: the registry and how an app moves to a new build
+# Updates: how a change becomes a release, and how an app moves to it
 
-Three parts, each usable without the next:
+Every change on `main` is a release of the apps it touches. GitHub builds them; whoever has an app
+installed is offered its newest build, and their own Mac signs it.
 
-1. **The registry**: which apps exist and which releases each has. Plain JSON files over HTTP.
-2. **The updater** (`crates/kiln-update`): asks the registry, downloads, and moves an installed app to
-   a new build, or leaves it exactly as it was.
-3. **Clients**: an "Update ready" pill in each app, a command line, later maybe a window listing
-   every app. Clients hold no update logic.
+1. **The registry** (`crates/kiln-registry`): one signed file that says which apps there are and the
+   release each has now.
+2. **Releases** (`.github/workflows/release.yml`): build what changed and publish it on GitHub.
+3. **The updater** (`crates/kiln-update`): asks the registry, downloads, signs, and moves an installed
+   app to a new build, or leaves it exactly as it was.
+4. **Clients**: an "Update ready" pill in each app, a command line, later maybe a window listing
+   every app. Clients hold no update logic. None are there yet.
 
-Nothing here knows about Flint, Folio or Markify. An app from another repo joins by publishing a
-release, and gets updates by calling the updater.
+The registry and the updater know nothing about Flint, Folio or GitHub.
 
 ## The registry
 
-`crates/kiln-registry` has the types, the client and the publishing side. A registry is a folder,
-served by anything that serves files:
+A registry is an address with an `apps.json` under it: a folder, or anything that serves files over
+HTTP. Kiln's is `https://github.com/devahschaefers/kiln/releases/latest/download`, which GitHub leads
+to the files of the release marked as latest. That is no API call, so there is no rate limit.
 
-    apps.json                          every app: id, name
-    <app>/latest.json                  the release to offer, and withdrawn build numbers
-    <app>/releases/<build>.json        one release; never changed once written
-    <app>/files/<build>/<target>.tar.zst
+    { "signature": "…",
+      "signed": { "format": 1, "apps": [
+        { "id": "folio", "name": "Folio", "release": {
+            "build": 1160, "version": "0.1.0", "commit": "34dfeed…",
+            "published_at": "2026-12-28T04:00:00Z",
+            "notes": ["Folio: several PDFs open as tabs"],
+            "data_version": 6, "oldest_data_version": 0,
+            "files": { "macos-aarch64": { "url": "https://…/folio-1160-macos-aarch64.tar.zst",
+                                          "sha256": "…", "size": 1 } } } } ] } }
 
-A release:
-
-    { "format": 1, "app": "folio", "build": 1153, "version": "0.1.0", "commit": "34dfeed…",
-      "published_at": "2026-12-28T04:00:00Z",
-      "notes": ["Several PDFs open as tabs"],
-      "data_version": 7, "oldest_data_version": 1,
-      "files": { "macos-aarch64": { "path": "files/1153/macos-aarch64.tar.zst", "sha256": "…", "size": 1 } } }
-
-- `build` alone orders releases. `version` is for people.
+- `build` alone orders releases: it is the number of commits up to the one it was built from.
+  `version` is for people.
 - `data_version` is the shape of data this build writes; `oldest_data_version` the oldest it can
   bring up to date. A build isn't offered to data it can't read.
+- A `url` is a whole address, or a path beside `apps.json`: a local folder is a registry too.
+- Only the newest release is there. One that lacks a target, or can't read some old data, leaves
+  those users where they are.
 - Unknown fields are ignored; a `format` above what the client knows means "no update", not an error.
-- Publishing writes the files, then the release, then `latest.json` (atomic rename), so a reader
-  never sees a release whose files aren't there. Withdrawing a release only edits `latest.json`: the
-  highest build not withdrawn is offered instead, and nobody is moved back.
-- Copying a registry to a server has to keep that order: everything else first, `latest.json` last.
 - A packed app is what its folder holds, without the folder's name. Unpacking refuses anything that
   would land, or link, outside the folder.
-- Only the latest release is offered. One that lacks a target, or can't read some old data, leaves
-  those users where they are, even if an older release would have done.
 
-From a shell (`kiln-registry --help` has the rest):
+**The signature** (Ed25519) is over the bytes of the value of `signed`, just as they are in the file:
+reformatting it breaks it. The client looks at nothing in there before the signature is verified, and
+the file has the SHA-256 of every packed app, so one key vouches for all of it. The public key is in
+the apps, beside Kiln's address: `KILN_REGISTRY` in `crates/kiln-registry/src/registry.rs`.
 
-    kiln-registry publish --registry DIR --app folio --name Folio --build 1153 --version 0.1.0 \
-        --data-version 7 --oldest-data-version 1 --note "Several PDFs open as tabs" \
-        --folder macos-aarch64=Folio.app
-    kiln-registry withdraw --registry DIR --app folio --build 1153
-    kiln-registry newer --registry DIR-OR-URL --app folio --build 1152 --data-version 7
+    kiln-registry make-key-pair --private-key-file FILE
+
+prints the public key, for that constant. The one line in `FILE` is the secret
+`KILN_REGISTRY_PRIVATE_KEY` of the GitHub environment `release`; keep a copy somewhere safe.
+Publishing fails when the two don't belong together.
+
+**When the key is lost**, make a new pair and replace both. The next run then can't trust the old
+`apps.json` and builds every app anew. Apps that are installed have the old public key and refuse
+what the new one signs, so each has to be installed by hand once more. The same goes for a key that
+someone else got hold of.
+
+## Releases
+
+`released-apps.json` lists the apps that are released, and what they are built for. Markify isn't in
+it. The steps are in `script/release`, which runs on any Mac too:
+
+1. **changed**: the apps whose files differ from the commit of their own release. An app's files are
+   `apps/<id>` and the `shared_paths` in the list, without `*.md` and `docs/`. Pushes that got no run
+   of their own are covered this way, and so is an app that failed to build: it is tried again by
+   the next run. The run is red either way.
+2. **build**, for each app and target: `script/app --bundle-only`, signed ad hoc. The build's number,
+   version and data versions come from the program itself (`folio --build-info`).
+3. **publish**: a draft release `build-<N>` with the packed apps and the new `apps.json`, then made
+   the latest one, so nobody sees half a release. An app that wasn't built keeps its entry, whose
+   file is in an older release: **don't delete old releases** that are still referred to. What's new
+   is the subjects of the commits that touched the app.
+
+One run at a time; of those that wait GitHub keeps the newest. A run can be started again at any
+time: a published release is never changed, a second one for the same commit is `build-<N>-2`.
+
+**Going back a build:** on GitHub, edit an older release and set it as the latest. Its `apps.json` is
+then what apps see, for every app in it. Those already on the newer build stay there. This holds
+until the next push to `main`, which releases what is on `main`, so fix or revert the change there.
+
+**Adding an app:** a line in `released-apps.json`; its `script/app --bundle-only`, which passes
+`KILN_BUILD` to the compiler and prints where the bundle is; and `--build-info`
+(`kiln_core::build_info`) first thing in its `main`.
+
+**Adding a target:** a line in the list with its GitHub runner, and how to build for it in
+`script/release`. An app is released once all its targets are built.
+
+A release made by hand must not be marked as latest: it has no `apps.json`.
 
 ## Moving to a new build
 
 An installed app is one folder (`Folio.app`, `~/.local/lib/folio`), swapped whole.
 
-1. While the app runs: check, download, verify (size, SHA-256; on macOS, that the new bundle satisfies
-   the installed one's designated requirement). The client shows "Update ready".
+1. While the app runs: check, download, verify (size, SHA-256), and on macOS sign. The client shows
+   "Update ready".
 2. The user restarts. Once the app has quit, exchange the two folders in one atomic rename and
    keep the old one. If `data_version` differs, first copy the data.
 3. Open the new build. When it is up it says so. If it exits or stays silent instead, put the old
@@ -64,8 +102,9 @@ An installed app is one folder (`Folio.app`, `~/.local/lib/folio`), swapped whol
    a background process starts stays behind the other windows.
 
 A small helper does 2 and 3: a copy of the old build's program started with its own argument, since
-nothing in the folder being exchanged should be running. The program has to start without the rest of
-its folder (libraries it links to; ones it loads later are fine).
+nothing in the folder being exchanged should be running. On macOS it is a copy of the whole bundle,
+as macOS ends a signed program that isn't in its bundle. Elsewhere it is the program alone, which has
+to start without the rest of its folder (libraries it links to; ones it loads later are fine).
 
 What the updater keeps is beside the installed folder, in `.<its name>-updates`: the app that is ready,
 the one before this, the copy of the data while an update runs, a record and a log.
@@ -74,18 +113,40 @@ It waits 1 minute for the app to quit, else nothing happens and the update stays
 for the new build to be up, or 10 when `data_version` differs. An app opened by hand meanwhile exits
 at once: the helper opens it when it is done. A build that didn't come up isn't offered again.
 
-A Mac app has to be signed with a certificate (`script/macos-sign`, not ad hoc): the designated
-requirement of an ad-hoc signature is that very build, so no other one satisfies it.
-
 **Big data.** The copy is a clone where the filesystem has them (APFS on every Mac: instant at any size,
 no extra space until something changes). Elsewhere it is a real copy, skipped with a log line when
 there isn't room: the app's own migrations already run in one transaction (`kiln-sqlite`), so one
 that fails leaves the data as it was. The copy covers the rarer case, a migration that worked in
 a build that doesn't.
 
+## Signing on the user's Mac
+
+To macOS an app is whoever signed it: what the user allowed it (its Keychain items, its folders)
+holds for a new build only if that satisfies the installed app's designated requirement. GitHub has no
+certificate, so its builds are signed ad hoc and satisfy nobody's. The updater therefore:
+
+1. checks that the download's own signature is intact;
+2. leaves a build that already satisfies the requirement as it is;
+3. else signs it with the certificate the installed app has, or after a renewal with any other that
+   gives an app satisfying the requirement. Identifiers, entitlements and flags stay;
+4. only takes the result if it satisfies the requirement.
+
+An installed app that is itself signed ad hoc takes an ad-hoc build as it is.
+
+When this Mac can't sign (no certificate, `codesign` fails, or a question about the key goes
+unanswered for 2 minutes), the installed app stays, the log says why, and the state is `CannotSign`,
+for clients to show. Each check tries again with the download it has. Only certificates that
+`security find-identity -v -p codesigning` lists count, so not the self-signed one
+`script/local-code-signing` makes.
+
+**With a paid Developer ID later:** sign and notarize in `script/release build` on GitHub. People who
+installed such a build get the next ones untouched (2). A Mac whose installed app has another
+certificate keeps signing builds with that one, until a Developer ID build is installed there by hand.
+
 ## What an app supplies
 
-- its id, build number, data version, installed folder and data paths (not caches);
+- its id, build number, data version, installed folder and data paths (not caches), and
+  `KILN_REGISTRY`;
 - a call first thing in `main`, before its instance lock and its data, as the program may be running
   as the helper;
 - a call when it is up.

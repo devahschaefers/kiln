@@ -288,6 +288,9 @@ fn nothing_is_published_with_the_placeholder_or_without_a_key() {
     fs::rename(test.path("moved-key"), test.path("key")).unwrap();
     test.public_key = "PLACEHOLDER".into();
     assert!(test.publish().unwrap_err().contains("belongs to \"PLACEHOLDER\""));
+    // Before anything is built, though there is no registry yet either
+    let changed = test.run_on_registry(&["changed-apps", "--repository", &test.text("repository")]);
+    assert!(changed.unwrap_err().contains("\"PLACEHOLDER\" is not a registry's public key"));
     assert!(!test.path("registry").exists());
     let without_key = test.run(&["publish", "--packed", "a", "--into", "b"]).unwrap_err();
     assert!(without_key.contains("there is no KILN_REGISTRY_PRIVATE_KEY"), "{without_key}");
