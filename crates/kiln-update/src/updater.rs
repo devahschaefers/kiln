@@ -111,7 +111,8 @@ struct Progress {
 enum Prepared {
     /// It is in `incoming`
     Installable,
-    /// Why not
+    /// Why not. Only a Mac app needs to be signed.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     CannotSign(String),
 }
 
