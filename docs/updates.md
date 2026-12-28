@@ -34,7 +34,21 @@ A release:
   bring up to date. A build isn't offered to data it can't read.
 - Unknown fields are ignored; a `format` above what the client knows means "no update", not an error.
 - Publishing writes the files, then the release, then `latest.json` (atomic rename), so a reader
-  never sees a release whose files aren't there. Withdrawing a release only edits `latest.json`.
+  never sees a release whose files aren't there. Withdrawing a release only edits `latest.json`: the
+  highest build not withdrawn is offered instead, and nobody is moved back.
+- Copying a registry to a server has to keep that order: everything else first, `latest.json` last.
+- A packed app is what its folder holds, without the folder's name. Unpacking refuses anything that
+  would land, or link, outside the folder.
+- Only the latest release is offered. One that lacks a target, or can't read some old data, leaves
+  those users where they are, even if an older release would have done.
+
+From a shell (`kiln-registry --help` has the rest):
+
+    kiln-registry publish --registry DIR --app folio --name Folio --build 1153 --version 0.1.0 \
+        --data-version 7 --oldest-data-version 1 --note "Several PDFs open as tabs" \
+        --folder macos-aarch64=Folio.app
+    kiln-registry withdraw --registry DIR --app folio --build 1153
+    kiln-registry newer --registry DIR-OR-URL --app folio --build 1152 --data-version 7
 
 ## Moving to a new build
 
@@ -48,7 +62,18 @@ An installed app is one folder (`Folio.app`, `~/.local/lib/folio`), swapped whol
    folder back, and the data if it was copied, and open the old build, which says the update didn't work.
 
 A small helper does 2 and 3: a copy of the old build's program started with its own argument, since
-nothing in the folder being exchanged should be running.
+nothing in the folder being exchanged should be running. The program has to start without the rest of
+its folder (libraries it links to; ones it loads later are fine).
+
+What the updater keeps is beside the installed folder, in `.<its name>-updates`: the app that is ready,
+the one before this, the copy of the data while an update runs, a record and a log.
+
+It waits 1 minute for the app to quit, else nothing happens and the update stays ready; 1 minute
+for the new build to be up, or 10 when `data_version` differs. An app opened by hand meanwhile exits
+at once: the helper opens it when it is done. A build that didn't come up isn't offered again.
+
+A Mac app has to be signed with a certificate (`script/macos-sign`, not ad hoc): the designated
+requirement of an ad-hoc signature is that very build, so no other one satisfies it.
 
 **Big data.** The copy is a clone where the filesystem has them (APFS on every Mac: instant at any size,
 no extra space until something changes). Elsewhere it is a real copy, skipped with a log line when
@@ -59,6 +84,8 @@ a build that doesn't.
 ## What an app supplies
 
 - its id, build number, data version, installed folder and data paths (not caches);
+- a call first thing in `main`, before its instance lock and its data, as the program may be running
+  as the helper;
 - a call when it is up.
 
 ## Worth keeping in mind
