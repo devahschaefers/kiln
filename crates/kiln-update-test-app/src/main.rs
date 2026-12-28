@@ -71,6 +71,11 @@ fn main() {
         Fault::HangsAtStart => loop {
             std::thread::sleep(Duration::from_secs(1));
         },
+        Fault::CannotSayItIsUp => {
+            // A folder where that file goes
+            let updates = folders.installed().with_file_name(format!(".{}-updates", layout::FOLDER));
+            std::fs::create_dir_all(updates.join("build-that-is-up/in-the-way")).unwrap();
+        }
         Fault::None | Fault::MigrationFails => {}
     }
     updater.is_up();

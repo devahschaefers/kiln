@@ -354,12 +354,9 @@ fn data_that_was_being_put_back_is_there_again() {
 /// The helper hears nothing, so it puts the old build back: with its data
 #[test]
 fn a_new_build_that_cannot_say_it_is_up() {
-    let mut test = Test::with_release(&build(2, 2, Fault::None));
+    let mut test = Test::with_release(&build(2, 2, Fault::CannotSayItIsUp));
     let data = test.restart();
-    // A folder where the file goes, once the helper has cleared the place
-    let in_the_way = test.updates().join("build-that-is-up");
     assert_eq!(test.starting().0, 2);
-    fs::create_dir_all(in_the_way.join("x")).unwrap();
     assert!(matches!(test.next_event(), Event::Up { build: 2, .. }));
     let reason = test.old_build_is_back(&data, 2);
     assert!(reason.contains("not up after"), "{reason}");

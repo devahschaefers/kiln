@@ -43,6 +43,8 @@ pub enum Fault {
     CrashesAtStart,
     /// It hangs once its data is up to date
     HangsAtStart,
+    /// It comes up, but can't write the file that says so
+    CannotSayItIsUp,
 }
 
 /// One line of `events`
