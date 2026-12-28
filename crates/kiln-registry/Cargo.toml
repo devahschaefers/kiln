@@ -1,0 +1,26 @@
+[package]
+name = "kiln-registry"
+description = "Kiln's registry of apps and their releases, with no GPUI: asking it for a newer release, publishing into it, and packing and unpacking an app's folder"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+kiln-core = { path = "../kiln-core" }
+# A registry over HTTP
+kiln-net = { path = "../kiln-net" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The version the apps lock
+sha2 = "0.10"
+# Releases are .tar.zst. No default features: tar's are extended attributes, zstd's are old formats.
+tar = { version = "0.4", default-features = false }
+zstd = { version = "0.13", default-features = false }
+
+[features]
+# kiln_registry::testing::FolderServer: a folder over HTTP on this machine
+testing = []
+
+[dev-dependencies]
+kiln-registry = { path = ".", features = ["testing"] }
+tempfile = "3"
