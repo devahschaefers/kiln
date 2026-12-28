@@ -131,10 +131,10 @@ struct Failure {
 /// When this fails, the old build is installed, with its data
 fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), Failure> {
     let machines_failure = |reason: String| Failure { reason, is_the_builds: false };
-    let next = updates.next().join(to_do.installed.file_name().unwrap_or_default());
+    let standby = updates.standby().join(to_do.installed.file_name().unwrap_or_default());
     let data = if to_do.changes_data { copy_data(to_do, updates).map_err(machines_failure)? } else { None };
     let _ = remove_all(&updates.build_that_is_up());
-    if let Err(err) = exchange(&to_do.installed, &next) {
+    if let Err(err) = exchange(&to_do.installed, &standby) {
         discard(data);
         return Err(machines_failure(format!("the app's folder could not be replaced: {err}")));
     }
@@ -147,11 +147,11 @@ fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), Failur
     if let Some(Err(err)) = data.map(DataCopy::put_back) {
         reason = format!("{reason}; {err}");
     }
-    match exchange(&to_do.installed, &next) {
+    match exchange(&to_do.installed, &standby) {
         Ok(()) => {
-            let _ = remove_all(&updates.next());
+            let _ = remove_all(&updates.standby());
         }
-        // `next` stays: the old build is in it
+        // `standby` stays: the old build is in it
         Err(err) => reason = format!("{reason}; the old build could not be put back: {err}"),
     }
     Err(Failure { reason, is_the_builds: true })

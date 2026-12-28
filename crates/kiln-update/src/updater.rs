@@ -150,10 +150,14 @@ impl Updater {
         let Shared { app, updates, helper_waits, .. } = &*self.0;
         if helper_waits.swap(false, Ordering::SeqCst) {
             let build = app.build.to_string();
-            if let Err(err) = kiln_core::fs::write_atomic(&updates.build_that_is_up(), build.as_bytes()) {
-                updates.log(&format!("cannot say that build {build} is up: {err}"));
+            match kiln_core::fs::write_atomic(&updates.build_that_is_up(), build.as_bytes()) {
+                Ok(()) => self.tidy(),
+                Err(err) => {
+                    // The helper will put the old build and its data back, so both have to stay
+                    helper_waits.store(true, Ordering::SeqCst);
+                    updates.log(&format!("cannot say that build {build} is up: {err}"));
+                }
             }
-            self.tidy();
         }
     }
 
@@ -215,7 +219,7 @@ impl Updater {
                 let _ = remove_all(&self.0.updates.download());
                 if no_longer_offered && !progress.helper_is_waiting() {
                     progress.record.ready = None;
-                    let _ = remove_all(&self.0.updates.next());
+                    let _ = remove_all(&self.0.updates.standby());
                 }
             }),
             _ => {}
@@ -346,8 +350,8 @@ impl Updater {
         }
         progress.record.ready = None;
         updates.write_record(&progress.record);
-        remove_all(&updates.next())?;
-        fs::rename(updates.incoming(), updates.next())?;
+        remove_all(&updates.standby())?;
+        fs::rename(updates.incoming(), updates.standby())?;
         progress.record.ready = Some(release);
         Ok(())
     }
@@ -361,19 +365,19 @@ impl Updater {
         let _ = remove_all(&updates.data_copy());
         let ready = lock(&self.0.progress).record.ready.as_ref().map(|release| release.build);
         match ready {
-            // This build came from `next`, and the one it replaced is there now
+            // This build came from `standby`, and the one it replaced is there now
             Some(build) if build == app.build => {
                 let kept =
-                    remove_all(&updates.previous()).and_then(|()| fs::rename(updates.next(), updates.previous()));
+                    remove_all(&updates.previous()).and_then(|()| fs::rename(updates.standby(), updates.previous()));
                 if let Err(err) = kept {
                     updates.log(&format!("the build before {build} was not kept: {err}"));
                 }
             }
             // A newer one was installed by other means
             Some(build) if build < app.build => {
-                let _ = remove_all(&updates.next());
+                let _ = remove_all(&updates.standby());
             }
-            Some(_) if updates.next().exists() => return,
+            Some(_) if updates.standby().exists() => return,
             Some(_) => {}
             None => return,
         }
@@ -476,7 +480,7 @@ mod tests {
         let updates = updater.0.updates.clone();
         let log = fs::read_to_string(updates.0.join("log")).unwrap();
         assert!(log.contains("build 2 can't be signed: the key is locked"), "{log}");
-        assert!(!updates.next().exists() && !updates.incoming().exists());
+        assert!(!updates.standby().exists() && !updates.incoming().exists());
         assert_eq!(fs::read(installed.join("Contents/Resources/content")).unwrap(), b"old");
         // It could not be downloaded again, and needn't be
         fs::remove_file(&packed).unwrap();
@@ -488,8 +492,8 @@ mod tests {
         tools(&mut updater, "/usr/bin/codesign".into());
         assert!(matches!(updater.check().unwrap(), UpdateState::Ready(release) if release.build == 3));
         assert!(!updates.download().exists());
-        let next = updates.next().join("App.app");
-        let certificate = updater.0.signing_tools.certificate(&next, &updates.signing_scratch()).unwrap();
+        let ready = updates.standby().join("App.app");
+        let certificate = updater.0.signing_tools.certificate(&ready, &updates.signing_scratch()).unwrap();
         assert!(certificate == Some(identity), "signed as the installed app is");
     }
 }

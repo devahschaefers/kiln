@@ -38,9 +38,11 @@ pub use kiln_registry::{Registry, Release, KILN_REGISTRY};
 pub use updater::{CheckError, UpdateState, Updater};
 pub use updates_folder::FailedUpdate;
 
+use data_copy::DataCopy;
 use kiln_core::single::{InstanceLock, LockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use updates_folder::UpdatesFolder;
 
 /// What an app tells the updater about itself
 #[derive(Clone, Debug)]
@@ -84,7 +86,7 @@ impl Default for TimeLimits {
 /// Call this first thing in `main`. `None`: exit at once, without opening
 /// anything. This process was the helper that moves the app to a new build,
 /// or that helper is at work and will open the app itself.
-pub fn launch(app: InstalledApp) -> Option<Updater> {
+pub fn launch(mut app: InstalledApp) -> Option<Updater> {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|arg| arg == helper::ARGUMENT) {
         helper::run(&args.next().unwrap_or_default());
@@ -93,27 +95,48 @@ pub fn launch(app: InstalledApp) -> Option<Updater> {
     let opened_by_helper = std::env::var_os(helper::OPENED_BY_HELPER).is_some();
     // Not for the processes this one starts
     std::env::remove_var(helper::OPENED_BY_HELPER);
+    // Where a link leads: what the updater keeps is beside the folder itself
+    app.folder = app.folder.canonicalize().unwrap_or(app.folder);
     let program = program_to_update(&app);
     if program.is_ok() && !opened_by_helper {
-        let lock = InstanceLock::acquire(&updates_folder::UpdatesFolder::beside(&app.folder).helper_lock());
+        let updates = UpdatesFolder::beside(&app.folder);
+        let lock = InstanceLock::acquire(&updates.helper_lock());
         if matches!(lock, Err(LockError::Held)) {
             return None;
         }
+        // Held until this is done, and the app opens its data after it
+        finish_putting_data_back(&updates);
     }
     Some(Updater::new(app, program, opened_by_helper))
+}
+
+/// If the helper was cut short while it put the data back
+fn finish_putting_data_back(updates: &UpdatesFolder) {
+    match DataCopy::finish_putting_back(updates.data_copy()) {
+        Ok(false) => {}
+        Ok(true) => updates.log("finished putting the data back"),
+        Err(reason) => {
+            updates.log(&reason);
+            let mut record = updates.read_record();
+            if let Some(Release { build, version, .. }) = record.ready.clone() {
+                record.unshown_failure = Some(FailedUpdate { build, version, reason });
+                updates.write_record(&record);
+            }
+        }
+    }
 }
 
 /// This program's path within the installed folder, or why this app can't be
 /// updated
 fn program_to_update(app: &InstalledApp) -> Result<PathBuf, String> {
-    let folder = app.folder.canonicalize().map_err(|err| format!("{}: {err}", app.folder.display()))?;
     let program = std::env::current_exe().and_then(|program| program.canonicalize()).map_err(|err| err.to_string())?;
     let program = program
-        .strip_prefix(&folder)
-        .map_err(|_| format!("{} is not the installed app in {}", program.display(), folder.display()))?;
-    let updates = updates_folder::UpdatesFolder::beside(&app.folder).0;
+        .strip_prefix(&app.folder)
+        .map_err(|_| format!("{} is not the installed app in {}", program.display(), app.folder.display()))?;
+    let updates = UpdatesFolder::beside(&app.folder).0;
     for path in &app.data_paths {
-        let apart = |other: &Path| !path.starts_with(other) && !other.starts_with(path);
+        let real_path = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let apart = |other: &Path| !real_path.starts_with(other) && !other.starts_with(&real_path);
         // Else the exchange would take the data along, or the copy would copy itself
         if !path.is_absolute() || !apart(&app.folder) || !apart(&updates) {
             return Err(format!("the data in {} is not apart from the app", path.display()));

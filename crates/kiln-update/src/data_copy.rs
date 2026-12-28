@@ -1,9 +1,14 @@
 //! An app's data as it was before a new build changed it.
 
 use crate::disk::{copy_all, remove_all};
-use std::fs;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+
+/// In the copy's folder while the data is being put back: the [`CopiedPath`]s,
+/// so that it can be finished if it is cut short
+const BEING_PUT_BACK: &str = "being-put-back.json";
 
 /// A copy of an app's data, made while the app is closed
 pub(crate) struct DataCopy {
@@ -11,6 +16,7 @@ pub(crate) struct DataCopy {
     paths: Vec<CopiedPath>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct CopiedPath {
     original: PathBuf,
     /// `None`: there was nothing there, so putting it back deletes it
@@ -49,17 +55,51 @@ impl DataCopy {
     /// Replace the data with the copy. When it fails, what wasn't put back is
     /// kept in the folder the error names.
     pub fn put_back(self) -> Result<(), String> {
+        // Before anything is deleted for it
+        let missing = self.paths.iter().filter_map(|path| path.copy.as_ref()).find(|copy| !is_there(copy));
+        if let Some(copy) = missing {
+            return Err(format!("the data could not be put back: its copy {} is gone", copy.display()));
+        }
+        let begun = self.write_being_put_back();
+        self.finish(begun)
+    }
+
+    /// Finish putting the data back if a crash or a power cut stopped it: the
+    /// data may be half there. Whether there was anything to finish.
+    pub fn finish_putting_back(folder: PathBuf) -> Result<bool, String> {
+        let Ok(json) = fs::read(folder.join(BEING_PUT_BACK)) else { return Ok(false) };
+        let paths = serde_json::from_slice(&json).map_err(io::Error::from);
+        let (paths, readable) = paths.map_or_else(|err| (Vec::new(), Err(err)), |paths| (paths, Ok(())));
+        DataCopy { folder, paths }.finish(readable).map(|()| true)
+    }
+
+    fn write_being_put_back(&self) -> io::Result<()> {
+        let file = self.folder.join(BEING_PUT_BACK);
+        kiln_core::fs::write_atomic(&file, &serde_json::to_vec(&self.paths)?)?;
+        // On the disk before the data is touched
+        File::open(file)?.sync_all()?;
+        File::open(&self.folder)?.sync_all()
+    }
+
+    /// Put back what isn't yet, if all went well so far
+    fn finish(self, so_far: io::Result<()>) -> Result<(), String> {
         let put_back = |path: &CopiedPath| {
+            let Some(copy) = &path.copy else { return remove_all(&path.original) };
+            if !is_there(copy) {
+                // Moved into place already
+                return Ok(());
+            }
             remove_all(&path.original)?;
-            match &path.copy {
-                None => Ok(()),
-                Some(copy) => match fs::rename(copy, &path.original) {
-                    Err(err) if err.kind() == io::ErrorKind::CrossesDevices => copy_all(copy, &path.original),
-                    moved => moved,
-                },
+            match fs::rename(copy, &path.original) {
+                Err(err) if err.kind() == io::ErrorKind::CrossesDevices => copy_all(copy, &path.original),
+                moved => moved,
             }
         };
-        let Err(err) = self.paths.iter().try_for_each(put_back) else {
+        let put_back = so_far
+            .and_then(|()| self.paths.iter().try_for_each(put_back))
+            // First of all, or it would be put back once more over newer data
+            .and_then(|()| fs::remove_file(self.folder.join(BEING_PUT_BACK)));
+        let Err(err) = put_back else {
             let _ = remove_all(&self.folder);
             return Ok(());
         };
@@ -72,6 +112,10 @@ impl DataCopy {
     pub fn discard(self) {
         let _ = remove_all(&self.folder);
     }
+}
+
+fn is_there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
 }
 
 /// A file, and those SQLite keeps beside it when it is a database: without
@@ -117,6 +161,45 @@ mod tests {
             assert!(!at(gone).exists(), "{gone}");
         }
         assert!(fs::symlink_metadata(at("linked")).unwrap().is_symlink());
+    }
+
+    /// Cut short at each point: before anything, with a path deleted, and with
+    /// one moved into place
+    #[test]
+    fn putting_back_is_finished_after_a_power_cut() {
+        for done in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let at = |name: &str| dir.path().join(name);
+            fs::write(at("x.db"), b"db").unwrap();
+            fs::write(at("x.db-wal"), b"wal").unwrap();
+            let copy = DataCopy::make(&[at("x.db")], at("copy")).unwrap();
+            fs::write(at("x.db"), b"changed").unwrap();
+            fs::write(at("x.db-wal"), b"changed").unwrap();
+            fs::write(at("x.db-shm"), b"new").unwrap();
+            copy.write_being_put_back().unwrap();
+            if done > 0 {
+                fs::remove_file(at("x.db")).unwrap();
+            }
+            if done > 1 {
+                fs::rename(at("copy/0"), at("x.db")).unwrap();
+            }
+            assert_eq!(DataCopy::finish_putting_back(at("copy")), Ok(true));
+            let data = (fs::read(at("x.db")).unwrap(), fs::read(at("x.db-wal")).unwrap());
+            assert_eq!(data, (b"db".into(), b"wal".into()), "{done}");
+            assert!(!at("x.db-shm").exists() && !at("copy").exists());
+            assert_eq!(DataCopy::finish_putting_back(at("copy")), Ok(false));
+        }
+    }
+
+    #[test]
+    fn data_stays_when_its_copy_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data");
+        fs::write(&path, b"data").unwrap();
+        let copy = DataCopy::make(std::slice::from_ref(&path), dir.path().join("copy")).unwrap();
+        fs::remove_dir_all(dir.path().join("copy")).unwrap();
+        assert!(copy.put_back().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"data");
     }
 
     /// (On a Mac there is always room: this very file is cloned)

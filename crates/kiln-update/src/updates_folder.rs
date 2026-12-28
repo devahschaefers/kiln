@@ -19,9 +19,10 @@ impl UpdatesFolder {
         UpdatesFolder(installed.with_file_name(name))
     }
 
-    /// Holds the app that is ready; after the exchange, the one it replaced
-    pub fn next(&self) -> PathBuf {
-        self.0.join("next")
+    /// Holds the app to exchange with the installed one: the one that is ready;
+    /// after the exchange, the one it replaced, which may have to go back
+    pub fn standby(&self) -> PathBuf {
+        self.0.join("standby")
     }
 
     /// Holds the app the installed one replaced, until the next update
@@ -92,7 +93,7 @@ impl UpdatesFolder {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Record {
-    /// The release in `next`
+    /// The release in `standby`
     pub ready: Option<Release>,
     /// Builds that didn't come up, not to be offered again
     pub failed_builds: Vec<u64>,

@@ -280,7 +280,7 @@ fn a_good_update_without_a_data_change() {
     assert_eq!(test.is_up(), (2, notes(OLD_NOTES), "nothing".into()));
     assert_eq!(test.check(), "nothing");
     assert_eq!(build_in(&test.updates().join("previous").join(layout::FOLDER)), 1, "the old build is kept");
-    assert!(!test.updates().join("next").exists());
+    assert!(!test.updates().join("standby").exists());
     // The next one, over HTTP
     test.publish(&build(3, 1, Fault::None));
     let server = FolderServer::start(test.folders.registry());
@@ -316,6 +316,53 @@ fn an_update_stays_ready_until_the_app_is_restarted_into_it() {
     test.quit();
     test.open();
     assert_eq!(test.up(), (1, notes(OLD_NOTES), "ready 2 Nicer".into()));
+}
+
+#[test]
+fn an_installed_folder_that_is_a_link() {
+    let mut test = Test::new();
+    let real = test.folders.installed().with_file_name("real").join(layout::FOLDER);
+    fs::create_dir(real.parent().unwrap()).unwrap();
+    fs::rename(test.folders.installed(), &real).unwrap();
+    std::os::unix::fs::symlink(&real, test.folders.installed()).unwrap();
+    test.publish(&build(2, 1, Fault::None));
+    test.open();
+    assert_eq!(test.up().0, 1);
+    test.restart();
+    assert_eq!(test.up(), (2, notes(OLD_NOTES), "nothing".into()));
+    assert!(fs::symlink_metadata(test.folders.installed()).unwrap().is_symlink());
+    assert_eq!(build_in(&real), 2);
+}
+
+/// As the helper leaves it when the power goes while it puts the data back:
+/// the data deleted, its copy not yet in its place
+#[test]
+fn data_that_was_being_put_back_is_there_again() {
+    let mut test = Test::with_release(&build(2, 2, Fault::None));
+    let data = test.quit();
+    let copy = test.updates().join("data-copy");
+    fs::create_dir_all(&copy).unwrap();
+    fs::rename(test.folders.data(), copy.join("0")).unwrap();
+    let paths = serde_json::json!([{ "original": test.folders.data(), "copy": copy.join("0") }]);
+    fs::write(copy.join("being-put-back.json"), paths.to_string()).unwrap();
+    test.open();
+    assert_eq!(test.starting(), (1, data));
+    assert_eq!(test.is_up().1, notes(OLD_NOTES));
+    assert!(!copy.exists());
+}
+
+/// The helper hears nothing, so it puts the old build back: with its data
+#[test]
+fn a_new_build_that_cannot_say_it_is_up() {
+    let mut test = Test::with_release(&build(2, 2, Fault::None));
+    let data = test.restart();
+    // A folder where the file goes, once the helper has cleared the place
+    let in_the_way = test.updates().join("build-that-is-up");
+    assert_eq!(test.starting().0, 2);
+    fs::create_dir_all(in_the_way.join("x")).unwrap();
+    assert!(matches!(test.next_event(), Event::Up { build: 2, .. }));
+    let reason = test.old_build_is_back(&data, 2);
+    assert!(reason.contains("not up after"), "{reason}");
 }
 
 #[test]
@@ -384,7 +431,7 @@ fn bad_downloads() {
     fs::remove_file(&packed_file).unwrap();
     assert!(test.check().contains("not in the registry"));
 
-    assert!(!test.updates().join("next").exists() && !test.updates().join("incoming").exists());
+    assert!(!test.updates().join("standby").exists() && !test.updates().join("incoming").exists());
     assert!(!test.updates().join("download.tar.zst").exists());
     test.tell("restart");
     assert_eq!(test.next_event(), Event::Restarting { result: "no update is ready".into() });
@@ -412,7 +459,7 @@ fn a_release_that_is_not_whole_or_not_signed() {
     publish_again(&test);
     let result = test.check();
     assert!(result.contains("not signed at all"), "{result}");
-    assert!(!test.updates().join("next").exists() && !test.updates().join("incoming").exists());
+    assert!(!test.updates().join("standby").exists() && !test.updates().join("incoming").exists());
 }
 
 /// As on the owner's Mac: the installed app has their certificate's signature,
@@ -493,7 +540,7 @@ fn an_older_release_is_offered_again_while_a_newer_one_is_ready() {
     assert_eq!(test.check(), "ready 4 Nicer");
     fs::write(test.folders.registry().join(APPS_FILE), &older).unwrap();
     assert_eq!(test.check(), "nothing");
-    assert!(!test.updates().join("next").exists());
+    assert!(!test.updates().join("standby").exists());
     test.tell("restart");
     assert_eq!(test.next_event(), Event::Restarting { result: "no update is ready".into() });
 }
