@@ -84,6 +84,10 @@ pub(crate) fn run(to_do: &OsStr) {
     updates.log(&format!("moving to build {}", to_do.new_build));
     let Err(failure) = move_to_new_build(&to_do, &updates) else {
         updates.log(&format!("build {} is up", to_do.new_build));
+        // Before the lock goes: should this start a second copy, that one exits at once
+        if cfg!(target_os = "macos") {
+            open_like_a_user(&to_do, &[]);
+        }
         return;
     };
     updates.log(&format!("build {} was not installed: {}", to_do.new_build, failure.reason));
@@ -97,6 +101,10 @@ pub(crate) fn run(to_do: &OsStr) {
     updates.write_record(&record);
     // Else the app would take it that the helper is still at work, and quit
     drop(lock);
+    // `-n`: macOS may not have noticed yet that the new build has ended
+    if cfg!(target_os = "macos") && open_like_a_user(&to_do, &["-n"]) {
+        return;
+    }
     if let Err(err) = app_command(&to_do).spawn() {
         updates.log(&format!("cannot open the app: {err}"));
     }
@@ -195,6 +203,15 @@ fn app_command(to_do: &Move) -> Command {
     let mut command = Command::new(to_do.installed.join(&to_do.program));
     command.stdin(Stdio::null()).stdout(Stdio::null()).process_group(0);
     command
+}
+
+/// Have macOS open the app: whether it did. It brings the app to the front,
+/// the copy that is running if there is one; one that a background process
+/// like this starts by itself stays behind the other windows.
+fn open_like_a_user(to_do: &Move, options: &[&str]) -> bool {
+    let mut open = Command::new("/usr/bin/open");
+    open.args(options).arg(&to_do.installed).stdin(Stdio::null()).stdout(Stdio::null());
+    open.status().is_ok_and(|status| status.success())
 }
 
 /// Wait for this process's input to close, which it does when the app ends

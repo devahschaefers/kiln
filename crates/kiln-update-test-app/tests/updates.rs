@@ -1,6 +1,7 @@
 //! Updates end to end: the test app as real processes, in a temporary folder.
 //! After every failure the old build has to run, on the data it left.
 
+use kiln_core::single::{InstanceLock, LockError};
 use kiln_registry::testing::FolderServer;
 use kiln_registry::{this_target, NewRelease, RegistryFolder};
 use kiln_update_test_app::{layout, open_notes, Build, Event, Fault, TestFolders, TEST_FOLDER};
@@ -171,10 +172,17 @@ impl Test {
     }
 
     fn is_up(&mut self) -> (u64, Vec<String>, String) {
-        match self.next_event() {
+        let up = match self.next_event() {
             Event::Up { build, notes, update } => (build, notes, update),
             other => panic!("not up but {other:?}\n{}", self.log()),
+        };
+        // A helper that waited for this ends now; until then no other copy opens
+        let give_up = Instant::now() + Duration::from_secs(10);
+        while matches!(InstanceLock::acquire(&self.updates().join("helper.lock")), Err(LockError::Held)) {
+            assert!(Instant::now() < give_up, "the helper stays\n{}", self.log());
+            std::thread::sleep(Duration::from_millis(10));
         }
+        up
     }
 
     fn check(&mut self) -> String {

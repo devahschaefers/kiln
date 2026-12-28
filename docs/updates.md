@@ -60,6 +60,8 @@ An installed app is one folder (`Folio.app`, `~/.local/lib/folio`), swapped whol
    keep the old one. If `data_version` differs, first copy the data.
 3. Open the new build. When it is up it says so. If it exits or stays silent instead, put the old
    folder back, and the data if it was copied, and open the old build, which says the update didn't work.
+   On macOS the helper then opens the running app once more, as a click on its icon would, for an app
+   a background process starts stays behind the other windows.
 
 A small helper does 2 and 3: a copy of the old build's program started with its own argument, since
 nothing in the folder being exchanged should be running. The program has to start without the rest of
