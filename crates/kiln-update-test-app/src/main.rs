@@ -85,6 +85,7 @@ fn main() {
     let mut done = std::fs::read_to_string(folders.commands()).unwrap_or_default().lines().count();
     if let Some(updater) = &updater {
         updater.is_up();
+        assert!(!updater.is_on_trial());
     }
     tell(Event::Up {
         build: build.build,

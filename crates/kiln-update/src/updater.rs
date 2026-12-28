@@ -253,6 +253,13 @@ impl Updater {
         }
     }
 
+    /// Whether this build was just installed and hasn't said that it
+    /// [is up](Self::is_up). Ending now puts the one before it back, which is
+    /// what to do when it can't open its data.
+    pub fn is_on_trial(&self) -> bool {
+        self.0.helper_waits.load(Ordering::SeqCst)
+    }
+
     /// What to show now
     pub fn state(&self) -> UpdateState {
         let progress = lock(&self.0.progress);
