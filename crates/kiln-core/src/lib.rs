@@ -1,5 +1,6 @@
 //! Kiln's shared plumbing for Flint and Markify, with no GPUI dependency.
 //!
+//! - [`build_info`]: what a program says of its own build when asked.
 //! - [`color`]: colour maths on packed `0xRRGGBB` values.
 //! - [`selection`]: row selection in a list.
 //! - [`env`]: environment switches and settings.
@@ -14,6 +15,7 @@
 //! Nothing here holds an app's look or knows about an app: names, paths and
 //! messages come from the app.
 
+pub mod build_info;
 pub mod color;
 pub mod dirs;
 pub mod env;

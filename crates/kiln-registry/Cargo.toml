@@ -1,6 +1,6 @@
 [package]
 name = "kiln-registry"
-description = "Kiln's registry of apps and their releases, with no GPUI: asking it for a newer release, publishing into it, and packing and unpacking an app's folder"
+description = "Kiln's registry of apps and their newest releases, with no GPUI: asking it for a newer release, publishing into it, and packing and unpacking an app's folder"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -10,7 +10,11 @@ kiln-core = { path = "../kiln-core" }
 # A registry over HTTP
 kiln-net = { path = "../kiln-net" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# raw_value: the signature is over the signed part's very bytes
+serde_json = { version = "1", features = ["raw_value"] }
+# Ed25519; already in the tree through rustls, as base64 is through ureq
+ring = "0.17"
+base64 = "0.22"
 # The version the apps lock
 sha2 = "0.10"
 # Releases are .tar.zst. No default features: tar's are extended attributes, zstd's are old formats.
@@ -18,9 +22,13 @@ tar = { version = "0.4", default-features = false }
 zstd = { version = "0.13", default-features = false }
 
 [features]
-# kiln_registry::testing::FolderServer: a folder over HTTP on this machine
+# kiln_registry::testing: a registry with a key of its own, and a folder over HTTP on this machine
 testing = []
 
 [dev-dependencies]
 kiln-registry = { path = ".", features = ["testing"] }
 tempfile = "3"
+
+[[bin]]
+name = "kiln-registry"
+path = "src/program/main.rs"

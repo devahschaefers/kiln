@@ -1,0 +1,105 @@
+# Every change on main is a release of the apps it touches: docs/updates.md. The steps are in
+# script/release, and which apps are released is in released-apps.json.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One run at a time. Of those that wait GitHub keeps the newest, which has the changes of the others.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  changed:
+    name: Find the changed apps
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      builds: ${{ steps.changed.outputs.builds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Build numbers count commits
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changed
+        run: |
+          builds=$(script/release changed)
+          echo "$builds"
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.app }} for ${{ matrix.target }}
+    needs: changed
+    if: needs.changed.outputs.builds != '[]'
+    strategy:
+      # One app that fails doesn't stop the others: the next run tries it again
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changed.outputs.builds) }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      APP: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: rust
+        run: echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+      # The dependencies: the app itself is always compiled again, as its files are newer
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/${{ matrix.app }}/target
+          key: ${{ matrix.app }}-${{ matrix.target }}-${{ steps.rust.outputs.version }}-${{ hashFiles(format('apps/{0}/Cargo.lock', matrix.app)) }}
+          restore-keys: ${{ matrix.app }}-${{ matrix.target }}-${{ steps.rust.outputs.version }}-
+      - run: script/release build "$APP" packed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ matrix.app }}-${{ matrix.target }}
+          path: packed
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: [changed, build]
+    # Also when one of the builds failed, for the others
+    if: ${{ !cancelled() && needs.changed.result == 'success' && needs.changed.outputs.builds != '[]' }}
+    runs-on: ubuntu-latest
+    # Has the key, and is for main only
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packed-*
+          path: packed
+          merge-multiple: true
+      # Before the step with the key, so that no code of a dependency's build sees it
+      - run: cargo build --locked -p kiln-registry
+      - run: script/release publish packed
+        env:
+          KILN_REGISTRY_PROGRAM: target/debug/kiln-registry
+          KILN_REGISTRY_PRIVATE_KEY: ${{ secrets.KILN_REGISTRY_PRIVATE_KEY }}
+          GH_TOKEN: ${{ github.token }}

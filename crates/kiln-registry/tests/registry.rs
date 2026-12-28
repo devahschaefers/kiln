@@ -1,19 +1,18 @@
-//! A registry published into a folder, read from the folder and over HTTP,
-//! and through the program.
+//! A registry published into a folder, read from the folder and over HTTP.
 
-use kiln_registry::testing::FolderServer;
+use kiln_registry::testing::{FolderServer, TestRegistry};
 use kiln_registry::{
-    packed_folder, InstalledBuild, NewRelease, PackedFile, RegistryClient, RegistryError, RegistryFolder,
-    RegistrySource, Release,
+    packed_folder, publish, InstalledBuild, NewRelease, PackedBuild, PackedFile, Registry, RegistryClient,
+    RegistryError, Release, APPS_FILE,
 };
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
 
 const TARGET: &str = "linux-x86_64";
 
 struct Fixture {
     dir: tempfile::TempDir,
+    registry: TestRegistry,
 }
 
 impl Fixture {
@@ -21,37 +20,32 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("app")).unwrap();
         fs::write(dir.path().join("app/program"), b"a program").unwrap();
-        Fixture { dir }
-    }
-
-    fn registry(&self) -> PathBuf {
-        self.dir.path().join("registry")
-    }
-
-    /// Build `build`, writing data version 5 and reading 3 to 5
-    fn release(&self, build: u64) -> NewRelease {
-        NewRelease {
-            app: "notes".into(),
-            app_name: Some("Notes".into()),
-            build,
-            version: format!("0.{build}"),
-            data_version: 5,
-            oldest_data_version: 3,
-            folders: [(TARGET.to_string(), self.dir.path().join("app"))].into(),
-            ..NewRelease::default()
-        }
+        let registry = TestRegistry::new(dir.path().join("registry"));
+        Fixture { dir, registry }
     }
 
     fn publish(&self, build: u64) -> Release {
-        RegistryFolder::new(self.registry()).publish(&self.release(build)).unwrap()
+        self.registry.publish("Notes", &notes(build), &["Nicer"], &self.dir.path().join("app"))
     }
 
     fn client(&self) -> RegistryClient {
-        RegistryClient::new(RegistrySource::Folder(self.registry()))
+        RegistryClient::new(self.registry.registry())
     }
 
-    fn newer_than(&self, build: u64) -> Option<u64> {
-        newer(&self.client(), installed(build)).unwrap()
+    fn apps_file(&self) -> std::path::PathBuf {
+        self.registry.folder.join(APPS_FILE)
+    }
+}
+
+/// Build `build`, writing data version 5 and reading 3 to 5
+fn notes(build: u64) -> PackedBuild {
+    PackedBuild {
+        app: "notes".into(),
+        build,
+        version: format!("0.{build}"),
+        data_version: 5,
+        oldest_data_version: 3,
+        target: TARGET.into(),
     }
 }
 
@@ -67,27 +61,53 @@ fn newer(client: &RegistryClient, installed: InstalledBuild) -> Result<Option<u6
 fn what_is_published_is_offered_from_a_folder_and_over_http() {
     let fixture = Fixture::new();
     let published = fixture.publish(7);
-    let server = FolderServer::start(fixture.registry());
-    let web = RegistryClient::new(RegistrySource::parse(&format!("{}/", server.url)));
+    let server = FolderServer::start(&fixture.registry.folder);
+    let web = RegistryClient::new(fixture.registry.at(format!("{}/", server.url)));
     for client in [fixture.client(), web] {
-        assert_eq!(client.apps().unwrap()[0].name, "Notes");
+        assert_eq!(client.apps().unwrap().unwrap()[0].name, "Notes");
         let release = client.newer_release(&installed(6)).unwrap().unwrap();
         assert_eq!(release, published);
         let file = &release.files[TARGET];
+        assert_eq!(file.url, "notes-7-linux-x86_64.tar.zst");
         let mut packed = Vec::new();
-        client.open_packed("notes", file).unwrap().read_to_end(&mut packed).unwrap();
+        client.open_packed(file).unwrap().read_to_end(&mut packed).unwrap();
         assert_eq!(packed.len() as u64, file.size);
         let out = tempfile::tempdir().unwrap();
         packed_folder::unpack(packed.as_slice(), &out.path().join("app")).unwrap();
         assert_eq!(fs::read(out.path().join("app/program")).unwrap(), b"a program");
     }
-    // The hash is what `sha256sum` says
+    // The hash is what `shasum` says
     let file = &published.files[TARGET];
-    let output =
-        std::process::Command::new("sha256sum").arg(fixture.registry().join("notes").join(&file.path)).output();
-    if let Ok(output) = output {
-        assert!(String::from_utf8(output.stdout).unwrap().starts_with(&file.sha256));
-    }
+    let output = std::process::Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(fixture.registry.folder.join(&file.url))
+        .output()
+        .unwrap();
+    assert!(String::from_utf8(output.stdout).unwrap().starts_with(&file.sha256));
+}
+
+/// As on GitHub: `apps.json` at one address, the packed files at another
+#[test]
+fn packed_files_can_be_anywhere_on_the_web() {
+    let fixture = Fixture::new();
+    let elsewhere = fixture.dir.path().join("elsewhere");
+    let server = FolderServer::start(&elsewhere);
+    notes(7).pack_folder(&fixture.dir.path().join("app"), &elsewhere).unwrap();
+    let new = NewRelease { app_name: "Notes".into(), commit: "0123456".into(), notes: vec![], builds: vec![notes(7)] };
+    let address = format!("{}/deeper", server.url);
+    fs::create_dir(elsewhere.join("deeper")).unwrap();
+    fs::rename(elsewhere.join(notes(7).file_name()), elsewhere.join("deeper").join(notes(7).file_name())).unwrap();
+    let packed = elsewhere.join("deeper");
+    let key = &fixture.registry.private_key;
+    publish(&fixture.registry.folder, &address, vec![], &[new], &packed, key).unwrap();
+    fs::remove_file(fixture.registry.folder.join(notes(7).file_name())).unwrap();
+
+    let release = fixture.client().newer_release(&installed(6)).unwrap().unwrap();
+    let file = &release.files[TARGET];
+    assert_eq!(file.url, format!("{address}/notes-7-linux-x86_64.tar.zst"));
+    let mut packed = Vec::new();
+    fixture.client().open_packed(file).unwrap().read_to_end(&mut packed).unwrap();
+    assert_eq!(packed.len() as u64, file.size);
 }
 
 #[test]
@@ -103,6 +123,7 @@ fn only_a_release_that_fits_is_offered() {
     assert_eq!(with(|_| ()), Some(7));
     assert_eq!(with(|i| i.build = 7), None, "the same build");
     assert_eq!(with(|i| i.build = 8), None, "an older build");
+    assert_eq!(with(|i| i.app = "other"), None, "an app that isn't there");
     assert_eq!(with(|i| i.target = "macos-aarch64"), None, "not packed for this machine");
     assert_eq!(with(|i| i.data_version = Some(3)), Some(7));
     assert_eq!(with(|i| i.data_version = Some(2)), None, "data too old");
@@ -111,115 +132,92 @@ fn only_a_release_that_fits_is_offered() {
 }
 
 #[test]
-fn the_highest_build_not_withdrawn_is_offered() {
+fn only_the_newest_release_is_there_and_the_other_apps_stay() {
     let fixture = Fixture::new();
-    let registry = RegistryFolder::new(fixture.registry());
-    for build in [7, 9, 8] {
-        fixture.publish(build);
-    }
-    assert_eq!(fixture.newer_than(1), Some(9), "published out of order");
-    registry.withdraw("notes", 9).unwrap();
-    assert_eq!((fixture.newer_than(1), fixture.newer_than(8)), (Some(8), None));
-    fixture.publish(10);
-    assert_eq!(fixture.newer_than(1), Some(10));
-    for build in [7, 8, 10] {
-        registry.withdraw("notes", build).unwrap();
-    }
-    assert_eq!(fixture.newer_than(1), None);
-    assert!(matches!(registry.withdraw("notes", 11), Err(RegistryError::Missing(_))));
+    fixture.publish(7);
+    let app = fixture.dir.path().join("app");
+    let other = PackedBuild { app: "other".into(), ..notes(3) };
+    fixture.registry.publish("Other", &other, &[], &app);
+    fixture.publish(9);
+    let apps = fixture.client().apps().unwrap().unwrap();
+    let builds: Vec<_> = apps.iter().map(|app| (app.id.as_str(), app.release.build)).collect();
+    assert_eq!(builds, [("notes", 9), ("other", 3)]);
 }
 
 #[test]
 fn publishing_refuses_what_makes_no_sense() {
     let fixture = Fixture::new();
     fixture.publish(7);
-    let refused = |change: fn(&mut NewRelease)| {
-        let mut new = fixture.release(8);
-        change(&mut new);
-        let err = RegistryFolder::new(fixture.registry()).publish(&new).unwrap_err();
-        assert!(matches!(err, RegistryError::Refused(_)), "{err}");
+    let folder = &fixture.registry.folder;
+    let app = fixture.dir.path().join("app");
+    let apps = fixture.client().apps().unwrap().unwrap();
+    let refused = |builds: Vec<PackedBuild>| {
+        let new = NewRelease { app_name: "Notes".into(), commit: "0123456".into(), notes: vec![], builds };
+        let result = publish(folder, "", apps.clone(), &[new], folder, &fixture.registry.private_key);
+        assert!(matches!(result, Err(RegistryError::Refused(_))), "{result:?}");
     };
-    refused(|new| new.build = 7);
-    refused(|new| new.app = "../notes".into());
-    refused(|new| (new.app, new.app_name) = ("other".into(), None));
-    refused(|new| new.oldest_data_version = 6);
-    refused(|new| new.folders.clear());
-    refused(|new| new.folders = [("linux/x".to_string(), PathBuf::from("/"))].into());
-    refused(|new| new.folders = [(TARGET.to_string(), PathBuf::from("/nowhere"))].into());
-    assert_eq!(fixture.newer_than(1), Some(7), "nothing of them is offered");
+    refused(vec![]);
+    refused(vec![notes(7)]);
+    refused(vec![notes(6)]);
+    refused(vec![notes(8), notes(8)]);
+    refused(vec![notes(8), PackedBuild { target: "macos-aarch64".into(), ..notes(9) }]);
+    let packed = |change: fn(&mut PackedBuild)| {
+        let mut build = notes(8);
+        change(&mut build);
+        build.pack_folder(&app, folder)
+    };
+    assert!(matches!(packed(|build| build.app = "../notes".into()), Err(RegistryError::Refused(_))));
+    assert!(matches!(packed(|build| build.target = "linux/x".into()), Err(RegistryError::Refused(_))));
+    assert!(matches!(packed(|build| build.oldest_data_version = 6), Err(RegistryError::Refused(_))));
+    assert!(notes(8).pack_folder(&fixture.dir.path().join("nowhere"), folder).is_err());
+    assert_eq!(newer(&fixture.client(), installed(1)).unwrap(), Some(7), "nothing of them is offered");
 }
 
 #[test]
-fn a_registry_that_is_down_or_makes_no_sense() {
+fn a_registry_that_is_down_altered_or_makes_no_sense() {
     let fixture = Fixture::new();
     fixture.publish(7);
-    let latest = fixture.registry().join("notes/latest.json");
-    let release = fixture.registry().join("notes/releases/7.json");
-    let whole = fs::read_to_string(&release).unwrap();
+    let whole = fs::read_to_string(fixture.apps_file()).unwrap();
+    let with = |json: &str| {
+        fs::write(fixture.apps_file(), json).unwrap();
+        newer(&fixture.client(), installed(1))
+    };
+    assert_eq!(with(&whole).unwrap(), Some(7));
+    for (from, to) in [("\"build\": 7", "\"build\": 8"), ("notes-7-", "notes-6-"), ("Nicer", "nicer")] {
+        assert!(whole.contains(from), "{from} in {whole}");
+        assert!(matches!(with(&whole.replace(from, to)), Err(RegistryError::NotSignedByRegistry { .. })), "{to}");
+    }
+    assert!(matches!(with("<html>Sign in to the Wi-Fi</html>"), Err(RegistryError::Malformed { .. })));
+    assert!(matches!(with(&whole[..whole.len() / 2]), Err(RegistryError::Malformed { .. })));
+    // Signed by another registry
+    let other = Fixture::new();
+    other.publish(9);
+    let others = fs::read_to_string(other.apps_file()).unwrap();
+    assert!(matches!(with(&others), Err(RegistryError::NotSignedByRegistry { .. })));
+    with(&whole).unwrap();
+    // No key was put in place yet
+    let placeholder = Registry::new(fixture.registry.folder.display().to_string(), "PLACEHOLDER");
+    let err = newer(&RegistryClient::new(placeholder), installed(1)).unwrap_err();
+    assert!(err.to_string().contains("\"PLACEHOLDER\" is not a registry's public key"), "{err}");
 
-    // A newer format is no update; anything else is an error
-    fs::write(&release, whole.replace("\"format\": 1", "\"format\": 2")).unwrap();
-    assert_eq!(fixture.newer_than(1), None);
-    fs::write(&release, whole.replace("\"build\": 7", "\"build\": 6")).unwrap();
-    assert!(matches!(newer(&fixture.client(), installed(1)), Err(RegistryError::Malformed { .. })));
-    fs::write(&release, &whole[..whole.len() / 2]).unwrap();
-    assert!(matches!(newer(&fixture.client(), installed(1)), Err(RegistryError::Malformed { .. })));
-    fs::write(&latest, r#"{"format": 2, "offers": []}"#).unwrap();
-    assert_eq!(fixture.newer_than(1), None);
-    fs::remove_file(&latest).unwrap();
+    fs::remove_file(fixture.apps_file()).unwrap();
     assert!(matches!(newer(&fixture.client(), installed(1)), Err(RegistryError::Missing(_))));
-
-    let server = FolderServer::start(fixture.registry());
-    let web = RegistryClient::new(RegistrySource::parse(&server.url));
+    let server = FolderServer::start(&fixture.registry.folder);
+    let web = RegistryClient::new(fixture.registry.at(&server.url));
     assert!(matches!(newer(&web, installed(1)), Err(RegistryError::Missing(_))));
     drop(server);
     assert!(matches!(newer(&web, installed(1)), Err(RegistryError::Network(_))));
 }
 
 #[test]
-fn a_file_outside_the_apps_folder_is_not_read() {
+fn a_file_outside_the_registry_is_not_read() {
     let fixture = Fixture::new();
     fixture.publish(7);
-    fs::write(fixture.registry().join("secret"), b"s").unwrap();
-    for path in ["../secret".to_string(), fixture.registry().join("secret").display().to_string()] {
-        let file = PackedFile { path, sha256: String::new(), size: 1 };
-        assert!(matches!(fixture.client().open_packed("notes", &file), Err(RegistryError::Malformed { .. })));
+    let secret = fixture.dir.path().join("secret");
+    fs::write(&secret, b"s").unwrap();
+    for url in ["../secret".to_string(), secret.display().to_string(), format!("file://{}", secret.display())] {
+        let file = PackedFile { url: url.clone(), sha256: String::new(), size: 1 };
+        let err = fixture.client().open_packed(&file).err().unwrap();
+        assert!(matches!(err, RegistryError::Malformed { .. } | RegistryError::Missing(_)), "{url}: {err}");
     }
-}
-
-/// The program, with these arguments: its answer, or what it complained of
-fn program(registry: &Path, args: &[&str]) -> Result<serde_json::Value, String> {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kiln-registry"))
-        .args(&args[..1])
-        .arg("--registry")
-        .arg(registry)
-        .args(&args[1..])
-        .output()
-        .unwrap();
-    if output.status.success() {
-        Ok(serde_json::from_slice(&output.stdout).unwrap())
-    } else {
-        Err(String::from_utf8(output.stderr).unwrap())
-    }
-}
-
-#[test]
-fn the_program_publishes_withdraws_and_answers() {
-    let fixture = Fixture::new();
-    let registry = fixture.registry();
-    let folder = format!("{TARGET}={}", fixture.dir.path().join("app").display());
-    let publish = |build: &str| {
-        let release = ["publish", "--app", "notes", "--name", "Notes", "--build", build, "--version", "0.1"];
-        let rest = ["--data-version", "2", "--note", "One", "--note", "Two", "--folder", &folder];
-        program(&registry, &[&release[..], &rest[..]].concat())
-    };
-    assert_eq!(publish("3").unwrap()["notes"], serde_json::json!(["One", "Two"]));
-    assert!(publish("3").unwrap_err().contains("already published"));
-    assert_eq!(program(&registry, &["apps"]).unwrap()[0]["id"], "notes");
-    let newer = ["newer", "--app", "notes", "--target", TARGET];
-    assert_eq!(program(&registry, &newer).unwrap()["build"], 3);
-    assert!(program(&registry, &[&newer[..], &["--build", "3"]].concat()).unwrap().is_null());
-    assert!(program(&registry, &[&newer[..], &["--bild", "3"]].concat()).unwrap_err().contains("--bild"));
-    program(&registry, &["withdraw", "--app", "notes", "--build", "3"]).unwrap();
-    assert!(program(&registry, &newer).unwrap().is_null());
 }

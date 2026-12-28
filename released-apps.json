@@ -1,0 +1,10 @@
+{
+  "apps": [
+    { "id": "folio", "name": "Folio" },
+    { "id": "flint", "name": "Flint" }
+  ],
+  "targets": {
+    "macos-aarch64": { "runner": "xcode-27" }
+  },
+  "shared_paths": ["crates", "script/macos-sign", "script/release"]
+}

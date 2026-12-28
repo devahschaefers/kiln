@@ -1,10 +1,55 @@
-//! A registry over HTTP for tests (feature `testing`).
+//! A registry for tests (feature `testing`).
 
+use crate::{publish, App, NewRelease, PackedBuild, PrivateKey, Registry, RegistryClient, Release, APPS_FILE};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+/// A registry in a folder, with a key of its own
+pub struct TestRegistry {
+    pub folder: PathBuf,
+    pub private_key: PrivateKey,
+}
+
+impl TestRegistry {
+    /// `folder` is created with the first release
+    pub fn new(folder: impl Into<PathBuf>) -> TestRegistry {
+        let private_key = PrivateKey::generate().and_then(|key| PrivateKey::parse(&key)).expect("a new key");
+        TestRegistry { folder: folder.into(), private_key }
+    }
+
+    /// It, read from its folder
+    pub fn registry(&self) -> Registry {
+        self.at(self.folder.display().to_string())
+    }
+
+    /// It, read from this address
+    pub fn at(&self, address: impl Into<String>) -> Registry {
+        Registry::new(address, self.private_key.public_key())
+    }
+
+    /// Publish `app_folder` as this build
+    pub fn publish(&self, app_name: &str, build: &PackedBuild, notes: &[&str], app_folder: &Path) -> Release {
+        build.pack_folder(app_folder, &self.folder).expect("a folder that can be packed");
+        let new = NewRelease {
+            app_name: app_name.into(),
+            commit: "0123456".into(),
+            notes: notes.iter().map(|note| note.to_string()).collect(),
+            builds: vec![build.clone()],
+        };
+        self.release(&[new]).into_iter().find(|app| app.id == build.app).expect("just published").release
+    }
+
+    /// Publish these, packed into the registry's folder: every app there is then
+    pub fn release(&self, new: &[NewRelease]) -> Vec<App> {
+        let there = self.folder.join(APPS_FILE).exists();
+        let apps = there.then(|| RegistryClient::new(self.registry()).apps().expect("its own apps"));
+        let apps = apps.flatten().unwrap_or_default();
+        publish(&self.folder, "", apps, new, &self.folder, &self.private_key).expect("a good release")
+    }
+}
 
 /// Serves a folder's files on this machine until dropped
 pub struct FolderServer {

@@ -18,7 +18,13 @@ pub enum RegistryError {
         file: String,
         reason: String,
     },
-    /// What was asked to be published or withdrawn isn't allowed
+    /// The registry's key didn't sign this file, or it was changed since
+    NotSignedByRegistry {
+        file: String,
+    },
+    /// What was given as a key isn't one. Never holds the key itself.
+    BadKey(String),
+    /// What was asked to be published isn't allowed
     Refused(String),
     Io(io::Error),
 }
@@ -30,6 +36,8 @@ impl fmt::Display for RegistryError {
             RegistryError::Status { url, status } => write!(f, "{url} answered {status}"),
             RegistryError::Network(err) => write!(f, "cannot reach the registry: {err}"),
             RegistryError::Malformed { file, reason } => write!(f, "{file} makes no sense: {reason}"),
+            RegistryError::NotSignedByRegistry { file } => write!(f, "{file} is not signed with the registry's key"),
+            RegistryError::BadKey(reason) => f.write_str(reason),
             RegistryError::Refused(reason) => f.write_str(reason),
             RegistryError::Io(err) => write!(f, "{err}"),
         }

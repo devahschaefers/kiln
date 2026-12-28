@@ -1,0 +1,90 @@
+#!/bin/bash
+# The steps of a release, as .github/workflows/release.yml runs them (docs/updates.md). The apps
+# released are in released-apps.json.
+#
+#   script/release changed         which apps changed since their own release, and what to build
+#                                  them for, as JSON
+#   script/release build APP INTO  build an app for this machine, signed ad hoc, and pack it into
+#                                  the folder INTO
+#   script/release publish PACKED  release what is packed in that folder on GitHub. Needs
+#                                  GITHUB_REPOSITORY, GH_TOKEN and KILN_REGISTRY_PRIVATE_KEY.
+#
+# KILN_REGISTRY_PROGRAM is a kiln-registry to use instead of building it.
+# (Written for bash 3.2, which macOS ships.)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+kiln_registry() {
+    if [[ -n "${KILN_REGISTRY_PROGRAM:-}" ]]; then
+        "$KILN_REGISTRY_PROGRAM" "$@"
+    else
+        cargo run --quiet --locked -p kiln-registry -- "$@"
+    fi
+}
+
+build() {
+    local app=$1 into=$2 bundle
+    case "$(uname)" in
+        Darwin)
+            # Its last line is where the bundle is
+            bundle=$(KILN_SIGN_IDENTITY=- "apps/$app/script/app" --bundle-only | tee /dev/stderr | tail -1)
+            kiln_registry pack --folder "$bundle" --program "Contents/MacOS/$app" --into "$into"
+            ;;
+        *)
+            echo "script/release can't build for $(uname) yet" >&2
+            exit 1
+            ;;
+    esac
+}
+
+# A published release never changes: another one for the same commit, as when one app failed and
+# its run was started again, is build-<N>-2
+unused_tag() {
+    local build tags tag again=2
+    build=$(git rev-list --count HEAD)
+    tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/build-$build" --jq '.[].ref')
+    tag="build-$build"
+    while grep -qxF "refs/tags/$tag" <<<"$tags"; do
+        tag="build-$build-$again"
+        again=$((again + 1))
+    done
+    echo "$tag"
+}
+
+publish() {
+    local packed=$1 ready tag draft drafts
+    : "${GITHUB_REPOSITORY:?}" "${GH_TOKEN:?}" "${KILN_REGISTRY_PRIVATE_KEY:?}"
+    ready=$(mktemp -d)
+    mkdir -p "$packed"
+    tag=$(unused_tag)
+    kiln_registry publish --packed "$packed" --into "$ready" \
+        --files-address "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
+    if [[ ! -f "$ready/apps.json" ]]; then
+        echo "==> nothing to release"
+        return
+    fi
+
+    # Only one run publishes at a time, so a draft that is there is from one that was cut short
+    drafts=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+        --jq '.[] | select(.draft and (.tag_name | startswith("build-"))) | .id')
+    for draft in $drafts; do
+        gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$draft"
+    done
+
+    # A draft until every file is there: readers see the whole release or the one before
+    echo "==> release $tag"
+    gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$(git rev-parse HEAD)" \
+        --title "Build ${tag#build-}" --notes-file "$ready/release-notes.md" \
+        "$ready"/*.tar.zst "$ready/apps.json"
+    gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+}
+
+case "${1:-}:$#" in
+    changed:1) kiln_registry changed-apps ;;
+    build:3) build "$2" "$3" ;;
+    publish:2) publish "$2" ;;
+    *)
+        sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2
+        exit 2
+        ;;
+esac
