@@ -169,10 +169,11 @@ certificate keeps signing builds with that one, until a Developer ID build is in
 
 - **It never runs an app to learn about it.** A build that doesn't know `--build-info` would open, on
   the real data. The build is `CFBundleVersion`; the data version is in the bundle's
-  `Contents/Resources/build-info.json`. Builds without that file have an unknown data version, which
-  counts as another one: the data is copied first.
+  `Contents/Resources/build-info.json`, with the names of the data to copy. Builds without that file
+  have an unknown data version, which counts as another one: the whole data folder is copied first.
 - **An app that is open** is asked to quit as the Dock does, so it can ask about unsaved work. If it
-  hasn't after 1 minute it is left as it is. Otherwise the helper moves it, opens it without coming to
+  hasn't after 1 minute it is left as it is. That is an ordinary quit: only Flint's own "Update ready"
+  saves an open message and unsent replies first. Otherwise the helper moves it, opens it without coming to
   the front, and puts it back if it doesn't come up. The helper is a copy of `kiln`, and finishes also
   when the terminal is closed. macOS opens the app, not `kiln`, so nothing of the terminal's
   environment or permissions gets to it.
@@ -228,7 +229,8 @@ While a new build is **on trial** (`is_on_trial`) its data may yet be put back:
 | Markify | the library, recent searches, open folders, Spotify's name for Liked Songs, the volume | the sign-ins, Soloist and its pairing, caches, the log |
 
 Data is only copied when `data_version` changes, so a build that writes any of these in a new way
-has to raise it.
+has to raise it. Each build names its data in what `--build-info` answers (`data_paths`), so `kiln`
+puts back the same as the app does. For a build from before that it is the whole data folder.
 
 **Trying it out.** In a debug build `KILN_TEST_REGISTRY="<address> <public key>"` takes the place of
 Kiln's registry, and `KILN_PRETEND_UPDATE=ready|failed|cannot-sign` shows the pill or a notice without

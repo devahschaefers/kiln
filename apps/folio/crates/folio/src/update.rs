@@ -20,6 +20,9 @@ pub const PILL_SHORT_W: f32 = 24.;
 /// the running Folio's; `documents-to-reopen`, which outlives a build that doesn't start; and the
 /// sealed secrets (Linux with no keyring), as an older ChatGPT sign-in put back would undo one
 /// renewed since.
+pub const DATA_PATHS: &[&str] = &["folio.sqlite", "window"];
+
+/// Those in Folio's data folder, or the store this run was given (`FOLIO_STORE`)
 pub fn data_paths() -> Vec<PathBuf> {
     vec![crate::app::store_path(), crate::place::window_file()]
 }
@@ -161,10 +164,18 @@ fn decode(text: &str) -> Option<(Vec<PathBuf>, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, encode};
+    use super::{data_paths, decode, encode, DATA_PATHS};
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_build_names_the_data_folio_uses() {
+        if std::env::var_os("FOLIO_STORE").is_none() {
+            let named: Vec<_> = DATA_PATHS.iter().map(|path| crate::DIRS.data_dir().join(path)).collect();
+            assert_eq!(data_paths(), named);
+        }
+    }
 
     #[test]
     fn documents_read_back_and_nonsense_is_ignored() {

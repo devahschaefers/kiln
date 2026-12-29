@@ -146,6 +146,7 @@ fn build_info() -> Option<BuildInfo> {
         version: "0.1.0",
         data_version: build.data_version,
         oldest_data_version: 1,
+        data_paths: &[],
     })
 }
 

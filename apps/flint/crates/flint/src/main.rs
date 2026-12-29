@@ -33,6 +33,7 @@ pub fn build_info() -> BuildInfo {
         version: env!("CARGO_PKG_VERSION"),
         data_version: flint_core::db::data_version(),
         oldest_data_version: flint_core::db::oldest_data_version(),
+        data_paths: updates::DATA_PATHS,
     }
 }
 

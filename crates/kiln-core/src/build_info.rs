@@ -1,6 +1,7 @@
 //! What a program says of itself when asked with `--build-info`: which build of
 //! which app it is, and which data it can read. Whoever publishes a build asks
 //! the program itself, so what is published can't differ from what the code does.
+//! Whoever installs one learns from it which data is the app's to put back.
 
 use std::fmt;
 
@@ -24,6 +25,10 @@ pub struct BuildInfo {
     pub data_version: u32,
     /// The oldest shape of data it can bring up to date
     pub oldest_data_version: u32,
+    /// What an update that didn't work puts back as it was: files and folders in
+    /// the app's [data folder](crate::dirs::AppDirs::data_dir). All it can't get
+    /// again, but no sign-ins (an old one put back would undo a renewed one).
+    pub data_paths: &'static [&'static str],
 }
 
 impl BuildInfo {
@@ -39,14 +44,16 @@ impl BuildInfo {
     }
 }
 
-/// As JSON. The texts are an app's own id and version, with nothing to escape.
+/// As JSON. The texts are an app's own id, version and file names, with nothing to escape.
 impl fmt::Display for BuildInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let BuildInfo { app, version, data_version, oldest_data_version, .. } = self;
+        let BuildInfo { app, version, data_version, oldest_data_version, data_paths, .. } = self;
         let build = self.build.map_or("null".to_string(), |build| build.to_string());
+        let data_paths: Vec<_> = data_paths.iter().map(|path| format!(r#""{path}""#)).collect();
+        let data_paths = data_paths.join(",");
         write!(
             f,
-            r#"{{"app":"{app}","build":{build},"version":"{version}","data_version":{data_version},"oldest_data_version":{oldest_data_version}}}"#
+            r#"{{"app":"{app}","build":{build},"version":"{version}","data_version":{data_version},"oldest_data_version":{oldest_data_version},"data_paths":[{data_paths}]}}"#
         )
     }
 }
@@ -70,8 +77,9 @@ mod tests {
             version: "0.1.0",
             data_version: 6,
             oldest_data_version: 1,
+            data_paths: &["notes.sqlite", "pictures"],
         };
-        let json = r#"{"app":"notes","build":1160,"version":"0.1.0","data_version":6,"oldest_data_version":1}"#;
+        let json = r#"{"app":"notes","build":1160,"version":"0.1.0","data_version":6,"oldest_data_version":1,"data_paths":["notes.sqlite","pictures"]}"#;
         assert_eq!(info.to_string(), json);
         assert!(BuildInfo { build: build_number(None), ..info }.to_string().contains(r#""build":null"#));
     }

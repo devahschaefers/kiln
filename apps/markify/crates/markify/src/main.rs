@@ -49,6 +49,7 @@ fn build_info() -> BuildInfo {
         version: env!("CARGO_PKG_VERSION"),
         data_version: markify_library::data_version(),
         oldest_data_version: markify_library::oldest_data_version(),
+        data_paths: updates::DATA_PATHS,
     }
 }
 

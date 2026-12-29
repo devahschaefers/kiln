@@ -78,6 +78,7 @@ pub fn build_info() -> BuildInfo {
         version: env!("CARGO_PKG_VERSION"),
         data_version: folio_core::store::data_version(),
         oldest_data_version: folio_core::store::oldest_data_version(),
+        data_paths: update::DATA_PATHS,
     }
 }
 

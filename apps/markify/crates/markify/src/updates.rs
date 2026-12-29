@@ -3,7 +3,7 @@
 //! say is `crates/kiln-app-updates`; docs/updates.md at Kiln's root has the
 //! whole.
 //!
-//! What is put back if a newer build doesn't come up ([`data_paths`]): the
+//! What is put back if a newer build doesn't come up ([`DATA_PATHS`]): the
 //! library, what was searched and which folders are open, Spotify's name for
 //! Liked Songs, and the volume. Left out:
 //! - Spotify's sign-ins (`credentials.json`, Soloist's `data` and `paired`):
@@ -19,10 +19,11 @@ use kiln_app_updates::{AppUpdates, UpdateNotice, Updater};
 use markify_core::session::support_dir;
 use std::path::PathBuf;
 
-/// See the top of this file
+/// In Markify's data folder: see the top of this file
+pub const DATA_PATHS: &[&str] = &["library.sqlite3", "recent-searches.json", "open-folders.json", "liked-songs-alias", "volume"];
+
 pub fn data_paths() -> Vec<PathBuf> {
-    let files = ["library.sqlite3", "recent-searches.json", "open-folders.json", "liked-songs-alias", "volume"];
-    files.map(|file| support_dir().join(file)).into()
+    DATA_PATHS.iter().map(|path| support_dir().join(path)).collect()
 }
 
 /// For a build just installed: if it can't open the library, it ends here and

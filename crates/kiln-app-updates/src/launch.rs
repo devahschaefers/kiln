@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn a_development_build_has_no_updater() {
-        let build = BuildInfo { app: "notes", build: None, version: "0.1.0", data_version: 1, oldest_data_version: 1 };
+        let build = BuildInfo { app: "notes", build: None, version: "0.1.0", data_version: 1, oldest_data_version: 1, data_paths: &[] };
         assert!(matches!(launch(&build, vec![]), Launch::Start(None)));
         let packaged_but_not_installed = BuildInfo { build: Some(7), ..build };
         assert!(matches!(launch(&packaged_but_not_installed, vec![]), Launch::Start(None)));

@@ -21,6 +21,9 @@ pub struct Installed {
     pub version: String,
     /// `None` for a build from before the bundle said so
     pub data_version: Option<u32>,
+    /// Within its data folder, what is put back if a new build doesn't come up.
+    /// `None` for a build that doesn't say: the whole folder.
+    pub data_paths: Option<Vec<PathBuf>>,
 }
 
 /// What is in `build-info.json`
@@ -29,6 +32,7 @@ struct BuildInfoFile {
     build: Option<u64>,
     version: String,
     data_version: u32,
+    data_paths: Option<Vec<PathBuf>>,
 }
 
 /// Of a bundle's `Info.plist`
@@ -91,7 +95,8 @@ impl Installed {
             folder: bundle.into(),
             build: info.build.parse().unwrap_or(0),
             version: info.version,
-            data_version: build_info.map(|info| info.data_version),
+            data_version: build_info.as_ref().map(|info| info.data_version),
+            data_paths: build_info.and_then(|info| info.data_paths),
             id,
         })
     }
@@ -106,6 +111,7 @@ impl Installed {
             build: info.build.unwrap_or(0),
             version: info.version,
             data_version: Some(info.data_version),
+            data_paths: info.data_paths,
         })
     }
 
@@ -130,10 +136,18 @@ pub fn updater(places: &Places, id: &str, folder: PathBuf, installed: Option<&In
         data_version: installed.and_then(|app| app.data_version),
         folder,
         program: program(id),
-        data_paths: places.data_folder(id).into_iter().collect(),
+        data_paths: data_to_put_back(places.data_folder(id), installed.and_then(|app| app.data_paths.as_deref())),
         registry: places.registry.clone(),
         time_limits: time_limits(),
     })
+}
+
+/// What the installed build says is its own to put back, else all it has
+fn data_to_put_back(data_folder: Option<PathBuf>, data_paths: Option<&[PathBuf]>) -> Vec<PathBuf> {
+    match (data_folder, data_paths) {
+        (Some(folder), Some(paths)) => paths.iter().map(|path| folder.join(path)).collect(),
+        (folder, _) => folder.into_iter().collect(),
+    }
 }
 
 /// An app's program within its folder, as `script/release` packs it
@@ -147,4 +161,23 @@ fn program(id: &str) -> PathBuf {
 
 fn read_json<T: DeserializeOwned>(file: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_build_that_names_its_data_has_only_that_put_back() {
+        let put_back = |build_info: &str| {
+            let info: BuildInfoFile = serde_json::from_str(build_info).unwrap();
+            data_to_put_back(Some("/data/notes".into()), info.data_paths.as_deref())
+        };
+        let names_it = r#"{"build":3,"version":"0.1.0","data_version":2,"data_paths":["notes.sqlite","pictures"]}"#;
+        assert_eq!(put_back(names_it), [Path::new("/data/notes/notes.sqlite"), Path::new("/data/notes/pictures")]);
+        // Builds from before it did
+        assert_eq!(put_back(r#"{"build":2,"version":"0.1.0","data_version":2}"#), [Path::new("/data/notes")]);
+        // This tool has none
+        assert!(data_to_put_back(None, Some(&[])).is_empty());
+    }
 }

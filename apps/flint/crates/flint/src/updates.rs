@@ -33,7 +33,10 @@ use std::time::{Duration, Instant};
 /// How long a restart waits for what is being written down
 const WRITE_LIMIT: Duration = Duration::from_secs(30);
 
-/// See the top of this file
+/// In Flint's data folder: see the top of this file
+pub const DATA_PATHS: &[&str] = &["mail.db", "outgoing"];
+
+/// Those, or the ones of the mailbox this run was given (`FLINT_DB`)
 pub fn data_paths(store: &Path) -> Vec<PathBuf> {
     vec![store.to_path_buf(), flint_core::outgoing::default_dir()]
 }
@@ -187,4 +190,17 @@ async fn written_down(app: &WeakEntity<FlintApp>, cx: &mut AsyncWindowContext) -
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_build_names_the_data_flint_uses() {
+        if std::env::var_os("FLINT_DB").is_none() {
+            let named: Vec<_> = DATA_PATHS.iter().map(|path| flint_core::DIRS.data_dir().join(path)).collect();
+            assert_eq!(data_paths(&flint_core::Store::default_path()), named);
+        }
+    }
 }

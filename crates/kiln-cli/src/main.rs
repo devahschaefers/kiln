@@ -36,6 +36,7 @@ fn build_info() -> BuildInfo {
         // It keeps none
         data_version: 0,
         oldest_data_version: 0,
+        data_paths: &[],
     }
 }
 
