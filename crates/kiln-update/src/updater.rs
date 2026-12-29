@@ -280,6 +280,10 @@ impl Updater {
         // Another program may have changed it
         let mut record = updates.read_record();
         record.ready = record.ready.filter(|_| updates.standby().exists());
+        if !app.folder.exists() {
+            // Of one that was deleted by hand: what went wrong with it is no reason not to install it
+            record = Record { ready: record.ready, ..Record::default() };
+        }
         lock(&self.0.progress).record = record;
         let (ready, cannot_sign, failed) = {
             let progress = lock(&self.0.progress);

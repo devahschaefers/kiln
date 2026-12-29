@@ -387,6 +387,33 @@ pub(crate) mod tests {
         fixture.sign_as_installed().unwrap();
     }
 
+    /// With stand-ins for the Mac's programs: which certificate is used isn't
+    /// left to those of whoever runs the tests
+    #[test]
+    fn a_first_install_is_signed_with_an_apple_development_certificate_or_not_at_all() {
+        let mut fixture = Fixture::new();
+        let tool = |name: &str, body: &str| script(&fixture.dir.path().join(name), body);
+        let (other, development) = ("0".repeat(40), "D".repeat(40));
+        let other = format!("echo '  1) {other} \"Developer ID Application: Someone\"'");
+        let both = tool("both", &format!("{other}\necho '  2) {development} \"Apple Development: Someone\"'"));
+        let without = tool("without", &other);
+        let asked = fixture.dir.path().join("asked");
+        let codesign = tool("codesign", &format!("echo \"$*\" >> '{}'", asked.display()));
+        let refuses = tool("refuses", "[[ $* != *--sign* ]] || { echo 'the key is locked' >&2; exit 1; }");
+
+        fixture.tools.codesign = codesign;
+        fixture.tools.security = without;
+        fixture.tools.sign_first_install(&fixture.new).unwrap();
+        assert!(!fs::read_to_string(&asked).unwrap().contains("--sign"), "it stays signed ad hoc");
+        fixture.tools.security = both;
+        fixture.tools.sign_first_install(&fixture.new).unwrap();
+        assert!(fs::read_to_string(&asked).unwrap().contains(&format!("--sign {development} ")));
+        // With a certificate that can't be used now, it isn't installed as another app than later ones
+        fixture.tools.codesign = refuses;
+        let result = fixture.tools.sign_first_install(&fixture.new);
+        assert!(matches!(&result, Err(SigningError::CannotSign(why)) if why == "the key is locked"), "{result:?}");
+    }
+
     /// After a renewal: the installed app's certificate is gone, and of those
     /// there are the second one will do
     #[test]
