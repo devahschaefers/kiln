@@ -5,6 +5,9 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Open
 
+- **High** — HTML mail nested about 650 elements deep overflows the renderer thread's stack, which
+  aborts the whole app (600 levels are fine). Needs a depth limit before layout, or a larger stack
+  with one. `HtmlWorker`, `crates/flint-html/src/lib.rs`.
 - **Low** — A draft whose stored source is gone (made elsewhere, or reopened on another machine)
   is converted back from what was sent, and there `!` right before a link comes back as an image.
 - **Low** — A reply left unsent in a conversation is kept only while the app runs: quitting
