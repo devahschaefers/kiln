@@ -22,6 +22,9 @@ pub const STRIP_BUTTON: f32 = 36.;
 /// Side padding of text actions; rows pull them out by this much so the word
 /// ends on the column edge
 pub const BUTTON_PAD: f32 = 10.;
+/// Side padding of icon actions: less than a text action's by the margin a
+/// glyph has inside its own box, so its strokes end on the column edge too
+pub const ICON_BUTTON_PAD: f32 = 8.;
 /// Avatar column of every list row; bundle labels and section labels align to it
 pub const ROW_AVATAR: f32 = 28.;
 /// One conversation row
@@ -186,7 +189,7 @@ pub fn kiln_theme() -> kiln_ui::Theme {
     // the tokens' surface, fg and ui font; the window's text is 14, not body's 13.5
     t.set_look(kiln_ui::shell::RootLook { text: Slot::Set(14.), ..kiln_ui::shell::RootLook::TOKEN });
     t.set_look(FlintButtons {
-        // text_action ("Mark all done", "Done", "Pin")
+        // text_action ("Mark all done")
         text_action: ButtonLook {
             height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
             pad_x: Slot::Set(BUTTON_PAD),
@@ -204,6 +207,29 @@ pub fn kiln_theme() -> kiln_ui::Theme {
             pad_x: Slot::Set(BUTTON_PAD),
             radius: Slot::Set(7.),
             hover: Paint { bg: Slot::Set(h(LINE_STRONG)), fg: Slot::Set(h(ACCENT)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
+        // icon_action (a conversation's Reply, Forward, Done, Pin): the
+        // glyph lights in the accent on hover
+        icon_action: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+            pad_x: Slot::Set(ICON_BUTTON_PAD),
+            radius: Slot::Set(7.),
+            icon_size: Slot::Set(18.),
+            no_shrink: Slot::Set(true),
+            rest: Paint { icon: Slot::Set(h(DIM)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(HOVER)), icon: Slot::Set(h(ACCENT)), ..Paint::INHERIT },
+            ..ButtonLook::INHERIT
+        },
+        // row_icon_action: the same on a hovered row, whose ground is lighter
+        row_icon_action: ButtonLook {
+            height: Slot::Set(DensityTable::all(BUTTON_SMALL)),
+            pad_x: Slot::Set(ICON_BUTTON_PAD),
+            radius: Slot::Set(7.),
+            icon_size: Slot::Set(17.),
+            no_shrink: Slot::Set(true),
+            rest: Paint { icon: Slot::Set(h(STRONG)), ..Paint::INHERIT },
+            hover: Paint { bg: Slot::Set(h(LINE_STRONG)), icon: Slot::Set(h(ACCENT)), ..Paint::INHERIT },
             ..ButtonLook::INHERIT
         },
         // The strip's glyphs (filter, search, compose): the ground comes up
@@ -300,13 +326,15 @@ pub fn kiln_theme() -> kiln_ui::Theme {
 pub struct FlintButtons {
     pub text_action: kiln_ui::ButtonLook,
     pub row_action: kiln_ui::ButtonLook,
+    pub icon_action: kiln_ui::ButtonLook,
+    pub row_icon_action: kiln_ui::ButtonLook,
     pub strip: kiln_ui::ButtonLook,
 }
 
 impl kiln_ui::theme::Look for FlintButtons {
     fn from_tokens(t: &kiln_ui::Theme) -> Self {
         let ghost = kiln_ui::ButtonLooks::from_tokens(t).ghost;
-        FlintButtons { text_action: ghost, row_action: ghost, strip: ghost }
+        FlintButtons { text_action: ghost, row_action: ghost, icon_action: ghost, row_icon_action: ghost, strip: ghost }
     }
 }
 
@@ -338,6 +366,8 @@ mod tests {
             ("ghost", looks.ghost),
             ("text_action", f.text_action),
             ("row_action", f.row_action),
+            ("icon_action", f.icon_action),
+            ("row_icon_action", f.row_icon_action),
             ("strip", f.strip),
         ] {
             let r = ButtonVariant::Custom(std::sync::Arc::new(look)).resolve(&t);

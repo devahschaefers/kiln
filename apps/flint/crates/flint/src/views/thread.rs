@@ -211,6 +211,7 @@ impl FlintApp {
         let in_inbox = messages.iter().any(|m| m.folder == Folder::Inbox);
 
         let (r_done, r_pin) = (r.clone(), r.clone());
+        let (pin_icon, pin_name) = pin_toggle(flagged);
         let mut col = div()
             .child(
                 top_row()
@@ -219,24 +220,24 @@ impl FlintApp {
                     .child(
                         trailing_actions()
                             .when(waiting, |d| d.child(div().mr(px(8.)).text_size(px(12.5)).text_color(c(META)).child(WAITING)))
-                            .child(self.reply_action("thread-reply", "Reply", ReplyKind::Reply, cx))
-                            .when(reply_all, |d| d.child(self.reply_action("thread-reply-all", "Reply all", ReplyKind::ReplyAll, cx)))
-                            .child(self.reply_action("thread-forward", "Forward", ReplyKind::Forward, cx))
+                            .child(self.reply_action("thread-reply", ReplyKind::Reply, cx))
+                            .when(reply_all, |d| d.child(self.reply_action("thread-reply-all", ReplyKind::ReplyAll, cx)))
+                            .child(self.reply_action("thread-forward", ReplyKind::Forward, cx))
                             .when(in_inbox, |d| {
-                                d.child(text_action(
+                                d.child(icon_action(
                                     "thread-done",
+                                    "icons/done.svg",
                                     "Done",
-                                    true,
                                     Box::new(cx.listener(move |this, _, window, cx| {
                                         this.done(r_done.clone(), cx);
                                         this.back(window, cx);
                                     })),
                                 ))
                             })
-                            .child(text_action(
+                            .child(icon_action(
                                 "thread-pin",
-                                if flagged { "Unpin" } else { "Pin" },
-                                true,
+                                pin_icon,
+                                pin_name,
                                 Box::new(cx.listener(move |this, _, _, cx| this.thread_action(vec![r_pin.clone()], ThreadAction::ToggleFlagged, cx))),
                             )),
                     ),
@@ -282,9 +283,14 @@ impl FlintApp {
         self.page("page-thread", col)
     }
 
-    /// Reply, Reply all or Forward as a small text action
-    fn reply_action(&self, id: &'static str, label: &'static str, kind: ReplyKind, cx: &mut Context<Self>) -> kiln_ui::Button {
-        text_action(id, label, true, Box::new(cx.listener(move |this, _, window, cx| {
+    /// Reply, Reply all or Forward as a glyph, named with its keys (bound in app.rs)
+    fn reply_action(&self, id: &'static str, kind: ReplyKind, cx: &mut Context<Self>) -> kiln_ui::Button {
+        let (icon, name) = match kind {
+            ReplyKind::Reply => ("icons/reply.svg", "Reply  ⌘R"),
+            ReplyKind::ReplyAll => ("icons/reply-all.svg", "Reply all  ⇧⌘R"),
+            ReplyKind::Forward => ("icons/forward.svg", "Forward  ⇧⌘F"),
+        };
+        icon_action(id, icon, name, Box::new(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.start_reply(kind, None, window, cx)
         })))
@@ -559,8 +565,8 @@ impl FlintApp {
                         div()
                             .flex()
                             .flex_none()
-                            .when(reply_all, |d| d.child(self.reply_action("pill-reply-all", "Reply all", ReplyKind::ReplyAll, cx)))
-                            .child(self.reply_action("pill-forward", "Forward", ReplyKind::Forward, cx)),
+                            .when(reply_all, |d| d.child(self.reply_action("pill-reply-all", ReplyKind::ReplyAll, cx)))
+                            .child(self.reply_action("pill-forward", ReplyKind::Forward, cx)),
                     )
                     .into_any_element()
             }

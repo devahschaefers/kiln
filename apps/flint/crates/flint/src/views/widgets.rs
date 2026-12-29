@@ -1,5 +1,5 @@
 //! Small building blocks shared by every screen: the initials avatar, the
-//! popover panel and its rows, text actions, the toggle switch.
+//! popover panel and its rows, text and icon actions, the toggle switch.
 
 use crate::theme::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -61,13 +61,13 @@ pub fn page_title(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// Text actions at the end of a row, pulled out by their own padding so the
-/// words end on the column edge, level with the dates below
+/// Actions at the end of a row, pulled out by their own padding so the words
+/// or glyphs end on the column edge, level with the dates below
 pub fn trailing_actions() -> Div {
     div().flex().flex_none().items_center().gap(px(2.)).mr(px(-BUTTON_PAD))
 }
 
-/// Small text action ("Mark all done", "Done", "Pin")
+/// Small text action ("Mark all done")
 /// (Its look is `FlintButtons::text_action` in the theme's `kiln_theme()`.)
 pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent_hover: bool, on_click: OnClick) -> Button {
     Button::new(id, label)
@@ -87,6 +87,40 @@ pub fn row_action(id: impl Into<ElementId>, label: impl Into<SharedString>, acce
             cx.stop_propagation();
             on_click(ev, window, cx)
         })
+}
+
+/// An action shown as a glyph (Reply, Done, Pin); `name` is its tooltip
+/// (Its look is `FlintButtons::icon_action` in the theme's `kiln_theme()`.)
+pub fn icon_action(id: impl Into<ElementId>, icon: &'static str, name: impl Into<SharedString>, on_click: OnClick) -> Button {
+    Button::bare(id)
+        .variant(ButtonVariant::Themed(|t| t.look::<FlintButtons>().icon_action))
+        .icon(icon)
+        .tooltip(kiln_ui::tooltip(name))
+        .on_click(on_click)
+}
+
+/// [`row_action`] shown as a glyph; `name` is its tooltip
+/// (Its look is `FlintButtons::row_icon_action` in the theme's `kiln_theme()`.)
+pub fn row_icon_action(id: impl Into<ElementId>, icon: &'static str, name: impl Into<SharedString>, on_click: OnClick) -> Button {
+    Button::bare(id)
+        .variant(ButtonVariant::Themed(|t| t.look::<FlintButtons>().row_icon_action))
+        .icon(icon)
+        .tooltip(kiln_ui::tooltip(name))
+        // The row under it has its own click
+        .on_click(move |ev, window, cx| {
+            cx.stop_propagation();
+            on_click(ev, window, cx)
+        })
+}
+
+/// The glyph and name of the action that pins a conversation, or unpins it
+/// if it is pinned: the pin is filled while it is
+pub fn pin_toggle(pinned: bool) -> (&'static str, &'static str) {
+    if pinned {
+        ("icons/pin-filled.svg", "Unpin")
+    } else {
+        ("icons/pin.svg", "Pin")
+    }
 }
 
 /// A popover panel that scrolls rather than running off a short window

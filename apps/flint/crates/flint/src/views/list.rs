@@ -541,9 +541,9 @@ impl FlintApp {
         let flagged = t.flagged;
 
         let primary: Option<(&'static str, ThreadAction, bool)> = if trash_or_spam {
-            Some(("Restore", ThreadAction::Inbox, false))
+            Some(("Restore to Inbox", ThreadAction::Inbox, false))
         } else if archived {
-            Some(("To inbox", ThreadAction::ToggleArchive, false))
+            Some(("Move to Inbox", ThreadAction::ToggleArchive, false))
         } else if f.contains(Folder::Inbox) {
             Some(("Done", ThreadAction::Archive, true))
         } else {
@@ -563,21 +563,22 @@ impl FlintApp {
             .text_color(c(STRONG));
         // Done lives in the left gutter, where the unread dot sits
         let done_ref = matches!(primary, Some((_, _, true))).then(|| r.clone());
-        if let Some((label, action, _)) = primary.filter(|p| !p.2) {
+        if let Some((name, action, _)) = primary.filter(|p| !p.2) {
             let r2 = r.clone();
-            actions = actions.child(row_action(
+            actions = actions.child(row_icon_action(
                 ("row-primary", ix),
-                label,
-                false,
+                "icons/move-to-inbox.svg",
+                name,
                 Box::new(cx.listener(move |this, _, _, cx| this.thread_action(vec![r2.clone()], action, cx))),
             ));
         }
         let r_pin = r.clone();
+        let (pin_icon, pin_name) = pin_toggle(flagged);
         actions = actions
-            .child(row_action(
+            .child(row_icon_action(
                 ("row-pin", ix),
-                if flagged { "Unpin" } else { "Pin" },
-                false,
+                pin_icon,
+                pin_name,
                 Box::new(cx.listener(move |this, _, _, cx| this.thread_action(vec![r_pin.clone()], ThreadAction::ToggleFlagged, cx))),
             ))
             .child(row_action(
@@ -785,7 +786,7 @@ impl FlintApp {
                             .mr(px(-BUTTON_PAD))
                             .text_size(px(13.))
                             .text_color(c(STRONG))
-                            .child(row_action(("draft-del", ix), "Delete", false, Box::new(cx.listener(move |this, _, _, cx| this.delete_draft(acct.clone(), hdr.clone(), cx)))))
+                            .child(row_icon_action(("draft-del", ix), "icons/trash.svg", "Delete draft", Box::new(cx.listener(move |this, _, _, cx| this.delete_draft(acct.clone(), hdr.clone(), cx)))))
                             .child(row_action(("draft-open", ix), "Open", true, Box::new(cx.listener(move |this, _, w, cx| this.open_draft(id, w, cx)))))
                     } else {
                         row_meta(false, false, short_date(draft.date_ms))
