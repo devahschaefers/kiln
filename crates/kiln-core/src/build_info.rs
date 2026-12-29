@@ -7,6 +7,11 @@ use std::fmt;
 /// Asks a program for its [`BuildInfo`], as JSON
 pub const ARGUMENT: &str = "--build-info";
 
+/// The same JSON in a file of the installed app, written when it is bundled:
+/// in a Mac app's `Contents/Resources`, else beside the program. A build from
+/// before `--build-info` would just open if it were asked.
+pub const FILE_NAME: &str = "build-info.json";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuildInfo {
     /// The app's id in the registry
