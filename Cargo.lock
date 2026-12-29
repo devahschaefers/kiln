@@ -3580,6 +3580,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kiln-cli"
+version = "0.1.0"
+dependencies = [
+ "kiln-core",
+ "kiln-registry",
+ "kiln-update",
+ "kiln-update-test-app",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "kiln-core"
 version = "0.1.0"
 dependencies = [
@@ -3676,6 +3689,9 @@ dependencies = [
  "kiln-registry",
  "kiln-sqlite",
  "kiln-update",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
  "tempfile",

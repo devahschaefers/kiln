@@ -6,7 +6,9 @@
 use kiln_sqlite::rusqlite::{self, Connection};
 use kiln_sqlite::{migrate, Marker, MigrateError, Migrations, Step};
 use serde::{Deserialize, Serialize};
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// The folder everything of one test is in
 pub const TEST_FOLDER: &str = "KILN_UPDATE_TEST_FOLDER";
@@ -17,12 +19,14 @@ pub mod layout {
     pub const FOLDER: &str = "notes";
     pub const PROGRAM: &str = "notes";
     pub const BUILD: &str = "build.json";
+    pub const BUILD_INFO: &str = "build-info.json";
 }
 #[cfg(target_os = "macos")]
 pub mod layout {
     pub const FOLDER: &str = "Notes.app";
     pub const PROGRAM: &str = "Contents/MacOS/notes";
     pub const BUILD: &str = "Contents/Resources/build.json";
+    pub const BUILD_INFO: &str = "Contents/Resources/build-info.json";
 }
 
 /// `build.json`: which build this is, and what is wrong with it
@@ -45,6 +49,11 @@ pub enum Fault {
     HangsAtStart,
     /// It comes up, but can't write the file that says so
     CannotSayItIsUp,
+    /// It was built before there was an updater: it can't say when it is up,
+    /// doesn't know `--build-info`, and its bundle doesn't say either
+    FromBeforeTheUpdater,
+    /// It stays open when macOS asks it to quit, as with unsaved work
+    RefusesToQuit,
 }
 
 /// One line of `events`
@@ -74,6 +83,8 @@ pub enum Event {
         build: u64,
         data: String,
     },
+    /// macOS did, as for Quit in the Dock's menu
+    AskedToQuit,
     /// `launch` said to
     ExitedAtOnce,
     CannotOpenData {
@@ -112,13 +123,55 @@ impl TestFolders {
     }
 }
 
+/// Write the app's folder for this build, around the test app's `program`
+pub fn write_app(program: &Path, folder: &Path, build: &Build) {
+    for file in [layout::PROGRAM, layout::BUILD] {
+        fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+    }
+    fs::copy(program, folder.join(layout::PROGRAM)).unwrap();
+    fs::write(folder.join(layout::BUILD), serde_json::to_vec(build).unwrap()).unwrap();
+    let Build { build: number, data_version, fault } = build;
+    if *fault != Fault::FromBeforeTheUpdater {
+        let info = format!(
+            r#"{{"app":"notes","build":{number},"version":"0.{number}","data_version":{data_version},"oldest_data_version":1}}"#
+        );
+        fs::write(folder.join(layout::BUILD_INFO), info).unwrap();
+    }
+    if cfg!(target_os = "macos") {
+        fs::write(folder.join("Contents/Info.plist"), INFO_PLIST.replace("@BUILD@", &number.to_string())).unwrap();
+        sign(folder, "dev.kiln.Notes");
+    }
+}
+
+/// `LSUIElement`: not in the Dock
+const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>notes</string>
+<key>CFBundleIdentifier</key><string>dev.kiln.Notes</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.@BUILD@</string>
+<key>CFBundleVersion</key><string>@BUILD@</string>
+<key>LSUIElement</key><true/>
+</dict></plist>"#;
+
+/// Ad hoc, which needs no certificate, but with a requirement that every
+/// build with this identifier meets, as a certificate's would be
+fn sign(app: &Path, identifier: &str) {
+    let requirement = format!("=designated => identifier \"{identifier}\"");
+    let signed = Command::new("codesign")
+        .args(["--force", "--sign", "-", "--identifier", identifier, "--requirements", &requirement])
+        .arg(app)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+}
+
 /// Every file of the data, with all its bytes
 pub fn data_bytes(folder: &Path) -> String {
-    let mut files: Vec<_> =
-        std::fs::read_dir(folder).into_iter().flatten().map(|entry| entry.unwrap().path()).collect();
+    let mut files: Vec<_> = fs::read_dir(folder).into_iter().flatten().map(|entry| entry.unwrap().path()).collect();
     files.sort();
     let file = |path: &PathBuf| {
-        let bytes = std::fs::read(path).unwrap_or_default();
+        let bytes = fs::read(path).unwrap_or_default();
         // The big file is all zeros
         let bytes = if bytes.len() < 1 << 20 { format!("{bytes:?}") } else { bytes.len().to_string() };
         format!("{}: {bytes}\n", path.file_name().unwrap_or_default().display())

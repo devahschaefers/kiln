@@ -2,22 +2,26 @@
 
 use kiln_core::build_info::BuildInfo;
 use kiln_core::single::InstanceLock;
+use kiln_sqlite::rusqlite::Connection;
 use kiln_update::{launch, InstalledApp, Registry, TimeLimits, UpdateState, Updater};
 use kiln_update_test_app::{data_bytes, layout, open_notes, read_notes, Build, Event, Fault, TestFolders, TEST_FOLDER};
 use std::io::Write;
+use std::path::PathBuf;
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
-#[link(name = "AppKit", kind = "framework")]
-extern "C" {
-    fn NSApplicationLoad() -> bool;
-}
+mod mac_app;
 
 fn main() {
     if build_info().is_some_and(|info| info.print_if_asked()) {
         return;
     }
-    let folders = TestFolders(std::env::var_os(TEST_FOLDER).expect("run by the tests").into());
+    // Opened by macOS it has no variable of the tests, but then it is the installed one
+    let folder = std::env::var_os(TEST_FOLDER).map(PathBuf::from).or_else(|| {
+        let installed = installed_folder()?;
+        Some(installed.parent()?.parent()?.to_path_buf())
+    });
+    let folders = TestFolders(folder.expect("run by the tests, or installed by them"));
     let tell = |event: Event| {
         let mut events = std::fs::OpenOptions::new().create(true).append(true).open(folders.events()).unwrap();
         events.write_all(format!("{}\n", serde_json::to_string(&event).unwrap()).as_bytes()).unwrap();
@@ -26,7 +30,7 @@ fn main() {
     let build: Build = serde_json::from_slice(&json).unwrap();
     let registry = std::fs::read_to_string(folders.registry_to_ask()).unwrap();
     let (address, public_key) = registry.trim().split_once('\n').expect("two lines");
-    let Some(updater) = launch(InstalledApp {
+    let app = InstalledApp {
         id: "notes".into(),
         build: build.build,
         data_version: build.data_version,
@@ -39,20 +43,19 @@ fn main() {
             start_with_data_change: Duration::from_secs(3),
             sign: Duration::from_secs(20),
         },
-    }) else {
+    };
+    let updater = if build.fault == Fault::FromBeforeTheUpdater { None } else { launch(app) };
+    if updater.is_none() && build.fault != Fault::FromBeforeTheUpdater {
         // Of no note when this was the helper, which has an argument
         if std::env::args().len() == 1 {
             tell(Event::ExitedAtOnce);
         }
         return;
-    };
+    }
 
-    // Known to macOS as an app, so that opening it again finds this copy.
-    // SAFETY: called once, on the main thread
+    // Known to macOS as an app, so that opening it again finds this copy
     #[cfg(target_os = "macos")]
-    unsafe {
-        NSApplicationLoad()
-    };
+    let mac_app = mac_app::MacApp::start();
     // As the real apps have: a second copy would fail here
     let _only = InstanceLock::acquire(&folders.0.join("notes.lock")).expect("the only copy running");
     tell(Event::Starting { build: build.build, data: data_bytes(&folders.data()) });
@@ -76,23 +79,40 @@ fn main() {
             let updates = folders.installed().with_file_name(format!(".{}-updates", layout::FOLDER));
             std::fs::create_dir_all(updates.join("build-that-is-up/in-the-way")).unwrap();
         }
-        Fault::None | Fault::MigrationFails => {}
+        Fault::None | Fault::MigrationFails | Fault::FromBeforeTheUpdater | Fault::RefusesToQuit => {}
     }
-    updater.is_up();
+    if let Some(updater) = &updater {
+        updater.is_up();
+    }
     tell(Event::Up {
         build: build.build,
         notes: read_notes(&notes, build.data_version).unwrap(),
-        update: in_words(&updater.state()),
+        update: updater.as_ref().map_or("no updater".into(), |updater| in_words(&updater.state())),
     });
+    let quit = |notes: Connection| {
+        notes.close().unwrap();
+        tell(Event::Quit { build: build.build, data: data_bytes(&folders.data()) });
+    };
 
     let mut done = std::fs::read_to_string(folders.commands()).unwrap_or_default().lines().count();
     loop {
         std::thread::sleep(Duration::from_millis(10));
+        #[cfg(target_os = "macos")]
+        if mac_app.is_asked_to_quit() {
+            tell(Event::AskedToQuit);
+            if build.fault != Fault::RefusesToQuit {
+                return quit(notes);
+            }
+        }
         let commands = std::fs::read_to_string(folders.commands()).unwrap_or_default();
         for command in commands.lines().skip(done) {
             done += 1;
+            if command == "quit" {
+                return quit(notes);
+            }
+            let updater = updater.as_ref().expect("an updater, for all commands but quit");
             match command {
-                "check" => tell(Event::Checked { result: check(&updater) }),
+                "check" => tell(Event::Checked { result: check(updater) }),
                 "restart" => {
                     let result = updater.restart_into_update();
                     tell(Event::Restarting {
@@ -100,22 +120,24 @@ fn main() {
                     });
                 }
                 "failure was shown" => updater.failure_was_shown(),
-                "quit" => {
-                    notes.close().unwrap();
-                    tell(Event::Quit { build: build.build, data: data_bytes(&folders.data()) });
-                    return;
-                }
                 other => panic!("no command {other:?}"),
             }
         }
     }
 }
 
-/// From the `build.json` in the folder this program is in, wherever that is
-fn build_info() -> Option<BuildInfo> {
+/// The app's folder this program is in, wherever that is
+fn installed_folder() -> Option<PathBuf> {
     let program = std::env::current_exe().ok()?;
-    let folder = program.ancestors().find(|folder| folder.join(layout::PROGRAM) == program)?;
-    let build: Build = serde_json::from_slice(&std::fs::read(folder.join(layout::BUILD)).ok()?).ok()?;
+    Some(program.ancestors().find(|folder| folder.join(layout::PROGRAM) == program)?.to_path_buf())
+}
+
+/// From the `build.json` in that folder
+fn build_info() -> Option<BuildInfo> {
+    let build: Build = serde_json::from_slice(&std::fs::read(installed_folder()?.join(layout::BUILD)).ok()?).ok()?;
+    if build.fault == Fault::FromBeforeTheUpdater {
+        return None;
+    }
     Some(BuildInfo {
         app: "notes",
         build: Some(build.build),

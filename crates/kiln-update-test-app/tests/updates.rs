@@ -44,36 +44,7 @@ fn small_program() -> &'static Path {
 }
 
 fn write_app(folder: &Path, build: &Build) {
-    for file in [layout::PROGRAM, layout::BUILD] {
-        fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
-    }
-    fs::copy(small_program(), folder.join(layout::PROGRAM)).unwrap();
-    fs::write(folder.join(layout::BUILD), serde_json::to_vec(build).unwrap()).unwrap();
-    if cfg!(target_os = "macos") {
-        fs::write(folder.join("Contents/Info.plist"), INFO_PLIST).unwrap();
-        sign(folder, "dev.kiln.UpdateTest");
-    }
-}
-
-/// `LSUIElement`: not in the Dock
-const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>notes</string>
-<key>CFBundleIdentifier</key><string>dev.kiln.UpdateTest</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>LSUIElement</key><true/>
-</dict></plist>"#;
-
-/// Ad hoc, which needs no certificate, but with a requirement that every
-/// build with this identifier meets, as a certificate's would be
-fn sign(app: &Path, identifier: &str) {
-    let requirement = format!("=designated => identifier \"{identifier}\"");
-    let signed = Command::new("codesign")
-        .args(["--force", "--sign", "-", "--identifier", identifier, "--requirements", &requirement])
-        .arg(app)
-        .output()
-        .unwrap();
-    assert!(signed.status.success(), "{signed:?}");
+    kiln_update_test_app::write_app(small_program(), folder, build);
 }
 
 impl Test {
