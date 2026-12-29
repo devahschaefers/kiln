@@ -4,6 +4,7 @@
 
 use crate::data_copy::DataCopy;
 use crate::disk::{copy_all, exchange, remove_all};
+use crate::processes;
 use crate::updates_folder::{FailedUpdate, UpdatesFolder};
 use kiln_core::single::InstanceLock;
 use serde::{Deserialize, Serialize};
@@ -13,19 +14,23 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Makes the program the helper; the [`Move`] follows, as JSON
 pub(crate) const ARGUMENT: &str = "--kiln-update-helper";
 /// Set for the new build the helper opens: it is to say when it is up
 pub(crate) const OPENED_BY_HELPER: &str = "KILN_UPDATE_OPENED_BY_HELPER";
-/// The helper's one line to the app: the app can quit now
+/// The helper's first line to who started it: the app can quit now
 const WAITING: &str = "waiting";
+/// How long a new build runs that never says it started before it counts as
+/// up: it was built without this updater
+const UP_WITHOUT_A_WORD: Duration = Duration::from_secs(10);
 
 /// What the helper has to do
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Move {
+    pub started_by: StartedBy,
     pub installed: PathBuf,
     /// The app's program, within its folder
     pub program: PathBuf,
@@ -38,6 +43,25 @@ pub(crate) struct Move {
     pub quit_limit: Duration,
     /// For the new build to be up
     pub start_limit: Duration,
+}
+
+impl Move {
+    /// Is it an app to macOS, or a folder with a program?
+    fn is_bundle(&self) -> bool {
+        self.installed.extension().is_some_and(|extension| extension == "app")
+    }
+}
+
+/// Who started the helper
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum StartedBy {
+    /// The app itself, which quits and is opened again
+    App,
+    /// Another program, once it saw to it that the app is closed
+    OtherProgram {
+        /// Open the new build and see that it comes up
+        open: bool,
+    },
 }
 
 /// Start the helper, from the app. It goes to work when this process ends.
@@ -59,7 +83,45 @@ pub(crate) fn start(to_do: &Move) -> io::Result<Child> {
         fs::copy(to_do.installed.join(&to_do.program), &program)?;
         program
     };
-    let mut helper = Command::new(program)
+    let (mut helper, _) = spawn(&program, to_do)?;
+    // Its input closes when this process ends, however that happens, and must
+    // not before
+    std::mem::forget(helper.stdin.take());
+    Ok(helper)
+}
+
+/// Start the helper from another program than the app, once the app is
+/// closed, and wait until it is done: whether the app was moved, or why not.
+/// It finishes also when this process ends before.
+pub(crate) fn run_from_other_program(to_do: &Move) -> io::Result<Result<(), String>> {
+    let updates = UpdatesFolder::beside(&to_do.installed);
+    if updates.helper_is_at_work() {
+        return Err(io::Error::other("the app is being updated already"));
+    }
+    remove_all(&updates.helper())?;
+    fs::create_dir_all(updates.helper())?;
+    // A copy here too: this program may be what is moved to a new build
+    let this_program = std::env::current_exe()?.canonicalize()?;
+    let program = updates.helper().join(this_program.file_name().unwrap_or_default());
+    fs::copy(this_program, &program)?;
+    let (mut helper, mut answers) = spawn(&program, to_do)?;
+    drop(helper.stdin.take());
+    let mut outcome = String::new();
+    answers.read_line(&mut outcome)?;
+    let _ = helper.wait();
+    let _ = remove_all(&updates.helper());
+    serde_json::from_str(&outcome).map_err(|_| io::Error::other("the helper that installs the update was ended"))
+}
+
+/// Start `program` as the helper; it is waiting for its input to close when
+/// this returns
+fn spawn(program: &Path, to_do: &Move) -> io::Result<(Child, BufReader<ChildStdout>)> {
+    let mut helper = Command::new(program);
+    if to_do.started_by != StartedBy::App {
+        // A terminal that may be gone before the app is
+        helper.stderr(Stdio::null());
+    }
+    let mut helper = helper
         .arg(ARGUMENT)
         .arg(serde_json::to_string(to_do)?)
         .stdin(Stdio::piped())
@@ -67,16 +129,14 @@ pub(crate) fn start(to_do: &Move) -> io::Result<Child> {
         // So what ends the app (Ctrl-C in a terminal) doesn't end it too
         .process_group(0)
         .spawn()?;
-    // Its input closes when this process ends, however that happens, and must
-    // not before
-    std::mem::forget(helper.stdin.take());
+    let mut answers = BufReader::new(helper.stdout.take().expect("piped"));
     let mut answer = String::new();
-    BufReader::new(helper.stdout.take().expect("piped")).read_line(&mut answer)?;
+    answers.read_line(&mut answer)?;
     if answer.trim() != WAITING {
         let _ = helper.wait();
         return Err(io::Error::other("the helper that installs the update did not start"));
     }
-    Ok(helper)
+    Ok((helper, answers))
 }
 
 /// The helper's whole life
@@ -93,31 +153,67 @@ pub(crate) fn run(to_do: &OsStr) {
         updates.log("the app didn't quit: nothing was changed");
         return;
     }
+    if to_do.started_by != StartedBy::App {
+        // As the app does when it is opened: the copy of the data is about to be replaced
+        crate::finish_putting_data_back(&updates);
+    }
     updates.log(&format!("moving to build {}", to_do.new_build));
-    let Err(failure) = move_to_new_build(&to_do, &updates) else {
-        updates.log(&format!("build {} is up", to_do.new_build));
-        // Before the lock goes: should this start a second copy, that one exits at once
-        if cfg!(target_os = "macos") {
-            open_like_a_user(&to_do, &[]);
+    let result = move_to_new_build(&to_do, &updates);
+    match &result {
+        Ok(()) => {
+            updates.log(&format!("build {} is installed", to_do.new_build));
+            // Before the lock goes: should this start a second copy, that one exits at once
+            if to_do.started_by == StartedBy::App && cfg!(target_os = "macos") {
+                open_like_a_user(&to_do, &[]);
+            }
         }
-        return;
-    };
+        Err(failure) => record_failure(failure, &to_do, &updates),
+    }
+    // Else the app would take it that the helper is still at work, and quit
+    drop(lock);
+    if result.is_err() {
+        reopen_old_build(&to_do, &updates);
+    }
+    if to_do.started_by != StartedBy::App {
+        let _ = writeln!(io::stdout(), "{}", serde_json::json!(result.map_err(|failure| failure.reason)));
+    }
+}
+
+fn record_failure(failure: &Failure, to_do: &Move, updates: &UpdatesFolder) {
     updates.log(&format!("build {} was not installed: {}", to_do.new_build, failure.reason));
     let mut record = updates.read_record();
     if failure.is_the_builds {
         record.failed_builds.push(to_do.new_build);
         record.ready = None;
     }
-    record.unshown_failure =
-        Some(FailedUpdate { build: to_do.new_build, version: to_do.new_version.clone(), reason: failure.reason });
+    // Another program tells the user itself
+    if to_do.started_by == StartedBy::App {
+        record.unshown_failure = Some(FailedUpdate {
+            build: to_do.new_build,
+            version: to_do.new_version.clone(),
+            reason: failure.reason.clone(),
+        });
+    }
     updates.write_record(&record);
-    // Else the app would take it that the helper is still at work, and quit
-    drop(lock);
+}
+
+fn reopen_old_build(to_do: &Move, updates: &UpdatesFolder) {
     // `-n`: macOS may not have noticed yet that the new build has ended
-    if cfg!(target_os = "macos") && open_like_a_user(&to_do, &["-n"]) {
+    let reopened = match to_do.started_by {
+        StartedBy::App if cfg!(target_os = "macos") => open_like_a_user(to_do, &["-n"]),
+        StartedBy::App => false,
+        StartedBy::OtherProgram { open } => {
+            // It runs already if that is why nothing was changed
+            if !open || !to_do.is_bundle() || !processes::running_from(&to_do.installed).is_empty() {
+                return;
+            }
+            open_from_other_program(to_do, &[]).status().is_ok_and(|status| status.success())
+        }
+    };
+    if reopened {
         return;
     }
-    if let Err(err) = app_command(&to_do).spawn() {
+    if let Err(err) = app_command(to_do).spawn() {
         updates.log(&format!("cannot open the app: {err}"));
     }
 }
@@ -131,16 +227,41 @@ struct Failure {
 /// When this fails, the old build is installed, with its data
 fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), Failure> {
     let machines_failure = |reason: String| Failure { reason, is_the_builds: false };
+    // Anything but a bundle may be the very program that asked for this
+    let other_program = to_do.started_by != StartedBy::App;
+    if other_program && to_do.is_bundle() && !processes::running_from(&to_do.installed).is_empty() {
+        return Err(machines_failure("the app was opened again".into()));
+    }
     let standby = updates.standby().join(to_do.installed.file_name().unwrap_or_default());
     let data = if to_do.changes_data { copy_data(to_do, updates).map_err(machines_failure)? } else { None };
+    let _ = remove_all(&updates.new_build_started());
     let _ = remove_all(&updates.build_that_is_up());
-    if let Err(err) = exchange(&to_do.installed, &standby) {
+    let put_in_place = match fs::symlink_metadata(&to_do.installed) {
+        // A first install
+        Err(err) if err.kind() == io::ErrorKind::NotFound => fs::rename(&standby, &to_do.installed),
+        _ => exchange(&to_do.installed, &standby),
+    };
+    if let Err(err) = put_in_place {
         discard(data);
         return Err(machines_failure(format!("the app's folder could not be replaced: {err}")));
     }
-    let Err(mut reason) = open_new_build(to_do, updates) else {
-        discard(data);
+    if to_do.started_by == (StartedBy::OtherProgram { open: false }) {
+        // The copy of the data stays until the new build has come up
+        discard(data.filter(DataCopy::is_empty));
+        settle(updates);
         return Ok(());
+    }
+    let mut reason = match open_new_build(to_do, updates) {
+        Ok(Up::SaidSo) => {
+            discard(data);
+            return Ok(());
+        }
+        Ok(Up::WithoutAWord) => {
+            discard(data);
+            settle(updates);
+            return Ok(());
+        }
+        Err(reason) => reason,
     };
     // The data first: cut short between the two, the new build finds data it
     // can bring up to date, where the old one might find data too new for it
@@ -155,6 +276,16 @@ fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), Failur
         Err(err) => reason = format!("{reason}; the old build could not be put back: {err}"),
     }
     Err(Failure { reason, is_the_builds: true })
+}
+
+/// What a new build with this updater does itself once it is up
+fn settle(updates: &UpdatesFolder) {
+    if let Err(err) = updates.keep_replaced_app() {
+        updates.log(&format!("the build before this one was not kept: {err}"));
+    }
+    let mut record = updates.read_record();
+    record.ready = None;
+    updates.write_record(&record);
 }
 
 fn discard(data: Option<DataCopy>) {
@@ -176,34 +307,59 @@ fn copy_data(to_do: &Move, updates: &UpdatesFolder) -> Result<Option<DataCopy>, 
     }
 }
 
+enum Up {
+    SaidSo,
+    /// It was built without this updater, so it can't
+    WithoutAWord,
+}
+
 /// Open the new build and wait until it is up. When it isn't, it has ended.
-fn open_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), String> {
-    let mut app = app_command(to_do)
-        .env(OPENED_BY_HELPER, "1")
-        .spawn()
-        .map_err(|err| format!("it could not be opened: {err}"))?;
-    let give_up = Instant::now() + to_do.start_limit;
+fn open_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<Up, String> {
+    let through_macos = to_do.started_by != StartedBy::App && to_do.is_bundle();
+    let mut command = if through_macos {
+        // `open` then ends when the app does
+        open_from_other_program(to_do, &["-W"])
+    } else {
+        app_command(to_do)
+    };
+    let mut app = command.env(OPENED_BY_HELPER, "1").spawn().map_err(|err| format!("it could not be opened: {err}"))?;
+    let started = Instant::now();
     let reason = loop {
         // Before the other two: it may have come up and quit since the last look
         let ended = app.try_wait().map_err(|err| err.to_string())?;
-        if let Some(build) = read_build(&updates.build_that_is_up()) {
-            if build == to_do.new_build {
-                return Ok(());
+        let up = match read_build(&updates.build_that_is_up()) {
+            Some(build) if build == to_do.new_build => Some(Up::SaidSo),
+            Some(build) => break format!("it says it is build {build}"),
+            None => None,
+        };
+        if let Some(status) = ended.filter(|_| up.is_none()) {
+            break if through_macos {
+                "it ended before it was up".into()
+            } else {
+                format!("it ended before it was up ({status})")
+            };
+        }
+        let without_a_word = started.elapsed() >= UP_WITHOUT_A_WORD && !updates.new_build_started().exists();
+        if let Some(up) = up.or(without_a_word.then_some(Up::WithoutAWord)) {
+            if through_macos {
+                // Only `open`, which would wait for as long as the app runs
+                let _ = app.kill();
+                let _ = app.wait();
             }
-            break format!("it says it is build {build}");
+            return Ok(up);
         }
-        if let Some(status) = ended {
-            break format!("it ended before it was up ({status})");
-        }
-        if Instant::now() >= give_up {
+        if started.elapsed() >= to_do.start_limit {
             break format!("it was not up after {} seconds", to_do.start_limit.as_secs());
         }
         std::thread::sleep(Duration::from_millis(20));
     };
     // With the processes it started, which may have the data open too.
-    // SAFETY: only sends a signal, to the group `app_command` gave it
+    // SAFETY: only sends a signal, to the group it was started in
     unsafe { libc::kill(-(app.id() as libc::pid_t), libc::SIGKILL) };
     let _ = app.wait();
+    if through_macos {
+        processes::end_all_from(&to_do.installed);
+    }
     Err(reason)
 }
 
@@ -224,6 +380,16 @@ fn open_like_a_user(to_do: &Move, options: &[&str]) -> bool {
     let mut open = Command::new("/usr/bin/open");
     open.args(options).arg(&to_do.installed).stdin(Stdio::null()).stdout(Stdio::null());
     open.status().is_ok_and(|status| status.success())
+}
+
+/// The command by which macOS opens the app for another program: in the
+/// background and as a click in the Dock does, so with nothing of the
+/// terminal's environment, and answering for its own permissions
+fn open_from_other_program(to_do: &Move, options: &[&str]) -> Command {
+    let mut open = Command::new("/usr/bin/open");
+    open.env_clear().args(["-n", "-g"]).args(options).arg(&to_do.installed);
+    open.stdin(Stdio::null()).stdout(Stdio::null()).process_group(0);
+    open
 }
 
 /// Wait for this process's input to close, which it does when the app ends

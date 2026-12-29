@@ -30,6 +30,16 @@ pub(crate) enum SigningError {
     CannotSign(String),
 }
 
+/// What is signed of an installed app: a bundle as a whole; of any other
+/// folder, its program
+pub(crate) fn signed_code(folder: &Path, program: &Path) -> PathBuf {
+    if folder.join("Contents/Info.plist").exists() {
+        folder.into()
+    } else {
+        folder.join(program)
+    }
+}
+
 impl SigningTools {
     pub fn new(time_limit: Duration) -> SigningTools {
         SigningTools { codesign: "/usr/bin/codesign".into(), security: "/usr/bin/security".into(), time_limit }
@@ -43,6 +53,18 @@ impl SigningTools {
         self.sign(installed, new, scratch).map_err(SigningError::CannotSign)
     }
 
+    /// Make sure that `new`, of which none is installed, is whole, and sign it
+    /// with an Apple Development certificate if this Mac has one, so that to
+    /// macOS its later builds are the same app
+    pub fn sign_first_install(&self, new: &Path) -> Result<(), SigningError> {
+        self.verify(new, None).map_err(SigningError::Damaged)?;
+        let sign = || match self.identities("\"Apple Development: ")?.first() {
+            Some(identity) => self.sign_with(identity, new).and_then(|()| self.verify(new, None)),
+            None => Ok(()),
+        };
+        sign().map_err(SigningError::CannotSign)
+    }
+
     fn sign(&self, installed: &Path, new: &Path, scratch: &Path) -> Result<(), String> {
         // Signed ad hoc, it is another app to macOS after every update anyway
         let Some(certificate) = self.certificate(installed, scratch)? else {
@@ -54,7 +76,7 @@ impl SigningTools {
         if self.verify(new, Some(&requirements)).is_ok() {
             return Ok(());
         }
-        let mut identities = self.identities()?;
+        let mut identities = self.identities("")?;
         // The installed app's own first. After a renewal it is another one, which
         // the requirement tells from anyone else's.
         identities.sort_by_key(|identity| *identity != certificate);
@@ -99,13 +121,13 @@ impl SigningTools {
         certificate
     }
 
-    /// The valid ones this Mac can sign code with
-    fn identities(&self) -> Result<Vec<String>, String> {
+    /// The valid ones this Mac can sign code with, of those listed with `text`
+    fn identities(&self, text: &str) -> Result<Vec<String>, String> {
         let mut security = Command::new(&self.security);
         let list = self.run(security.args(["find-identity", "-v", "-p", "codesigning"]))?;
         // `  1) <SHA-1> "<name>"`
         let sha1 = |line: &str| line.split_whitespace().nth(1).filter(|word| is_sha1(word)).map(str::to_string);
-        Ok(list.lines().filter_map(sha1).collect())
+        Ok(list.lines().filter(|line| line.contains(text)).filter_map(sha1).collect())
     }
 
     fn codesign(&self, options: &[&str], app: &Path) -> Result<String, String> {
@@ -192,7 +214,7 @@ pub(crate) mod tests {
     /// signs without asking
     pub fn identity() -> Option<String> {
         let tools = SigningTools::new(Duration::from_secs(20));
-        let identity = tools.identities().unwrap().into_iter().next();
+        let identity = tools.identities("").unwrap().into_iter().next();
         if identity.is_none() {
             eprintln!("skipped: this Mac has no identity to sign code with");
         }
@@ -373,7 +395,7 @@ pub(crate) mod tests {
         let mut fixture = Fixture::signed_with(&identity);
         let list = format!("echo '  1) {} \"Another\"'; echo '  2) {identity} \"Renewed\"'", "0".repeat(40));
         fixture.tools.security = script(&fixture.dir.path().join("security"), &list);
-        assert_eq!(fixture.tools.identities().unwrap().len(), 2);
+        assert_eq!(fixture.tools.identities("").unwrap().len(), 2);
         // Not found by its certificate: that is what `certificate` answers for another one
         let codesign = "for option; do [[ $option == --extract-certificates=* ]] && { \
             echo other > \"${option#*=}0\"; exit; }; done\nexec /usr/bin/codesign \"$@\"";

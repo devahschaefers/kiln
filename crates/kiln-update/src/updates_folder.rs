@@ -1,9 +1,11 @@
 //! What the updater keeps beside an installed app.
 
+use crate::disk::remove_all;
+use kiln_core::single::{InstanceLock, LockError};
 use kiln_registry::Release;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// `.<name>-updates` beside the installed folder, so on the same disk: the
@@ -56,13 +58,52 @@ impl UpdatesFolder {
         self.0.join("helper.lock")
     }
 
+    /// Held while a release is being made ready, by the app or by another
+    /// program that updates it
+    pub fn preparing_lock(&self) -> PathBuf {
+        self.0.join("preparing.lock")
+    }
+
+    pub fn helper_is_at_work(&self) -> bool {
+        matches!(InstanceLock::acquire(&self.helper_lock()), Err(LockError::Held))
+    }
+
     pub fn data_copy(&self) -> PathBuf {
         self.0.join("data-copy")
+    }
+
+    /// There once a new build has started that will say when it is up
+    pub fn new_build_started(&self) -> PathBuf {
+        self.0.join("new-build-started")
     }
 
     /// The build number of a new build that came up
     pub fn build_that_is_up(&self) -> PathBuf {
         self.0.join("build-that-is-up")
+    }
+
+    /// After an exchange that is there to stay: what is in `standby` is the
+    /// app that was replaced
+    pub fn keep_replaced_app(&self) -> io::Result<()> {
+        // Empty when there was none: a first install
+        if std::fs::remove_dir(self.standby()).is_ok() {
+            return Ok(());
+        }
+        remove_all(&self.previous())?;
+        std::fs::rename(self.standby(), self.previous())
+    }
+
+    /// Delete all of it, but no copy of the user's data
+    pub fn remove(&self) -> io::Result<()> {
+        for entry in std::fs::read_dir(&self.0)? {
+            let entry = entry?;
+            if !entry.file_name().to_string_lossy().starts_with("data-") {
+                remove_all(&entry.path())?;
+            }
+        }
+        // Stays if there is such a copy
+        let _ = std::fs::remove_dir(&self.0);
+        Ok(())
     }
 
     fn record(&self) -> PathBuf {

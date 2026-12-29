@@ -52,6 +52,11 @@ impl DataCopy {
         Ok(())
     }
 
+    /// Was there no data to copy?
+    pub fn is_empty(&self) -> bool {
+        self.paths.iter().all(|path| path.copy.is_none())
+    }
+
     /// Replace the data with the copy. When it fails, what wasn't put back is
     /// kept in the folder the error names.
     pub fn put_back(self) -> Result<(), String> {

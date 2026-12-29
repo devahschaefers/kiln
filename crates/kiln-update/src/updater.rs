@@ -2,12 +2,15 @@
 //! checking a newer release, and handing over to the helper.
 
 use crate::disk::remove_all;
-use crate::helper::{self, Move};
+use crate::helper::{self, Move, StartedBy};
 #[cfg(target_os = "macos")]
-use crate::signing::{SigningError, SigningTools};
+use crate::signing::{self, SigningError, SigningTools};
 use crate::updates_folder::{FailedUpdate, Record, UpdatesFolder};
-use crate::InstalledApp;
-use kiln_registry::{packed_folder, this_target, InstalledBuild, PackedFile, RegistryClient, RegistryError, Release};
+use crate::{InstalledApp, TimeLimits};
+use kiln_core::single::{InstanceLock, LockError};
+use kiln_registry::{
+    packed_folder, this_target, InstalledBuild, PackedFile, Registry, RegistryClient, RegistryError, Release,
+};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{self, File};
@@ -44,6 +47,9 @@ pub enum CheckError {
     /// folders can't be updated
     CannotUpdate(String),
     Registry(RegistryError),
+    /// The app and another program that updates it are at it at the same time:
+    /// the other one is making a release ready
+    Busy,
     /// The download isn't the release, or not one for this app
     BadDownload(String),
     /// No room, or a folder that can't be written
@@ -55,6 +61,7 @@ impl fmt::Display for CheckError {
         match self {
             CheckError::CannotUpdate(reason) => write!(f, "this app can't be updated: {reason}"),
             CheckError::Registry(err) => fmt::Display::fmt(err, f),
+            CheckError::Busy => f.write_str("an update is being made ready already"),
             CheckError::BadDownload(reason) => write!(f, "bad download: {reason}"),
             CheckError::Io(err) => fmt::Display::fmt(err, f),
         }
@@ -75,12 +82,35 @@ impl From<io::Error> for CheckError {
     }
 }
 
+/// An app as another program finds it
+#[derive(Clone, Debug)]
+pub struct OtherApp {
+    /// Its id in the registry
+    pub id: String,
+    /// `None`: it isn't installed yet
+    pub build: Option<u64>,
+    /// `None`: not known, so any release may change the shape of the data
+    pub data_version: Option<u32>,
+    /// Where it is installed, or is to be
+    pub folder: PathBuf,
+    /// Its program, within that folder
+    pub program: PathBuf,
+    /// As in [`InstalledApp`]
+    pub data_paths: Vec<PathBuf>,
+    pub registry: Registry,
+    pub time_limits: TimeLimits,
+}
+
 /// An app's updates. Cheap to clone; clones are the same updater.
 #[derive(Clone)]
 pub struct Updater(Arc<Shared>);
 
 struct Shared {
     app: InstalledApp,
+    /// `None`: not known, as only another program than the app can say
+    data_version: Option<u32>,
+    /// This isn't the app but another program
+    for_other_app: bool,
     /// This program within the installed folder, or why it can't be updated
     program: Result<PathBuf, String>,
     updates: UpdatesFolder,
@@ -124,31 +154,61 @@ impl Progress {
 
 impl Updater {
     pub(crate) fn new(app: InstalledApp, program: Result<PathBuf, String>, opened_by_helper: bool) -> Updater {
-        let updates = UpdatesFolder::beside(&app.folder);
-        let record = if program.is_ok() { updates.read_record() } else { Record::default() };
-        let updater = Updater(Arc::new(Shared {
-            registry: RegistryClient::new(app.registry.clone()),
-            #[cfg(target_os = "macos")]
-            signing_tools: SigningTools::new(app.time_limits.sign),
-            app,
-            program,
-            updates,
-            helper_waits: AtomicBool::new(opened_by_helper),
-            checking: Mutex::default(),
-            progress: Mutex::new(Progress { record, ..Progress::default() }),
-            on_change: Mutex::default(),
-        }));
+        let data_version = Some(app.data_version);
+        let updater = Updater::with(app, data_version, false, program, opened_by_helper);
         if !opened_by_helper {
             updater.tidy();
         }
         updater
     }
 
+    /// The updates of an app that isn't this program, for a program that
+    /// manages apps. It needs [`crate::run_as_helper_if_asked`] first thing in
+    /// its `main`.
+    pub fn for_other_app(app: OtherApp) -> Updater {
+        let OtherApp { id, build, data_version, folder, program, data_paths, registry, time_limits } = app;
+        // Where a link leads: what the updater keeps is beside the folder itself
+        let folder = folder.canonicalize().unwrap_or(folder);
+        let (build, known_version) = (build.unwrap_or(0), data_version.unwrap_or(0));
+        let app = InstalledApp { id, build, data_version: known_version, folder, data_paths, registry, time_limits };
+        let program = crate::data_is_apart(&app).map(|()| program);
+        Updater::with(app, data_version, true, program, false)
+    }
+
+    fn with(
+        app: InstalledApp,
+        data_version: Option<u32>,
+        for_other_app: bool,
+        program: Result<PathBuf, String>,
+        opened_by_helper: bool,
+    ) -> Updater {
+        let updates = UpdatesFolder::beside(&app.folder);
+        let record = if program.is_ok() { updates.read_record() } else { Record::default() };
+        Updater(Arc::new(Shared {
+            registry: RegistryClient::new(app.registry.clone()),
+            #[cfg(target_os = "macos")]
+            signing_tools: SigningTools::new(app.time_limits.sign),
+            app,
+            data_version,
+            for_other_app,
+            program,
+            updates,
+            helper_waits: AtomicBool::new(opened_by_helper),
+            checking: Mutex::default(),
+            progress: Mutex::new(Progress { record, ..Progress::default() }),
+            on_change: Mutex::default(),
+        }))
+    }
+
     /// Say that the app is up: its data open and its window drawn. A build
     /// just installed that doesn't say so is replaced by the one before it.
     pub fn is_up(&self) {
         let Shared { app, updates, helper_waits, .. } = &*self.0;
-        if helper_waits.swap(false, Ordering::SeqCst) {
+        if !helper_waits.swap(false, Ordering::SeqCst) {
+            // Left by an update that was cut short, or by a program that moved
+            // the app to this build while it was closed
+            let _ = remove_all(&updates.data_copy());
+        } else {
             let build = app.build.to_string();
             match kiln_core::fs::write_atomic(&updates.build_that_is_up(), build.as_bytes()) {
                 Ok(()) => self.tidy(),
@@ -164,7 +224,9 @@ impl Updater {
     /// What to show now
     pub fn state(&self) -> UpdateState {
         let progress = lock(&self.0.progress);
-        if let Some(failure) = &progress.record.unshown_failure {
+        // The app shows that one itself
+        let unshown_failure = progress.record.unshown_failure.as_ref().filter(|_| !self.0.for_other_app);
+        if let Some(failure) = unshown_failure {
             UpdateState::LastUpdateFailed(failure.clone())
         } else if let Some(release) = &progress.record.ready {
             UpdateState::Ready(release.clone())
@@ -185,13 +247,16 @@ impl Updater {
 
     /// The failure has been shown: don't show it again
     pub fn failure_was_shown(&self) {
-        self.change(|progress| progress.record.unshown_failure = None);
+        self.change(|progress| {
+            progress.record = self.0.updates.read_record();
+            progress.record.unshown_failure = None;
+        });
     }
 
     /// Ask the registry, and download and check a newer release so that it is
     /// ready. Blocks for as long as that takes.
     pub fn check(&self) -> Result<UpdateState, CheckError> {
-        let Shared { app, program, registry, checking, helper_waits, .. } = &*self.0;
+        let Shared { app, data_version, program, registry, checking, helper_waits, updates, .. } = &*self.0;
         if let Err(reason) = program {
             return Err(CheckError::CannotUpdate(reason.clone()));
         }
@@ -201,9 +266,21 @@ impl Updater {
             return Ok(self.state());
         }
         let target = this_target();
-        let installed =
-            InstalledBuild { app: &app.id, target: &target, build: app.build, data_version: Some(app.data_version) };
+        let installed = InstalledBuild { app: &app.id, target: &target, build: app.build, data_version: *data_version };
         let offered = registry.newer_release(&installed)?;
+        if offered.is_none() && !updates.0.exists() {
+            return Ok(self.state());
+        }
+        fs::create_dir_all(&updates.0)?;
+        let _preparing = match InstanceLock::acquire(&updates.preparing_lock()) {
+            Ok(lock) => lock,
+            Err(LockError::Held) => return Err(CheckError::Busy),
+            Err(LockError::Create { err, .. } | LockError::Lock(err)) => return Err(err.into()),
+        };
+        // Another program may have changed it
+        let mut record = updates.read_record();
+        record.ready = record.ready.filter(|_| updates.standby().exists());
+        lock(&self.0.progress).record = record;
         let (ready, cannot_sign, failed) = {
             let progress = lock(&self.0.progress);
             let ready = progress.record.ready.as_ref().map(|release| release.build);
@@ -216,10 +293,10 @@ impl Updater {
             Some(release) if ready != Some(release.build) => self.get_ready(release, &target)?,
             _ if no_longer_offered || cannot_sign => self.change(|progress| {
                 progress.cannot_sign = None;
-                let _ = remove_all(&self.0.updates.download());
-                if no_longer_offered && !progress.helper_is_waiting() {
+                let _ = remove_all(&updates.download());
+                if no_longer_offered && !updates.helper_is_at_work() {
                     progress.record.ready = None;
-                    let _ = remove_all(&self.0.updates.standby());
+                    let _ = remove_all(&updates.standby());
                 }
             }),
             _ => {}
@@ -236,23 +313,81 @@ impl Updater {
         if progress.helper_is_waiting() {
             return Ok(());
         }
+        // Another program may have put another release there
+        progress.record = self.0.updates.read_record();
         let (Some(release), Ok(program)) = (&progress.record.ready, program) else {
             return Err(io::Error::other("no update is ready"));
         };
-        let changes_data = release.data_version != app.data_version;
+        let mut to_do = self.move_to(release, program, StartedBy::App);
+        to_do.installed = app.folder.canonicalize()?;
+        progress.helper = Some(helper::start(&to_do)?);
+        Ok(())
+    }
+
+    /// Move an [other app](Updater::for_other_app), which has to be closed, to
+    /// the release that is ready, and wait until that is done or undone. With
+    /// `open` the new build is opened, and if it doesn't come up the old one is
+    /// put back, with its data, and opened. Without, the build before and a
+    /// copy of its data stay in the updates folder. The error is for people.
+    pub fn move_other_app(&self, open: bool) -> Result<(), String> {
+        let record = self.0.updates.read_record();
+        let (Some(release), Ok(program)) = (&record.ready, &self.0.program) else {
+            return Err("no update is ready".into());
+        };
+        let to_do = self.move_to(release, program, StartedBy::OtherProgram { open });
+        helper::run_from_other_program(&to_do).unwrap_or_else(|err| Err(err.to_string()))
+    }
+
+    /// Is the app being moved to another build right now, by whichever program?
+    pub fn is_moving(&self) -> bool {
+        self.0.updates.helper_is_at_work()
+    }
+
+    /// Is the installed app signed ad hoc? Then each of its builds is another
+    /// app to macOS.
+    #[cfg(target_os = "macos")]
+    pub fn is_signed_ad_hoc(&self) -> bool {
+        let Shared { app, program, updates, signing_tools, .. } = &*self.0;
+        let code = signing::signed_code(&app.folder, program.as_deref().unwrap_or("".as_ref()));
+        matches!(signing_tools.certificate(&code, &updates.signing_scratch()), Ok(None))
+    }
+
+    /// Only macOS apps are signed
+    #[cfg(not(target_os = "macos"))]
+    pub fn is_signed_ad_hoc(&self) -> bool {
+        false
+    }
+
+    /// Did this build not come up when it was installed? It isn't offered again.
+    pub fn failed_before(&self, build: u64) -> bool {
+        self.0.updates.read_record().failed_builds.contains(&build)
+    }
+
+    /// Delete what the updater keeps beside an app that was uninstalled. A
+    /// copy of the user's data stays: whether there is one.
+    pub fn remove_updates(&self) -> io::Result<bool> {
+        let updates = &self.0.updates;
+        match updates.remove() {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+            removed => removed.map(|()| updates.0.exists()),
+        }
+    }
+
+    fn move_to(&self, release: &Release, program: &Path, started_by: StartedBy) -> Move {
+        let Shared { app, data_version, .. } = &*self.0;
+        let changes_data = *data_version != Some(release.data_version);
         let limits = &app.time_limits;
-        let helper = helper::start(&Move {
-            installed: app.folder.canonicalize()?,
-            program: program.clone(),
+        Move {
+            started_by,
+            installed: app.folder.clone(),
+            program: program.into(),
             new_build: release.build,
             new_version: release.version.clone(),
             changes_data,
             data_paths: app.data_paths.clone(),
             quit_limit: limits.quit,
             start_limit: if changes_data { limits.start_with_data_change } else { limits.start },
-        })?;
-        progress.helper = Some(helper);
-        Ok(())
+        }
     }
 
     /// Download a release and make it the one that is ready, if it can be
@@ -293,15 +428,22 @@ impl Updater {
         // Under the installed folder's name, which macOS bundles need to end in .app
         let new = updates.incoming().join(app.folder.file_name().unwrap_or_default());
         packed_folder::unpack(File::open(updates.download())?, &new)?;
-        let program = new.join(program.as_deref().unwrap_or("".as_ref()));
-        if !program.is_file() {
+        let program = program.as_deref().unwrap_or("".as_ref());
+        if !new.join(program).is_file() {
             return Err(CheckError::BadDownload(format!("it has no {}", program.display())));
         }
         #[cfg(target_os = "macos")]
         {
             let scratch = updates.signing_scratch();
             remove_all(&scratch)?;
-            match self.0.signing_tools.sign_as_installed(&app.folder, &new, &scratch) {
+            let tools = &self.0.signing_tools;
+            let new = signing::signed_code(&new, program);
+            let signed = if app.folder.exists() {
+                tools.sign_as_installed(&signing::signed_code(&app.folder, program), &new, &scratch)
+            } else {
+                tools.sign_first_install(&new)
+            };
+            match signed {
                 Ok(()) => {}
                 Err(SigningError::Damaged(reason)) => return Err(CheckError::BadDownload(reason)),
                 Err(SigningError::CannotSign(reason)) => return Ok(Prepared::CannotSign(reason)),
@@ -344,7 +486,7 @@ impl Updater {
     /// Put what was downloaded in place of what was ready
     fn make_ready(&self, progress: &mut Progress, release: Release) -> io::Result<()> {
         let updates = &self.0.updates;
-        if progress.helper_is_waiting() {
+        if updates.helper_is_at_work() {
             // It is about to install what is there
             return remove_all(&updates.incoming());
         }
@@ -362,14 +504,11 @@ impl Updater {
         if program.is_err() || !updates.0.exists() {
             return;
         }
-        let _ = remove_all(&updates.data_copy());
         let ready = lock(&self.0.progress).record.ready.as_ref().map(|release| release.build);
         match ready {
             // This build came from `standby`, and the one it replaced is there now
             Some(build) if build == app.build => {
-                let kept =
-                    remove_all(&updates.previous()).and_then(|()| fs::rename(updates.standby(), updates.previous()));
-                if let Err(err) = kept {
+                if let Err(err) = updates.keep_replaced_app() {
                     updates.log(&format!("the build before {build} was not kept: {err}"));
                 }
             }
