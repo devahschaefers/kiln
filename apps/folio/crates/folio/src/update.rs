@@ -29,7 +29,7 @@ pub fn data_paths() -> Vec<PathBuf> {
 
 impl FolioApp {
     /// Show what the updater finds, from now on
-    pub fn follow_updates(&mut self, updater: Option<Updater>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn follow_updates(updater: Option<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Entity<AppUpdates> {
         let updates = AppUpdates::new(updater, cx);
         updates.update(cx, |updates, cx| updates.watch_window(window, cx));
         cx.observe(&updates, |this, updates, cx| {
@@ -42,7 +42,7 @@ impl FolioApp {
             cx.notify();
         })
         .detach();
-        self.updates = Some(updates);
+        updates
     }
 
     fn tell_of_update(&mut self, notice: UpdateNotice, cx: &mut Context<Self>) {
@@ -57,20 +57,19 @@ impl FolioApp {
     }
 
     fn update_is_ready(&self, cx: &App) -> bool {
-        self.updates.as_ref().is_some_and(|updates| updates.read(cx).is_ready())
+        self.updates.read(cx).is_ready()
     }
 
     /// Folio is about to quit for an update: leave it to the updater, with the documents to
     /// open again. False if it can't be, and Folio stays.
     pub fn hand_over_to_updater(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(updates) = self.updates.clone() else { return false };
         let open: Vec<PathBuf> = self.docs().filter_map(|doc| doc.path().map(Path::to_path_buf)).collect();
         // (Of the tabs, not all may have a file: the front one's place among those that do)
         let front = self.docs().take(self.at).filter(|doc| doc.path().is_some()).count();
         if let Err(err) = remember_documents(&open, front) {
             log::warn!("updates: the open documents can't be written down, so they won't be opened again: {err}");
         }
-        let Err(notice) = updates.read(cx).restart_into_update() else { return true };
+        let Err(notice) = self.updates.read(cx).restart_into_update() else { return true };
         forget_documents();
         self.tell_of_update(notice, cx);
         false
@@ -113,7 +112,8 @@ impl FolioApp {
 
     /// The state as a JSON line (dev steps)
     pub fn update_line(&self, cx: &App) -> String {
-        let (up, ready) = self.updates.as_ref().map_or((false, false), |updates| (updates.read(cx).is_up(), updates.read(cx).is_ready()));
+        let updates = self.updates.read(cx);
+        let (up, ready) = (updates.is_up(), updates.is_ready());
         let pill = self.update_pill_bounds.get().map_or("null".into(), |b| {
             format!("[{:.1},{:.1},{:.1},{:.1}]", f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
         });

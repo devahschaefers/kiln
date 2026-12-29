@@ -166,10 +166,10 @@ fi
 click_pill
 until_true 30 is_build 2 || true
 sleep 1
-until_true 30 log_says "build 2 is up" || true
+until_true 30 log_says "build 2 is installed" || true
 find_window; xdotool windowfocus "$WINDOW"
 check "a click moves to the newer build" is_build 2
-check "which says that it is up" log_says "build 2 is up"
+check "which says that it is up" log_says "build 2 is installed"
 picture after
 contents >"$WORK/contents-2"
 if [[ $APP == flint ]]; then

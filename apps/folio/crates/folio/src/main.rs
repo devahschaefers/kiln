@@ -269,11 +269,7 @@ fn main() {
             trace(format_args!("window open"));
             let _ = WINDOW_MS.set(t0.elapsed().as_secs_f64() * 1000.);
             let (engine, ev_rx, ho_rx, first, store, updater) = parts.take().expect("one window");
-            cx.new(|cx| {
-                let mut app = FolioApp::new(engine, ev_rx, ho_rx, first, store, window, cx);
-                app.follow_updates(updater, window, cx);
-                app
-            })
+            cx.new(|cx| FolioApp::new(engine, ev_rx, ho_rx, first, store, updater, window, cx))
         })
         .expect("open window");
         cx.activate(true);

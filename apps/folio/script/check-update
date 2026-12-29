@@ -139,7 +139,7 @@ check(get("cancel", "tabs", 1).get("ask") == "" and get("cancel", "tabs", 1)["ta
 check(u[2] == u[1] and (w / "still-1").exists(), "with the pill still there, and the build")
 # 2
 check(get("good", "tabs", 1).get("ask") == "unsaved", "a click on the pill asks too")
-check((w / "now-2").exists() and get("good", "update", 1).get("build") == 2 and "build 2 is up" in log, "once saved, Folio is the new build")
+check((w / "now-2").exists() and get("good", "update", 1).get("build") == 2 and "build 2 is installed" in log, "once saved, Folio is the new build")
 check(names("good", 2) == ["a", "b", "c"] and front("good", 2) == "b", f"with the same tabs, the same one in front ({names('good', 2)}, {front('good', 2)})")
 where = get("good", "where", 1)
 check(get('good', 'update', 1).get('build') == 2 and where.get("page") == 3 and where.get("bookmarks") == 1, f"at the same page, its bookmark there (page {where.get('page')})")

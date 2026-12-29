@@ -539,8 +539,7 @@ pub struct FolioApp {
     pub win_title: SharedString,
     /// Where the window is (when it last moved or changed size)
     win_bounds: Option<WindowBounds>,
-    /// Once the window's view is made
-    pub updates: Option<Entity<kiln_app_updates::AppUpdates>>,
+    pub updates: Entity<kiln_app_updates::AppUpdates>,
     /// Where "Update ready" was last painted (for scripts)
     pub update_pill_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     _tasks: Vec<Task<()>>,
@@ -607,6 +606,7 @@ impl FolioApp {
         handoffs: UnboundedReceiver<OpenRequest>,
         first: Option<FirstFiles>,
         store: StoreParts,
+        updater: Option<kiln_app_updates::Updater>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -793,7 +793,7 @@ impl FolioApp {
             view_menu: None,
             win_title: SharedString::default(),
             win_bounds: None,
-            updates: None,
+            updates: Self::follow_updates(updater, window, cx),
             update_pill_bounds: Default::default(),
             _subs: subs,
         };
@@ -936,9 +936,7 @@ impl FolioApp {
                 } else if failed.is_some() {
                     self.tell("Folio can't keep your place or bookmarks this time.", cx);
                 }
-                if let Some(updates) = &self.updates {
-                    updates.update(cx, |updates, cx| updates.data_is_open(cx));
-                }
+                self.updates.update(cx, |updates, cx| updates.data_is_open(cx));
             }
             Reply::Opened { id, key, state, bookmarks, has_thumb } => {
                 let Some(tab) = self.tab_where(|d| d.viewer.is_some() && d.open_id == id) else { return };

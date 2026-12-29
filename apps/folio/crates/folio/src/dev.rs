@@ -1265,11 +1265,9 @@ impl FolioApp {
                     }
                     "answer" => this.update_in(cx, |this, window, cx| this.answer(arg, window, cx)),
                     "edits" => this.update(cx, |this, cx| bench_line(this.edits_line(cx))),
-                    "updatecheck" => match this.update(cx, |this, cx| this.updates.as_ref().map(|updates| updates.read(cx).check_now(cx))) {
+                    "updatecheck" => match this.update(cx, |this, cx| this.updates.read(cx).check_now(cx)) {
                         Ok(check) => {
-                            if let Some(check) = check {
-                                check.await;
-                            }
+                            check.await;
                             Ok(())
                         }
                         Err(e) => Err(e),
