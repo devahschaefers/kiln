@@ -32,26 +32,25 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 /// The reading look for mail that brings no styles of its own. Colors stay
-/// off elements that commonly sit on a sender's own (light) background, and
-/// text colors are written as [`app_color`] does.
+/// off elements that commonly sit on a sender's own (light) background.
 pub const APP_STYLESHEET: &str = r#"
 html, body { margin: 0; padding: 0; background: transparent; }
 body {
   font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
-  font-size: 14px; line-height: 1.7; color: color(srgb 0.8 0.8 0.8);
+  font-size: 14px; line-height: 1.7; color: #cccccc;
   overflow-wrap: break-word;
 }
 p { margin: 0 0 10px; }
 h1, h2 { margin: 14px 0 8px; font-size: 18px; font-weight: 600; }
 h3 { margin: 12px 0 6px; font-size: 15px; font-weight: 600; }
 ul, ol { margin: 0 0 10px; padding-left: 22px; }
-blockquote { margin: 0 0 10px; border-left: 2px solid #6f9df0; padding-left: 12px; color: color(srgb 0.53333336 0.53333336 0.53333336); }
+blockquote { margin: 0 0 10px; border-left: 2px solid #6f9df0; padding-left: 12px; color: #888888; }
 pre {
   margin: 0 0 10px; border: 1px solid #2a2a2a; border-radius: 8px; background: #151515;
   padding: 10px 12px; font-family: Menlo, monospace; font-size: 12.5px; white-space: pre-wrap;
 }
 code { font-family: Menlo, monospace; font-size: 12.5px; }
-a, a[href] { color: color(srgb 0.43529412 0.6156863 0.9411765); text-decoration: none; }
+a, a[href] { color: #6f9df0; text-decoration: none; }
 img { max-width: 100%; height: auto; }
 table { max-width: 100%; }
 "#;
@@ -67,9 +66,11 @@ pub type Fetcher = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 /// as its sender designed it
 pub const PAPER_GROUND: [u8; 3] = [0xff, 0xff, 0xff];
 
-/// Colors the app stylesheet gives text in the body, and in quotes
+/// Colors the app stylesheet gives text in the body, in quotes and in links
 const BODY_TEXT: [u8; 3] = [0xcc; 3];
 const QUOTE_TEXT: [u8; 3] = [0x88; 3];
+const LINK_TEXT: [u8; 3] = [0x6f, 0x9d, 0xf0];
+const APP_TEXT_COLORS: [[u8; 3]; 3] = [BODY_TEXT, QUOTE_TEXT, LINK_TEXT];
 
 /// Characters of hard-to-read text the app look may cause before it gives up on it
 const LOW_CONTRAST_TOLERANCE: usize = 3;
@@ -266,6 +267,8 @@ pub struct MailDocument {
     paper: bool,
     /// Its greys were chosen for a dark page, so they are right as they are
     written_for_dark: bool,
+    /// Elements whose text color the app replaced with one of its own
+    recolored: HashSet<NodeId>,
 }
 
 /// Whether the dark reading look works for a laid-out document
@@ -344,7 +347,7 @@ impl MailDocument {
         if boxes::promote_inline_boxes(base) {
             base.resolve(0.0);
         }
-        let mut this = MailDocument { doc, net, flows: Default::default(), width: opts.width, scale: opts.scale, paper, written_for_dark: false };
+        let mut this = MailDocument { doc, net, flows: Default::default(), width: opts.width, scale: opts.scale, paper, written_for_dark: false, recolored: HashSet::new() };
         // Lay out against the content height so nothing is clipped
         let h = this.height();
         this.set_viewport_height(h);
@@ -418,9 +421,9 @@ impl MailDocument {
 
     /// Give elements new text colors and lay out again
     fn recolor(&mut self, elements: &[(NodeId, [u8; 3])]) {
-        let base = self.base();
-        for (id, color) in elements {
-            base.set_style_property(*id, "color", &app_color(*color));
+        for (id, [r, g, b]) in elements {
+            self.base().set_style_property(*id, "color", &format!("rgb({r}, {g}, {b})"));
+            self.recolored.insert(*id);
         }
         self.lay_out_again();
     }
@@ -473,7 +476,7 @@ impl MailDocument {
 
     /// Text and contrast checks against the ground the body is shown on
     pub fn audit(&self, ground: [u8; 3]) -> audit::Audit {
-        audit::audit(&self.doc, ground)
+        audit::audit(&self.doc, ground, &self.recolored)
     }
 
     /// The element tree with each box's layout (no text), for debugging
@@ -559,13 +562,6 @@ fn lowest_box_edge(doc: &BaseDocument, id: NodeId, top: f32) -> f32 {
         }
     }
     bottom
-}
-
-/// A text color as the app writes it: in a syntax mail doesn't use, so the
-/// audit can tell the app's colors from the sender's
-fn app_color(color: [u8; 3]) -> String {
-    let [r, g, b] = color.map(|v| v as f32 / 255.0);
-    format!("color(srgb {r} {g} {b})")
 }
 
 fn is_grey([r, g, b]: [u8; 3]) -> bool {

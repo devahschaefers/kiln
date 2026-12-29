@@ -323,6 +323,20 @@ mod tests {
     }
 
     #[test]
+    fn colors_in_modern_css_are_the_mails() {
+        for color in ["oklch(0.2 0 0)", "color(srgb 0.1 0.1 0.1)", "lab(8 0 0)", "#1a1a1a"] {
+            let mail = mail(&format!("<p style='color: {color}'>Dark words</p><p>Plain</p>"));
+            assert!(!mail.paper(), "{color} turned the letter to paper");
+            assert_eq!((setting(&mail, "Dark").color, setting(&mail, "Plain").color), (BODY_TEXT, BODY_TEXT), "{color}");
+        }
+        // The same grey, however it is written
+        let shown = |color| setting(&mail(&format!("<div>Typed</div><div style='color: {color}'>Fainter</div>")), "Fainter").color;
+        assert_eq!(shown("lab(45 0 0)"), shown("#6a6a6a"));
+        assert_eq!(shown("color(srgb 0.41568628 0.41568628 0.41568628)"), shown("#6a6a6a"));
+        assert!(shown("#6a6a6a")[0] > 0x6a && shown("#6a6a6a")[0] < BODY_TEXT[0]);
+    }
+
+    #[test]
     fn greys_keep_their_order() {
         // One letter with every grey there is, on lines of their own
         let line = |v: u8| format!("<div style='color: #{v:02x}{v:02x}{v:02x}'>grey-{v:03}</div>");

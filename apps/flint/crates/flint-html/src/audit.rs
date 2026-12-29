@@ -6,10 +6,17 @@
 //! shown on. Text over a background image or gradient is skipped (what is
 //! behind it isn't known without the image).
 
+use crate::APP_TEXT_COLORS;
 use blitz_dom::{BaseDocument, CopyStyleGetters, Node, NodeId};
+use std::collections::HashSet;
+use style::applicable_declarations::CascadePriority;
 use style::color::{AbsoluteColor, ColorSpace};
+use style::properties::{CSSWideKeyword, ComputedValues, LonghandId, PropertyDeclaration, PropertyDeclarationId};
+use style::rule_tree::CascadeOrigin;
+use style::shared_lock::SharedRwLockReadGuard;
 use style::values::computed::Overflow;
 use style::values::specified::box_::DisplayInside;
+use style::values::specified::Color;
 
 /// Contrast below which text counts as hard to read (WCAG large-text minimum)
 pub const MIN_CONTRAST: f32 = 3.0;
@@ -96,10 +103,75 @@ fn to_u8(c: [f32; 3]) -> [u8; 3] {
     c.map(|v| (v * 255.0).round() as u8)
 }
 
-/// The app writes its colors with `color(srgb …)` ([`crate::app_color`]),
-/// which mail doesn't: that tells its `#cccccc` from a sender's
-fn is_app_color(c: &AbsoluteColor) -> bool {
-    !c.is_legacy_syntax()
+/// Whether an element's text color is the app's: its stylesheet's, or one it
+/// gave an element itself (`recolored`). Judged by where the color was
+/// declared, as mail can write any color in any way, the app's own included.
+fn has_app_color(doc: &BaseDocument, el: &Node, recolored: &HashSet<NodeId>) -> bool {
+    let guard = doc.guard().read();
+    let mut node = Some(el);
+    while let Some(n) = node {
+        let parent = n.parent.and_then(|p| doc.get_node(p));
+        let Some(style) = n.primary_styles() else { return false };
+        match color_source(&style, &guard) {
+            ColorSource::Inherited => {}
+            // Unset variables leave the color inherited
+            ColorSource::Variables if parent.and_then(|p| p.primary_styles()).is_some_and(|p| p.clone_color() == style.clone_color()) => {}
+            // The browser's own stylesheet has colors too, but none of these
+            ColorSource::Stylesheets => {
+                let [r, g, b, _] = rgba(&style.clone_color());
+                return APP_TEXT_COLORS.contains(&to_u8([r, g, b]));
+            }
+            ColorSource::Mail { important } => return !important && recolored.contains(&n.id),
+            ColorSource::Variables => return false,
+        }
+        node = parent;
+    }
+    false
+}
+
+/// Where an element's text color comes from
+enum ColorSource {
+    /// Its parent
+    Inherited,
+    /// The stylesheets under the mail's: the browser's and the app's
+    Stylesheets,
+    /// The mail's styles or attributes, or [`recolored`](has_app_color) over them
+    Mail { important: bool },
+    /// The mail's, by way of CSS variables
+    Variables,
+}
+
+/// Follows the cascade, strongest rule first, to the one that sets the color
+fn color_source(style: &ComputedValues, guard: &SharedRwLockReadGuard) -> ColorSource {
+    let mut reverted = None;
+    for rule in style.rules.iter().flat_map(|rules| rules.self_and_ancestors()) {
+        let (priority, important) = (rule.cascade_priority(), rule.importance().important());
+        let Some(block) = rule.style_source().map(|source| source.read(guard)) else { continue };
+        let Some((declaration, importance)) = block.get(PropertyDeclarationId::Longhand(LonghandId::Color)) else { continue };
+        if importance.important() != important {
+            continue;
+        }
+        if reverted.is_some_and(|(by, kind)| !CascadePriority::allows_when_reverted(&by, &priority, kind)) {
+            continue;
+        }
+        let keyword = declaration.get_css_wide_keyword();
+        if let Some(kind) = keyword.and_then(|k| k.revert_kind()) {
+            reverted = Some((priority, kind));
+            continue;
+        }
+        let inherits = matches!(keyword, Some(CSSWideKeyword::Inherit | CSSWideKeyword::Unset))
+            || matches!(declaration, PropertyDeclaration::Color(color) if matches!(color.0, Color::CurrentColor));
+        return if inherits {
+            ColorSource::Inherited
+        } else if rule.cascade_level().origin() == CascadeOrigin::UA {
+            ColorSource::Stylesheets
+        } else if declaration.is_unparsed() {
+            ColorSource::Variables
+        } else {
+            ColorSource::Mail { important }
+        };
+    }
+    ColorSource::Inherited
 }
 
 /// What sits behind an element's content
@@ -110,7 +182,8 @@ enum Behind {
     Image,
 }
 
-pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
+/// `recolored`: the elements the app gave a text color
+pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3], recolored: &HashSet<NodeId>) -> Audit {
     let ground = ground.map(|v| v as f32 / 255.0);
     let mut out = Audit::default();
     let mut stack = vec![doc.root_node().id];
@@ -150,7 +223,7 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
         out.visible_chars += chars;
         let Some(style) = parent.primary_styles() else { continue };
         let fg = rgba(&style.clone_color());
-        let app_color = is_app_color(&style.clone_color());
+        let app_color = has_app_color(doc, parent, recolored);
         let behind = match behind(doc, parent) {
             Behind::Image => {
                 out.over_image_chars += chars;
@@ -309,4 +382,74 @@ pub(crate) fn outline(doc: &BaseDocument, max_depth: usize) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Appearance, MailDocument, RenderOptions, APP_GROUND};
+
+    /// Whether the color of the text "x" in a mail is judged the app's
+    fn is_app_color(html: &str, appearance: Appearance) -> bool {
+        let opts = RenderOptions { width: 600.0, scale: 1.0, fetch: None, parts: None, appearance };
+        let mail = MailDocument::new(html, &opts).unwrap();
+        let audit = mail.audit(APP_GROUND);
+        let runs: Vec<_> = audit.low_runs.iter().chain(&audit.ground_runs).filter(|run| run.contrast.chars == 1).collect();
+        assert_eq!(runs.len(), 1, "{html}");
+        runs[0].app_color
+    }
+
+    #[test]
+    fn the_apps_colors_are_told_by_where_they_were_declared() {
+        for html in [
+            "<p>x</p>",
+            "<blockquote><div>x</div></blockquote>",
+            "<a href='https://example.com'><b>x</b></a>",
+            // A link in the mail's color is still in the app's
+            "<div style='color: #222'><a href='https://example.com'>x</a></div>",
+            "<p style='color: inherit'>x</p>",
+            "<p style='color: unset'>x</p>",
+            "<p style='color: currentcolor'>x</p>",
+            "<p style='color: var(--unset)'>x</p>",
+            "<style>a { color: #222 } a { color: revert }</style><a href='https://example.com'>x</a>",
+            "<style>p { color: #222 !important } p { color: revert !important }</style><p>x</p>",
+            // Set on what is around it, or for a box, only
+            "<p><span style='color: #222'>words</span> x</p>",
+            "<p style='border-color: #222'>x</p>",
+        ] {
+            assert!(is_app_color(html, Appearance::Dark), "{html}");
+        }
+    }
+
+    #[test]
+    fn the_mails_colors_are_its_own_even_when_they_are_the_apps() {
+        for html in [
+            "<p style='color: #cccccc'>x</p>",
+            "<p style='color: color(srgb 0.8 0.8 0.8)'>x</p>",
+            "<p style='color: rgb(204 204 204)'>x</p>",
+            "<p style='color: oklch(0.8 0 0)'>x</p>",
+            "<p><font color='#cccccc'>x</font></p>",
+            "<body text='#cccccc'><p>x</p></body>",
+            "<style>p { color: #cccccc }</style><p>x</p>",
+            "<style>p { color: #cccccc !important }</style><p>x</p>",
+            "<style>p { --grey: #999999; color: var(--grey) }</style><p>x</p>",
+            // In quotes and links
+            "<blockquote style='color: #888888'><div>x</div></blockquote>",
+            "<style>a { color: #6f9df0 }</style><a href='https://example.com'>x</a>",
+            // Handed down
+            "<div style='color: #cccccc'><p><b>x</b></p></div>",
+            "<div style='color: #cccccc'><a style='color: inherit' href='https://example.com'>x</a></div>",
+            "<div style='color: #cccccc'><p style='color: var(--unset)'>x</p></div>",
+        ] {
+            assert!(!is_app_color(html, Appearance::Dark), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_color_the_app_gave_an_element_is_the_apps() {
+        assert!(is_app_color("<p>Words</p><p style='color: #666666'>x</p>", Appearance::Adaptive));
+        assert!(is_app_color("<div style='color: #666666'>Words<p>x</p></div>", Appearance::Adaptive));
+        // It didn't take: the mail's is stronger
+        let insists = "<style>p { color: #808080 !important }</style><div>Words</div><p>x</p>";
+        assert!(!is_app_color(insists, Appearance::Adaptive));
+    }
 }
