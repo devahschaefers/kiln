@@ -94,6 +94,9 @@ looks for it. The script runs `fetch-pdfium` first if needed.
 It installs to /Applications, or ~/Applications when /Applications isn't writable, quitting the
 copy it replaces once the new build is ready.
 
+Installed there, the app finds newer builds by itself (Kiln's [updates.md](../../../docs/updates.md)).
+Anywhere else, and under `cargo run`, it doesn't.
+
 ### Signing, so you can keep rebuilding it
 
 macOS ties Folio's Keychain items (the API key, the ChatGPT sign-in) to the identity that signed
@@ -160,6 +163,8 @@ These were checked with `cargo check --target aarch64-apple-darwin`:
 - the Keychain store compiles;
 - the `mac-arm64` and `mac-x64` pdfium archives match their checksums and hold
   `lib/libpdfium.dylib`.
+
+Folio's own updates have only run on Linux.
 
 The rest needs the Mac's own toolchain and can't be compiled from Linux:
 - ring, aws-lc and SQLite compile C for the target;

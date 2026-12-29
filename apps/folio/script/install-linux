@@ -7,7 +7,12 @@
 #   script/install-linux --default       also make Folio the default app for PDFs
 #   script/install-linux --prefix DIR    install under DIR instead of ~/.local
 #   script/install-linux --bin FILE      install FILE instead of building
+#   script/install-linux --app-folder DIR   put just the app's folder in DIR, installing nothing:
+#                                        what kiln-registry pack --folder takes
 #   script/install-linux --uninstall     remove what an install put there
+#
+# The build's number (docs/updates.md at Kiln's root) is the number of commits, or
+# KILN_BUILD_NUMBER.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,15 +20,17 @@ cd "$(dirname "$0")/.."
 
 prefix="$HOME/.local"
 bin=""
+app_folder=""
 make_default=0
 uninstall=0
 while (($#)); do
     case "$1" in
         --prefix) prefix="$2"; shift ;;
         --bin) bin="$2"; shift ;;
+        --app-folder) app_folder="${2:?--app-folder needs a directory}"; shift ;;
         --default) make_default=1 ;;
         --uninstall) uninstall=1 ;;
-        -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option $1 (see script/install-linux --help)" >&2; exit 1 ;;
     esac
     shift
@@ -40,7 +47,7 @@ refresh() {
 }
 
 if ((uninstall)); then
-    rm -rf "${libdir:?}"
+    rm -rf "${libdir:?}" "$prefix/lib/.folio-updates"
     rm -f "$prefix/bin/folio" "$apps/$id.desktop" "$icons/$id.svg"
     refresh
     echo "Folio removed from $prefix"
@@ -53,18 +60,30 @@ if [[ ! -f $lib ]]; then
     script/fetch-pdfium
 fi
 if [[ -z $bin ]]; then
-    echo "==> cargo build (release)"
+    export KILN_BUILD_NUMBER="${KILN_BUILD_NUMBER:-$(git rev-list --count HEAD)}"
+    echo "==> cargo build (release, build $KILN_BUILD_NUMBER)"
     cargo build -p folio --release
     target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
     bin="$target_dir/release/folio"
 fi
 [[ -x $bin ]] || { echo "no program at $bin" >&2; exit 1; }
 
-echo "==> install to $prefix"
-mkdir -p "$libdir" "$prefix/bin" "$apps" "$icons"
 # Folio finds its pdfium next to the program
-install -m 755 "$bin" "$libdir/folio.new" && mv "$libdir/folio.new" "$libdir/folio"
-install -m 644 "$lib" "$libdir/libpdfium.so"
+fill_app_folder() {
+    mkdir -p "$1"
+    install -m 755 "$bin" "$1/folio.new" && mv "$1/folio.new" "$1/folio"
+    install -m 644 "$lib" "$1/libpdfium.so"
+}
+
+if [[ -n $app_folder ]]; then
+    fill_app_folder "$app_folder"
+    echo "$app_folder"
+    exit 0
+fi
+
+echo "==> install to $prefix"
+mkdir -p "$prefix/bin" "$apps" "$icons"
+fill_app_folder "$libdir"
 ln -sfn "$libdir/folio" "$prefix/bin/folio"
 sed "s|^Exec=folio |Exec=\"$libdir/folio\" |" dist/$id.desktop >"$apps/$id.desktop"
 cp packaging/icon.svg "$icons/$id.svg"
