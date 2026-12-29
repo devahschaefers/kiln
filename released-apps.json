@@ -2,6 +2,7 @@
   "apps": [
     { "id": "folio", "name": "Folio" },
     { "id": "flint", "name": "Flint" },
+    { "id": "markify", "name": "Markify" },
     { "id": "kiln", "name": "kiln", "own_paths": ["Cargo.toml", "Cargo.lock"] }
   ],
   "targets": {
