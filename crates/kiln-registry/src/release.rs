@@ -7,6 +7,11 @@ use std::path::{Component, Path};
 /// The one file a registry is read from
 pub const APPS_FILE: &str = "apps.json";
 
+/// Beside it: the registry's signature over the whole of that file, as
+/// `ssh-keygen -Y verify` takes it. Kiln's own programs don't need it; the
+/// script that first installs `kiln` has nothing else to check a signature with.
+pub const APPS_SIGNATURE_FILE: &str = "apps.json.sig";
+
 /// An app in the registry
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct App {

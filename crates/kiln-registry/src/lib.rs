@@ -20,6 +20,7 @@ mod publish;
 mod registry;
 mod release;
 mod signed;
+mod ssh_signature;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -27,5 +28,5 @@ pub use client::{InstalledBuild, RegistryClient};
 pub use error::RegistryError;
 pub use publish::{publish, NewRelease, PackedBuild};
 pub use registry::{Registry, KILN_REGISTRY};
-pub use release::{this_target, App, PackedFile, Release, APPS_FILE};
+pub use release::{this_target, App, PackedFile, Release, APPS_FILE, APPS_SIGNATURE_FILE};
 pub use signed::PrivateKey;

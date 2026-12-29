@@ -51,6 +51,10 @@ impl PrivateKey {
         pair.map(PrivateKey).ok_or_else(|| RegistryError::BadKey("that is not a registry's private key".into()))
     }
 
+    pub(crate) fn sign(&self, message: &[u8]) -> impl AsRef<[u8]> {
+        self.0.sign(message)
+    }
+
     /// The public key it belongs to, as [`Registry`](crate::Registry) has it
     pub fn public_key(&self) -> String {
         BASE64_STANDARD.encode(self.0.public_key())

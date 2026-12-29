@@ -260,6 +260,7 @@ fn packed_build(new: &Build) -> PackedBuild {
         data_version: new.data_version,
         oldest_data_version: 1,
         target: this_target(),
+        compression: Default::default(),
     }
 }
 

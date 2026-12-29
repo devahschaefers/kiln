@@ -17,13 +17,15 @@ pub struct ReleasedApps {
     shared_paths: Vec<String>,
 }
 
-/// It is in `apps/<id>`
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleasedApp {
     pub id: String,
     /// What people call it
     pub name: String,
+    /// What it is built from beside the shared paths, if not `apps/<id>`
+    #[serde(default)]
+    own_paths: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +43,7 @@ impl ReleasedApps {
 
     /// All that an app is built from
     pub fn paths(&self, app: &ReleasedApp) -> Vec<String> {
-        [format!("apps/{}", app.id)].into_iter().chain(self.shared_paths.iter().cloned()).collect()
+        let own = if app.own_paths.is_empty() { vec![format!("apps/{}", app.id)] } else { app.own_paths.clone() };
+        own.into_iter().chain(self.shared_paths.iter().cloned()).collect()
     }
 }

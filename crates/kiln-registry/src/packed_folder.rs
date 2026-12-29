@@ -1,23 +1,48 @@
-//! An app's folder as one `.tar.zst` file: what the folder holds, not the
+//! An app's folder as one `.tar.zst` file (or `.tar`, see [`Compression`]): what the folder holds, not the
 //! folder's own name, so it can be installed under any.
 //!
 //! Only folders, files and symbolic links are kept, and of their modes only
 //! whether a file can be run. Nothing in a packed folder can land, or lead,
 //! outside the folder it is unpacked into.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Compression {
+    #[default]
+    Zstd,
+    /// For what has to be unpacked by a Mac that has nothing of Kiln yet: its
+    /// `tar` can't read zstd
+    None,
+}
+
+/// Every zstd file starts with these
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+
 /// Pack what `folder` holds. The same content always gives the same bytes.
-pub fn pack(folder: &Path, out: impl Write) -> io::Result<()> {
-    let level = 0; // zstd's own default
-    let mut tar = tar::Builder::new(zstd::Encoder::new(out, level)?);
-    pack_entries(&mut tar, &folder.canonicalize()?, Path::new(""))?;
-    tar.into_inner()?.finish()?.flush()
+pub fn pack(folder: &Path, compression: Compression, mut out: impl Write) -> io::Result<()> {
+    let folder = folder.canonicalize()?;
+    match compression {
+        Compression::Zstd => {
+            let level = 0; // zstd's own default
+            let mut tar = tar::Builder::new(zstd::Encoder::new(&mut out, level)?);
+            pack_entries(&mut tar, &folder, Path::new(""))?;
+            tar.into_inner()?.finish()?;
+        }
+        Compression::None => {
+            let mut tar = tar::Builder::new(&mut out);
+            pack_entries(&mut tar, &folder, Path::new(""))?;
+            tar.into_inner()?;
+        }
+    }
+    out.flush()
 }
 
 fn pack_entries<W: Write>(tar: &mut tar::Builder<W>, root: &Path, inside: &Path) -> io::Result<()> {
@@ -60,11 +85,26 @@ fn pack_entries<W: Write>(tar: &mut tar::Builder<W>, root: &Path, inside: &Path)
 /// Unpack into `folder`, which is created and must not exist. Everything is
 /// on the disk when this returns; when it fails, part of `folder` may be left.
 pub fn unpack(packed: impl Read, folder: &Path) -> io::Result<()> {
+    let mut packed = BufReader::new(packed);
+    let mut start = Vec::new();
+    packed.by_ref().take(ZSTD_MAGIC.len() as u64).read_to_end(&mut start)?;
+    if start.is_empty() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let packed = start.as_slice().chain(packed);
+    if start == ZSTD_MAGIC {
+        unpack_tar(zstd::Decoder::new(packed)?, folder)
+    } else {
+        unpack_tar(packed, folder)
+    }
+}
+
+fn unpack_tar(tar: impl Read, folder: &Path) -> io::Result<()> {
     fs::create_dir(folder)?;
     let root = folder.canonicalize()?;
     let mut links = Vec::new();
     let mut folders = vec![root.clone()];
-    let mut tar = tar::Archive::new(zstd::Decoder::new(packed)?);
+    let mut tar = tar::Archive::new(tar);
     for entry in tar.entries()? {
         let mut entry = entry?;
         let inside = entry.path()?.into_owned();
@@ -176,20 +216,26 @@ mod tests {
         fs::create_dir(app.join("d".repeat(120))).unwrap();
         fs::write(app.join(&long), b"long").unwrap();
 
-        let mut bytes = Vec::new();
-        pack(&app, &mut bytes).unwrap();
-        let mut again = Vec::new();
-        pack(&app, &mut again).unwrap();
-        assert_eq!(bytes, again);
-        let out = dir.path().join("out");
-        unpack(bytes.as_slice(), &out).unwrap();
+        for compression in [Compression::Zstd, Compression::None] {
+            let mut bytes = Vec::new();
+            pack(&app, compression, &mut bytes).unwrap();
+            let mut again = Vec::new();
+            pack(&app, compression, &mut again).unwrap();
+            assert_eq!(bytes, again);
+            let out = dir.path().join(format!("{compression:?}"));
+            unpack(bytes.as_slice(), &out).unwrap();
+            assert!(unpack(bytes.as_slice(), &out).is_err(), "never over a folder that is there");
+            comes_back(&out, &long);
+        }
+    }
+
+    fn comes_back(out: &Path, long: &str) {
         assert_eq!(fs::read(out.join("Contents/program")).unwrap(), b"run me");
         assert_eq!(fs::metadata(out.join("Contents/program")).unwrap().permissions().mode() & 0o777, 0o755);
         assert_eq!(fs::read(out.join("Contents/Frameworks/K/K")).unwrap(), vec![7; 300_000]);
         assert_eq!(fs::read_link(out.join("Contents/Frameworks/K/Versions/Current")).unwrap(), Path::new("A"));
-        assert_eq!(fs::read(out.join(&long)).unwrap(), b"long");
+        assert_eq!(fs::read(out.join(long)).unwrap(), b"long");
         assert!(out.join("empty").is_dir());
-        assert!(unpack(bytes.as_slice(), &out).is_err(), "never over a folder that is there");
     }
 
     #[test]
@@ -239,7 +285,7 @@ mod tests {
         fs::create_dir(dir.path().join("app")).unwrap();
         fs::write(dir.path().join("secret"), b"s").unwrap();
         symlink("../secret", dir.path().join("app/link")).unwrap();
-        assert!(pack(&dir.path().join("app"), io::sink()).is_err());
+        assert!(pack(&dir.path().join("app"), Compression::Zstd, io::sink()).is_err());
     }
 
     #[test]

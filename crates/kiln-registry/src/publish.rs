@@ -1,8 +1,9 @@
 //! Packing builds, and publishing them.
 
-use crate::packed_folder::pack;
-use crate::release::{is_plain_name, APPS_FILE};
+use crate::packed_folder::{pack, Compression};
+use crate::release::{is_plain_name, APPS_FILE, APPS_SIGNATURE_FILE};
 use crate::signed::sign;
+use crate::ssh_signature;
 use crate::{App, PackedFile, PrivateKey, RegistryError, Release};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,7 +13,8 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
-/// A build of an app packed for one target: `<app>-<build>-<target>.tar.zst`,
+/// A build of an app packed for one target: `<app>-<build>-<target>.tar.zst`
+/// (or `.tar`),
 /// with this beside it in `<app>-<build>-<target>.json`
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackedBuild {
@@ -25,13 +27,21 @@ pub struct PackedBuild {
     /// What it runs on ([`crate::this_target`])
     #[serde(default)]
     pub target: String,
+    #[serde(default)]
+    pub compression: Compression,
 }
 
 impl PackedBuild {
     /// Pack an app's `folder` into the folder `into`. What there is to know of
     /// the build, `program` (a path within `folder`) says itself, so this only
     /// works for a program that starts on this machine.
-    pub fn pack(folder: &Path, program: &Path, target: &str, into: &Path) -> Result<PackedBuild, RegistryError> {
+    pub fn pack(
+        folder: &Path,
+        program: &Path,
+        target: &str,
+        compression: Compression,
+        into: &Path,
+    ) -> Result<PackedBuild, RegistryError> {
         let program = folder.join(program);
         let output = Command::new(&program).arg(kiln_core::build_info::ARGUMENT).output()?;
         if !output.status.success() {
@@ -42,6 +52,7 @@ impl PackedBuild {
             refused(format!("{} can't be released, it says it is {said:?}: {err}", program.display()))
         })?;
         packed.target = target.into();
+        packed.compression = compression;
         packed.pack_folder(folder, into)?;
         Ok(packed)
     }
@@ -58,7 +69,7 @@ impl PackedBuild {
         }
         fs::create_dir_all(into)?;
         let file = File::create(into.join(self.file_name()))?;
-        pack(folder, &file)?;
+        pack(folder, self.compression, &file)?;
         file.sync_all()?;
         let about = serde_json::to_vec_pretty(self).expect("a packed build is plain JSON");
         Ok(kiln_core::fs::write_atomic(&into.join(self.name()).with_extension("json"), &about)?)
@@ -82,7 +93,11 @@ impl PackedBuild {
 
     /// Of the packed file
     pub fn file_name(&self) -> String {
-        format!("{}.tar.zst", self.name())
+        let extension = match self.compression {
+            Compression::Zstd => "tar.zst",
+            Compression::None => "tar",
+        };
+        format!("{}.{extension}", self.name())
     }
 
     fn name(&self) -> String {
@@ -103,7 +118,8 @@ pub struct NewRelease {
 }
 
 /// Write into `folder` what a registry with these releases consists of: the
-/// packed files, found in `packed`, and then the signed `apps.json`. Of `apps`,
+/// packed files, found in `packed`, and then the signed `apps.json`, with
+/// `apps.json.sig` for who has only `ssh-keygen` to check it with. Of `apps`,
 /// what the registry had so far, those without a new release stay as they are.
 /// The packed files will be served from `files_address`; when that is empty,
 /// from beside `apps.json`. Answers with the apps now in the registry.
@@ -150,7 +166,9 @@ pub fn publish(
             None => apps.push(app),
         }
     }
-    kiln_core::fs::write_atomic(&folder.join(APPS_FILE), &sign(apps.clone(), key))?;
+    let apps_file = sign(apps.clone(), key);
+    kiln_core::fs::write_atomic(&folder.join(APPS_SIGNATURE_FILE), ssh_signature::sign(&apps_file, key).as_bytes())?;
+    kiln_core::fs::write_atomic(&folder.join(APPS_FILE), &apps_file)?;
     Ok(apps)
 }
 

@@ -585,6 +585,7 @@ mod tests {
                 data_version: 1,
                 oldest_data_version: 1,
                 target: this_target(),
+                compression: Default::default(),
             };
             registry.publish("App", &packed, &[], &app);
             registry.folder.join(packed.file_name())

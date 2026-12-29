@@ -109,8 +109,13 @@ impl Fixture {
     }
 
     fn pack(&self, app: &str) {
+        self.pack_with(app, "zstd");
+    }
+
+    fn pack_with(&self, app: &str, compression: &str) {
         let folder = self.write_app(app, &self.build_number().to_string());
-        self.run(&["pack", "--folder", &folder, "--program", app, "--into", &self.text("packed")]).unwrap();
+        let pack = ["pack", "--folder", &folder, "--program", app, "--into", &self.text("packed")];
+        self.run(&[&pack[..], &["--compression", compression]].concat()).unwrap();
     }
 
     fn publish(&self) -> Result<Value, String> {
@@ -189,6 +194,20 @@ fn an_app_is_released_when_its_own_files_changed_since_its_own_release() {
     // Undone again
     fs::remove_file(test.path("repository/script/sign")).unwrap();
     test.commit("apps/notes/README.md", "z", "Signs no more");
+    assert_eq!(test.changed(), ["maps"]);
+}
+
+/// As `kiln` itself, whose sources aren't in `apps`
+#[test]
+fn an_app_with_paths_of_its_own() {
+    let test = Fixture::new();
+    let list = fs::read_to_string(test.path("repository/released-apps.json")).unwrap();
+    let list = list.replace(r#""id":"maps""#, r#""id":"maps","own_paths":["Cargo.lock"]"#);
+    test.commit("released-apps.json", &list, "Maps is elsewhere");
+    assert_eq!(test.release(&["notes", "maps"]), ["notes", "maps"]);
+    test.commit("apps/maps/main", "2", "Not of maps");
+    assert!(test.changed().is_empty());
+    test.commit("Cargo.lock", "2", "A newer dependency");
     assert_eq!(test.changed(), ["maps"]);
 }
 
@@ -382,7 +401,7 @@ case "$1 $2" in
     "release create")
         [[ ! -e "$3" ]] && mkdir "$3" && touch "$3/draft"
         [[ -z "${GITHUB_IS_DOWN:-}" ]] || exit 1
-        for file in "${@:4}"; do case "$file" in /*.tar.zst|/*/apps.json) cp "$file" "$3/" ;; esac; done ;;
+        for file in "${@:4}"; do case "$file" in /*.tar.zst|/*.tar|/*/apps.json|/*/apps.json.sig) cp "$file" "$3/" ;; esac; done ;;
     "release edit")
         [[ "$*" == *" --draft=false --latest" ]] && rm "$3/draft" && ln -sfn "$3" latest ;;
     *) echo "gh $*?" >&2; exit 1 ;;
@@ -429,6 +448,7 @@ impl Fixture {
         let latest = self.path("github/latest");
         let name = fs::read_link(&latest).unwrap().display().to_string();
         assert!(!latest.join("draft").exists());
+        assert!(latest.join("apps.json.sig").exists());
         let apps =
             self.run(&["apps", "--registry", &latest.display().to_string(), "--public-key", &self.public_key]).unwrap();
         let app = |app: &Value| {
@@ -473,11 +493,12 @@ fn the_release_script_publishes_on_github() {
     // Another commit, and the app it doesn't touch keeps its file in the older release
     test.commit("apps/maps/main", "2", "Maps: two");
     fs::remove_dir_all(test.path("packed")).unwrap();
-    test.pack("maps");
+    test.pack_with("maps", "none");
     assert!(test.release_on_github(false));
     let third = test.build_number();
     let third_tag = format!("build-{third}");
-    let maps_newer = vec![file("notes", &first_tag, first), file("maps", &third_tag, third)];
+    let maps = file("maps", &third_tag, third);
+    let maps_newer = vec![file("notes", &first_tag, first), (maps.0, maps.1.replace(".tar.zst", ".tar"))];
     assert_eq!(test.latest_on_github(), (third_tag.clone(), maps_newer));
 
     // Marked back, and the same commit released once more
@@ -493,7 +514,10 @@ fn kilns_released_apps_are_in_the_repository() {
     let kiln = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let list: Value = serde_json::from_slice(&fs::read(kiln.join("released-apps.json")).unwrap()).unwrap();
     for app in list["apps"].as_array().unwrap() {
-        assert!(kiln.join("apps").join(app["id"].as_str().unwrap()).join("script/app").exists(), "{app}");
+        match app["own_paths"].as_array() {
+            None => assert!(kiln.join("apps").join(app["id"].as_str().unwrap()).join("script/app").exists(), "{app}"),
+            Some(paths) => assert!(paths.iter().all(|path| kiln.join(path.as_str().unwrap()).exists()), "{app}"),
+        }
     }
     for path in list["shared_paths"].as_array().unwrap() {
         assert!(kiln.join(path.as_str().unwrap()).exists(), "{path}");

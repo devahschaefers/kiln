@@ -4,8 +4,8 @@
 #
 #   script/release changed         which apps changed since their own release, and what to build
 #                                  them for, as JSON
-#   script/release build APP INTO  build an app for this machine, signed ad hoc, and pack it into
-#                                  the folder INTO
+#   script/release build APP INTO  build an app (or kiln, the command line tool) for this machine,
+#                                  signed ad hoc, and pack it into the folder INTO
 #   script/release publish PACKED  release what is packed in that folder on GitHub. Needs
 #                                  GITHUB_REPOSITORY, GH_TOKEN and KILN_REGISTRY_PRIVATE_KEY.
 #
@@ -22,10 +22,29 @@ kiln_registry() {
     fi
 }
 
+# The folder that is installed as ~/.local/lib/kiln: its path is the last line
+build_kiln() {
+    local target_dir folder
+    KILN_BUILD_NUMBER=$(git rev-list --count HEAD) CARGO_PROFILE_RELEASE_STRIP=symbols \
+        cargo build --locked --release -p kiln-cli
+    target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+    folder="${target_dir:?}/release/kiln-folder"
+    rm -rf "$folder"
+    mkdir "$folder"
+    cp "$target_dir/release/kiln" "$folder/kiln"
+    "$folder/kiln" --build-info >"$folder/build-info.json"
+    echo "$folder"
+}
+
 build() {
-    local app=$1 into=$2 bundle
-    case "$(uname)" in
-        Darwin)
+    local app=$1 into=$2 bundle folder
+    case "$(uname):$app" in
+        Darwin:kiln)
+            folder=$(build_kiln | tee /dev/stderr | tail -1)
+            # script/install-kiln unpacks it, with nothing but what macOS has
+            kiln_registry pack --folder "$folder" --program kiln --into "$into" --compression none
+            ;;
+        Darwin:*)
             # Its last line is where the bundle is
             bundle=$(KILN_SIGN_IDENTITY=- "apps/$app/script/app" --bundle-only | tee /dev/stderr | tail -1)
             kiln_registry pack --folder "$bundle" --program "Contents/MacOS/$app" --into "$into"
@@ -75,7 +94,7 @@ publish() {
     echo "==> release $tag"
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$(git rev-parse HEAD)" \
         --title "Build ${tag#build-}" --notes-file "$ready/release-notes.md" \
-        "$ready"/*.tar.zst "$ready/apps.json"
+        "$ready"/*.tar* "$ready/apps.json" "$ready/apps.json.sig"
     gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 }
 

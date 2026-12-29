@@ -46,6 +46,7 @@ fn notes(build: u64) -> PackedBuild {
         data_version: 5,
         oldest_data_version: 3,
         target: TARGET.into(),
+        compression: Default::default(),
     }
 }
 

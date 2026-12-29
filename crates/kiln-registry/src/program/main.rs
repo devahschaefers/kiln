@@ -3,6 +3,7 @@
 mod released_apps;
 mod repository;
 
+use kiln_registry::packed_folder::Compression;
 use kiln_registry::{
     publish, this_target, App, InstalledBuild, NewRelease, PackedBuild, PrivateKey, Registry, RegistryClient,
     RegistryError, KILN_REGISTRY,
@@ -27,14 +28,17 @@ kiln-registry changed-apps [--repository FOLDER] [REGISTRY]
     each target to build it for: [{\"app\": …, \"target\": …, \"runner\": …}, …]
 
 kiln-registry pack --folder APP-FOLDER --program PATH --into FOLDER [--target TARGET]
-    Pack an installed app folder (Folio.app) as <app>-<build>-<target>.tar.zst. PATH is its
-    program within it (Contents/MacOS/folio), which is asked what build it is (--build-info).
+              [--compression zstd|none]
+    Pack an installed app folder (Folio.app) as <app>-<build>-<target>.tar.zst (none: .tar).
+    PATH is its program within it (Contents/MacOS/folio), which is asked what build it is
+    (--build-info).
 
 kiln-registry publish --packed FOLDER --into FOLDER [--files-address URL]
               [--private-key-file FILE] [--repository FOLDER] [REGISTRY]
     Of the builds packed into the first folder, those of the commit that is checked out and
     of apps that changed: write into the second one the packed files, a signed apps.json with
-    them and all other apps of the registry, and release-notes.md. Upload apps.json last.
+    them and all other apps of the registry, its signature for ssh-keygen in apps.json.sig,
+    and release-notes.md. Upload apps.json last.
     URL is where the packed files will be; without it, beside apps.json. The private key is
     in $KILN_REGISTRY_PRIVATE_KEY or in FILE. Writes nothing when there is nothing new.
 
@@ -85,8 +89,14 @@ fn run(args: Vec<String>) -> Result<serde_json::Value, String> {
             let (folder, program) = (options.required("folder")?, options.required("program")?);
             let into = options.required("into")?;
             let target = options.optional("target")?.unwrap_or_else(this_target);
+            let compression = match options.optional("compression")?.as_deref() {
+                None | Some("zstd") => Compression::Zstd,
+                Some("none") => Compression::None,
+                Some(other) => return Err(format!("--compression {other:?} is neither zstd nor none")),
+            };
             options.all_used()?;
-            let packed = PackedBuild::pack(Path::new(&folder), Path::new(&program), &target, Path::new(&into));
+            let (folder, program, into) = (Path::new(&folder), Path::new(&program), Path::new(&into));
+            let packed = PackedBuild::pack(folder, program, &target, compression, into);
             serde_json::json!(packed.map_err(in_words)?)
         }
         "publish" => {
