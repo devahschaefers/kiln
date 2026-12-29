@@ -4,6 +4,7 @@
 use super::*;
 use crate::Engine;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 const A: &str = "acct";
 
@@ -106,6 +107,22 @@ fn refresh_status_and_remove() {
     assert_eq!(st[0].email, "me@example.com");
     engine.remove_account(&A.into()).unwrap();
     assert!(t.store.list_accounts().unwrap().is_empty());
+}
+
+#[test]
+fn nothing_is_sent_before_the_background_work_starts() {
+    let (t, engine, api, _) = engine();
+    engine.queue_send(input(A), T0).unwrap();
+    // Longer than the outbox takes once it runs
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(api.count("send"), 0);
+    assert_eq!(t.db().list_ops().unwrap()[0].state, OpState::Pending);
+    engine.start_background_work();
+    let started = Instant::now();
+    while api.count("send") == 0 && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(api.count("send"), 1);
 }
 
 #[test]

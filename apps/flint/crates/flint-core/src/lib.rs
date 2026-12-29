@@ -15,7 +15,7 @@
 //!   the network part finishes too.
 //!
 //! The engine tells the UI that the store changed through the `on_change`
-//! callback given to [`Engine::start`]: sync traffic is throttled (trailing
+//! callback given to [`Engine::build`]: sync traffic is throttled (trailing
 //! edge, 800 ms), user-initiated writes fire immediately. The UI re-runs
 //! whatever queries it has on screen when it fires.
 
@@ -205,22 +205,22 @@ pub struct Engine {
 
 impl Engine {
     /// Start background sync (backfill, body fill, 60 s delta), the outbox
-    /// worker, and the body compactor. `on_change` may be called from any thread.
-    pub fn start(store: Arc<Store>, on_change: impl Fn() + Send + Sync + 'static) -> Engine {
-        let engine = Engine::build(store, on_change);
-        let inner = &engine.inner;
+    /// worker, and the body compactor. Until this is called (once), nothing is
+    /// sent: what is written waits in the outbox.
+    pub fn start_background_work(&self) {
+        let inner = &self.inner;
         let handle = inner.rt().handle().clone();
         inner.sync.start_scheduler();
         inner.outbox.start();
         // Compresses pre-v3 bodies in the background; a no-op once they are all done
         inner.compactor.start(&handle);
-        let sweeper = engine.clone();
+        let sweeper = self.clone();
         handle.spawn_blocking(move || sweeper.sweep_outgoing());
-        engine
     }
 
-    /// Wire everything up without starting background work (tests drive it by hand)
-    pub(crate) fn build(store: Arc<Store>, on_change: impl Fn() + Send + Sync + 'static) -> Engine {
+    /// Wire everything up without starting background work. `on_change` may be
+    /// called from any thread.
+    pub fn build(store: Arc<Store>, on_change: impl Fn() + Send + Sync + 'static) -> Engine {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .thread_name("flint-engine")
