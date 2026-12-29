@@ -11,7 +11,8 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - **Low** — A draft whose stored source is gone (made elsewhere, or reopened on another machine)
   is converted back from what was sent, and there `!` right before a link comes back as an image.
 - **Low** — A reply left unsent in a conversation is kept only while the app runs: quitting
-  forgets it. The composer's drafts are saved. (Before this branch too.)
+  forgets it, and an open composer that wasn't closed first. (Before this branch too.) Only the
+  restart into an update saves both as drafts (`updates.rs`): ⌘Q could do the same.
 - **Low** — The composer opened with ⌘N over a list redraws all the time (about 80% of a core
   on the Linux render machine; not when it's opened at launch). Before this branch too.
 - **Low** — Dragging a docked reply's top edge up over the message above also selects that

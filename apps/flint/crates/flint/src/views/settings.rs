@@ -436,8 +436,9 @@ impl FlintApp {
                             .text_size(px(13.))
                             .text_color(c(META))
                             .child(format!(
-                                "Flint · v{}{} · {}",
+                                "Flint · v{}{}{} · {}",
                                 env!("CARGO_PKG_VERSION"),
+                                crate::build_info().build.map(|n| format!(" · build {n}")).unwrap_or_default(),
                                 // The commit a build came from (script/app sets it)
                                 option_env!("FLINT_BUILD").map(|b| format!(" ({b})")).unwrap_or_default(),
                                 if connected { "live mail" } else { "no account connected" }

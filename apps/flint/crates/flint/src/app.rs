@@ -294,6 +294,11 @@ pub struct FlintApp {
     pub engine: Engine,
     /// Mail HTML renderer thread (see views/mailview.rs)
     pub html: flint_html::HtmlWorker,
+    pub updates: Entity<kiln_app_updates::AppUpdates>,
+    /// Being saved up for, on the way to a restart (updates.rs)
+    pub restarting: bool,
+    /// Held once more by each write that isn't done
+    pub writes_under_way: Rc<()>,
     pub focus: FocusHandle,
     pub scroll: ScrollHandle,
     /// The list a thread or Settings was opened from, restored on the way back
@@ -373,6 +378,7 @@ impl FlintApp {
     pub fn new(
         engine: Engine,
         changes: UnboundedReceiver<()>,
+        updater: Option<kiln_app_updates::Updater>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -395,6 +401,9 @@ impl FlintApp {
         let mut app = FlintApp {
             engine,
             html: flint_html::HtmlWorker::spawn(),
+            updates: Self::follow_updates(updater, window, cx),
+            restarting: false,
+            writes_under_way: Rc::new(()),
             focus,
             scroll: ScrollHandle::new(),
             saved_list: None,
@@ -483,20 +492,33 @@ impl FlintApp {
         .detach();
     }
 
-    /// Fire-and-forget engine call; failures are logged
+    /// [`bg`](Self::bg) for what the user asked to have written down: a
+    /// restart into an update waits for it
+    pub fn write<R: Send + 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Engine) -> R + Send + 'static,
+        done: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
+    ) {
+        let under_way = self.writes_under_way.clone();
+        self.bg(cx, work, move |this, result, cx| {
+            done(this, result, cx);
+            drop(under_way);
+        });
+    }
+
+    /// Fire-and-forget [`write`](Self::write); failures are logged
     pub fn run(
         &self,
         cx: &mut Context<Self>,
         what: &'static str,
         work: impl FnOnce(&Engine) -> anyhow::Result<()> + Send + 'static,
     ) {
-        let engine = self.engine.clone();
-        cx.background_spawn(async move {
-            if let Err(err) = work(&engine) {
+        self.write(cx, work, move |_, result, _| {
+            if let Err(err) = result {
                 log::error!("{what} failed: {err:#}");
             }
-        })
-        .detach();
+        });
     }
 
     // ---------- loading ----------
@@ -925,7 +947,7 @@ impl FlintApp {
         self.drop_hidden_rows();
         cx.notify();
         let written = refs.clone();
-        self.bg(
+        self.write(
             cx,
             move |engine| engine.thread_action(&written, action),
             move |this, result, cx| {
@@ -1030,7 +1052,7 @@ impl FlintApp {
         let include_archived = !self.hide_done;
         let sweep = self.start_sweep(SweepRule::Category(category));
         cx.notify();
-        self.bg(
+        self.write(
             cx,
             move |engine| -> anyhow::Result<Vec<ThreadRef>> {
                 let mut refs = Vec::new();
@@ -1099,7 +1121,7 @@ impl FlintApp {
         cx.notify();
         let scope = self.scope();
         let (view, cursor) = rest;
-        self.bg(
+        self.write(
             cx,
             move |engine| -> anyhow::Result<(Vec<ThreadRef>, Vec<WireThread>, Option<ThreadCursor>)> {
                 let now = chrono::Local::now();
@@ -1164,7 +1186,7 @@ impl FlintApp {
                 }
                 this.drop_hidden_rows();
                 cx.notify();
-                this.bg(
+                this.write(
                     cx,
                     move |engine| -> anyhow::Result<Vec<ThreadRef>> {
                         if !refs.is_empty() {
@@ -1266,7 +1288,12 @@ impl FlintApp {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.connected() {
-            self.run(cx, "refresh", |engine| engine.refresh());
+            // (No `run`: nothing is lost if Flint quits meanwhile)
+            self.bg(cx, |engine| engine.refresh(), |_, result, _| {
+                if let Err(err) = result {
+                    log::error!("refresh failed: {err:#}");
+                }
+            });
         }
     }
 

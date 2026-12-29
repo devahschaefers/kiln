@@ -10,6 +10,7 @@ flint-contacts = { path = "../flint-contacts" }
 # Kiln's shared crates (zoom, theme, assets; logging, instance lock)
 kiln-core = { path = "../../../../crates/kiln-core", features = ["log"] }
 kiln-ui = { path = "../../../../crates/kiln-ui" }
+kiln-app-updates = { path = "../../../../crates/kiln-app-updates" }
 # Kiln's HTTP client (mail images)
 kiln-net = { path = "../../../../crates/kiln-net" }
 gpui-kit = "0.9.0"

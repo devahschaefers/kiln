@@ -337,9 +337,11 @@ impl FlintApp {
             engine.save_draft(input)?;
             old.map_or(Ok(()), |(account, hdr)| engine.delete_local(&account, &hdr))
         };
-        self.bg(cx, save, |this, result, cx| {
+        self.write(cx, save, |this, result, cx| {
             if let Err(e) = result {
                 log::error!("save draft failed: {e:#}");
+                // Flint stays, for this to be read
+                this.restarting = false;
                 this.show_toast(e.to_string(), None, cx);
             }
         });
@@ -376,7 +378,7 @@ impl FlintApp {
             engine.queue_send(input, now_ms())?;
             old.map_or(Ok(()), |(account, hdr)| engine.delete_local(&account, &hdr))
         };
-        self.bg(cx, send, |this, result, cx| {
+        self.write(cx, send, |this, result, cx| {
             if let Err(e) = result {
                 log::error!("send failed: {e:#}");
                 this.show_toast(e.to_string(), None, cx);

@@ -161,7 +161,7 @@ impl FlintApp {
         );
     }
 
-    fn thread(&self) -> Option<&ThreadState> {
+    pub fn thread(&self) -> Option<&ThreadState> {
         match &self.page {
             PageState::Thread(t) => Some(t),
             _ => None,
@@ -182,7 +182,7 @@ impl FlintApp {
         self.thread().into_iter().flat_map(|t| t.html.values())
     }
 
-    fn thread_mut(&mut self) -> Option<&mut ThreadState> {
+    pub fn thread_mut(&mut self) -> Option<&mut ThreadState> {
         match &mut self.page {
             PageState::Thread(t) => Some(t),
             _ => None,

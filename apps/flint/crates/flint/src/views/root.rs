@@ -71,6 +71,7 @@ impl Render for FlintApp {
             .child(kiln_ui::shell::drag_band().h(px(DRAG_BAND)).flex_shrink_0())
             .child(div().relative().flex_1().min_h_0().child(page))
             .child(self.render_strip(cx))
+            .children(self.render_update_pill(cx))
             .children(self.render_find(cx))
             .children(self.render_outbox_banner(cx))
             .children(self.render_reply_overlay(cx))

@@ -28,6 +28,19 @@ in your keychain (free: sign in with an Apple ID in Xcode > Settings > Accounts,
 Manage Certificates > +), `script/app` signs with it and "Always Allow" sticks across
 rebuilds; without one, every rebuild asks for Flint's keychain item again.
 
+### Updates
+
+An installed Flint finds newer builds itself and shows "Update ready" at the top right; a click
+restarts into the new one (Kiln's `docs/updates.md`, and `crates/flint/src/updates.rs`). What is
+being written becomes a draft first. If the new build doesn't come up, the old one is put back with:
+
+- the mail store: mail, drafts, the outbox, settings, and the accounts' sign-ins, which are sealed
+  inside it and can't be left out;
+- the attached files that wait to be sent, which the outbox refers to.
+
+Not with the image and attachment caches, the lock or the log. A new build syncs and sends nothing
+until it is up, so a message can't be sent by it and then again by the old one.
+
 ## Development
 
 ```bash
