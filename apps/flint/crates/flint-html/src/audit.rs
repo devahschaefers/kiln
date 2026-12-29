@@ -28,28 +28,29 @@ pub struct Audit {
     /// Lowest contrast seen, with the text and background colors (sRGB 0–255)
     pub worst: Option<Contrast>,
     /// Text runs under [`MIN_CONTRAST`], in document order
-    pub low_runs: Vec<LowRun>,
+    pub low_runs: Vec<TextRun>,
     /// Shown elements that paint a background color or image of their own (one
     /// in the ground's color, as the app gives `pre`, doesn't show)
     pub backgrounds: usize,
     /// Shown elements that arrange what is in or around them, as a design
     /// does: tables, flex and grid containers, floats, absolutely placed boxes
     pub arranged_boxes: usize,
-    /// Text on the bare ground in the mail's own color that reads, but dimly
-    /// (under [`COMFORTABLE_CONTRAST`])
-    pub dim_runs: Vec<LowRun>,
+    /// Text runs on the bare ground that read at all, from [`MIN_CONTRAST`] up
+    pub ground_runs: Vec<TextRun>,
     /// Area (CSS px²) of the largest shown box painted in an opaque light color
     pub largest_light_box: f32,
 }
 
-/// A text node that reads badly
+/// A text node and how it reads
 #[derive(Clone, Copy, Debug)]
-pub struct LowRun {
+pub struct TextRun {
     /// The element whose color the text takes
     pub element: NodeId,
     pub contrast: Contrast,
     /// Its computed text color before compositing (sRGB 0–255)
     pub color: [u8; 3],
+    /// That color is the app's (its stylesheet's, or one it gave the element), not the mail's
+    pub app_color: bool,
     /// Nothing but the ground is behind it (no background of the mail's own)
     pub on_ground: bool,
 }
@@ -93,6 +94,12 @@ pub fn contrast_ratio(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 fn to_u8(c: [f32; 3]) -> [u8; 3] {
     c.map(|v| (v * 255.0).round() as u8)
+}
+
+/// The app writes its colors with `color(srgb …)` ([`crate::app_color`]),
+/// which mail doesn't: that tells its `#cccccc` from a sender's
+fn is_app_color(c: &AbsoluteColor) -> bool {
+    !c.is_legacy_syntax()
 }
 
 /// What sits behind an element's content
@@ -143,6 +150,7 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
         out.visible_chars += chars;
         let Some(style) = parent.primary_styles() else { continue };
         let fg = rgba(&style.clone_color());
+        let app_color = is_app_color(&style.clone_color());
         let behind = match behind(doc, parent) {
             Behind::Image => {
                 out.over_image_chars += chars;
@@ -156,12 +164,13 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
         let fg = over(fg, bg);
         let ratio = contrast_ratio(fg, bg);
         let c = Contrast { ratio, fg: to_u8(fg), bg: to_u8(bg), chars };
-        if (MIN_CONTRAST..COMFORTABLE_CONTRAST).contains(&ratio) && on_ground {
-            out.dim_runs.push(LowRun { element: parent.id, contrast: c, color, on_ground });
+        let run = TextRun { element: parent.id, contrast: c, color, app_color, on_ground };
+        if ratio >= MIN_CONTRAST && on_ground {
+            out.ground_runs.push(run);
         }
         if ratio < MIN_CONTRAST {
             out.low_contrast_chars += chars;
-            out.low_runs.push(LowRun { element: parent.id, contrast: c, color, on_ground });
+            out.low_runs.push(run);
         }
         if out.worst.is_none_or(|w| ratio < w.ratio) {
             out.worst = Some(c);

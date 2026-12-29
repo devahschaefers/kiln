@@ -32,25 +32,26 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 /// The reading look for mail that brings no styles of its own. Colors stay
-/// off elements that commonly sit on a sender's own (light) background.
+/// off elements that commonly sit on a sender's own (light) background, and
+/// text colors are written as [`app_color`] does.
 pub const APP_STYLESHEET: &str = r#"
 html, body { margin: 0; padding: 0; background: transparent; }
 body {
   font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
-  font-size: 14px; line-height: 1.7; color: #cccccc;
+  font-size: 14px; line-height: 1.7; color: color(srgb 0.8 0.8 0.8);
   overflow-wrap: break-word;
 }
 p { margin: 0 0 10px; }
 h1, h2 { margin: 14px 0 8px; font-size: 18px; font-weight: 600; }
 h3 { margin: 12px 0 6px; font-size: 15px; font-weight: 600; }
 ul, ol { margin: 0 0 10px; padding-left: 22px; }
-blockquote { margin: 0 0 10px; border-left: 2px solid #6f9df0; padding-left: 12px; color: #888888; }
+blockquote { margin: 0 0 10px; border-left: 2px solid #6f9df0; padding-left: 12px; color: color(srgb 0.53333336 0.53333336 0.53333336); }
 pre {
   margin: 0 0 10px; border: 1px solid #2a2a2a; border-radius: 8px; background: #151515;
   padding: 10px 12px; font-family: Menlo, monospace; font-size: 12.5px; white-space: pre-wrap;
 }
 code { font-family: Menlo, monospace; font-size: 12.5px; }
-a, a[href] { color: #6f9df0; text-decoration: none; }
+a, a[href] { color: color(srgb 0.43529412 0.6156863 0.9411765); text-decoration: none; }
 img { max-width: 100%; height: auto; }
 table { max-width: 100%; }
 "#;
@@ -66,8 +67,7 @@ pub type Fetcher = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 /// as its sender designed it
 pub const PAPER_GROUND: [u8; 3] = [0xff, 0xff, 0xff];
 
-/// Colors the app stylesheet gives text (body, quotes, links)
-const APP_TEXT_COLORS: [[u8; 3]; 3] = [BODY_TEXT, QUOTE_TEXT, [0x6f, 0x9d, 0xf0]];
+/// Colors the app stylesheet gives text in the body, and in quotes
 const BODY_TEXT: [u8; 3] = [0xcc; 3];
 const QUOTE_TEXT: [u8; 3] = [0x88; 3];
 
@@ -84,13 +84,14 @@ const RECOLOR_CONTRAST: f32 = 4.5;
 /// Largest difference between a color's channels that still reads as black or grey
 const NEUTRAL_CHROMA: u8 = 28;
 
-/// Lightness (0–1) up to which a mail's grey is its ordinary text, not fainter text
-const INK_LIGHTNESS: f32 = 0.25;
+/// How light a mail's greys are shown on the dark ground, by how light the
+/// sender made them (both 0–1). Up to the first they are its ordinary text;
+/// past that, the closer to the sender's white page, the fainter. Even the
+/// last reads ([`RECOLOR_CONTRAST`]).
+const GREY_RAMP: [(f32, f32); 3] = [(0.25, 0.8), (0.5, 0.56), (1.0, 0.51)];
 
-/// Lightness (0–1) of the greys from which a mail's text is at its faintest,
-/// and what the app shows those with
-const FAINT_LIGHTNESS: f32 = 0.5;
-const FAINT_TEXT_LIGHTNESS: f32 = 0.56;
+/// Text at least this light (0–1) can't have been meant for a white page
+const LIGHT_TEXT_LIGHTNESS: f32 = 0.8;
 
 /// How mail is shown
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,6 +264,8 @@ pub struct MailDocument {
     width: f32,
     scale: f32,
     paper: bool,
+    /// Its greys were chosen for a dark page, so they are right as they are
+    written_for_dark: bool,
 }
 
 /// Whether the dark reading look works for a laid-out document
@@ -285,6 +288,7 @@ impl MailDocument {
             Appearance::Dark => Ok(Self::build(&html, opts, false)),
             Appearance::Adaptive => {
                 let mut doc = Self::build(&html, opts, false);
+                doc.written_for_dark = html.contains("prefers-color-scheme") || has_only_light_text(&doc.audit(APP_GROUND));
                 match doc.dark_verdict() {
                     DarkVerdict::Fine => return Ok(doc.in_reading_look()),
                     DarkVerdict::Recolor(elements) => {
@@ -340,7 +344,7 @@ impl MailDocument {
         if boxes::promote_inline_boxes(base) {
             base.resolve(0.0);
         }
-        let mut this = MailDocument { doc, net, flows: Default::default(), width: opts.width, scale: opts.scale, paper };
+        let mut this = MailDocument { doc, net, flows: Default::default(), width: opts.width, scale: opts.scale, paper, written_for_dark: false };
         // Lay out against the content height so nothing is clipped
         let h = this.height();
         this.set_viewport_height(h);
@@ -362,22 +366,17 @@ impl MailDocument {
         // Plain mail whose client set a dark text colour: the mail's colour on
         // the app's ground, nothing of its own behind it, no backgrounds at all
         let only_dark_text = audit.backgrounds == 0
-            && audit.low_runs.iter().all(|r| r.on_ground && !APP_TEXT_COLORS.contains(&r.color));
+            && audit.low_runs.iter().all(|r| r.on_ground && !r.app_color);
         if !only_dark_text {
             return DarkVerdict::Compare;
         }
         DarkVerdict::Recolor(self.lightened(audit.low_runs.iter()))
     }
 
-    /// The elements of text runs, each with the color to show it in
-    fn lightened<'a>(&self, runs: impl Iterator<Item = &'a audit::LowRun>) -> Vec<(NodeId, [u8; 3])> {
-        let mut elements: Vec<(NodeId, [u8; 3])> = Vec::new();
-        for r in runs {
-            if !elements.iter().any(|(e, _)| *e == r.element) {
-                elements.push((r.element, reading_color(r.color, self.default_text_color(r.element))));
-            }
-        }
-        elements
+    /// The elements of text runs in the mail's colors, each with the one to show it in
+    fn lightened<'a>(&self, runs: impl Iterator<Item = &'a audit::TextRun>) -> Vec<(NodeId, [u8; 3])> {
+        let mut seen = HashSet::new();
+        runs.filter(|r| seen.insert(r.element)).map(|r| (r.element, reading_color(r.color, self.default_text_color(r.element)))).collect()
     }
 
     /// The color the app stylesheet gives an element's text: a quote's or the body's
@@ -392,21 +391,25 @@ impl MailDocument {
         BODY_TEXT
     }
 
-    /// The dark look's last touches: dim text brightened, and plain
+    /// The dark look's last touches: the mail's own text colors fitted to it, and plain
     /// correspondence set in the app's reading font
     fn in_reading_look(self) -> MailDocument {
-        let mut this = self.brighten_dim_text();
+        let mut this = self.fit_text_colors();
         if correspondence::is_plain(&this.audit(APP_GROUND)) && correspondence::set_for_reading(this.base()) {
             this.lay_out_again();
         }
         this
     }
 
-    /// Brighten the mail's own text colours that read only dimly on the dark
-    /// ground (nothing of the mail's behind them, so recolouring is safe)
-    fn brighten_dim_text(mut self) -> MailDocument {
+    /// Brighten the mail's own text colors that read only dimly on the dark
+    /// ground, and put its greys in their order there (nothing of the mail's
+    /// is behind them, so recoloring is safe)
+    fn fit_text_colors(mut self) -> MailDocument {
         let audit = self.audit(APP_GROUND);
-        let elements = self.lightened(audit.dim_runs.iter().filter(|r| !APP_TEXT_COLORS.contains(&r.color)));
+        let unfit = |r: &&audit::TextRun| {
+            !r.app_color && (r.contrast.ratio < audit::COMFORTABLE_CONTRAST || (is_grey(r.color) && !self.written_for_dark))
+        };
+        let elements = self.lightened(audit.ground_runs.iter().filter(unfit));
         if !elements.is_empty() {
             self.recolor(&elements);
         }
@@ -416,8 +419,8 @@ impl MailDocument {
     /// Give elements new text colors and lay out again
     fn recolor(&mut self, elements: &[(NodeId, [u8; 3])]) {
         let base = self.base();
-        for (id, [r, g, b]) in elements {
-            base.set_style_property(*id, "color", &format!("#{r:02x}{g:02x}{b:02x}"));
+        for (id, color) in elements {
+            base.set_style_property(*id, "color", &app_color(*color));
         }
         self.lay_out_again();
     }
@@ -558,20 +561,49 @@ fn lowest_box_edge(doc: &BaseDocument, id: NodeId, top: f32) -> f32 {
     bottom
 }
 
+/// A text color as the app writes it: in a syntax mail doesn't use, so the
+/// audit can tell the app's colors from the sender's
+fn app_color(color: [u8; 3]) -> String {
+    let [r, g, b] = color.map(|v| v as f32 / 255.0);
+    format!("color(srgb {r} {g} {b})")
+}
+
+fn is_grey([r, g, b]: [u8; 3]) -> bool {
+    r.max(g).max(b) - r.min(g).min(b) <= NEUTRAL_CHROMA
+}
+
+/// Lightness (0–1) of a color, as HSL has it
+fn lightness([r, g, b]: [u8; 3]) -> f32 {
+    (r.max(g).max(b) as f32 + r.min(g).min(b) as f32) / 2.0 / 255.0
+}
+
+/// Whether what text colors a mail sets are light ones, at least one of them
+/// too light for a white page: written, or copied, in a dark window
+fn has_only_light_text(audit: &audit::Audit) -> bool {
+    let mut own = audit.low_runs.iter().chain(&audit.ground_runs).filter(|r| !r.app_color).map(|r| lightness(r.color)).peekable();
+    own.peek().is_some() && {
+        let (least, most) = own.fold((1.0f32, 0.0f32), |(least, most), l| (least.min(l), most.max(l)));
+        least > 0.5 && most >= LIGHT_TEXT_LIGHTNESS
+    }
+}
+
 /// What a mail's text color becomes on the app's ground. Black and near-black
 /// are no choice of color but the ordinary one, so they take the app's own,
-/// `default`. A lighter grey was chosen to stand back, and stays fainter than
-/// that, by as much. Colors keep their hue and are lightened until they read.
+/// `default`. A lighter grey was chosen to stand back, and does so here by as
+/// much ([`GREY_RAMP`]). Colors keep their hue and are lightened until they read.
 fn reading_color(color: [u8; 3], default: [u8; 3]) -> [u8; 3] {
-    let (max, min) = (color[0].max(color[1]).max(color[2]), color[0].min(color[1]).min(color[2]));
-    if max - min > NEUTRAL_CHROMA {
+    if !is_grey(color) {
         return readable_on(color, APP_GROUND);
     }
-    let lightness = (max as f32 + min as f32) / 2.0 / 255.0;
-    let faintness = ((lightness - INK_LIGHTNESS) / (FAINT_LIGHTNESS - INK_LIGHTNESS)).clamp(0.0, 1.0);
-    let ink = default[0] as f32 / 255.0;
-    let faintest = FAINT_TEXT_LIGHTNESS.min(ink);
-    [((ink + (faintest - ink) * faintness) * 255.0).round() as u8; 3]
+    let sent = lightness(color).max(GREY_RAMP[0].0);
+    let shown = GREY_RAMP
+        .windows(2)
+        .find(|span| sent <= span[1].0)
+        .map_or(GREY_RAMP[2].1, |span| {
+            let ((from, bright), (to, faint)) = (span[0], span[1]);
+            bright + (faint - bright) * (sent - from) / (to - from)
+        });
+    [((shown * 255.0).round() as u8).min(default[0]); 3]
 }
 
 /// The color nearest `color` (same hue and saturation, lighter or darker)

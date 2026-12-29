@@ -67,14 +67,24 @@ pub(crate) fn set_for_reading(doc: &mut BaseDocument) -> bool {
 /// Whether text means something else in another font: code and tables typed
 /// with spaces in a monospaced one, pictures in a symbol one
 fn needs_own_font(families: &FontFamilyList) -> bool {
-    const MONOSPACED: &[&str] =
-        &["courier", "courier new", "menlo", "monaco", "consolas", "sf mono", "sfmono-regular", "lucida console", "andale mono", "cascadia code", "cascadia mono"];
     const SYMBOLS: &[&str] = &["symbol", "wingdings", "wingdings 2", "wingdings 3", "webdings", "zapf dingbats"];
-    let monospace = |f: &SingleFontFamily| matches!(f, SingleFontFamily::Generic(GenericFontFamily::Monospace));
-    if families.iter().any(monospace) {
-        return true;
+    // A monospaced font anywhere in the list says so: the fonts before it are
+    // the ones the sender would rather have. A symbol font only at its head,
+    // as lists for ordinary text end in one, for its emoji.
+    families.iter().any(is_monospaced) || first_name(families).is_some_and(|name| SYMBOLS.contains(&&*name))
+}
+
+fn is_monospaced(family: &SingleFontFamily) -> bool {
+    const NAMES: &[&str] = &["menlo", "monaco", "consolas", "inconsolata", "sfmono-regular"];
+    // "JetBrains Mono", "Fira Code", "Lucida Console", "Courier New"
+    const WORDS: &[&str] = &["mono", "monospace", "monospaced", "code", "console", "courier", "typewriter"];
+    match family {
+        SingleFontFamily::Generic(generic) => *generic == GenericFontFamily::Monospace,
+        SingleFontFamily::FamilyName(family) => {
+            let name = family.name.to_ascii_lowercase().to_string();
+            NAMES.contains(&&*name) || name.split_whitespace().any(|word| WORDS.contains(&word))
+        }
     }
-    first_name(families).is_some_and(|name| MONOSPACED.contains(&&*name) || SYMBOLS.contains(&&*name))
 }
 
 fn is_reading_font(families: &FontFamilyList) -> bool {
@@ -100,14 +110,20 @@ fn has_tight_lines(doc: &BaseDocument, node: &Node) -> bool {
     if font_size <= 0.0 {
         return false;
     }
-    let line_height = match style.clone_line_height() {
+    let set = style.clone_line_height();
+    let line_height = match set {
         LineHeight::Normal => NORMAL_LINE_HEIGHT,
         LineHeight::Number(n) => n.0,
         LineHeight::Length(l) => l.0.px() / font_size,
     };
     // Below 1 it isn't for reading: a superscript kept from pushing its line
-    // apart, or an empty block used as a thin gap
-    if line_height < 1.0 && (display == Display::Inline || !has_text(doc, node)) {
+    // apart, or an empty block used as a thin gap. Large words in a line
+    // whose height is a length only got it from there.
+    let from_its_line = || {
+        let line = node.parent.and_then(|id| doc.get_node(id)).and_then(|parent| parent.primary_styles());
+        matches!(set, LineHeight::Length(_)) && line.is_some_and(|line| line.clone_line_height() == set)
+    };
+    if line_height < 1.0 && ((display == Display::Inline && !from_its_line()) || !has_text(doc, node)) {
         return false;
     }
     line_height < MIN_LINE_HEIGHT
@@ -116,7 +132,7 @@ fn has_tight_lines(doc: &BaseDocument, node: &Node) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Appearance, MailDocument, RenderOptions, APP_STYLESHEET, BODY_TEXT, QUOTE_TEXT};
+    use crate::{Appearance, MailDocument, RenderOptions, APP_GROUND, APP_STYLESHEET, BODY_TEXT, QUOTE_TEXT, RECOLOR_CONTRAST};
     use style::color::ColorSpace;
 
     /// How a piece of text is set
@@ -280,5 +296,53 @@ mod tests {
         let (grey, fainter, navy) = (color("Grey")[0], color("Fainter")[0], color("Navy"));
         assert!(BODY_TEXT[0] > grey && grey > fainter && fainter > QUOTE_TEXT[0], "{grey} {fainter}");
         assert!(navy[2] > navy[0] && navy[2] > navy[1], "{navy:?}");
+    }
+
+    #[test]
+    fn greys_keep_their_order() {
+        // One letter with every grey there is, on lines of their own
+        let line = |v: u8| format!("<div style='color: #{v:02x}{v:02x}{v:02x}'>grey-{v:03}</div>");
+        let mail = mail(&(0..=255).map(line).collect::<String>());
+        let shown: Vec<u8> = (0..=255u8).map(|v| setting(&mail, &format!("grey-{v:03}")).color[0]).collect();
+        assert_eq!(shown[0], BODY_TEXT[0], "black is ordinary text");
+        for (sent, pair) in shown.windows(2).enumerate() {
+            assert!(pair[1] <= pair[0], "grey {} is shown as {}, fainter {} as {}", sent, pair[0], sent + 1, pair[1]);
+        }
+        let ground = APP_GROUND.map(|v| v as f32 / 255.0);
+        let faintest = crate::audit::contrast_ratio([shown[255] as f32 / 255.0; 3], ground);
+        assert!(faintest >= RECOLOR_CONTRAST, "the faintest reads at {faintest}");
+    }
+
+    #[test]
+    fn text_written_for_a_dark_page_keeps_its_greys() {
+        // Copied from a dark window
+        let copied = mail("<div style='color: #ececec'>Main text<div style='color: #999'>and a note</div></div>");
+        assert_eq!((setting(&copied, "Main").color, setting(&copied, "note").color), ([0xec; 3], [0x99; 3]));
+        // With a dark scheme of its own
+        let schemed = mail(
+            "<style>p { color: #333 } @media (prefers-color-scheme: dark) { p { color: #ddd } small { color: #aaa } }</style>\
+             <p>Main text <small>and a note</small></p>",
+        );
+        assert_eq!((setting(&schemed, "Main").color, setting(&schemed, "note").color), ([0xdd; 3], [0xaa; 3]));
+    }
+
+    #[test]
+    fn a_monospaced_font_anywhere_in_the_list_is_kept() {
+        for families in ["'JetBrains Mono', Consolas", "'Lucida Sans Typewriter', 'Courier New'", "Hack, Menlo", "'Fira Code'", "Unheard, monospace"] {
+            let mail = mail(&format!("<p>Prose</p><div style=\"font-family: {families}\">a | b</div>"));
+            assert_ne!(setting(&mail, "a | b").font.as_deref(), Some("helvetica neue"), "{families}");
+        }
+        for families in ["'Monotype Corsiva', cursive", "Calibri, 'Segoe UI Symbol'", "'Segoe UI', Symbol"] {
+            let mail = mail(&format!("<div style=\"font-family: {families}\">Prose</div>"));
+            assert_eq!(setting(&mail, "Prose").font.as_deref(), Some("helvetica neue"), "{families}");
+        }
+    }
+
+    #[test]
+    fn large_words_get_room_in_a_line_of_fixed_height() {
+        let mail = mail("<p style='font-size: 14px; line-height: 21px'>Small words, <span style='font-size: 32px'>large ones</span> m<sup style='font-size: 10px; line-height: 0'>2</sup></p>");
+        assert_eq!(setting(&mail, "Small").line_height, Some(1.5));
+        assert_eq!(setting(&mail, "large ones").line_height, Some(MIN_LINE_HEIGHT));
+        assert_eq!(setting(&mail, "2").line_height, Some(0.0));
     }
 }
