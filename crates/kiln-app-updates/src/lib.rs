@@ -29,6 +29,9 @@ use futures::StreamExt;
 use gpui_kit::{App, AppContext, Context, Entity, Task, Window};
 use kiln_core::build_info::BuildInfo;
 use kiln_update::{CheckError, UpdateState};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 /// How long after it is up an app first looks for a newer build: opening has the
@@ -36,18 +39,32 @@ use std::time::Duration;
 const FIRST_CHECK: Duration = Duration::from_secs(20);
 const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 /// A window nobody sees (the screen is locked, another app is full screen) isn't
-/// asked for frames, but the app in it runs
-const UNSEEN_WINDOW: Duration = Duration::from_secs(5);
+/// asked for frames after its first, but the app in it runs
+const UNSEEN_WINDOW: Duration = Duration::from_secs(1);
 
 /// Debug builds only: show `ready`, `failed` or `cannot-sign`, for pictures of
 /// how an app looks then
 const PRETEND_UPDATE: &str = "KILN_PRETEND_UPDATE";
 
+/// The app's word that it is up, which it gives once
+struct Word {
+    updater: Updater,
+    given: Once,
+}
+
+impl Word {
+    /// Returns when it is given, also if another thread is just doing that
+    fn give(&self) {
+        self.given.call_once(|| self.updater.is_up());
+    }
+}
+
 /// What an app knows and shows of its updates
 pub struct AppUpdates {
     /// `None` in a build that isn't updated
     updater: Option<Updater>,
-    data_is_open: bool,
+    word: Option<Arc<Word>>,
+    data_is_open: Rc<Cell<bool>>,
     window_is_drawn: bool,
     /// Both of those, and the updater is being told
     came_up: bool,
@@ -77,10 +94,26 @@ impl AppUpdates {
                     }
                 }
             });
+            let word = updater.clone().map(|updater| Arc::new(Word { updater, given: Once::new() }));
+            let data_is_open = Rc::new(Cell::new(false));
+            if let Some(word) = word.clone() {
+                // An app that quits as it should works. Without its word it would look like
+                // one that crashed, however soon after it opened the user quits it. (Not
+                // through this entity, which goes with the window.)
+                let data_is_open = data_is_open.clone();
+                App::on_app_quit(cx, move |_| {
+                    if data_is_open.get() {
+                        word.give();
+                    }
+                    async {}
+                })
+                .detach();
+            }
             let mut updates = AppUpdates {
                 on_trial: updater.as_ref().is_some_and(Updater::is_on_trial),
                 updater,
-                data_is_open: false,
+                word,
+                data_is_open,
                 window_is_drawn: false,
                 came_up: false,
                 ready: false,
@@ -97,7 +130,7 @@ impl AppUpdates {
 
     /// The app can read and write its data
     pub fn data_is_open(&mut self, cx: &mut Context<Self>) {
-        self.data_is_open = true;
+        self.data_is_open.set(true);
         self.say_it_is_up(cx);
     }
 
@@ -172,20 +205,20 @@ impl AppUpdates {
     }
 
     fn say_it_is_up(&mut self, cx: &mut Context<Self>) {
-        if self.came_up || !self.data_is_open || !self.window_is_drawn {
+        if self.came_up || !self.data_is_open.get() || !self.window_is_drawn {
             return;
         }
         self.came_up = true;
         // A notice may have waited for this
         cx.notify();
-        let Some(updater) = self.updater.clone() else { return };
+        let Some(word) = self.word.clone() else { return };
         let changed = self.changed.clone();
         let look_for_updates = move || {
-            updater.is_up();
+            word.give();
             // Whether or not that ended the trial
             let _ = changed.unbounded_send(());
             std::thread::sleep(FIRST_CHECK);
-            while check(&updater) {
+            while check(&word.updater) {
                 std::thread::sleep(CHECK_EVERY);
             }
         };
@@ -246,4 +279,84 @@ fn check(updater: &Updater) -> bool {
 /// "Notes 0.1.0, build 1234", as settings show it; `None` for a development build
 pub fn version_line(app_name: &str, build: &BuildInfo) -> Option<String> {
     build.build.map(|number| format!("{app_name} {}, build {number}", build.version))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Empty, IntoElement, Render};
+    use gpui::TestAppContext;
+    use kiln_update::{InstalledApp, Registry, TimeLimits};
+    use std::time::Instant;
+
+    /// A build just installed, which the helper opened. (It is not one that is
+    /// really installed, so it looks for no newer ones.)
+    fn build_on_trial(dir: &tempfile::TempDir) -> Updater {
+        std::env::set_var("KILN_UPDATE_OPENED_BY_HELPER", "1");
+        let updater = kiln_update::launch(InstalledApp {
+            id: "notes".into(),
+            build: 2,
+            data_version: 1,
+            folder: dir.path().join("notes"),
+            data_paths: vec![],
+            registry: Registry::new("/nowhere", ""),
+            time_limits: TimeLimits::default(),
+        });
+        let updater = updater.unwrap();
+        assert!(updater.is_on_trial());
+        updater
+    }
+
+    struct Notes(Entity<AppUpdates>);
+
+    impl Render for Notes {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    /// One test, as the environment is the whole process's
+    #[test]
+    fn when_a_build_just_installed_is_up() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Quit by the user before the window was drawn again: it works
+        let mut cx = TestAppContext::single();
+        let updater = build_on_trial(&dir);
+        let updates = cx.update(|cx| AppUpdates::new(Some(updater.clone()), cx));
+        updates.update(&mut cx, |updates, cx| updates.data_is_open(cx));
+        assert!(updater.is_on_trial());
+        drop(updates); // As when the last window is closed
+        cx.quit();
+        assert!(!updater.is_on_trial());
+
+        // The same with data it hasn't opened: nobody knows
+        let cx = TestAppContext::single();
+        let updater = build_on_trial(&dir);
+        let _updates = cx.update(|cx| AppUpdates::new(Some(updater.clone()), cx));
+        cx.quit();
+        assert!(updater.is_on_trial());
+
+        // In a window nobody sees, which gets no more frames
+        let mut cx = TestAppContext::single();
+        let updater = build_on_trial(&dir);
+        let (notes, cx) = cx.add_window_view(|window, cx| {
+            let updates = AppUpdates::new(Some(updater.clone()), cx);
+            updates.update(cx, |updates, cx| {
+                updates.watch_window(window, cx);
+                updates.data_is_open(cx);
+            });
+            Notes(updates)
+        });
+        cx.executor().advance_clock(UNSEEN_WINDOW);
+        // Said on a thread of its own, which the entity hears of
+        let asked = Instant::now();
+        while !notes.read_with(cx, |notes, cx| notes.0.read(cx).is_up()) {
+            assert!(asked.elapsed() < Duration::from_secs(10), "it didn't say that it is up");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        assert!(!updater.is_on_trial());
+        cx.quit();
+    }
 }

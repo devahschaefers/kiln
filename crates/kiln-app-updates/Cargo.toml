@@ -11,3 +11,8 @@ kiln-update = { path = "../kiln-update" }
 gpui-kit = "0.9.0"
 futures = "0.3"
 log = "0.4"
+
+[dev-dependencies]
+# TestAppContext, as in kiln-ui
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+tempfile = "3"

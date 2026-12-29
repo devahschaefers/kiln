@@ -210,7 +210,9 @@ Markify this way, for it comes back on the real data.** `crates/kiln-cli/tests` 
 - **When it looks**: 20 seconds after the app is up, then every 4 hours, on a thread of its own.
   A check that fails is only logged. Nothing shows before a build is ready to be moved to.
 - **Up** is: the app said its data is open, and its window has drawn twice. A window nobody can see
-  isn't drawn (a locked screen), so 5 seconds after it opened count too.
+  isn't drawn again (a locked screen), so a second after it opened counts too. Neither needs a network
+  or an account. An app that quits before that, but has its data open, says so as it quits: only a crash
+  or an exit of its own is a build that doesn't work.
 - **The words** of the one line after an update that failed, when this Mac can't sign, and when a
   restart didn't work. Each app shows them as it shows its other notices.
 
