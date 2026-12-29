@@ -80,8 +80,10 @@ impl FlintApp {
                     .into_any_element(),
             );
         }
+        let toggle_name = if state.open { "Hide quoted text" } else { "Show quoted text" };
         let toggle = div()
-            .id("quote-toggle")
+            // By name, as a tooltip keeps the word it was first built with
+            .id((ElementId::from("quote-toggle"), toggle_name))
             .flex()
             .flex_none()
             .items_center()
@@ -94,7 +96,7 @@ impl FlintApp {
             .text_size(px(10.))
             .text_color(c(MUTED))
             .hover(|s| s.bg(c(OFF)).text_color(c(INK)))
-            .tooltip(kiln_ui::tooltip(if state.open { "Hide quoted text" } else { "Show quoted text" }))
+            .tooltip(kiln_ui::tooltip(toggle_name))
             // Keep typing (and ⌘↩) where it was
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_quote(cx)))
