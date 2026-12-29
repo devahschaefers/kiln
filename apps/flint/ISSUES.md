@@ -258,8 +258,17 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   a hidden row, a saved reply draft) goes stale and finds nothing.
   `crates/flint-core/src/outbox.rs` (`run_send`, `run_draft_put`).
 
+- **Low** — A letter with anything laid out in it (a table in the signature, a floated picture)
+  or a background keeps its writer's font and line height in the dark look: only mail with
+  neither counts as plain correspondence. So does one that sets them with `!important`.
+  `crates/flint-html/src/correspondence.rs`.
+
 ## Fixed
 
+- ~~**Medium** — A plain letter whose program had set black text, a font and `line-height: normal`
+  (a Mac's rich text, text copied out of WebKit) was dim grey, in Times, with cramped lines.~~
+  Black is shown in the app's text color, and plain correspondence in its font with lines of at
+  least 1.5. A dark-text letter with a code block no longer turns to white paper. `6487da6`
 - ~~**Low** — Undo Send, and opening the "Draft" pill, put the caret before the text, not after it
   (`BodyEditor::set_value`).~~ `d013588`
 - ~~**Medium** — After Esc from search or find, closing a menu, or selecting text in a message,
