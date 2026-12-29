@@ -262,9 +262,27 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   or a background keeps its writer's font and line height in the dark look: only mail with
   neither counts as plain correspondence. So does one that sets them with `!important`.
   `crates/flint-html/src/correspondence.rs`.
+- **Low** — Unpinning a conversation takes up to about 2 s to show in the demo mailbox: the store's
+  own write lands late. Before this branch too.
+- **Low** — A letter of more than 2^30 pixels at the size shown (well over 10,000 lines at 2x)
+  isn't painted, and shows in the plainer view (`MAX_PIXELS`, `crates/flint-html/src/picture.rs`).
 
 ## Fixed
 
+- ~~**High** — A long letter was blank: its body was one texture, and past the graphics card's
+  limit (16,384 px, a few hundred lines at 2x) nothing was drawn. No body's texture was ever freed
+  either.~~ The body is painted and kept in slices, and only those near the window are on the
+  card; they go with the message. `08b9c5a`
+- ~~**Medium** — Find marks, selection and link clicks sat several px off their words toward the
+  end of a very long letter.~~ They are placed by the exact scale, not by the rounded width.
+  `f2fdf04`
+- ~~**Medium** — A mail action's tooltip stayed after its click: Forward's over the composer, and
+  Pin's still said "Pin" when it had become Unpin.~~ A click puts the tooltip away until the
+  pointer comes back, and a button with a new name gets a new tooltip. `1d77b48`, `28a4fec`
+- ~~**Low** — In the dark look, some of a letter's greys changed places (a fainter one came out
+  brighter); a monospaced font further down a font list was missed, so tables typed with spaces
+  fell apart; and large words in a line of fixed height ran into each other.~~ `3ee8614`,
+  `7559ba1`
 - ~~**Medium** — A plain letter whose program had set black text, a font and `line-height: normal`
   (a Mac's rich text, text copied out of WebKit) was dim grey, in Times, with cramped lines.~~
   Black is shown in the app's text color, and plain correspondence in its font with lines of at
