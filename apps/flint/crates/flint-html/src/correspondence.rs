@@ -31,6 +31,7 @@ pub(crate) fn is_plain(audit: &Audit) -> bool {
 pub(crate) fn set_for_reading(doc: &mut BaseDocument) -> bool {
     let mut refont: Vec<NodeId> = Vec::new();
     let mut loosen: Vec<NodeId> = Vec::new();
+    let mut ground_in_monospace: Vec<(NodeId, String)> = Vec::new();
     let mut stack = vec![doc.root_node().id];
     while let Some(id) = stack.pop() {
         let Some(node) = doc.get_node(id) else { continue };
@@ -45,7 +46,11 @@ pub(crate) fn set_for_reading(doc: &mut BaseDocument) -> bool {
         }
         let Some(style) = node.primary_styles() else { continue };
         let families = &style.get_font().font_family.families;
-        if needs_own_font(families) {
+        if families.iter().any(is_monospaced) {
+            ground_in_monospace.extend(with_monospace_last(families).map(|list| (id, list)));
+            continue;
+        }
+        if is_symbol_font(families) {
             continue;
         }
         if !is_reading_font(families) {
@@ -61,19 +66,23 @@ pub(crate) fn set_for_reading(doc: &mut BaseDocument) -> bool {
     for id in &loosen {
         doc.set_style_property(*id, "line-height", &MIN_LINE_HEIGHT.to_string());
     }
-    !refont.is_empty() || !loosen.is_empty()
+    for (id, list) in &ground_in_monospace {
+        doc.set_style_property(*id, "font-family", list);
+    }
+    !refont.is_empty() || !loosen.is_empty() || !ground_in_monospace.is_empty()
 }
 
-/// Whether text means something else in another font: code and tables typed
-/// with spaces in a monospaced one, pictures in a symbol one
-fn needs_own_font(families: &FontFamilyList) -> bool {
-    const SYMBOLS: &[&str] = &["symbol", "wingdings", "wingdings 2", "wingdings 3", "webdings", "zapf dingbats"];
-    // A monospaced font anywhere in the list says so: the fonts before it are
-    // the ones the sender would rather have. A symbol font only at its head,
-    // as lists for ordinary text end in one, for its emoji.
-    families.iter().any(is_monospaced) || first_name(families).is_some_and(|name| SYMBOLS.contains(&&*name))
+/// Whether text is pictures, which another font would turn into letters. Only
+/// the head of the list counts: lists for ordinary text end in a symbol font,
+/// for its emoji.
+fn is_symbol_font(families: &FontFamilyList) -> bool {
+    const NAMES: &[&str] = &["symbol", "wingdings", "wingdings 2", "wingdings 3", "webdings", "zapf dingbats"];
+    first_name(families).is_some_and(|name| NAMES.contains(&&*name))
 }
 
+/// Whether a font is for code, or for tables typed with spaces. Anywhere in a
+/// list it says so of the text: those before it are what the sender would
+/// rather have.
 fn is_monospaced(family: &SingleFontFamily) -> bool {
     const NAMES: &[&str] = &["menlo", "monaco", "consolas", "inconsolata", "sfmono-regular"];
     // "JetBrains Mono", "Fira Code", "Lucida Console", "Courier New"
@@ -85,6 +94,21 @@ fn is_monospaced(family: &SingleFontFamily) -> bool {
             NAMES.contains(&&*name) || name.split_whitespace().any(|word| WORDS.contains(&word))
         }
     }
+}
+
+/// A monospaced list, as CSS, that stays so on a machine with none of its
+/// fonts; `None` when it already does
+fn with_monospace_last(families: &FontFamilyList) -> Option<String> {
+    let mut list = String::new();
+    for family in families.iter() {
+        match family {
+            SingleFontFamily::Generic(GenericFontFamily::Monospace) => return None,
+            SingleFontFamily::Generic(_) => {}
+            SingleFontFamily::FamilyName(family) if family.name.contains(['"', '\\']) => {}
+            SingleFontFamily::FamilyName(family) => list += &format!("\"{}\", ", family.name),
+        }
+    }
+    Some(list + "monospace")
 }
 
 fn is_reading_font(families: &FontFamilyList) -> bool {
@@ -332,6 +356,10 @@ mod tests {
             let mail = mail(&format!("<p>Prose</p><div style=\"font-family: {families}\">a | b</div>"));
             assert_ne!(setting(&mail, "a | b").font.as_deref(), Some("helvetica neue"), "{families}");
         }
+        // None of the fonts here: still monospaced, so the rows are as wide
+        let table = mail("<p>Prose</p><div style=\"font-family: 'Unheard Mono', 'Unheard Code'\"><div>iiii</div><div>MMMM</div></div>");
+        let widths: Vec<f32> = table.text_lines().iter().skip(1).map(|line| line.width).collect();
+        assert!(widths.len() == 2 && (widths[0] - widths[1]).abs() < 0.5, "{widths:?}");
         for families in ["'Monotype Corsiva', cursive", "Calibri, 'Segoe UI Symbol'", "'Segoe UI', Symbol"] {
             let mail = mail(&format!("<div style=\"font-family: {families}\">Prose</div>"));
             assert_eq!(setting(&mail, "Prose").font.as_deref(), Some("helvetica neue"), "{families}");
