@@ -189,7 +189,7 @@ mod tests {
         // A line comes every 68 pixels, so each slice has some (the last may
         // hold only the space under the last line)
         for slice in picture.slices.iter().filter(|s| s.height > 68) {
-            let drawn = slice.unpack().unwrap().chunks_exact(4).any(|p| p[3] > 0);
+            let drawn = slice.unpack().unwrap().as_chunks::<4>().0.iter().any(|p| p[3] > 0);
             assert!(drawn, "nothing in the slice at {}", slice.top);
         }
         let packed: usize = picture.slices.iter().map(|s| s.packed.len()).sum();
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!((picture.width, picture.height), (5000, 1200));
         let placed: Vec<_> = picture.slices.iter().map(|s| (s.left, s.top, s.width, s.height)).collect();
         assert_eq!(placed, [(0, 0, 4096, 1024), (4096, 0, 904, 1024), (0, 1024, 4096, 176), (4096, 1024, 904, 176)]);
-        assert!(picture.whole().unwrap().chunks_exact(4).all(|p| p == [255, 0, 0, 255]));
+        assert!(picture.whole().unwrap().as_chunks::<4>().0.iter().all(|p| *p == [255, 0, 0, 255]));
     }
 
     #[test]
