@@ -1,0 +1,13 @@
+[package]
+name = "kiln-app-updates"
+description = "A GPUI app's own updates, the same in each of Kiln's apps: when to look, what to tell the user, restarting; with no app's look"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+kiln-core = { path = "../kiln-core" }
+kiln-update = { path = "../kiln-update" }
+gpui-kit = "0.9.0"
+futures = "0.3"
+log = "0.4"
