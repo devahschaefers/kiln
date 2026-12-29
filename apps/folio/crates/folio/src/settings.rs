@@ -437,7 +437,14 @@ impl FolioApp {
                     .child(night)
                     .child(calm)
                     .child(section("Ask AI"))
-                    .child(ai),
+                    .child(ai)
+                    .children(kiln_app_updates::version_line("Folio", &crate::build_info()).map(|version| {
+                        div()
+                            .pt(zpx(14.))
+                            .text_size(zpx(11.))
+                            .text_color(theme::ink_subtle())
+                            .child(version)
+                    })),
             );
         Some(
             Scrim::new("settings-scrim")

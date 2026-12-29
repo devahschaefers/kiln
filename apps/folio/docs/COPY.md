@@ -241,3 +241,13 @@ Screens before and after: `docs/shots/clean6/before/`, `docs/shots/clean6/after/
 | Changed on disk | "“x.pdf” changed on disk" / "Another app changed the file since Folio opened it. Saving over it replaces those changes with this document and your edits." — "Save Anyway", "Cancel", "Save As…" |
 | Saving | notice "Saved"; "“x.pdf” is read-only, so Folio can't save over it. Choose where to save a copy with your edits."; "Folio can't write in the folder “x.pdf” is in. Choose where to save a copy with your edits."; "“x.pdf” was moved or deleted. Save As… keeps your edits in a new file."; "The saved copy of “x.pdf” didn't read back correctly, so Folio kept the original as it was."; "Folio couldn't write “x.pdf” (…). Nothing was changed."; "“x.pdf” is digitally signed and damaged. Saving these edits would break its signature, so Folio saved nothing."; "No file chooser could open, so nothing was saved." |
 | Menus | File ▸ "Save", "Save As…" (in place of "Save a Copy…"); Edit ▸ "Undo", "Redo", "Markup" |
+
+## Updates
+
+| Where | Text |
+|---|---|
+| Toolbar, once a newer build is downloaded and checked | "Update ready"; in a narrow window an arrow with that as its tooltip |
+| Notice, once, after an update that failed | "The update didn't work, so Folio is back on the build it was." |
+| Notice, once for a build, when this Mac can't sign it | "Folio has an update, but this Mac can't sign it." |
+| Notice, when the restart can't be started | "Folio couldn't start the update, so nothing was changed." |
+| Settings, last line, in a build with a number | "Folio 0.1.0, build 1234" |

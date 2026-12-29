@@ -9,6 +9,7 @@ folio-core = { path = "../folio-core" }
 folio-engine = { path = "../folio-engine" }
 folio-math = { path = "../folio-math" }
 kiln-core = { path = "../../../../crates/kiln-core", features = ["log"] }
+kiln-app-updates = { path = "../../../../crates/kiln-app-updates" }
 kiln-ui = { path = "../../../../crates/kiln-ui" }
 gpui-kit.workspace = true
 anyhow.workspace = true

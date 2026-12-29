@@ -123,6 +123,9 @@
 //!   `close` and `quitask` ask about unsaved edits as ⌘W and ⌘Q do; `quitsys` is the system
 //!   asking Folio to quit (macOS's Dock Quit, a logout); `answer:save|dontsave|cancel|anyway|
 //!   saveas|replace` the question's buttons; `edits` write Markup's state (`kind: "edits"`)
+//! - Updates (`script/check-update`): `updatecheck` asks the registry now and waits; `updatestat`
+//!   writes the state (`kind: "update"`: this build, whether it's up, whether one is ready, the
+//!   pill's box in window points); `updatego` presses the pill
 //! - `quit`                 quit
 //!
 //! With `FOLIO_BENCH_OUT=<file>`, each measurement appends one JSON line there: the first sharp
@@ -1262,6 +1265,17 @@ impl FolioApp {
                     }
                     "answer" => this.update_in(cx, |this, window, cx| this.answer(arg, window, cx)),
                     "edits" => this.update(cx, |this, cx| bench_line(this.edits_line(cx))),
+                    "updatecheck" => match this.update(cx, |this, cx| this.updates.as_ref().map(|updates| updates.read(cx).check_now(cx))) {
+                        Ok(check) => {
+                            if let Some(check) = check {
+                                check.await;
+                            }
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    },
+                    "updatestat" => this.update(cx, |this, cx| bench_line(this.update_line(cx))),
+                    "updatego" => this.update(cx, |this, cx| this.restart_into_update(cx)),
                     "quit" => {
                         this.update(cx, |this, _| this.save_place()).ok();
                         crate::quit::allow();

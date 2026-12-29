@@ -5,11 +5,16 @@
 use gpui_kit::*;
 use std::path::PathBuf;
 
+/// The file it's kept in
+pub fn window_file() -> PathBuf {
+    crate::DIRS.data_dir().join("window")
+}
+
 fn file() -> Option<PathBuf> {
     if crate::dev::requested() || std::env::var_os("FOLIO_SIZE").is_some() {
         return None;
     }
-    Some(crate::DIRS.data_dir().join("window"))
+    Some(window_file())
 }
 
 /// The window as it was last left, if that's still on a screen and no smaller than `min`

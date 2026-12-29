@@ -18,6 +18,8 @@ pub enum Then {
     Close(u64),
     /// Folio quits (closing the window does too), every tab's edits asked about
     Quit,
+    /// The same, and it's opened again as the newer build that is ready (`update.rs`)
+    RestartIntoUpdate,
 }
 
 /// A question about saving, over the window
@@ -103,7 +105,7 @@ impl FolioApp {
         // The front one first: it's what the reader is looking at
         let asked: Vec<u64> = match then {
             Then::Close(id) => vec![id],
-            Then::Quit => std::iter::once(self.doc.id).chain(self.docs().map(|d| d.id).filter(|id| *id != self.doc.id)).collect(),
+            Then::Quit | Then::RestartIntoUpdate => std::iter::once(self.doc.id).chain(self.docs().map(|d| d.id).filter(|id| *id != self.doc.id)).collect(),
         };
         for id in asked {
             let front = id == self.doc.id;
@@ -143,7 +145,11 @@ impl FolioApp {
     fn run_then(&mut self, then: Then, cx: &mut Context<Self>) {
         match then {
             Then::Close(id) => self.close_tab_now(id, cx),
-            Then::Quit => {
+            Then::Quit | Then::RestartIntoUpdate => {
+                // (Only now is there nothing left that could keep Folio from quitting)
+                if matches!(then, Then::RestartIntoUpdate) && !self.hand_over_to_updater(cx) {
+                    return;
+                }
                 // Asked and answered: the system's own quit (macOS) lets this one through
                 crate::quit::allow();
                 self.engine.shutdown();

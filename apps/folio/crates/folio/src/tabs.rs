@@ -340,8 +340,9 @@ impl FolioApp {
         cx.notify();
     }
 
-    /// Tabs for `paths` after the front one, read once they're shown (several files at launch)
-    pub fn open_behind(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    /// Tabs for `paths` beside the only one there is, `before` of them to its left, read once
+    /// they're shown (several files at launch)
+    pub fn open_behind(&mut self, paths: Vec<PathBuf>, before: usize, cx: &mut Context<Self>) {
         let mut at = self.at;
         for path in paths {
             let path = std::fs::canonicalize(&path).unwrap_or(path);
@@ -351,6 +352,8 @@ impl FolioApp {
                 at += 1;
             }
         }
+        shift(&mut self.doc, &mut self.others, &mut self.at, 0, before);
+        self.strip.reveal = true;
         self.refresh_menus(cx);
     }
 

@@ -41,11 +41,14 @@ mod saver;
 mod saving;
 mod sign;
 mod unlock;
+mod update;
 mod viewer;
 
-use app::{FolioApp, OpenRequest};
+use app::{FirstFiles, FolioApp, OpenRequest};
+use folio_core::store_thread::{Cmd, Reply, StoreThread, Unreadable};
 use folio_engine::worker::{self, WorkerArgs};
 use gpui_kit::*;
+use kiln_app_updates::{Launch, Updater};
 use kiln_core::build_info::{build_number, BuildInfo};
 use kiln_ui::shell::{self, WindowSpec};
 use std::path::PathBuf;
@@ -68,7 +71,7 @@ pub fn trace(what: std::fmt::Arguments) {
 pub const DIRS: kiln_core::dirs::AppDirs = kiln_core::dirs::AppDirs::new("folio").logs_name("Folio");
 
 /// What `folio --build-info` answers: read by whoever publishes this build
-fn build_info() -> BuildInfo {
+pub fn build_info() -> BuildInfo {
     BuildInfo {
         app: "folio",
         build: build_number(option_env!("KILN_BUILD_NUMBER")),
@@ -90,18 +93,30 @@ fn main() {
     }
     let t0 = launch_t0();
     let _ = T0.set(t0);
-    init_logging();
-    trace(format_args!("main"));
-
     let files = file_args(&args);
     let t0_ns = kiln_core::env::parse::<u128>("FOLIO_T0");
+
+    // Before the lock, the log and the data: this may be the updater's helper, or a launch while
+    // the helper moves Folio to another build, which is to end at once
+    let updater = match kiln_app_updates::launch(&build_info(), update::data_paths()) {
+        Launch::Start(updater) => updater,
+        Launch::Exit => {
+            // (The helper's own arguments, a flag first, are no files)
+            if !files.is_empty() && !args[1].as_encoded_bytes().starts_with(b"--") {
+                handoff::hand_off_during_update(&handoff::Request { paths: real_paths(&files), t0_ns: None });
+            }
+            return;
+        }
+    };
+    init_logging();
+    trace(format_args!("main"));
 
     // One Folio: a second launch hands its file over and leaves before loading anything heavy
     let dir = handoff::dir();
     let mut first_copy = false;
     let listener = match handoff::claim(&dir) {
         handoff::Claim::Running(sock) => {
-            let req = handoff::Request { paths: files.iter().map(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())).collect(), t0_ns };
+            let req = handoff::Request { paths: real_paths(&files), t0_ns };
             match handoff::hand_off(&sock, &req) {
                 Ok(()) => return,
                 Err(e) => {
@@ -131,18 +146,33 @@ fn main() {
     // default, a drop on the Dock icon) go the same way as a second launch's
     let os_open = ho_tx.clone();
     if let Some(listener) = listener {
-        handoff::listen(listener, move |req| {
+        // A build just installed may yet have to give way to the old one, and the files with it
+        let trial = updater.clone().filter(Updater::is_on_trial);
+        let trial_is_over = move || {
+            while trial.as_ref().is_some_and(Updater::is_on_trial) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        handoff::listen(listener, trial_is_over, move |req| {
             let t0 = req.t0_ns.and_then(instant_of).unwrap_or_else(Instant::now);
             let _ = ho_tx.unbounded_send(OpenRequest { paths: req.paths, t0 });
         });
     }
     // The workers start parsing the file now, while GPUI and the window come up (of several, the
     // first; the others are tabs behind it)
-    let mut files: Vec<PathBuf> = files.into_iter().map(|f| std::fs::canonicalize(&f).unwrap_or(f)).collect();
+    let mut files = real_paths(&files);
     if files.is_empty() {
         files.extend(dev::first_file().map(|f| std::fs::canonicalize(&f).unwrap_or(f)));
     }
-    let first = files.first().cloned().map(|path| {
+    // What was open when Folio quit for an update is opened again, behind a file asked for now
+    let mut front = 0;
+    if let Some((reopened, was_front)) = updater.as_ref().and_then(|_| update::documents_to_reopen()) {
+        if files.is_empty() {
+            front = was_front;
+        }
+        files.extend(reopened);
+    }
+    let first = files.get(front).cloned().map(|path| {
         let doc = engine.open(&path, None);
         // And worker 0 renders the first page at the size the window will want, so it can be
         // sharp in the window's first frame
@@ -156,22 +186,29 @@ fn main() {
             view_w: f64::from(w),
             scale,
         });
-        (OpenRequest { paths: files, t0 }, doc, guess)
+        FirstFiles { paths: files, front, t0, doc, guess }
     });
 
     // The store opens (and finds the first file in it, or the recents) on its own thread while
     // GPUI makes the window
     let (reply_tx, reply_rx) = futures::channel::mpsc::unbounded();
-    let store = folio_core::store_thread::StoreThread::start(app::store_path(), move |r| {
+    // A build just installed that can't read it ends, and the updater puts the old one back: set
+    // aside, the store would be lost to that one
+    let on_trial = updater.as_ref().is_some_and(Updater::is_on_trial);
+    let unreadable = if on_trial { Unreadable::Leave } else { Unreadable::SetAside };
+    let store = StoreThread::start(app::store_path(), unreadable, move |r| {
+        if on_trial && matches!(r, Reply::Ready { failed: Some(_), .. }) {
+            std::process::exit(1);
+        }
         let _ = reply_tx.unbounded_send(r);
     });
     match first.as_ref() {
-        Some((r, _, _)) => {
-            let path = &r.paths[0];
+        Some(first) => {
+            let path = &first.paths[first.front];
             let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            store.send(folio_core::store_thread::Cmd::Open { id: 0, path: path.clone(), title });
+            store.send(Cmd::Open { id: 0, path: path.clone(), title });
         }
-        None => store.send(folio_core::store_thread::Cmd::Recents { limit: 8 }),
+        None => store.send(Cmd::Recents { limit: 8 }),
     }
     let store = (store, reply_rx);
 
@@ -216,7 +253,7 @@ fn main() {
             Some(d) => place::fit(w, h, d.visible_bounds().size, min),
             None => (w, h),
         };
-        let mut parts = Some((engine, ev_rx, ho_rx, first, store));
+        let mut parts = Some((engine, ev_rx, ho_rx, first, store, updater));
         let spec = WindowSpec::new("Folio", size(px(w), px(h)), min)
             .transparent_titlebar(Some(point(px(16.), px(16.))))
             .kind(if dev::requested() { WindowKind::PopUp } else { WindowKind::Normal });
@@ -230,8 +267,12 @@ fn main() {
         gpui_kit::open_window(options, cx, |window, cx| {
             trace(format_args!("window open"));
             let _ = WINDOW_MS.set(t0.elapsed().as_secs_f64() * 1000.);
-            let (engine, ev_rx, ho_rx, first, store) = parts.take().expect("one window");
-            cx.new(|cx| FolioApp::new(engine, ev_rx, ho_rx, first, store, window, cx))
+            let (engine, ev_rx, ho_rx, first, store, updater) = parts.take().expect("one window");
+            cx.new(|cx| {
+                let mut app = FolioApp::new(engine, ev_rx, ho_rx, first, store, window, cx);
+                app.follow_updates(updater, window, cx);
+                app
+            })
         })
         .expect("open window");
         cx.activate(true);
@@ -267,6 +308,11 @@ fn path_of_file_url(url: &str) -> Option<PathBuf> {
         }
     }
     Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+}
+
+/// Each file by its real path (as given, if there is none)
+fn real_paths(files: &[PathBuf]) -> Vec<PathBuf> {
+    files.iter().map(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())).collect()
 }
 
 /// The files to open: the arguments that aren't `--flags`

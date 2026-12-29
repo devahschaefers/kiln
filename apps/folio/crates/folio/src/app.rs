@@ -457,6 +457,17 @@ pub struct OpenRequest {
     pub t0: Instant,
 }
 
+/// What Folio was launched to open
+pub struct FirstFiles {
+    /// In the order of their tabs
+    pub paths: Vec<PathBuf>,
+    /// The one in front, which the workers were told to open before there was a window
+    pub front: usize,
+    pub t0: Instant,
+    pub doc: folio_engine::DocId,
+    pub guess: Option<crate::viewer::FirstGuess>,
+}
+
 pub struct FolioApp {
     pub(crate) focus: FocusHandle,
     /// The document in front (on the start screen, one with no viewer)
@@ -528,6 +539,10 @@ pub struct FolioApp {
     pub win_title: SharedString,
     /// Where the window is (when it last moved or changed size)
     win_bounds: Option<WindowBounds>,
+    /// Once the window's view is made
+    pub updates: Option<Entity<kiln_app_updates::AppUpdates>>,
+    /// Where "Update ready" was last painted (for scripts)
+    pub update_pill_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -590,7 +605,7 @@ impl FolioApp {
         engine: Engine,
         events: UnboundedReceiver<Event>,
         handoffs: UnboundedReceiver<OpenRequest>,
-        first: Option<(OpenRequest, folio_engine::DocId, Option<crate::viewer::FirstGuess>)>,
+        first: Option<FirstFiles>,
         store: StoreParts,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -647,11 +662,11 @@ impl FolioApp {
             }
         }));
         // The first file was sent to the workers before the window existed
-        let mut more = Vec::new();
-        let viewer = first.map(|(mut r, doc, guess)| {
-            let mut v = Viewer::new(doc, r.paths.remove(0), r.t0);
-            v.guess = guess;
-            more = r.paths;
+        let (mut more, mut before) = (Vec::new(), 0);
+        let viewer = first.map(|mut first| {
+            let mut v = Viewer::new(first.doc, first.paths.remove(first.front), first.t0);
+            v.guess = first.guess;
+            (more, before) = (first.paths, first.front);
             v
         });
         let mut doc = Doc::new(1);
@@ -778,6 +793,8 @@ impl FolioApp {
             view_menu: None,
             win_title: SharedString::default(),
             win_bounds: None,
+            updates: None,
+            update_pill_bounds: Default::default(),
             _subs: subs,
         };
         if let Some(p) = app.doc.viewer.as_ref().map(|v| v.path.clone()) {
@@ -794,7 +811,7 @@ impl FolioApp {
         if !early.is_empty() {
             app.on_events(early, cx);
         }
-        app.open_behind(more, cx);
+        app.open_behind(more, before, cx);
         app.dev_start(window, cx);
         // What saves is started once the first page is there (or there is none to wait for)
         cx.spawn(async move |this, cx| {
@@ -918,6 +935,9 @@ impl FolioApp {
                     );
                 } else if failed.is_some() {
                     self.tell("Folio can't keep your place or bookmarks this time.", cx);
+                }
+                if let Some(updates) = &self.updates {
+                    updates.update(cx, |updates, cx| updates.data_is_open(cx));
                 }
             }
             Reply::Opened { id, key, state, bookmarks, has_thumb } => {
@@ -1536,6 +1556,12 @@ impl FolioApp {
         let opened = self.doc.viewer.as_ref().is_some_and(|v| v.opened);
         let right_w = if !opened { 0. } else if compact { 297. + ask_w } else { full_right };
         let room = win_w - left_w - right_w;
+        // An update that's ready takes some of the title's room, so nothing else moves for it: in
+        // a narrow window, just a button's worth
+        let short_update = self.doc.viewer.is_some() && room - crate::update::PILL_W < 150.;
+        let update = self.update_pill(short_update, cx);
+        let update_w = if update.is_none() { 0. } else { 6. + if short_update { crate::update::PILL_SHORT_W } else { crate::update::PILL_W } };
+        let (left_w, room) = (left_w + update_w, room - update_w);
         // Padding that moves the title's middle to the window's, as far as room allows: a
         // long title gives up the centring before it's cut short (its width estimated from its
         // length; 13 px text runs about 7 px a character)
@@ -1562,7 +1588,7 @@ impl FolioApp {
         let bar = div().flex_none().h(zpx(TOOLBAR_H)).w_full().relative().flex().items_center();
         // The start screen's bar is part of the desk: just somewhere to drag the window by
         if self.doc.viewer.is_none() {
-            return bar.bg(theme::desk()).child(kiln_ui::shell::drag_band().absolute().inset_0());
+            return bar.bg(theme::desk()).child(kiln_ui::shell::drag_band().absolute().inset_0()).children(update.map(|pill| div().pl(zpx(traffic)).child(pill)));
         }
         let mut bar = bar
             .bg(theme::toolbar_bg())
@@ -1588,7 +1614,8 @@ impl FolioApp {
                             .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                                 this.toggle_file_menu(f32::from(ev.position().x) - 20., window, cx)
                             })),
-                    ),
+                    )
+                    .children(update),
             );
         let Some(v) = self.doc.viewer.as_ref() else { return bar };
         // The title, centred on the window where there's room. The centring is a spacer that

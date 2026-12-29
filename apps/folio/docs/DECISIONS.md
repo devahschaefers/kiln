@@ -1634,3 +1634,34 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
 - **Quitting asks about each document with edits**, bringing it forward. Don't Save on one lets
   go of it only if the quit goes through; Cancel at any of them stops it, with nothing lost.
 - **Proof:** `script/check-tabs`; `tabs::tests` (the row's arithmetic, names, widths).
+
+## Updates
+
+Kiln's updater (`docs/updates.md` at the root, `crates/kiln-update`) does the work, and
+`crates/kiln-app-updates` what is the same in each app: when to look, being up, the notices.
+`update.rs` is Folio's side of it.
+
+- **Only a packaged build updates.** `script/app` and `script/install-linux` build in
+  `KILN_BUILD_NUMBER`, the number of commits. Without it, or anywhere but where an install puts
+  Folio, there is no updater, so `cargo run`, tests and checks never ask anywhere.
+- **Quiet:** the first check is 20 s after Folio is up, then every 4 hours, on a thread of its own.
+  Nothing shows until a build is downloaded and checked; then "Update ready" takes some of the
+  title's room, so no button moves. A failed check is only logged. An update that failed, or that this
+  Mac can't sign, is said once, in one line (docs/COPY.md).
+- **Restarting is quitting:** the same questions about edits, the same wait for saves. Cancel, and
+  Folio goes on with the pill still there. The helper starts only when nothing can stop the quit.
+- **The same documents come back** in the same order, from `documents-to-reopen`, written as Folio
+  quits and removed once a build is up. It isn't among the data the updater restores, so it's
+  there for the old build too if the new one fails. A PDF with a password asks for it again.
+- **What the updater keeps to put back:** the store (with its -wal and -shm) and `window`. Not the
+  locks and socket, and not the sealed secrets: an older ChatGPT sign-in may have been renewed
+  since, and putting it back would sign the reader out.
+- **A build is up** once its store is open and its window has been drawn, or has been open for 5 s
+  where macOS asks for no frames (a locked screen). Until then it leaves a
+  store it can't read as it is and ends, so the old build finds it; any other time such a store is
+  set aside as before.
+- **A PDF opened while the helper works** waits for the Folio that comes up (60 s at most) and is
+  handed to it. On a Mac, Finder sends an event instead, which is lost at that moment.
+- **Proof:** `script/check-update`, with real builds, a real click, and a build that spoils the
+  store. Opening wasn't slower when this was first built: 384 ms before, 382 ms with an updater, 393 ms with an update
+  waiting (paper.pdf, debug builds, medians of 12 taking turns; runs vary by more than that).

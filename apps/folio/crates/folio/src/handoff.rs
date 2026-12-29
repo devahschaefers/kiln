@@ -50,11 +50,11 @@ impl Request {
     }
 }
 
-fn hex(b: &[u8]) -> String {
+pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn unhex(s: &str) -> Option<Vec<u8>> {
+pub fn unhex(s: &str) -> Option<Vec<u8>> {
     if s.is_empty() || !s.len().is_multiple_of(2) {
         return None;
     }
@@ -226,11 +226,23 @@ pub fn hand_off(sock: &Path, req: &Request) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Serve hand-offs on a thread for the life of the app (from this user only)
-pub fn listen(listener: UnixListener, on: impl Fn(Request) + Send + 'static) {
+/// Give `req` to the Folio that Kiln's updater is about to open (or the one about to quit for
+/// it), for as long as that may take. If none takes it, the files aren't opened.
+pub fn hand_off_during_update(req: &Request) {
+    let sock = socket_path(&dir());
+    let give_up = Instant::now() + Duration::from_secs(60);
+    while hand_off(&sock, req).is_err() && Instant::now() < give_up {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Serve hand-offs on a thread for the life of the app (from this user only), once `ready`
+/// returns. Those who come before that wait, or try again.
+pub fn listen(listener: UnixListener, ready: impl FnOnce() + Send + 'static, on: impl Fn(Request) + Send + 'static) {
     std::thread::Builder::new()
         .name("folio-handoff".into())
         .spawn(move || {
+            ready();
             for mut conn in listener.incoming().flatten() {
                 if let Err(e) = same_user(&conn) {
                     log::warn!("refused a hand-off: {e}");
@@ -299,7 +311,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("folio-handoff-{}", std::process::id()));
         let Claim::First { lock, listener } = claim(&dir) else { panic!("first copy didn't get the lock") };
         let (tx, rx) = std::sync::mpsc::channel();
-        listen(listener, move |r| tx.send(r).unwrap());
+        listen(listener, || {}, move |r| tx.send(r).unwrap());
         let Claim::Running(sock) = claim(&dir) else { panic!("second copy got the lock") };
         assert!(sock.exists());
         let req = Request { paths: vec!["/tmp/a.pdf".into()], t0_ns: Some(42) };
