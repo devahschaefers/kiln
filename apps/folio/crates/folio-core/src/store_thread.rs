@@ -60,6 +60,15 @@ pub enum Reply {
     Signatures(Vec<SavedSignature>),
 }
 
+/// What to do with a store that can't be read
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreadable {
+    /// Move it aside and start afresh
+    SetAside,
+    /// Leave it as it is: [`Reply::Ready`] then says it failed
+    Leave,
+}
+
 pub struct StoreThread {
     tx: mpsc::Sender<Cmd>,
 }
@@ -74,13 +83,12 @@ fn now_ms() -> i64 {
 }
 
 impl StoreThread {
-    /// Start the thread on the store at `path` (opened there, set aside and made anew if it
-    /// can't be read). `reply` is called on the thread.
-    pub fn start(path: PathBuf, reply: impl Fn(Reply) + Send + 'static) -> StoreThread {
+    /// Start the thread on the store at `path` (opened there). `reply` is called on the thread.
+    pub fn start(path: PathBuf, unreadable: Unreadable, reply: impl Fn(Reply) + Send + 'static) -> StoreThread {
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("folio-store".into())
-            .spawn(move || run(&path, rx, &reply))
+            .spawn(move || run(&path, unreadable, rx, &reply))
             .expect("spawn the store thread");
         StoreThread { tx }
     }
@@ -98,8 +106,8 @@ impl StoreThread {
     }
 }
 
-fn run(path: &Path, rx: mpsc::Receiver<Cmd>, reply: &dyn Fn(Reply)) {
-    let mut store = match open(path) {
+fn run(path: &Path, unreadable: Unreadable, rx: mpsc::Receiver<Cmd>, reply: &dyn Fn(Reply)) {
+    let mut store = match open(path, unreadable) {
         Ok(o) => {
             let settings = o.store.settings().unwrap_or_default();
             reply(Reply::Ready { settings, set_aside: o.set_aside, failed: None });
@@ -163,10 +171,14 @@ fn run(path: &Path, rx: mpsc::Receiver<Cmd>, reply: &dyn Fn(Reply)) {
 
 /// Open the store, waiting out another process's lock (commands queue meanwhile; a flush at
 /// quit has its own deadline)
-fn open(path: &Path) -> Result<crate::store::Opened, OpenError> {
+fn open(path: &Path, unreadable: Unreadable) -> Result<crate::store::Opened, OpenError> {
     let mut wait = Duration::from_millis(250);
     loop {
-        match Store::open_or_recover(path, now_ms()) {
+        let opened = match unreadable {
+            Unreadable::SetAside => Store::open_or_recover(path, now_ms()),
+            Unreadable::Leave => Store::open(path).map(|store| crate::store::Opened { store, set_aside: None }),
+        };
+        match opened {
             Err(OpenError::Busy(e)) => {
                 log::info!("store: {e}; trying again in {} ms", wait.as_millis());
                 std::thread::sleep(wait);
@@ -315,7 +327,7 @@ mod tests {
     fn started(db: &Path) -> (StoreThread, Arc<Mutex<Vec<Reply>>>) {
         let got = Arc::new(Mutex::new(Vec::new()));
         let g = got.clone();
-        let t = StoreThread::start(db.to_path_buf(), move |r| g.lock().unwrap().push(r));
+        let t = StoreThread::start(db.to_path_buf(), Unreadable::SetAside, move |r| g.lock().unwrap().push(r));
         (t, got)
     }
 
@@ -471,5 +483,16 @@ mod tests {
             Reply::Ready { set_aside: Some(p), failed: None, .. } => assert!(p.exists()),
             r => panic!("{r:?}"),
         }
+    }
+
+    #[test]
+    fn an_unreadable_store_can_be_left_as_it_is() {
+        let db = kiln_sqlite::testing::TempDb::new("folio.sqlite");
+        std::fs::write(&db.path, vec![0x5a; 4096]).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let t = StoreThread::start(db.path.clone(), Unreadable::Leave, move |r| tx.send(r).unwrap());
+        assert!(t.flush(Duration::from_secs(5)));
+        assert!(matches!(rx.recv().unwrap(), Reply::Ready { set_aside: None, failed: Some(_), .. }));
+        assert_eq!(std::fs::read(&db.path).unwrap(), vec![0x5a; 4096]);
     }
 }
