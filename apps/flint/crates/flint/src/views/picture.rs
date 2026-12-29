@@ -100,7 +100,7 @@ impl Placement {
     fn new(origin: Point<Pixels>, pixel_size: f32, device_scale: f32) -> Self {
         // Shown at the size it was painted (not stretched until its next
         // render): pixel for pixel, or text would blur
-        if (pixel_size * device_scale - 1.0).abs() < 0.001 {
+        if (pixel_size * device_scale - 1.0).abs() < 1e-5 {
             let whole = |p: Pixels| px((f32::from(p) * device_scale).round() / device_scale);
             return Placement { origin: point(whole(origin.x), whole(origin.y)), pixel_size: 1.0 / device_scale };
         }

@@ -93,8 +93,8 @@ pub struct HtmlBody {
 /// the worker's replies
 #[derive(Default)]
 struct Pointer {
-    /// Where the body was last painted
-    bounds: Cell<Bounds<Pixels>>,
+    /// The body's top-left corner in the window when last painted
+    origin: Cell<Point<Pixels>>,
     /// Lines of visible text (CSS px), for telling text from blank space
     lines: RefCell<Arc<Vec<Rect>>>,
     /// The selection as shown and copied
@@ -424,11 +424,14 @@ impl FlintApp {
         };
         // Keep the last frame up (stretched to the new width) until its re-render lands
         let stretch = if shown.close_to(&target) { 1.0 } else { (f32::from(width) / (shown.width * zoom)).max(0.01) };
-        let pixel_size = zoom * stretch / shown.scale;
-        let logical_h = gpui_kit::px(body.height * zoom * stretch);
-        let logical_w = gpui_kit::px(body.content_width * zoom * stretch);
+        // Logical pixels to one CSS pixel. Never read back from the body's
+        // bounds: layout rounds those, which is off by several pixels at the
+        // end of a long letter.
+        let css_px = zoom * stretch;
+        let pixel_size = css_px / shown.scale;
+        let logical_h = gpui_kit::px(body.height * css_px);
+        let logical_w = gpui_kit::px(body.content_width * css_px);
         let doc_id = body.doc_id;
-        let rendered_width = body.content_width;
         let overflows = body.content_width > shown.width;
         let paper = body.paper;
         let hovered_link = pointer.hover.borrow().link.clone();
@@ -437,9 +440,8 @@ impl FlintApp {
         let to_css = {
             let pointer = pointer.clone();
             move |pos: Point<Pixels>| {
-                let b = pointer.bounds.get();
-                let factor = rendered_width / f32::from(b.size.width).max(1.0);
-                (f32::from(pos.x - b.origin.x) * factor, f32::from(pos.y - b.origin.y) * factor)
+                let at = pos - pointer.origin.get();
+                (f32::from(at.x) / css_px, f32::from(at.y) / css_px)
             }
         };
 
@@ -458,9 +460,9 @@ impl FlintApp {
                     {
                         let (pointer, selection) = (pointer.clone(), selection.clone());
                         move |bounds, window, cx| {
-                            pointer.bounds.set(bounds);
+                            pointer.origin.set(bounds.origin);
                             let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                            let text_bounds = pointer.lines.borrow().iter().map(|r| to_window(r, bounds, rendered_width)).collect();
+                            let text_bounds = pointer.lines.borrow().iter().map(|r| to_window(r, bounds.origin, css_px)).collect();
                             let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
                                 .with_document_order(order)
                                 .with_text_bounds(text_bounds)
@@ -477,15 +479,15 @@ impl FlintApp {
                                 let app = app.clone();
                                 cx.defer(move |cx| drop(app.update(cx, |this, cx| this.give_up_on_picture(key, cx))));
                             }
-                            ask_for_selection(&selection, &pointer, &worker, doc_id, &app, rendered_width / f32::from(bounds.size.width).max(1.0), cx);
+                            ask_for_selection(&selection, &pointer, &worker, doc_id, &app, css_px, cx);
                             let highlight = ca(ACCENT, 0.3);
                             for rect in &pointer.selected.borrow().rects {
-                                window.paint_quad(fill(to_window(rect, bounds, rendered_width), highlight));
+                                window.paint_quad(fill(to_window(rect, bounds.origin, css_px), highlight));
                             }
                             if let Some(marks) = &*pointer.marks.borrow() {
                                 if let Spots::Html(found) = &marks.spots {
                                     let spots: Vec<Vec<_>> =
-                                        found.iter().map(|m| m.iter().map(|r| to_window(r, bounds, rendered_width)).collect()).collect();
+                                        found.iter().map(|m| m.iter().map(|r| to_window(r, bounds.origin, css_px)).collect()).collect();
                                     find::paint(marks, &spots, &app, window, cx);
                                 }
                             }
@@ -640,13 +642,11 @@ impl FlintApp {
     }
 }
 
-/// A rectangle of the document (CSS px) in window coordinates
-fn to_window(r: &Rect, bounds: Bounds<Pixels>, rendered_width: f32) -> Bounds<Pixels> {
-    let k = f32::from(bounds.size.width) / rendered_width.max(1.0);
-    Bounds::new(
-        point(bounds.origin.x + gpui_kit::px(r.x * k), bounds.origin.y + gpui_kit::px(r.y * k)),
-        size(gpui_kit::px(r.width * k), gpui_kit::px(r.height * k)),
-    )
+/// A rectangle of the document (CSS px) in window coordinates, the document's
+/// corner at `origin` and each CSS px `css_px` logical ones
+fn to_window(r: &Rect, origin: Point<Pixels>, css_px: f32) -> Bounds<Pixels> {
+    let place = |v: f32| gpui_kit::px(v * css_px);
+    Bounds::new(origin + point(place(r.x), place(r.y)), size(place(r.width), place(r.height)))
 }
 
 /// Ask the worker for what the window's selection now covers of this body,
@@ -657,13 +657,13 @@ fn ask_for_selection(
     worker: &HtmlWorker,
     doc_id: u64,
     app: &WeakEntity<FlintApp>,
-    css_per_px: f32,
+    css_px: f32,
     cx: &mut App,
 ) {
     let me = handle.entity_id();
     let at = |e: gpui_kit::base::TextSelectionEndpoint| {
         let p = e.content_point();
-        Edge::At(f32::from(p.x) * css_per_px, f32::from(p.y) * css_per_px)
+        Edge::At(f32::from(p.x) / css_px, f32::from(p.y) / css_px)
     };
     let ask = handle.snapshot(cx).and_then(|s| {
         let (anchor, cursor) = (s.anchor(), s.cursor());
