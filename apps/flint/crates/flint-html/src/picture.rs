@@ -59,7 +59,8 @@ pub struct Picture {
 impl Picture {
     /// Paint a laid-out document at `scale` pixels to a CSS pixel
     pub(crate) fn of(document: &mut BaseDocument, scale: f64, width: u32, height: u32) -> Result<Picture> {
-        let pass_height = (PASS_PIXELS / width.max(1) / SLICE_HEIGHT).max(1) * SLICE_HEIGHT;
+        // Whole slices, no taller than the rasterizer takes (narrow mail)
+        let pass_height = (PASS_PIXELS / width.max(1) / SLICE_HEIGHT).clamp(1, u16::MAX as u32 / SLICE_HEIGHT) * SLICE_HEIGHT;
         Picture::in_passes(document, scale, width, height, pass_height)
     }
 
@@ -194,6 +195,17 @@ mod tests {
         }
         let packed: usize = picture.slices.iter().map(|s| s.packed.len()).sum();
         assert!(packed * 10 < picture.width as usize * picture.height as usize * 4, "packed into {packed} bytes");
+    }
+
+    #[test]
+    fn a_long_letter_in_a_narrow_column_is_painted_in_passes_the_rasterizer_takes() {
+        // So narrow that PASS_PIXELS alone would allow passes of 69,632 rows
+        let picture = letter(1500, 240.0, 2.0).paint().unwrap().picture;
+        assert!(picture.width == 480 && picture.height > 69_632, "{}x{}", picture.width, picture.height);
+        assert_eq!(picture.slices.iter().map(|s| s.height).sum::<u32>(), picture.height);
+        for slice in picture.slices.iter().filter(|s| s.height > 100) {
+            assert!(slice.unpack().unwrap().iter().any(|v| *v > 0), "nothing in the slice at {}", slice.top);
+        }
     }
 
     #[test]
