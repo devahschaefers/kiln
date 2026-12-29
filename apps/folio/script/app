@@ -113,6 +113,8 @@ cat >"$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 printf 'APPL????' >"$app/Contents/PkgInfo"
+# Which build this is, and of what data, for whoever may not run the app to ask it (docs/updates.md)
+"$app/Contents/MacOS/folio" --build-info >"$app/Contents/Resources/build-info.json"
 
 # Kiln's shared signer: the same identity every build (KILN_SIGN_IDENTITY to choose one)
 ../../script/macos-sign "$bundle_id" "$app" "$app/Contents/Frameworks/libpdfium.dylib"

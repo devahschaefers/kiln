@@ -73,6 +73,8 @@ cp "$target_dir/$profile/flint" "$app/Contents/MacOS/flint"
 cp packaging/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
+# Which build this is, and of what data, for whoever may not run the app to ask it (docs/updates.md)
+"$app/Contents/MacOS/flint" --build-info >"$app/Contents/Resources/build-info.json"
 
 # Kiln's shared signer: the same identity every build
 KILN_SIGN_IDENTITY="${KILN_SIGN_IDENTITY:-${FLINT_SIGN_IDENTITY:-}}" ../../script/macos-sign "$bundle_id" "$app"
