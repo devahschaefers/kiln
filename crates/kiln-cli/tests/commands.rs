@@ -384,11 +384,45 @@ fn a_build_that_does_not_come_up_is_undone_with_its_data() {
         let answer = mac.kiln(&["upgrade"]);
         assert_eq!(answer.complained, "Notes stays on 1: 2 didn't come up when it was installed before.\n");
         assert_eq!(answer.status, 1);
-        // Unlike the one after it
-        mac.publish(&build(3, 1, Fault::None));
+        // Unless the app is installed anew, or a newer one is there
+        mac.tell("quit");
+        mac.next_event();
+        mac.is_closed();
+        fs::remove_dir_all(mac.folders.installed()).unwrap();
+        assert_eq!(mac.kiln(&["install", "notes"]).status, 0);
+        assert_eq!(mac.installed_build(), 2);
+        mac.publish(&build(3, 2, Fault::None));
         assert_eq!(mac.kiln(&["upgrade"]).status, 0);
         assert_eq!(mac.installed_build(), 3);
     }
+}
+
+/// Ctrl-C, or a terminal that is closed
+#[test]
+fn a_command_that_is_ended_leaves_an_app_that_works() {
+    let end_when = |mac: &mut Mac, event: fn(&Event) -> bool| {
+        let mut kiln = mac.command(Path::new(env!("CARGO_BIN_EXE_kiln")));
+        let mut kiln = kiln.arg("upgrade").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        while !event(&mac.next_event()) {}
+        kiln.kill().unwrap();
+        kiln.wait().unwrap();
+    };
+    // While it waits for the app to quit: nothing happens when that does quit
+    let mut mac = Mac::with_apps(build(1, 1, Fault::RefusesToQuit), build(2, 1, Fault::None));
+    mac.time_limit = 10;
+    mac.open();
+    end_when(&mut mac, |event| *event == Event::AskedToQuit);
+    mac.quit();
+    mac.is_closed();
+    assert_eq!(mac.installed_build(), 1);
+
+    // While the new build starts: that is seen through without it
+    let mut mac = Mac::with_apps(build(1, 1, Fault::None), build(2, 2, Fault::HangsAtStart));
+    mac.open();
+    end_when(&mut mac, |event| matches!(event, Event::Starting { build: 2, .. }));
+    assert_eq!(mac.starting(), 1);
+    assert_eq!(mac.is_up(), (1, OLD_NOTES.into()));
+    assert_eq!(mac.installed_build(), 1);
 }
 
 /// As the builds people have now. Asked for its build info one would open, on
