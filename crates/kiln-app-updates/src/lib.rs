@@ -49,8 +49,8 @@ pub struct AppUpdates {
     updater: Option<Updater>,
     data_is_open: bool,
     window_is_drawn: bool,
-    /// Both of those, and the updater is told
-    is_up: bool,
+    /// Both of those, and the updater is being told
+    came_up: bool,
     on_trial: bool,
     ready: bool,
     notice: Option<UpdateNotice>,
@@ -82,7 +82,7 @@ impl AppUpdates {
                 updater,
                 data_is_open: false,
                 window_is_drawn: false,
-                is_up: false,
+                came_up: false,
                 ready: false,
                 notice: None,
                 unsignable_build: None,
@@ -129,9 +129,14 @@ impl AppUpdates {
         self.on_trial
     }
 
+    /// Whether the app is up, and this build is here to stay
+    pub fn is_up(&self) -> bool {
+        self.came_up && !self.on_trial
+    }
+
     /// What to tell the user now: once, so show it. Nothing before the app is up.
     pub fn take_notice(&mut self) -> Option<UpdateNotice> {
-        let notice = self.notice.take_if(|_| self.is_up || self.updater.is_none())?;
+        let notice = self.notice.take_if(|_| self.came_up || self.updater.is_none())?;
         if let (UpdateNotice::Failed, Some(updater)) = (notice, &self.updater) {
             updater.failure_was_shown();
         }
@@ -167,10 +172,10 @@ impl AppUpdates {
     }
 
     fn say_it_is_up(&mut self, cx: &mut Context<Self>) {
-        if self.is_up || !self.data_is_open || !self.window_is_drawn {
+        if self.came_up || !self.data_is_open || !self.window_is_drawn {
             return;
         }
-        self.is_up = true;
+        self.came_up = true;
         // A notice may have waited for this
         cx.notify();
         let Some(updater) = self.updater.clone() else { return };
