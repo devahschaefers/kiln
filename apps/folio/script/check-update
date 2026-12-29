@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Folio's updates end to end (update.rs, Kiln's docs/updates.md): real builds, installed by
+# script/install-linux in a sandbox home and published to a registry folder, restarted with a
+# real click on "Update ready":
+#   1. a newer build is downloaded and the pill shows; with unsaved edits the restart asks, and
+#      Cancel leaves everything as it was, the pill too;
+#   2. Save waits for a slow save, and then the new build opens with the same tabs, the same one
+#      in front, at the same page;
+#   3. a build that spoils the store and then can't read it: the old one is back with the store
+#      as it was and the same tabs, and says so; a PDF opened meanwhile is opened too;
+#   4. it's said once, and that build isn't offered again.
+#
+#   script/check-update
+source "$(dirname "$0")/common.sh"
+source "$APP_DIR/../../tools/test-registry.sh"
+SECONDS=0
+# (By its real path, as the updater and pgrep have it)
+WORK=$(realpath "$WORK")
+trap 'pkill -KILL -f "^$WORK/" 2>/dev/null || true; cleanup' EXIT
+say "building Folio as build 1 and as build 2, and kiln-registry (debug)"
+for n in 1 2; do
+    (cd "$APP_DIR" && KILN_BUILD_NUMBER=$n nice -n 5 cargo build -q -p folio) || exit 4
+    strip -o "$WORK/build-$n" "$CARGO_TARGET_DIR/debug/folio"
+done
+test_registry_make "$WORK/registry" folio Folio || exit 4
+say "built (${SECONDS} s)"
+display
+
+export HOME=$WORK/home XDG_RUNTIME_DIR=$WORK/run
+export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache
+mkdir -p "$XDG_CONFIG_HOME" "$WORK/docs"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+D=$WORK/docs
+for f in a b c extra; do cp "$CORPUS/paper.pdf" "$D/$f.pdf"; done
+INSTALLED=$HOME/.local/lib/folio
+UPDATES=$HOME/.local/lib/.folio-updates
+STORE=$XDG_CONFIG_HOME/folio/folio.sqlite
+DATA_VERSION=$("$WORK/build-1" --build-info | json_field data_version)
+"$APP_DIR/script/install-linux" --bin "$WORK/build-1" >"$WORK/install.log" 2>&1
+"$APP_DIR/script/install-linux" --bin "$WORK/build-2" --app-folder "$WORK/folder-2" >>"$WORK/install.log" 2>&1
+test_registry_release "$WORK/folder-2"
+# Build 3 is Folio itself, once a script has spoiled the store as a bad migration might
+cp -r "$WORK/folder-2" "$WORK/folder-3"
+mv "$WORK/folder-3/folio" "$WORK/folder-3/folio-itself"
+cat >"$WORK/folder-3/folio" <<SH
+#!/bin/sh
+[ "\$1" = --build-info ] && exec echo '{"app":"folio","build":3,"version":"0.1.0","data_version":$((DATA_VERSION + 1)),"oldest_data_version":0}'
+# (Opened with a file, it's not the updater opening it)
+[ \$# -gt 0 ] && exec "\$(dirname "\$0")/folio-itself" "\$@"
+head -c 8192 /dev/zero | tr '\0' Z >"$STORE"
+rm -f "$STORE-wal" "$STORE-shm"
+touch "$WORK/spoiled"
+sleep 1
+exec "\$(dirname "\$0")/folio-itself"
+SH
+chmod +x "$WORK/folder-3/folio"
+
+BIN=$INSTALLED/folio
+start() { # start <name> <steps> [VAR=value…] -- [files…]: the steps are run again by whatever build is opened next
+    local name=$1 steps=$2; shift 2
+    say "run $name"
+    FOLIO_STORE=$STORE run_folio "$WORK/$name.log" FOLIO_BENCH_OUT="$WORK/$name.jsonl" FOLIO_OPEN="$steps" "$@"
+}
+lines() { cat "$WORK/$1.jsonl" 2>/dev/null | grep -c "\"kind\":\"$2\"" || true; }
+until_lines() { # until_lines <run> <kind> <n>
+    for _ in $(seq 300); do [[ $(lines "$1" "$2") -ge $3 ]] && return; sleep 0.05; done
+    say "$1 wrote $(lines "$1" "$2") of $3 $2 lines"
+}
+all_gone() { for _ in $(seq 400); do pgrep -f "^$HOME/.local/lib/" >/dev/null || return 0; sleep 0.05; done; say "Folio didn't end"; }
+click_pill() { # click_pill <run>: where its last updatestat says it is
+    local win at
+    win=$(DISPLAY=$DISPLAY_NUM xdotool search --onlyvisible --pid "$APP_PID" | head -1)
+    at=$(grep '"kind":"update"' "$WORK/$1.jsonl" | tail -1 | python3 -I -c 'import json,sys; x,y,w,h=json.loads(sys.stdin.readline())["pill"] or [0]*4; k=float(sys.argv[1]); print(round((x+w/2)*k), round((y+h/2)*k))' "$SCALE")
+    # shellcheck disable=SC2086
+    DISPLAY=$DISPLAY_NUM xdotool mousemove --window "$win" $at
+    sleep 0.2
+    DISPLAY=$DISPLAY_NUM xdotool click 1
+}
+FIND="updatecheck,wait:250,updatestat"
+BOX="markup,liftwait,textbox:3:0.3:0.3:Mine"
+
+# 1
+start cancel "sharp,updatestat,page:3,sharp,bookmark,$FIND,$BOX,updatego,wait:100,tabs,answer:cancel,wait:100,updatestat,tabs,quit" -- "$D/b.pdf"
+all_gone
+cmp -s "$INSTALLED/folio" "$WORK/build-1" && touch "$WORK/still-1"
+# 2
+start good "sharp,wait:300,tabs,where,edits,message,tab:2,sharp,page:3,sharp,$BOX,$FIND,waitfor:$WORK/asked,tabs,answer:save,waitfor:$WORK/end-good,quit" \
+    FOLIO_SAVE_FAULT=slow:1200 -- "$D/a.pdf" "$D/b.pdf" "$D/c.pdf"
+until_lines good update 1
+focus_window "$APP_PID"
+click_pill good
+sleep 0.3
+touch "$WORK/asked"
+until_lines good update 2
+touch "$WORK/end-good"
+all_gone
+cmp -s "$INSTALLED/folio" "$WORK/build-2" && touch "$WORK/now-2"
+# 3
+test_registry_release "$WORK/folder-3"
+start bad "sharp,wait:900,tabs,where,message,$FIND,waitfor:$WORK/end-bad,quit" -- "$D/a.pdf" "$D/b.pdf"
+until_lines bad update 1
+focus_window "$APP_PID"
+click_pill bad
+for _ in $(seq 200); do [[ -e $WORK/spoiled ]] && break; sleep 0.05; done
+run_folio "$WORK/extra.log" FOLIO_STORE="$STORE" -- "$D/extra.pdf"
+until_lines bad update 2
+touch "$WORK/end-bad"
+all_gone
+cmp -s "$INSTALLED/folio" "$WORK/build-2" && touch "$WORK/back-to-2"
+# 4
+start after "sharp,wait:900,tabs,message,where,$FIND,quit" -- "$D/b.pdf"
+all_gone
+cp "$UPDATES/log" "$WORK/updates.log"
+ls -A "$XDG_CONFIG_HOME/folio" >"$WORK/data-files"
+
+python3 -I - "$WORK" "$STORE" "$DATA_VERSION" <<'PY'
+import json, pathlib, sqlite3, sys
+w, store, data_version = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+def get(run, kind, n=0):
+    p = w / f"{run}.jsonl"
+    m = [l for l in map(json.loads, open(p)) if l["kind"] == kind] if p.exists() else []
+    return m[n] if len(m) > n else {}
+names = lambda run, n=0: [t["name"] for t in get(run, "tabs", n).get("tabs", [])]
+front = lambda run, n=0: next((t["name"] for t in get(run, "tabs", n).get("tabs", []) if t["front"]), None)
+said = lambda run, n=0: get(run, "message", n).get("text")
+log = (w / "updates.log").read_text()
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what)
+    ok &= bool(cond)
+
+# 1
+u = [get("cancel", "update", i) for i in range(3)]
+check(u[0].get("build") == 1 and u[0].get("ready") is False and u[0].get("pill") is None, f"no pill before there's an update ({u[0]})")
+check(u[1].get("ready") is True and u[1].get("pill"), f"one that's downloaded and checked shows it ({u[1]})")
+check(get("cancel", "tabs").get("ask") == "unsaved", "with unsaved edits, the restart asks")
+check(get("cancel", "tabs", 1).get("ask") == "" and get("cancel", "tabs", 1)["tabs"][0]["edited"], "Cancel goes back to them")
+check(u[2] == u[1] and (w / "still-1").exists(), "with the pill still there, and the build")
+# 2
+check(get("good", "tabs", 1).get("ask") == "unsaved", "a click on the pill asks too")
+check((w / "now-2").exists() and get("good", "update", 1).get("build") == 2 and "build 2 is up" in log, "once saved, Folio is the new build")
+check(names("good", 2) == ["a", "b", "c"] and front("good", 2) == "b", f"with the same tabs, the same one in front ({names('good', 2)}, {front('good', 2)})")
+where = get("good", "where", 1)
+check(get('good', 'update', 1).get('build') == 2 and where.get("page") == 3 and where.get("bookmarks") == 1, f"at the same page, its bookmark there (page {where.get('page')})")
+check((w / "docs/b.pdf").stat().st_size > (w / "docs/a.pdf").stat().st_size and get("good", "edits", 1).get("dirty") is False, "and the slow save was waited for")
+check(said("good", 1) is None and get("good", "update", 1).get("ready") is False, "nothing is said of it, and the pill is gone")
+# 3
+check(get("bad", "update").get("ready") is True and (w / "spoiled").exists(), "a build that can't read the store it leaves is tried")
+check((w / "back-to-2").exists() and "ended before it was up" in log, "it ends, and the old one is back")
+check([n for n in names("bad", 1) if n != "extra"] == ["a", "b"], f"with the same tabs ({names('bad', 1)})")
+check("extra" in names("bad", 1), "and the PDF opened meanwhile")
+check(said("bad") is None and said("bad", 1) == "The update didn't work, so Folio is back on the build it was.", f"it's said ({said('bad', 1)!r})")
+check(get("bad", "update", 1).get("ready") is False, "and that build isn't offered again")
+# 4
+check(said("after") is None and get("after", "update").get("ready") is False, "the next launch says nothing of it")
+check(names("after") == ["b"], f"and opens only what it's asked to ({names('after')})")
+db = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
+state = (db.execute("PRAGMA integrity_check").fetchone()[0], db.execute("PRAGMA user_version").fetchone()[0])
+docs = sorted(pathlib.Path(p.decode()).stem for (p,) in db.execute("SELECT path FROM docs"))
+check(state == ("ok", data_version) and docs == ["a", "b", "c", "extra"] and get("after", "where").get("bookmarks") == 1, f"the store is whole ({state}, {docs})")
+files = (w / "data-files").read_text().split()
+check(not [f for f in files if "unreadable" in f or "reopen" in f], f"and nothing is left beside it ({files})")
+sys.exit(0 if ok else 1)
+PY
+say "took ${SECONDS} s"
