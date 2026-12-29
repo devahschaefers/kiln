@@ -61,7 +61,8 @@ fn notes_program() -> &'static Path {
         let programs = Path::new(env!("CARGO_BIN_EXE_kiln")).parent().unwrap();
         let mut cargo = Command::new(env!("CARGO"));
         cargo.args(["build", "--quiet", "--package", "kiln-update-test-app", "--target-dir"]);
-        assert!(cargo.arg(programs.parent().unwrap()).status().unwrap().success());
+        let built = cargo.arg(programs.parent().unwrap()).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
         small(&programs.join("kiln-update-test-app"), "notes")
     })
 }
