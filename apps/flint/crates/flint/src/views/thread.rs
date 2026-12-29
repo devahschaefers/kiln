@@ -284,7 +284,7 @@ impl FlintApp {
     }
 
     /// Reply, Reply all or Forward as a glyph, named with its keys (bound in app.rs)
-    fn reply_action(&self, id: &'static str, kind: ReplyKind, cx: &mut Context<Self>) -> kiln_ui::Button {
+    fn reply_action(&self, id: &'static str, kind: ReplyKind, cx: &mut Context<Self>) -> IconAction {
         let (icon, name) = match kind {
             ReplyKind::Reply => ("icons/reply.svg", "Reply  ⌘R"),
             ReplyKind::ReplyAll => ("icons/reply-all.svg", "Reply all  ⇧⌘R"),

@@ -5,7 +5,7 @@ use crate::theme::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use crate::zoom::px;
-use kiln_ui::{Button, ButtonVariant, ContextMenu, KeyHint, PopoverDivider, PopoverItem, PopoverLabel, PopoverPanel, Toast, Toggle};
+use kiln_ui::{Button, ButtonLook, ButtonVariant, ContextMenu, KeyHint, PopoverDivider, PopoverItem, PopoverLabel, PopoverPanel, Toast, Toggle};
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -91,26 +91,67 @@ pub fn row_action(id: impl Into<ElementId>, label: impl Into<SharedString>, acce
 
 /// An action shown as a glyph (Reply, Done, Pin); `name` is its tooltip
 /// (Its look is `FlintButtons::icon_action` in the theme's `kiln_theme()`.)
-pub fn icon_action(id: impl Into<ElementId>, icon: &'static str, name: impl Into<SharedString>, on_click: OnClick) -> Button {
-    Button::bare(id)
-        .variant(ButtonVariant::Themed(|t| t.look::<FlintButtons>().icon_action))
-        .icon(icon)
-        .tooltip(kiln_ui::tooltip(name))
-        .on_click(on_click)
+pub fn icon_action(id: impl Into<ElementId>, icon: &'static str, name: impl Into<SharedString>, on_click: OnClick) -> IconAction {
+    IconAction { id: id.into(), icon, name: name.into(), look: |theme| theme.look::<FlintButtons>().icon_action, on_click }
 }
 
 /// [`row_action`] shown as a glyph; `name` is its tooltip
 /// (Its look is `FlintButtons::row_icon_action` in the theme's `kiln_theme()`.)
-pub fn row_icon_action(id: impl Into<ElementId>, icon: &'static str, name: impl Into<SharedString>, on_click: OnClick) -> Button {
-    Button::bare(id)
-        .variant(ButtonVariant::Themed(|t| t.look::<FlintButtons>().row_icon_action))
-        .icon(icon)
-        .tooltip(kiln_ui::tooltip(name))
+pub fn row_icon_action(id: impl Into<ElementId>, icon: &'static str, name: impl Into<SharedString>, on_click: OnClick) -> IconAction {
+    IconAction {
+        id: id.into(),
+        icon,
+        name: name.into(),
+        look: |theme| theme.look::<FlintButtons>().row_icon_action,
         // The row under it has its own click
-        .on_click(move |ev, window, cx| {
+        on_click: Box::new(move |ev, window, cx| {
             cx.stop_propagation();
             on_click(ev, window, cx)
-        })
+        }),
+    }
+}
+
+/// See [`icon_action`] and [`row_icon_action`]
+#[derive(IntoElement)]
+pub struct IconAction {
+    id: ElementId,
+    icon: &'static str,
+    name: SharedString,
+    look: fn(&kiln_ui::Theme) -> ButtonLook,
+    on_click: OnClick,
+}
+
+impl RenderOnce for IconAction {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // GPUI keeps a tooltip up, as it was first built, for as long as the
+        // pointer rests where the button was: over whatever the click opened
+        // there, or with the old word when the click renamed the action. So a
+        // click puts it away until the pointer comes back, and an action by
+        // another name is another button.
+        let clicked = window.use_keyed_state((self.id.clone(), "clicked"), cx, |_, _| false);
+        let named = !*clicked.read(cx);
+        let set_clicked = move |now: bool, cx: &mut App| {
+            if *clicked.read(cx) != now {
+                clicked.update(cx, |clicked, cx| {
+                    *clicked = now;
+                    cx.notify();
+                });
+            }
+        };
+        let (look, on_click) = (self.look, self.on_click);
+        Button::bare((self.id, self.name.clone()))
+            .variant(ButtonVariant::Themed(look))
+            .icon(self.icon)
+            .when(named, |b| b.tooltip(kiln_ui::tooltip(self.name)))
+            .on_hover({
+                let set_clicked = set_clicked.clone();
+                move |_, _, cx| set_clicked(false, cx)
+            })
+            .on_click(move |ev, window, cx| {
+                set_clicked(true, cx);
+                on_click(ev, window, cx)
+            })
+    }
 }
 
 /// The glyph and name of the action that pins a conversation, or unpins it
