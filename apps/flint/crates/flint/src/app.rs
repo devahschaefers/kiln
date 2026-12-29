@@ -348,6 +348,8 @@ pub struct FlintApp {
     pub done_preview: Option<usize>,
     /// Conversations laid out ahead from the list, oldest first
     pub warm: Vec<crate::views::mailview::WarmThread>,
+    /// Pictures of mail bodies gone from the screen, whose textures the next frame frees
+    pub unused_images: crate::views::picture::UnusedImages,
     /// The row the pointer rests on, and which rest it is
     pub warm_hover: Option<(ThreadRef, u64)>,
     pub warm_seq: u64,
@@ -425,6 +427,7 @@ impl FlintApp {
             hovered_row: None,
             done_preview: None,
             warm: Vec::new(),
+            unused_images: Default::default(),
             warm_hover: None,
             warm_seq: 0,
             attachment_jobs: Default::default(),

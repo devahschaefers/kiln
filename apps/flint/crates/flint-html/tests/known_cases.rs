@@ -25,7 +25,7 @@ fn known_cases_render_readably() {
         // No fetcher: nothing leaves the machine
         let opts = RenderOptions { width: 700.0, scale: 1.0, fetch: None, parts: None, appearance: Appearance::Adaptive };
         let mut doc = MailDocument::new(&html, &opts).unwrap();
-        let painted = doc.paint();
+        let painted = doc.paint().unwrap();
         let audit = doc.audit(if painted.paper { PAPER_GROUND } else { APP_GROUND });
         assert!(painted.height > 100.0, "{id}: laid out {}px tall", painted.height);
         assert!(audit.visible_chars > 100, "{id}: {} characters shown", audit.visible_chars);

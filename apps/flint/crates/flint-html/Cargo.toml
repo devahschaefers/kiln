@@ -16,7 +16,8 @@ url = "2"
 icu_normalizer = "2"
 anyrender = "0.15"
 anyrender_vello_cpu = "0.19"
-
+kurbo = "0.13"
+zstd = "0.13"
 
 [dev-dependencies]
 serde_json.workspace = true

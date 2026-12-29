@@ -17,6 +17,7 @@ mod correspondence;
 mod fonts;
 pub mod quirks;
 pub mod find;
+pub mod picture;
 pub mod select;
 pub mod trackers;
 
@@ -117,11 +118,7 @@ pub struct RenderOptions {
 }
 
 pub struct Painted {
-    /// Premultiplied RGBA, `pixel_width × pixel_height`; transparent where
-    /// the ground shows through
-    pub rgba: Vec<u8>,
-    pub pixel_width: u32,
-    pub pixel_height: u32,
+    pub picture: picture::Picture,
     /// Content height in CSS pixels
     pub height: f32,
     /// Painted width in CSS pixels: the column, or more for mail that overflows it
@@ -490,20 +487,15 @@ impl MailDocument {
         self.net.dropped.load(Ordering::Relaxed)
     }
 
-    pub fn paint(&mut self) -> Painted {
+    /// Fails only for mail too large to paint
+    pub fn paint(&mut self) -> Result<Painted> {
         let height = self.height();
         let content_width = self.content_width();
-        let pw = (content_width * self.scale).ceil().max(1.0) as u32;
-        let ph = (height * self.scale).ceil().max(1.0) as u32;
-        let scale = self.scale as f64;
-        let base = self.base();
-        let rgba = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
-            |scene| blitz_paint::paint_scene(scene, base, scale, pw, ph, 0, 0),
-            pw,
-            ph,
-        );
+        let pixels = |css: f32| (css * self.scale).ceil().max(1.0) as u32;
+        let (width_px, height_px, scale) = (pixels(content_width), pixels(height), self.scale as f64);
+        let picture = picture::Picture::of(self.base(), scale, width_px, height_px)?;
         let lines = self.text_lines();
-        Painted { rgba, pixel_width: pw, pixel_height: ph, height, content_width, blocked: self.blocked(), trackers: self.trackers(), paper: self.paper, lines }
+        Ok(Painted { picture, height, content_width, blocked: self.blocked(), trackers: self.trackers(), paper: self.paper, lines })
     }
 
     /// Shown as designed, on [`PAPER_GROUND`]
@@ -743,7 +735,8 @@ impl HtmlWorker {
                             docs.remove(&id);
                             // A panic in Blitz costs this message, not the worker
                             let result = catch_unwind(AssertUnwindSafe(|| {
-                                MailDocument::new(&html, &opts).map(|mut doc| (doc.paint(), doc))
+                                let mut doc = MailDocument::new(&html, &opts)?;
+                                Ok((doc.paint()?, doc))
                             }));
                             let result = match result {
                                 Ok(Ok((painted, doc))) => {
@@ -849,7 +842,7 @@ mod tests {
         let painted = worker
             .render(1, "<p style='margin:0'><a href='https://x.example/a' style='font-size:20px'>link</a></p><p>after</p>".into(), opts())
             .unwrap();
-        assert!(painted.height > 20.0 && painted.pixel_width == 400);
+        assert!(painted.height > 20.0 && painted.picture.width == 400);
         assert_eq!(worker.link_at(1, 10.0, 10.0).as_deref(), Some("https://x.example/a"));
         assert_eq!(worker.link_at(1, 300.0, 10.0), None);
         worker.drop_document(1);
@@ -872,8 +865,8 @@ mod tests {
         let html = "<body style='margin:0'><div style='width:1800px;height:20px;background:#ff0000'></div></body>";
         let painted = worker.render(3, html.into(), opts()).unwrap();
         assert_eq!(painted.content_width, 1800.0);
-        assert_eq!(painted.pixel_width, 1800);
-        assert_eq!(painted.rgba[1700 * 4], 255, "the part past the column is painted");
+        assert_eq!(painted.picture.width, 1800);
+        assert_eq!(painted.picture.whole().unwrap()[1700 * 4], 255, "the part past the column is painted");
     }
 
     #[test]
@@ -946,10 +939,11 @@ mod tests {
     /// The straight (un-premultiplied) color of the brightest pixel in a painted area
     fn brightest(p: &Painted, x0: u32, y0: u32, x1: u32, y1: u32) -> [u8; 3] {
         let mut best = [0u8; 4];
-        for y in y0..y1.min(p.pixel_height) {
-            for x in x0..x1.min(p.pixel_width) {
-                let i = ((y * p.pixel_width + x) * 4) as usize;
-                let px = &p.rgba[i..i + 4];
+        let pixels = p.picture.whole().unwrap();
+        for y in y0..y1.min(p.picture.height) {
+            for x in x0..x1.min(p.picture.width) {
+                let i = ((y * p.picture.width + x) * 4) as usize;
+                let px = &pixels[i..i + 4];
                 if px[3] > 0 && px[..3].iter().map(|v| *v as u32).sum::<u32>() > best[..3].iter().map(|v| *v as u32).sum::<u32>() {
                     best.copy_from_slice(px);
                 }
@@ -1125,8 +1119,9 @@ mod tests {
 
     /// The straight color of the painted pixel at (x, y) CSS px (scale 1)
     fn pixel(p: &Painted, x: u32, y: u32) -> [u8; 4] {
-        let i = ((y * p.pixel_width + x) * 4) as usize;
-        [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2], p.rgba[i + 3]]
+        let i = ((y * p.picture.width + x) * 4) as usize;
+        let pixels = p.picture.whole().unwrap();
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
     }
 
     #[test]

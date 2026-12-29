@@ -2313,11 +2313,13 @@ dependencies = [
  "blitz-traits",
  "icu_normalizer",
  "image",
+ "kurbo 0.13.1",
  "log",
  "parley",
  "serde_json",
  "stylo",
  "url",
+ "zstd",
 ]
 
 [[package]]

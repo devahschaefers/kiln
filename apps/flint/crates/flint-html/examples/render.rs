@@ -9,13 +9,13 @@ fn main() -> anyhow::Result<()> {
     let t = std::time::Instant::now();
     let mut doc = MailDocument::new(&html, &RenderOptions { width, scale, fetch: None, parts: None, appearance: Appearance::Adaptive })?;
     let laid = t.elapsed();
-    let painted = doc.paint();
+    let painted = doc.paint()?;
     eprintln!(
         "{}x{} css h={} blocked={} paper={} layout={:?} total={:?}",
-        painted.pixel_width, painted.pixel_height, painted.height, painted.blocked, painted.paper, laid, t.elapsed()
+        painted.picture.width, painted.picture.height, painted.height, painted.blocked, painted.paper, laid, t.elapsed()
     );
     // Composite over the app's ground so the PNG reads like the app
-    let mut px = painted.rgba.clone();
+    let mut px = painted.picture.whole()?;
     for p in px.chunks_mut(4) {
         let a = p[3] as u32;
         let ground = if painted.paper { PAPER_GROUND } else { APP_GROUND };
@@ -24,6 +24,6 @@ fn main() -> anyhow::Result<()> {
         }
         p[3] = 255;
     }
-    image::RgbaImage::from_raw(painted.pixel_width, painted.pixel_height, px).unwrap().save(&args[2])?;
+    image::RgbaImage::from_raw(painted.picture.width, painted.picture.height, px).unwrap().save(&args[2])?;
     Ok(())
 }

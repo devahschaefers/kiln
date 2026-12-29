@@ -271,14 +271,21 @@ fn one(args: &[String]) -> i32 {
         }
     };
     let layout_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let painted = doc.paint();
+    let painted = match doc.paint() {
+        Ok(p) => p,
+        Err(e) => {
+            println!("{}", json!({"flags": ["error"], "error": e.to_string()}));
+            return 0;
+        }
+    };
     let total_ms = t.elapsed().as_secs_f64() * 1000.0;
     let ground = if painted.paper { PAPER_GROUND } else { APP_GROUND };
     let audit = doc.audit(ground);
-    let painted_any = painted.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0);
-    let hash = fnv(&painted.rgba) ^ ((painted.pixel_width as u64) << 32 | painted.pixel_height as u64) ^ painted.paper as u64;
+    let pixels = painted.picture.whole().expect("its own slices unpack");
+    let painted_any = pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0);
+    let hash = fnv(&pixels) ^ ((painted.picture.width as u64) << 32 | painted.picture.height as u64) ^ painted.paper as u64;
     if let Some(p) = app_png {
-        save_png(&painted.rgba, painted.pixel_width, painted.pixel_height, ground, p);
+        save_png(&pixels, painted.picture.width, painted.picture.height, ground, p);
     }
 
     // The sender's design: same engine, no app styling, light scheme, white page
@@ -286,14 +293,15 @@ fn one(args: &[String]) -> i32 {
     let reference = MailDocument::new(&html, &ref_opts).ok().map(|mut d| {
         let audit = d.audit(WHITE);
         if let Some(p) = ref_png {
-            let painted = d.paint();
-            save_png(&painted.rgba, painted.pixel_width, painted.pixel_height, WHITE, p);
+            if let Ok(picture) = d.paint().map(|p| p.picture) {
+                save_png(&picture.whole().expect("its own slices unpack"), picture.width, picture.height, WHITE, p);
+            }
         }
         (d.height(), audit)
     });
 
     // Painted nothing at all; on paper, nothing but the background either
-    let painted_any = painted_any && !(painted.paper && audit.visible_chars > 0 && painted.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0 || p[..3] == painted.rgba[..3]));
+    let painted_any = painted_any && !(painted.paper && audit.visible_chars > 0 && pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0 || p[..3] == pixels[..3]));
     if painted.height <= 1.0 || (!painted_any && audit.visible_chars > 0) {
         flags.push("blank");
     }

@@ -575,9 +575,9 @@ mod tests {
         let (first, last) = (flows.list.first().unwrap(), flows.list.last().unwrap());
         let base: &mut BaseDocument = &mut d.doc;
         base.set_text_selection(first.id, 0, last.id, last.len);
-        let painted = d.paint();
-        let (w, h) = (painted.pixel_width as usize, painted.pixel_height as usize);
-        let highlighted = |x: usize, y: usize| painted.rgba[(y * w + x) * 4..][..3] == [180, 213, 255];
+        let picture = d.paint().unwrap().picture;
+        let (w, h, pixels) = (picture.width as usize, picture.height as usize, picture.whole().unwrap());
+        let highlighted = |x: usize, y: usize| pixels[(y * w + x) * 4..][..3] == [180, 213, 255];
         let mut painted_box: Option<(usize, usize, usize, usize)> = None;
         for y in 0..h {
             for x in 0..w {

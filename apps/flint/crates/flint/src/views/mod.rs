@@ -4,6 +4,7 @@ pub mod editor;
 pub mod find;
 pub mod list;
 pub mod mailview;
+pub mod picture;
 pub mod quote;
 pub mod recipients;
 pub mod reply;

@@ -12,6 +12,7 @@ use kiln_ui::{Button, ButtonVariant};
 
 impl Render for FlintApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.unused_images.free(window);
         if self.dev_open.is_some() {
             self.dev_open_pending(window, cx);
         }

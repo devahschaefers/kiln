@@ -1,5 +1,5 @@
 //! A message's text/html part, rendered by flint-html (Blitz) on its worker
-//! thread and shown as an image. Unstyled mail gets the app's reading look
+//! thread and shown as a picture (`views/picture.rs`). Unstyled mail gets the app's reading look
 //! from a user-agent stylesheet; mail that styles itself keeps its own design.
 //!
 //! Each body renders at its column width × (screen scale × zoom), and again
@@ -22,6 +22,7 @@ use crate::app::*;
 use crate::attachments::MessageParts;
 use crate::theme::*;
 use crate::views::find::{self, Marks, Spots};
+use crate::views::picture::{ReadyPicture, ShownPicture};
 use crate::zoom::px;
 use flint_core::{MessageId, MessageMap, ThreadRef, WireMessage};
 use flint_html::select::{Edge, Hover, Rect, Selected, Unit};
@@ -68,7 +69,7 @@ pub struct HtmlBody {
     html: Arc<str>,
     /// The message's parts, for its `cid:` images
     parts: Option<Arc<MessageParts>>,
-    image: Option<Arc<RenderImage>>,
+    picture: Option<Rc<ShownPicture>>,
     /// Rendered content height, CSS px
     height: f32,
     /// Painted width, CSS px (past the column when the mail is fixed-width)
@@ -92,7 +93,7 @@ pub struct HtmlBody {
 /// the worker's replies
 #[derive(Default)]
 struct Pointer {
-    /// Where the image was last painted
+    /// Where the body was last painted
     bounds: Cell<Bounds<Pixels>>,
     /// Lines of visible text (CSS px), for telling text from blank space
     lines: RefCell<Arc<Vec<Rect>>>,
@@ -126,7 +127,7 @@ impl HtmlBody {
             doc_id: NEXT_DOC.fetch_add(1, Ordering::Relaxed),
             html,
             parts: None,
-            image: None,
+            picture: None,
             height: 0.0,
             content_width: 0.0,
             paper: false,
@@ -174,21 +175,6 @@ impl HtmlBody {
     }
 }
 
-/// vello_cpu's premultiplied RGBA → GPUI's straight BGRA frame
-fn to_render_image(mut rgba: Vec<u8>, width: u32, height: u32) -> Option<Arc<RenderImage>> {
-    for p in rgba.as_chunks_mut::<4>().0 {
-        let a = p[3] as u32;
-        if a > 0 && a < 255 {
-            for c in &mut p[..3] {
-                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
-            }
-        }
-        p.swap(0, 2);
-    }
-    let buffer = image::RgbaImage::from_raw(width, height, rgba)?;
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
-}
-
 impl FlintApp {
     /// Width of a message body column in logical pixels: the page minus its
     /// margins, minus the avatar and its gap
@@ -215,31 +201,29 @@ impl FlintApp {
         let parts = message_parts.clone().map(|p| crate::attachments::parts_fetcher(engine.clone(), p, part_misses.clone()));
         let task = cx.background_spawn(async move {
             let opts = RenderOptions { width: target.width, scale: target.scale, fetch, parts, appearance: Appearance::Adaptive };
-            worker.render(doc_id, html, opts).map(|p| {
-                let image = to_render_image(p.rgba, p.pixel_width, p.pixel_height);
-                (image, p.height, p.content_width, p.paper, p.lines)
-            })
+            let p = worker.render(doc_id, html, opts)?;
+            anyhow::Ok((ReadyPicture::new(p.picture)?, p.height, p.content_width, p.paper, p.lines))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
+                let unused_images = this.unused_images.clone();
                 let Some(body) = this.html_body_mut(key) else { return };
                 body.in_flight = None;
                 match result {
-                    Ok((Some(image), height, content_width, paper, lines)) => {
+                    Ok((picture, height, content_width, paper, lines)) => {
                         // A new document: what was selected in the old one is gone,
                         // and the window's selection is asked of this one afresh
                         body.pointer.lines.replace(Arc::new(lines));
                         body.pointer.clear();
                         body.pointer.asked.set(None);
-                        body.image = Some(image);
+                        body.picture = Some(Rc::new(ShownPicture::new(picture, &unused_images)));
                         body.paper = paper;
                         body.height = height;
                         body.content_width = content_width;
                         body.shown = Some(target);
                         body.renderings += 1;
                     }
-                    Ok((None, ..)) => body.failed = true,
                     Err(err) => {
                         log::error!("mail html render failed: {err:#}");
                         body.failed = true;
@@ -266,6 +250,15 @@ impl FlintApp {
             }
         })
         .detach();
+    }
+
+    /// A body's picture can't be drawn: show the message the plainer way
+    fn give_up_on_picture(&mut self, key: MessageId, cx: &mut Context<Self>) {
+        if let Some(body) = self.html_body_mut(key) {
+            body.picture = None;
+            body.failed = true;
+            cx.notify();
+        }
     }
 
     /// Images a body went without have landed: render it again (now, if it
@@ -407,7 +400,7 @@ impl FlintApp {
         let worker = self.html.clone();
         let app = cx.weak_entity();
         let body = self.html_body_mut(key)?;
-        let image = body.image.clone()?;
+        let picture = body.picture.clone()?;
         let shown = body.shown?;
         let pointer = body.pointer.clone();
         let selection = match &body.selection {
@@ -430,7 +423,8 @@ impl FlintApp {
             }
         };
         // Keep the last frame up (stretched to the new width) until its re-render lands
-        let stretch = (f32::from(width) / (shown.width * zoom)).max(0.01);
+        let stretch = if shown.close_to(&target) { 1.0 } else { (f32::from(width) / (shown.width * zoom)).max(0.01) };
+        let pixel_size = zoom * stretch / shown.scale;
         let logical_h = gpui_kit::px(body.height * zoom * stretch);
         let logical_w = gpui_kit::px(body.content_width * zoom * stretch);
         let doc_id = body.doc_id;
@@ -459,7 +453,6 @@ impl FlintApp {
                 let [r, g, b] = PAPER_GROUND;
                 d.bg(rgb((r as u32) << 16 | (g as u32) << 8 | b as u32)).rounded(px(6.))
             })
-            .child(img(ImageSource::Render(image)).size_full())
             .child(
                 canvas(
                     {
@@ -479,6 +472,11 @@ impl FlintApp {
                     {
                         let (pointer, worker, app) = (pointer.clone(), worker.clone(), app.clone());
                         move |bounds, hitbox, window, cx| {
+                            if let Err(err) = picture.paint(bounds.origin, pixel_size, window) {
+                                log::error!("mail picture not drawn: {err:#}");
+                                let app = app.clone();
+                                cx.defer(move |cx| drop(app.update(cx, |this, cx| this.give_up_on_picture(key, cx))));
+                            }
                             ask_for_selection(&selection, &pointer, &worker, doc_id, &app, rendered_width / f32::from(bounds.size.width).max(1.0), cx);
                             let highlight = ca(ACCENT, 0.3);
                             for rect in &pointer.selected.borrow().rects {
