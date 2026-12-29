@@ -1,0 +1,85 @@
+#!/bin/bash
+# Install kiln, the command line tool that manages Kiln's apps, on a Mac:
+#
+#   curl -fsSL https://raw.githubusercontent.com/devahschaefers/kiln/main/script/install-kiln | bash
+#
+# It goes to ~/.local/lib/kiln with a link in ~/.local/bin, so nothing needs sudo. Run again, it
+# replaces what is there; `kiln upgrade` does that too. Nothing is installed unless the registry's
+# key signed the list that has its SHA-256 (docs/updates.md). ssh-keygen checks that: a Mac's own
+# openssl can't. KILN_REGISTRY_ADDRESS and KILN_REGISTRY_PUBLIC_KEY name another registry.
+# (Written for bash 3.2, which macOS ships, and with nothing but what macOS has.)
+set -euo pipefail
+
+# The same as KILN_REGISTRY in crates/kiln-registry/src/registry.rs
+registry=${KILN_REGISTRY_ADDRESS:-https://github.com/devahschaefers/kiln/releases/latest/download}
+public_key=${KILN_REGISTRY_PUBLIC_KEY:-uh2GZfxyL7MIlrhKqZu8/bwyoJy3yjVq1xPYTLHoGxc=}
+
+fail() {
+    echo "kiln was not installed: $1" >&2
+    exit 1
+}
+
+download() {
+    /usr/bin/curl -fsSL --connect-timeout 20 --output "$2" "$1" || fail "$1 could not be downloaded"
+}
+
+# A value in apps.json, which plutil reads
+apps_value() {
+    /usr/bin/plutil -extract "signed.apps.$1" raw -o - "$scratch/apps.json" 2>/dev/null
+}
+
+# In a function, so that nothing runs if the download of this script is cut short
+install_kiln() {
+    local target index app sha256 url lib bin new
+    [[ "$(uname)" == Darwin ]] || fail "Kiln's apps are only released for Macs yet"
+    target="macos-$(uname -m | sed 's/arm64/aarch64/')"
+    lib="$HOME/.local/lib/kiln"
+    bin="$HOME/.local/bin/kiln"
+    if [[ -e "$bin" && "$(readlink "$bin" || true)" != ../lib/kiln/kiln ]]; then
+        fail "$bin is something else"
+    fi
+
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/install-kiln.XXXXXXXX")
+    trap 'rm -rf "$scratch"' EXIT
+    download "$registry/apps.json" "$scratch/apps.json"
+    download "$registry/apps.json.sig" "$scratch/apps.json.sig"
+    # The key as ssh writes it: its type and the key, each with its length before it
+    {
+        printf 'registry '
+        printf 'ssh-ed25519 '
+        { printf '\0\0\0\013ssh-ed25519\0\0\0\040' && base64 -D <<<"$public_key"; } | base64
+    } >"$scratch/signers"
+    /usr/bin/ssh-keygen -Y verify -f "$scratch/signers" -I registry -n kiln-registry \
+        -s "$scratch/apps.json.sig" <"$scratch/apps.json" >/dev/null 2>&1 ||
+        fail "the registry's list isn't signed with its key"
+
+    index=0
+    while app=$(apps_value "$index.id") && [[ "$app" != kiln ]]; do
+        index=$((index + 1))
+    done
+    [[ -n "$app" ]] || fail "it isn't in the registry"
+    url=$(apps_value "$index.release.files.$target.url") || fail "it isn't released for this Mac ($target)"
+    sha256=$(apps_value "$index.release.files.$target.sha256")
+    [[ "$url" == http*://* ]] || url="$registry/$url"
+    download "$url" "$scratch/kiln.tar"
+    [[ "$(/usr/bin/shasum -a 256 "$scratch/kiln.tar" | cut -d ' ' -f 1)" == "$sha256" ]] ||
+        fail "the download is not the one the registry lists"
+
+    new="$lib.new"
+    rm -rf "$new"
+    mkdir -p "$new" "${bin%/*}"
+    /usr/bin/tar -xf "$scratch/kiln.tar" -C "$new"
+    "$new/kiln" --build-info >/dev/null || fail "it doesn't start on this Mac"
+    rm -rf "$lib"
+    mv "$new" "$lib"
+    ln -sfn ../lib/kiln/kiln "$bin"
+
+    echo "kiln $(apps_value "$index.release.build") is installed. To see what it does: kiln"
+    if [[ ":$PATH:" != *":${bin%/*}:"* ]]; then
+        echo "Your shell doesn't look in ~/.local/bin yet. For it to, run this and open a new terminal:"
+        # shellcheck disable=SC2016 # for the shell that reads .zprofile
+        echo '  echo '\''export PATH="$HOME/.local/bin:$PATH"'\'' >>~/.zprofile'
+    fi
+}
+
+install_kiln

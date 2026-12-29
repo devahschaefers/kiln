@@ -64,7 +64,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             apps/${{ matrix.app }}/target
-          key: ${{ matrix.app }}-${{ matrix.target }}-${{ steps.rust.outputs.version }}-${{ hashFiles(format('apps/{0}/Cargo.lock', matrix.app)) }}
+            target
+          key: ${{ matrix.app }}-${{ matrix.target }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', format('apps/{0}/Cargo.lock', matrix.app)) }}
           restore-keys: ${{ matrix.app }}-${{ matrix.target }}-${{ steps.rust.outputs.version }}-
       - run: script/release build "$APP" packed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
