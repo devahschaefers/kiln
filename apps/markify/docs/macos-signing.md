@@ -18,9 +18,9 @@ created the identity.
 4. In Terminal, run `security find-identity -v -p codesigning`. Check that
    `Apple Development: …` appears. An identity includes a private key, so a
    downloaded `.cer` alone does not count.
-5. In each repo, run `script/app --bundle-only --auto-sign`. Expect
-   `==> sign (Apple Development)`. Inspect `target/Markify.app` and
-   `target/release/Flint.app` with `codesign -dvv` and `codesign -d -r-`. Both
+5. In each repo, run `script/app --bundle-only`. Expect
+   `==> sign (Apple Development)`. Inspect `Markify.app` and
+   `Flint.app`, where the last line says they are, with `codesign -dvv` and `codesign -d -r-`. Both
    should show the same `TeamIdentifier` and keep their own bundle identifiers.
 6. When ready to replace the installed apps, run `script/app` in each repo. On
    first use, regrant any permissions macOS requests and choose **Always Allow**
@@ -83,12 +83,13 @@ This removes the fallback identity, including its private key.
 
 ## Override signing for a build
 
-Normal installs and `--bundle-only --auto-sign` use the explicit app-specific
-override first, then a valid Apple Development identity, then Devah Local Code
+Every build is signed by Kiln's `script/macos-sign`, which uses `KILN_SIGN_IDENTITY`
+first (`script/app` puts `MARKIFY_SIGN_IDENTITY` or `FLINT_SIGN_IDENTITY` in its place
+when it isn't set), then a valid Apple Development identity, then Devah Local Code
 Signing, and finally ad hoc. If several Apple identities are present, set
-`MARKIFY_SIGN_IDENTITY` and `FLINT_SIGN_IDENTITY` to the same certificate hash
-reported by `security find-identity -v -p codesigning` to pin both apps.
+`KILN_SIGN_IDENTITY` to a certificate hash reported by
+`security find-identity -v -p codesigning` to pin every app.
 
-Plain `--bundle-only` stays ad hoc unless you pass an explicit override, so
-unattended builds don't prompt for a key. Set the override to `-` if you want to
-force ad-hoc signing even for an install.
+`--bundle-only` signs the same way. Set the override to `-` to force ad-hoc signing, as
+the releases on GitHub do: the updater then signs each new build with the certificate
+the installed app has (Kiln's `docs/updates.md`).
