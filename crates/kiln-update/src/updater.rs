@@ -236,19 +236,19 @@ impl Updater {
     /// just installed that doesn't say so is replaced by the one before it.
     pub fn is_up(&self) {
         let Shared { app, updates, helper_waits, .. } = &*self.0;
-        if !helper_waits.swap(false, Ordering::SeqCst) {
+        if !helper_waits.load(Ordering::SeqCst) {
             // Left by an update that was cut short, or by a program that moved
             // the app to this build while it was closed
             let _ = remove_all(&updates.data_copy());
         } else {
             let build = app.build.to_string();
             match kiln_core::fs::write_atomic(&updates.build_that_is_up(), build.as_bytes()) {
-                Ok(()) => self.tidy(),
-                Err(err) => {
-                    // The helper will put the old build and its data back, so both have to stay
-                    helper_waits.store(true, Ordering::SeqCst);
-                    updates.log(&format!("cannot say that build {build} is up: {err}"));
+                Ok(()) => {
+                    helper_waits.store(false, Ordering::SeqCst);
+                    self.tidy();
                 }
+                // The helper will put the old build and its data back, so both have to stay
+                Err(err) => updates.log(&format!("cannot say that build {build} is up: {err}")),
             }
         }
     }
