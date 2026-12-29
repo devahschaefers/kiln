@@ -8,8 +8,9 @@ installed is offered its newest build, and their own Mac signs it.
 2. **Releases** (`.github/workflows/release.yml`): build what changed and publish it on GitHub.
 3. **The updater** (`crates/kiln-update`): asks the registry, downloads, signs, and moves an installed
    app to a new build, or leaves it exactly as it was.
-4. **Clients**: the command line tool `kiln` (`crates/kiln-cli`), an "Update ready" pill in each app
-   (not there yet), later maybe a window listing every app. Clients hold no update logic.
+4. **Clients**: an "Update ready" pill in each app (`crates/kiln-app-updates` and the app's
+   `updates.rs`), the command line tool `kiln` (`crates/kiln-cli`), later maybe a window listing every
+   app. Clients hold no update logic.
 
 The registry and the updater know nothing about Flint, Folio or GitHub.
 
@@ -63,7 +64,7 @@ someone else got hold of.
 ## Releases
 
 `released-apps.json` lists the apps that are released, `kiln` among them, and what they are built for.
-Markify isn't in it. The steps are in `script/release`, which runs on any Mac too:
+The steps are in `script/release`, which runs on any Mac too:
 
 1. **changed**: the apps whose files differ from the commit of their own release. An app's files are
    `apps/<id>` (or its `own_paths`) and the `shared_paths` in the list, without `*.md` and `docs/`. Pushes that got no run
@@ -87,9 +88,11 @@ until the next push to `main`, which releases what is on `main`, so fix or rever
 
 **Adding an app:** a line in `released-apps.json`; its `script/app --bundle-only`, which passes
 `KILN_BUILD_NUMBER` to the compiler, writes what `--build-info` answers into the bundle and prints
-where the bundle is; and `--build-info` (`kiln_core::build_info`) first thing in its `main`. For
-`kiln` to know it, its program has its id for a name, its bundle identifier is `dev.kiln.<Name>`, and
-its data is in the folder `kiln_core::dirs` gives for its id.
+where the bundle is; `--build-info` (`kiln_core::build_info`) first thing in its `main`; and its side
+of "In the apps" below. For `kiln` to know it, its program has its id for a name, its bundle identifier
+is `dev.kiln.<Name>` (or `dev.<id>.<Name>`, as Flint's and Markify's are), and its data is in the
+folder `kiln_core::dirs` gives for its id. Its releases are public: nothing in the bundle may be a
+secret, or not ours to give out.
 
 **Adding a target:** a line in the list with its GitHub runner, and how to build for it in
 `script/release`. An app is released once all its targets are built.
@@ -196,6 +199,42 @@ Markify this way, for it comes back on the real data.** `crates/kiln-cli/tests` 
 - a call first thing in `main`, before its instance lock and its data, as the program may be running
   as the helper;
 - a call when it is up.
+
+## In the apps
+
+`crates/kiln-app-updates` holds what is the same in all three:
+
+- **Which copies update**: those with a build number that run from where an install puts them
+  (`X.app` outside cargo's `target`, or `…/lib/<id>`). `cargo run`, tests and renders never ask.
+- **When it looks**: 20 seconds after the app is up, then every 4 hours, on a thread of its own.
+  A check that fails is only logged. Nothing shows before a build is ready to be moved to.
+- **Up** is: the app said its data is open, and its window has drawn twice. A window nobody can see
+  isn't drawn (a locked screen), so 5 seconds after it opened count too.
+- **The words** of the one line after an update that failed, when this Mac can't sign, and when a
+  restart didn't work. Each app shows them as it shows its other notices.
+
+The app itself has the pill, and the restart: its own quit, with the same questions and the same wait
+for what is being saved. `launch` comes first in `main`, before the log, the instance lock and the data.
+
+While a new build is **on trial** (`is_on_trial`) its data may yet be put back:
+
+- When it can't open its data it ends, and changes nothing: the build before it opens that data.
+- What reaches beyond the app's own data waits until it is up. Flint neither syncs nor sends.
+
+| | Put back with the build | Left out |
+|---|---|---|
+| Folio | the store with all documents and ink, the window's place | caches, the lock, documents to reopen, the log |
+| Flint | the mail store (with drafts, the outbox and the sealed sign-ins), attached files waiting to be sent | caches, the lock, the log |
+| Markify | the library, recent searches, open folders, Spotify's name for Liked Songs, the volume | the sign-ins, Soloist and its pairing, caches, the log |
+
+Data is only copied when `data_version` changes, so a build that writes any of these in a new way
+has to raise it.
+
+**Trying it out.** In a debug build `KILN_TEST_REGISTRY="<address> <public key>"` takes the place of
+Kiln's registry, and `KILN_PRETEND_UPDATE=ready|failed|cannot-sign` shows the pill or a notice without
+one. `tools/test-registry.sh` makes a registry in a folder; `apps/folio/script/check-update` and
+`tools/check-update.sh flint|markify` go through an update that works and one that doesn't, on Linux,
+with real builds and real clicks.
 
 ## Worth keeping in mind
 
