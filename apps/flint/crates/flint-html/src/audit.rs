@@ -9,6 +9,7 @@
 use blitz_dom::{BaseDocument, CopyStyleGetters, Node, NodeId};
 use style::color::{AbsoluteColor, ColorSpace};
 use style::values::computed::Overflow;
+use style::values::specified::box_::DisplayInside;
 
 /// Contrast below which text counts as hard to read (WCAG large-text minimum)
 pub const MIN_CONTRAST: f32 = 3.0;
@@ -28,8 +29,12 @@ pub struct Audit {
     pub worst: Option<Contrast>,
     /// Text runs under [`MIN_CONTRAST`], in document order
     pub low_runs: Vec<LowRun>,
-    /// Shown elements that paint a background color or image of their own
+    /// Shown elements that paint a background color or image of their own (one
+    /// in the ground's color, as the app gives `pre`, doesn't show)
     pub backgrounds: usize,
+    /// Shown elements that arrange what is in or around them, as a design
+    /// does: tables, flex and grid containers, floats, absolutely placed boxes
+    pub arranged_boxes: usize,
     /// Text on the bare ground in the mail's own color that reads, but dimly
     /// (under [`COMFORTABLE_CONTRAST`])
     pub dim_runs: Vec<LowRun>,
@@ -111,10 +116,15 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
             }
         }
         stack.extend(node.children.iter().rev().copied());
+        if node.element_data().is_some() && is_arranged(node) && has_area(doc, node) && box_shown(doc, node) {
+            out.arranged_boxes += 1;
+        }
         if node.element_data().is_some() && paints_background(node) && has_area(doc, node) && box_shown(doc, node) {
-            out.backgrounds += 1;
             if let Some(style) = node.primary_styles() {
                 let bg = rgba(&style.get_background().background_color.resolve_to_absolute(&style.clone_color()));
+                if paints_image(node) || !is_ground(bg, ground) {
+                    out.backgrounds += 1;
+                }
                 if bg[3] >= 1.0 && luminance([bg[0], bg[1], bg[2]]) > 0.7 {
                     let size = node.final_layout().size;
                     out.largest_light_box = out.largest_light_box.max(size.width * size.height);
@@ -140,7 +150,7 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
             }
             Behind::Colors(layers) => layers,
         };
-        let on_ground = behind.is_empty();
+        let on_ground = behind.iter().all(|layer| is_ground(*layer, ground));
         let bg = behind.iter().rev().fold(ground, |under, layer| over(*layer, under));
         let color = to_u8([fg[0], fg[1], fg[2]]);
         let fg = over(fg, bg);
@@ -208,17 +218,33 @@ fn has_area(doc: &BaseDocument, node: &Node) -> bool {
     size.width >= 2.0 && size.height >= 2.0
 }
 
-fn has_text(doc: &BaseDocument, node: &Node) -> bool {
+pub(crate) fn has_text(doc: &BaseDocument, node: &Node) -> bool {
     node.children.iter().filter_map(|c| doc.get_node(*c)).any(|c| {
         c.text_data().is_some_and(|t| t.content.chars().any(|ch| !ch.is_whitespace())) || has_text(doc, c)
     })
 }
 
+fn is_arranged(node: &Node) -> bool {
+    let Some(s) = node.primary_styles() else { return false };
+    matches!(s.clone_display().inside(), DisplayInside::Table | DisplayInside::Flex | DisplayInside::Grid)
+        || s.clone_float().is_floating()
+        || s.clone_position().is_absolutely_positioned()
+}
+
 fn paints_background(node: &Node) -> bool {
     let Some(s) = node.primary_styles() else { return false };
-    let bg = s.get_background();
-    bg.background_image.0.iter().any(|i| !matches!(i, style::values::computed::Image::None))
-        || rgba(&bg.background_color.resolve_to_absolute(&s.clone_color()))[3] > 0.0
+    paints_image(node) || rgba(&s.get_background().background_color.resolve_to_absolute(&s.clone_color()))[3] > 0.0
+}
+
+/// Whether an element has a background image or gradient
+fn paints_image(node: &Node) -> bool {
+    let Some(s) = node.primary_styles() else { return false };
+    s.get_background().background_image.0.iter().any(|i| !matches!(i, style::values::computed::Image::None))
+}
+
+/// Whether a background layer is opaque and in the ground's own color
+fn is_ground(layer: Rgba, ground: [f32; 3]) -> bool {
+    layer[3] >= 1.0 && to_u8([layer[0], layer[1], layer[2]]) == to_u8(ground)
 }
 
 fn behind(doc: &BaseDocument, el: &Node) -> Behind {

@@ -18,7 +18,7 @@ use style::values::computed::Display;
 /// fonts (Arial ~1.15). Set on the box rather than left to the font: the
 /// Mac's own Helvetica and Times say 1.0, which browsers there raise to this.
 /// A multiple, not pixels: text of another size inside takes its own.
-const NORMAL_LINE_HEIGHT: f32 = 1.15;
+pub(crate) const NORMAL_LINE_HEIGHT: f32 = 1.15;
 
 /// Promote every inline element with visible horizontal padding or borders
 /// to an inline-block; returns whether any was (the document needs resolving)
