@@ -8,6 +8,7 @@ use crate::selection::Selection;
 use crate::views::palette::Palette;
 use crate::session::{Mode, Playback, PlayerKind, Problem, Start};
 use hearth::art::Cover;
+use kiln_app_updates::AppUpdates;
 use futures::StreamExt;
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -323,6 +324,8 @@ pub struct MarkifyApp {
     pub leaving: Option<std::thread::JoinHandle<()>>,
     /// What replaces this app in its window (`account::Shell`)
     pub next: Option<crate::account::Next>,
+    /// Markify's own updates (updates.rs)
+    pub updates: Entity<AppUpdates>,
     /// Keys that are held down (keys.rs)
     pub held_keys: crate::keys::HeldKeys,
     /// The wait before the next sync
@@ -330,7 +333,8 @@ pub struct MarkifyApp {
 }
 
 impl MarkifyApp {
-    pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(start: Start, updates: Entity<AppUpdates>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::follow_updates(&updates, cx);
         let Start { mode, source, player, playback, art: art_fetch, mirror, account } = start;
 
         // The player's worker pings this channel on every change
@@ -494,6 +498,7 @@ impl MarkifyApp {
             sign_out: None,
             leaving: None,
             next: None,
+            updates,
             held_keys: crate::keys::HeldKeys::watch(window, cx),
             next_sync: None,
         };

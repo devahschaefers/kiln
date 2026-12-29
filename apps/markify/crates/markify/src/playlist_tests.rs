@@ -47,7 +47,10 @@ impl Run {
         let source = Arc::new(Fixture::generate(1));
         let start = with(crate::session::fixture_over(source.clone()));
         // In its shell, as `main` opens it
-        let (shell, window) = cx.add_window_view(|window, cx| Shell::new(start, window, cx));
+        let (shell, window) = cx.add_window_view(|window, cx| {
+            let updates = crate::updates::follow(None, window, cx);
+            Shell::new(start, updates, window, cx)
+        });
         let mut cx = window.clone();
         let app = cx.update(|_, cx| shell.read(cx).app.clone());
         let mut run = Run { app, shell, source, cx, _turn: turn };

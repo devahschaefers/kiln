@@ -28,6 +28,7 @@ use gpui_kit::*;
 use hearth::theme::*;
 use hearth::widgets::*;
 use hearth::zoom::px;
+use kiln_app_updates::AppUpdates;
 use kiln_ui::{ModalPanel, Scrim};
 use markify_core::player::{Command, Player, PlayerState, SimBackend};
 use std::io;
@@ -271,14 +272,16 @@ pub struct Next {
 /// in, so nothing carries over
 pub struct Shell {
     pub app: Entity<MarkifyApp>,
+    /// Markify's own, whoever is signed in
+    updates: Entity<AppUpdates>,
     _watch: Subscription,
 }
 
 impl Shell {
-    pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Shell {
-        let app = cx.new(|cx| MarkifyApp::new(start, window, cx));
+    pub fn new(start: Start, updates: Entity<AppUpdates>, window: &mut Window, cx: &mut Context<Self>) -> Shell {
+        let app = cx.new(|cx| MarkifyApp::new(start, updates.clone(), window, cx));
         let _watch = Self::watch(&app, window, cx);
-        Shell { app, _watch }
+        Shell { app, updates, _watch }
     }
 
     fn watch(app: &Entity<MarkifyApp>, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
@@ -287,8 +290,9 @@ impl Shell {
             // Lyrics and Now Playing keep theirs apart from the app
             crate::views::lyrics::forget_view(cx);
             crate::views::now_playing::forget_view(cx);
+            let updates = shell.updates.clone();
             let fresh = cx.new(|cx| {
-                let mut fresh = MarkifyApp::new(start, window, cx);
+                let mut fresh = MarkifyApp::new(start, updates, window, cx);
                 // The dev steps belong to the first app
                 fresh.dev.pending = None;
                 if let Some(note) = note {

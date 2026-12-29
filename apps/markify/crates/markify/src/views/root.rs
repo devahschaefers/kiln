@@ -247,7 +247,11 @@ impl Render for MarkifyApp {
         let palette = self.render_palette(cx);
         let playlist_dialog = self.render_playlist_dialog(window, cx);
         // (Not over a dimmed page, under the queue's drawer)
-        let nav = if self.lyrics_open || np_open || (self.queue_open && frame.queue_over) { None } else { self.render_page_nav(cx) };
+        let (nav, update) = if self.lyrics_open || np_open || (self.queue_open && frame.queue_over) {
+            (None, None)
+        } else {
+            (self.render_page_nav(cx), self.render_update_pill(cx))
+        };
         let now_playing = self.render_now_playing(window, cx);
         let sign_out = self.render_sign_out(cx);
         let root = if sign_out.is_some() {
@@ -295,6 +299,7 @@ impl Render for MarkifyApp {
             .child(kiln_ui::shell::drag_band().absolute().top_0().left_0().right_0().h(hearth::zoom::chrome(DRAG_BAND)))
             // Back and forward sit over the band, pinned while the page scrolls
             .children(nav)
+            .children(update)
             .children(toast)
             .when(self.context_menu.is_some(), |d| {
                 d.child(

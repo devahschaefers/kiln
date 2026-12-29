@@ -15,6 +15,7 @@ markify-macos = { path = "../markify-macos" }
 # Kiln's shared crates (list selection; the theme it installs at startup)
 kiln-core = { path = "../../../../crates/kiln-core", features = ["log"] }
 kiln-ui = { path = "../../../../crates/kiln-ui" }
+kiln-app-updates = { path = "../../../../crates/kiln-app-updates" }
 # The dev harness: MARKIFY_OPEN steps, MARKIFY_SHOT, frame stats (dev.rs, frame_stats.rs)
 kiln-dev = { path = "../../../../crates/kiln-dev" }
 gpui-kit.workspace = true

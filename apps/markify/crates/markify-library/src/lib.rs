@@ -47,7 +47,7 @@ pub mod sync;
 pub mod time;
 mod typed;
 
-pub use db::SCHEMA_VERSION;
+pub use db::{data_version, oldest_data_version, SCHEMA_VERSION};
 pub use error::{Error, Result};
 pub use model::*;
 pub use normalize::{edit_distance, fold};

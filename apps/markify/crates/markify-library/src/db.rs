@@ -212,6 +212,16 @@ const MIGRATIONS: &[(i64, kiln_sqlite::Step<std::convert::Infallible>)] =
 /// The newest schema this build knows
 pub const SCHEMA_VERSION: i64 = 2;
 
+/// The version of the library this build writes
+pub fn data_version() -> u32 {
+    SCHEMA_VERSION as u32
+}
+
+/// The oldest version of the library this build can bring up to date
+pub fn oldest_data_version() -> u32 {
+    kiln_sqlite::oldest_upgradable(MIGRATIONS) as u32
+}
+
 /// Markify's pragmas, every one spelled out
 pub(crate) fn options() -> kiln_sqlite::Options {
     kiln_sqlite::Options {

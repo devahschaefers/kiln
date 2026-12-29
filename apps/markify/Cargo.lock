@@ -2010,6 +2010,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4004,6 +4014,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kiln-app-updates"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui-kit",
+ "kiln-core",
+ "kiln-update",
+ "log",
+]
+
+[[package]]
 name = "kiln-core"
 version = "0.1.0"
 dependencies = [
@@ -4035,6 +4056,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-registry"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "kiln-core",
+ "kiln-net",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "zstd",
+]
+
+[[package]]
 name = "kiln-sqlite"
 version = "0.1.0"
 dependencies = [
@@ -4047,6 +4083,19 @@ name = "kiln-ui"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+]
+
+[[package]]
+name = "kiln-update"
+version = "0.1.0"
+dependencies = [
+ "kiln-core",
+ "kiln-registry",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -4508,6 +4557,7 @@ dependencies = [
  "gpui-pre-platform",
  "hearth",
  "image",
+ "kiln-app-updates",
  "kiln-core",
  "kiln-dev",
  "kiln-ui",
@@ -8026,6 +8076,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
+]
+
+[[package]]
 name = "tauri-winrt-notification"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10514,6 +10574,34 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.1+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
+dependencies = [
+ "cc",
+ "pkg-config",
+]
 
 [[package]]
 name = "zune-core"

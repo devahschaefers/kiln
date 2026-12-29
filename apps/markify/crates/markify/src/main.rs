@@ -32,14 +32,38 @@ mod session;
 #[cfg(all(test, feature = "screenshots"))]
 mod sign_out_tests;
 mod song_drag;
+mod updates;
 mod views;
 mod wash;
 
 use gpui_kit::*;
+use kiln_app_updates::{Launch, Updater};
+use kiln_core::build_info::{build_number, BuildInfo};
 use kiln_ui::shell::{self, WindowSpec};
 
+/// What `markify --build-info` answers: read by whoever publishes this build
+fn build_info() -> BuildInfo {
+    BuildInfo {
+        app: "markify",
+        build: build_number(option_env!("KILN_BUILD_NUMBER")),
+        version: env!("CARGO_PKG_VERSION"),
+        data_version: markify_library::data_version(),
+        oldest_data_version: markify_library::oldest_data_version(),
+    }
+}
+
 fn main() {
+    if build_info().print_if_asked() {
+        return;
+    }
+    let updater = match kiln_app_updates::launch(&build_info(), updates::data_paths()) {
+        Launch::Start(updater) => updater,
+        Launch::Exit => return,
+    };
     init_logging();
+    if updater.as_ref().is_some_and(Updater::is_on_trial) {
+        updates::end_unless_the_library_opens();
+    }
 
     let start = session::start();
 
@@ -66,14 +90,15 @@ fn main() {
 
         dev::apply_zoom();
         let (w, h) = dev::window_size();
-        let mut start = Some(start);
+        let mut for_the_window = Some((start, updater));
         WindowSpec::new("Markify", size(px(w), px(h)), size(px(hearth::zoom::MIN_WINDOW.0), px(hearth::zoom::MIN_WINDOW.1)))
             .transparent_titlebar(Some(point(px(20.), px(18.))))
             // A screenshot run floats, so a tiling window manager leaves its size alone
             .kind(dev::DEV.window_kind())
             .open(cx, |window, cx| {
-                let start = start.take().expect("one window");
-                cx.new(|cx| account::Shell::new(start, window, cx))
+                let (start, updater) = for_the_window.take().expect("one window");
+                let updates = updates::follow(updater, window, cx);
+                cx.new(|cx| account::Shell::new(start, updates, window, cx))
             });
     });
 }
