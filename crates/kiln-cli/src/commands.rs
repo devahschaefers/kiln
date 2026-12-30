@@ -292,7 +292,7 @@ fn close(app: &Installed, updater: &Updater) -> Result<(), String> {
 fn with_hint(reason: String) -> String {
     if reason.contains("Operation not permitted") {
         return format!(
-            "{reason}. Allow your terminal in System Settings > Privacy & Security > App Management, then try again."
+            "{reason}. Allow the app you ran this from in System Settings > Privacy & Security > App Management, then try again."
         );
     }
     reason
