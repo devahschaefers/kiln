@@ -46,6 +46,9 @@ pub struct ComposerState {
     opened_as: (AccountId, Chips, String, String),
     subject_text: String,
     body_text: String,
+    /// The Message-ID it is saved and sent under when it isn't a stored draft:
+    /// the same each time, so saving it again never makes a second draft
+    new_message_id: MsgIdHeader,
     _subs: Vec<Subscription>,
 }
 
@@ -60,6 +63,13 @@ impl ComposerState {
             // must not delete it, and its files with it
             || self.files_loading
             || self.files_failed > 0
+    }
+
+    /// Closing Flint now would lose something: the message isn't stored as it
+    /// stands, or it is a stored draft that was emptied and is to go
+    pub fn would_be_lost(&self) -> bool {
+        let as_it_came = self.unchanged() && (self.forwarding || self.draft.is_some());
+        !as_it_came && (self.has_content() || self.draft.is_some())
     }
 
     /// Everything still as opened
@@ -79,9 +89,14 @@ impl ComposerState {
             link: &self.link,
             account_id: &self.account_id,
             // Moved to another account, it is a new message there
-            message_id: self.draft.as_ref().filter(|_| self.left_behind().is_none()).and_then(|d| d.message_id_hdr.clone()),
+            message_id: Some(self.stored_as().unwrap_or_else(|| self.new_message_id.clone())),
             with_signature,
         }
+    }
+
+    /// The Message-ID of the draft it is, unless that stays on another account
+    fn stored_as(&self) -> Option<MsgIdHeader> {
+        self.draft.as_ref().filter(|_| self.left_behind().is_none())?.message_id_hdr.clone()
     }
 
     /// The draft this one replaces on another account (From was changed)
@@ -243,6 +258,7 @@ impl FlintApp {
             opened_as,
             subject_text: subject,
             body_text: body,
+            new_message_id: make_message_id(),
             _subs: subs,
         });
         self.ensure_recipient_index(cx);
@@ -300,7 +316,7 @@ impl FlintApp {
     /// Save and close. True when a draft was saved. It stays open while a
     /// file can't be read (naming it) and while a draft's own files are
     /// still downloading: saved then, the draft would go back to Gmail
-    /// without them.
+    /// without them. If saving fails, it is open again.
     pub fn composer_save_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(comp) = &self.composer else { return false };
         if !comp.has_content() {
@@ -322,27 +338,36 @@ impl FlintApp {
         let input = self
             .composed_input(comp.composition(false))
             .map(|i| LocalMessageInput { files: comp.files_for(i.html.as_deref()), ..i });
+        let Some(input) = input else {
+            self.show_toast("There's no account to save this draft in", None, cx);
+            return false;
+        };
+        // Off the UI thread; then the copy left behind on another account goes
         let old = comp.left_behind();
-        self.close_composer_ui(window, cx);
-        if let Some(input) = input {
-            self.save_draft_reporting(input, old, cx);
-        }
+        self.close_composer_until_stored("Couldn't save the draft", window, cx, move |engine| {
+            engine.save_draft(input)?;
+            old.map_or(Ok(()), |(account, hdr)| engine.delete_local(&account, &hdr))
+        });
         true
     }
 
-    /// Save a draft off the UI thread, then drop the copy it leaves behind on
-    /// another account; a file left out says so
-    fn save_draft_reporting(&mut self, input: LocalMessageInput, old: Option<(AccountId, MsgIdHeader)>, cx: &mut Context<Self>) {
-        let save = move |engine: &Engine| {
-            engine.save_draft(input)?;
-            old.map_or(Ok(()), |(account, hdr)| engine.delete_local(&account, &hdr))
-        };
-        self.write(cx, save, |this, result, cx| {
-            if let Err(e) = result {
-                log::error!("save draft failed: {e:#}");
-                // Flint stays, for this to be read
-                this.restarting = false;
-                this.show_toast(e.to_string(), None, cx);
+    /// Close the composer while `store` puts its message in the store. It is
+    /// back as it was if that fails (`problem`), so what was written isn't lost.
+    fn close_composer_until_stored(
+        &mut self,
+        problem: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        store: impl FnOnce(&Engine) -> anyhow::Result<()> + Send + 'static,
+    ) {
+        let closed = self.composer.take();
+        self.close_composer_ui(window, cx);
+        self.write(cx, store, move |this, result, cx| {
+            if let Err(err) = result {
+                this.stay_open(problem, &err, cx);
+                if this.composer.is_none() {
+                    this.composer = closed;
+                }
             }
         });
     }
@@ -371,18 +396,11 @@ impl FlintApp {
             Some(first) => format!("Message sent to {}", first.name.clone().unwrap_or_else(|| first.address.clone())),
             None => "Message sent".into(),
         };
-        self.close_composer_ui(window, cx);
         // Composer sends go out immediately (the reply toast's Undo is the delayed path)
         self.show_toast(toast, None, cx);
-        let send = move |engine: &Engine| {
+        self.close_composer_until_stored("Couldn't send the message", window, cx, move |engine| {
             engine.queue_send(input, now_ms())?;
             old.map_or(Ok(()), |(account, hdr)| engine.delete_local(&account, &hdr))
-        };
-        self.write(cx, send, |this, result, cx| {
-            if let Err(e) = result {
-                log::error!("send failed: {e:#}");
-                this.show_toast(e.to_string(), None, cx);
-            }
         });
     }
 

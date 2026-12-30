@@ -38,6 +38,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.22"
 # TestAppContext, for the message editor (as kiln-ui does)
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+tempfile = "3"
 
 [features]
 # Debug aid: FLINT_SHOT=<file.png> saves the window's frame and quits (needs no screen-recording permission)

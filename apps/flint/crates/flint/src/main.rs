@@ -11,6 +11,7 @@ mod images;
 mod markdown;
 mod menus;
 mod prefetch;
+mod quitting;
 mod single;
 mod theme;
 mod updates;
@@ -73,6 +74,8 @@ fn main() {
         start_background_work(&engine);
     }
 
+    // Before the app runs: macOS reads its delegate's answers as it starts
+    kiln_ui::quit::install();
     gpui_kit::application()
         .with_assets(assets::ASSETS)
         .with_http_client(std::sync::Arc::new(http::ImageFetcher::new()))

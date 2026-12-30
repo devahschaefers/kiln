@@ -496,24 +496,40 @@ impl FlintApp {
         let target = t.reply_target.and_then(|id| t.message(id));
         let Some(target) = target.or_else(|| replying::default_target(&t.messages, |a| self.is_own_address(a))).cloned() else { return };
         let (recipients, sent_from, messages) = (t.recipients.recipients(), t.thread_ref.clone(), t.messages.clone());
-        let Some((account_id, hdr)) = self.send_reply(&target, &messages, recipients, &written.text, written.quote.get(), cx) else { return };
+        let give_back = {
+            let (sent_from, written, window) = (sent_from.clone(), written.clone(), window.window_handle());
+            move |_: &mut Self, cx: &mut Context<Self>| {
+                let app = cx.entity();
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| app.update(cx, |this, cx| this.reply_put_back(sent_from, written, window, cx)));
+                });
+            }
+        };
+        let sent = self.send_reply(&target, &messages, recipients, &written.text, written.quote.get(), give_back, cx);
+        let Some((account_id, hdr)) = sent else { return };
         if let Some(t) = self.thread_mut() {
             t.restore_reply(ReplyDraft::blank(), window, cx);
         }
         self.set_reply_mode(ReplyMode::Collapsed, window, cx);
         let undo: Handler = Rc::new(move |this, window, cx| {
             this.unsend(account_id.clone(), hdr.clone(), cx);
-            // The reader may have moved on: never drop this text into another conversation
-            if !this.thread().is_some_and(|t| t.thread_ref == sent_from) {
-                this.reply_drafts.insert(sent_from.clone(), written.clone());
-                return;
-            }
-            if let Some(t) = this.thread_mut() {
-                t.restore_reply(written.clone(), window, cx);
-            }
-            this.set_reply_mode(ReplyMode::Open, window, cx);
+            this.reply_put_back(sent_from.clone(), written.clone(), window, cx);
         });
         self.show_toast("Message sent", Some(undo), cx);
+    }
+
+    /// A reply that isn't sent after all is there to go on with
+    fn reply_put_back(&mut self, thread: ThreadRef, written: ReplyDraft, window: &mut Window, cx: &mut Context<Self>) {
+        // The reader may have moved on: never drop this text into another conversation
+        if !self.thread().is_some_and(|t| t.thread_ref == thread) {
+            self.reply_drafts.insert(thread, written);
+            cx.notify();
+            return;
+        }
+        if let Some(t) = self.thread_mut() {
+            t.restore_reply(written, window, cx);
+        }
+        self.set_reply_mode(ReplyMode::Open, window, cx);
     }
 
     fn render_reply(&mut self, label: String, reply_all: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

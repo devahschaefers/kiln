@@ -279,6 +279,7 @@ impl FlintApp {
                     },
                     Err(err) => log::error!("screenshot failed: {err:#}"),
                 }
+                kiln_ui::quit::allow();
                 cx.quit();
             })
             .ok();

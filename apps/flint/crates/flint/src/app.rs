@@ -295,8 +295,8 @@ pub struct FlintApp {
     /// Mail HTML renderer thread (see views/mailview.rs)
     pub html: flint_html::HtmlWorker,
     pub updates: Entity<kiln_app_updates::AppUpdates>,
-    /// Being saved up for, on the way to a restart (updates.rs)
-    pub restarting: bool,
+    /// Flint is on its way out, saving what is being written first (quitting.rs)
+    pub quitting: Option<crate::quitting::AfterQuitting>,
     /// Held once more by each write that isn't done
     pub writes_under_way: Rc<()>,
     pub focus: FocusHandle,
@@ -402,7 +402,7 @@ impl FlintApp {
             engine,
             html: flint_html::HtmlWorker::spawn(),
             updates: Self::follow_updates(updater, window, cx),
-            restarting: false,
+            quitting: None,
             writes_under_way: Rc::new(()),
             focus,
             scroll: ScrollHandle::new(),
@@ -450,6 +450,7 @@ impl FlintApp {
             dev_open: if cfg!(debug_assertions) { std::env::var("FLINT_OPEN").ok() } else { None },
         };
         app.init(cx);
+        Self::follow_quit_requests(window, cx);
         app
     }
 
@@ -492,8 +493,8 @@ impl FlintApp {
         .detach();
     }
 
-    /// [`bg`](Self::bg) for what the user asked to have written down: a
-    /// restart into an update waits for it
+    /// [`bg`](Self::bg) for what the user asked to have written down:
+    /// quitting waits for it
     pub fn write<R: Send + 'static>(
         &self,
         cx: &mut Context<Self>,
@@ -505,6 +506,8 @@ impl FlintApp {
             done(this, result, cx);
             drop(under_way);
         });
+        // (Quitting now would lose it)
+        cx.notify();
     }
 
     /// Fire-and-forget [`write`](Self::write); failures are logged
@@ -1235,7 +1238,8 @@ impl FlintApp {
 
     /// Queue a reply to `target` and return its Message-ID. Recipients and
     /// body are fixed now, so nothing during the undo window can change
-    /// where it goes.
+    /// where it goes. If it can't be queued, `give_back` is to put it back
+    /// where it was written.
     pub fn send_reply(
         &mut self,
         target: &WireMessage,
@@ -1243,6 +1247,7 @@ impl FlintApp {
         recipients: Recipients,
         markdown: &str,
         quote: Option<&Quote>,
+        give_back: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Option<(AccountId, MsgIdHeader)> {
         if markdown.trim().is_empty() || recipients.is_empty() || !self.connected() {
@@ -1260,7 +1265,16 @@ impl FlintApp {
         })?;
         let (account_id, hdr) = (input.account_id.clone(), input.message_id_hdr.clone()?);
         let send_after = now_ms() + UNDO_SEND_MS;
-        self.run(cx, "send reply", move |engine| engine.queue_send(input, send_after).map(|_| ()));
+        self.write(
+            cx,
+            move |engine| engine.queue_send(input, send_after),
+            |this, result, cx| {
+                if let Err(err) = result {
+                    this.stay_open("Couldn't send the reply", &err, cx);
+                    give_back(this, cx);
+                }
+            },
+        );
         Some((account_id, hdr))
     }
 
