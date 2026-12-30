@@ -149,3 +149,4 @@ Defects found while building Markify. Strike an item through (with the fixing co
 - A song a playlist already holds is added again without asking (library-writes; TODO.md).
 - The bar's heart looks up the playing song's own URI. A song Spotify relinked (played as another URI than the one saved) shows as not liked (library-writes).
 - "Add to playlist" opens in place of the menu (a Back row returns), not as a menu beside it (library-writes). Cascading menus need kiln-ui's ContextMenu to place a second panel.
+- **"Ready" without Soloist's key** (2026-12-29). When macOS's question about the Keychain is refused, Markify shows playback as ready while Soloist reports that it needs its key (`Health::NeedsKey`).
