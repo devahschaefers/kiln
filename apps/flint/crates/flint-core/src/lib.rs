@@ -11,7 +11,7 @@
 //! - [`Engine`]: the sync engine and outbox (the Gmail side). Every user
 //!   intent is written to SQLite first and then drained to Gmail. Methods
 //!   block until their local effect is durable; network-bound ones
-//!   (`get_thread`, `add_account`, `refresh`, `discard_outbox`) block until
+//!   (`get_thread`, `add_account`, `refresh`, `fetch_again`) block until
 //!   the network part finishes too.
 //!
 //! The engine tells the UI that the store changed through the `on_change`
@@ -454,10 +454,16 @@ impl Engine {
         self.inner.outbox.retry(ids.as_deref())
     }
 
-    /// Drop ops and re-fetch the affected messages so local state matches Gmail
-    pub fn discard_outbox(&self, ids: Option<Vec<OpId>>) -> Result<()> {
+    /// Drop ops; returns the messages to [`fetch_again`](Self::fetch_again),
+    /// so local state matches Gmail
+    pub fn discard_outbox(&self, ids: Option<Vec<OpId>>) -> Result<Vec<(AccountId, Vec<RemoteId>)>> {
+        self.inner.outbox.discard(ids.as_deref())
+    }
+
+    /// Take over these messages as Gmail has them now
+    pub fn fetch_again(&self, messages: Vec<(AccountId, Vec<RemoteId>)>) {
         let outbox = self.inner.outbox.clone();
-        self.block_on(async move { outbox.discard(ids.as_deref()).await })
+        self.block_on(async move { outbox.fetch_again(messages).await })
     }
 
     /// Browser OAuth flow; returns once the account exists and is syncing

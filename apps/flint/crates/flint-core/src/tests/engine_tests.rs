@@ -91,7 +91,8 @@ fn outbox_retry_and_discard_through_the_facade() {
     engine.retry_outbox(Some(vec![id])).unwrap();
     assert_eq!(t.db().get_op(id).unwrap().unwrap().state, OpState::Pending);
     api.script(|s| s.get_message = Some(Box::new(|id: String| Ok(Some(rec(&id))))));
-    engine.discard_outbox(None).unwrap();
+    let messages = engine.discard_outbox(None).unwrap();
+    engine.fetch_again(messages);
     assert!(t.db().list_ops().unwrap().is_empty());
     assert_eq!(api.count("getMessage"), 1);
 }

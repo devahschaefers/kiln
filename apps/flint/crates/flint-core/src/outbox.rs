@@ -274,9 +274,11 @@ impl Outbox {
         Ok(())
     }
 
-    /// Discard ops and put the affected messages back the way Gmail has
-    /// them. Sends are kept as drafts so nothing the user wrote is lost.
-    pub async fn discard(&self, ids: Option<&[OpId]>) -> Result<()> {
+    /// Discard ops. Sends are kept as drafts so nothing the user wrote is
+    /// lost. Returns the messages that are here as the discarded changes left
+    /// them: [`fetch_again`](Self::fetch_again) puts them back the way Gmail
+    /// has them.
+    pub fn discard(&self, ids: Option<&[OpId]>) -> Result<Vec<(AccountId, Vec<RemoteId>)>> {
         let ops: Vec<OpRow> = self
             .db
             .list_ops()?
@@ -324,7 +326,12 @@ impl Outbox {
             }
         }
         self.changed();
-        for (account_id, gmail_ids) in refetch {
+        Ok(refetch)
+    }
+
+    /// Take over these messages as Gmail has them now. Failures are logged.
+    pub async fn fetch_again(&self, messages: Vec<(AccountId, Vec<RemoteId>)>) {
+        for (account_id, gmail_ids) in messages {
             let api = match (self.api_for)(&account_id) {
                 Ok(a) => a,
                 Err(e) => {
@@ -347,7 +354,6 @@ impl Outbox {
             }
         }
         self.changed();
-        Ok(())
     }
 
     fn drop_pending_ops_for(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {

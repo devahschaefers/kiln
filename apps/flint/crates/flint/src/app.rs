@@ -1299,7 +1299,15 @@ impl FlintApp {
     }
 
     pub fn discard_outbox(&mut self, cx: &mut Context<Self>) {
-        self.run(cx, "discard outbox", |engine| engine.discard_outbox(None));
+        self.write(
+            cx,
+            |engine| engine.discard_outbox(None),
+            |this, result, cx| match result {
+                // (No `write`: quitting needn't wait for Gmail)
+                Ok(messages) => this.bg(cx, move |engine| engine.fetch_again(messages), |_, (), _| {}),
+                Err(err) => log::error!("discard outbox failed: {err:#}"),
+            },
+        );
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {

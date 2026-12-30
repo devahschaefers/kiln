@@ -944,7 +944,10 @@ async fn discard_drops_ops_refetches_and_keeps_failed_sends_as_drafts() {
             }
         }))
     });
-    c.outbox.discard(None).await.unwrap();
+    let calls_before = c.api.called().len();
+    let messages = c.outbox.discard(None).unwrap();
+    assert_eq!(c.api.called().len(), calls_before, "quitting waits for this part, so it does without Gmail");
+    c.outbox.fetch_again(messages).await;
 
     let ops = c.ops();
     assert_eq!(ops.iter().map(|o| o.payload.clone()).collect::<Vec<_>>(), vec![draft_put_payload(&hdr)]);
@@ -969,7 +972,8 @@ async fn discard_only_the_given_ops_and_never_a_running_one() {
     let ops = c.ops();
     let (first, second) = (ops[0].id, ops[1].id);
     c.db().mark_op_running(second).unwrap();
-    c.outbox.discard(Some(&[first, second])).await.unwrap();
+    let messages = c.outbox.discard(Some(&[first, second])).unwrap();
+    c.outbox.fetch_again(messages).await;
     assert_eq!(c.ops().iter().map(|o| o.id).collect::<Vec<_>>(), vec![second]);
     assert_eq!(c.api.calls().iter().map(|c| c.args[0].clone()).collect::<Vec<_>>(), vec![json!("g1")]);
 }
@@ -979,7 +983,8 @@ async fn discard_survives_a_failing_refetch() {
     let c = with_messages();
     c.api.script(|s| s.get_message = reject(500, "status 500"));
     c.outbox.apply_action(&A.into(), &ids(&["g1"]), MailAction::Archive, None).unwrap();
-    c.outbox.discard(None).await.unwrap();
+    let messages = c.outbox.discard(None).unwrap();
+    c.outbox.fetch_again(messages).await;
     assert!(c.ops().is_empty());
 }
 
