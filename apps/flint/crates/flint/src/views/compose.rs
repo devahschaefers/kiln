@@ -318,8 +318,8 @@ impl FlintApp {
     }
 
     /// Save and close. True when a draft was saved. It stays open while a
-    /// file can't be read (naming it) and while a draft's own files are
-    /// still downloading: saved then, the draft would go back to Gmail
+    /// file can't be read (naming it) and while its own files are still
+    /// downloading or couldn't be: saved then, a draft would go back to Gmail
     /// without them. If saving fails, it is open again.
     pub fn composer_save_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(comp) = &self.composer else { return false };
@@ -333,6 +333,11 @@ impl FlintApp {
         // Its files couldn't be downloaded, and nothing changed: left as it was
         if comp.files_failed > 0 && comp.unchanged() {
             self.close_composer_ui(window, cx);
+            return false;
+        }
+        // (Beside them it offers to try again and to leave them out)
+        if comp.files_failed > 0 {
+            self.show_toast("Couldn't download the attachments, so this isn't saved", None, cx);
             return false;
         }
         if !self.composer_files_readable(cx) {

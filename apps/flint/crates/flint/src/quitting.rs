@@ -477,6 +477,40 @@ mod tests {
         assert_eq!(flint.drafts(), ["with a file"]);
     }
 
+    /// Saved without them, it would take the place of Gmail's draft, which has them
+    #[::gpui::test]
+    fn a_draft_whose_attachments_could_not_be_downloaded_is_not_saved_without_them(cx: &mut TestAppContext) {
+        let mut flint = open(cx);
+        let contract = flint_core::Attachment { part_id: "2".into(), filename: "contract.pdf".into(), size: 1000, ..Default::default() };
+        let made_in_gmail = ParsedMessage { folder: Folder::Drafts, attachments: Some(vec![contract]), ..message_in("a draft", "me@example.com") };
+        flint.store.db().upsert_messages(&ACCOUNT.into(), &[made_in_gmail]).unwrap();
+        let id = flint.store.list_drafts(None).unwrap()[0].id;
+        flint.update(|app, window, cx| app.open_draft(id, window, cx));
+        flint.settle();
+        flint.app.read_with(flint.cx, |app, _| {
+            assert_eq!(app.composer.as_ref().unwrap().files_failed, 1, "there is no Gmail here to download it from");
+            assert!(!app.quitting_would_lose(), "Gmail has it as it is");
+        });
+
+        flint.update(|app, window, cx| {
+            let body = app.composer.as_ref().unwrap().body.clone();
+            body.update(cx, |body, cx| body.focus(window, cx));
+        });
+        flint.cx.simulate_input("X");
+        flint.press_quit();
+        assert!(!flint.has_quit());
+        assert_eq!(flint.toast(), "Couldn't download the attachments, so this isn't saved");
+        flint.update(|app, window, cx| app.composer_close(window, cx));
+        flint.settle();
+        assert!(flint.app.read_with(flint.cx, |app, _| app.composer.is_some()), "✕ keeps it open too");
+        assert!(flint.store.db().list_ops().unwrap().is_empty(), "nothing goes to Gmail");
+
+        flint.update(|app, _, cx| app.leave_files_out(cx));
+        flint.press_quit();
+        assert!(flint.has_quit());
+        assert_eq!(flint.store.db().list_ops().unwrap().len(), 1);
+    }
+
     #[::gpui::test]
     fn update_ready_saves_it_the_same_way(cx: &mut TestAppContext) {
         let mut flint = open(cx);

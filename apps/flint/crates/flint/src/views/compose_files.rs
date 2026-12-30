@@ -184,7 +184,7 @@ impl FlintApp {
     }
 
     /// Go on without the files that couldn't be downloaded
-    fn leave_files_out(&mut self, cx: &mut Context<Self>) {
+    pub fn leave_files_out(&mut self, cx: &mut Context<Self>) {
         if let Some(comp) = self.composer.as_mut() {
             comp.files_failed = 0;
         }
@@ -295,9 +295,9 @@ impl FlintApp {
                             .gap(px(10.))
                             .text_size(px(12.5))
                             .child(div().text_color(c(DANGER)).child(if n == 1 {
-                                "Couldn't download the attachment; saving leaves it out".to_string()
+                                "Couldn't download the attachment".to_string()
                             } else {
-                                format!("Couldn't download the {n} attachments; saving leaves them out")
+                                format!("Couldn't download the {n} attachments")
                             }))
                             .child(
                                 div()
