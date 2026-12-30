@@ -158,10 +158,11 @@ pub(crate) fn run(to_do: &OsStr) {
     updates.log(&format!("moving to build {}", to_do.new_build));
     let result = move_to_new_build(&to_do, &updates);
     match &result {
-        Ok(()) => {
+        Ok(new_build) => {
             updates.log(&format!("build {} is installed", to_do.new_build));
             // Before the lock goes: should this start a second copy, that one exits at once
-            if to_do.started_by == StartedBy::App && cfg!(target_os = "macos") {
+            let is_open = *new_build == NewBuild::Open;
+            if is_open && to_do.started_by == StartedBy::App && cfg!(target_os = "macos") {
                 open_like_a_user(&to_do, &[]);
             }
         }
@@ -169,11 +170,12 @@ pub(crate) fn run(to_do: &OsStr) {
     }
     // Else the app would take it that the helper is still at work, and quit
     drop(lock);
-    if result.is_err() {
-        reopen_old_build(&to_do, &updates);
+    if matches!(result, Err(_) | Ok(NewBuild::EndedAfterAll)) {
+        reopen(&to_do, &updates);
     }
     if to_do.started_by != StartedBy::App {
-        let _ = writeln!(io::stdout(), "{}", serde_json::json!(result.map_err(|failure| failure.reason)));
+        let outcome = result.map(|_| ()).map_err(|failure| failure.reason);
+        let _ = writeln!(io::stdout(), "{}", serde_json::json!(outcome));
     }
 }
 
@@ -195,7 +197,8 @@ fn record_failure(failure: &Failure, to_do: &Move, updates: &UpdatesFolder) {
     updates.write_record(&record);
 }
 
-fn reopen_old_build(to_do: &Move, updates: &UpdatesFolder) {
+/// Open the build that is installed now, after the new one was ended
+fn reopen(to_do: &Move, updates: &UpdatesFolder) {
     // `-n`: macOS may not have noticed yet that the new build has ended
     let reopened = match to_do.started_by {
         StartedBy::App if cfg!(target_os = "macos") => open_like_a_user(to_do, &["-n"]),
@@ -216,6 +219,16 @@ fn reopen_old_build(to_do: &Move, updates: &UpdatesFolder) {
     }
 }
 
+/// What became of a new build that is there to stay
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewBuild {
+    Open,
+    /// It said that it was up just as its time ran out, and was ended
+    EndedAfterAll,
+    /// It wasn't to be opened
+    Closed,
+}
+
 struct Failure {
     reason: String,
     /// The new build is at fault, not this machine: it isn't offered again
@@ -223,7 +236,7 @@ struct Failure {
 }
 
 /// When this fails, the old build is installed, with its data
-fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), Failure> {
+fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<NewBuild, Failure> {
     let machines_failure = |reason: String| Failure { reason, is_the_builds: false };
     let see_that_it_is_closed = || {
         // The app itself has just ended, and exits at once if it is opened while the helper is at
@@ -260,12 +273,12 @@ fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), Failur
         // The copy of the data stays until the new build has come up
         discard(data.filter(DataCopy::is_empty));
         settle(updates);
-        return Ok(());
+        return Ok(NewBuild::Closed);
     }
     let mut reason = match open_new_build(to_do, updates) {
-        Ok(()) => {
+        Ok(new_build) => {
             discard(data);
-            return Ok(());
+            return Ok(new_build);
         }
         Err(reason) => reason,
     };
@@ -316,7 +329,7 @@ fn copy_data(to_do: &Move, updates: &UpdatesFolder) -> Result<Option<DataCopy>, 
 }
 
 /// Open the new build and wait until it is up. When it isn't, it has ended.
-fn open_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), String> {
+fn open_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<NewBuild, String> {
     let through_macos = to_do.started_by != StartedBy::App && to_do.is_bundle();
     let mut command = if through_macos {
         // `open` then ends when the app does
@@ -336,7 +349,7 @@ fn open_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), String> {
                     let _ = app.kill();
                     let _ = app.wait();
                 }
-                return Ok(());
+                return Ok(NewBuild::Open);
             }
             Some(build) => break format!("it says it is build {build}"),
             None => {}
@@ -359,6 +372,11 @@ fn open_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), String> {
     let _ = app.wait();
     if through_macos {
         processes::end_all_from(&to_do.installed);
+    }
+    // It may have said so since the last look, and then counts on it: it may have deleted the
+    // build before it already
+    if read_build(&updates.build_that_is_up()) == Some(to_do.new_build) {
+        return Ok(NewBuild::EndedAfterAll);
     }
     Err(reason)
 }
@@ -400,4 +418,55 @@ fn app_quits_within(limit: Duration) -> bool {
         let _ = quit.send(());
     });
     app_quit.recv_timeout(limit).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The file that says so is a pipe here: each look at it waits for what this test answers
+    #[test]
+    fn a_build_that_is_up_in_the_last_moment_counts() {
+        for (last_word, outcome) in [("2", Ok(NewBuild::EndedAfterAll)), ("", Err("it was not up after 0 seconds".into()))] {
+            let dir = tempfile::tempdir().unwrap();
+            let to_do = Move {
+                started_by: StartedBy::App,
+                installed: dir.path().join("notes"),
+                program: "notes".into(),
+                new_build: 2,
+                new_version: "0.2".into(),
+                changes_data: false,
+                data_paths: vec![],
+                quit_limit: Duration::ZERO,
+                start_limit: Duration::ZERO,
+            };
+            fs::create_dir(&to_do.installed).unwrap();
+            let (program, started) = (to_do.installed.join("notes"), dir.path().join("process"));
+            let script = format!("#!/bin/sh\necho $$ >'{0}-'; mv '{0}-' '{0}'\nexec sleep 60\n", started.display());
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            let updates = UpdatesFolder::beside(&to_do.installed);
+            fs::create_dir(&updates.0).unwrap();
+            let pipe = updates.build_that_is_up();
+            assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+
+            let answers = std::thread::spawn(move || {
+                let wait_until = |done: &dyn Fn() -> bool| {
+                    let started = Instant::now();
+                    while !done() {
+                        assert!(started.elapsed() < Duration::from_secs(20), "it takes too long");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                };
+                wait_until(&|| started.exists());
+                let process: i32 = fs::read_to_string(&started).unwrap().trim().parse().unwrap();
+                fs::write(&pipe, "").unwrap();
+                // SAFETY: signal 0 only asks whether the process is there
+                wait_until(&|| unsafe { libc::kill(process, 0) } != 0);
+                fs::write(&pipe, last_word).unwrap();
+            });
+            assert_eq!(open_new_build(&to_do, &updates), outcome);
+            answers.join().unwrap();
+        }
+    }
 }
