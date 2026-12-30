@@ -66,7 +66,9 @@ pub struct AppUpdates {
     word: Option<Arc<Word>>,
     data_is_open: Rc<Cell<bool>>,
     window_is_drawn: bool,
-    /// Both of those, and the updater is being told
+    /// The window gets frames, so somebody can see what it shows
+    window_is_seen: bool,
+    /// Data open and window drawn, and the updater is being told
     came_up: bool,
     on_trial: bool,
     ready: bool,
@@ -115,6 +117,7 @@ impl AppUpdates {
                 word,
                 data_is_open,
                 window_is_drawn: false,
+                window_is_seen: false,
                 came_up: false,
                 ready: false,
                 notice: None,
@@ -141,7 +144,7 @@ impl AppUpdates {
         window.on_next_frame(move |window, _| {
             window.refresh();
             window.on_next_frame(move |_, cx| {
-                let _ = this.update(cx, |this, cx| this.window_is_drawn(cx));
+                let _ = this.update(cx, |this, cx| this.window_is_seen(cx));
             });
         });
         cx.spawn(async move |this, cx| {
@@ -167,9 +170,10 @@ impl AppUpdates {
         self.came_up && !self.on_trial
     }
 
-    /// What to tell the user now: once, so show it. Nothing before the app is up.
+    /// What to tell the user now: once, so show it. Nothing before the app is up
+    /// in a window that can be seen (the screen may have been locked).
     pub fn take_notice(&mut self) -> Option<UpdateNotice> {
-        let notice = self.notice.take_if(|_| self.came_up || self.updater.is_none())?;
+        let notice = self.notice.take_if(|_| (self.came_up && self.window_is_seen) || self.updater.is_none())?;
         if let (UpdateNotice::Failed, Some(updater)) = (notice, &self.updater) {
             updater.failure_was_shown();
         }
@@ -199,6 +203,13 @@ impl AppUpdates {
         })
     }
 
+    fn window_is_seen(&mut self, cx: &mut Context<Self>) {
+        self.window_is_seen = true;
+        // A notice may have waited for this
+        cx.notify();
+        self.window_is_drawn(cx);
+    }
+
     fn window_is_drawn(&mut self, cx: &mut Context<Self>) {
         self.window_is_drawn = true;
         self.say_it_is_up(cx);
@@ -209,7 +220,6 @@ impl AppUpdates {
             return;
         }
         self.came_up = true;
-        // A notice may have waited for this
         cx.notify();
         let Some(word) = self.word.clone() else { return };
         let changed = self.changed.clone();
@@ -357,5 +367,15 @@ mod tests {
             cx.run_until_parked();
         }
         assert!(!updater.is_on_trial());
+
+        // What went wrong is told once somebody can see the window
+        let updates = notes.read_with(cx, |notes, _| notes.0.clone());
+        updates.update(cx, |updates, cx| {
+            updates.notice = Some(UpdateNotice::Failed);
+            assert_eq!(updates.take_notice(), None);
+            updates.window_is_seen(cx);
+            assert_eq!(updates.take_notice(), Some(UpdateNotice::Failed));
+            assert_eq!(updates.take_notice(), None);
+        });
     }
 }
