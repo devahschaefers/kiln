@@ -413,7 +413,11 @@ impl FlintApp {
         self.show_toast(toast, None, cx);
         self.close_composer_until_stored("Couldn't send the message", window, cx, move |engine| {
             engine.queue_send(input, now_ms())?;
-            old.map_or(Ok(()), |(account, hdr)| engine.delete_local(&account, &hdr))
+            // It goes from here on, whatever becomes of the copy left behind
+            if let Some(Err(err)) = old.map(|(account, hdr)| engine.delete_local(&account, &hdr)) {
+                log::error!("deleting the draft of a message sent from another account failed: {err:#}");
+            }
+            Ok(())
         });
     }
 

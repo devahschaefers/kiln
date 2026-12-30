@@ -39,6 +39,8 @@ base64 = "0.22"
 # TestAppContext, for the message editor (as kiln-ui does)
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 tempfile = "3"
+# A store that fails where a test wants it to
+rusqlite = "0.41"
 
 [features]
 # Debug aid: FLINT_SHOT=<file.png> saves the window's frame and quits (needs no screen-recording permission)

@@ -86,6 +86,24 @@ fn draft_put_payload(hdr: &str) -> OpPayload {
 
 // ---------- queueSend ----------
 
+/// Else it would be written again, and go twice
+#[tokio::test]
+async fn a_reply_that_is_queued_is_no_failure_when_its_original_cannot_be_marked_answered() {
+    let c = with_messages();
+    c.db()
+        .write(|sql| {
+            Ok(sql.execute_batch("CREATE TRIGGER no_answered BEFORE UPDATE OF answered ON messages BEGIN SELECT RAISE(ABORT, 'disk full'); END")?)
+        })
+        .unwrap();
+    let original: MsgIdHeader = "<original@x>".into();
+    c.db().upsert_messages(&A.into(), &[ParsedMessage { message_id_hdr: Some(original.clone()), ..rec("g3") }]).unwrap();
+    let reply = LocalMessageInput { in_reply_to: Some(original.clone()), ..input(A) };
+    assert!(c.db().set_answered(&A.into(), &original, true).is_err());
+    let hdr = c.outbox.queue_send(&reply, c.now()).unwrap();
+    assert_eq!(c.local(&hdr).unwrap().state, MessageState::Queued);
+    assert_eq!(c.ops().len(), 1);
+}
+
 #[tokio::test]
 async fn queue_send_persists_and_waits_for_send_after() {
     let c = setup();

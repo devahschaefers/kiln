@@ -155,7 +155,8 @@ impl Outbox {
         Ok(())
     }
 
-    /// Persist an outgoing message and queue it to leave at `send_after`
+    /// Persist an outgoing message and queue it to leave at `send_after`. An
+    /// error means it doesn't go.
     pub fn queue_send(&self, input: &LocalMessageInput, send_after: i64) -> Result<MsgIdHeader> {
         let from = self.own_mailbox(&input.account_id)?;
         let hdr = input.message_id_hdr.clone().unwrap_or_else(make_message_id);
@@ -170,7 +171,10 @@ impl Outbox {
         self.db.put_local_message(input, &hdr, &from, MessageState::Queued, Folder::Sent, Some(send_after))?;
         self.db.enqueue_op(&input.account_id, &OpPayload::Send { message_id_hdr: hdr.clone() }, Some(send_after))?;
         if let Some(parent) = &input.in_reply_to {
-            self.db.set_answered(&input.account_id, parent, true)?;
+            // It goes all the same
+            if let Err(e) = self.db.set_answered(&input.account_id, parent, true) {
+                log::error!("[outbox] couldn't mark {parent} as answered: {e:#}");
+            }
         }
         self.changed();
         self.kick((send_after - self.db.now()).max(0));

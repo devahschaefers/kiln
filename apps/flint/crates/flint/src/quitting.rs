@@ -240,7 +240,7 @@ mod tests {
         app: Entity<FlintApp>,
         store: Arc<Store>,
         cx: &'a mut VisualTestContext,
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
     }
 
     fn message_in(thread: &str, from: &str) -> ParsedMessage {
@@ -291,7 +291,7 @@ mod tests {
         let engine = Engine::build(store.clone(), || {});
         let (_, changes) = futures::channel::mpsc::unbounded();
         let (app, cx) = cx.add_window_view(|window, cx| FlintApp::new(engine, changes, None, window, cx));
-        let mut flint = Flint { app, store, cx, _dir: dir };
+        let mut flint = Flint { app, store, cx, dir };
         flint.settle();
         flint
     }
@@ -530,6 +530,35 @@ mod tests {
             let thread = app.thread().unwrap();
             assert_eq!((thread.reply_text.as_str(), thread.reply_mode == ReplyMode::Open), ("a reply", true));
         });
+    }
+
+    /// Else it would be sent again
+    #[::gpui::test]
+    fn a_message_that_goes_does_not_come_back_when_its_old_draft_cannot_be_deleted(cx: &mut TestAppContext) {
+        let mut flint = open(cx);
+        flint.store.db().create_account(&"another".into(), "me@example.org", "Me", "#000").unwrap();
+        flint.update(|app, _, cx| app.init(cx));
+        flint.compose("Hello", "a message");
+        flint.update(|app, window, cx| {
+            app.composer_put_away(window, cx);
+        });
+        flint.settle();
+        let id = flint.store.list_drafts(None).unwrap()[0].id;
+        flint.update(|app, window, cx| app.open_draft(id, window, cx));
+        flint.settle();
+        rusqlite::Connection::open(flint.dir.path().join("mail.db"))
+            .unwrap()
+            .execute_batch("CREATE TRIGGER no_delete BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+            .unwrap();
+
+        flint.update(|app, window, cx| {
+            app.composer.as_mut().unwrap().account_id = "another".into();
+            app.composer_send(window, cx);
+        });
+        flint.settle();
+        assert_eq!((flint.sends(), flint.drafts().len()), (1, 1));
+        assert!(flint.app.read_with(flint.cx, |app, _| app.composer.is_none()));
+        assert_eq!(flint.toast(), "Message sent to ana@example.com");
     }
 
     #[::gpui::test]
