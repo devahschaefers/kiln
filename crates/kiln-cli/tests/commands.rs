@@ -493,6 +493,30 @@ fn a_new_kiln_that_hangs_is_undone() {
     assert!(mac.kiln(&["list"]).said.contains("kiln  5 → 6\n"));
 }
 
+/// The data is copied while it is closed, which takes a while when it is a lot
+#[test]
+fn an_app_that_is_opened_while_its_data_is_copied_stays() {
+    let mut mac = Mac::with_apps(build(1, 1, Fault::FromBeforeTheUpdater), build(2, 1, Fault::None));
+    mac.time_limit = 10;
+    fs::create_dir(mac.folders.data().join("files")).unwrap();
+    for number in 0..15_000 {
+        fs::write(mac.folders.data().join(format!("files/{number}")), "x").unwrap();
+    }
+    let mut kiln = mac.command(Path::new(env!("CARGO_BIN_EXE_kiln")));
+    let kiln = kiln.arg("upgrade").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    wait_until(|| mac.updates().join("data-copy").exists());
+    mac.open();
+    let answer = kiln.wait_with_output().unwrap();
+    let complained = String::from_utf8(answer.stderr).unwrap();
+    assert_eq!(complained, "Notes stays on 1. 2 was not installed: the app was opened again\n");
+    assert_eq!((mac.installed_build(), running_from(&mac.folders.installed()).len()), (1, 1));
+    assert!(!mac.updates().join("data-copy").exists());
+    // The update is still there for when it is closed
+    mac.quit();
+    mac.is_closed();
+    assert_eq!(mac.kiln(&["upgrade"]), said("Notes 1 → 2\n"));
+}
+
 /// The installed app has a signature this Mac can't give: a program of Apple's
 /// is in it. (Never one of whoever runs the tests.)
 #[test]

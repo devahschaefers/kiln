@@ -24,6 +24,7 @@ pub(crate) const ARGUMENT: &str = "--kiln-update-helper";
 pub(crate) const OPENED_BY_HELPER: &str = "KILN_UPDATE_OPENED_BY_HELPER";
 /// The helper's first line to who started it: the app can quit now
 const WAITING: &str = "waiting";
+
 /// What the helper has to do
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Move {
@@ -150,10 +151,6 @@ pub(crate) fn run(to_do: &OsStr) {
         updates.log("the app didn't quit: nothing was changed");
         return;
     }
-    if to_do.started_by != StartedBy::App {
-        // As the app does when it is opened: the copy of the data is about to be replaced
-        let _ = crate::finish_putting_data_back(&updates);
-    }
     updates.log(&format!("moving to build {}", to_do.new_build));
     let result = move_to_new_build(&to_do, &updates);
     match &result {
@@ -224,14 +221,28 @@ struct Failure {
 /// When this fails, the old build is installed, with its data
 fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), Failure> {
     let machines_failure = |reason: String| Failure { reason, is_the_builds: false };
-    // Anything but a bundle may be the very program that asked for this
-    let other_program = to_do.started_by != StartedBy::App;
-    if other_program && to_do.is_bundle() && !processes::running_from(&to_do.installed).is_empty() {
-        return Err(machines_failure("the app was opened again".into()));
+    let see_that_it_is_closed = || {
+        // The app itself has just ended, and exits at once if it is opened while the helper is at
+        // work. Anything but a bundle may be the very program that asked for this.
+        let may_be_open = to_do.started_by != StartedBy::App && to_do.is_bundle();
+        if may_be_open && !processes::running_from(&to_do.installed).is_empty() {
+            return Err(machines_failure("the app was opened again".into()));
+        }
+        Ok(())
+    };
+    see_that_it_is_closed()?;
+    if to_do.started_by != StartedBy::App {
+        // As the app does when it is opened: the copy of the data is about to be replaced
+        let _ = crate::finish_putting_data_back(updates);
     }
     let standby = updates.standby().join(to_do.installed.file_name().unwrap_or_default());
     let data = if to_do.changes_data { copy_data(to_do, updates).map_err(machines_failure)? } else { None };
     let _ = remove_all(&updates.build_that_is_up());
+    // Copying may have taken long enough for somebody to open it
+    if let Err(failure) = see_that_it_is_closed() {
+        discard(data);
+        return Err(failure);
+    }
     let put_in_place = match fs::symlink_metadata(&to_do.installed) {
         // A first install
         Err(err) if err.kind() == io::ErrorKind::NotFound => fs::rename(&standby, &to_do.installed),
