@@ -245,8 +245,7 @@ with real builds and real clicks.
 
 Not rules, and not enforced by the updater. Weigh them for each app:
 
-- Data put back may hold an outbox whose mail has since been sent. Flint could wait until it is up
-  before sending.
+- Data put back may hold an outbox whose mail has since been sent. So Flint sends nothing until it is up.
 - Going back by hand to a build with an older data version means losing what was done since, or
   not being able to open the data at all.
 - Offering a build again after it failed to start is annoying.
