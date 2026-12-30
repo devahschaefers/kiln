@@ -211,8 +211,9 @@ Markify this way, for it comes back on the real data.** `crates/kiln-cli/tests` 
   A check that fails is only logged. Nothing shows before a build is ready to be moved to.
 - **Up** is: the app said its data is open, and its window has drawn twice. A window nobody can see
   isn't drawn again (a locked screen), so a second after it opened counts too. Neither needs a network
-  or an account. An app that quits before that, but has its data open, says so as it quits: only a crash
-  or an exit of its own is a build that doesn't work.
+  or an account, and nothing in an app's launch may wait for one, or for an answer from the user (macOS
+  can ask before it lets a new build read a Keychain item). An app that quits before it is up, but has
+  its data open, says so as it quits: only a crash or an exit of its own is a build that doesn't work.
 - **The words** of the one line after an update that failed, when this Mac can't sign, and when a
   restart didn't work. Each app shows them as it shows its other notices.
 
