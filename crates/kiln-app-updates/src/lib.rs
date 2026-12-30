@@ -65,10 +65,11 @@ pub struct AppUpdates {
     updater: Option<Updater>,
     up_reporter: Option<Arc<UpReporter>>,
     data_open: Rc<Cell<bool>>,
-    window_drawn: bool,
+    /// The window shows something, or had the time to and nobody sees it
+    window_drawn_or_unseen: bool,
     /// The window gets frames, so somebody can see what it shows
     window_visible: bool,
-    /// Data open and window drawn, and the updater is being told
+    /// Data open and window drawn (or unseen), and the updater is being told
     came_up: bool,
     on_trial: bool,
     ready: bool,
@@ -116,7 +117,7 @@ impl AppUpdates {
                 updater,
                 up_reporter,
                 data_open,
-                window_drawn: false,
+                window_drawn_or_unseen: false,
                 window_visible: false,
                 came_up: false,
                 ready: false,
@@ -162,7 +163,7 @@ impl AppUpdates {
         });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(UNSEEN_WINDOW).await;
-            let _ = this.update(cx, |this, cx| this.note_window_drawn(cx));
+            let _ = this.update(cx, |this, cx| this.note_window_drawn_or_unseen(cx));
         })
         .detach();
     }
@@ -220,16 +221,16 @@ impl AppUpdates {
         self.window_visible = true;
         // A notice may have waited for this
         cx.notify();
-        self.note_window_drawn(cx);
+        self.note_window_drawn_or_unseen(cx);
     }
 
-    fn note_window_drawn(&mut self, cx: &mut Context<Self>) {
-        self.window_drawn = true;
+    fn note_window_drawn_or_unseen(&mut self, cx: &mut Context<Self>) {
+        self.window_drawn_or_unseen = true;
         self.come_up_if_all_is_there(cx);
     }
 
     fn come_up_if_all_is_there(&mut self, cx: &mut Context<Self>) {
-        if self.came_up || !self.data_open.get() || !self.window_drawn {
+        if self.came_up || !self.data_open.get() || !self.window_drawn_or_unseen {
             return;
         }
         self.came_up = true;
