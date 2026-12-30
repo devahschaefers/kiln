@@ -86,8 +86,8 @@ impl MarkifyApp {
             .hover(|s| s.bg(ca(ACCENT, 0.2)).text_color(c(ACCENT_HOVER)))
             .on_click(cx.listener(|this, _, _, cx| this.restart_into_update(cx)))
             .child("Update ready");
-        // On calm ground: the page scrolls under it
-        let ground = div().rounded_full().bg(ca(BG, 0.6)).occlude().child(pill);
+        // On solid ground: the page scrolls under it, and over an album's colour it would melt away
+        let ground = div().rounded_full().bg(c(BG)).occlude().child(pill);
         // (Pressing it doesn't drag the window)
         let ground = ground.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         Some(div().absolute().top(px(12.)).right(px(16.)).child(ground).into_any_element())
