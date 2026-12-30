@@ -1443,7 +1443,7 @@ where M1 differs from the plan).
   the temporary folder likewise.
 - **The system's quit asks.** GPUI's macOS delegate has no `applicationShouldTerminate:` and
   its `applicationWillTerminate:` can't refuse, so the Dock's Quit and a logout went straight
-  through `on_app_quit`. Folio adds `applicationShouldTerminate:` to GPUI's delegate class
+  through `on_app_quit`. Folio (now `kiln_ui::quit`, for Flint too) adds `applicationShouldTerminate:` to GPUI's delegate class
   (`class_addMethod`, before the app runs: AppKit reads the delegate's methods when it's set):
   with edits it answers Cancel and asks in the window, then quits itself once answered. The
   same entry is the dev step `quitsys`. Can't be guarded: Force Quit, SIGKILL, and on Linux a

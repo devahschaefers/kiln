@@ -20,6 +20,7 @@ script/app --fast   # quicker rebuilds while iterating; mail still renders at fu
 ```
 
 Run it again after each change: the running Flint quits only once the new build is ready.
+If it stays open, because it can't save what is being written, nothing is installed.
 Settings shows the commit a build came from. A bundled Flint logs to
 `~/Library/Logs/Flint/flint.log` (the run before is `flint.previous.log`).
 
@@ -31,8 +32,9 @@ rebuilds; without one, every rebuild asks for Flint's keychain item again.
 ### Updates
 
 An installed Flint finds newer builds itself and shows "Update ready" at the top right; a click
-restarts into the new one (Kiln's `docs/updates.md`, and `crates/flint/src/updates.rs`). What is
-being written becomes a draft first. If the new build doesn't come up, the old one is put back with:
+restarts into the new one (Kiln's `docs/updates.md`, and `crates/flint/src/updates.rs`). As with
+every quit, what is being written becomes a draft first, and Flint stays open if that can't be saved
+(`crates/flint/src/quitting.rs`; `script/check-quit` tries it on Linux). If the new build doesn't come up, the old one is put back with:
 
 - the mail store: mail, drafts, the outbox, settings, and the accounts' sign-ins, which are sealed
   inside it and can't be left out;

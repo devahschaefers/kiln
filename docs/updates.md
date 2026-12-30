@@ -171,12 +171,12 @@ certificate keeps signing builds with that one, until a Developer ID build is in
   the real data. The build is `CFBundleVersion`; the data version is in the bundle's
   `Contents/Resources/build-info.json`, with the names of the data to copy. Builds without that file
   have an unknown data version, which counts as another one: the whole data folder is copied first.
-- **An app that is open** is asked to quit as the Dock does, so it can ask about unsaved work. If it
-  hasn't after 1 minute it is left as it is. That is an ordinary quit: only Flint's own "Update ready"
-  saves an open message and unsent replies first. Otherwise the helper moves it, opens it without coming to
-  the front, and puts it back if it doesn't come up. The helper is a copy of `kiln`, and finishes also
-  when the terminal is closed. macOS opens the app, not `kiln`, so nothing of the terminal's
-  environment or permissions gets to it.
+- **An app that is open** is asked to quit as the Dock does, so Folio can ask about unsaved work and
+  Flint save an open message and unsent replies as drafts. If it hasn't quit after 1 minute (Flint
+  stays open when it can't save one) it is left as it is. Otherwise the helper moves it, opens it
+  without coming to the front, and puts it back if it doesn't come up. The helper is a copy of `kiln`,
+  and finishes also when the terminal is closed. macOS opens the app, not `kiln`, so nothing of the
+  terminal's environment or permissions gets to it.
 - **An app that is closed** stays closed, so nobody knows yet whether the new build comes up. The build
   before stays in `.<its name>-updates/previous`, and if the data version differs a copy of the data in
   `data-copy`, until the new build has come up. There is no command to go back to them.
@@ -218,7 +218,9 @@ Markify this way, for it comes back on the real data.** `crates/kiln-cli/tests` 
   restart didn't work. Each app shows them as it shows its other notices.
 
 The app itself has the pill, and the restart: its own quit, with the same questions and the same wait
-for what is being saved. `launch` comes first in `main`, before the log, the instance lock and the data.
+for what is being saved. Whatever asks the app to quit takes that one way, a request from outside too
+(`kiln_ui::quit`): Folio asks about unsaved edits, Flint saves what is being written as drafts and
+stays open if it can't. `launch` comes first in `main`, before the log, the instance lock and the data.
 
 While a new build is **on trial** (`is_on_trial`) its data may yet be put back:
 
