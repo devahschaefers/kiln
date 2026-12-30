@@ -6,7 +6,7 @@ use crate::output::{bold, complain, green, megabytes, say, show_progress};
 use crate::places::{time_limits, Places, KILN};
 use crate::quit::quit;
 use kiln_registry::{this_target, App, RegistryClient};
-use kiln_update::{CheckError, Release, UpdateState, Updater};
+use kiln_update::{CheckError, PreparingLock, Release, UpdateState, Updater};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ pub fn outdated(places: &Places) -> bool {
 
 pub fn info(places: &Places, name: &str) -> bool {
     let id = name.to_lowercase();
-    let installed = Installed::all(places).into_iter().find(|app| app.id == id);
+    let installed = Installed::find(places, &id);
     let registry = registry_or_complaint(places);
     let known = registry.iter().flatten().find(|app| app.id == id);
     let Some(name) = installed.as_ref().map(|app| &app.name).or(known.map(|app| &app.name)) else {
@@ -66,9 +66,8 @@ pub fn info(places: &Places, name: &str) -> bool {
 
 pub fn install(places: &Places, names: &[&str]) -> bool {
     let Some(registry) = registry_or_complaint(places) else { return false };
-    let installed = Installed::all(places);
     each(names, |id, name| {
-        if let Some(app) = installed.iter().find(|app| app.id == id) {
+        if let Some(app) = Installed::find(places, id) {
             say!("{} is installed already: {}.", app.name, app.build);
             return Ok(());
         }
@@ -92,9 +91,10 @@ fn install_app(places: &Places, app: &App) -> Result<(), String> {
             places.short(&folder)
         ));
     }
-    let updater = updater(places, id, folder.clone(), None);
     let not_installed = |reason: String| format!("{name} was not installed: {reason}");
-    let release = get_ready(&updater, name, &app.release).map_err(not_installed)?;
+    let lock = PreparingLock::acquire(&folder).map_err(|err| not_installed(in_words(err)))?;
+    let updater = updater(places, id, folder.clone(), None);
+    let release = get_ready(&updater, &lock, name, &app.release).map_err(not_installed)?;
     updater.move_other_app(false).map_err(not_installed)?;
     say!("{} {} is in {}.", bold(name), green(&release.build.to_string()), places.short(&folder));
     if updater.is_signed_ad_hoc() {
@@ -130,32 +130,42 @@ pub fn upgrade(places: &Places, names: &[&str]) -> bool {
             say!("Everything is up to date.");
         }
         let ids: Vec<_> = outdated.iter().map(|app| app.id.as_str()).collect();
-        return each(&ids, |id, _| upgrade_app(places, id, &installed, &registry));
+        return each(&ids, |id, _| upgrade_app(places, id, &registry));
     }
     each(names, |id, name| {
         if installed.iter().any(|app| app.id == id) {
-            return upgrade_app(places, id, &installed, &registry);
+            return upgrade_app(places, id, &registry);
         }
         let known = registry.iter().find(|app| app.id == id).ok_or_else(|| no_such_app(name, &registry))?;
         Err(format!("{} isn't installed. To install it: kiln install {id}", known.name))
     })
 }
 
-fn upgrade_app(places: &Places, id: &str, installed: &[Installed], registry: &[App]) -> Result<(), String> {
-    let app = installed.iter().find(|app| app.id == id).expect("looked for before");
-    let Installed { name, build, .. } = app;
-    let Some(newest) = newer_release(app, registry) else {
-        say!("{name} is up to date: {build}.");
-        return Ok(());
+fn upgrade_app(places: &Places, id: &str, registry: &[App]) -> Result<(), String> {
+    // Read now: another kiln, or the app itself, may have upgraded it since this one started
+    let installed = || Installed::find(places, id).ok_or_else(|| format!("{id} isn't installed any more."));
+    let is_up_to_date = |app: &Installed| {
+        say!("{} is up to date: {}.", app.name, app.build);
+        Ok(())
     };
+    let app = installed()?;
+    if newer_release(&app, registry).is_none() {
+        return is_up_to_date(&app);
+    }
+    let lock = PreparingLock::acquire(&app.folder)
+        .map_err(|err| format!("{} stays on {}: {}", app.name, app.build, in_words(err)))?;
+    // And once more, now that nobody else can
+    let app = installed()?;
+    let Some(newest) = newer_release(&app, registry) else { return is_up_to_date(&app) };
+    let Installed { name, build, .. } = &app;
     let stays = |reason: String| format!("{name} stays on {build}: {reason}");
     let updater = app.updater(places);
     if updater.failed_before(newest.build) {
         return Err(stays(format!("{} didn't come up when it was installed before.", newest.build)));
     }
-    let release = get_ready(&updater, name, newest).map_err(stays)?;
+    let release = get_ready(&updater, &lock, name, newest).map_err(stays)?;
     let was_open = app.is_open();
-    close(app, &updater).map_err(stays)?;
+    close(&app, &updater).map_err(stays)?;
     if was_open {
         say!("{name}: opening {}", release.build);
     }
@@ -232,7 +242,7 @@ fn each(names: &[&str], mut act: impl FnMut(&str, &str) -> Result<(), String>) -
 
 /// Download, check and sign the newest release, unless the app's own updater
 /// did already
-fn get_ready(updater: &Updater, name: &str, newest: &Release) -> Result<Release, String> {
+fn get_ready(updater: &Updater, lock: &PreparingLock, name: &str, newest: &Release) -> Result<Release, String> {
     if updater.is_moving() {
         return Err("it is moving to a new build right now. Try again in a moment.".into());
     }
@@ -246,14 +256,21 @@ fn get_ready(updater: &Updater, name: &str, newest: &Release) -> Result<Release,
             show_progress(received, size);
         }
     });
-    match updater.check() {
+    match updater.check_locked(lock) {
         Ok(UpdateState::Ready(release)) => Ok(release),
         Ok(UpdateState::CannotSign(failure)) => {
             Err(format!("this Mac can't sign {}: {}.", failure.build, failure.reason.trim_end_matches('.')))
         }
         Ok(_) => Err(format!("{} can't read the data it has.", newest.build)),
-        Err(CheckError::Busy) => Err("its own updater is at work. Try again in a moment.".into()),
-        Err(err) => Err(with_hint(err.to_string())),
+        Err(err) => Err(in_words(err)),
+    }
+}
+
+fn in_words(err: CheckError) -> String {
+    match err {
+        // By its own updater or by another kiln
+        CheckError::Busy => "it is being updated already. Try again in a moment.".into(),
+        err => with_hint(err.to_string()),
     }
 }
 

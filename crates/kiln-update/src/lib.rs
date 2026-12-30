@@ -36,7 +36,7 @@ mod updater;
 mod updates_folder;
 
 pub use kiln_registry::{Registry, Release, KILN_REGISTRY};
-pub use updater::{CheckError, OtherApp, UpdateState, Updater};
+pub use updater::{CheckError, OtherApp, PreparingLock, UpdateState, Updater};
 pub use updates_folder::FailedUpdate;
 
 use data_copy::DataCopy;

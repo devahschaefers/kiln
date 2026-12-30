@@ -117,7 +117,8 @@ to start without the rest of its folder (libraries it links to; ones it loads la
 What the updater keeps is beside the installed folder, in `.<its name>-updates`: the app that is ready,
 the one before this, the copy of the data until the new build is up, a record and a log. The app's
 own updater and `kiln` share all of it. Two locks keep them apart: `preparing.lock` while one makes a
-release ready, `helper.lock` while an app is moved. Whoever comes second leaves it, and says so.
+release ready (`kiln`: for the whole upgrade), `helper.lock` while an app is moved. Whoever comes
+second leaves it, and says so.
 
 **Data is never deleted to put older data back.** What the new build had made of it goes to
 `data-replaced-<time>` in there, and the message says so. Nothing deletes that folder. Copies of data

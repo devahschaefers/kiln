@@ -62,6 +62,11 @@ impl Installed {
         apps
     }
 
+    /// The one with this id, as it is now
+    pub fn find(places: &Places, id: &str) -> Option<Installed> {
+        Installed::all(places).into_iter().find(|app| app.id == id)
+    }
+
     /// The app in this bundle, if it is one of Kiln's
     fn app_in(bundle: &Path) -> Option<Installed> {
         let name = bundle.file_name()?.to_str()?.strip_suffix(".app")?;

@@ -101,6 +101,29 @@ pub struct OtherApp {
     pub time_limits: TimeLimits,
 }
 
+/// While this lives, nobody else makes a release of the app ready: not the
+/// app's own updater, nor another program. Only a release that is ready is ever
+/// installed, so what is installed doesn't change either, except to one that
+/// was ready before.
+pub struct PreparingLock {
+    _lock: InstanceLock,
+}
+
+impl PreparingLock {
+    /// For the app installed in `folder`, or that is to be
+    pub fn acquire(folder: &Path) -> Result<PreparingLock, CheckError> {
+        // Where a link leads: what the updater keeps is beside the folder itself
+        let folder = folder.canonicalize().unwrap_or(folder.to_path_buf());
+        let updates = UpdatesFolder::beside(&folder);
+        fs::create_dir_all(&updates.0)?;
+        match InstanceLock::acquire(&updates.preparing_lock()) {
+            Ok(lock) => Ok(PreparingLock { _lock: lock }),
+            Err(LockError::Held) => Err(CheckError::Busy),
+            Err(LockError::Create { err, .. } | LockError::Lock(err)) => Err(err.into()),
+        }
+    }
+}
+
 /// An app's updates. Cheap to clone; clones are the same updater.
 #[derive(Clone)]
 pub struct Updater(Arc<Shared>);
@@ -265,6 +288,15 @@ impl Updater {
     /// Ask the registry, and download and check a newer release so that it is
     /// ready. Blocks for as long as that takes.
     pub fn check(&self) -> Result<UpdateState, CheckError> {
+        self.check_with(None)
+    }
+
+    /// The same for who has the app's [`PreparingLock`] already
+    pub fn check_locked(&self, lock: &PreparingLock) -> Result<UpdateState, CheckError> {
+        self.check_with(Some(lock))
+    }
+
+    fn check_with(&self, preparing_lock: Option<&PreparingLock>) -> Result<UpdateState, CheckError> {
         let Shared { app, program, registry, checking, helper_waits, updates, .. } = &*self.0;
         if let Err(reason) = program {
             return Err(CheckError::CannotUpdate(reason.clone()));
@@ -281,11 +313,9 @@ impl Updater {
         if offered.is_none() && !updates.0.exists() {
             return Ok(self.state());
         }
-        fs::create_dir_all(&updates.0)?;
-        let _preparing = match InstanceLock::acquire(&updates.preparing_lock()) {
-            Ok(lock) => lock,
-            Err(LockError::Held) => return Err(CheckError::Busy),
-            Err(LockError::Create { err, .. } | LockError::Lock(err)) => return Err(err.into()),
+        let _own_lock = match preparing_lock {
+            Some(_) => None,
+            None => Some(PreparingLock::acquire(&app.folder)?),
         };
         // Another program may have changed it
         let mut record = updates.read_record();

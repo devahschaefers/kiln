@@ -517,6 +517,37 @@ fn an_app_that_is_opened_while_its_data_is_copied_stays() {
     assert_eq!(mac.kiln(&["upgrade"]), said("Notes 1 → 2\n"));
 }
 
+#[test]
+fn two_upgrades_at_once() {
+    let mut mac = Mac::with_apps(build(1, 1, Fault::None), build(2, 1, Fault::None));
+    mac.time_limit = 6;
+    mac.install_kiln(5);
+    mac.publish_kiln(6, hanging_program());
+    let start = |mac: &Mac, apps: &[&str]| {
+        let mut kiln = mac.command(Path::new(env!("CARGO_BIN_EXE_kiln")));
+        kiln.arg("upgrade").args(apps).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    };
+    // The first is busy with a kiln that hangs while the second upgrades the app
+    let first = start(&mac, &["kiln", "notes"]);
+    wait_until(|| !running_from(&mac.kilns_folder()).is_empty());
+    assert_eq!(mac.kiln(&["upgrade", "notes"]).status, 0);
+    let first = String::from_utf8(first.wait_with_output().unwrap().stdout).unwrap();
+    assert!(first.ends_with("\nNotes is up to date: 2.\n"), "{first}");
+    assert_eq!(build_in(&mac.updates().join("previous").join(layout::FOLDER)), 1);
+
+    // Both with the same app: the second leaves it to the first
+    write_app(notes_program(), &mac.folders.installed(), &build(2, 1, Fault::RefusesToQuit));
+    mac.publish(&build(3, 1, Fault::None));
+    mac.open();
+    let first = start(&mac, &["notes"]);
+    assert_eq!(mac.next_event(), Event::AskedToQuit);
+    let answer = mac.kiln(&["upgrade", "notes"]);
+    assert_eq!(answer.complained, "Notes stays on 2: it is being updated already. Try again in a moment.\n");
+    mac.quit();
+    assert!(first.wait_with_output().unwrap().status.success());
+    assert_eq!(mac.starting(), 3);
+}
+
 /// The installed app has a signature this Mac can't give: a program of Apple's
 /// is in it. (Never one of whoever runs the tests.)
 #[test]
@@ -578,7 +609,7 @@ fn what_the_apps_own_updater_does_is_used_and_not_disturbed() {
     mac.publish(&build(3, 1, Fault::None));
     let lock = InstanceLock::acquire(&mac.updates().join("preparing.lock")).unwrap();
     let answer = mac.kiln(&["upgrade"]);
-    assert_eq!(answer.complained, "Notes stays on 1: its own updater is at work. Try again in a moment.\n");
+    assert_eq!(answer.complained, "Notes stays on 1: it is being updated already. Try again in a moment.\n");
     drop(lock);
 
     // While it waits for the app to quit
