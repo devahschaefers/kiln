@@ -254,7 +254,7 @@ fn main() {
             Some(d) => place::fit(w, h, d.visible_bounds().size, min),
             None => (w, h),
         };
-        let mut parts = Some((engine, ev_rx, ho_rx, first, store, updater));
+        let mut parts = Some(((engine, ev_rx), ho_rx, first, store, updater));
         let spec = WindowSpec::new("Folio", size(px(w), px(h)), min)
             .transparent_titlebar(Some(point(px(16.), px(16.))))
             .kind(if dev::requested() { WindowKind::PopUp } else { WindowKind::Normal });
@@ -268,8 +268,8 @@ fn main() {
         gpui_kit::open_window(options, cx, |window, cx| {
             trace(format_args!("window open"));
             let _ = WINDOW_MS.set(t0.elapsed().as_secs_f64() * 1000.);
-            let (engine, ev_rx, ho_rx, first, store, updater) = parts.take().expect("one window");
-            cx.new(|cx| FolioApp::new(engine, ev_rx, ho_rx, first, store, updater, window, cx))
+            let (engine, ho_rx, first, store, updater) = parts.take().expect("one window");
+            cx.new(|cx| FolioApp::new(engine, ho_rx, first, store, updater, window, cx))
         })
         .expect("open window");
         cx.activate(true);

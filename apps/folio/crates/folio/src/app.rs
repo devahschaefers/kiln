@@ -561,6 +561,8 @@ pub fn store_path() -> PathBuf {
     kiln_core::env::path("FOLIO_STORE").unwrap_or_else(|| crate::DIRS.data_dir().join("folio.sqlite"))
 }
 
+/// The engine, and what its workers say
+pub type EngineParts = (Engine, UnboundedReceiver<Event>);
 /// The store's thread and its answers
 pub type StoreParts = (StoreThread, UnboundedReceiver<Reply>);
 
@@ -601,8 +603,7 @@ fn follow_appearance(night: bool, cx: &mut App) -> bool {
 
 impl FolioApp {
     pub fn new(
-        engine: Engine,
-        events: UnboundedReceiver<Event>,
+        engine: EngineParts,
         handoffs: UnboundedReceiver<OpenRequest>,
         first: Option<FirstFiles>,
         store: StoreParts,
@@ -626,7 +627,7 @@ impl FolioApp {
         let mut tasks = Vec::new();
         // What the workers have already said (the first file was opened while the window was
         // being made) goes into the first frame
-        let mut events = events;
+        let (engine, mut events) = engine;
         let mut early = Vec::new();
         while let Ok(ev) = events.try_recv() {
             early.push(ev);
