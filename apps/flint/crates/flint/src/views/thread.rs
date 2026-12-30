@@ -483,6 +483,10 @@ impl FlintApp {
     }
 
     pub fn reply_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // It is just being saved as a draft
+        if self.quitting.is_some() {
+            return;
+        }
         let Some(t) = self.thread() else { return };
         if t.reply_mode == ReplyMode::Collapsed {
             return;

@@ -494,6 +494,19 @@ mod tests {
     }
 
     #[::gpui::test]
+    fn a_reply_being_saved_is_not_sent_as_well(cx: &mut TestAppContext) {
+        let mut flint = open(cx);
+        flint.reply(MARIA, "a reply");
+        flint.update(|app, window, cx| {
+            app.quit(AfterQuitting::StayClosed, window, cx);
+            app.reply_send(window, cx);
+        });
+        flint.settle();
+        assert!(flint.has_quit());
+        assert_eq!((flint.drafts(), flint.sends()), (vec!["a reply".to_string()], 0));
+    }
+
+    #[::gpui::test]
     fn what_cannot_be_sent_is_there_again_and_keeps_it_open(cx: &mut TestAppContext) {
         let mut flint = open(cx);
         flint.reply(MARIA, "a reply");
