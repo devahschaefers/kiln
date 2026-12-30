@@ -80,7 +80,7 @@ impl ComposerState {
     }
 
     /// The message as it stands, to save or to send
-    fn composition(&self, with_signature: bool) -> Composition<'_> {
+    pub fn composition(&self, with_signature: bool) -> Composition<'_> {
         Composition {
             recipients: self.recipients.recipients(),
             subject: &self.subject_text,

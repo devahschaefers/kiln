@@ -404,9 +404,12 @@ mod tests {
         assert!(!flint.has_quit());
 
         create_account(&flint.store);
+        let message_id = flint.app.read_with(flint.cx, |app, _| app.composer.as_ref().unwrap().composition(false).message_id);
         flint.press_quit();
         assert!(flint.has_quit());
         assert_eq!(flint.drafts(), ["a message", "a reply"]);
+        // (Else a save or send that failed halfway would make a second one)
+        assert!(message_id.is_some() && flint.store.list_drafts(None).unwrap().iter().any(|draft| draft.message_id_hdr == message_id), "it keeps its Message-ID");
     }
 
     #[::gpui::test]
