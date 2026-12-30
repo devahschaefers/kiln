@@ -206,6 +206,10 @@ impl FlintApp {
     pub fn open_composer(&mut self, opening: Opening, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
         self.context_menu = None;
+        // Its place may be wanted for the one being saved, if that fails
+        if self.quitting.is_some() {
+            return;
+        }
         let Opening { draft, recipients, subject, body, quote, account_id, link, forwarding } = opening;
         let fields = RecipientFields::new(crate::util::chips::chips_of(&recipients), window, cx);
         let subject_state = input_with(window, cx, "Subject", subject.clone());
@@ -361,13 +365,17 @@ impl FlintApp {
         store: impl FnOnce(&Engine) -> anyhow::Result<()> + Send + 'static,
     ) {
         let closed = self.composer.take();
+        let own_window = window.window_handle();
         self.close_composer_ui(window, cx);
         self.write(cx, store, move |this, result, cx| {
             if let Err(err) = result {
                 this.stay_open(problem, &err, cx);
-                if this.composer.is_none() {
-                    this.composer = closed;
-                }
+                let Some(closed) = closed.filter(|_| this.composer.is_none()) else { return };
+                let body = closed.body.clone();
+                this.composer = Some(closed);
+                cx.defer(move |cx| {
+                    let _ = own_window.update(cx, |_, window, cx| body.update(cx, |body, cx| body.focus(window, cx)));
+                });
             }
         });
     }

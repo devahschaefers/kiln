@@ -399,6 +399,7 @@ mod tests {
             assert!(app.composer.as_ref().is_some_and(ComposerState::would_be_lost), "the composer is back");
             assert_eq!(app.thread().unwrap().reply_text, "a reply");
         });
+        flint.cx.simulate_input("!"); // (goes on where it was being written)
         assert!(!flint.cx.simulate_close(), "still something to lose");
         flint.settle();
         assert!(!flint.has_quit());
@@ -407,7 +408,7 @@ mod tests {
         let message_id = flint.app.read_with(flint.cx, |app, _| app.composer.as_ref().unwrap().composition(false).message_id);
         flint.press_quit();
         assert!(flint.has_quit());
-        assert_eq!(flint.drafts(), ["a message", "a reply"]);
+        assert_eq!(flint.drafts(), ["a message!", "a reply"]);
         // (Else a save or send that failed halfway would make a second one)
         assert!(message_id.is_some() && flint.store.list_drafts(None).unwrap().iter().any(|draft| draft.message_id_hdr == message_id), "it keeps its Message-ID");
     }
@@ -553,14 +554,38 @@ mod tests {
     #[::gpui::test]
     fn what_is_begun_while_it_saves_is_saved_too(cx: &mut TestAppContext) {
         let mut flint = open(cx);
-        flint.compose("Hello", "first");
-        flint.update(|app, window, cx| {
-            app.quit(AfterQuitting::StayClosed, window, cx);
-            app.open_compose(None, Some("ana@example.com".into()), window, cx);
+        flint.reply(MARIA, "a reply");
+        flint.compose("Hello", "a message");
+        // (Not `flint.update`, after which all is saved)
+        let app = flint.app.clone();
+        flint.cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.quit(AfterQuitting::StayClosed, window, cx);
+                let reply = app.thread().unwrap().reply.clone();
+                reply.update(cx, |reply, cx| reply.focus(window, cx));
+            })
         });
+        flint.cx.simulate_input(" with more");
         flint.settle();
         assert!(flint.has_quit());
-        assert_eq!(flint.store.list_drafts(None).unwrap().len(), 2);
+        let drafts = flint.drafts();
+        assert!(drafts.contains(&"a message".into()) && drafts.contains(&"a reply with more".into()), "{drafts:?}");
+    }
+
+    #[::gpui::test]
+    fn no_new_message_takes_the_place_of_one_that_may_come_back(cx: &mut TestAppContext) {
+        let mut flint = open(cx);
+        flint.compose("Hello", "a message");
+        flint.break_the_store();
+        flint.update(|app, window, cx| {
+            app.quit(AfterQuitting::StayClosed, window, cx);
+            app.open_compose(None, None, window, cx);
+        });
+        flint.settle();
+        assert!(!flint.has_quit());
+        create_account(&flint.store);
+        flint.press_quit();
+        assert_eq!(flint.drafts(), ["a message"]);
     }
 
     #[::gpui::test]
