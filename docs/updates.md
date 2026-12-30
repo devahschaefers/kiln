@@ -119,6 +119,10 @@ the one before this, the copy of the data until the new build is up, a record an
 own updater and `kiln` share all of it. Two locks keep them apart: `preparing.lock` while one makes a
 release ready, `helper.lock` while an app is moved. Whoever comes second leaves it, and says so.
 
+**Data is never deleted to put older data back.** What the new build had made of it goes to
+`data-replaced-<time>` in there, and the message says so. Nothing deletes that folder. Copies of data
+are in folders only the user can look into, as others can look into `/Applications`.
+
 It waits 1 minute for the app to quit, else nothing happens and the update stays ready; 1 minute
 for the new build to be up, or 10 when `data_version` differs. An app opened by hand meanwhile exits
 at once: the helper opens it when it is done. A build that didn't come up isn't offered again.
@@ -203,4 +207,5 @@ Not rules, and not enforced by the updater. Weigh them for each app:
   not being able to open the data at all.
 - Offering a build again after it failed to start is annoying.
 - A power cut in the middle of 2 or 3 should leave something that opens. Data that was being put back
-  is put back when the app is next opened.
+  is put back when the app is next opened, unless it was used since: then it stays, and the copy is kept
+  in `data-not-put-back-<time>`.

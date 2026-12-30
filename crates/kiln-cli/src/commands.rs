@@ -188,7 +188,7 @@ pub fn uninstall(places: &Places, names: &[&str]) -> bool {
             app.folder.with_file_name(format!(".{}-updates", app.folder.file_name().unwrap_or_default().display()));
         match updater.remove_updates() {
             Ok(false) => {}
-            Ok(true) => say!("A copy of older data is in {}.", places.short(&updates)),
+            Ok(true) => say!("Copies of its data are in {}.", places.short(&updates)),
             Err(err) => complain!("{} could not be deleted: {err}", places.short(&updates)),
         }
         Ok(())

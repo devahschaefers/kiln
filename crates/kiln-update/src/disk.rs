@@ -4,6 +4,7 @@ use std::ffi::CString;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 
 /// Exchange two folders on one disk in a single step: at no moment is either
@@ -49,6 +50,32 @@ pub fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Create a folder that only this user can look into, or make one that is there such a folder
+pub fn create_private_folder(path: &Path) -> io::Result<()> {
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+        }
+        created => created,
+    }
+}
+
+/// Rename a file or a folder, also to another disk. `to` is there whole or not at all, and `from`
+/// is deleted only once it is.
+pub fn move_all(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::rename(from, to) {
+        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {}
+        moved => return moved,
+    }
+    let mut unfinished = to.as_os_str().to_owned();
+    unfinished.push(".kiln-unfinished");
+    let unfinished = Path::new(&unfinished);
+    remove_all(unfinished)?;
+    copy_all(from, unfinished)?;
+    fs::rename(unfinished, to)?;
+    remove_all(from)
+}
+
 /// Delete a file, or a folder and all in it. One that isn't there is fine.
 pub fn remove_all(path: &Path) -> io::Result<()> {
     let removed = match fs::symlink_metadata(path) {
@@ -63,7 +90,7 @@ pub fn remove_all(path: &Path) -> io::Result<()> {
 #[cfg(target_os = "linux")]
 fn clone_file(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     let source = fs::File::open(from)?;
     let permissions = source.metadata()?.permissions();
     let clone = fs::OpenOptions::new().write(true).create_new(true).mode(permissions.mode()).open(to)?;
@@ -109,7 +136,6 @@ fn check(result: libc::c_int) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn exchanged_folders_have_each_others_content() {

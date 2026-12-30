@@ -104,7 +104,13 @@ pub fn launch(mut app: InstalledApp) -> Option<Updater> {
             return None;
         }
         // Held until this is done, and the app opens its data after it
-        finish_putting_data_back(&updates);
+        if let Err(reason) = finish_putting_data_back(&updates) {
+            let mut record = updates.read_record();
+            if let Some(Release { build, version, .. }) = record.ready.clone() {
+                record.unshown_failure = Some(FailedUpdate { build, version, reason });
+                updates.write_record(&record);
+            }
+        }
     }
     if program.is_ok() && opened_by_helper {
         // Else the helper would take it for a build that can't say when it is up
@@ -132,19 +138,19 @@ pub fn is_opened_by_helper() -> bool {
 }
 
 /// If the helper was cut short while it put the data back
-fn finish_putting_data_back(updates: &UpdatesFolder) {
-    match DataCopy::finish_putting_back(updates.data_copy()) {
-        Ok(false) => {}
-        Ok(true) => updates.log("finished putting the data back"),
-        Err(reason) => {
-            updates.log(&reason);
-            let mut record = updates.read_record();
-            if let Some(Release { build, version, .. }) = record.ready.clone() {
-                record.unshown_failure = Some(FailedUpdate { build, version, reason });
-                updates.write_record(&record);
-            }
+fn finish_putting_data_back(updates: &UpdatesFolder) -> Result<(), String> {
+    let result = match DataCopy::finish_putting_back(updates.data_copy()) {
+        None => return Ok(()),
+        Some(result) => result,
+    };
+    match &result {
+        Ok(None) => updates.log("finished putting the data back"),
+        Ok(Some(replaced)) => {
+            updates.log(&format!("finished putting the data back; what was there is in {}", replaced.display()))
         }
+        Err(reason) => updates.log(reason),
     }
+    result.map(|_| ())
 }
 
 /// The path without links, of which the end may not exist yet

@@ -7,7 +7,7 @@ use kiln_registry::packed_folder::Compression;
 use kiln_registry::testing::{FolderServer, TestRegistry};
 use kiln_registry::{this_target, PackedBuild, Registry, APPS_FILE};
 use kiln_update::processes::running_from;
-use kiln_update_test_app::{layout, open_notes, write_app, Build, Event, Fault, TestFolders, TEST_FOLDER};
+use kiln_update_test_app::{layout, open_notes, read_notes, write_app, Build, Event, Fault, TestFolders, TEST_FOLDER};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -374,8 +374,14 @@ fn a_build_that_does_not_come_up_is_undone_with_its_data() {
         let mut mac = Mac::with_apps(build(1, 1, Fault::None), build(2, 2, fault));
         mac.open();
         let answer = mac.kiln(&["upgrade"]);
-        assert_eq!(answer.complained, format!("Notes stays on 1. 2 was not installed: {reason}\n"));
+        let (said, replaced) = answer.complained.trim_end().rsplit_once(' ').unwrap();
+        assert_eq!(said, format!("Notes stays on 1. 2 was not installed: {reason}; the data as it left it is in"));
         assert_eq!(answer.status, 1);
+        // What the new build had written isn't lost
+        let replaced = PathBuf::from(replaced.replace('…', &mac.folders.0.to_string_lossy()));
+        let data = replaced.join(mac.folders.data().strip_prefix("/").unwrap());
+        let notes = open_notes(&data, &build(2, 2, Fault::None)).unwrap();
+        assert_eq!(read_notes(&notes, 2).unwrap().join(", "), NEW_NOTES);
         mac.quits_when_asked();
         assert_eq!(mac.starting(), 2);
         // Opened again, with nothing to tell that `kiln` told already
@@ -395,6 +401,9 @@ fn a_build_that_does_not_come_up_is_undone_with_its_data() {
         mac.publish(&build(3, 2, Fault::None));
         assert_eq!(mac.kiln(&["upgrade"]).status, 0);
         assert_eq!(mac.installed_build(), 3);
+        let answer = mac.kiln(&["uninstall", "notes"]);
+        assert!(answer.said.ends_with("\nCopies of its data are in …/programs/.Notes.app-updates.\n"), "{answer:?}");
+        assert!(data.join("notes.db").exists());
     }
 }
 

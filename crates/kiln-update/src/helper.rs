@@ -156,7 +156,7 @@ pub(crate) fn run(to_do: &OsStr) {
     }
     if to_do.started_by != StartedBy::App {
         // As the app does when it is opened: the copy of the data is about to be replaced
-        crate::finish_putting_data_back(&updates);
+        let _ = crate::finish_putting_data_back(&updates);
     }
     updates.log(&format!("moving to build {}", to_do.new_build));
     let result = move_to_new_build(&to_do, &updates);
@@ -266,8 +266,10 @@ fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), Failur
     };
     // The data first: cut short between the two, the new build finds data it
     // can bring up to date, where the old one might find data too new for it
-    if let Some(Err(err)) = data.map(DataCopy::put_back) {
-        reason = format!("{reason}; {err}");
+    match data.map(DataCopy::put_back) {
+        Some(Ok(Some(replaced))) => reason = format!("{reason}; the data as it left it is in {}", replaced.display()),
+        Some(Err(err)) => reason = format!("{reason}; {err}"),
+        Some(Ok(None)) | None => {}
     }
     match exchange(&to_do.installed, &standby) {
         Ok(()) => {
