@@ -520,6 +520,10 @@ impl FlintApp {
 
     /// A reply that isn't sent after all is there to go on with
     fn reply_put_back(&mut self, thread: ThreadRef, written: ReplyDraft, window: &mut Window, cx: &mut Context<Self>) {
+        // Its account was removed meanwhile, and the conversation with it
+        if self.account(&thread.account_id).is_none() {
+            return;
+        }
         // The reader may have moved on: never drop this text into another conversation
         if !self.thread().is_some_and(|t| t.thread_ref == thread) {
             self.reply_drafts.insert(thread, written);

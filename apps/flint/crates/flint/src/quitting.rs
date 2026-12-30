@@ -154,8 +154,10 @@ impl FlintApp {
             .collect()
     }
 
-    /// A reply as the draft it is saved as, signed when it is sent
+    /// A reply as the draft it is saved as, signed when it is sent. None if
+    /// its account is gone: it belongs in no other.
     fn draft_of_reply(&self, thread: &ThreadRef, messages: &[WireMessage], reply: &ReplyDraft) -> Option<LocalMessageInput> {
+        self.account(&thread.account_id)?;
         let target = reply.target.and_then(|id| messages.iter().find(|m| m.id == id));
         let target = target.or_else(|| replying::default_target(messages, |a| self.is_own_address(a)));
         self.composed_input(Composition {
@@ -422,6 +424,55 @@ mod tests {
         assert!(!flint.has_quit());
         assert_eq!(flint.toast(), "Couldn't save a reply as a draft, so Flint stays open");
         assert_eq!(flint.app.read_with(flint.cx, |app, _| app.thread().unwrap().reply_text.clone()), "a reply");
+    }
+
+    #[::gpui::test]
+    fn the_replies_of_a_removed_account_go_with_it(cx: &mut TestAppContext) {
+        for another_account in [false, true] {
+            let mut flint = open(cx);
+            if another_account {
+                flint.store.db().create_account(&"another".into(), "me@example.org", "Me", "#000").unwrap();
+                flint.update(|app, _, cx| app.init(cx));
+            }
+            flint.reply(SAM, "left for later");
+            flint.reply(MARIA, "in the open conversation");
+            flint.update(|app, window, cx| app.remove_account(ACCOUNT.into(), window, cx));
+            flint.settle();
+            flint.app.read_with(flint.cx, |app, _| {
+                assert!(app.thread().is_none());
+                assert_eq!(app.accounts.len(), another_account as usize);
+                assert!(!app.quitting_would_lose());
+            });
+            flint.press_quit();
+            assert!(flint.has_quit());
+            assert!(flint.drafts().is_empty());
+        }
+    }
+
+    #[::gpui::test]
+    fn a_reply_is_never_saved_in_another_account(cx: &mut TestAppContext) {
+        let mut flint = open(cx);
+        flint.store.db().create_account(&"another".into(), "me@example.org", "Me", "#000").unwrap();
+        flint.reply(MARIA, "a reply");
+        flint.break_the_store();
+        flint.update(|app, _, cx| app.init(cx));
+        flint.press_quit();
+        assert!(flint.drafts().is_empty(), "{:?}", flint.drafts());
+    }
+
+    #[::gpui::test]
+    fn a_reply_undone_after_its_account_was_removed_is_gone(cx: &mut TestAppContext) {
+        let mut flint = open(cx);
+        flint.reply(MARIA, "a reply");
+        let undo = flint.update(|app, window, cx| {
+            app.reply_send(window, cx);
+            app.toast.as_ref().unwrap().undo.clone().unwrap()
+        });
+        flint.update(|app, window, cx| app.remove_account(ACCOUNT.into(), window, cx));
+        flint.settle();
+        flint.update(|app, window, cx| undo(app, window, cx));
+        flint.press_quit();
+        assert!(flint.has_quit());
     }
 
     #[::gpui::test]

@@ -269,17 +269,33 @@ impl FlintApp {
             )
     }
 
-    fn remove_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
+    pub fn remove_account(&mut self, id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        let own_window = window.window_handle();
         self.bg(
             cx,
-            move |engine| engine.remove_account(&id),
-            |this, result, cx| {
-                if let Err(err) = result {
-                    log::error!("remove account failed: {err:#}");
+            move |engine| engine.remove_account(&id).map(|()| id),
+            move |this, result, cx| {
+                match result {
+                    Ok(removed) => {
+                        let app = cx.entity();
+                        cx.defer(move |cx| {
+                            let _ = own_window.update(cx, |_, window, cx| app.update(cx, |this, cx| this.drop_replies_of(&removed, window, cx)));
+                        });
+                    }
+                    Err(err) => log::error!("remove account failed: {err:#}"),
                 }
                 this.init(cx);
             },
         );
+    }
+
+    /// The replies being written in an account go with it: there is nowhere
+    /// left to save them
+    fn drop_replies_of(&mut self, removed: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thread().is_some_and(|t| t.thread_ref.account_id == *removed) {
+            self.go_inbox(window, cx);
+        }
+        self.reply_drafts.retain(|thread, _| thread.account_id != *removed);
     }
 
     pub fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -349,7 +365,7 @@ impl FlintApp {
                             .invisible()
                             .group_hover("acct", |s| s.visible())
                             .hover(|s| s.bg(c(HOVER)).text_color(c(DANGER)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_account(id.clone(), cx)))
+                            .on_click(cx.listener(move |this, _, window, cx| this.remove_account(id.clone(), window, cx)))
                             .child("✕"),
                     ),
             );
