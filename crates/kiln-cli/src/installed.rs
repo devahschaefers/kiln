@@ -4,7 +4,7 @@
 use crate::places::{time_limits, Places, KILN};
 use kiln_core::build_info;
 use kiln_update::processes::running_from;
-use kiln_update::{OtherApp, Updater};
+use kiln_update::{is_moving, OtherApp, Updater};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,8 @@ pub struct Installed {
     pub name: String,
     pub folder: PathBuf,
     pub build: u64,
+    /// The app was being moved as `build` was read, so that may yet be undone
+    pub was_moving: bool,
     pub version: String,
     /// `None` for a build from before the bundle said so
     pub data_version: Option<u32>,
@@ -79,6 +81,7 @@ impl Installed {
         if !bundle.join(program(&id)).is_file() {
             return None;
         }
+        let moved_before = is_moving(bundle);
         let info: BundleInfo = {
             let info = bundle.join("Contents/Info.plist");
             let json = Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(info).output().ok()?;
@@ -93,6 +96,7 @@ impl Installed {
             name: name.into(),
             folder: bundle.into(),
             build: info.build.parse().unwrap_or(0),
+            was_moving: moved_before || is_moving(bundle),
             version: info.version,
             data_version: build_info.as_ref().map(|info| info.data_version),
             data_paths: build_info.and_then(|info| info.data_paths),
@@ -102,12 +106,14 @@ impl Installed {
 
     /// This tool, installed in `folder`
     pub fn kiln_in(folder: &Path) -> Option<Installed> {
+        let moved_before = is_moving(folder);
         let info: BuildInfoFile = read_json(&folder.join(build_info::FILE_NAME))?;
         Some(Installed {
             id: KILN.into(),
             name: KILN.into(),
             folder: folder.into(),
             build: info.build.unwrap_or(0),
+            was_moving: moved_before || is_moving(folder),
             version: info.version,
             data_version: Some(info.data_version),
             data_paths: info.data_paths,

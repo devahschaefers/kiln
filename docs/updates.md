@@ -176,7 +176,8 @@ certificate keeps signing builds with that one, until a Developer ID build is in
   stays open when it can't save one) it is left as it is. Otherwise the helper moves it, opens it
   without coming to the front, and puts it back if it doesn't come up. The helper is a copy of `kiln`,
   and finishes also when the terminal is closed. macOS opens the app, not `kiln`, so nothing of the
-  terminal's environment or permissions gets to it.
+  terminal's environment or permissions gets to it. Until the new build is up, `kiln
+  upgrade` says that the app is moving, not that it is up to date.
 - **A build from before the updater** (its bundle has no `build-info.json`) is never installed, and
   nothing is touched: it could not say that it is up, and would be undone after 10 minutes of use.
 - **An app that is closed** stays closed, so nobody knows yet whether the new build comes up. The build
@@ -217,7 +218,8 @@ Markify this way, for it comes back on the real data.** `crates/kiln-cli/tests` 
   can ask before it lets a new build read a Keychain item). An app that quits before it is up, but has
   its data open, says so as it quits: only a crash or an exit of its own is a build that doesn't work.
 - **The words** of the one line after an update that failed, when this Mac can't sign, and when a
-  restart didn't work. Each app shows them as it shows its other notices.
+  restart didn't work. Each app shows them as it shows its other notices, once its window gets frames:
+  behind a locked screen nobody would see them.
 
 The app itself has the pill, and the restart: its own quit, with the same questions and the same wait
 for what is being saved. Whatever asks the app to quit takes that one way, a request from outside too

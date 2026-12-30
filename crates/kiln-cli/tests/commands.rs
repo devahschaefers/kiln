@@ -494,6 +494,24 @@ fn builds_from_before_the_updater() {
     assert!(!mac.folders.installed().exists());
 }
 
+/// It is on the new build then, which may yet be undone
+#[test]
+fn an_app_on_trial_is_not_up_to_date() {
+    let mut mac = Mac::with_apps(build(1, 1, Fault::None), build(2, 2, Fault::HangsAtStart));
+    mac.time_limit = 8;
+    mac.open();
+    let mut first = mac.command(Path::new(env!("CARGO_BIN_EXE_kiln")));
+    let mut first = first.arg("upgrade").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    while !matches!(mac.next_event(), Event::Starting { build: 2, .. }) {}
+    for command in [&["upgrade"][..], &["upgrade", "notes"]] {
+        let answer = mac.kiln(command);
+        assert_eq!(answer.complained, "Notes is moving to a new build right now. Try again in a moment.\n");
+        assert_eq!((answer.said.as_str(), answer.status), ("", 1));
+    }
+    assert!(!first.wait().unwrap().success());
+    assert_eq!(mac.installed_build(), 1);
+}
+
 /// Its new build is started without a word to the user, so nobody else would notice
 #[test]
 fn a_new_kiln_that_hangs_is_undone() {

@@ -125,7 +125,8 @@ pub fn upgrade(places: &Places, names: &[&str]) -> bool {
     let Some(registry) = registry_or_complaint(places) else { return false };
     let installed = Installed::all(places);
     if names.is_empty() {
-        let outdated: Vec<_> = installed.iter().filter(|app| newer_release(app, &registry).is_some()).collect();
+        let mut outdated = installed;
+        outdated.retain(|app| newer_release(app, &registry).is_some() || app.was_moving);
         if outdated.is_empty() {
             say!("Everything is up to date.");
         }
@@ -145,6 +146,10 @@ fn upgrade_app(places: &Places, id: &str, registry: &[App]) -> Result<(), String
     // Read now: another kiln, or the app itself, may have upgraded it since this one started
     let installed = || Installed::find(places, id).ok_or_else(|| format!("{id} isn't installed any more."));
     let is_up_to_date = |app: &Installed| {
+        if app.was_moving {
+            // The build it is on now may yet be undone
+            return Err(format!("{} is moving to a new build right now. Try again in a moment.", app.name));
+        }
         say!("{} is up to date: {}.", app.name, app.build);
         Ok(())
     };
