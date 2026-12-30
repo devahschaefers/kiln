@@ -111,9 +111,9 @@ if running; then
     sleep 0.2
   done
   if running; then
-    echo "    it did not quit in 10 s; stopping it"
-    pkill -f "^$installed/Contents/MacOS/flint" || true
-    sleep 1
+    # It may be holding on to a message it can't save as a draft
+    echo "Flint didn't quit in 10 s; quit it, then run script/app again. The new build is at $app" >&2
+    exit 1
   fi
 fi
 
