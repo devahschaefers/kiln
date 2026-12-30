@@ -13,6 +13,7 @@ use crate::util::dates::{date_bucket_at, DateBucket};
 use crate::util::replying::{self, own_among, Quote, Recipients, ReplyKind, ThreadLink};
 use crate::views::compose::ComposerState;
 use crate::views::list::can_mark_done;
+use crate::views::reply::ReplyDraft;
 use crate::views::search::SearchState;
 use crate::views::settings::SettingsState;
 use crate::views::thread::{ReplyMode, ThreadState};
@@ -306,7 +307,7 @@ pub struct FlintApp {
     /// Window content size, refreshed at the top of every render
     pub viewport: Size<Pixels>,
     /// Unsent replies by conversation, kept while the app is running
-    pub reply_drafts: std::collections::HashMap<ThreadRef, crate::views::reply::ReplyDraft>,
+    pub reply_drafts: std::collections::HashMap<ThreadRef, ReplyDraft>,
     /// A reply asked for from the list, waiting for its conversation
     pub pending_reply: Option<(ThreadRef, ReplyKind)>,
 
@@ -1245,19 +1246,18 @@ impl FlintApp {
         target: &WireMessage,
         thread: &[WireMessage],
         recipients: Recipients,
-        markdown: &str,
-        quote: Option<&Quote>,
+        written: &ReplyDraft,
         give_back: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Option<(AccountId, MsgIdHeader)> {
-        if markdown.trim().is_empty() || recipients.is_empty() || !self.connected() {
+        if written.text.trim().is_empty() || recipients.is_empty() || !self.connected() {
             return None;
         }
         let input = self.composed_input(Composition {
             recipients,
             subject: &replying::reply_subject(&target.subject),
-            markdown,
-            quote,
+            markdown: &written.text,
+            quote: written.quote.get(),
             link: &ThreadLink::reply_to(target).within(thread),
             account_id: &target.account_id,
             message_id: None,

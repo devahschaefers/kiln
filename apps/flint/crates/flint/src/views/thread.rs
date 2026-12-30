@@ -505,7 +505,7 @@ impl FlintApp {
                 });
             }
         };
-        let sent = self.send_reply(&target, &messages, recipients, &written.text, written.quote.get(), give_back, cx);
+        let sent = self.send_reply(&target, &messages, recipients, &written, give_back, cx);
         let Some((account_id, hdr)) = sent else { return };
         if let Some(t) = self.thread_mut() {
             t.restore_reply(ReplyDraft::blank(), window, cx);
