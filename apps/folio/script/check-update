@@ -8,7 +8,8 @@
 #      in front, at the same page;
 #   3. a build that spoils the store and then can't read it: the old one is back with the store
 #      as it was and the same tabs, and says so; a PDF opened meanwhile is opened too;
-#   4. it's said once, and that build isn't offered again.
+#   4. it's said once, and that build isn't offered again;
+#   5. uninstalling leaves the copies of the reader's data.
 #
 #   script/check-update
 source "$(dirname "$0")/common.sh"
@@ -112,6 +113,10 @@ start after "sharp,wait:900,tabs,message,where,$FIND,quit" -- "$D/b.pdf"
 all_gone
 cp "$UPDATES/log" "$WORK/updates.log"
 ls -A "$XDG_CONFIG_HOME/folio" >"$WORK/data-files"
+# 5
+mkdir "$UPDATES/data-copy"
+"$APP_DIR/script/install-linux" --uninstall >>"$WORK/install.log" 2>&1
+[[ -e $INSTALLED ]] || ls -A "$UPDATES" >"$WORK/kept-files"
 
 python3 -I - "$WORK" "$STORE" "$DATA_VERSION" <<'PY'
 import json, pathlib, sqlite3, sys
@@ -161,6 +166,9 @@ docs = sorted(pathlib.Path(p.decode()).stem for (p,) in db.execute("SELECT path 
 check(state == ("ok", data_version) and docs == ["a", "b", "c", "extra"] and get("after", "where").get("bookmarks") == 1, f"the store is whole ({state}, {docs})")
 files = (w / "data-files").read_text().split()
 check(not [f for f in files if "unreadable" in f or "reopen" in f], f"and nothing is left beside it ({files})")
+# 5
+kept = (w / "kept-files").read_text().split() if (w / "kept-files").exists() else []
+check("data-copy" in kept and all(f.startswith("data-") for f in kept), f"uninstalled, only copies of the data stay ({kept})")
 sys.exit(0 if ok else 1)
 PY
 say "took ${SECONDS} s"

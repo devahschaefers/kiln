@@ -47,7 +47,13 @@ refresh() {
 }
 
 if ((uninstall)); then
-    rm -rf "${libdir:?}" "$prefix/lib/.folio-updates"
+    rm -rf "${libdir:?}"
+    # What the updater kept goes, but no copy of the user's data (as `kiln uninstall` does)
+    updates="$prefix/lib/.folio-updates"
+    if [[ -d $updates ]]; then
+        find "$updates" -mindepth 1 -maxdepth 1 ! -name 'data-*' -exec rm -rf {} +
+        rmdir "$updates" 2>/dev/null || echo "Copies of its data are in $updates"
+    fi
     rm -f "$prefix/bin/folio" "$apps/$id.desktop" "$icons/$id.svg"
     refresh
     echo "Folio removed from $prefix"
