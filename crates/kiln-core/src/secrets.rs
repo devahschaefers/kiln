@@ -98,6 +98,13 @@ pub trait SecretStore: Send + Sync {
     /// The secret, or `Ok(None)` when there is no such item
     fn get(&self, service: &str, account: &str) -> Result<Option<Vec<u8>>>;
 
+    /// Whether there is such an item, without reading the secret. (The
+    /// Keychain may ask the user before an app reads one, and the call waits
+    /// for the answer. This never asks.)
+    fn contains(&self, service: &str, account: &str) -> Result<bool> {
+        Ok(self.get(service, account)?.is_some())
+    }
+
     /// Any one secret under `service`, whatever its account (for items an
     /// older build saved under another account name). `Ok(None)` when there
     /// is none. Stores that can't search return `Ok(None)`.
@@ -117,6 +124,9 @@ pub trait SecretStore: Send + Sync {
 impl<S: SecretStore + ?Sized> SecretStore for Arc<S> {
     fn get(&self, service: &str, account: &str) -> Result<Option<Vec<u8>>> {
         (**self).get(service, account)
+    }
+    fn contains(&self, service: &str, account: &str) -> Result<bool> {
+        (**self).contains(service, account)
     }
     fn find_service(&self, service: &str) -> Result<Option<Vec<u8>>> {
         (**self).find_service(service)
@@ -195,6 +205,21 @@ mod keychain {
                 match get_generic_password(service, account) {
                     Ok(pw) => Ok(Some(pw)),
                     Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
+                    Err(e) => Err(err(e)),
+                }
+            }
+
+            fn contains(&self, service: &str, account: &str) -> Result<bool> {
+                let found = ItemSearchOptions::new()
+                    .class(ItemClass::generic_password())
+                    .service(service)
+                    .account(account)
+                    .load_attributes(true)
+                    .limit(1)
+                    .search();
+                match found {
+                    Ok(results) => Ok(!results.is_empty()),
+                    Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(false),
                     Err(e) => Err(err(e)),
                 }
             }
@@ -463,6 +488,7 @@ mod tests {
         assert_eq!(m.get("svc", "acct").unwrap(), Some(b"pw".to_vec()));
         assert_eq!(m.find_service("svc").unwrap(), Some(b"pw".to_vec()));
         assert_eq!(m.find_service("other").unwrap(), None);
+        assert!(m.contains("svc", "acct").unwrap() && !m.contains("svc", "another").unwrap());
         m.delete("svc", "acct").unwrap();
         assert!(m.delete("svc", "acct").unwrap_err().is_not_found());
         assert_eq!(m.get("svc", "acct").unwrap(), None);

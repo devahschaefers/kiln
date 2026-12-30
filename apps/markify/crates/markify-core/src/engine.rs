@@ -70,7 +70,7 @@ impl SoloistSetup {
     pub fn read() -> SoloistSetup {
         SoloistSetup {
             binary: soloist::find_binary(),
-            has_key: keychain::get().is_some(),
+            has_key: keychain::is_set(),
             paired: paired_marker().exists(),
         }
     }

@@ -56,6 +56,13 @@ pub fn get() -> Option<String> {
     get_from(&KeychainStore)
 }
 
+/// Whether a key was saved, without reading it: macOS may ask the owner
+/// before it lets a new build do that, and the launch would wait for the answer
+#[cfg(target_os = "macos")]
+pub fn is_set() -> bool {
+    KeychainStore.contains(SERVICE, ACCOUNT).unwrap_or(false)
+}
+
 #[cfg(target_os = "macos")]
 pub fn set(key: &str) -> Result<()> {
     set_in(&KeychainStore, key)
@@ -69,6 +76,11 @@ pub fn delete() -> Result<()> {
 #[cfg(not(target_os = "macos"))]
 pub fn get() -> Option<String> {
     None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn is_set() -> bool {
+    false
 }
 
 #[cfg(not(target_os = "macos"))]
