@@ -181,7 +181,8 @@ certificate keeps signing builds with that one, until a Developer ID build is in
 - **Uninstalling** moves the app to the Trash, and deletes what the updater kept but no data, nor
   copies of data.
 - **First install:** `script/install-kiln`, from `main`. It has the registry's address and public key,
-  and installs nothing that isn't in a list signed with that key.
+  and installs nothing that isn't in a list signed with that key. It takes an older list with that
+  signature too, and so an older `kiln`: whoever can replay one can hold back updates, not forge them.
 
 To try it away from the real apps: `KILN_REGISTRY_ADDRESS` and `KILN_REGISTRY_PUBLIC_KEY` (together),
 `KILN_APPLICATIONS` (a folder), `HOME`, and `KILN_TIME_LIMIT` (seconds, for everything it waits for).

@@ -718,10 +718,20 @@ fn the_tool_itself() {
     assert_eq!(first_install(&mac).complained, not_signed);
     mac.asks = own;
 
+    // Nor in the place of a folder that isn't kiln's
+    fs::create_dir_all(mac.kilns_folder()).unwrap();
+    fs::write(mac.kilns_folder().join("mine"), "mine").unwrap();
+    assert!(first_install(&mac).complained.ends_with(".local/lib/kiln is something else\n"));
+    assert_eq!(fs::read(mac.kilns_folder().join("mine")).unwrap(), b"mine");
+    fs::remove_dir_all(mac.kilns_folder()).unwrap();
+
     let answer = first_install(&mac);
     assert!(answer.said.starts_with("kiln 5 is installed.") && answer.status == 0, "{answer:?}");
     assert!(answer.said.contains("export PATH="), "{answer:?}");
     assert_eq!(run(&mac, &["list"]), said("No apps are installed.\nkiln  5\n"));
+    // Over one of its own it does go, and leaves nothing else there
+    assert_eq!(first_install(&mac).status, 0);
+    assert_eq!(fs::read_dir(mac.home().join(".local/lib")).unwrap().count(), 1);
 
     // It moves itself to a newer build, after the apps
     assert_eq!(run(&mac, &["install", "notes"]).status, 0);

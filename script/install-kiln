@@ -30,17 +30,23 @@ apps_value() {
 
 # In a function, so that nothing runs if the download of this script is cut short
 install_kiln() {
-    local target index app sha256 url lib bin new
+    local target index app sha256 url lib bin
     [[ "$(uname)" == Darwin ]] || fail "Kiln's apps are only released for Macs yet"
     target="macos-$(uname -m | sed 's/arm64/aarch64/')"
     lib="$HOME/.local/lib/kiln"
     bin="$HOME/.local/bin/kiln"
+    # A kiln says what it is in the file beside it
+    if [[ -e "$lib" || -L "$lib" ]] &&
+        [[ "$(/usr/bin/plutil -extract app raw -o - "$lib/build-info.json" 2>/dev/null)" != kiln ]]; then
+        fail "$lib is something else"
+    fi
     if [[ -e "$bin" && "$(readlink "$bin" || true)" != ../lib/kiln/kiln ]]; then
         fail "$bin is something else"
     fi
 
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/install-kiln.XXXXXXXX")
-    trap 'rm -rf "$scratch"' EXIT
+    new=""
+    trap 'rm -rf "$scratch" "$new"' EXIT
     download "$registry/apps.json" "$scratch/apps.json"
     download "$registry/apps.json.sig" "$scratch/apps.json.sig"
     # The key as ssh writes it: its type and the key, each with its length before it
@@ -65,13 +71,13 @@ install_kiln() {
     [[ "$(/usr/bin/shasum -a 256 "$scratch/kiln.tar" | cut -d ' ' -f 1)" == "$sha256" ]] ||
         fail "the download is not the one the registry lists"
 
-    new="$lib.new"
-    rm -rf "$new"
-    mkdir -p "$new" "${bin%/*}"
-    /usr/bin/tar -xf "$scratch/kiln.tar" -C "$new"
-    "$new/kiln" --build-info >/dev/null || fail "it doesn't start on this Mac"
+    mkdir -p "${lib%/*}" "${bin%/*}"
+    new=$(mktemp -d "$lib.XXXXXXXX")
+    mkdir "$new/kiln"
+    /usr/bin/tar -xf "$scratch/kiln.tar" -C "$new/kiln"
+    "$new/kiln/kiln" --build-info >/dev/null || fail "it doesn't start on this Mac"
     rm -rf "$lib"
-    mv "$new" "$lib"
+    mv "$new/kiln" "$lib"
     ln -sfn ../lib/kiln/kiln "$bin"
 
     echo "kiln $(apps_value "$index.release.build") is installed. To see what it does: kiln"
