@@ -12,13 +12,20 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   is converted back from what was sent, and there `!` right before a link comes back as an image.
 - ~~**Low** — A reply left unsent in a conversation is kept only while the app runs: quitting
   forgets it, and an open composer that wasn't closed first. (Before this branch too.) Only the
-  restart into an update saves both as drafts (`updates.rs`): ⌘Q could do the same.~~ `611f192`
+  restart into an update saves both as drafts (`updates.rs`): ⌘Q could do the same.~~ `be7f7c3`
   Every quit does now (`quitting.rs`).
 - **Low** — A force quit still loses them, and on Linux SIGTERM or a session that ends: GPUI has no
   hook for either.
 - **Low** — A message that couldn't be saved or sent isn't put back when another composer was opened
   in the meantime (`close_composer_until_stored`): its text is gone. Not while quitting, when none
   opens.
+- **Low** — A reply that fails to send just as its account is removed, before the account list has
+  loaded again, comes back among the unsent ones, and then no quit goes through. Only seen with both
+  in one step. `init` could drop replies whose account isn't in the list.
+- **Low** — Undo of a sent reply overwrites a newer one started in the same conversation meanwhile
+  (`reply_put_back`, `views/thread.rs`). Read in the code, not run.
+- **Low** — A message that is stored but can't be queued, and whose text is then cleared, stays
+  behind marked as queued and never goes out (`Outbox::queue_send`). Read in the code, not run.
 - **Low** — The composer opened with ⌘N over a list redraws all the time (about 80% of a core
   on the Linux render machine; not when it's opened at launch). Before this branch too.
 - **Low** — Dragging a docked reply's top edge up over the message above also selects that
@@ -26,11 +33,11 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 - **Low** — Composer, a draft made in Gmail on the web with files: while its files download
   (one after another, each up to the HTTP client's 120 s), closing waits with a toast and
-  there's no Cancel; ~~quitting meanwhile loses the edits~~ `611f192` (quitting waits the
+  there's no Cancel; ~~quitting meanwhile loses the edits~~ `be7f7c3` (quitting waits the
   same way). A file too large to fetch in 120 s
   on a slow link always fails, and the draft then can't be sent from Flint with it. ~~Emptying
   such a draft after a failed download saves it blank (without its files) instead of
-  deleting it.~~ `48657c3` (changed in any way it stays open until the files are here or left
+  deleting it.~~ `7602009` (changed in any way it stays open until the files are here or left
   out). From the verifier of 5d333cc, 2026-12-10.
 - **Low** — Discard in the outbox, then quitting before the messages are fetched again (or
   while offline): they stay as the discarded change left them, e.g. archived here and not in
@@ -159,7 +166,7 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   layout tables (9ca7de2ff56d83b6, 4aa2dcb5fd4da286, 4c0f334bddcbc4e4). Hidden preheader
   text (`font-size:0; max-height:0`) is left out on purpose, where `innerText` keeps it.
 - **Low** — GPUI app: ~~unsent reply text is kept per conversation only while the app runs;
-  quitting loses it (saving it as a Gmail draft would fix that).~~ `611f192` Sideways scrolling in wide
+  quitting loses it (saving it as a Gmail draft would fix that).~~ `be7f7c3` Sideways scrolling in wide
   mail is checked with an injected wheel event, since computer use can't send horizontal
   scrolls; a real trackpad hasn't exercised it. `crates/flint/src/views/thread.rs`.
 - **Low** — GPUI app: Blitz is slow in debug builds (100–300 ms per message, first one
