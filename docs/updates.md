@@ -217,6 +217,9 @@ Markify this way, for it comes back on the real data.** `crates/kiln-cli/tests` 
   or an account, and nothing in an app's launch may wait for one, or for an answer from the user (macOS
   can ask before it lets a new build read a Keychain item). An app that quits before it is up, but has
   its data open, says so as it quits: only a crash or an exit of its own is a build that doesn't work.
+- **Data that can't be opened**: on trial the app ends. Otherwise Folio and Markify go on without it and
+  look for updates as ever, but say so (`report_data_unreadable`): a copy from before this build then
+  stays in the updates folder, as `data-kept-<time>`. (Flint doesn't open without its store.)
 - **The words** of the one line after an update that failed, when this Mac can't sign, and when a
   restart didn't work. Each app shows them as it shows its other notices, once its window gets frames:
   behind a locked screen nobody would see them.

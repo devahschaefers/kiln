@@ -929,6 +929,7 @@ impl FolioApp {
                     self.doc.sidebar.panel_w = w.clamp(crate::panels::PANEL_MIN, crate::panels::PANEL_MAX);
                     self.doc.sidebar.fit_w = self.doc.sidebar.panel_w;
                 }
+                let readable = set_aside.is_none() && failed.is_none();
                 if let Some(p) = set_aside {
                     log::warn!("store: couldn't read it; set aside as {} and started afresh", p.display());
                     self.tell(
@@ -939,7 +940,7 @@ impl FolioApp {
                 } else if failed.is_some() {
                     self.tell("Folio can't keep your place or bookmarks this time.", cx);
                 }
-                self.updates.update(cx, |updates, cx| updates.report_data_open(cx));
+                self.updates.update(cx, |updates, cx| if readable { updates.report_data_open(cx) } else { updates.report_data_unreadable(cx) });
             }
             Reply::Opened { id, key, state, bookmarks, has_thumb } => {
                 let Some(tab) = self.tab_where(|d| d.viewer.is_some() && d.open_id == id) else { return };

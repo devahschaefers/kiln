@@ -137,6 +137,19 @@ impl AppUpdates {
         self.come_up_if_all_is_there(cx);
     }
 
+    /// Tell it that the app goes on without the data it had, which it couldn't
+    /// open. It is up all the same, and a copy of that data is kept. Not on
+    /// trial, when it is to end instead.
+    pub fn report_data_unreadable(&mut self, cx: &mut Context<Self>) {
+        if self.on_trial {
+            return;
+        }
+        if let Some(updater) = &self.updater {
+            updater.report_data_unreadable();
+        }
+        self.report_data_open(cx);
+    }
+
     /// Take note when the first frame of `window`, which was just opened, is there
     pub fn watch_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();

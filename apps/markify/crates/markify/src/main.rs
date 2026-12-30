@@ -63,7 +63,7 @@ fn main() {
     };
     init_logging();
     if updater.as_ref().is_some_and(Updater::is_on_trial) {
-        updates::end_unless_the_library_opens();
+        updates::end_unless_library_opens();
     }
 
     let start = session::start();
@@ -98,7 +98,7 @@ fn main() {
             .kind(dev::DEV.window_kind())
             .open(cx, |window, cx| {
                 let (start, updater) = for_the_window.take().expect("one window");
-                let updates = updates::start(updater, window, cx);
+                let updates = updates::start(updater, start.mirror.as_ref(), window, cx);
                 cx.new(|cx| account::Shell::new(start, updates, window, cx))
             });
     });

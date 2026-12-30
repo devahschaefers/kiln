@@ -12,12 +12,13 @@
 //!   and the caches: nothing a build changes the shape of, or fetched again.
 
 use crate::app::MarkifyApp;
+use crate::mirror::Mirror;
 use gpui_kit::*;
 use hearth::theme::*;
 use hearth::zoom::px;
 use kiln_app_updates::{AppUpdates, UpdateNotice, Updater};
 use markify_core::session::support_dir;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// In Markify's data folder: see the top of this file
 pub const DATA_PATHS: &[&str] = &["library.sqlite3", "recent-searches.json", "open-folders.json", "liked-songs-alias", "volume"];
@@ -27,25 +28,38 @@ pub fn data_paths() -> Vec<PathBuf> {
 }
 
 /// For a build just installed: if it can't open the library, it ends here and
-/// leaves that as it is, and the build before it comes back. (At any other
-/// time Markify does without it, and reads Spotify directly.)
-pub fn end_unless_the_library_opens() {
-    let library = crate::mirror::library_path();
-    if !library.exists() {
-        return;
-    }
-    if let Err(err) = markify_library::Library::open(&library) {
-        log::error!("this build can't open the library: {err}");
+/// leaves that as it is, and the build before it comes back.
+pub fn end_unless_library_opens() {
+    if !library_opens(&crate::mirror::library_path()) {
         std::process::exit(1);
     }
 }
 
-/// Markify's updates, for as long as `window` is there. The library is open by
-/// now.
-pub fn start(updater: Option<Updater>, window: &mut Window, cx: &mut App) -> Entity<AppUpdates> {
+/// Whether this build can open the library, or there is none yet
+fn library_opens(library: &Path) -> bool {
+    if !library.exists() {
+        return true;
+    }
+    let opened = markify_library::Library::open(library);
+    if let Err(err) = &opened {
+        log::error!("this build can't open the library: {err}");
+    }
+    opened.is_ok()
+}
+
+/// Markify's updates, for as long as `window` is there. If the library
+/// couldn't be opened (no `mirror`), Markify does without it and reads Spotify
+/// directly.
+pub fn start(updater: Option<Updater>, mirror: Option<&Mirror>, window: &mut Window, cx: &mut App) -> Entity<AppUpdates> {
+    // (There is none either while nobody is signed in: then it is tried here)
+    let library_opens = updater.is_none() || mirror.is_some() || library_opens(&crate::mirror::library_path());
     let updates = AppUpdates::new(updater, cx);
     updates.update(cx, |updates, cx| {
-        updates.report_data_open(cx);
+        if library_opens {
+            updates.report_data_open(cx);
+        } else {
+            updates.report_data_unreadable(cx);
+        }
         updates.watch_window(window, cx);
     });
     updates
@@ -104,5 +118,23 @@ impl MarkifyApp {
             Ok(()) => cx.quit(),
             Err(notice) => self.tell_of_update(notice, cx),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::library_opens;
+
+    #[test]
+    fn a_library_opens_when_it_is_one_or_not_there_yet() {
+        let folder = std::env::temp_dir().join(format!("markify-updates-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let library = folder.join("library.sqlite3");
+        assert!(library_opens(&library) && !library.exists());
+        drop(markify_library::Library::open(&library).unwrap());
+        assert!(library_opens(&library));
+        std::fs::write(&library, "Z".repeat(8192)).unwrap();
+        assert!(!library_opens(&library));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -136,13 +136,28 @@ impl DataCopy {
 
     /// `<name>-<time>`, beside the copy
     fn unused_folder(&self, name: &str) -> PathBuf {
-        let folder = |time: u64| self.folder.with_file_name(format!("{name}-{time}"));
-        (kiln_core::time::now_secs()..).map(folder).find(|folder| !is_there(folder)).expect("time goes on")
+        unused_folder_beside(&self.folder, name)
     }
 
     pub fn discard(self) {
         let _ = remove_all(&self.folder);
     }
+}
+
+/// Give the copy in `folder` a name that nothing cleans up, as somebody may
+/// need it: the folder it is in then. `None`: there is no copy.
+pub(crate) fn keep_copy(folder: &Path) -> io::Result<Option<PathBuf>> {
+    let kept = unused_folder_beside(folder, "data-kept");
+    match fs::rename(folder, &kept) {
+        Ok(()) => Ok(Some(kept)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn unused_folder_beside(copy: &Path, name: &str) -> PathBuf {
+    let folder = |time: u64| copy.with_file_name(format!("{name}-{time}"));
+    (kiln_core::time::now_secs()..).map(folder).find(|folder| !is_there(folder)).expect("time goes on")
 }
 
 fn is_there(path: &Path) -> bool {

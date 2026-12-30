@@ -1,6 +1,7 @@
 //! The part of the updater that runs in the app: finding, downloading and
 //! checking a newer release, and handing over to the helper.
 
+use crate::data_copy;
 use crate::disk::remove_all;
 use crate::helper::{self, Move, StartedBy};
 #[cfg(target_os = "macos")]
@@ -263,6 +264,24 @@ impl Updater {
                 // The helper will put the old build and its data back, so both have to stay
                 Err(err) => updates.log(&format!("cannot say that build {build} is up: {err}")),
             }
+        }
+    }
+
+    /// Say that the app goes on without the data it had, which it couldn't open.
+    /// A copy from before this build is then kept for good, where
+    /// [`report_up`](Self::report_up) would delete it. (On trial the app is to
+    /// end instead, and the copy is put back.)
+    pub fn report_data_unreadable(&self) {
+        let Shared { updates, helper_waits, .. } = &*self.0;
+        if helper_waits.load(Ordering::SeqCst) {
+            return;
+        }
+        match data_copy::keep_copy(&updates.data_copy()) {
+            Ok(None) => {}
+            Ok(Some(kept)) => {
+                updates.log(&format!("the data could not be opened; a copy from before this build is in {}", kept.display()))
+            }
+            Err(err) => updates.log(&format!("the data could not be opened, nor its copy kept: {err}")),
         }
     }
 
@@ -627,6 +646,48 @@ mod tests {
     use super::*;
     use kiln_registry::testing::TestRegistry;
     use kiln_registry::PackedBuild;
+
+    #[test]
+    fn a_copy_of_data_that_could_not_be_opened_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = |folder: &str| InstalledApp {
+            id: "notes".into(),
+            build: 2,
+            data_version: 1,
+            folder: dir.path().join(folder),
+            data_paths: vec![],
+            registry: Registry::new("/nowhere", ""),
+            time_limits: TimeLimits::default(),
+        };
+        // As `kiln` leaves it, which moved the app while it was closed
+        let with_copy = |folder: &str, on_trial: bool| {
+            let updater = Updater::new(app(folder), Ok("notes".into()), on_trial);
+            fs::create_dir_all(updater.0.updates.data_copy()).unwrap();
+            fs::write(updater.0.updates.data_copy().join("0"), "a note").unwrap();
+            updater
+        };
+        let kept = |updater: &Updater| {
+            let entries = fs::read_dir(&updater.0.updates.0).unwrap().map(|entry| entry.unwrap());
+            let mut kept = entries.filter(|entry| entry.file_name().to_string_lossy().starts_with("data-kept-"));
+            kept.next().map(|folder| fs::read_to_string(folder.path().join("0")).unwrap())
+        };
+
+        let updater = with_copy("unreadable", false);
+        updater.report_data_unreadable();
+        updater.report_up();
+        // The next time it is opened, on data begun anew
+        Updater::new(app("unreadable"), Ok("notes".into()), false).report_up();
+        assert_eq!(kept(&updater), Some("a note".into()));
+
+        let updater = with_copy("readable", false);
+        updater.report_up();
+        assert!(!updater.0.updates.data_copy().exists() && kept(&updater).is_none());
+
+        // The helper puts it back
+        let updater = with_copy("on-trial", true);
+        updater.report_data_unreadable();
+        assert!(updater.0.updates.data_copy().exists() && updater.is_on_trial());
+    }
 
     /// As the registry lists them from before. On a Mac the good one is then
     /// also signed, which takes a real program (see `signing_tests`).
