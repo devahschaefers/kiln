@@ -1272,7 +1272,7 @@ impl FlintApp {
             move |engine| engine.queue_send(input, send_after),
             |this, result, cx| {
                 if let Err(err) = result {
-                    this.stay_open("Couldn't send the reply", &err, cx);
+                    this.report_unsaved("Couldn't send the reply", &err, cx);
                     give_back(this, cx);
                 }
             },

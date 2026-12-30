@@ -101,7 +101,7 @@ impl FlintApp {
                 for (thread, reply) in &saved {
                     this.reply_was_saved(thread, reply, window, cx);
                 }
-                // None: something couldn't be saved, and `stay_open` said so
+                // None: something couldn't be saved, and `report_unsaved` said so
                 let Some(afterwards) = this.quitting.take() else { return };
                 if let Err(err) = all_saved {
                     log::error!("saving the replies before quitting failed: {err:#}");
@@ -140,8 +140,9 @@ impl FlintApp {
         Rc::strong_count(&self.writes_under_way) > 1
     }
 
-    /// Something couldn't be saved or sent (`problem`): say so, and don't quit
-    pub fn stay_open(&mut self, problem: &str, err: &anyhow::Error, cx: &mut Context<Self>) {
+    /// Something couldn't be saved or sent (`problem`): say so. If Flint was
+    /// quitting, it stays open.
+    pub fn report_unsaved(&mut self, problem: &str, err: &anyhow::Error, cx: &mut Context<Self>) {
         log::error!("{problem}: {err:#}");
         let text = if self.quitting.take().is_some() { format!("{problem}, so Flint stays open") } else { err.to_string() };
         self.show_toast(text, None, cx);

@@ -374,7 +374,7 @@ impl FlintApp {
         self.close_composer_ui(window, cx);
         self.write(cx, store, move |this, result, cx| {
             if let Err(err) = result {
-                this.stay_open(problem, &err, cx);
+                this.report_unsaved(problem, &err, cx);
                 let Some(closed) = closed.filter(|_| this.composer.is_none()) else { return };
                 let body = closed.body.clone();
                 this.composer = Some(closed);
