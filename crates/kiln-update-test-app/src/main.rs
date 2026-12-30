@@ -81,6 +81,8 @@ fn main() {
         }
         Fault::None | Fault::MigrationFails | Fault::FromBeforeTheUpdater | Fault::RefusesToQuit => {}
     }
+    // Before it says that it is up: from then on the tests tell it what to do
+    let mut done = std::fs::read_to_string(folders.commands()).unwrap_or_default().lines().count();
     if let Some(updater) = &updater {
         updater.is_up();
     }
@@ -94,7 +96,6 @@ fn main() {
         tell(Event::Quit { build: build.build, data: data_bytes(&folders.data()) });
     };
 
-    let mut done = std::fs::read_to_string(folders.commands()).unwrap_or_default().lines().count();
     loop {
         std::thread::sleep(Duration::from_millis(10));
         #[cfg(target_os = "macos")]
