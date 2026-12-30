@@ -58,7 +58,7 @@ INSTALLED=$SANDBOX/.local/lib/$APP
 UPDATES=$SANDBOX/.local/lib/.$APP-updates
 DATA=$SANDBOX/.config/$APP
 mkdir -p "$SANDBOX/.local/lib" "$DATA"
-cp -r "$WORK/folder-1" "$INSTALLED"
+cp -R "$WORK/folder-1" "$INSTALLED"
 ENVIRONMENT=(HOME="$SANDBOX" XDG_CONFIG_HOME="$SANDBOX/.config" XDG_DATA_HOME="$SANDBOX/.local/share" XDG_CACHE_HOME="$SANDBOX/.cache"
     XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY= DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent GPUI_X11_SCALE_FACTOR=1
     VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json RUST_LOG=info)
@@ -79,7 +79,7 @@ DATA_VERSION=$("$INSTALLED/$APP" --build-info | python3 -I -c 'import json,sys; 
 
 # Build 3 is the app itself, once a script has spoiled the data as a bad migration might. The
 # sign-in it renews is to stay renewed.
-cp -r "$WORK/folder-2" "$WORK/folder-3"
+cp -R "$WORK/folder-2" "$WORK/folder-3"
 mv "$WORK/folder-3/$APP" "$WORK/folder-3/$APP-itself"
 cat >"$WORK/folder-3/$APP" <<SCRIPT
 #!/bin/sh
@@ -119,8 +119,8 @@ find_window() {
 picture() { sleep 0.7; import -silent -window "$WINDOW" "$PICTURES/$APP-$1.png"; }
 click() { xdotool mousemove --window "$WINDOW" "$1" "$2"; sleep 0.2; xdotool click 1; sleep 0.3; }
 click_pill() {
-    local WIDTH HEIGHT
-    eval "$(xdotool getwindowgeometry --shell "$WINDOW" | grep -E '^(WIDTH|HEIGHT)=')"
+    local WIDTH
+    eval "$(xdotool getwindowgeometry --shell "$WINDOW" | grep '^WIDTH=')"
     click $((WIDTH - 16 - 45)) 24
 }
 keys() { xdotool key --clearmodifiers "$@"; sleep 0.3; }
@@ -204,7 +204,7 @@ if [[ $APP == markify ]]; then
     check "the volume too" cmp "$WORK/volume" "$DATA/volume"
     check "but the sign-in as it is now" grep -qx renewed "$DATA/credentials.json"
 fi
-check "nothing is left beside the data" test -z "$(ls -A "$DATA" | grep -iE 'unreadable|corrupt|broken' || true)"
+check "nothing is left beside the data" test -z "$(find "$DATA" -maxdepth 1 | grep -iE '/[^/]*(unreadable|corrupt|broken)[^/]*$' || true)"
 sleep 21
 check "that build isn't offered again" bash -c '! python3 -I -c "import json,sys; sys.exit(not json.load(open(sys.argv[1]))[\"ready\"])" "$1"' - "$UPDATES/record.json"
 picture later

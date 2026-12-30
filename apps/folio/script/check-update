@@ -13,6 +13,7 @@
 #
 #   script/check-update
 source "$(dirname "$0")/common.sh"
+# shellcheck source=../../../tools/test-registry.sh
 source "$APP_DIR/../../tools/test-registry.sh"
 SECONDS=0
 # (By its real path, as the updater and pgrep have it)
@@ -41,7 +42,7 @@ DATA_VERSION=$("$WORK/build-1" --build-info | json_field data_version)
 "$APP_DIR/script/install-linux" --bin "$WORK/build-2" --app-folder "$WORK/folder-2" >>"$WORK/install.log" 2>&1
 test_registry_release "$WORK/folder-2"
 # Build 3 is Folio itself, once a script has spoiled the store as a bad migration might
-cp -r "$WORK/folder-2" "$WORK/folder-3"
+cp -R "$WORK/folder-2" "$WORK/folder-3"
 mv "$WORK/folder-3/folio" "$WORK/folder-3/folio-itself"
 cat >"$WORK/folder-3/folio" <<SH
 #!/bin/sh

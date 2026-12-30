@@ -82,7 +82,7 @@ KILN_BUILD_NUMBER="$build" cargo build -p markify --profile "$profile"
 
 target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
 # Never let an empty path turn the rm -rf below into one on /Markify.app
-: "${target_dir:?couldn't find cargo's target directory}"
+: "${target_dir:?no target directory from cargo}"
 app="$target_dir/$profile/Markify.app"
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
 

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # A registry of a check's own, in a folder and with a key of its own (sourced, not run). What it
 # has is published as a real release is (docs/updates.md), from a throwaway git repository whose
 # Nth commit is build N.
