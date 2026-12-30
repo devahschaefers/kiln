@@ -321,8 +321,9 @@ impl Updater {
         let mut record = updates.read_record();
         record.ready = record.ready.filter(|_| updates.standby().exists());
         if !app.folder.exists() {
-            // Of one that was deleted by hand: what went wrong with it is no reason not to install it
-            record = Record { ready: record.ready, ..Record::default() };
+            // Of one that was deleted by hand: what went wrong with it is no reason not to install
+            // it, and after a move that was cut short what stands ready is the build before it
+            record = Record::default();
         }
         lock(&self.0.progress).record = record;
         let (ready, cannot_sign, failed) = {

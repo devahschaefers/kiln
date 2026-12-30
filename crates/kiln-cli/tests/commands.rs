@@ -548,6 +548,27 @@ fn two_upgrades_at_once() {
     assert_eq!(mac.starting(), 3);
 }
 
+/// The power goes when the new build is in place but not up, and the app is then deleted by hand:
+/// what stands ready is the old build by now
+#[test]
+fn an_app_deleted_after_an_upgrade_that_was_cut_short() {
+    let mut mac = Mac::with_apps(build(1, 1, Fault::None), build(2, 2, Fault::HangsAtStart));
+    mac.time_limit = 30;
+    mac.open();
+    let mut kiln = mac.command(Path::new(env!("CARGO_BIN_EXE_kiln")));
+    let mut kiln = kiln.arg("upgrade").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    while !matches!(mac.next_event(), Event::Starting { build: 2, .. }) {}
+    for folder in [mac.updates().join("helper"), mac.folders.installed()] {
+        Command::new("pkill").args(["-KILL", "-f"]).arg(folder).status().unwrap();
+    }
+    kiln.wait().unwrap();
+    mac.is_closed();
+    fs::remove_dir_all(mac.folders.installed()).unwrap();
+    let answer = mac.kiln(&["install", "notes"]);
+    assert!(answer.said.contains("Notes 2 is in") && answer.status == 0, "{answer:?}");
+    assert_eq!(mac.installed_build(), 2);
+}
+
 /// The installed app has a signature this Mac can't give: a program of Apple's
 /// is in it. (Never one of whoever runs the tests.)
 #[test]
