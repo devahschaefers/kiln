@@ -4,6 +4,7 @@
 //! Whoever installs one learns from it which data is the app's to put back.
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 /// Asks a program for its [`BuildInfo`], as JSON
 pub const ARGUMENT: &str = "--build-info";
@@ -12,6 +13,11 @@ pub const ARGUMENT: &str = "--build-info";
 /// in a Mac app's `Contents/Resources`, else beside the program. A build from
 /// before `--build-info` would just open if it were asked.
 pub const FILE_NAME: &str = "build-info.json";
+
+/// Where that file is in a Mac app. Every build with an updater has it.
+pub fn file_in_bundle(bundle: &Path) -> PathBuf {
+    bundle.join("Contents/Resources").join(FILE_NAME)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuildInfo {

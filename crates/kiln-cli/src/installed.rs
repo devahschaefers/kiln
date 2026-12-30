@@ -88,8 +88,7 @@ impl Installed {
         if ![format!("dev.kiln.{name}"), format!("dev.{id}.{name}")].contains(&info.identifier) {
             return None;
         }
-        let build_info: Option<BuildInfoFile> =
-            read_json(&bundle.join("Contents/Resources").join(build_info::FILE_NAME));
+        let build_info: Option<BuildInfoFile> = read_json(&build_info::file_in_bundle(bundle));
         Some(Installed {
             name: name.into(),
             folder: bundle.into(),

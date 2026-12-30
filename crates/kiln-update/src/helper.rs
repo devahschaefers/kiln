@@ -44,10 +44,14 @@ pub(crate) struct Move {
 }
 
 impl Move {
-    /// Is it an app to macOS, or a folder with a program?
     fn is_bundle(&self) -> bool {
-        self.installed.extension().is_some_and(|extension| extension == "app")
+        is_bundle(&self.installed)
     }
+}
+
+/// Is it an app to macOS, or a folder with a program?
+pub(crate) fn is_bundle(folder: &Path) -> bool {
+    folder.extension().is_some_and(|extension| extension == "app")
 }
 
 /// Who started the helper

@@ -177,6 +177,8 @@ certificate keeps signing builds with that one, until a Developer ID build is in
   without coming to the front, and puts it back if it doesn't come up. The helper is a copy of `kiln`,
   and finishes also when the terminal is closed. macOS opens the app, not `kiln`, so nothing of the
   terminal's environment or permissions gets to it.
+- **A build from before the updater** (its bundle has no `build-info.json`) is never installed, and
+  nothing is touched: it could not say that it is up, and would be undone after 10 minutes of use.
 - **An app that is closed** stays closed, so nobody knows yet whether the new build comes up. The build
   before stays in `.<its name>-updates/previous`, and if the data version differs a copy of the data in
   `data-copy`, until the new build has come up. There is no command to go back to them.

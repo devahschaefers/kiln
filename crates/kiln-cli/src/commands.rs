@@ -270,6 +270,9 @@ fn in_words(err: CheckError) -> String {
     match err {
         // By its own updater or by another kiln
         CheckError::Busy => "it is being updated already. Try again in a moment.".into(),
+        CheckError::HasNoUpdater(build) => {
+            format!("{build} is from before Kiln's updater, so kiln can't install it.")
+        }
         err => with_hint(err.to_string()),
     }
 }

@@ -7,6 +7,7 @@ use crate::helper::{self, Move, StartedBy};
 use crate::signing::{self, SigningError, SigningTools};
 use crate::updates_folder::{FailedUpdate, Record, UpdatesFolder};
 use crate::{InstalledApp, TimeLimits};
+use kiln_core::build_info;
 use kiln_core::single::{InstanceLock, LockError};
 use kiln_registry::{
     packed_folder, this_target, InstalledBuild, PackedFile, Registry, RegistryClient, RegistryError, Release,
@@ -52,6 +53,9 @@ pub enum CheckError {
     Busy,
     /// The download isn't the release, or not one for this app
     BadDownload(String),
+    /// The release is this build, from before there was an updater. It could
+    /// never say that it is up, and would be undone after a while of use.
+    HasNoUpdater(u64),
     /// No room, or a folder that can't be written
     Io(io::Error),
 }
@@ -63,6 +67,7 @@ impl fmt::Display for CheckError {
             CheckError::Registry(err) => fmt::Display::fmt(err, f),
             CheckError::Busy => f.write_str("an update is being made ready already"),
             CheckError::BadDownload(reason) => write!(f, "bad download: {reason}"),
+            CheckError::HasNoUpdater(build) => write!(f, "build {build} is from before Kiln's updater"),
             CheckError::Io(err) => fmt::Display::fmt(err, f),
         }
     }
@@ -122,6 +127,14 @@ impl PreparingLock {
             Err(LockError::Create { err, .. } | LockError::Lock(err)) => Err(err.into()),
         }
     }
+}
+
+/// Is the app installed in `folder` being moved to another build right now, by
+/// whichever program? Until that is over, the new build may be undone.
+pub fn is_moving(folder: &Path) -> bool {
+    // Where a link leads: what the updater keeps is beside the folder itself
+    let folder = folder.canonicalize().unwrap_or(folder.to_path_buf());
+    UpdatesFolder::beside(&folder).helper_is_at_work()
 }
 
 /// An app's updates. Cheap to clone; clones are the same updater.
@@ -390,7 +403,7 @@ impl Updater {
         helper::run_from_other_program(&to_do).unwrap_or_else(|err| Err(err.to_string()))
     }
 
-    /// Is the app being moved to another build right now, by whichever program?
+    /// [`is_moving`], for this app
     pub fn is_moving(&self) -> bool {
         self.0.updates.helper_is_at_work()
     }
@@ -483,6 +496,9 @@ impl Updater {
         let program = program.as_deref().unwrap_or("".as_ref());
         if !new.join(program).is_file() {
             return Err(CheckError::BadDownload(format!("it has no {}", program.display())));
+        }
+        if helper::is_bundle(&new) && !build_info::file_in_bundle(&new).is_file() {
+            return Err(CheckError::HasNoUpdater(release.build));
         }
         #[cfg(target_os = "macos")]
         {
@@ -606,11 +622,67 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use kiln_registry::testing::TestRegistry;
+    use kiln_registry::PackedBuild;
+
+    /// As the registry lists them from before. On a Mac the good one is then
+    /// also signed, which takes a real program (see `signing_tests`).
+    #[test]
+    fn a_mac_app_without_an_updater_is_not_made_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = TestRegistry::new(dir.path().join("registry"));
+        let publish = |build: u64, has_updater: bool| {
+            let app = dir.path().join(format!("built/{build}/Notes.app"));
+            fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+            fs::write(app.join("Contents/MacOS/notes"), "a program").unwrap();
+            if has_updater {
+                fs::write(build_info::file_in_bundle(&app), "{}").unwrap();
+            }
+            let packed = PackedBuild {
+                app: "notes".into(),
+                build,
+                version: format!("0.{build}"),
+                data_version: 1,
+                oldest_data_version: 1,
+                target: this_target(),
+                compression: Default::default(),
+            };
+            registry.publish("Notes", &packed, &[], &app);
+        };
+        let updater = Updater::for_other_app(OtherApp {
+            id: "notes".into(),
+            build: None,
+            data_version: None,
+            folder: dir.path().join("Applications/Notes.app"),
+            program: "Contents/MacOS/notes".into(),
+            data_paths: vec![],
+            registry: registry.registry(),
+            time_limits: TimeLimits::default(),
+        });
+
+        publish(2, false);
+        assert!(matches!(updater.check(), Err(CheckError::HasNoUpdater(2))));
+        assert_eq!(updater.state(), UpdateState::Nothing);
+        let updates = &updater.0.updates;
+        assert!(!updates.standby().exists() && !updates.incoming().exists() && !updates.download().exists());
+        assert!(updater.move_other_app(false).is_err());
+        assert!(!dir.path().join("Applications/Notes.app").exists());
+
+        if cfg!(not(target_os = "macos")) {
+            publish(3, true);
+            assert!(matches!(updater.check(), Ok(UpdateState::Ready(release)) if release.build == 3));
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod signing_tests {
+    use super::*;
     use crate::signing::tests::{identity, script, sign, write_app};
-    use crate::TimeLimits;
     use kiln_registry::testing::TestRegistry;
     use kiln_registry::PackedBuild;
 
@@ -630,6 +702,7 @@ mod tests {
         let registry = TestRegistry::new(dir.path().join("registry"));
         let publish = |build: u64| {
             let app = write_app(&folder(&build.to_string()), "new");
+            fs::write(build_info::file_in_bundle(&app), "{}").unwrap();
             let packed = PackedBuild {
                 app: "app".into(),
                 build,

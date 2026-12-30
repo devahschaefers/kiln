@@ -466,24 +466,32 @@ fn a_command_that_is_ended_leaves_an_app_that_works() {
 
 /// As the builds people have now. Asked for its build info one would open, on
 /// the real data; and which data it has nobody knows, so that is copied.
+/// None is ever installed: it could not say that it is up.
 #[test]
 fn builds_from_before_the_updater() {
-    let mac = Mac::with_apps(build(1, 1, Fault::FromBeforeTheUpdater), build(2, 1, Fault::FromBeforeTheUpdater));
+    let mut mac = Mac::with_apps(build(1, 1, Fault::FromBeforeTheUpdater), build(2, 1, Fault::FromBeforeTheUpdater));
     assert_eq!(mac.kiln(&["list"]), said("Notes  1 → 2\n"));
-    assert_eq!(mac.kiln(&["upgrade"]).status, 0);
-    mac.nothing_more_happened();
-    assert!(mac.updates().join("data-copy").exists());
-
-    // Unless it is open: a new build that never says it is up is undone, however long it has run
-    let mut mac = Mac::with_apps(build(1, 1, Fault::FromBeforeTheUpdater), build(2, 2, Fault::FromBeforeTheUpdater));
-    mac.time_limit = 12;
     mac.open();
     let answer = mac.kiln(&["upgrade"]);
-    assert!(answer.complained.contains("it was not up after 12 seconds; the data as it left it is in"), "{answer:?}");
-    mac.quits_when_asked();
-    assert_eq!((mac.starting(), mac.is_up()), (2, (2, NEW_NOTES.into())));
-    assert_eq!((mac.starting(), mac.is_up()), (1, (1, OLD_NOTES.into())));
-    assert_eq!(mac.installed_build(), 1);
+    let reason = "2 is from before Kiln's updater, so kiln can't install it.\n";
+    assert_eq!((answer.complained, answer.status), (format!("Notes stays on 1: {reason}"), 1));
+    // It wasn't even asked to quit
+    mac.nothing_more_happened();
+    assert_eq!((mac.installed_build(), running_from(&mac.folders.installed()).len()), (1, 1));
+    mac.quit();
+    mac.is_closed();
+
+    mac.publish(&build(3, 1, Fault::None));
+    assert_eq!(mac.kiln(&["upgrade"]).status, 0);
+    mac.nothing_more_happened();
+    assert_eq!(mac.installed_build(), 3);
+    assert!(mac.updates().join("data-copy").exists());
+
+    let mac = Mac::new();
+    mac.publish(&build(2, 1, Fault::FromBeforeTheUpdater));
+    let answer = mac.kiln(&["install", "notes"]);
+    assert_eq!((answer.complained, answer.status), (format!("Notes was not installed: {reason}"), 1));
+    assert!(!mac.folders.installed().exists());
 }
 
 /// Its new build is started without a word to the user, so nobody else would notice
