@@ -20,7 +20,7 @@ use crate::quitting::AfterQuitting;
 use crate::theme::*;
 use crate::zoom::px;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{div, AnyElement, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, Window};
+use gpui_kit::{div, AnyElement, App, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, Window};
 use kiln_app_updates::{AppUpdates, UpdateNotice, Updater};
 use kiln_ui::{Button, ButtonVariant};
 use std::path::{Path, PathBuf};
@@ -33,17 +33,22 @@ pub fn data_paths(store: &Path) -> Vec<PathBuf> {
     vec![store.to_path_buf(), flint_core::outgoing::default_dir()]
 }
 
+/// Flint's updates, for as long as `window` is there. The store is open by now.
+pub fn start(updater: Option<Updater>, window: &mut Window, cx: &mut App) -> Entity<AppUpdates> {
+    let updates = AppUpdates::new(updater, cx);
+    updates.update(cx, |updates, cx| {
+        updates.report_data_open(cx);
+        updates.watch_window(window, cx);
+    });
+    updates
+}
+
 impl FlintApp {
-    /// Follow what the updater finds. The store is open by now.
-    pub fn follow_updates(updater: Option<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Entity<AppUpdates> {
-        let updates = AppUpdates::new(updater, cx);
-        updates.update(cx, |updates, cx| {
-            updates.data_is_open(cx);
-            updates.watch_window(window, cx);
-        });
+    /// Show what they find, from now on
+    pub fn follow_updates(updates: &Entity<AppUpdates>, cx: &mut Context<Self>) {
         // (main.rs left it to here)
         let mut background_work_waits = updates.read(cx).is_on_trial();
-        cx.observe(&updates, move |this, updates, cx| {
+        cx.observe(updates, move |this, updates, cx| {
             if background_work_waits && !updates.read(cx).is_on_trial() {
                 background_work_waits = false;
                 crate::start_background_work(&this.engine);
@@ -54,7 +59,6 @@ impl FlintApp {
             cx.notify();
         })
         .detach();
-        updates
     }
 
     pub fn tell_of_update(&mut self, notice: UpdateNotice, cx: &mut Context<Self>) {

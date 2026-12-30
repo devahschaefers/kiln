@@ -84,7 +84,7 @@ fn main() {
     // Before it says that it is up: from then on the tests tell it what to do
     let mut done = std::fs::read_to_string(folders.commands()).unwrap_or_default().lines().count();
     if let Some(updater) = &updater {
-        updater.is_up();
+        updater.report_up();
         assert_eq!(updater.is_on_trial(), matches!(build.fault, Fault::CannotSayItIsUp));
     }
     tell(Event::Up {
@@ -121,7 +121,7 @@ fn main() {
                         result: result.map_or_else(|err| err.to_string(), |()| "waiting".into()),
                     });
                 }
-                "failure was shown" => updater.failure_was_shown(),
+                "failure was shown" => updater.report_failure_shown(),
                 other => panic!("no command {other:?}"),
             }
         }

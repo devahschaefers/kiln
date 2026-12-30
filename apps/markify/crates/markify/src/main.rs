@@ -98,7 +98,7 @@ fn main() {
             .kind(dev::DEV.window_kind())
             .open(cx, |window, cx| {
                 let (start, updater) = for_the_window.take().expect("one window");
-                let updates = updates::follow(updater, window, cx);
+                let updates = updates::start(updater, window, cx);
                 cx.new(|cx| account::Shell::new(start, updates, window, cx))
             });
     });

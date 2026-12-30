@@ -18,7 +18,7 @@ pub enum Then {
     Close(u64),
     /// Folio quits (closing the window does too), every tab's edits asked about
     Quit,
-    /// The same, and it's opened again as the newer build that is ready (`update.rs`)
+    /// The same, and it's opened again as the newer build that is ready (`updates.rs`)
     RestartIntoUpdate,
 }
 

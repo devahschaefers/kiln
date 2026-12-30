@@ -40,18 +40,19 @@ pub fn end_unless_the_library_opens() {
     }
 }
 
-/// Follow what the updater finds, for as long as the window is there. The
-/// library is open by now.
-pub fn follow(updater: Option<Updater>, window: &mut Window, cx: &mut App) -> Entity<AppUpdates> {
+/// Markify's updates, for as long as `window` is there. The library is open by
+/// now.
+pub fn start(updater: Option<Updater>, window: &mut Window, cx: &mut App) -> Entity<AppUpdates> {
     let updates = AppUpdates::new(updater, cx);
     updates.update(cx, |updates, cx| {
-        updates.data_is_open(cx);
+        updates.report_data_open(cx);
         updates.watch_window(window, cx);
     });
     updates
 }
 
 impl MarkifyApp {
+    /// Show what they find, from now on
     pub fn follow_updates(updates: &Entity<AppUpdates>, cx: &mut Context<Self>) {
         cx.observe(updates, |this, updates, cx| {
             if let Some(notice) = updates.update(cx, |updates, _| updates.take_notice()) {

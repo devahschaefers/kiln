@@ -4,7 +4,7 @@
 //!
 //! 1. [`launch`] first thing in `main`, before the log, the lock and the data.
 //! 2. An [`AppUpdates`] entity with the updater that gives (or none). The app
-//!    tells it [`data_is_open`](AppUpdates::data_is_open) and
+//!    [reports that its data is open](AppUpdates::report_data_open) and
 //!    [`watch_window`](AppUpdates::watch_window)s with it: with both, the app is
 //!    up, and starts looking for newer builds.
 //! 3. The app observes it, and shows "Update ready" while
@@ -46,16 +46,16 @@ const UNSEEN_WINDOW: Duration = Duration::from_secs(1);
 /// how an app looks then
 const PRETEND_UPDATE: &str = "KILN_PRETEND_UPDATE";
 
-/// The app's word that it is up, which it gives once
-struct Word {
+/// Reports to the updater, once, that the app is up
+struct UpReporter {
     updater: Updater,
-    given: Once,
+    reported: Once,
 }
 
-impl Word {
-    /// Returns when it is given, also if another thread is just doing that
-    fn give(&self) {
-        self.given.call_once(|| self.updater.is_up());
+impl UpReporter {
+    /// Returns when it is reported, also if another thread is just doing that
+    fn report(&self) {
+        self.reported.call_once(|| self.updater.report_up());
     }
 }
 
@@ -63,11 +63,11 @@ impl Word {
 pub struct AppUpdates {
     /// `None` in a build that isn't updated
     updater: Option<Updater>,
-    word: Option<Arc<Word>>,
-    data_is_open: Rc<Cell<bool>>,
-    window_is_drawn: bool,
+    up_reporter: Option<Arc<UpReporter>>,
+    data_open: Rc<Cell<bool>>,
+    window_drawn: bool,
     /// The window gets frames, so somebody can see what it shows
-    window_is_seen: bool,
+    window_visible: bool,
     /// Data open and window drawn, and the updater is being told
     came_up: bool,
     on_trial: bool,
@@ -96,16 +96,16 @@ impl AppUpdates {
                     }
                 }
             });
-            let word = updater.clone().map(|updater| Arc::new(Word { updater, given: Once::new() }));
-            let data_is_open = Rc::new(Cell::new(false));
-            if let Some(word) = word.clone() {
-                // An app that quits as it should works. Without its word it would look like
+            let up_reporter = updater.clone().map(|updater| Arc::new(UpReporter { updater, reported: Once::new() }));
+            let data_open = Rc::new(Cell::new(false));
+            if let Some(up_reporter) = up_reporter.clone() {
+                // An app that quits as it should works. Without a report it would look like
                 // one that crashed, however soon after it opened the user quits it. (Not
                 // through this entity, which goes with the window.)
-                let data_is_open = data_is_open.clone();
+                let data_open = data_open.clone();
                 App::on_app_quit(cx, move |_| {
-                    if data_is_open.get() {
-                        word.give();
+                    if data_open.get() {
+                        up_reporter.report();
                     }
                     async {}
                 })
@@ -114,10 +114,10 @@ impl AppUpdates {
             let mut updates = AppUpdates {
                 on_trial: updater.as_ref().is_some_and(Updater::is_on_trial),
                 updater,
-                word,
-                data_is_open,
-                window_is_drawn: false,
-                window_is_seen: false,
+                up_reporter,
+                data_open,
+                window_drawn: false,
+                window_visible: false,
                 came_up: false,
                 ready: false,
                 notice: None,
@@ -131,10 +131,10 @@ impl AppUpdates {
         })
     }
 
-    /// The app can read and write its data
-    pub fn data_is_open(&mut self, cx: &mut Context<Self>) {
-        self.data_is_open.set(true);
-        self.say_it_is_up(cx);
+    /// Tell it that the app can read and write its data
+    pub fn report_data_open(&mut self, cx: &mut Context<Self>) {
+        self.data_open.set(true);
+        self.come_up_if_all_is_there(cx);
     }
 
     /// Take note when the first frame of `window`, which was just opened, is there
@@ -144,12 +144,12 @@ impl AppUpdates {
         window.on_next_frame(move |window, _| {
             window.refresh();
             window.on_next_frame(move |_, cx| {
-                let _ = this.update(cx, |this, cx| this.window_is_seen(cx));
+                let _ = this.update(cx, |this, cx| this.note_window_visible(cx));
             });
         });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(UNSEEN_WINDOW).await;
-            let _ = this.update(cx, |this, cx| this.window_is_drawn(cx));
+            let _ = this.update(cx, |this, cx| this.note_window_drawn(cx));
         })
         .detach();
     }
@@ -173,9 +173,9 @@ impl AppUpdates {
     /// What to tell the user now: once, so show it. Nothing before the app is up
     /// in a window that can be seen (the screen may have been locked).
     pub fn take_notice(&mut self) -> Option<UpdateNotice> {
-        let notice = self.notice.take_if(|_| (self.came_up && self.window_is_seen) || self.updater.is_none())?;
+        let notice = self.notice.take_if(|_| (self.came_up && self.window_visible) || self.updater.is_none())?;
         if let (UpdateNotice::Failed, Some(updater)) = (notice, &self.updater) {
-            updater.failure_was_shown();
+            updater.report_failure_shown();
         }
         Some(notice)
     }
@@ -203,32 +203,32 @@ impl AppUpdates {
         })
     }
 
-    fn window_is_seen(&mut self, cx: &mut Context<Self>) {
-        self.window_is_seen = true;
+    fn note_window_visible(&mut self, cx: &mut Context<Self>) {
+        self.window_visible = true;
         // A notice may have waited for this
         cx.notify();
-        self.window_is_drawn(cx);
+        self.note_window_drawn(cx);
     }
 
-    fn window_is_drawn(&mut self, cx: &mut Context<Self>) {
-        self.window_is_drawn = true;
-        self.say_it_is_up(cx);
+    fn note_window_drawn(&mut self, cx: &mut Context<Self>) {
+        self.window_drawn = true;
+        self.come_up_if_all_is_there(cx);
     }
 
-    fn say_it_is_up(&mut self, cx: &mut Context<Self>) {
-        if self.came_up || !self.data_is_open.get() || !self.window_is_drawn {
+    fn come_up_if_all_is_there(&mut self, cx: &mut Context<Self>) {
+        if self.came_up || !self.data_open.get() || !self.window_drawn {
             return;
         }
         self.came_up = true;
         cx.notify();
-        let Some(word) = self.word.clone() else { return };
+        let Some(up_reporter) = self.up_reporter.clone() else { return };
         let changed = self.changed.clone();
         let look_for_updates = move || {
-            word.give();
+            up_reporter.report();
             // Whether or not that ended the trial
             let _ = changed.unbounded_send(());
             std::thread::sleep(FIRST_CHECK);
-            while check(&word.updater) {
+            while check(&up_reporter.updater) {
                 std::thread::sleep(CHECK_EVERY);
             }
         };
@@ -334,7 +334,7 @@ mod tests {
         let mut cx = TestAppContext::single();
         let updater = build_on_trial(&dir);
         let updates = cx.update(|cx| AppUpdates::new(Some(updater.clone()), cx));
-        updates.update(&mut cx, |updates, cx| updates.data_is_open(cx));
+        updates.update(&mut cx, |updates, cx| updates.report_data_open(cx));
         assert!(updater.is_on_trial());
         drop(updates); // As when the last window is closed
         cx.quit();
@@ -354,7 +354,7 @@ mod tests {
             let updates = AppUpdates::new(Some(updater.clone()), cx);
             updates.update(cx, |updates, cx| {
                 updates.watch_window(window, cx);
-                updates.data_is_open(cx);
+                updates.report_data_open(cx);
             });
             Notes(updates)
         });
@@ -373,7 +373,7 @@ mod tests {
         updates.update(cx, |updates, cx| {
             updates.notice = Some(UpdateNotice::Failed);
             assert_eq!(updates.take_notice(), None);
-            updates.window_is_seen(cx);
+            updates.note_window_visible(cx);
             assert_eq!(updates.take_notice(), Some(UpdateNotice::Failed));
             assert_eq!(updates.take_notice(), None);
         });

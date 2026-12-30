@@ -1639,7 +1639,7 @@ Design and as-built details: `docs/EDITING.md` ("As built (M2)").
 
 Kiln's updater (`docs/updates.md` at the root, `crates/kiln-update`) does the work, and
 `crates/kiln-app-updates` what is the same in each app: when to look, being up, the notices.
-`update.rs` is Folio's side of it.
+`updates.rs` is Folio's side of it.
 
 - **Only a packaged build updates.** `script/app` and `script/install-linux` build in
   `KILN_BUILD_NUMBER`, the number of commits. Without it, or anywhere but where an install puts
@@ -1656,7 +1656,7 @@ Kiln's updater (`docs/updates.md` at the root, `crates/kiln-update`) does the wo
 - **What the updater keeps to put back:** the store (with its -wal and -shm) and `window`. Not the
   locks and socket, and not the sealed secrets: an older ChatGPT sign-in may have been renewed
   since, and putting it back would sign the reader out.
-- **A build is up** once its store is open and its window has been drawn, or has been open for 5 s
+- **A build is up** once its store is open and its window has been drawn, or has been open for 1 s
   where macOS asks for no frames (a locked screen). Until then it leaves a
   store it can't read as it is and ends, so the old build finds it; any other time such a store is
   set aside as before.

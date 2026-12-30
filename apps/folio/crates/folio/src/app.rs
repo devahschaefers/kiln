@@ -751,6 +751,8 @@ impl FolioApp {
             }));
             subs
         };
+        let updates = crate::updates::start(updater, window, cx);
+        Self::follow_updates(&updates, cx);
         let mut app = FolioApp {
             focus,
             doc,
@@ -794,7 +796,7 @@ impl FolioApp {
             view_menu: None,
             win_title: SharedString::default(),
             win_bounds: None,
-            updates: Self::follow_updates(updater, window, cx),
+            updates,
             update_pill_bounds: Default::default(),
             _subs: subs,
         };
@@ -937,7 +939,7 @@ impl FolioApp {
                 } else if failed.is_some() {
                     self.tell("Folio can't keep your place or bookmarks this time.", cx);
                 }
-                self.updates.update(cx, |updates, cx| updates.data_is_open(cx));
+                self.updates.update(cx, |updates, cx| updates.report_data_open(cx));
             }
             Reply::Opened { id, key, state, bookmarks, has_thumb } => {
                 let Some(tab) = self.tab_where(|d| d.viewer.is_some() && d.open_id == id) else { return };
@@ -1557,9 +1559,9 @@ impl FolioApp {
         let room = win_w - left_w - right_w;
         // An update that's ready takes some of the title's room, so nothing else moves for it: in
         // a narrow window, just a button's worth
-        let short_update = self.doc.viewer.is_some() && room - crate::update::PILL_W < 150.;
+        let short_update = self.doc.viewer.is_some() && room - crate::updates::PILL_W < 150.;
         let update = self.update_pill(short_update, cx);
-        let update_w = if update.is_none() { 0. } else { 6. + if short_update { crate::update::PILL_SHORT_W } else { crate::update::PILL_W } };
+        let update_w = if update.is_none() { 0. } else { 6. + if short_update { crate::updates::PILL_SHORT_W } else { crate::updates::PILL_W } };
         let (left_w, room) = (left_w + update_w, room - update_w);
         // Padding that moves the title's middle to the window's, as far as room allows: a
         // long title gives up the centring before it's cut short (its width estimated from its

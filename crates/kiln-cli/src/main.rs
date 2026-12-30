@@ -111,6 +111,6 @@ fn say_that_this_build_works() {
         time_limits: kiln_update::TimeLimits::default(),
     });
     if let Some(updater) = updater {
-        updater.is_up();
+        updater.report_up();
     }
 }

@@ -27,12 +27,17 @@ pub fn data_paths() -> Vec<PathBuf> {
     vec![crate::app::store_path(), crate::place::window_file()]
 }
 
+/// Folio's updates, for as long as `window` is there. Whether the store is open they hear later.
+pub fn start(updater: Option<Updater>, window: &mut Window, cx: &mut App) -> Entity<AppUpdates> {
+    let updates = AppUpdates::new(updater, cx);
+    updates.update(cx, |updates, cx| updates.watch_window(window, cx));
+    updates
+}
+
 impl FolioApp {
-    /// Show what the updater finds, from now on
-    pub fn follow_updates(updater: Option<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Entity<AppUpdates> {
-        let updates = AppUpdates::new(updater, cx);
-        updates.update(cx, |updates, cx| updates.watch_window(window, cx));
-        cx.observe(&updates, |this, updates, cx| {
+    /// Show what they find, from now on
+    pub fn follow_updates(updates: &Entity<AppUpdates>, cx: &mut Context<Self>) {
+        cx.observe(updates, |this, updates, cx| {
             if updates.read(cx).is_up() {
                 forget_documents();
             }
@@ -42,7 +47,6 @@ impl FolioApp {
             cx.notify();
         })
         .detach();
-        updates
     }
 
     fn tell_of_update(&mut self, notice: UpdateNotice, cx: &mut Context<Self>) {

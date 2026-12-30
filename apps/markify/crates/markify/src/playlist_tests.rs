@@ -48,7 +48,7 @@ impl Run {
         let start = with(crate::session::fixture_over(source.clone()));
         // In its shell, as `main` opens it
         let (shell, window) = cx.add_window_view(|window, cx| {
-            let updates = crate::updates::follow(None, window, cx);
+            let updates = crate::updates::start(None, window, cx);
             Shell::new(start, updates, window, cx)
         });
         let mut cx = window.clone();

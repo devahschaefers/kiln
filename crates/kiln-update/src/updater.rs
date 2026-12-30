@@ -36,7 +36,7 @@ pub enum UpdateState {
     /// signed. Worth showing: until that is put right there are no updates.
     /// Each check tries again, without downloading it again.
     CannotSign(FailedUpdate),
-    /// Until [`Updater::failure_was_shown`]. Nothing was lost.
+    /// Until [`Updater::report_failure_shown`]. Nothing was lost.
     LastUpdateFailed(FailedUpdate),
 }
 
@@ -247,7 +247,7 @@ impl Updater {
 
     /// Say that the app is up: its data open and its window drawn. A build
     /// just installed that doesn't say so is replaced by the one before it.
-    pub fn is_up(&self) {
+    pub fn report_up(&self) {
         let Shared { app, updates, helper_waits, .. } = &*self.0;
         if !helper_waits.load(Ordering::SeqCst) {
             // Left by an update that was cut short, or by a program that moved
@@ -267,7 +267,7 @@ impl Updater {
     }
 
     /// Whether this build was just installed and hasn't said that it
-    /// [is up](Self::is_up). Ending now puts the one before it back, which is
+    /// [is up](Self::report_up). Ending now puts the one before it back, which is
     /// what to do when it can't open its data.
     pub fn is_on_trial(&self) -> bool {
         self.0.helper_waits.load(Ordering::SeqCst)
@@ -298,7 +298,7 @@ impl Updater {
     }
 
     /// The failure has been shown: don't show it again
-    pub fn failure_was_shown(&self) {
+    pub fn report_failure_shown(&self) {
         self.change(|progress| {
             progress.record = self.0.updates.read_record();
             progress.record.unshown_failure = None;

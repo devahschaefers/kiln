@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Folio's updates end to end (update.rs, Kiln's docs/updates.md): real builds, installed by
+# Folio's updates end to end (updates.rs, Kiln's docs/updates.md): real builds, installed by
 # script/install-linux in a sandbox home and published to a registry folder, restarted with a
 # real click on "Update ready":
 #   1. a newer build is downloaded and the pill shows; with unsaved edits the restart asks, and

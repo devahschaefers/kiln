@@ -399,10 +399,12 @@ impl FlintApp {
         })
         .detach();
 
+        let updates = crate::updates::start(updater, window, cx);
+        Self::follow_updates(&updates, cx);
         let mut app = FlintApp {
             engine,
             html: flint_html::HtmlWorker::spawn(),
-            updates: Self::follow_updates(updater, window, cx),
+            updates,
             quitting: None,
             writes_under_way: Rc::new(()),
             focus,

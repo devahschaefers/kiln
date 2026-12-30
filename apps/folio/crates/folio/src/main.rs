@@ -40,7 +40,7 @@ mod saver;
 mod saving;
 mod sign;
 mod unlock;
-mod update;
+mod updates;
 mod viewer;
 
 use app::{FirstFiles, FolioApp, OpenRequest};
@@ -77,7 +77,7 @@ pub fn build_info() -> BuildInfo {
         version: env!("CARGO_PKG_VERSION"),
         data_version: folio_core::store::data_version(),
         oldest_data_version: folio_core::store::oldest_data_version(),
-        data_paths: update::DATA_PATHS,
+        data_paths: updates::DATA_PATHS,
     }
 }
 
@@ -98,7 +98,7 @@ fn main() {
 
     // Before the lock, the log and the data: this may be the updater's helper, or a launch while
     // the helper moves Folio to another build, which is to end at once
-    let updater = match kiln_app_updates::launch(&build_info(), update::data_paths()) {
+    let updater = match kiln_app_updates::launch(&build_info(), updates::data_paths()) {
         Launch::Start(updater) => updater,
         Launch::Exit => {
             // (The helper's own arguments, a flag first, are no files)
@@ -166,7 +166,7 @@ fn main() {
     }
     // What was open when Folio quit for an update is opened again, behind a file asked for now
     let mut front = 0;
-    if let Some((reopened, was_front)) = updater.as_ref().and_then(|_| update::documents_to_reopen()) {
+    if let Some((reopened, was_front)) = updater.as_ref().and_then(|_| updates::documents_to_reopen()) {
         if files.is_empty() {
             front = was_front;
         }

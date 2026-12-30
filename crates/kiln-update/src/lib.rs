@@ -17,7 +17,7 @@
 //!     return;
 //! };
 //! // … open the data, draw the window …
-//! updater.is_up();
+//! updater.report_up();
 //! // Now and then, on a background thread:
 //! if let Ok(UpdateState::Ready(release)) = updater.check() {
 //!     println!("Update ready: {:?}", release.notes);
@@ -68,7 +68,7 @@ pub struct InstalledApp {
 pub struct TimeLimits {
     /// For the app to quit after [`Updater::restart_into_update`]. Default 1 minute.
     pub quit: Duration,
-    /// For a new build to say it [is up](Updater::is_up). Default 1 minute.
+    /// For a new build to say it [is up](Updater::report_up). Default 1 minute.
     pub start: Duration,
     /// The same when it first has data to bring up to date. Default 10 minutes.
     pub start_with_data_change: Duration,
@@ -128,7 +128,7 @@ pub fn run_as_helper_if_asked() -> bool {
 }
 
 /// Did the helper open this program, as a build just installed? It waits for
-/// [`Updater::is_up`].
+/// [`Updater::report_up`].
 pub fn is_opened_by_helper() -> bool {
     std::env::var_os(helper::OPENED_BY_HELPER).is_some()
 }
