@@ -357,6 +357,5 @@ mod tests {
             cx.run_until_parked();
         }
         assert!(!updater.is_on_trial());
-        cx.quit();
     }
 }
