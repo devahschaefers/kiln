@@ -764,6 +764,8 @@ mod signing_tests {
         let publish = |build: u64| {
             let app = write_app(&folder(&build.to_string()), "new");
             fs::write(build_info::file_in_bundle(&app), "{}").unwrap();
+            // (`write_app` signed it without that file)
+            sign(&app, &["--sign", "-"]);
             let packed = PackedBuild {
                 app: "app".into(),
                 build,
