@@ -1262,7 +1262,7 @@ impl FlintApp {
             quote: written.quote.get(),
             link: &ThreadLink::reply_to(target).within(thread),
             account_id: &target.account_id,
-            message_id: None,
+            message_id: Some(written.message_id.clone()),
             with_signature: true,
         })?;
         let (account_id, hdr) = (input.account_id.clone(), input.message_id_hdr.clone()?);

@@ -92,13 +92,18 @@ impl FlintApp {
         self.quitting = Some(afterwards);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let saved = save_replies(&this, cx).await;
+            let mut saved = Vec::new();
+            let all_saved = save_replies(&this, &mut saved, cx).await;
             let written = written_down(&this, cx).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 cx.notify();
+                // (Not sooner: until now it can be typed on)
+                for (thread, reply) in &saved {
+                    this.reply_was_saved(thread, reply, window, cx);
+                }
                 // None: something couldn't be saved, and `stay_open` said so
                 let Some(afterwards) = this.quitting.take() else { return };
-                if let Err(err) = saved {
+                if let Err(err) = all_saved {
                     log::error!("saving the replies before quitting failed: {err:#}");
                     this.show_toast("Couldn't save a reply as a draft, so Flint stays open", None, cx);
                 } else if !written {
@@ -167,24 +172,25 @@ impl FlintApp {
             quote: reply.quote.get(),
             link: &target.map(|m| ThreadLink::reply_to(m).within(messages)).unwrap_or_default(),
             account_id: &thread.account_id,
-            message_id: None,
+            message_id: Some(reply.message_id.clone()),
             with_signature: false,
         })
     }
 
-    /// `saved` is a draft now. (What was typed since is saved next.)
+    /// `saved` is a draft now. (Changed since, it is still to be saved.)
     fn reply_was_saved(&mut self, thread: &ThreadRef, saved: &ReplyDraft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reply_drafts.get(thread).is_some_and(|reply| reply.text == saved.text) {
+        let as_saved = |reply: &ReplyDraft| (&reply.text, &reply.chips) == (&saved.text, &saved.chips);
+        if self.reply_drafts.get(thread).is_some_and(as_saved) {
             self.reply_drafts.remove(thread);
         }
-        if let Some(t) = self.thread_mut().filter(|t| t.thread_ref == *thread && t.reply_text == saved.text) {
+        if let Some(t) = self.thread_mut().filter(|t| t.thread_ref == *thread && as_saved(&t.reply_draft())) {
             t.restore_reply(ReplyDraft::blank(), window, cx);
         }
     }
 }
 
-/// Save each reply that isn't sent as a draft
-async fn save_replies(app: &WeakEntity<FlintApp>, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+/// Save each reply that isn't sent as a draft. Those that are get into `saved`.
+async fn save_replies(app: &WeakEntity<FlintApp>, saved: &mut Vec<(ThreadRef, ReplyDraft)>, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
     let (engine, replies) = app.update(cx, |app, _| (app.engine.clone(), app.unsent_replies()))?;
     for (thread, reply) in replies {
         let (store, of) = (engine.store().clone(), thread.clone());
@@ -193,7 +199,7 @@ async fn save_replies(app: &WeakEntity<FlintApp>, cx: &mut AsyncWindowContext) -
         let draft = draft.ok_or_else(|| anyhow::anyhow!("no account to save it in"))?;
         let engine = engine.clone();
         cx.background_spawn(async move { engine.save_draft(draft) }).await?;
-        app.update_in(cx, |app, window, cx| app.reply_was_saved(&thread, &reply, window, cx))?;
+        saved.push((thread, reply));
     }
     Ok(())
 }
@@ -666,8 +672,46 @@ mod tests {
         flint.cx.simulate_input(" with more");
         flint.settle();
         assert!(flint.has_quit());
-        let drafts = flint.drafts();
-        assert!(drafts.contains(&"a message".into()) && drafts.contains(&"a reply with more".into()), "{drafts:?}");
+        assert_eq!(flint.drafts(), ["a message", "a reply with more"]);
+    }
+
+    /// However far the saving has come
+    #[::gpui::test]
+    fn a_reply_typed_on_while_it_is_saved_is_one_draft(cx: &mut TestAppContext) {
+        for steps in [0, 1, 2, 3, 5, 8] {
+            let mut flint = open(cx);
+            flint.reply(MARIA, "a reply");
+            let app = flint.app.clone();
+            // Something else is still being written down
+            let under_way = flint.app.read_with(flint.cx, |app, _| app.writes_under_way.clone());
+            flint.cx.update(|window, cx| app.update(cx, |app, cx| app.quit(AfterQuitting::StayClosed, window, cx)));
+            for _ in 0..steps {
+                flint.cx.executor().tick();
+            }
+            flint.cx.simulate_input("!");
+            drop(under_way);
+            flint.settle();
+            assert!(flint.has_quit());
+            assert_eq!(flint.drafts(), ["a reply!"], "typed {steps} steps into saving");
+        }
+    }
+
+    /// Undo may come too late for the first one
+    #[::gpui::test]
+    fn a_reply_sent_again_after_undo_is_another_message(cx: &mut TestAppContext) {
+        let mut flint = open(cx);
+        flint.reply(MARIA, "a reply");
+        let message_id = |flint: &mut Flint| flint.app.read_with(flint.cx, |app, _| app.thread().unwrap().reply_message_id.clone());
+        let first = message_id(&mut flint);
+        let undo = flint.update(|app, window, cx| {
+            app.reply_send(window, cx);
+            app.toast.as_ref().unwrap().undo.clone().unwrap()
+        });
+        assert_ne!(message_id(&mut flint), first, "the next reply");
+        flint.update(|app, window, cx| undo(app, window, cx));
+        flint.settle();
+        assert_eq!(flint.app.read_with(flint.cx, |app, _| app.thread().unwrap().reply_text.clone()), "a reply");
+        assert_ne!(message_id(&mut flint), first);
     }
 
     #[::gpui::test]

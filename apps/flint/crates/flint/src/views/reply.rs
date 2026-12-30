@@ -27,6 +27,9 @@ pub struct ReplyDraft {
     pub target: Option<MessageId>,
     pub chips: Chips,
     pub quote: QuoteState,
+    /// The Message-ID it is saved and sent under: the same each time, so
+    /// saving it again never makes a second draft
+    pub message_id: MsgIdHeader,
 }
 
 /// What was pressed to get to a reply
@@ -51,7 +54,14 @@ struct Start {
 
 impl ReplyDraft {
     pub fn blank() -> Self {
-        ReplyDraft { text: String::new(), kind: ReplyKind::Reply, target: None, chips: Default::default(), quote: QuoteState::default() }
+        ReplyDraft {
+            text: String::new(),
+            kind: ReplyKind::Reply,
+            target: None,
+            chips: Default::default(),
+            quote: QuoteState::default(),
+            message_id: make_message_id(),
+        }
     }
 
     fn written(&self) -> bool {
@@ -121,6 +131,7 @@ impl ThreadState {
             target: self.reply_target,
             chips: self.recipients.chips(),
             quote: self.quote.clone(),
+            message_id: self.reply_message_id.clone(),
         }
     }
 
@@ -134,6 +145,7 @@ impl ThreadState {
         self.reply_target = d.target;
         self.recipients.fill(d.chips, window, cx);
         self.quote = d.quote;
+        self.reply_message_id = d.message_id;
     }
 
     pub fn message(&self, id: MessageId) -> Option<&WireMessage> {

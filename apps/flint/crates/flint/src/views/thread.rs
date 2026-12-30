@@ -66,6 +66,8 @@ pub struct ThreadState {
     /// The message answered; None until a reply is started
     pub reply_target: Option<MessageId>,
     pub quote: QuoteState,
+    /// The Message-ID the reply is saved and sent under
+    pub reply_message_id: MsgIdHeader,
     placeholder: String,
     custom_height: Option<Pixels>,
     drag: Option<(Pixels, Pixels)>,
@@ -121,6 +123,7 @@ impl ThreadState {
             reply_kind: ReplyKind::Reply,
             reply_target: None,
             quote: QuoteState::default(),
+            reply_message_id: make_message_id(),
             placeholder: "Reply…".into(),
             custom_height: None,
             drag: None,
@@ -517,7 +520,9 @@ impl FlintApp {
         self.set_reply_mode(ReplyMode::Collapsed, window, cx);
         let undo: Handler = Rc::new(move |this, window, cx| {
             this.unsend(account_id.clone(), hdr.clone(), cx);
-            this.reply_put_back(sent_from.clone(), written.clone(), window, cx);
+            // Another message from here on: the one sent may be on its way after all
+            let written = ReplyDraft { message_id: make_message_id(), ..written.clone() };
+            this.reply_put_back(sent_from.clone(), written, window, cx);
         });
         self.show_toast("Message sent", Some(undo), cx);
     }
