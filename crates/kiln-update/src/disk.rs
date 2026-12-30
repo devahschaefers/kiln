@@ -22,8 +22,9 @@ pub fn exchange(a: &Path, b: &Path) -> io::Result<()> {
 }
 
 /// Copy a file, or a folder and all in it: as clones where the disk has them,
-/// else for real. [`io::ErrorKind::StorageFull`] when there isn't room; part
-/// of `to` may then be there.
+/// else for real. Files keep the time they were last modified.
+/// [`io::ErrorKind::StorageFull`] when there isn't room; part of `to` may then
+/// be there.
 pub fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
     let about = fs::symlink_metadata(from)?;
     if about.is_dir() {
@@ -36,14 +37,16 @@ pub fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
     } else if about.is_symlink() {
         std::os::unix::fs::symlink(fs::read_link(from)?, to)
     } else if about.is_file() {
-        if clone_file(from, to).is_ok() {
-            return Ok(());
+        if clone_file(from, to).is_err() {
+            // Told before filling the disk to the brim
+            if about.len() > free_space(to.parent().unwrap_or(to))? {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            fs::copy(from, to)?;
         }
-        // Told before filling the disk to the brim
-        if about.len() > free_space(to.parent().unwrap_or(to))? {
-            return Err(io::ErrorKind::StorageFull.into());
-        }
-        fs::copy(from, to).map(|_| ())
+        // Where the disk can't, the copy is as good
+        let _ = about.modified().and_then(|modified| fs::File::open(to)?.set_modified(modified));
+        Ok(())
     } else {
         // A socket or a pipe: nothing to keep
         Ok(())
@@ -162,12 +165,14 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_keeps_content_links_and_modes() {
+    fn a_copy_keeps_content_links_modes_and_times() {
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("from");
         fs::create_dir_all(from.join("inner")).unwrap();
         fs::write(from.join("inner/secret"), b"s").unwrap();
         fs::set_permissions(from.join("inner/secret"), fs::Permissions::from_mode(0o600)).unwrap();
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::open(from.join("inner/secret")).unwrap().set_modified(long_ago).unwrap();
         std::os::unix::fs::symlink("inner/secret", from.join("link")).unwrap();
         let _socket = std::os::unix::net::UnixListener::bind(from.join("socket")).unwrap();
         let to = dir.path().join("to");
@@ -175,6 +180,7 @@ mod tests {
         assert_eq!(fs::read(to.join("link")).unwrap(), b"s");
         assert!(fs::symlink_metadata(to.join("link")).unwrap().is_symlink());
         assert_eq!(fs::metadata(to.join("inner/secret")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(to.join("inner/secret")).unwrap().modified().unwrap(), long_ago);
         assert!(!to.join("socket").exists());
         remove_all(&to).unwrap();
         remove_all(&to).unwrap();

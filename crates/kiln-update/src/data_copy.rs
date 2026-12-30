@@ -293,10 +293,10 @@ mod tests {
     }
 
     /// Cut short at each point: before anything, with a path deleted, and with
-    /// one moved into place
+    /// one moved into place, from the same disk or from another
     #[test]
     fn putting_back_is_finished_after_a_power_cut() {
-        for done in 0..3 {
+        for done in 0..4 {
             let dir = tempfile::tempdir().unwrap();
             let at = |name: &str| dir.path().join(name);
             fs::write(at("x.db"), b"db").unwrap();
@@ -309,8 +309,14 @@ mod tests {
             if done > 0 {
                 fs::remove_file(at("x.db")).unwrap();
             }
-            if done > 1 {
-                fs::rename(at("copy/0"), at("x.db")).unwrap();
+            match done {
+                2 => fs::rename(at("copy/0"), at("x.db")).unwrap(),
+                // As `move_all` does then
+                3 => {
+                    copy_all(&at("copy/0"), &at("x.db")).unwrap();
+                    fs::remove_file(at("copy/0")).unwrap();
+                }
+                _ => {}
             }
             assert!(DataCopy::finish_putting_back(at("copy")).unwrap().is_ok());
             let data = (fs::read(at("x.db")).unwrap(), fs::read(at("x.db-wal")).unwrap());
