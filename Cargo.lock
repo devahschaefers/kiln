@@ -3676,8 +3676,10 @@ dependencies = [
 name = "kiln-ui"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gpui-kit",
  "gpui-pre",
+ "log",
 ]
 
 [[package]]

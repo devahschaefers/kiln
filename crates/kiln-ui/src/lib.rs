@@ -17,6 +17,7 @@
 //! - [`motion`]: appear (rise and fade in) and breathe.
 //! - [`shell`]: the main window's options, the drag band, the root view's frame, the
 //!   standard app menu and its actions, and the zoom keys.
+//! - [`quit`]: holding back a quit from outside while it would lose something.
 //! - [`windowing`]: long lists of equal rows that build only the rows near the view.
 //! - [`assets`]: an app's bundled files in front of GPUI Kit's icons.
 
@@ -24,6 +25,7 @@ pub mod button;
 pub mod modal;
 pub mod motion;
 pub mod popover;
+pub mod quit;
 pub mod shell;
 pub mod states;
 mod style;

@@ -36,7 +36,6 @@ mod texmath;
 mod theme;
 mod view;
 mod place;
-mod quit;
 mod saver;
 mod saving;
 mod sign;
@@ -221,7 +220,7 @@ fn main() {
         }
     });
     // Before the app runs: macOS reads its delegate's answers as it starts
-    quit::install();
+    kiln_ui::quit::install();
     application.run(move |cx: &mut App| {
         trace(format_args!("gpui running"));
         gpui_kit::init(cx);

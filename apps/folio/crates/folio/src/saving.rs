@@ -151,7 +151,7 @@ impl FolioApp {
                     return;
                 }
                 // Asked and answered: the system's own quit (macOS) lets this one through
-                crate::quit::allow();
+                kiln_ui::quit::allow();
                 self.engine.shutdown();
                 cx.quit();
             }

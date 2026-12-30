@@ -265,7 +265,7 @@ Where the build differs from the plan above, and what's left:
 - **Quitting**: ⌘Q, File ▸ Quit and the close button reach Folio and ask. On macOS the Dock's
   Quit, logging out, restarting and shutting down send `terminate:`, which GPUI lets through
   (no `applicationShouldTerminate:`; `applicationWillTerminate:` can't refuse). Folio adds
-  `applicationShouldTerminate:` to GPUI's delegate class before the app runs (`quit.rs`):
+  `applicationShouldTerminate:` to GPUI's delegate class before the app runs (`kiln_ui::quit`):
   with edits or a save under way it answers Cancel (a logout is then stopped, and macOS says
   so) and asks in the window; once answered Folio quits itself and is let through. Not
   guardable: Force Quit, SIGKILL, and on Linux a session that ends by SIGTERM or by closing

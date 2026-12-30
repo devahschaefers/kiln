@@ -1256,7 +1256,7 @@ impl FolioApp {
                     // The system asking Folio to quit (macOS's Dock Quit or a logout come this
                     // way): whether it may go now (`kind: "quitsys"`); if so it does
                     "quitsys" => {
-                        let now = crate::quit::system_asks();
+                        let now = kiln_ui::quit::system_asks();
                         bench_line(format!("{{\"kind\":\"quitsys\",\"now\":{now}}}"));
                         if now {
                             cx.update(|_, cx| cx.quit()).ok();
@@ -1276,7 +1276,7 @@ impl FolioApp {
                     "updatego" => this.update(cx, |this, cx| this.restart_into_update(cx)),
                     "quit" => {
                         this.update(cx, |this, _| this.save_place()).ok();
-                        crate::quit::allow();
+                        kiln_ui::quit::allow();
                         cx.update(|_, cx| cx.quit()).ok();
                         Ok(())
                     }

@@ -701,7 +701,7 @@ impl FolioApp {
             }
         }));
         // The system asking Folio to quit (macOS: the Dock, logging out) asks about edits too
-        if let Some(mut rx) = crate::quit::requests() {
+        if let Some(mut rx) = kiln_ui::quit::requests() {
             tasks.push(cx.spawn(async move |this, cx| {
                 use futures::StreamExt;
                 while rx.next().await.is_some() {
@@ -2670,7 +2670,7 @@ impl Render for FolioApp {
         };
         // A quit from outside Folio (the Dock, a logout) waits for the question while there's
         // something it would lose
-        crate::quit::hold(self.unsettled(cx));
+        kiln_ui::quit::hold(self.unsettled(cx));
         if title != self.win_title {
             window.set_window_title(&title);
             self.win_title = title;
