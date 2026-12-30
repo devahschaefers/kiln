@@ -21,6 +21,8 @@ struct Mac {
     registry: TestRegistry,
     /// Which registry `kiln` asks
     asks: Registry,
+    /// In seconds. Long: macOS checks a program when it is first started, which takes a while
+    /// when many are. Tests that wait for it to be over have a shorter one.
     time_limit: u64,
     /// Events already looked at
     seen: usize,
@@ -90,7 +92,7 @@ impl Mac {
         let folders = TestFolders(dir.path().canonicalize().unwrap());
         let registry = TestRegistry::new(folders.registry());
         let asks = registry.registry();
-        let mac = Mac { folders, registry, asks, time_limit: 3, seen: 0, dir };
+        let mac = Mac { folders, registry, asks, time_limit: 20, seen: 0, dir };
         // Where Kiln's apps keep their data, and where the test app has its own
         fs::create_dir_all(mac.home().join("Library/Application Support")).unwrap();
         fs::create_dir(mac.folders.data()).unwrap();
@@ -206,7 +208,7 @@ impl Mac {
     }
 
     fn next_event(&mut self) -> Event {
-        let give_up = Instant::now() + Duration::from_secs(10);
+        let give_up = Instant::now() + Duration::from_secs(30);
         loop {
             let events = fs::read_to_string(self.folders.events()).unwrap_or_default();
             if let Some(line) = events.split_inclusive('\n').nth(self.seen).filter(|line| line.ends_with('\n')) {
@@ -271,7 +273,7 @@ impl Drop for Mac {
 }
 
 fn wait_until(done: impl Fn() -> bool) {
-    let give_up = Instant::now() + Duration::from_secs(10);
+    let give_up = Instant::now() + Duration::from_secs(30);
     while !done() {
         assert!(Instant::now() < give_up, "it takes too long");
         std::thread::sleep(Duration::from_millis(10));
@@ -373,6 +375,7 @@ fn an_open_app_is_closed_and_opened_again() {
 #[test]
 fn an_app_that_refuses_to_quit_stays_as_it_is() {
     let mut mac = Mac::with_apps(build(1, 1, Fault::RefusesToQuit), build(2, 1, Fault::None));
+    mac.time_limit = 3;
     mac.open();
     let process = running_from(&mac.folders.installed());
     let answer = mac.kiln(&["upgrade"]);
@@ -391,10 +394,12 @@ fn an_app_that_refuses_to_quit_stays_as_it_is() {
 
 #[test]
 fn a_build_that_does_not_come_up_is_undone_with_its_data() {
-    for (fault, reason) in
-        [(Fault::CrashesAtStart, "it ended before it was up"), (Fault::HangsAtStart, "it was not up after 3 seconds")]
-    {
+    for (fault, time_limit, reason) in [
+        (Fault::CrashesAtStart, 20, "it ended before it was up"),
+        (Fault::HangsAtStart, 8, "it was not up after 8 seconds"),
+    ] {
         let mut mac = Mac::with_apps(build(1, 1, Fault::None), build(2, 2, fault));
+        mac.time_limit = time_limit;
         mac.open();
         let answer = mac.kiln(&["upgrade"]);
         let (said, replaced) = answer.complained.trim_end().rsplit_once(' ').unwrap();
@@ -451,6 +456,7 @@ fn a_command_that_is_ended_leaves_an_app_that_works() {
 
     // While the new build starts: that is seen through without it
     let mut mac = Mac::with_apps(build(1, 1, Fault::None), build(2, 2, Fault::HangsAtStart));
+    mac.time_limit = 8;
     mac.open();
     end_when(&mut mac, |event| matches!(event, Event::Starting { build: 2, .. }));
     assert_eq!(mac.starting(), 1);
