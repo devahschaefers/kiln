@@ -28,9 +28,13 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   (one after another, each up to the HTTP client's 120 s), closing waits with a toast and
   there's no Cancel; ~~quitting meanwhile loses the edits~~ `611f192` (quitting waits the
   same way). A file too large to fetch in 120 s
-  on a slow link always fails, and the draft then can't be sent from Flint with it. Emptying
+  on a slow link always fails, and the draft then can't be sent from Flint with it. ~~Emptying
   such a draft after a failed download saves it blank (without its files) instead of
-  deleting it. From the verifier of 5d333cc, 2026-12-10.
+  deleting it.~~ `48657c3` (changed in any way it stays open until the files are here or left
+  out). From the verifier of 5d333cc, 2026-12-10.
+- **Low** — Discard in the outbox, then quitting before the messages are fetched again (or
+  while offline): they stay as the discarded change left them, e.g. archived here and not in
+  Gmail, until something about them changes in Gmail (`Outbox::fetch_again`).
 - **Low** — `open_draft` doesn't check for an open composer, and `load_draft_files` doesn't
   guard against two downloads for one draft: two opens landing before the store read returns
   replace the first composer unsaved and splice the files in twice. The window is
