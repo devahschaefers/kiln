@@ -109,14 +109,15 @@ pub fn downloads_dir() -> PathBuf {
 }
 
 /// Is `exe` an installed app: inside a `.app` bundle (`X.app/Contents/MacOS/exe`)
-/// that isn't under a `target/` build folder? (Markify's test, which leaves out
-/// a bundle built by `script/app --bundle-only`.)
+/// that isn't in one of cargo's target folders, where `script/app --bundle-only`
+/// leaves one? Such a folder is called `target`, or has cargo's `CACHEDIR.TAG`.
 pub fn is_installed_app(exe: &Path) -> bool {
     let in_bundle = exe.parent().is_some_and(|macos| {
         macos.ends_with("Contents/MacOS")
             && macos.parent().and_then(|c| c.parent()).is_some_and(|app| app.extension().is_some_and(|e| e == "app"))
     });
-    in_bundle && !exe.components().any(|c| c.as_os_str() == "target")
+    let is_target = |folder: &Path| folder.ends_with("target") || folder.join("CACHEDIR.TAG").exists();
+    in_bundle && !exe.ancestors().any(is_target)
 }
 
 /// Does `exe`'s path run through an app bundle (`.app/Contents/MacOS/`)?
@@ -184,6 +185,17 @@ mod tests {
         assert!(!is_installed_app(bundle_only) && !is_installed_app(cargo_run) && !is_installed_app(not_app));
         assert!(in_app_bundle(installed) && in_app_bundle(bundle_only));
         assert!(!in_app_bundle(cargo_run) && !in_app_bundle(not_app));
+    }
+
+    #[test]
+    fn a_bundle_in_a_target_folder_by_another_name_is_not_installed() {
+        let folder = std::env::temp_dir().join(format!("kiln-core-dirs-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let bundled = folder.join("release/Markify.app/Contents/MacOS/markify");
+        assert!(is_installed_app(&bundled));
+        std::fs::write(folder.join("CACHEDIR.TAG"), "").unwrap();
+        assert!(!is_installed_app(&bundled));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
