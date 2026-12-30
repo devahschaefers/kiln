@@ -72,6 +72,18 @@ fn kiln_program() -> &'static Path {
     PROGRAM.get_or_init(|| small(Path::new(env!("CARGO_BIN_EXE_kiln")), "kiln"))
 }
 
+/// One that starts and never says a word. (A copy of one of macOS's own is ended at once.)
+fn hanging_program() -> &'static Path {
+    static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, program) = (dir.path().join("hangs.c"), dir.path().join("hangs"));
+        fs::write(&source, "int pause(void); int main(void) { for (;;) pause(); }").unwrap();
+        assert!(Command::new("cc").arg(&source).arg("-o").arg(&program).status().unwrap().success());
+        small(&program, "hangs")
+    })
+}
+
 impl Mac {
     fn new() -> Mac {
         let dir = tempfile::tempdir().unwrap();
@@ -130,6 +142,17 @@ impl Mac {
         fs::write(folder.join("build-info.json"), info).unwrap();
         let packed = packed("kiln", &build(number, 0, Fault::None), Compression::None);
         self.registry.publish("kiln", &PackedBuild { oldest_data_version: 0, ..packed }, &[], &folder);
+    }
+
+    /// As `script/install-kiln` leaves it
+    fn install_kiln(&self, number: u64) {
+        self.publish_kiln(number, kiln_program());
+        fs::create_dir_all(self.kilns_folder().parent().unwrap()).unwrap();
+        fs::rename(self.dir.path().join(format!("built/kiln-{number}")), self.kilns_folder()).unwrap();
+    }
+
+    fn kilns_folder(&self) -> PathBuf {
+        self.home().join(".local/lib/kiln")
     }
 
     fn command(&self, program: &Path) -> Command {
@@ -439,23 +462,35 @@ fn a_command_that_is_ended_leaves_an_app_that_works() {
 /// the real data; and which data it has nobody knows, so that is copied.
 #[test]
 fn builds_from_before_the_updater() {
-    let mut mac = Mac::with_apps(build(1, 1, Fault::FromBeforeTheUpdater), build(2, 1, Fault::FromBeforeTheUpdater));
+    let mac = Mac::with_apps(build(1, 1, Fault::FromBeforeTheUpdater), build(2, 1, Fault::FromBeforeTheUpdater));
     assert_eq!(mac.kiln(&["list"]), said("Notes  1 → 2\n"));
     assert_eq!(mac.kiln(&["upgrade"]).status, 0);
     mac.nothing_more_happened();
     assert!(mac.updates().join("data-copy").exists());
 
-    // Open, the new one can't say that it is up: it is if it goes on running
-    mac.publish(&build(3, 1, Fault::FromBeforeTheUpdater));
-    mac.time_limit = 30;
+    // Unless it is open: a new build that never says it is up is undone, however long it has run
+    let mut mac = Mac::with_apps(build(1, 1, Fault::FromBeforeTheUpdater), build(2, 2, Fault::FromBeforeTheUpdater));
+    mac.time_limit = 12;
     mac.open();
     let answer = mac.kiln(&["upgrade"]);
-    assert_eq!(answer.status, 0, "{answer:?}");
+    assert!(answer.complained.contains("it was not up after 12 seconds; the data as it left it is in"), "{answer:?}");
     mac.quits_when_asked();
-    assert_eq!(mac.starting(), 3);
-    assert_eq!(mac.is_up(), (3, OLD_NOTES.into()));
-    assert_eq!(running_from(&mac.folders.installed()).len(), 1);
-    assert_eq!(build_in(&mac.updates().join("previous").join(layout::FOLDER)), 2);
+    assert_eq!((mac.starting(), mac.is_up()), (2, (2, NEW_NOTES.into())));
+    assert_eq!((mac.starting(), mac.is_up()), (1, (1, OLD_NOTES.into())));
+    assert_eq!(mac.installed_build(), 1);
+}
+
+/// Its new build is started without a word to the user, so nobody else would notice
+#[test]
+fn a_new_kiln_that_hangs_is_undone() {
+    let mut mac = Mac::new();
+    mac.time_limit = 12;
+    mac.install_kiln(5);
+    // It runs until it is ended
+    mac.publish_kiln(6, hanging_program());
+    let answer = mac.kiln(&["upgrade"]);
+    assert_eq!(answer.complained, "kiln stays on 5. 6 was not installed: it was not up after 12 seconds\n");
+    assert!(mac.kiln(&["list"]).said.contains("kiln  5 → 6\n"));
 }
 
 /// The installed app has a signature this Mac can't give: a program of Apple's

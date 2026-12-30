@@ -24,10 +24,6 @@ pub(crate) const ARGUMENT: &str = "--kiln-update-helper";
 pub(crate) const OPENED_BY_HELPER: &str = "KILN_UPDATE_OPENED_BY_HELPER";
 /// The helper's first line to who started it: the app can quit now
 const WAITING: &str = "waiting";
-/// How long a new build runs that never says it started before it counts as
-/// up: it was built without this updater
-const UP_WITHOUT_A_WORD: Duration = Duration::from_secs(10);
-
 /// What the helper has to do
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Move {
@@ -235,7 +231,6 @@ fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), Failur
     }
     let standby = updates.standby().join(to_do.installed.file_name().unwrap_or_default());
     let data = if to_do.changes_data { copy_data(to_do, updates).map_err(machines_failure)? } else { None };
-    let _ = remove_all(&updates.new_build_started());
     let _ = remove_all(&updates.build_that_is_up());
     let put_in_place = match fs::symlink_metadata(&to_do.installed) {
         // A first install
@@ -253,13 +248,8 @@ fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), Failur
         return Ok(());
     }
     let mut reason = match open_new_build(to_do, updates) {
-        Ok(Up::SaidSo) => {
+        Ok(()) => {
             discard(data);
-            return Ok(());
-        }
-        Ok(Up::WithoutAWord) => {
-            discard(data);
-            settle(updates);
             return Ok(());
         }
         Err(reason) => reason,
@@ -281,7 +271,7 @@ fn move_to_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), Failur
     Err(Failure { reason, is_the_builds: true })
 }
 
-/// What a new build with this updater does itself once it is up
+/// What a new build does itself once it is up
 fn settle(updates: &UpdatesFolder) {
     if let Err(err) = updates.keep_replaced_app() {
         updates.log(&format!("the build before this one was not kept: {err}"));
@@ -310,14 +300,8 @@ fn copy_data(to_do: &Move, updates: &UpdatesFolder) -> Result<Option<DataCopy>, 
     }
 }
 
-enum Up {
-    SaidSo,
-    /// It was built without this updater, so it can't
-    WithoutAWord,
-}
-
 /// Open the new build and wait until it is up. When it isn't, it has ended.
-fn open_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<Up, String> {
+fn open_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<(), String> {
     let through_macos = to_do.started_by != StartedBy::App && to_do.is_bundle();
     let mut command = if through_macos {
         // `open` then ends when the app does
@@ -330,26 +314,24 @@ fn open_new_build(to_do: &Move, updates: &UpdatesFolder) -> Result<Up, String> {
     let reason = loop {
         // Before the other two: it may have come up and quit since the last look
         let ended = app.try_wait().map_err(|err| err.to_string())?;
-        let up = match read_build(&updates.build_that_is_up()) {
-            Some(build) if build == to_do.new_build => Some(Up::SaidSo),
+        match read_build(&updates.build_that_is_up()) {
+            Some(build) if build == to_do.new_build => {
+                if through_macos {
+                    // Only `open`, which would wait for as long as the app runs
+                    let _ = app.kill();
+                    let _ = app.wait();
+                }
+                return Ok(());
+            }
             Some(build) => break format!("it says it is build {build}"),
-            None => None,
-        };
-        if let Some(status) = ended.filter(|_| up.is_none()) {
+            None => {}
+        }
+        if let Some(status) = ended {
             break if through_macos {
                 "it ended before it was up".into()
             } else {
                 format!("it ended before it was up ({status})")
             };
-        }
-        let without_a_word = started.elapsed() >= UP_WITHOUT_A_WORD && !updates.new_build_started().exists();
-        if let Some(up) = up.or(without_a_word.then_some(Up::WithoutAWord)) {
-            if through_macos {
-                // Only `open`, which would wait for as long as the app runs
-                let _ = app.kill();
-                let _ = app.wait();
-            }
-            return Ok(up);
         }
         if started.elapsed() >= to_do.start_limit {
             break format!("it was not up after {} seconds", to_do.start_limit.as_secs());

@@ -126,8 +126,7 @@ are in folders only the user can look into, as others can look into `/Applicatio
 It waits 1 minute for the app to quit, else nothing happens and the update stays ready; 1 minute
 for the new build to be up, or 10 when `data_version` differs. An app opened by hand meanwhile exits
 at once: the helper opens it when it is done. A build that didn't come up isn't offered again.
-A build from before the updater can't say that it is up: it says nothing at all, not even that it
-started, and counts as up when it still runs after 10 seconds.
+A build without this updater can't say that it is up, so it must not be released.
 
 **Big data.** The copy is a clone where the filesystem has them (APFS on every Mac: instant at any size,
 no extra space until something changes). Elsewhere it is a real copy, skipped with a log line when
@@ -175,8 +174,7 @@ certificate keeps signing builds with that one, until a Developer ID build is in
   environment or permissions gets to it.
 - **An app that is closed** stays closed, so nobody knows yet whether the new build comes up. The build
   before stays in `.<its name>-updates/previous`, and if the data version differs a copy of the data in
-  `data-copy`, until the new build has come up (or, if it has no updater, until the next update). There
-  is no command to go back to them.
+  `data-copy`, until the new build has come up. There is no command to go back to them.
 - **Itself:** it is in `~/.local/lib/kiln`, with a link in `~/.local/bin`. `kiln upgrade` moves it last,
   starts the new one once, and puts the old one back if that doesn't work.
 - **Uninstalling** moves the app to the Trash, and deletes what the updater kept but no data, nor

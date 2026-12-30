@@ -112,10 +112,6 @@ pub fn launch(mut app: InstalledApp) -> Option<Updater> {
             }
         }
     }
-    if program.is_ok() && opened_by_helper {
-        // Else the helper would take it for a build that can't say when it is up
-        let _ = std::fs::write(UpdatesFolder::beside(&app.folder).new_build_started(), "");
-    }
     Some(Updater::new(app, program, opened_by_helper))
 }
 

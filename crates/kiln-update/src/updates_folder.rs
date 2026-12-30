@@ -72,11 +72,6 @@ impl UpdatesFolder {
         self.0.join("data-copy")
     }
 
-    /// There once a new build has started that will say when it is up
-    pub fn new_build_started(&self) -> PathBuf {
-        self.0.join("new-build-started")
-    }
-
     /// The build number of a new build that came up
     pub fn build_that_is_up(&self) -> PathBuf {
         self.0.join("build-that-is-up")
