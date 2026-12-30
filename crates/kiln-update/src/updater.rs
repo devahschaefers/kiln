@@ -105,10 +105,20 @@ pub struct OtherApp {
 #[derive(Clone)]
 pub struct Updater(Arc<Shared>);
 
-struct Shared {
-    app: InstalledApp,
+/// The app that is updated, by itself or by another program
+struct App {
+    id: String,
+    /// 0 when it isn't installed yet: any release is newer
+    build: u64,
     /// `None`: not known, as only another program than the app can say
     data_version: Option<u32>,
+    folder: PathBuf,
+    data_paths: Vec<PathBuf>,
+    time_limits: TimeLimits,
+}
+
+struct Shared {
+    app: App,
     /// This isn't the app but another program
     for_other_app: bool,
     /// This program within the installed folder, or why it can't be updated
@@ -154,8 +164,9 @@ impl Progress {
 
 impl Updater {
     pub(crate) fn new(app: InstalledApp, program: Result<PathBuf, String>, opened_by_helper: bool) -> Updater {
-        let data_version = Some(app.data_version);
-        let updater = Updater::with(app, data_version, false, program, opened_by_helper);
+        let InstalledApp { id, build, data_version, folder, data_paths, registry, time_limits } = app;
+        let app = App { id, build, data_version: Some(data_version), folder, data_paths, time_limits };
+        let updater = Updater::with(app, registry, false, program, opened_by_helper);
         if !opened_by_helper {
             updater.tidy();
         }
@@ -169,15 +180,14 @@ impl Updater {
         let OtherApp { id, build, data_version, folder, program, data_paths, registry, time_limits } = app;
         // Where a link leads: what the updater keeps is beside the folder itself
         let folder = folder.canonicalize().unwrap_or(folder);
-        let (build, known_version) = (build.unwrap_or(0), data_version.unwrap_or(0));
-        let app = InstalledApp { id, build, data_version: known_version, folder, data_paths, registry, time_limits };
-        let program = crate::data_is_apart(&app).map(|()| program);
-        Updater::with(app, data_version, true, program, false)
+        let program = crate::data_is_apart(&folder, &data_paths).map(|()| program);
+        let app = App { id, build: build.unwrap_or(0), data_version, folder, data_paths, time_limits };
+        Updater::with(app, registry, true, program, false)
     }
 
     fn with(
-        app: InstalledApp,
-        data_version: Option<u32>,
+        app: App,
+        registry: Registry,
         for_other_app: bool,
         program: Result<PathBuf, String>,
         opened_by_helper: bool,
@@ -185,11 +195,10 @@ impl Updater {
         let updates = UpdatesFolder::beside(&app.folder);
         let record = if program.is_ok() { updates.read_record() } else { Record::default() };
         Updater(Arc::new(Shared {
-            registry: RegistryClient::new(app.registry.clone()),
+            registry: RegistryClient::new(registry),
             #[cfg(target_os = "macos")]
             signing_tools: SigningTools::new(app.time_limits.sign),
             app,
-            data_version,
             for_other_app,
             program,
             updates,
@@ -256,7 +265,7 @@ impl Updater {
     /// Ask the registry, and download and check a newer release so that it is
     /// ready. Blocks for as long as that takes.
     pub fn check(&self) -> Result<UpdateState, CheckError> {
-        let Shared { app, data_version, program, registry, checking, helper_waits, updates, .. } = &*self.0;
+        let Shared { app, program, registry, checking, helper_waits, updates, .. } = &*self.0;
         if let Err(reason) = program {
             return Err(CheckError::CannotUpdate(reason.clone()));
         }
@@ -266,7 +275,8 @@ impl Updater {
             return Ok(self.state());
         }
         let target = this_target();
-        let installed = InstalledBuild { app: &app.id, target: &target, build: app.build, data_version: *data_version };
+        let installed =
+            InstalledBuild { app: &app.id, target: &target, build: app.build, data_version: app.data_version };
         let offered = registry.newer_release(&installed)?;
         if offered.is_none() && !updates.0.exists() {
             return Ok(self.state());
@@ -378,8 +388,8 @@ impl Updater {
     }
 
     fn move_to(&self, release: &Release, program: &Path, started_by: StartedBy) -> Move {
-        let Shared { app, data_version, .. } = &*self.0;
-        let changes_data = *data_version != Some(release.data_version);
+        let Shared { app, .. } = &*self.0;
+        let changes_data = app.data_version != Some(release.data_version);
         let limits = &app.time_limits;
         Move {
             started_by,

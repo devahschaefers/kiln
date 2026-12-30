@@ -9,17 +9,17 @@ use std::time::Duration;
 /// This tool's own id in the registry
 pub const KILN: &str = "kiln";
 
-pub struct Setup {
+/// Those `kiln` works with
+pub struct Places {
     pub registry: Registry,
     /// Folders with apps. A new one goes into the first that can be written.
     pub applications: Vec<PathBuf>,
     pub home: PathBuf,
-    pub time_limits: TimeLimits,
 }
 
-impl Setup {
+impl Places {
     /// The variables are for trying things out away from the real apps
-    pub fn from_environment() -> Result<Setup, String> {
+    pub fn from_environment() -> Result<Places, String> {
         let home = kiln_core::dirs::home().ok_or("there is no $HOME")?;
         let text = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
         let registry = match (text("KILN_REGISTRY_ADDRESS"), text("KILN_REGISTRY_PUBLIC_KEY")) {
@@ -31,11 +31,7 @@ impl Setup {
             Some(folder) => vec![folder],
             None => vec!["/Applications".into(), home.join("Applications")],
         };
-        let time_limits = match env::parse("KILN_TIME_LIMIT").map(Duration::from_secs) {
-            Some(limit) => TimeLimits { quit: limit, start: limit, start_with_data_change: limit, sign: limit },
-            None => TimeLimits::default(),
-        };
-        Ok(Setup { registry, applications, home, time_limits })
+        Ok(Places { registry, applications, home })
     }
 
     /// Where `script/install-kiln` puts this tool
@@ -61,5 +57,13 @@ impl Setup {
             Ok(inside) => format!("~/{}", inside.display()),
             Err(_) => path.display().to_string(),
         }
+    }
+}
+
+/// How long to wait for an app, or as many seconds as `KILN_TIME_LIMIT` says
+pub fn time_limits() -> TimeLimits {
+    match env::parse("KILN_TIME_LIMIT").map(Duration::from_secs) {
+        Some(limit) => TimeLimits { quit: limit, start: limit, start_with_data_change: limit, sign: limit },
+        None => TimeLimits::default(),
     }
 }

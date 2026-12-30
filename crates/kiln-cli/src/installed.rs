@@ -1,7 +1,7 @@
 //! The apps on this Mac, read from their folders. None is ever run to learn
 //! about it: a build that doesn't know the question would just open.
 
-use crate::setup::{Setup, KILN};
+use crate::places::{time_limits, Places, KILN};
 use kiln_core::build_info;
 use kiln_update::processes::running_from;
 use kiln_update::{OtherApp, Updater};
@@ -23,9 +23,9 @@ pub struct Installed {
     pub data_version: Option<u32>,
 }
 
-/// `build-info.json`
+/// What is in `build-info.json`
 #[derive(Deserialize)]
-struct BuildInfo {
+struct BuildInfoFile {
     build: Option<u64>,
     version: String,
     data_version: u32,
@@ -45,9 +45,9 @@ struct BundleInfo {
 
 impl Installed {
     /// All of them by name, this tool last
-    pub fn all(setup: &Setup) -> Vec<Installed> {
+    pub fn all(places: &Places) -> Vec<Installed> {
         let mut apps: Vec<Installed> = Vec::new();
-        for folder in &setup.applications {
+        for folder in &places.applications {
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
                 if let Some(app) = Installed::app_in(&entry.path()) {
                     // One in /Applications comes before one in ~/Applications
@@ -58,7 +58,7 @@ impl Installed {
             }
         }
         apps.sort_by(|a, b| a.name.cmp(&b.name));
-        apps.extend(Installed::kiln_in(&setup.kilns_folder()));
+        apps.extend(Installed::kiln_in(&places.kilns_folder()));
         apps
     }
 
@@ -79,7 +79,8 @@ impl Installed {
         if ![format!("dev.kiln.{name}"), format!("dev.{id}.{name}")].contains(&info.identifier) {
             return None;
         }
-        let build_info: Option<BuildInfo> = read_json(&bundle.join("Contents/Resources").join(build_info::FILE_NAME));
+        let build_info: Option<BuildInfoFile> =
+            read_json(&bundle.join("Contents/Resources").join(build_info::FILE_NAME));
         Some(Installed {
             name: name.into(),
             folder: bundle.into(),
@@ -92,7 +93,7 @@ impl Installed {
 
     /// This tool, installed in `folder`
     pub fn kiln_in(folder: &Path) -> Option<Installed> {
-        let info: BuildInfo = read_json(&folder.join(build_info::FILE_NAME))?;
+        let info: BuildInfoFile = read_json(&folder.join(build_info::FILE_NAME))?;
         Some(Installed {
             id: KILN.into(),
             name: KILN.into(),
@@ -111,22 +112,22 @@ impl Installed {
         !self.is_kiln() && !running_from(&self.folder).is_empty()
     }
 
-    pub fn updater(&self, setup: &Setup) -> Updater {
-        updater(setup, &self.id, self.folder.clone(), Some(self))
+    pub fn updater(&self, places: &Places) -> Updater {
+        updater(places, &self.id, self.folder.clone(), Some(self))
     }
 }
 
 /// The updater of an app in `folder`, or that is to be installed there
-pub fn updater(setup: &Setup, id: &str, folder: PathBuf, installed: Option<&Installed>) -> Updater {
+pub fn updater(places: &Places, id: &str, folder: PathBuf, installed: Option<&Installed>) -> Updater {
     Updater::for_other_app(OtherApp {
         id: id.into(),
         build: installed.map(|app| app.build),
         data_version: installed.and_then(|app| app.data_version),
         folder,
         program: program(id),
-        data_paths: setup.data_folder(id).into_iter().collect(),
-        registry: setup.registry.clone(),
-        time_limits: setup.time_limits,
+        data_paths: places.data_folder(id).into_iter().collect(),
+        registry: places.registry.clone(),
+        time_limits: time_limits(),
     })
 }
 

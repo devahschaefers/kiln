@@ -1,6 +1,7 @@
 //! The helper: moves the app to a new build once it has quit, and back if the
-//! new build doesn't come up. It is a copy of the old build's program (on macOS,
-//! of its whole bundle), started by the old build, that outlives it.
+//! new build doesn't come up. It is a copy of the program that starts it, which
+//! it outlives: the old build (on macOS, its whole bundle), or another program
+//! that manages the app.
 
 use crate::data_copy::DataCopy;
 use crate::disk::{copy_all, exchange, remove_all};

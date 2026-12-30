@@ -5,13 +5,13 @@
 mod commands;
 mod installed;
 mod output;
+mod places;
 mod quit;
-mod setup;
 
 use installed::Installed;
 use kiln_core::build_info::{build_number, BuildInfo};
 use output::{complain, say};
-use setup::Setup;
+use places::Places;
 use std::process::ExitCode;
 
 const HELP: &str = "\
@@ -30,7 +30,7 @@ Exit status: 0 done, 1 something didn't work, 2 not a command.";
 /// What `kiln --build-info` answers: read by whoever publishes this build
 fn build_info() -> BuildInfo {
     BuildInfo {
-        app: setup::KILN,
+        app: places::KILN,
         build: build_number(option_env!("KILN_BUILD_NUMBER")),
         version: env!("CARGO_PKG_VERSION"),
         // It keeps none
@@ -74,20 +74,20 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let setup = match Setup::from_environment() {
-        Ok(setup) => setup,
+    let places = match Places::from_environment() {
+        Ok(places) => places,
         Err(reason) => {
             complain!("kiln: {reason}");
             return ExitCode::FAILURE;
         }
     };
     let all_went_well = match command {
-        "list" => commands::list(&setup),
-        "outdated" => commands::outdated(&setup),
-        "info" => commands::info(&setup, apps[0]),
-        "install" => commands::install(&setup, apps),
-        "uninstall" => commands::uninstall(&setup, apps),
-        _ => commands::upgrade(&setup, apps),
+        "list" => commands::list(&places),
+        "outdated" => commands::outdated(&places),
+        "info" => commands::info(&places, apps[0]),
+        "install" => commands::install(&places, apps),
+        "uninstall" => commands::uninstall(&places, apps),
+        _ => commands::upgrade(&places, apps),
     };
     if all_went_well {
         ExitCode::SUCCESS

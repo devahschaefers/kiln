@@ -162,17 +162,17 @@ fn program_to_update(app: &InstalledApp) -> Result<PathBuf, String> {
     let program = program
         .strip_prefix(&app.folder)
         .map_err(|_| format!("{} is not the installed app in {}", program.display(), app.folder.display()))?;
-    data_is_apart(app)?;
+    data_is_apart(&app.folder, &app.data_paths)?;
     Ok(program.to_path_buf())
 }
 
 /// Else the exchange would take the data along, or the copy would copy itself
-fn data_is_apart(app: &InstalledApp) -> Result<(), String> {
-    let updates = UpdatesFolder::beside(&app.folder).0;
-    for path in &app.data_paths {
+fn data_is_apart(app_folder: &Path, data_paths: &[PathBuf]) -> Result<(), String> {
+    let updates = UpdatesFolder::beside(app_folder).0;
+    for path in data_paths {
         let real_path = where_it_leads(path);
         let apart = |other: &Path| !real_path.starts_with(other) && !other.starts_with(&real_path);
-        if !path.is_absolute() || !apart(&app.folder) || !apart(&updates) {
+        if !path.is_absolute() || !apart(app_folder) || !apart(&updates) {
             return Err(format!("the data in {} is not apart from the app", path.display()));
         }
     }
