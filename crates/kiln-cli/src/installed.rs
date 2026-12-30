@@ -87,8 +87,7 @@ impl Installed {
             let json = Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(info).output().ok()?;
             serde_json::from_slice(&json.stdout).ok()?
         };
-        // `dev.kiln.Folio`, and as Flint and Markify had it before: `dev.flint.Flint`
-        if ![format!("dev.kiln.{name}"), format!("dev.{id}.{name}")].contains(&info.identifier) {
+        if !is_kilns(name, &info.identifier) {
             return None;
         }
         let build_info: Option<BuildInfoFile> = read_json(&build_info::file_in_bundle(bundle));
@@ -133,6 +132,16 @@ impl Installed {
     }
 }
 
+/// Whether the app of this name with this bundle identifier is one of Kiln's
+fn is_kilns(name: &str, identifier: &str) -> bool {
+    match name {
+        // Theirs are from before Kiln. No rule is made of them: Zed's is `dev.zed.Zed`.
+        "Flint" => identifier == "dev.flint.Flint",
+        "Markify" => identifier == "dev.markify.Markify",
+        _ => identifier == format!("dev.kiln.{name}"),
+    }
+}
+
 /// The updater of an app in `folder`, or that is to be installed there
 pub fn updater(places: &Places, id: &str, folder: PathBuf, installed: Option<&Installed>) -> Updater {
     Updater::for_other_app(OtherApp {
@@ -171,6 +180,18 @@ fn read_json<T: DeserializeOwned>(file: &Path) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_kilns_apps_are_kilns() {
+        for (name, identifier) in
+            [("Folio", "dev.kiln.Folio"), ("Flint", "dev.flint.Flint"), ("Markify", "dev.markify.Markify")]
+        {
+            assert!(is_kilns(name, identifier), "{identifier}");
+        }
+        for (name, identifier) in [("Zed", "dev.zed.Zed"), ("Folio", "dev.folio.Folio"), ("Notes", "dev.flint.Flint")] {
+            assert!(!is_kilns(name, identifier), "{identifier}");
+        }
+    }
 
     #[test]
     fn a_build_that_names_its_data_has_only_that_put_back() {

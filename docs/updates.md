@@ -90,7 +90,7 @@ until the next push to `main`, which releases what is on `main`, so fix or rever
 `KILN_BUILD_NUMBER` to the compiler, writes what `--build-info` answers into the bundle and prints
 where the bundle is; `--build-info` (`kiln_core::build_info`) first thing in its `main`; and its side
 of "In the apps" below. For `kiln` to know it, its program has its id for a name, its bundle identifier
-is `dev.kiln.<Name>` (or `dev.<id>.<Name>`, as Flint's and Markify's are), and its data is in the
+is `dev.kiln.<Name>` (Flint and Markify keep the ones they had before Kiln), and its data is in the
 folder `kiln_core::dirs` gives for its id. Its releases are public: nothing in the bundle may be a
 secret, or not ours to give out.
 

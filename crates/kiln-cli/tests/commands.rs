@@ -688,13 +688,18 @@ fn what_the_apps_own_updater_does_is_used_and_not_disturbed() {
 fn another_app_of_that_name() {
     let mac = Mac::with_apps(build(1, 1, Fault::None), build(2, 1, Fault::None));
     let info = mac.folders.installed().join("Contents/Info.plist");
-    fs::write(&info, fs::read_to_string(&info).unwrap().replace("dev.kiln.Notes", "com.example.Notes")).unwrap();
-    assert_eq!(mac.kiln(&["list"]), said("No apps are installed.\n"));
-    assert_eq!(mac.kiln(&["uninstall", "notes"]).status, 1);
-    let answer = mac.kiln(&["install", "notes"]);
-    let reason = "…/programs/Notes.app is there already, and isn't Kiln's Notes. Nothing was changed.\n";
-    assert_eq!((answer.complained.as_str(), answer.status), (reason, 1));
-    assert_eq!(mac.installed_build(), 1);
+    let kilns = fs::read_to_string(&info).unwrap();
+    // The second as Zed's is: `dev.zed.Zed`
+    for identifier in ["com.example.Notes", "dev.notes.Notes"] {
+        fs::write(&info, kilns.replace("dev.kiln.Notes", identifier)).unwrap();
+        assert_eq!(mac.kiln(&["list"]), said("No apps are installed.\n"));
+        assert_eq!(mac.kiln(&["uninstall", "notes"]).status, 1);
+        assert_eq!(mac.kiln(&["upgrade", "notes"]).status, 1);
+        let answer = mac.kiln(&["install", "notes"]);
+        let reason = "…/programs/Notes.app is there already, and isn't Kiln's Notes. Nothing was changed.\n";
+        assert_eq!((answer.complained.as_str(), answer.status), (reason, 1));
+        assert_eq!(mac.installed_build(), 1);
+    }
 }
 
 #[test]
