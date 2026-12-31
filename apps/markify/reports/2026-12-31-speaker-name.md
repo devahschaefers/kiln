@@ -1,6 +1,6 @@
 # The speaker's name, 2026-12-31
 
-Branch: `markify-device-name`, from 483f792. Tests and clippy pass in `apps/markify`; the exceptions are below.
+Branch: `markify-device-name`, from 483f792. The test failures in `apps/markify`, none from this branch, are below.
 
 ## Done
 
@@ -12,11 +12,23 @@ Branch: `markify-device-name`, from 483f792. Tests and clippy pass in `apps/mark
   one line, no control characters, no hyphen at the start, at most 63 bytes. Signing out keeps it.
 - **The app and `markify-cli` read the same name**, and what they say to pick is the name Soloist has.
 - **The ready line** is read against the name Soloist was started with, so `a=b` or `x device_id=y` works
-  and another device's id still can't pass as Markify's.
+  and another device's id still can't pass as Markify's. Nor can an id inside the name.
+- **No name is read as one of Soloist's messages.** "Den in use" or "My api key" used to look like an
+  error, and "expires in 1 days" like the build's expiry. Soloist's words now count only outside the name.
+  The cost: called exactly "API key", "already" or "in use", a real error in those words is retried a few
+  times before Markify gives up, instead of at once.
 - **A rename while Markify runs** (`Command::RenameSpeaker`) restarts Soloist at once when this Mac is
-  idle or paused, or another device plays. While a song plays here it waits for Soloist's next start,
-  unless told to go ahead. The same name never restarts it.
-- The device menu widens to show a long name whole; "(this Mac)" was cut off.
+  idle or paused, or another device plays. While a song may be playing here it waits for Soloist's next
+  start, unless told to go ahead. "May be": Spotify or Soloist says so, neither can say, or a play or a
+  transfer went here in the last 30 seconds and hasn't shown up yet. The same name, or a new one taken
+  back at once, never restarts it.
+- **What's pressed while Soloist restarts** (a song, play, a row of the queue, this Mac in the device
+  menu) goes once it's back, to the id it then says. After 20 seconds without it, Markify says it can't
+  find the speaker. This holds for every restart and for the app's start, not only a rename.
+- **A song picked in the queue after a restart** plays in its album or playlist. Soloist comes back
+  without a queue, so songs added by hand are gone then.
+- The device menu widens for a long name, up to 480 points. Past that the name is cut short, never
+  "(this Mac)".
 
 ## Screenshots
 
@@ -30,6 +42,11 @@ Branch: `markify-device-name`, from 483f792. Tests and clippy pass in `apps/mark
 - Built and tested on a Mac only; the Linux host name code wasn't compiled there.
 - With `--features screenshots`, `return_held_from_before_never_answers_a_dialog` and
   `an_open_dialog_closes_and_esc_stays_signed_in` fail on a Mac. They fail on 483f792 too.
+- `a_drag_is_throttled_and_its_last_value_goes` fails while the Mac's 10 ms sleeps run long (about 13 ms
+  that day): the drag then lasts long enough for one request more than the test allows. It failed 6 times
+  out of 6 on 483f792 as well.
+- Next, previous, seek, shuffle and repeat pressed while Soloist restarts are still lost, and a queue
+  change then may fail with an error.
 
 ## What a restart keeps
 
