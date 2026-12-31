@@ -29,7 +29,9 @@ export class FrozenFrame {
     this.element.src = frozenFrameAddress(this.screen.edition, this.screen.view)
     await new Promise((loaded) => { this.element.onload = loaded })
     if (!this.element.isConnected) return
-    await showFrozen(this.element, this.screen.html)
+    await showFrozen(this.element, this.screen.html).catch((error) => {
+      if (this.element.isConnected) throw error // or it isn't needed any more
+    })
   }
 
   reveal() {

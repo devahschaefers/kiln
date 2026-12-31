@@ -57,6 +57,10 @@ PAGE_POLICY = (
 # sketch's relative links work in it.
 FROZEN_FRAME = b"<!doctype html><title></title>"
 
+# What a live sketch gets before its own scripts
+IN_SKETCH = b'<script src="/-/page/in-sketch.js"></script>'
+BEFORE_THE_SCRIPTS = re.compile(rb"(?:\xef\xbb\xbf)?(?:\s*(?:<!--.*?-->\s*)*<!doctype[^>]*>)?", re.I | re.S)
+
 # On a frozen screen nothing is hovered or focused any more, so what was carries an attribute.
 MOMENTARY = re.compile(r":(hover|focus-visible|focus-within|focus|active)(?![\w-])")
 
@@ -378,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
         if what == "picture" and not rest:
             return self._tool_file("picture.html")
         if what == "edition" and len(rest) >= 2:
-            return self._edition_file(rest[0], "/".join(rest[1:]), "frozen" in query)
+            return self._edition_file(rest[0], "/".join(rest[1:]), query)
         if what == "frozen" and len(rest) == 4 and rest[2].isdigit() and rest[3].isdigit():
             idea = Idea(rest[0], rest[1])
             page = idea.round_folder(int(rest[2])) / "frozen" / ("%d.html" % int(rest[3]))
@@ -408,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
         kind = mimetypes.guess_type(name)[0]
         self._send(200, self.pages.files[name], kind + "; charset=utf-8", policy=PAGE_POLICY)
 
-    def _edition_file(self, edition, path, for_frozen):
+    def _edition_file(self, edition, path, query):
         if path == ".frozen":
             if not self.pages.editions.has(edition):
                 raise Problem("There is no such edition.")
@@ -420,7 +424,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem("This sketch has no file %r." % path)
             kind = mimetypes.guess_type(path)[0] or "application/octet-stream"
             policy = SKETCH_POLICY
-            if for_frozen and kind == "text/css":
+            if "live" in query and kind == "text/html":
+                before = BEFORE_THE_SCRIPTS.match(content).end()
+                content = content[:before] + IN_SKETCH + content[before:]
+            if "frozen" in query and kind == "text/css":
                 css = content.decode("utf-8", "replace")
                 content = MOMENTARY.sub(r"[data-frozen-\1]", css).encode("utf-8")
         if kind.startswith("text/") or kind in ("application/json", "image/svg+xml"):

@@ -6,17 +6,13 @@ import { atMost, contentLoaded, freeze } from './frozen.js'
 import { selectorOf } from './elements.js'
 import { scrolledIn } from './fitting.js'
 
-const LEAVING = ['blur', 'focusout', 'pointerout', 'pointerleave', 'mouseout', 'mouseleave']
-
 export class LiveSketch {
   #frame = null
   #wanted = null
   #view
   #size = null
 
-  /** While false, the sketch isn't told that the pointer or the focus left it, by which it might
-      close a menu. */
-  tellsOfLeaving = true
+  #tellsOfLeaving = true
 
   /** Fills `box` with the sketch. `onViewChange` is told the hash each time it changes, and `onLook`
       that it may look different: `{ isChanged }`, or else it is only scrolled or of another size. */
@@ -54,6 +50,13 @@ export class LiveSketch {
     return this.#frame
   }
 
+  /** While false, the sketch isn't told that the pointer or the focus left it, by which it might
+      close a menu. in-sketch.js sees to that. */
+  set tellsOfLeaving(isTold) {
+    this.#tellsOfLeaving = isTold
+    if (this.#frame) this.#frame.tellsOfLeaving = isTold
+  }
+
   get hasFocus() {
     return this.#frame !== null && document.activeElement === this.#frame
   }
@@ -81,7 +84,9 @@ export class LiveSketch {
     // It can't lead this page elsewhere or open windows
     frame.sandbox = 'allow-scripts allow-same-origin allow-forms allow-modals'
     frame.edition = edition
-    frame.src = `/-/edition/${edition}/index.html${this.view}`
+    frame.tellsOfLeaving = this.#tellsOfLeaving
+    frame.onSketchKey = this.onKey
+    frame.src = `/-/edition/${edition}/index.html?live${this.view}`
     this.#fit(frame)
     const loaded = new Promise((done) => frame.addEventListener('load', done, { once: true }))
     this.box.prepend(frame)
@@ -161,12 +166,6 @@ export class LiveSketch {
         original.apply(this, given)
         changed()
       }
-    }
-    inside.addEventListener('keydown', this.onKey, true)
-    for (const name of LEAVING) {
-      inside.addEventListener(name, (event) => {
-        if (!this.tellsOfLeaving) event.stopImmediatePropagation()
-      }, true)
     }
     inside.addEventListener('scroll', () => this.onLook({ isChanged: false }), true)
     new MutationObserver(() => this.onLook({ isChanged: true })).observe(frame.contentDocument, {

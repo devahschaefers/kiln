@@ -86,6 +86,22 @@ class Visitor:
             mouse("mouseReleased", *points[-1], button="left")
         self.run("new Promise((done) => setTimeout(done, 30))")
 
+    def scroll(self, x, y, down):
+        """With the wheel, or two fingers."""
+        if not self.touch:
+            self.tab.call("Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=0, deltaY=down)
+        else:
+            def fingers(moved):
+                return [{"x": x + aside, "y": y - moved, "id": aside} for aside in (0, 60)]
+
+            self.tab.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=fingers(0)[:1])
+            self.tab.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=fingers(0))
+            for step in range(1, 6):
+                self.tab.call("Input.dispatchTouchEvent", type="touchMove", touchPoints=fingers(down * step / 5))
+            self.run("new Promise((done) => setTimeout(done, 120))")  # at rest, so that it doesn't glide
+            self.tab.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        self.run("new Promise((done) => setTimeout(done, 200))")
+
     def draw_around(self, selector, inside, margin=6):
         x, y, w, h = self.run("""(() => {
           const box = document.querySelector(%s).contentDocument.querySelector(%s).getBoundingClientRect()
@@ -103,6 +119,11 @@ class Visitor:
         for kind in ("rawKeyDown", "keyUp"):
             self.tab.call("Input.dispatchKeyEvent", type=kind, key=key, code=code or "Key" + key.upper(),
                           windowsVirtualKeyCode=number, **more)
+
+    def choose(self, tool):
+        self.press("[data-tool=%s]" % tool)
+        if tool != "mouse":
+            self.wait_for(self.frame(kind="frozen"))
 
     def reload(self):
         self.tab.call("Page.reload")
@@ -134,7 +155,9 @@ class PageTest(SandboxTest):
         self.environment["SKETCH_CHROME"] = CHROME
         self.address = self.link("post", "--idea", "bigger")
         self.version = self.ideas / "post/bigger/versions/A"
-        self.browser = chrome.Chrome(CHROME, "--hide-scrollbars")
+        self.browser = chrome.Chrome(
+            CHROME, "--hide-scrollbars",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost")
         self.addCleanup(self.browser.close)
         self.addCleanup(self.no_errors)
 
