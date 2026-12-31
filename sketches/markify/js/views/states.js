@@ -2,6 +2,7 @@
 // playback (views/states.rs)
 
 import { actions } from "../actions.js";
+import { goBackOr } from "../address.js";
 import { html } from "../html.js";
 import { noSongsOnPage } from "../rows.js";
 import { done } from "../song-actions.js";
@@ -26,8 +27,11 @@ export function setUpPage() {
       <p class="where">In Terminal, in the Markify folder:</p>
       <code data-name="Command">cargo run -p markify-cli -- playback setup</code>
       <p class="note">${icon("info", 14)}<span>Pairing moves what's playing to Markify once, at volume 0. Markify never takes over your other devices.</span></p>
-      ${textAction("Back to your library", "go-back", "accented")}
+      ${textAction("Back to your library", "leave-set-up", "accented")}
     </div>`;
 }
 
-actions({ "copy-sign-in": () => done("Sign-in command copied") });
+actions({
+  "copy-sign-in": () => done("Sign-in command copied"),
+  "leave-set-up": () => goBackOr("library/playlists"),
+});
