@@ -1,6 +1,7 @@
 """Drawing the pictures when something is wrong with the disk or with Chrome."""
 
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -34,6 +35,21 @@ class DrawingTest(SandboxTest):
             with self.assertRaises(SystemExit):
                 pages._keep_drawing()
         self.assertEqual(drawn, ["1", "2"])
+
+    @unittest.skipUnless(CHROME, "There is no Chrome here")
+    def test_the_page_takes_its_chrome_along_when_it_stops(self):
+        self.environment["SKETCH_CHROME"] = CHROME
+        self.sketch("open", "post", "--idea", "bigger")
+        self.send(self.feedback())
+        for _ in range(200):
+            if list(self.ideas.glob(".page/sketch-chrome-*")):
+                break
+            time.sleep(0.02)
+        else:
+            self.fail("No picture is being drawn")
+        self.sketch("stop")
+        time.sleep(1)
+        self.assertEqual(list(self.ideas.glob(".page/sketch-chrome-*")), [])
 
     def test_what_a_killed_chrome_left_is_removed(self):
         self.sketch("open", "post", "--idea", "bigger")

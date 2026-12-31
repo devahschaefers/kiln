@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import feedback as feedbacks
-from chrome import remove_leftovers
+from chrome import end_browsers, remove_leftovers
 from editions import Editions, WatchedSketch
 from files import JsonCache, Problem
 from ideas import Idea, all_ideas, current_sketch, delivery_state, ideas_folder
@@ -623,3 +623,4 @@ def serve(listeners):
         listener.stop_all = stop_all
         threading.Thread(target=listener.serve_forever, daemon=True).start()
     done.wait()
+    end_browsers()

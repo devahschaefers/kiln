@@ -73,9 +73,18 @@ def remove_leftovers(folder):
         shutil.rmtree(str(left), ignore_errors=True)
 
 
+def end_browsers():
+    """Ends at once all that run in this process, before it ends itself: they would go on writing
+    for a second or two."""
+    for chrome in list(Chrome.running):
+        chrome.end_at_once()
+
+
 class Chrome:
     """Use it in a `with`: that ends the browser and removes what it wrote. It writes to a new
     folder in `within`, or in the system's folder for temporary files."""
+
+    running = set()
 
     def __init__(self, path, *options, within=None):
         self._within = within
@@ -117,6 +126,7 @@ class Chrome:
             stderr=subprocess.DEVNULL,
             pass_fds=(commands, answers),
         )
+        Chrome.running.add(self)
         os.close(commands)
         os.close(answers)
         self._last = 0
@@ -143,6 +153,17 @@ class Chrome:
         except subprocess.TimeoutExpired:
             self._process.kill()
             self._process.wait()
+        self._remove_folder()
+        Chrome.running.discard(self)
+
+    def end_at_once(self):
+        """For when another thread may be using it."""
+        self._process.kill()
+        self._process.wait()
+        self._remove_folder()
+
+    def _remove_folder(self):
+        # The browser's helper processes may write for a moment longer
         for _ in range(20):
             shutil.rmtree(self._folder, ignore_errors=True)
             if not os.path.exists(self._folder):
