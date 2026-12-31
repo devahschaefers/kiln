@@ -4,6 +4,7 @@
 import { ALBUMS, ARTISTS } from "../data/music.js";
 import { appsNameOf, chance, within64 } from "./chance.js";
 import { FOLLOWED_ARTISTS, LIKED, MIXES, PLAYED_LAST, PLAYLISTS, SAVED_ALBUMS } from "../data/playlists.js";
+import { RECENT_SEARCHES } from "../data/recent-searches.js";
 
 const byId = (list) => new Map(list.map((one) => [one.id, one]));
 
@@ -36,8 +37,9 @@ export const keepInLibrary = (changes) => { kept = { ...kept, ...changes }; };
 export const fillLibrary = () => keepInLibrary({
   liked: songsOf(LIKED), playlists: PLAYLISTS.map(withSongs), savedAlbums: ALBUMS.slice(0, SAVED_ALBUMS), followedArtists: ARTISTS.slice(0, FOLLOWED_ARTISTS),
   mixes: MIXES.map(withSongs), playedLast: songsOf(PLAYED_LAST),
+  recentSearches: RECENT_SEARCHES.search, recentLibrarySearches: RECENT_SEARCHES["library-search"],
 });
-export const emptyLibrary = () => keepInLibrary({ liked: [], playlists: [], savedAlbums: [], followedArtists: [], mixes: [], playedLast: [] });
+export const emptyLibrary = () => keepInLibrary({ liked: [], playlists: [], savedAlbums: [], followedArtists: [], mixes: [], playedLast: [], recentSearches: [], recentLibrarySearches: [] });
 export const isLibraryEmpty = () => Object.values(kept).every((list) => list.length === 0);
 fillLibrary();
 
@@ -70,7 +72,13 @@ export function makePlaylist(name, description, songs = []) {
 export function changePlaylist(id, changes) {
   keepInLibrary({ playlists: kept.playlists.map((playlist) => (playlist.id === id ? { ...playlist, ...changes } : playlist)) });
 }
-export const deletePlaylist = (id) => keepInLibrary({ playlists: kept.playlists.filter((playlist) => playlist.id !== id) });
+export function deletePlaylist(id) {
+  const withoutIt = (pages) => pages.filter((page) => page !== `playlist/${id}`);
+  keepInLibrary({
+    playlists: kept.playlists.filter((playlist) => playlist.id !== id),
+    recentSearches: withoutIt(kept.recentSearches), recentLibrarySearches: withoutIt(kept.recentLibrarySearches),
+  });
+}
 
 /** The library's playlists in the owner's order, folders where their first playlist is:
     { playlist } or { folder, path, inside: […] } */

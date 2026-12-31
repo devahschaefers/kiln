@@ -3,7 +3,7 @@
 
 import { leaveAccount } from "../account.js";
 import { actions, when } from "../actions.js";
-import { address, change, forgetTrail, go, whenArriving } from "../address.js";
+import { address, change, forgetTrail, go, leaveForGood, whenArriving } from "../address.js";
 import { draw, focusOn } from "../draw.js";
 import { html } from "../html.js";
 import * as library from "../library.js";
@@ -72,7 +72,7 @@ actions({
     const { name } = playlistWith(id);
     library.deletePlaylist(id);
     close();
-    if (address.page === `playlist/${id}`) go("library/playlists");
+    leaveForGood(`playlist/${id}`);
     done(`Deleted “${name}”`);
   },
   "sign-out"() {

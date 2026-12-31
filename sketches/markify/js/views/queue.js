@@ -19,7 +19,6 @@ export function queuePanel() {
   document.body.classList.toggle("queue-open", player.isQueueOpen && !isCovered());
   if (!player.isQueueOpen || isCovered()) return null;
   const { song, context } = player;
-  const place = context && placeAt(context);
   const all = playing.nextSongs();
   const byHand = player.queued.length, end = playing.movable();
   const isAlbum = context?.startsWith("album/") && all.slice(byHand, end).every((one) => one.album === all[byHand].album);
@@ -29,12 +28,15 @@ export function queuePanel() {
       <div class="queue-head"><h1 class="page-title" data-name="Queue title">Queue</h1>${transportButton("Close", "x", "toggle-queue", { box: 28 })}</div>
       ${song && html`${sectionRow("Now playing")}${row(song, null)}`}
       ${byHand > 0 && html`${sectionRow("Next in queue", textAction("Clear", "clear-queue"))}${rows(0, byHand)}`}
-      ${end > byHand && html`${sectionRow(place ? `Next from ${place.name}` : "Next up")}${rows(byHand, end, { isCompact: isAlbum })}`}
+      ${end > byHand && html`${sectionRow(`Next from ${nameOfContext(context)}`)}${rows(byHand, end, { isCompact: isAlbum })}`}
       ${all.length > end && html`${sectionRow("Autoplay")}${rows(end)}`}
       ${!song && !byHand && html`<div class="queue-empty">Nothing playing</div>`}
     </div>
     <div class="queue-fade"></div>`;
 }
+
+/** What the songs come from; without a name if it is no more, as a playlist that was deleted */
+const nameOfContext = (context) => (context ? placeAt(context)?.name ?? `this ${context.split("/")[0]}` : "your selection");
 
 /** The song at `i` of what comes next, or the one that plays */
 function row(song, i, { isCompact } = {}) {

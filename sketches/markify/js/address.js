@@ -39,6 +39,22 @@ export const trail = { back: [], forward: [] };
 
 export function forgetTrail() { trail.back = []; trail.forward = []; draw(); }
 
+/** A page that is no more: off it, and out of the ways back to it */
+export function leaveForGood(page) {
+  const others = (pages) => pages.filter((been) => been.page !== page);
+  trail.back = others(trail.back);
+  trail.forward = others(trail.forward);
+  if (address.page !== page) return;
+  goBackOr("library/playlists");
+  trail.forward = [];
+}
+
+/** Back, or to `page` if there is nothing to go back to */
+export function goBackOr(page) {
+  if (trail.back.length) return goBack();
+  arriveAt(page, {});
+}
+
 export function goBack() { walk(trail.back, trail.forward); }
 export function goForward() { walk(trail.forward, trail.back); }
 
