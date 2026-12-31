@@ -1,7 +1,7 @@
 """What is on disk: the current sketches in the repo, and the ideas being worked on outside it.
 
     ~/.local/share/kiln-sketch/<app>/<idea>/
-        idea.json               what each version was copied from, and its title
+        idea.json               what each version was copied from, its title, and which chat made it
         versions/A/ B/ ...      the folders an agent edits
         rounds/1/ 2/ ...        one for each time the owner pressed Send:
             feedback.json           what they sent; never changed afterwards
@@ -9,14 +9,16 @@
             frozen/1.html ...       what was on screen, one for each screen drawn on
             pictures/1.png ...      the same with the drawing on it
             pictures.json           whether the pictures are there, or why not
-            delivery.json           whether an agent has been given it
+            delivery.json           whether an agent has been given it, and in which chat
             answers.json            what the agent answered to each note
 
-Nothing here is ever deleted by this tool.
+Nothing here is ever deleted by this tool. A round needs only its own folder, so whole rounds and
+whole ideas can be deleted by hand. Its pictures can be drawn again from the rest of it.
 """
 
 import json
 import os
+import platform
 import re
 import shutil
 import tempfile
@@ -227,7 +229,7 @@ def delivery_state(round_folder, read=read_json):
 
 
 def set_delivery_state(round_folder, state):
-    write_json(round_folder / "delivery.json", {"state": state, "at": time.time()})
+    write_json(round_folder / "delivery.json", {"state": state, "at": time.time(), "chat": this_chat()})
 
 
 def all_ideas():
@@ -248,7 +250,17 @@ def _names_in(folder):
 
 
 def _origin(source, title):
-    return {"from": source, "title": title, "madeAt": time.time()}
+    return {"from": source, "title": title, "madeAt": time.time(), "chat": this_chat()}
+
+
+def this_chat():
+    """Where the agent that runs this command can be found again, as far as its surroundings say."""
+    known = {
+        "computer": platform.node(),
+        "t3Thread": os.environ.get("T3CODE_THREAD_ID"),
+        "claudeSession": os.environ.get("CLAUDE_CODE_SESSION_ID"),
+    }
+    return {name: value for name, value in known.items() if value}
 
 
 def _made(folder):

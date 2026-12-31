@@ -1,5 +1,6 @@
 """`sketch wait`: nothing is lost, nothing is given twice, and the page knows who listens."""
 
+import json
 import re
 import signal
 import time
@@ -53,6 +54,21 @@ class WaitTest(SandboxTest):
         self.sketch("stop")
         self.assertEqual(self.rounds_in(self.sketch(*self.waiting)), [1, 2, 3])
         self.assertIn("NO FEEDBACK YET", self.sketch(*self.waiting, "--timeout", "0.5", expect=3))
+
+    def test_the_chat_is_kept_with_what_it_made_and_was_given(self):
+        idea = self.ideas / "post/bigger"
+        self.environment.update(T3CODE_THREAD_ID="the one that adds B", CLAUDE_CODE_SESSION_ID="session 1")
+        self.sketch("add-version", "post", "--idea", "bigger")
+        made = json.loads((idea / "idea.json").read_text())["versions"]["B"]["chat"]
+        self.assertEqual((made["t3Thread"], made["claudeSession"]), ("the one that adds B", "session 1"))
+        self.assertTrue(made["computer"])
+        self.environment["T3CODE_THREAD_ID"] = "the one that waits"
+        del self.environment["CLAUDE_CODE_SESSION_ID"]
+        self.send(self.feedback())
+        self.sketch(*self.waiting)
+        given = json.loads((idea / "rounds/1/delivery.json").read_text())["chat"]
+        self.assertEqual(given["t3Thread"], "the one that waits")
+        self.assertNotIn("claudeSession", given)
 
     def test_a_killed_wait_loses_nothing(self):
         for how in (signal.SIGTERM, signal.SIGKILL):
