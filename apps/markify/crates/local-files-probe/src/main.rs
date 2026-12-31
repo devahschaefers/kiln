@@ -5,6 +5,7 @@ use local_files_probe::guide;
 use local_files_probe::live::{self, ListenOptions};
 use local_files_probe::music_folder::{FileMatch, MusicFolder};
 use local_files_probe::person::Person;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,7 +26,8 @@ On your Spotify account (asks first):
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = run(&args) {
-        eprintln!("{e:#}");
+        // Not `eprintln!`: it panics when the terminal has been closed
+        let _ = writeln!(std::io::stderr(), "{e:#}");
         std::process::exit(1);
     }
 }
