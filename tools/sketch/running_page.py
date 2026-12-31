@@ -90,7 +90,7 @@ def find():
 def start(as_this_build=False):
     """The RunningPage, started if there was none. With `as_this_build` one of another build of
     this tool, or at an address this computer no longer has, is replaced."""
-    with locked(folder() / "starting.lock"):
+    with locked(folder() / "starting.lock") as starting:
         running = find()
         if running and as_this_build:
             address = find_private_address()
@@ -104,10 +104,15 @@ def start(as_this_build=False):
             return running
         log = folder() / "log.txt"
         with open(str(log), "ab") as output:
-            command = [sys.executable, str(page_server.TOOL / "sketch"), "serve-page"]
+            # The page server holds the lock too until it can be found. If this command is killed
+            # before that, another one still sees that a page is starting.
+            starting_lock = str(starting.fileno())
+            command = [
+                sys.executable, str(page_server.TOOL / "sketch"), "serve-page", starting_lock,
+            ]
             started = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=output, stderr=output, cwd="/",
-                start_new_session=True,
+                start_new_session=True, pass_fds=[starting.fileno()],
             )
 
         def ready():
@@ -117,6 +122,7 @@ def start(as_this_build=False):
 
         running = _until(ready, 15)
         if not isinstance(running, RunningPage):
+            started.kill()
             words = log.read_text("utf-8", "replace").strip().splitlines()[-1:]
             raise Problem("The page didn't start. %s has: %s" % (log, " ".join(words)))
         return running
@@ -138,8 +144,9 @@ def stop():
         return True
 
 
-def serve():
-    """Is the page server, until it is stopped."""
+def serve(starting_lock):
+    """Is the page server, until it is stopped. `starting_lock` is the open file of the lock that
+    `start` passed on."""
     lock = open(str(folder() / "running.lock"), "a")
     if not _until(lambda: _taken(lock), 2):  # `find` holds it for a moment too
         raise Problem("The page is running already.")
@@ -177,6 +184,7 @@ def serve():
             "fingerprint": pages.fingerprint,
         },
     )
+    os.close(starting_lock)
     page_server.serve(listeners)
 
 

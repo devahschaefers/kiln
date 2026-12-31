@@ -73,7 +73,7 @@ def locked(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path), "a") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
-        yield
+        yield file
 
 
 def sketch_files(folder):

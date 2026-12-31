@@ -94,7 +94,9 @@ def parser():
     answering.add_argument("text", nargs="?", default="", help="a few words shown on the note")
     command("list", list_ideas, "List the ideas on this computer, and whether the page is running.")
     command("stop", stop, "Stop the page. Ideas and feedback stay where they are.")
-    commands.add_parser("serve-page").set_defaults(run=lambda _: running_page.serve())
+    serving = commands.add_parser("serve-page")  # what `start` runs, not listed in the help
+    serving.add_argument("starting_lock", type=int)
+    serving.set_defaults(run=lambda options: running_page.serve(options.starting_lock))
     return top
 
 

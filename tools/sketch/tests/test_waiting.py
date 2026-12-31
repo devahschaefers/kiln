@@ -120,6 +120,16 @@ class WaitTest(SandboxTest):
         self.send(self.feedback())
         self.assertEqual(self.rounds_in(process.communicate(timeout=10)[0]), [1])
 
+    def test_a_kill_while_the_page_starts_leaves_none_that_stop_doesnt_see(self):
+        self.sketch("stop")
+        asked = self.root / "asked"
+        program = self.root / "bin/tailscale"
+        program.write_text("#!/bin/sh\ntouch '%s'\nsleep 0.5\n" % asked)
+        process = self.start(*self.waiting)
+        self.until(asked.exists)
+        process.kill()
+        self.assertIn("is stopped", self.sketch("stop"))
+
     def test_stop_and_timeout_say_what_they_are(self):
         process = self.start_waiting()
         self.sketch("stop")
