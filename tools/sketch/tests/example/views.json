@@ -1,0 +1,5 @@
+[
+  {"name": "Inbox", "path": "#/inbox"},
+  {"name": "Letter", "path": "#/letter/3"},
+  {"name": "Write", "path": "#/write"}
+]

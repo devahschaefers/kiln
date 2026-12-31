@@ -1,0 +1,270 @@
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#f3f3f1, #19191a);
+  --surface: light-dark(#fff, #262628);
+  --ink: light-dark(#1b1b1a, #ededeb);
+  --soft: light-dark(#75746f, #98979a);
+  --line: light-dark(rgb(0 0 0 / .1), rgb(255 255 255 / .11));
+  --press: light-dark(rgb(0 0 0 / .055), rgb(255 255 255 / .08));
+  --mark: #ff4b33;
+  --good: light-dark(#23875a, #58bf8c);
+  --shadow: 0 1px 2px rgb(0 0 0 / .06), 0 8px 28px rgb(0 0 0 / .12);
+  --round: 9px;
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Inter, sans-serif;
+  -webkit-text-size-adjust: none;
+}
+* { box-sizing: border-box; margin: 0 }
+[hidden] { display: none !important }
+
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none }
+body {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  color: var(--ink);
+  background: var(--ground);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Controls */
+
+button, textarea { font: inherit; color: inherit }
+button {
+  border: 0;
+  background: none;
+  border-radius: 7px;
+  height: 30px;
+  padding: 0 10px;
+  white-space: nowrap;
+  cursor: default;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+button:disabled { opacity: .35 }
+:focus-visible { outline: 2px solid var(--mark); outline-offset: 1px }
+svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round; display: block; flex: none }
+svg.tiny { width: 12px; height: 12px }
+
+.quiet { display: flex; align-items: center; gap: 5px }
+.primary {
+  background: var(--ink);
+  color: var(--ground);
+  font-weight: 550;
+  padding: 0 14px;
+}
+@media (hover: hover) {
+  .quiet:hover:enabled, .tools button:hover:enabled, .row:hover { background: var(--press) }
+  .primary:hover:enabled { opacity: .85 }
+}
+
+.switch { display: flex; padding: 2px; border-radius: var(--round); background: var(--press) }
+.switch button { height: 26px; padding: 0 11px; color: var(--soft); position: relative;
+  display: flex; align-items: center; gap: 4px }
+.switch button[aria-pressed=true] {
+  color: var(--ink);
+  background: light-dark(#fff, #48484b);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .12);
+}
+.switch button.news::after { content: ""; position: absolute; right: 3px; top: 3px; width: 5px;
+  height: 5px; border-radius: 50%; background: var(--mark) }
+
+/* Bars */
+
+.bar { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 10px; height: 46px }
+.bar .space { flex: 1 }
+#where { color: inherit; text-decoration: none; padding: 0 6px 0 4px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 2; border-radius: 6px }
+#where b { font-weight: 600 }
+#where span { color: var(--soft) }
+#views, #agent { color: var(--soft); min-width: 0 }
+#views span, #agent span { overflow: hidden; text-overflow: ellipsis }
+#agent i { width: 7px; height: 7px; border-radius: 50%; background: var(--line); flex: none }
+#agent[data-is=listening] i { background: var(--good) }
+#agent[data-is=busy] i { background: var(--good); animation: breathe 2s ease-in-out infinite }
+#agent[data-is=question] i { background: var(--mark) }
+#agent[data-is=question] { color: var(--ink) }
+@keyframes breathe { 50% { opacity: .3 } }
+#open-notes span:empty { display: none }
+#bottom { display: none }
+
+.tools { display: flex; align-items: center; gap: 2px }
+.tools button { width: 34px; padding: 0; display: grid; place-items: center; color: var(--soft) }
+.tools button[aria-pressed=true] { background: var(--mark); color: #fff }
+.tools i { width: 1px; height: 18px; background: var(--line); margin: 0 5px }
+
+.flip { display: flex; align-items: center; gap: 8px; min-width: 0 }
+.flip > span { color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+
+/* What the bars hold depends on what one is doing */
+body:not([data-doing=marking]) :is(#tools, #send),
+body:not([data-doing=looking]) #flip,
+body[data-doing=marking] :is(#views, #agent),
+body[data-doing=looking] :is(#versions, #views, #mode, #agent),
+body[data-only-look] :is(#mode, #agent, #open-notes),
+#stop-marking { display: none }
+body[data-doing=using].has-draft #send { display: block }
+
+/* Sketches */
+
+#stage { position: relative; display: flex; gap: 10px; padding: 0 10px 10px }
+.pane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column }
+.pane.away { position: absolute; inset: 0 10px 10px; visibility: hidden }
+.pane > header { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 2px 0 4px;
+  color: var(--soft); white-space: nowrap }
+.pane > header b { color: var(--ink); font-weight: 600 }
+.pane > header .title { overflow: hidden; text-overflow: ellipsis }
+.pane > header .news { opacity: 0; transition: opacity 1.2s }
+.pane > header .news.fresh { opacity: 1; transition: none }
+.pane > header .problem { color: var(--mark); overflow: hidden; text-overflow: ellipsis }
+.pane > header button { height: 24px; margin-left: auto; padding: 0 8px; color: var(--soft) }
+.pane > header button.picked { color: var(--good); opacity: 1 }
+.window {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--round);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line);
+  isolation: isolate;
+}
+.window iframe, .window .drawing { position: absolute; border: 0; display: block;
+  transform-origin: 0 0 }
+.window iframe { background: #fff; z-index: 1 }
+.window iframe.arriving { opacity: 0; z-index: 0; pointer-events: none }
+.window iframe.frozen { z-index: 2 }
+.window iframe.frozen.arriving { z-index: 0 }
+.drawing { z-index: 3; stroke: none; fill: none; overflow: hidden }
+.drawing.draws { cursor: crosshair; touch-action: none; user-select: none;
+  -webkit-user-select: none; -webkit-touch-callout: none }
+.drawing .badge { cursor: pointer }
+.drawing .selected .rim { fill: var(--ink) }
+body[data-doing=marking] .pane:not(.away) .window { box-shadow: 0 0 0 1.5px var(--mark) }
+
+body[data-doing=looking] .pane { visibility: hidden }
+#look-back { position: absolute; inset: 0 10px 10px; z-index: 5; background: var(--ground) }
+#look-back .window { height: 100%; background: none; box-shadow: none; border-radius: 0 }
+#look-back iframe { box-shadow: 0 0 0 1px var(--line) }
+@media (min-width: 761px) { .notes-open #look-back { right: 340px } }
+#look-back iframe.sketch { z-index: 1 }
+#look-back .now iframe.sketch { z-index: 4 }
+.nothing { margin: auto; color: var(--soft); text-align: center; max-width: 30em }
+
+/* Cards */
+
+.card { background: var(--surface); border: 0; border-radius: 12px; color: inherit;
+  box-shadow: 0 0 0 1px var(--line), var(--shadow) }
+
+#editor { position: fixed; z-index: 20; display: flex; align-items: flex-end; gap: 2px;
+  width: 290px; padding: 5px }
+#editor textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: none;
+  padding: 5px 7px; line-height: 20px; max-height: 160px; height: 30px }
+#editor textarea::placeholder { color: var(--soft) }
+#editor button { padding: 0; width: 30px; justify-content: center; color: var(--soft) }
+#editor.reading { display: block; padding: 10px 12px }
+#editor.reading :is(textarea, button) { display: none }
+
+#menu { position: fixed; z-index: 30; padding: 5px; min-width: 180px; max-height: 60vh;
+  overflow: auto }
+#menu button { display: flex; width: 100%; align-items: center; justify-content: space-between;
+  gap: 16px }
+
+#notes { position: fixed; z-index: 10; top: 50px; right: 10px; bottom: 10px; width: 320px;
+  display: flex; flex-direction: column; overflow: hidden }
+#notes > header { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 16px }
+#notes > header b { font-weight: 600 }
+#notes > header span { flex: 1; color: var(--soft); text-align: right }
+#notes > header button { padding: 0 5px }
+#notes-list { overflow: auto; padding: 0 8px 12px; overscroll-behavior: contain }
+#notes-list h2:first-child { padding-top: 2px }
+#notes-list h2 { font-size: 12px; font-weight: 500; color: var(--soft); display: flex;
+  justify-content: space-between; padding: 14px 8px 4px }
+.row { display: flex; gap: 9px; width: 100%; height: auto; padding: 7px 8px; text-align: left;
+  white-space: normal; border-radius: 8px; align-items: baseline; user-select: text }
+.row .number { flex: none; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px;
+  background: var(--mark); color: #fff; font: 600 11px/18px system-ui, sans-serif;
+  text-align: center }
+.row .number.done { background: var(--good) }
+.row div { min-width: 0; flex: 1; overflow-wrap: anywhere }
+.row .about { color: var(--soft) }
+.row .state { color: var(--soft); display: flex; gap: 5px; align-items: center; margin-top: 1px }
+.row .state svg { color: var(--good) }
+.row .question { color: var(--ink); margin-top: 3px; padding-left: 8px;
+  border-left: 2px solid var(--mark) }
+.reply { display: block; width: calc(100% - 43px); margin: 0 8px 6px 35px; resize: none;
+  border: 0; border-radius: 7px; padding: 6px 9px; background: var(--press); outline-offset: 0;
+  field-sizing: content; min-height: 31px }
+#notes-list .primary { width: calc(100% - 16px); margin: 8px 8px 0 }
+#notes-list .wide { width: calc(100% - 16px); margin: 8px 8px 0; box-shadow: inset 0 0 0 1px var(--line);
+  justify-content: center }
+
+#pick { margin: auto; padding: 20px; width: min(340px, calc(100vw - 32px)) }
+#pick::backdrop { background: rgb(0 0 0 / .25) }
+#pick b { font-size: 15px; font-weight: 600 }
+#pick p { color: var(--soft); margin: 6px 0 18px }
+#pick div { display: flex; justify-content: flex-end; gap: 8px }
+
+#toast { position: fixed; z-index: 40; left: 50%; bottom: 26px; transform: translateX(-50%);
+  background: light-dark(#1b1b1a, #ededeb); color: light-dark(#fff, #19191a); padding: 9px 15px;
+  border-radius: 10px; box-shadow: var(--shadow); max-width: min(420px, calc(100vw - 32px));
+  animation: rise .18s ease-out }
+@keyframes rise { from { opacity: 0; translate: 0 6px } }
+
+/* The list of ideas, at / */
+
+#ideas { overflow: auto; width: min(460px, 100%); margin: 0 auto; padding: 12vh 20px 40px }
+#ideas h1 { font-size: 20px; font-weight: 600; margin-bottom: 14px }
+#ideas a { display: flex; justify-content: space-between; padding: 12px 10px; margin: 0 -10px;
+  color: inherit; text-decoration: none; border-radius: 9px; font-size: 15px }
+#ideas a span { color: var(--soft) }
+@media (hover: hover) { #ideas a:hover { background: var(--press) } }
+
+/* Too narrow for all of it in one bar */
+
+@media (max-width: 900px) {
+  #agent span { display: none }
+}
+
+/* A phone: what the thumb needs is at the bottom */
+
+@media (max-width: 760px) {
+  button { height: 38px }
+  .switch button { height: 34px; padding: 0 14px }
+  #top { padding: 0 8px; padding-top: env(safe-area-inset-top); height: calc(48px + env(safe-area-inset-top)) }
+  #bottom { display: flex; padding: 0 8px; height: calc(54px + env(safe-area-inset-bottom));
+    padding-bottom: env(safe-area-inset-bottom); justify-content: space-between }
+  #stage, #look-back { padding: 0 }
+  .pane.away, #look-back { inset: 0 }
+  .pane > header { display: none }
+  .window { border-radius: 0 }
+  body[data-doing=marking] .pane:not(.away) .window { box-shadow: 0 0 0 1.5px var(--mark) }
+  #agent { padding: 0 4px }
+  body[data-doing=marking] #mode { display: none }
+  body[data-doing=marking] #stop-marking { display: flex; padding: 0 9px; color: var(--soft) }
+  .tools { gap: 0; flex: 1; justify-content: space-between; max-width: 280px }
+  .tools button { width: 38px }
+  .tools i { margin: 0 2px }
+  #views { flex: 0 1 auto }
+  .flip { flex: 1 } .flip > span { flex: 1; padding-left: 6px }
+  #open-notes, #stop-looking { padding: 0 9px }
+
+  /* 16px, or an iPhone zooms in on the field */
+  #editor { left: 8px !important; right: 8px; width: auto; bottom: max(var(--keyboard, 0px), 62px + env(safe-area-inset-bottom)); top: auto !important }
+  #editor textarea, .reply { font-size: 16px }
+  #editor textarea { height: 38px; padding: 9px 8px }
+  #editor button { width: 38px }
+
+  #notes { inset: auto 0 0; width: auto; max-height: 72%; border-radius: 16px 16px 0 0;
+    padding-bottom: env(safe-area-inset-bottom); animation: rise .18s ease-out; font-size: 15px }
+  #notes-list h2 { font-size: 13px }
+  #toast { bottom: auto; top: calc(58px + env(safe-area-inset-top)); width: max-content; font-size: 14px }
+  #menu { font-size: 15px }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: .01s !important; transition-duration: .01s !important }
+}

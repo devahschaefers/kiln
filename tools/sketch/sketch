@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""Clickable HTML sketches of the Kiln apps that the owner can draw on. See README.md beside this."""
+
+import sys
+
+sys.dont_write_bytecode = True  # Nothing of ours lands in the repo by running it
+
+import commands  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(commands.main(sys.argv[1:]))

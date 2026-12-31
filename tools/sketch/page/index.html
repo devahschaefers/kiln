@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f3f3f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#19191a" media="(prefers-color-scheme: dark)">
+<title>Sketch</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M6 20C10 6 16 6 15 15s4 9 11-3' fill='none' stroke='%23ff4b33' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/-/page/page.css">
+</head>
+<body>
+
+<svg hidden>
+  <symbol id="icon-pen" viewBox="0 0 20 20"><path d="M3.5 14.5C5.5 6 9 4 9.5 7.5S6 14 8.5 14s3.5-4.5 5.5-4.5-.5 4.5 2.5 4"/></symbol>
+  <symbol id="icon-arrow" viewBox="0 0 20 20"><path d="M4.5 15.500l11-11M8 4.500h7.500V12"/></symbol>
+  <symbol id="icon-box" viewBox="0 0 20 20"><rect x="3.5" y="4.5" width="13" height="11" rx="1.5"/></symbol>
+  <symbol id="icon-circle" viewBox="0 0 20 20"><ellipse cx="10" cy="10" rx="6.8" ry="6.2"/></symbol>
+  <symbol id="icon-pin" viewBox="0 0 20 20"><path d="M4 4.500h12v8.500H9.500L6 16v-3H4z"/></symbol>
+  <symbol id="icon-undo" viewBox="0 0 20 20"><path d="M7 4L3.5 7.5 7 11M4 7.500h7.500a4 4 0 010 8H8"/></symbol>
+  <symbol id="icon-delete" viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M5.5 6l.7 10h7.600l.7-10"/></symbol>
+  <symbol id="icon-close" viewBox="0 0 20 20"><path d="M5.5 5.500l9 9M14.5 5.500l-9 9"/></symbol>
+  <symbol id="icon-notes" viewBox="0 0 20 20"><path d="M4 5.500h12M4 10h12M4 14.500h7"/></symbol>
+  <symbol id="icon-down" viewBox="0 0 12 12"><path d="M3 4.500l3 3 3-3"/></symbol>
+  <symbol id="icon-check" viewBox="0 0 12 12"><path d="M2.5 6.500L5 9l4.5-6"/></symbol>
+  <symbol id="icon-beside" viewBox="0 0 20 20"><rect x="3" y="4.5" width="6" height="11" rx="1"/><rect x="11" y="4.5" width="6" height="11" rx="1"/></symbol>
+</svg>
+
+<header id="top" class="bar">
+  <a id="where" href="/"><b></b> <span></span></a>
+  <div id="versions" class="switch" role="group" aria-label="Version"></div>
+  <button id="views" class="quiet" aria-haspopup="menu"><span></span><svg class="tiny"><use href="#icon-down"/></svg></button>
+  <button id="stop-marking" class="quiet" aria-label="Stop marking up"><svg><use href="#icon-close"/></svg></button>
+  <div id="tools" class="tools" role="toolbar" aria-label="Marks">
+    <button data-tool="pen" title="Pen (P)" aria-label="Pen"><svg><use href="#icon-pen"/></svg></button>
+    <button data-tool="arrow" title="Arrow (A)" aria-label="Arrow"><svg><use href="#icon-arrow"/></svg></button>
+    <button data-tool="box" title="Box (B)" aria-label="Box"><svg><use href="#icon-box"/></svg></button>
+    <button data-tool="circle" title="Circle (C)" aria-label="Circle"><svg><use href="#icon-circle"/></svg></button>
+    <button data-tool="pin" title="Text (T)" aria-label="Text"><svg><use href="#icon-pin"/></svg></button>
+    <i></i>
+    <button id="undo" title="Undo" aria-label="Undo"><svg><use href="#icon-undo"/></svg></button>
+  </div>
+  <div id="flip" class="flip">
+    <span></span>
+    <div class="switch" role="group" aria-label="Before or now" title="Space flips">
+      <button data-flip="before">Before</button><button data-flip="now">Now</button>
+    </div>
+    <button id="stop-looking" class="quiet" title="Close (Esc)" aria-label="Close"><svg><use href="#icon-close"/></svg></button>
+  </div>
+  <span class="space"></span>
+  <button id="agent" class="quiet"></button>
+  <button id="open-notes" class="quiet" title="Notes"><svg><use href="#icon-notes"/></svg><span></span></button>
+  <div id="mode" class="switch" role="group" aria-label="Mode">
+    <button data-mode="use" title="Click around in the sketch">Use</button><button data-mode="mark-up" title="Freeze the sketch and draw on it">Mark up</button>
+  </div>
+  <button id="send" class="primary"></button>
+</header>
+
+<main id="stage"></main>
+
+<footer id="bottom" class="bar"></footer>
+
+<div id="editor" class="card" hidden>
+  <textarea rows="1" placeholder="What should change?" aria-label="Note" enterkeyhint="done"></textarea>
+  <button id="delete-note" class="quiet" title="Delete" aria-label="Delete note"><svg><use href="#icon-delete"/></svg></button>
+  <button id="close-editor" class="quiet" title="Done" aria-label="Done"><svg class="tiny"><use href="#icon-check"/></svg></button>
+</div>
+
+<aside id="notes" class="card" aria-label="Notes" hidden>
+  <header><b>Notes</b><span></span><button id="close-notes" class="quiet" aria-label="Close"><svg><use href="#icon-close"/></svg></button></header>
+  <div id="notes-list"></div>
+</aside>
+
+<div id="menu" class="card" role="menu" hidden></div>
+
+<dialog id="pick" class="card">
+  <form method="dialog">
+    <b></b>
+    <p></p>
+    <div><button value="">Cancel</button><button value="pick" class="primary">Pick</button></div>
+  </form>
+</dialog>
+
+<div id="toast" role="status" hidden></div>
+
+<script type="module" src="/-/page/page.js"></script>
+</body>
+</html>

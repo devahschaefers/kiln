@@ -7,6 +7,9 @@ devahschaefers/markify are archived (cutover 2026-12-08, SYNC.md) and `script/sy
 Kiln is Folio's home (spec:
 `apps/folio/docs/SPEC.md`; target dir `~/Dev/.kiln-target/folio`; render display `:96`).
 
+To try a design before building it, with the owner drawing on it: `tools/sketch/README.md`. Current
+sketches are in `sketches/`; ideas aren't in the repo, since it is public. Only made-up data in either.
+
 ## Hard rules
 - Requested work that is ready and verified (see the last rule) is merged to `main` and pushed to
   `origin main` at once, without asking, so nothing drifts out of sync. Only hold back when the owner
