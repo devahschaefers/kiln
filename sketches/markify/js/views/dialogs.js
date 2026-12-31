@@ -3,7 +3,7 @@
 
 import { isSignedIn, leaveAccount } from "../account.js";
 import { actions, when } from "../actions.js";
-import { address, change, forgetTrail, go, leaveForGood, whenArriving } from "../address.js";
+import { address, change, go, leaveForGood, startAfresh, whenArriving } from "../address.js";
 import { draw, focusOn, whenDrawn } from "../draw.js";
 import { html } from "../html.js";
 import * as library from "../library.js";
@@ -84,7 +84,6 @@ actions({
   "sign-out"() {
     leaveAccount();
     stopAll();
-    go("home");
-    forgetTrail();
+    startAfresh();
   },
 });

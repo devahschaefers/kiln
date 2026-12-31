@@ -14,6 +14,7 @@
 //   palette   ⌘K is open, with these words
 //   dialog    new-playlist, edit:<playlist>, delete:<playlist>, sign-out
 //   update    ready: the pill of an update
+//   from      of now-playing and lyrics: the page beneath, with its options
 // What plays: song, t (seconds), context, queued, played, upcoming, shuffle, repeat, volume, device, queue (the panel)
 // Everywhere: folders, the playlist folders that are open (js/folders.js); account (js/account.js)
 //
@@ -37,7 +38,23 @@ export function go(page, options) {
 /** The pages been to, for the arrows at the top. Pages over the whole window aren't in it. */
 export const trail = { back: [], forward: [] };
 
-export function forgetTrail() { trail.back = []; trail.forward = []; draw(); }
+/** Home, with no way back to the pages been to, not even by the browser's Back */
+export function startAfresh() {
+  era += 1;
+  trail.back = [];
+  trail.forward = [];
+  arriveAt("home", {});
+}
+
+/** Counts the fresh starts. Each entry of the browser's history says which era it is from. */
+let era = history.state?.era ?? 0;
+const isFromEarlierEra = () => history.state?.era < era;   // (one that a link just made says nothing yet)
+
+/** The entry we are at is from now, and its hash is known */
+function stamp() {
+  try { history.replaceState({ era }, ""); } catch { /* as in `write` */ }
+  knownHash = location.hash;
+}
 
 /** A page that is no more: off it, and out of the ways back to it */
 export function leaveForGood(page) {
@@ -67,13 +84,15 @@ function walk(from, to) {
 
 /** To a page over the whole window (lyrics, now-playing) and back, which leaves no trail */
 export function cover(page) {
-  covered = pageBeneath();
-  arriveAt(page, {});
+  const { page: from, options } = pageBeneath();
+  arriveAt(page, { from: pageWith(from, options) });
 }
-export function uncover() { arriveAt(covered.page, covered.options); }
+export function uncover() {
+  const { page, options } = pageBeneath();
+  arriveAt(page, options);
+}
 export const isCovered = () => address.page === "lyrics" || address.page === "now-playing";
-let covered = { page: "home", options: {} };
-const pageBeneath = () => (isCovered() ? covered : { page: address.page, options: whereabouts() });
+const pageBeneath = () => (isCovered() ? read(address.options.from ?? "home") : { page: address.page, options: whereabouts() });
 
 /** The page's options without what is open over it, and with how far it is scrolled */
 function whereabouts() {
@@ -110,13 +129,18 @@ const others = [];
 /** Read the hash, now and whenever someone else changes it: the back button, a link, a bookmark */
 export function followHash() {
   const follow = () => {
+    if (isFromEarlierEra()) {
+      set("home", {});
+      write();
+      return arrive();
+    }
     const { page, options } = read(location.hash.replace(/^#\/?/, "") || "home");
     for (const { names, load } of others) {
       load(Object.fromEntries(names.map((name) => [name, options[name]])));
       for (const name of names) delete options[name];
     }
     set(page, options);
-    knownHash = location.hash;
+    stamp();
     arrive();
   };
   follow();
@@ -133,7 +157,7 @@ let knownHash = "";
 function arriveAt(page, options) {
   set(page, options);
   location.hash = hash();
-  knownHash = location.hash;
+  stamp();
   arrive();
 }
 
@@ -157,7 +181,7 @@ export function writeSoon() {
 export function write() {
   clearTimeout(resting);
   try {
-    history.replaceState(null, "", hash());
+    history.replaceState({ era }, "", hash());
     knownHash = location.hash;
   } catch {
     // Too many changes in a short while: the next one will do
