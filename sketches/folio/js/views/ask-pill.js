@@ -27,11 +27,14 @@ export function askPill() {
 }
 
 function placeBeside({ page, from, to }) {
-  const { boxes, zoom } = layout();
+  const { boxes, zoom, turn } = layout();
   const box = boxes.find((b) => b.page === page);
-  const onCanvas = ({ x, y, width, height }) => [box.x + x * zoom, box.y + y * zoom, box.x + (x + width) * zoom, box.y + (y + height) * zoom];
+  if (!box) return null;
+  const w = box.width / zoom, h = box.height / zoom;
+  const turned = [([l, t, r, b]) => [l, t, r, b], ([l, t, r, b]) => [w - b, l, w - t, r], ([l, t, r, b]) => [w - r, h - b, w - l, h - t], ([l, t, r, b]) => [t, h - r, b, h - l]][turn];
+  const onCanvas = ({ x, y, width, height }) => turned([x, y, x + width, y + height]).map((side, i) => (i % 2 ? box.y : box.x) + side * zoom);
   const selected = rectanglesOf(page, from, to).map(onCanvas);
-  if (!box || !selected.length) return null;
+  if (!selected.length) return null;
   const lines = rectanglesOf(page, 0, textOf(openDocument(), page).length).map(onCanvas);
   const first = selected[0], last = selected.at(-1);
   const line = lines.find((l) => l[0] <= last[0] + 1 && l[2] >= last[2] - 1 && l[1] <= last[1] + 1 && l[3] >= last[3] - 1) ?? last;

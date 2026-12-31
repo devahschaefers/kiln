@@ -12,7 +12,7 @@ import { icon, iconButton } from "../widgets.js";
 export function findBar() {
   const { find, case: sameCase, whole } = address.options;
   if (find == null) return null;
-  return html`<div class="find-bar" data-name="Find bar">
+  return html`<div class="find-bar" data-key="find-bar" data-name="Find bar">
     ${icon("search")}
     <input class="find-field" value="${find}" placeholder="Find in document" spellcheck="false" data-name="Find field">
     <span class="find-status" data-name="Number of matches">${status()}</span>

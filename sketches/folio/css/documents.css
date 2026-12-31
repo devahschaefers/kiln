@@ -10,6 +10,7 @@
 @font-face { font-family: "Page Sans"; src: url(../fonts/PageSans-Bold.woff2); font-weight: 700; }
 
 .sheet { position: relative; overflow: hidden; background: #fff; color: #111; font: 10px/1.2 "Page Serif", "Times New Roman", serif; font-kerning: normal; letter-spacing: 0; text-rendering: geometricPrecision; }
+.sheet svg.chart { overflow: visible; }
 .sheet :is(h1, h2, h3, p, ul, ol, figure, blockquote, table) { margin: 0; padding: 0; }
 .sheet :is(ol, ul) { padding-left: 16px; }
 .sheet a { color: #1c4fa0; text-decoration: none; cursor: pointer; }

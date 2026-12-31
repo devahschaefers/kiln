@@ -27,7 +27,7 @@ export function reader() {
     ${markupStrip()}
     ${linkHint()}
     ${noticePill()}
-    ${address.options.drop && html`<div class="drop-over"><span>Drop to open</span></div>`}
+    ${address.options.drop && html`<div data-key="drop" class="drop-over"><span>Drop to open</span></div>`}
   </div>`;
 }
 
@@ -81,7 +81,7 @@ function scrollbar(height) {
   const scrolled = document.getElementById("pages")?.scrollTop ?? 0;
   const size = Math.max(36, (view / height) * (view - 6));
   const top = 3 + (scrolled / (height - view)) * (view - 6 - size);
-  return html`<div class="scrollbar ${(barShown || barHeld) && "shown"}" data-name="Scrollbar"><i style="top:${top}px;height:${size}px"></i>
+  return html`<div data-key="scrollbar" class="scrollbar ${(barShown || barHeld) && "shown"}" data-name="Scrollbar"><i style="top:${top}px;height:${size}px"></i>
     ${barHeld && html`<div class="scrub-preview" style="top:${Math.min(view - 190, Math.max(8, top - 60))}px">${preview(currentPage())}<span>Page ${currentPage()} of ${openDocument().pages.length}</span></div>`}</div>`;
 }
 
@@ -91,8 +91,8 @@ function preview(number) {
   return html`<div class="thumbnail" style="width:${document_.size[0] * scale}px;height:${document_.size[1] * scale}px">${printedPage(document_, number, scale)}</div>`;
 }
 
-const pageIndicator = () => openDocument().pages.length > 1 && !barHeld && !address.options.find && html`
-  <div class="pill page-indicator ${barShown && "shown"}" data-name="Page indicator">${currentPage()} of ${openDocument().pages.length}</div>`;
+const pageIndicator = () => openDocument().pages.length > 1 && !barHeld && address.options.find == null && html`
+  <div data-key="page-indicator" class="pill page-indicator ${barShown && "shown"}" data-name="Page indicator">${currentPage()} of ${openDocument().pages.length}</div>`;
 
 // (scroll events don't bubble: this listens on the way down)
 document.addEventListener("scroll", (event) => {
@@ -127,7 +127,7 @@ let hoveredLink = null;
 function linkHint() {
   if (!hoveredLink) return null;
   const { to, web } = hoveredLink;
-  return html`<div class="pill link-hint" data-name="Link hint">${web ? html`${icon("external")}${web}` : `Go to page ${placeOf(openDocument(), to).page}`}</div>`;
+  return html`<div data-key="link-hint" class="pill link-hint" data-name="Link hint">${web ? html`${icon("external")}${web}` : `Go to page ${placeOf(openDocument(), to).page}`}</div>`;
 }
 
 document.addEventListener("mouseover", (event) => {

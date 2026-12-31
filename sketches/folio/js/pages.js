@@ -134,7 +134,7 @@ export function noticePlace() {
   const turned = page !== pageInMiddle;
   pageInMiddle = page;
   // A page's top is a little under the view's when the reader has just come to it
-  const next = boxes.find((b) => b.y >= element.scrollTop && b.y <= element.scrollTop + GAP + 1);
+  const next = element.scrollTop < 1 ? boxes[0] : boxes.find((b) => b.y >= element.scrollTop && b.y <= element.scrollTop + GAP + 1);
   const place = next ? String(next.page) : (held.page + Math.min(0.99, Math.max(0, held.down))).toFixed(2);
   if (place !== address.options.page && !(place === "1" && !address.options.page)) changeWhileMoving({ page: place }, { drawing: false });
   if (turned) draw();

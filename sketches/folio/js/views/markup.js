@@ -159,7 +159,7 @@ export function markupStrip() {
   const stripButton = (name, shape, does, { on, tip = name, more, disabled } = {}) => html`
     <button class="icon-button strip-button ${more && "with-more"} ${on && "on"}" data-do="${does}" data-tip="${tip}" aria-label="${name}" ${disabled && "disabled"} ${more && "data-opens-menu"} data-name="${name} tool">${icon(shape)}${more && icon("chevron-down")}</button>`;
   const words = WORD_TOOLS[chosen.words], shape = DRAWING_TOOLS[chosen.drawing];
-  return html`<div class="markup-over">
+  return html`<div class="markup-over" data-key="markup">
     <div class="markup-strip" data-name="Markup tools">
       ${stripButton("Select", "mouse-pointer-2", "take-tool select", { on: now === "select", tip: "Select  V" })}
       ${stripButton("Text", "type", "toggle-tool text", { on: now === "text", tip: "Text  T" })}

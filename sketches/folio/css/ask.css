@@ -63,8 +63,9 @@
 .send.stop { background: var(--ink); --icon: 14px; }
 .model-menu { left: 13px; bottom: 45px; width: 210px; padding: 8px 5px; }
 .model-menu .menu-item { padding: 6px 11px; border-radius: 5px; }
-.model-menu .menu-item:hover { background: var(--accent-fill); color: #fff; }
-.model-menu .menu-item:hover .check { color: #fff; }
+/* (Lit is the row the keys are on: the model in use, until the pointer is on another) */
+.model-menu:not(:hover) .menu-item:has(.check .icon), .model-menu .menu-item:hover { background: var(--accent-fill); color: #fff; }
+.model-menu:not(:hover) .menu-item .check, .model-menu .menu-item:hover .check { color: #fff; }
 .passage-chip { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 7px; background: var(--selected-bg); font-size: 11.5px; color: var(--ink-muted); --icon: 11px; }
 .passage-chip b { font-weight: 500; }
 .passage-chip span { flex: 1; }
