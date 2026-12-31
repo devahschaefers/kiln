@@ -90,7 +90,7 @@ const CACHES: [&str; 3] = ["audio", "soloist", "lyrics"];
 
 /// Delete what an account left in `dirs`. Everything is tried; the first
 /// failure is returned. What stays belongs to this install, not to the
-/// account: the speaker's volume, the Connect controller's id, Soloist's
+/// account: the speaker's volume and name, the Connect controller's id, Soloist's
 /// program (and its API key, in the Keychain), pathfinder's query hashes.
 pub fn clear(dirs: &Dirs) -> io::Result<()> {
     // The sign-in first: without it nothing more is fetched, whatever fails
@@ -528,7 +528,7 @@ mod tests {
         "cache/art/0a1b",
     ];
     /// And every one that isn't the account's
-    const STAYS: [&str; 5] = ["support/volume", "support/connect-controller-id", "support/connect-controller-id-cli", "support/soloist/bin/soloist", "cache/pathfinder.json"];
+    const STAYS: [&str; 6] = ["support/volume", "support/speaker-name", "support/connect-controller-id", "support/connect-controller-id-cli", "support/soloist/bin/soloist", "cache/pathfinder.json"];
 
     fn fill(root: &Path) {
         for f in THEIRS.iter().chain(&STAYS) {

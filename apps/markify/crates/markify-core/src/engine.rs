@@ -12,7 +12,7 @@
 //! Spotify (about a second), so call it off the UI thread.
 
 use crate::session::Session;
-use crate::soloist::{self, keychain};
+use crate::soloist::{self, keychain, SpeakerName};
 use std::path::PathBuf;
 
 /// A catalog track to ask an audio key for
@@ -64,6 +64,8 @@ pub struct SoloistSetup {
     pub has_key: bool,
     /// Seen signed in at least once (Markify notes it in its folder)
     pub paired: bool,
+    /// What to look for in Spotify's device picker to pair it
+    pub speaker_name: SpeakerName,
 }
 
 impl SoloistSetup {
@@ -72,6 +74,7 @@ impl SoloistSetup {
             binary: soloist::find_binary(),
             has_key: keychain::is_set(),
             paired: paired_marker().exists(),
+            speaker_name: soloist::speaker_name(),
         }
     }
 
@@ -99,7 +102,7 @@ impl SoloistSetup {
                 title: "Pair this Mac".into(),
                 detail: format!(
                     "Once: in the Spotify app, open the device picker and choose \"{}\".",
-                    soloist::DEVICE_NAME
+                    self.speaker_name
                 ),
                 done: self.paired,
             },
@@ -159,7 +162,7 @@ pub fn decide(setup: SoloistSetup) -> Status {
         let reason = if setup.paired {
             "Playing through Spotify Soloist.".into()
         } else {
-            format!("Choose \"{}\" once in the Spotify app's device picker to finish.", soloist::DEVICE_NAME)
+            format!("Choose \"{}\" once in the Spotify app's device picker to finish.", setup.speaker_name)
         };
         return Status { engine: Some(Engine::Soloist), reason, steps };
     }
@@ -175,7 +178,7 @@ mod tests {
     use super::*;
 
     fn setup(binary: bool, has_key: bool, paired: bool) -> SoloistSetup {
-        SoloistSetup { binary: binary.then(|| PathBuf::from("/x/soloist")), has_key, paired }
+        SoloistSetup { binary: binary.then(|| PathBuf::from("/x/soloist")), has_key, paired, speaker_name: SpeakerName::new("Den").unwrap() }
     }
 
     #[test]
@@ -187,7 +190,8 @@ mod tests {
         // Not paired yet: Soloist starts, so choosing it in Spotify finishes the setup
         let s = decide(setup(true, true, false));
         assert_eq!(s.engine, Some(Engine::Soloist));
-        assert!(s.reason.contains("device picker"));
+        assert_eq!(s.reason, "Choose \"Den\" once in the Spotify app's device picker to finish.");
+        assert!(s.steps[2].detail.ends_with("choose \"Den\"."), "{}", s.steps[2].detail);
         let s = decide(setup(true, true, true));
         assert!(s.steps.iter().all(|s| s.done));
     }

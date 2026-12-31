@@ -1,7 +1,7 @@
 //! The Connect player against the pretend Spotify: what the owner's
 //! clicks send, and that nothing is sent without one.
 
-use super::super::fake::{FakeSpeaker, FakeSpotify, Request, KITCHEN_ID, PHONE_ID, SOLOIST_ID};
+use super::super::fake::{FakeSpeaker, FakeSpotify, Request, KITCHEN_ID, PHONE_ID, SOLOIST_ID, SPEAKER_NAME};
 use super::super::tests::{album, resolver, song};
 use super::super::{link, Options};
 use super::*;
@@ -192,7 +192,7 @@ fn the_picker_transfers_back_and_nothing_transfers_by_itself() {
     let rig = Rig::new(fake);
     let s = rig.wait(|s| s.device.as_ref().is_some_and(|d| d.id == PHONE_ID));
     let names: Vec<_> = s.devices.iter().map(|d| (d.name.as_str(), d.active, d.ours)).collect();
-    assert_eq!(names, [("Kitchen", false, false), (crate::soloist::DEVICE_NAME, false, true), ("Pixel 9", true, false)], "the observer isn't offered");
+    assert_eq!(names, [("Kitchen", false, false), ("Pixel 9", true, false), (SPEAKER_NAME, false, true)], "the observer isn't offered");
     std::thread::sleep(Duration::from_millis(300));
     assert!(!rig.fake.requests().iter().any(|r| matches!(r, Request::Transfer { .. })));
     rig.player.send(Command::Transfer(SOLOIST_ID.into()));

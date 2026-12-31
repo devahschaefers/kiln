@@ -14,6 +14,7 @@
 
 use crate::model::Track;
 use crate::queue::{Queue, Repeat};
+use crate::soloist::SpeakerName;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -117,6 +118,10 @@ pub struct PlayerState {
     /// [`Command::Play`] picks up where it stopped, in its album or
     /// playlist. The local player: never.
     pub last: Option<Track>,
+    /// What Spotify's device list calls this Mac's speaker right now. Not
+    /// yet a name just chosen, if [`Command::RenameSpeaker`] left it for the
+    /// speaker's next start. The local player: none.
+    pub speaker_name: Option<SpeakerName>,
 }
 
 /// What's loaded, as Spotify names it
@@ -250,6 +255,12 @@ pub enum Command {
     /// Queue `tracks` at the front (`front`) or the back; with nothing
     /// loaded, start playing the queue instead
     Place { tracks: Vec<Track>, front: bool },
+    /// Call this Mac's speaker `name` in Spotify's device list. That starts
+    /// the speaker again, so while a song plays on it the name waits for its
+    /// next start (at the latest when Markify next opens), unless
+    /// `even_if_playing`. Only tells the speaker: keep the name with
+    /// [`crate::soloist::choose_speaker_name`]. The local player: nothing.
+    RenameSpeaker { name: SpeakerName, even_if_playing: bool },
     Shutdown,
 }
 
@@ -570,7 +581,7 @@ impl Worker {
                 });
             }
             // Spotify Connect's; the local queue has one device
-            Command::Transfer(_) | Command::Shutdown => {}
+            Command::Transfer(_) | Command::RenameSpeaker { .. } | Command::Shutdown => {}
         }
     }
 

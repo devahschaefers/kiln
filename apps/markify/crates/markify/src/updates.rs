@@ -5,7 +5,8 @@
 //!
 //! What is put back if a newer build doesn't come up ([`DATA_PATHS`]): the
 //! library, what was searched and which folders are open, Spotify's name for
-//! Liked Songs, and the volume. Left out:
+//! Liked Songs, the volume, and the name chosen for this Mac's speaker. Left
+//! out:
 //! - Spotify's sign-ins (`credentials.json`, Soloist's `data` and `paired`):
 //!   one that was renewed since would be undone, and the owner signed out;
 //! - Soloist's program, the Connect controller's id, the `signing-out` marker
@@ -21,7 +22,7 @@ use markify_core::session::support_dir;
 use std::path::{Path, PathBuf};
 
 /// In Markify's data folder: see the top of this file
-pub const DATA_PATHS: &[&str] = &["library.sqlite3", "recent-searches.json", "open-folders.json", "liked-songs-alias", "volume"];
+pub const DATA_PATHS: &[&str] = &["library.sqlite3", "recent-searches.json", "open-folders.json", "liked-songs-alias", "volume", "speaker-name"];
 
 pub fn data_paths() -> Vec<PathBuf> {
     DATA_PATHS.iter().map(|path| support_dir().join(path)).collect()

@@ -1,6 +1,6 @@
 //! Markify's Soloist as the speaker: a Spotify Connect device the app
 //! plays on through [`crate::connect`]. This only keeps it running and
-//! connected, holds its volume, and says whether it can play (signed in,
+//! connected, holds its volume and name, and says whether it can play (signed in,
 //! its device id, what's wrong). It never plays, pauses, seeks or queues
 //! anything: that's Spotify Connect's job.
 //!
@@ -12,7 +12,8 @@
 //! **Drop the speaker when the app quits**: dropping it stops Soloist.
 
 use super::backend::{OnChange, Shared, SoloistOptions};
-use super::tracker::{now, LOGIN_FAILED, NOT_PAIRED};
+use super::tracker::{not_paired, now, LOGIN_FAILED};
+use super::SpeakerName;
 use crate::player::BackendEvent;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -24,13 +25,15 @@ const WATCH: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpeakerStatus {
+    /// What Spotify's device list calls it
+    pub name: SpeakerName,
     /// Soloist's Spotify Connect device id
     pub device_id: Option<String>,
     /// None until Soloist answers (signed out counts after the grace)
     pub logged_in: Option<bool>,
     /// Why it can't play: Soloist is stuck (no key, expired, failing), or
     /// its sign-in failed ([`LOGIN_FAILED`]), or it's still signed out past
-    /// the grace ([`NOT_PAIRED`])
+    /// the grace ([`not_paired`])
     pub problem: Option<String>,
     /// The problem is only that it's signed out, with a sign-in to restore:
     /// a restart may sign it in. Never while it's still to be paired, where
@@ -145,12 +148,12 @@ fn foreign_ws_id(shared: &Shared) -> Option<String> {
 /// What's wrong, and whether a restart may sign Soloist in (it has a sign-in
 /// to restore: it tried one, or was `paired`). A failed login counts at
 /// once: Soloist doesn't try again, so there's no grace to wait out.
-fn problem_of(health: Option<String>, logged_in: Option<bool>, login_failed: bool, paired: impl Fn() -> bool) -> (Option<String>, bool) {
+fn problem_of(health: Option<String>, logged_in: Option<bool>, login_failed: bool, paired: impl Fn() -> bool, name: &SpeakerName) -> (Option<String>, bool) {
     match (health, logged_in) {
         (Some(h), _) => (Some(h), false),
         (None, Some(true)) => (None, false),
         (None, _) if login_failed => (Some(LOGIN_FAILED.into()), true),
-        (None, Some(false)) => (Some(NOT_PAIRED.into()), paired()),
+        (None, Some(false)) => (Some(not_paired(name)), paired()),
         (None, None) => (None, false),
     }
 }
@@ -160,10 +163,11 @@ fn status_of(shared: &Shared) -> SpeakerStatus {
         let t = shared.tracker();
         (t.signed_in(), t.volume(), t.active(), t.holds().map(|h| h.map(str::to_string)))
     };
-    let device_id = own_id(shared);
+    let (device_id, name) = (own_id(shared), shared.speaker_name());
     let login_failed = shared.supervisor.as_ref().is_some_and(|s| s.login_failed());
-    let (problem, signed_out) = problem_of(shared.health_problem(), logged_in, login_failed, || crate::engine::paired_marker().exists());
+    let (problem, signed_out) = problem_of(shared.health_problem(), logged_in, login_failed, || crate::engine::paired_marker().exists(), &name);
     SpeakerStatus {
+        name,
         device_id,
         logged_in,
         problem,
@@ -180,6 +184,7 @@ impl crate::connect::player::Speaker for Speaker {
     fn state(&self) -> crate::connect::player::SpeakerState {
         let s = self.status();
         crate::connect::player::SpeakerState {
+            name: s.name,
             device_id: s.device_id,
             problem: s.problem,
             signed_out: s.signed_out,
@@ -191,6 +196,11 @@ impl crate::connect::player::Speaker for Speaker {
     }
     fn set_volume(&mut self, volume: f32) {
         Speaker::set_volume(self, volume);
+    }
+    fn rename(&mut self, name: SpeakerName, restart_now: bool) {
+        if let Some(supervisor) = &self.shared.supervisor {
+            supervisor.rename(name, restart_now);
+        }
     }
     fn restart(&mut self) -> bool {
         self.shared.supervisor.as_ref().is_some_and(|s| s.restart())
@@ -259,13 +269,16 @@ mod tests {
     #[test]
     fn signed_out_is_told_apart_from_what_a_restart_cant_fix() {
         let stuck = || Some("expired".to_string());
-        let (yes, no) = (|| true, || false);
+        type Paired = fn() -> bool;
+        let (yes, no): (Paired, Paired) = (|| true, || false);
+        let den = SpeakerName::new("Den").unwrap();
+        let problem_of = |health, logged_in, login_failed, paired: Paired| problem_of(health, logged_in, login_failed, paired, &den);
         assert_eq!(problem_of(stuck(), Some(false), true, yes), (stuck(), false));
         assert_eq!(problem_of(None, None, false, yes), (None, false), "within the grace");
         assert_eq!(problem_of(None, None, true, no), (Some(LOGIN_FAILED.into()), true));
         assert_eq!(problem_of(None, Some(false), true, yes), (Some(LOGIN_FAILED.into()), true));
-        assert_eq!(problem_of(None, Some(false), false, yes), (Some(NOT_PAIRED.into()), true));
-        assert_eq!(problem_of(None, Some(false), false, no), (Some(NOT_PAIRED.into()), false), "still to be paired: left alone");
+        assert_eq!(problem_of(None, Some(false), false, yes), (Some(not_paired(&den)), true));
+        assert_eq!(problem_of(None, Some(false), false, no), (Some(not_paired(&den)), false), "still to be paired: left alone");
         assert_eq!(problem_of(None, Some(true), true, yes), (None, false), "signed in after all, from a Spotify app");
     }
 
@@ -354,7 +367,7 @@ mod tests {
         // Within the grace: not believed yet
         assert_eq!((s.status().logged_in, s.status().problem), (None, None));
         wait("not paired", || s.status().logged_in == Some(false), || format!("{:?}", s.status()));
-        assert_eq!(s.status().problem.as_deref(), Some(NOT_PAIRED));
+        assert_eq!(s.status().problem, Some(not_paired(&SpeakerName::default())));
         let seen = changes.load(Ordering::SeqCst);
         // Chosen in the Spotify app: signed in, the volume goes out
         mock.log_in();

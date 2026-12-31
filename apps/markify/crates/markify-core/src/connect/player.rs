@@ -33,6 +33,7 @@ use super::{view, Connect, Snapshot, RESOLVE_NEXT};
 use crate::model::{Track, LIKED_SONGS};
 use crate::player::{Command, DeviceChoice, Input, Player, PlayerState};
 use crate::queue::Repeat;
+use crate::soloist::SpeakerName;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -41,6 +42,8 @@ use std::time::{Duration, Instant};
 /// What Markify's own speaker says about itself
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpeakerState {
+    /// What Spotify's device list calls it
+    pub name: SpeakerName,
     /// The id it gives itself, once known: the cluster lists it under
     /// this id (see [`own`])
     pub device_id: Option<String>,
@@ -75,6 +78,9 @@ impl SpeakerState {
 pub trait Speaker: Send {
     fn state(&self) -> SpeakerState;
     fn set_volume(&mut self, volume: f32);
+    /// Give it another name: now, which starts it again and stops what it
+    /// plays, or else the next time it starts
+    fn rename(&mut self, name: SpeakerName, restart_now: bool);
     /// Start it again so it registers in Spotify Connect afresh, under the
     /// same id (see [`Worker::revive`]). False if it can't be (not running).
     fn restart(&mut self) -> bool {
@@ -306,6 +312,17 @@ fn current(snap: &Snapshot) -> bool {
     snap.online && snap.cluster.is_some() && !snap.checking
 }
 
+/// Whether starting this Mac's speaker again could cut off a song, or one
+/// about to start: it plays, or that can't be ruled out. Paused is idle: a
+/// Resume loads the song again where it stopped.
+fn may_play_here(shown: &PlayerState, speaker: &SpeakerState) -> bool {
+    if shown.unknown {
+        return shown.loading || speaker.active == Some(true);
+    }
+    let elsewhere = shown.device.as_ref().is_some_and(|d| !d.ours);
+    (shown.playing || shown.loading) && !elsewhere
+}
+
 /// Picks up what played last (the bar's Resume, play, space): what it
 /// sends to this Mac's speaker depends on what that holds
 fn resumes(c: &Command) -> bool {
@@ -445,7 +462,7 @@ impl Worker {
                 Ok(Input::Command(c)) => {
                     // Whatever the owner presses next is what counts: a
                     // Resume's play isn't tried again behind it
-                    if !matches!(c, Command::Volume(_)) {
+                    if !matches!(c, Command::Volume(_) | Command::RenameSpeaker { .. }) {
                         if let Some(p) = self.sent_play.as_mut() {
                             p.retry = None;
                         }
@@ -531,12 +548,12 @@ impl Worker {
             (Own::Unseen, None, _) => String::new(),
             (Own::Unseen, Some(_), None) => "Soloist hasn't said its device id: Markify can't find its own device".into(),
             (Own::Unseen, Some(c), Some(sid)) => {
-                let named = own::namesakes(c, crate::soloist::DEVICE_NAME);
+                let named = own::namesakes(c, st.name.as_str());
                 let listed: Vec<String> = c.devices.iter().map(|d| format!("{}{}", d.id, if d.hidden { " (hidden)" } else { "" })).collect();
                 if named.is_empty() {
                     format!("Markify's device isn't in the cluster yet (Soloist's id {sid:?}); the cluster has {listed:?}")
                 } else {
-                    format!("Markify's device isn't in the cluster yet (Soloist's id {sid:?}); {named:?} called {:?} are other devices, left alone; the cluster has {listed:?}", crate::soloist::DEVICE_NAME)
+                    format!("Markify's device isn't in the cluster yet (Soloist's id {sid:?}); {named:?} called {:?} are other devices, left alone; the cluster has {listed:?}", st.name.as_str())
                 }
             }
         };
@@ -713,6 +730,7 @@ impl Worker {
             None if self.speaker.is_some() => s.volume = self.volume,
             None => {}
         }
+        s.speaker_name = self.speaker.as_ref().map(|speaker| speaker.state().name);
         s.can_undo = playback.is_some_and(|p| self.can_undo(p));
         // A queue edit Spotify refused goes again (see `pump_edits`): only
         // say so once Markify gives up on it
@@ -1195,6 +1213,13 @@ impl Worker {
                     sp.set_volume(v);
                 }
             }
+            Command::RenameSpeaker { name, even_if_playing } => {
+                let shown = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(speaker) = &mut self.speaker {
+                    let restart_now = even_if_playing || !may_play_here(&shown, &speaker.state());
+                    speaker.rename(name, restart_now);
+                }
+            }
             Command::Shuffle(on) => {
                 if let Some(d) = &active {
                     let c = if d.set_options {
@@ -1644,6 +1669,8 @@ mod tests;
 
 #[cfg(test)]
 mod regressions;
+#[cfg(test)]
+mod renaming;
 
 #[cfg(test)]
 mod volume;

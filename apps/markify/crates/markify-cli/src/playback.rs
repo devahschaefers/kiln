@@ -7,8 +7,8 @@
 //!    build hasn't expired;
 //! 2. asks for the Soloist API key (typed hidden) and keeps it in the
 //!    Keychain;
-//! 3. starts Soloist at volume 0 as "Markify";
-//! 4. waits while the owner picks "Markify" in a Spotify app's device
+//! 3. starts Soloist at volume 0, under this Mac's speaker name;
+//! 4. waits while the owner picks that name in a Spotify app's device
 //!    picker (the one-time pairing);
 //! 5. plays 5 seconds at volume 0 and checks the position moved;
 //! 6. says how to hear it.
@@ -186,7 +186,7 @@ fn setup(new_key: bool) -> Result<()> {
             Ok(Event::AuthState { logged_in: false, .. }) | Err(_) if !told => {
                 told = true;
                 println!("   In the Spotify app (phone or this Mac, same network), open the device picker");
-                println!("   (\"Connect to a device\") and choose \"{}\". Only needed once.", so::DEVICE_NAME);
+                println!("   (\"Connect to a device\") and choose \"{}\". Only needed once.", sup.speaker_name());
                 println!("   Choosing it moves what's playing to Markify, at volume 0. Waiting up to 5 minutes...");
             }
             _ => {}
@@ -195,7 +195,7 @@ fn setup(new_key: bool) -> Result<()> {
     if !logged_in {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         sup.shutdown();
-        bail!("Markify wasn't chosen in the Spotify app within 5 minutes; run setup again when ready");
+        bail!("\"{}\" wasn't chosen in the Spotify app within 5 minutes; run setup again when ready", sup.speaker_name());
     }
     let _ = cmds.send(Cmd::SetVolume { volume: 0 });
     let _ = cmds.send(Cmd::Pause);
@@ -303,6 +303,7 @@ fn status() -> Result<()> {
         None => println!("soloist:  not installed (`markify-cli playback setup` gets it)"),
     }
     println!("api key:  {}", if setup.has_key { "in the Keychain" } else { "not set" });
+    println!("speaker:  \"{}\" in Spotify's device list", setup.speaker_name);
     println!("paired:   {}", if setup.paired { "yes" } else { "not yet" });
     for (i, s) in setup.steps().iter().enumerate() {
         println!("  {} {}. {}", if s.done { "✓" } else { "·" }, i + 1, s.title);

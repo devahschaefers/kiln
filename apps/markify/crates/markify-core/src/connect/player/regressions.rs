@@ -4,7 +4,7 @@
 //! reached, a push channel that lags, a device that ignores the queue
 //! revision and a slow DELETE.
 
-use super::super::fake::{FakeSpeaker, FakeSpotify, Request, PHONE_ID, SOLOIST_ID};
+use super::super::fake::{FakeSpeaker, FakeSpotify, Request, PHONE_ID, SOLOIST_ID, SPEAKER_NAME};
 use super::super::link::{Channel, Link, Push};
 use super::super::tests::{album, resolver, song};
 use super::super::{link, Options};
@@ -262,8 +262,8 @@ fn soloists_uuid_is_its_cluster_id() {
         let fake = FakeSpotify::new();
         fake.add_context("spotify:album:a", album(6));
         fake.remove_device(SOLOIST_ID);
-        fake.add_device(UUID, crate::soloist::DEVICE_NAME);
-        fake.add_device(OTHER_MAC, crate::soloist::DEVICE_NAME);
+        fake.add_device(UUID, SPEAKER_NAME);
+        fake.add_device(OTHER_MAC, SPEAKER_NAME);
         let speaker = FakeSpeaker::on(&fake, UUID, UUID);
         // Up and running: it has said it holds nothing (a Resume waits for that)
         speaker.state.lock().unwrap().holds = Some(None);
@@ -295,7 +295,7 @@ fn soloists_uuid_is_its_cluster_id() {
     player.send(play_album(0));
     std::thread::sleep(Duration::from_millis(1500));
     assert!(fake.commands().is_empty());
-    fake.add_device(UUID, crate::soloist::DEVICE_NAME);
+    fake.add_device(UUID, SPEAKER_NAME);
     fake.queue_from_outside("spotify:track:poke"); // a push, as registering sends
     assert_eq!(first_command(&fake).0, [("play".to_string(), UUID.to_string())]);
     assert_eq!(player.state().error, None);
@@ -306,7 +306,7 @@ fn soloists_uuid_is_its_cluster_id() {
     let fake = FakeSpotify::new();
     fake.add_context("spotify:album:a", album(6));
     fake.remove_device(SOLOIST_ID);
-    fake.add_device(UUID, crate::soloist::DEVICE_NAME);
+    fake.add_device(UUID, SPEAKER_NAME);
     let speaker = FakeSpeaker::on(&fake, UUID, &UUID.to_ascii_uppercase());
     let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
     let s = wait_state(&player, |s| !s.unknown && s.devices.len() >= 2);
@@ -647,7 +647,7 @@ fn the_owners_other_mac_is_never_taken_for_this_one() {
     let fake = FakeSpotify::new();
     fake.add_context("spotify:album:a", album(6));
     fake.remove_device(SOLOIST_ID);
-    fake.add_device(OTHER_MAC, crate::soloist::DEVICE_NAME);
+    fake.add_device(OTHER_MAC, SPEAKER_NAME);
     let speaker = FakeSpeaker::on(&fake, UUID, UUID);
     let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
     let s = wait_state(&player, |s| s.devices.len() >= 3);
@@ -667,7 +667,7 @@ fn the_owners_other_mac_is_never_taken_for_this_one() {
     let fake = FakeSpotify::new();
     fake.add_context("spotify:album:a", album(6));
     fake.remove_device(SOLOIST_ID);
-    fake.add_device(OTHER_MAC, crate::soloist::DEVICE_NAME);
+    fake.add_device(OTHER_MAC, SPEAKER_NAME);
     fake.play_on(OTHER_MAC, "spotify:album:a", 1, 10_000, true);
     let speaker = FakeSpeaker::on(&fake, UUID, UUID);
     let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
@@ -684,7 +684,7 @@ fn the_owners_other_mac_is_never_taken_for_this_one() {
     let fake = FakeSpotify::new();
     fake.add_context("spotify:album:a", album(6));
     fake.remove_device(SOLOIST_ID);
-    fake.add_device(OTHER_MAC, crate::soloist::DEVICE_NAME);
+    fake.add_device(OTHER_MAC, SPEAKER_NAME);
     let speaker = FakeSpeaker::on(&fake, UUID, UUID);
     speaker.state.lock().unwrap().problem = Some("Soloist's build has expired".into());
     let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
@@ -1308,9 +1308,9 @@ fn no_id_from_soloist_says_this_macs_speaker_isnt_found() {
     let fake = FakeSpotify::new();
     fake.add_context("spotify:album:a", album(6));
     fake.remove_device(SOLOIST_ID);
-    fake.add_device(UUID, crate::soloist::DEVICE_NAME);
-    fake.add_device(OTHER_MAC, crate::soloist::DEVICE_NAME);
-    let speaker = FakeSpeaker::new(SpeakerState { device_id: None, volume: 0.5, active: None, holds: None, problem: None, signed_out: false, starting: false });
+    fake.add_device(UUID, SPEAKER_NAME);
+    fake.add_device(OTHER_MAC, SPEAKER_NAME);
+    let speaker = FakeSpeaker::new(SpeakerState { name: Default::default(), device_id: None, volume: 0.5, active: None, holds: None, problem: None, signed_out: false, starting: false });
     let player = start(Knobs::new(&fake).connect(), Some(speaker.make()), || {});
     wait_state(&player, |s| !s.unknown && s.devices.len() >= 3);
     for c in [play_album(0), Command::Resume { otherwise: Some(Box::new(play_album(1))) }] {
@@ -1844,7 +1844,7 @@ fn a_play_at_launch_does_not_restart_a_soloist_still_registering() {
     wait_state(&player, |s| !s.unknown);
     player.send(play_album(0));
     std::thread::sleep(Duration::from_millis(1000));
-    fake.add_device(SOLOIST_ID, crate::soloist::DEVICE_NAME);
+    fake.add_device(SOLOIST_ID, SPEAKER_NAME);
     assert_eq!(wait_commands(&fake, 1), [("play".to_string(), SOLOIST_ID.to_string())]);
     assert_eq!(speaker.restarts(), 0);
     player.shutdown(WAIT);
@@ -2038,7 +2038,7 @@ fn a_soloist_still_starting_is_not_counted_missing() {
     speaker.state.lock().unwrap().starting = false;
     player.send(play_album(0));
     std::thread::sleep(Duration::from_millis(800));
-    fake.add_device(SOLOIST_ID, crate::soloist::DEVICE_NAME);
+    fake.add_device(SOLOIST_ID, SPEAKER_NAME);
     assert_eq!(wait_commands(&fake, 1), [("play".to_string(), SOLOIST_ID.to_string())]);
     assert_eq!(speaker.restarts(), 0);
     player.shutdown(WAIT);

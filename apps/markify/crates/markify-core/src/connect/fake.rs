@@ -7,6 +7,7 @@
 
 use super::cluster::{Entry, Provider};
 use super::link::{Channel, Link, Push, Refused};
+use crate::soloist::SpeakerName;
 use anyhow::{anyhow, Result};
 use librespot_protocol::connect as pb;
 use librespot_protocol::devices::DeviceType;
@@ -20,6 +21,8 @@ use std::sync::{Arc, Mutex};
 
 pub const PHONE_ID: &str = "phone0000000000000000000000000000000pixel";
 pub const SOLOIST_ID: &str = "soloist00000000000000000000000000markify";
+/// What this Mac's speaker is called on it
+pub const SPEAKER_NAME: &str = "Sam’s MacBook Markify";
 pub const KITCHEN_ID: &str = "speaker00000000000000000000000000kitchen";
 
 /// One request the fake received
@@ -131,7 +134,7 @@ impl FakeSpotify {
         FakeSpotify {
             world: Arc::new(Mutex::new(World {
                 devices: vec![
-                    device(SOLOIST_ID, crate::soloist::DEVICE_NAME, DeviceType::COMPUTER, 0),
+                    device(SOLOIST_ID, SPEAKER_NAME, DeviceType::COMPUTER, 0),
                     device(PHONE_ID, "Pixel 9", DeviceType::SMARTPHONE, 32_768),
                     device(KITCHEN_ID, "Kitchen", DeviceType::SPEAKER, 20_000),
                 ],
@@ -810,9 +813,13 @@ impl Link for FakeSpotify {
     }
 }
 
+fn speaker_name() -> SpeakerName {
+    SpeakerName::new(SPEAKER_NAME).expect("not blank")
+}
+
 /// A pretend Markify speaker: always ready as `device_id`, at `volume`
 pub fn speaker(device_id: &str, volume: f32) -> super::player::MakeSpeaker {
-    let state = super::player::SpeakerState { device_id: Some(device_id.into()), volume, ..Default::default() };
+    let state = super::player::SpeakerState { name: speaker_name(), device_id: Some(device_id.into()), volume, ..Default::default() };
     let sp = FakeSpeaker::new(state);
     Box::new(move |_changed| Box::new(sp) as Box<dyn super::player::Speaker>)
 }
@@ -830,22 +837,25 @@ pub struct FakeSpeaker {
     /// A restart registers it in the fake's cluster again after this long
     /// (as Soloist does); None: it stays out
     pub comes_back: Arc<Mutex<Option<std::time::Duration>>>,
+    /// The names it was given, and whether to restart for them at once
+    pub renames: Arc<Mutex<Vec<(SpeakerName, bool)>>>,
 }
 
 impl FakeSpeaker {
     pub fn new(state: super::player::SpeakerState) -> FakeSpeaker {
-        FakeSpeaker { state: Arc::new(Mutex::new(state)), tied: None, restarts: Default::default(), comes_back: Default::default() }
+        FakeSpeaker { state: Arc::new(Mutex::new(state)), tied: None, restarts: Default::default(), comes_back: Default::default(), renames: Default::default() }
     }
 
     /// Soloist on `fake`, listed there as `cluster_id`, saying its own id
     /// is `reported_id` (as its ready line has it)
     pub fn on(fake: &FakeSpotify, cluster_id: &str, reported_id: &str) -> FakeSpeaker {
-        let state = super::player::SpeakerState { device_id: Some(reported_id.into()), volume: 0.5, ..Default::default() };
+        let state = super::player::SpeakerState { name: speaker_name(), device_id: Some(reported_id.into()), volume: 0.5, ..Default::default() };
         FakeSpeaker {
             state: Arc::new(Mutex::new(state)),
             tied: Some((fake.clone(), cluster_id.to_string())),
             restarts: Default::default(),
             comes_back: Default::default(),
+            renames: Default::default(),
         }
     }
 
@@ -875,6 +885,13 @@ impl super::player::Speaker for FakeSpeaker {
     fn set_volume(&mut self, volume: f32) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).volume = volume;
     }
+    fn rename(&mut self, name: SpeakerName, restart_now: bool) {
+        self.renames.lock().unwrap_or_else(|e| e.into_inner()).push((name.clone(), restart_now));
+        if restart_now {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).name = name;
+            self.restart();
+        }
+    }
     fn restart(&mut self) -> bool {
         self.restarts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // As Soloist does, it signs in again as it starts (or it doesn't:
@@ -887,9 +904,10 @@ impl super::player::Speaker for FakeSpeaker {
         }
         let after = *self.comes_back.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(after), Some((fake, id))) = (after, self.tied.clone()) {
+            let name = super::player::Speaker::state(self).name;
             std::thread::spawn(move || {
                 std::thread::sleep(after);
-                fake.add_device(&id, crate::soloist::DEVICE_NAME);
+                fake.add_device(&id, name.as_str());
             });
         }
         true

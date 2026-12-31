@@ -7,6 +7,7 @@
 //! build or a key problem stops the supervisor until [`Supervisor::retry`].
 
 use super::keychain::KeySource;
+use super::SpeakerName;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
@@ -41,7 +42,8 @@ pub struct ProcessConfig {
     pub bin: PathBuf,
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
-    pub device_name: String,
+    /// Its name in Spotify's device list, until [`Supervisor::rename`]
+    pub speaker_name: SpeakerName,
     /// 0-100, Soloist's own volume when it starts
     pub initial_volume: u8,
     /// Soloist's audio cache (MB; 0 = no limit, else at least 100)
@@ -58,7 +60,7 @@ impl ProcessConfig {
             bin,
             data_dir: super::data_dir(),
             cache_dir: super::cache_dir(),
-            device_name: super::DEVICE_NAME.into(),
+            speaker_name: super::speaker_name(),
             initial_volume: 0,
             cache_mb: 1024,
             keys: Arc::new(super::keychain::Keychain),
@@ -315,6 +317,10 @@ struct State {
     retries: u64,
     /// restart() asked for: stop the running Soloist and start it again
     restart: bool,
+    /// The name the running (or last) Soloist was started with
+    speaker_name: SpeakerName,
+    /// The name the next one starts with
+    next_speaker_name: SpeakerName,
 }
 
 struct Inner {
@@ -345,6 +351,7 @@ impl Drop for Handle {
 
 impl Supervisor {
     pub fn start(config: ProcessConfig) -> Supervisor {
+        let speaker_name = config.speaker_name.clone();
         let inner = Arc::new(Inner {
             config,
             state: Mutex::new(State {
@@ -356,6 +363,8 @@ impl Supervisor {
                 retries: 0,
                 restart: false,
                 login_failed: false,
+                speaker_name: speaker_name.clone(),
+                next_speaker_name: speaker_name,
             }),
             changed: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -444,6 +453,25 @@ impl Supervisor {
         true
     }
 
+    /// The name Spotify's device list has for the running Soloist
+    pub fn speaker_name(&self) -> SpeakerName {
+        self.inner().lock().speaker_name.clone()
+    }
+
+    /// Give Soloist another name. It takes one only as it starts, so
+    /// `restart_now` starts it again (on the same data folder, which holds
+    /// its device id and its sign-in); else the name comes with its next
+    /// start, whatever that is for. The name it has already never restarts it.
+    pub fn rename(&self, name: SpeakerName, restart_now: bool) {
+        let mut s = self.inner().lock();
+        if restart_now && name != s.speaker_name {
+            s.restart = true;
+        }
+        s.next_speaker_name = name;
+        drop(s);
+        self.inner().changed.notify_all();
+    }
+
     /// The last lines Soloist printed (no key in them: it's never on its
     /// command line, and Soloist doesn't print it)
     pub fn recent_log(&self) -> Vec<String> {
@@ -486,7 +514,13 @@ impl Supervisor {
 /// would send plays to someone else's speaker. A line in another shape is
 /// logged (see [`watch_child`]) so it can be added here, and until then
 /// Markify says it can't find this Mac's speaker.
-pub fn parse_device_id(line: &str) -> Option<String> {
+///
+/// A name can look like part of the line (`a=b`, `x device_id=y`), and then
+/// nothing in the line says where it ends. So it's read as `speaker_name`,
+/// the name Soloist was started with, followed by one id. Should Soloist
+/// write the name another way (shortened, say), any name without a `=`
+/// will do: that one can't hide a second field.
+pub fn parse_device_id(line: &str, speaker_name: &SpeakerName) -> Option<String> {
     // Trailing whitespace (a line end, a space or tab) is not the id's
     let line = line.trim_end();
     let (stamp, rest) = line.split_once(": ")?;
@@ -494,11 +528,15 @@ pub fn parse_device_id(line: &str) -> Option<String> {
         return None;
     }
     let rest = rest.strip_prefix("ready, device_name=")?;
-    let (name, id) = rest.rsplit_once(" device_id=")?;
-    let id_char = |c: char| c.is_ascii_alphanumeric() || c == '-';
-    let name_ok = !name.is_empty() && !name.contains('=');
-    let id_ok = id.chars().all(id_char) && id.chars().any(|c| c.is_ascii_alphanumeric());
-    (name_ok && id_ok).then(|| id.to_string())
+    let is_id = |id: &str| {
+        id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && id.chars().any(|c| c.is_ascii_alphanumeric())
+    };
+    let after_own_name = rest.strip_prefix(speaker_name.as_str()).and_then(|rest| rest.strip_prefix(" device_id="));
+    let after_plain_name = || {
+        let (name, id) = rest.rsplit_once(" device_id=")?;
+        (!name.is_empty() && !name.contains('=')).then_some(id)
+    };
+    after_own_name.filter(|id| is_id(id)).or_else(|| after_plain_name().filter(|id| is_id(id))).map(str::to_string)
 }
 
 /// Soloist's line when its sign-in failed (the owner's Mac, 2026-12-15,
@@ -716,17 +754,25 @@ fn run_once(inner: &Arc<Inner>) -> Ended {
         return Ended::Exited(None, vec![format!("{e:#}")]);
     }
     // A restart asked for just as the last one ended on its own is done
-    {
+    let speaker_name = {
         let mut s = inner.lock();
         s.restart = false;
         s.login_failed = false;
-    }
+        if s.next_speaker_name != s.speaker_name {
+            log::info!("[soloist] renamed: {} is {} from now on", s.speaker_name, s.next_speaker_name);
+            s.speaker_name = s.next_speaker_name.clone();
+            // The id should stay (it lives in the data folder), but nobody
+            // has seen a renamed Soloist yet: its own ready line says
+            s.device_id = None;
+        }
+        s.speaker_name.clone()
+    };
     let port_file = c.data_dir.join("ws.port");
     let _ = std::fs::remove_file(&port_file);
     let _ = std::fs::remove_file(c.data_dir.join("ws.addr"));
     let mut cmd = Command::new(&c.bin);
     cmd.arg("--device-name")
-        .arg(&c.device_name)
+        .arg(speaker_name.as_str())
         .arg("--data-dir")
         .arg(&c.data_dir)
         .arg("--cache-dir")
@@ -749,7 +795,7 @@ fn run_once(inner: &Arc<Inner>) -> Ended {
     let pid_file = c.data_dir.join(PID_FILE);
     let _ = std::fs::write(&pid_file, format!("{pid}\n"));
     let keeper = Keeper::start(pid);
-    let ended = watch_child(inner, &mut child, pid, &port_file);
+    let ended = watch_child(inner, &mut child, pid, &port_file, &speaker_name);
     // Soloist has ended under Markify's own watch: the keeper's job is done
     if let Some(k) = keeper {
         k.disarm();
@@ -805,7 +851,7 @@ impl Keeper {
 }
 
 /// Read Soloist's output, find its port, and wait for it to end or a stop
-fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path) -> Ended {
+fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path, speaker_name: &SpeakerName) -> Ended {
     let tail = Arc::new(Mutex::new(Vec::<String>::new()));
     for stream in [
         child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
@@ -814,7 +860,7 @@ fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path
     .into_iter()
     .flatten()
     {
-        let (weak, tail) = (Arc::downgrade(inner), tail.clone());
+        let (weak, tail, speaker_name) = (Arc::downgrade(inner), tail.clone(), speaker_name.clone());
         std::thread::spawn(move || {
             for line in BufReader::new(stream).lines().map_while(|l| l.ok()) {
                 log::debug!("[soloist] {line}");
@@ -834,10 +880,11 @@ fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path
                         i.lock().login_failed = true;
                     }
                 }
-                if let Some(id) = parse_device_id(&line) {
+                if let Some(id) = parse_device_id(&line, &speaker_name) {
                     if let Some(i) = weak.upgrade() {
                         let mut s = i.lock();
-                        // The first ready line's id stays: it lives in
+                        // The first ready line's id stays (until a new
+                        // name, see `run_once`): it lives in
                         // Soloist's data folder, so a different one later is
                         // a misread, not a new id
                         match s.device_id.as_deref() {
@@ -970,17 +1017,26 @@ mod tests {
 
     const REAL: &str = "2026-12-06 00:28:24.524: ready, device_name=Markify device_id=0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0";
 
+    /// What a Soloist started as "Markify" says its id is
+    fn device_id_in(line: &str) -> Option<String> {
+        device_id_of("Markify", line)
+    }
+
+    fn device_id_of(speaker_name: &str, line: &str) -> Option<String> {
+        parse_device_id(line, &SpeakerName::new(speaker_name).unwrap())
+    }
+
     /// The ready line as Soloist wrote it on the owner's Mac
     #[test]
     fn finds_the_device_id_in_the_ready_line() {
-        assert_eq!(parse_device_id(REAL).as_deref(), Some("0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"));
+        assert_eq!(device_id_in(REAL).as_deref(), Some("0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"));
         // Whatever whitespace ends the line (the tester's round four: a
         // trailing space or tab refused the real line)
         for end in ["\r", "\r\n", "\n", " ", "\t", " \t\r\n"] {
-            assert_eq!(parse_device_id(&format!("{REAL}{end}")).as_deref(), Some("0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"), "{end:?}");
+            assert_eq!(device_id_in(&format!("{REAL}{end}")).as_deref(), Some("0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"), "{end:?}");
         }
-        assert_eq!(parse_device_id("2026-12-06 00:28:24: ready, device_name=Markify device_id=ABC-1").as_deref(), Some("ABC-1"));
-        assert_eq!(parse_device_id("2026-12-06 00:28:24.5: ready, device_name=Two Words device_id=d3adb33f").as_deref(), Some("d3adb33f"));
+        assert_eq!(device_id_in("2026-12-06 00:28:24: ready, device_name=Markify device_id=ABC-1").as_deref(), Some("ABC-1"));
+        assert_eq!(device_id_in("2026-12-06 00:28:24.5: ready, device_name=Two Words device_id=d3adb33f").as_deref(), Some("d3adb33f"));
     }
 
     /// The tester's round-four table (probe5 `p1_parser_adversarial`):
@@ -1004,7 +1060,7 @@ mod tests {
             format!("{TS}: ready, device_name=x: y device_id={uuid}"),
         ];
         for line in &taken {
-            assert_eq!(parse_device_id(line).as_deref(), Some(uuid), "{line:?}");
+            assert_eq!(device_id_in(line).as_deref(), Some(uuid), "{line:?}");
         }
         let refused = [
             format!("{REAL} extra=1"),
@@ -1042,7 +1098,7 @@ mod tests {
             format!("{TS}: ready, sender device_name=Markify device_id={phone}"),
         ];
         for line in &refused {
-            assert_eq!(parse_device_id(line), None, "{line:?}");
+            assert_eq!(device_id_in(line), None, "{line:?}");
         }
     }
 
@@ -1108,10 +1164,48 @@ mod tests {
             "client expires in 42 days".into(),
         ];
         for line in &lines {
-            assert_eq!(parse_device_id(line), None, "{line}");
+            assert_eq!(device_id_in(line), None, "{line}");
         }
         assert!(looks_ready(&format!("INFO Ready. deviceId={uuid}")), "logged, so the shape can be added");
         assert!(!looks_ready("client expires in 42 days"));
+    }
+
+    /// The app and `markify-cli` both start Soloist from here, so it's called
+    /// the same whichever of them does
+    #[test]
+    fn markifys_soloist_has_this_computers_speaker_name() {
+        assert!(ProcessConfig::markify("soloist".into()).speaker_name == crate::soloist::speaker_name());
+    }
+
+    /// Names that look like part of the line: the id is the one after the
+    /// whole name, and a line that isn't of that shape is still refused
+    #[test]
+    fn a_name_can_look_like_a_field() {
+        const TS: &str = "2026-12-06 00:28:24.524";
+        let (uuid, phone) = ("0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0", "phone0000pixel");
+        for name in [
+            "a=b",
+            "=",
+            "x device_id=y",
+            "device_id=phone0000pixel",
+            "x device_id=phone0000pixel device_id=phone0000pixel",
+            "ready, device_name=x",
+            "Sam’s MacBook Markify",
+            "🎧 den: =",
+        ] {
+            let line = |id: &str| format!("{TS}: ready, device_name={name} device_id={id}");
+            assert_eq!(device_id_of(name, &line(uuid)).as_deref(), Some(uuid), "{name}");
+            assert_eq!(device_id_of(name, &format!("{} device_id={phone}", line(uuid))), None, "{name}: two ids");
+            assert_eq!(device_id_of(name, &format!("{}: pause", line(uuid))), None, "{name}");
+            assert_eq!(device_id_of(name, &format!("{TS}: not ready, device_name={name} device_id={uuid}")), None, "{name}");
+            assert_eq!(device_id_of(name, &format!("{TS}: ready, sender device_name={name} device_id={uuid}")), None, "{name}");
+        }
+        // Another name with a `=` in it isn't this speaker's
+        assert_eq!(device_id_of("a=b", &format!("{TS}: ready, device_name=a=c device_id={phone}")), None);
+        // Nor does a name that starts like this one's leave a way in
+        assert_eq!(device_id_of("den", &format!("{TS}: ready, device_name=den device_id={phone} device_id={uuid}")), None);
+        // Written another way than it was given: any plain name will do
+        assert_eq!(device_id_of("Sam’s MacBook Markify", &format!("{TS}: ready, device_name=Sam's MacBook device_id={uuid}")).as_deref(), Some(uuid));
     }
 
     #[test]
@@ -1168,7 +1262,7 @@ echo "client expires in 42 days"
             bin,
             data_dir: dir.join("data"),
             cache_dir: dir.join("cache"),
-            device_name: "Markify Test".into(),
+            speaker_name: SpeakerName::new("Markify Test").unwrap(),
             initial_volume: 0,
             cache_mb: 100,
             keys: Arc::new(key.to_string()),
@@ -1290,6 +1384,54 @@ while true; do sleep 0.1; done"#;
         assert_eq!(sup.device_id().as_deref(), Some("d3adb33f"));
         sup.shutdown();
         assert!(!alive(second));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Soloist whose id would change with its name, which the real one's
+    /// shouldn't: whatever it says it is after a rename is what counts
+    const SAYS_ITS_NAME: &str = r#"NAME="$(tail -n 1 "$(dirname "$0")/argv" | sed 's/^--device-name //; s/ --data-dir .*//')"
+echo "2026-12-06 00:28:24.524: ready, device_name=$NAME device_id=$(printf '%s' "$NAME" | cksum | cut -d' ' -f1)" >&2
+echo 4242 > "$DATA/ws.port"
+trap 'exit 0' TERM
+while true; do sleep 0.1; done"#;
+
+    /// Waits for a Soloist called `name` to be running with its id known
+    fn running_as(sup: &Supervisor, name: &str) -> (u32, String) {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let (Health::Running { pid, .. }, Some(id)) = (sup.health(), sup.device_id()) {
+                if sup.speaker_name().as_str() == name {
+                    return (pid, id);
+                }
+            }
+            assert!(Instant::now() < until, "not running as {name}: {:?} {:?}", sup.health(), sup.recent_log());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_rename_restarts_it_only_when_asked_to() {
+        let dir = tempdir("rename");
+        let name = |name: &str| SpeakerName::new(name).unwrap();
+        let sup = Supervisor::start(config(fake(&dir, SAYS_ITS_NAME), &dir, "k"));
+        let starts = || std::fs::read_to_string(dir.join("argv")).unwrap().lines().count();
+        let (first, first_id) = running_as(&sup, "Markify Test");
+
+        sup.rename(name("Markify Test"), true);
+        sup.rename(name("Sam’s den = 2"), false);
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(running_as(&sup, "Markify Test"), (first, first_id.clone()), "the same name, and one for later: left running");
+        assert_eq!(starts(), 1);
+
+        // Restarted for another reason: it comes back with the new name
+        assert!(sup.restart());
+        let (second, second_id) = running_as(&sup, "Sam’s den = 2");
+        assert!(second != first && second_id != first_id, "the id is read afresh");
+        sup.rename(name("Den"), true);
+        let (third, _) = running_as(&sup, "Den");
+        assert!(third != second && !alive(second));
+        assert_eq!(starts(), 3);
+        sup.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

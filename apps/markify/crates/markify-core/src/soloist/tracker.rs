@@ -23,6 +23,7 @@
 //!   turns it up.
 
 use super::protocol::{Cmd, Entity, Event, Position, Status};
+use super::SpeakerName;
 use crate::player::BackendEvent;
 
 /// A track change this close to the end counts as the track ending
@@ -31,7 +32,11 @@ pub const END_SLACK: u32 = 3_000;
 /// How long a freshly started Soloist may say it's signed out before
 /// Markify believes it (it restores its saved session in about 0.5 s)
 pub const SIGN_IN_GRACE_MS: f64 = 10_000.;
-pub const NOT_PAIRED: &str = "Soloist isn't signed in yet: in the Spotify app, open the device picker and choose \"Markify\" (run `markify-cli playback setup`)";
+
+/// What to tell the owner while Soloist, called `speaker_name`, is signed out
+pub fn not_paired(speaker_name: &SpeakerName) -> String {
+    format!("Soloist isn't signed in yet: in the Spotify app, open the device picker and choose \"{speaker_name}\" (run `markify-cli playback setup`)")
+}
 
 /// Paired, but Soloist's sign-in failed (often: the network was down when it
 /// started). Markify restarts it, so nothing needs doing in a Spotify app.
@@ -51,6 +56,7 @@ struct Want {
 
 #[derive(Debug, Default)]
 pub struct Tracker {
+    speaker_name: SpeakerName,
     /// Soloist has answered whether it's signed in, on this connection
     auth_known: bool,
     logged_in: bool,
@@ -90,6 +96,15 @@ impl Tracker {
     /// How long "signed out" may last before it counts ([`SIGN_IN_GRACE_MS`])
     pub fn set_sign_in_grace(&mut self, ms: f64) {
         self.grace_ms = Some(ms);
+    }
+
+    /// What Spotify's device list calls Soloist, for what the owner is told
+    pub fn set_speaker_name(&mut self, name: SpeakerName) {
+        self.speaker_name = name;
+    }
+
+    fn not_paired_error(&self) -> BackendEvent {
+        BackendEvent::Error(not_paired(&self.speaker_name))
     }
 
     fn grace(&self) -> f64 {
@@ -219,7 +234,7 @@ impl Tracker {
             // Start it once Soloist says it's signed in
             self.held = true;
             if self.auth_known {
-                return (vec![BackendEvent::Error(NOT_PAIRED.into())], vec![]);
+                return (vec![self.not_paired_error()], vec![]);
             }
             return (vec![BackendEvent::Loading { uri }], vec![]);
         }
@@ -298,7 +313,7 @@ impl Tracker {
         // A held start stays held: signing in later still starts it
         self.auth_known = true;
         if self.playing_wanted() {
-            vec![BackendEvent::Error(NOT_PAIRED.into())]
+            vec![self.not_paired_error()]
         } else {
             vec![]
         }
@@ -393,7 +408,7 @@ impl Tracker {
                         out.1.extend(c);
                     }
                 } else if !logged_in && self.playing_wanted() {
-                    out.0.push(BackendEvent::Error(NOT_PAIRED.into()));
+                    out.0.push(self.not_paired_error());
                 }
             }
             Event::PlaybackState { status, item, position, volume, is_active, .. } => {
@@ -656,11 +671,13 @@ mod tests {
         t.event(auth(false), 1_000.);
         assert_eq!(t.load(A, 10_000, true, 0).0, vec![BackendEvent::Loading { uri: A.into() }]);
         assert!(t.tick(1_000. + SIGN_IN_GRACE_MS - 1.).is_empty());
-        assert_eq!(t.tick(1_000. + SIGN_IN_GRACE_MS), vec![BackendEvent::Error(NOT_PAIRED.into())]);
+        t.set_speaker_name(SpeakerName::new("Den").unwrap());
+        let not_paired = vec![BackendEvent::Error(not_paired(&SpeakerName::new("Den").unwrap()))];
+        assert_eq!(t.tick(1_000. + SIGN_IN_GRACE_MS), not_paired);
         assert_eq!(t.signed_in(), Some(false));
         // Said once; a later play says it again straight away
         assert!(t.tick(1_000. + SIGN_IN_GRACE_MS + 200.).is_empty());
-        assert_eq!(t.play().0, vec![BackendEvent::Error(NOT_PAIRED.into())]);
+        assert_eq!(t.play().0, not_paired);
         // Signing in later still starts it
         let (_, cmds) = t.event(auth(true), 20_000.);
         assert_eq!(cmds, [vec![Cmd::GetState], play(A)].concat());

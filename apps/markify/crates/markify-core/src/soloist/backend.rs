@@ -16,6 +16,7 @@
 use super::process::{Health, ProcessConfig, Supervisor};
 use super::protocol::Cmd;
 use super::tracker::{now, Tracker};
+use super::SpeakerName;
 use crate::live_player::{EventTap, Output};
 use crate::model::Track;
 use crate::player::{Backend, BackendEvent, EventSink};
@@ -153,6 +154,12 @@ impl Shared {
         self.out.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
+    /// What Spotify's device list calls Soloist (one something else runs
+    /// isn't asked)
+    pub(super) fn speaker_name(&self) -> SpeakerName {
+        self.supervisor.as_ref().map(|s| s.speaker_name()).unwrap_or_default()
+    }
+
     /// Why nothing can play right now, if Soloist itself is stuck
     pub(super) fn health_problem(&self) -> Option<String> {
         let h = self.supervisor.as_ref()?.health();
@@ -161,7 +168,11 @@ impl Shared {
 
     /// Run the tracker, then send and report what it says
     pub(super) fn with<T>(&self, f: impl FnOnce(&mut Tracker) -> Step<T>) -> T {
-        let (events, cmds, value) = f(&mut self.tracker());
+        let (events, cmds, value) = {
+            let mut tracker = self.tracker();
+            tracker.set_speaker_name(self.speaker_name());
+            f(&mut tracker)
+        };
         self.send(cmds);
         self.emit(self.explain(events));
         value

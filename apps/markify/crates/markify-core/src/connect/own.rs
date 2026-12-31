@@ -4,9 +4,9 @@
 //! under that same id: on the owner's Mac (2026-12-06) the line said
 //! `device_id=<a UUID>` (Kiln's copy: made up, `0f1e2d3c-…`) and plays sent
 //! to that UUID played there. So Markify's own device is the cluster device
-//! with exactly that id (case aside), and nothing else: not a device called
-//! "Markify" (the owner's other Mac has that name too), not a hash of the
-//! id, not an id learned from what played where.
+//! with exactly that id (case aside), and nothing else: not a device with
+//! its name (the owner's other Mac may be called the same), not a hash of
+//! the id, not an id learned from what played where.
 
 use super::cluster::{Cluster, Device};
 
@@ -90,6 +90,15 @@ mod tests {
         let sha1_of_uuid = "8b0a3b9c4fd7d5d3e2b0b0f1f1c2a0b9e1c0d0a1";
         let c = cluster(vec![device(sha1_of_uuid, "Markify")]);
         assert_eq!(resolve(Some(UUID), Some(&c)), Own::Unseen);
+    }
+
+    /// Named after a device the account has already: the two are told apart
+    /// by id all the same
+    #[test]
+    fn a_name_another_device_has_too() {
+        let c = cluster(vec![device("kk", "Kitchen"), device(UUID, "Kitchen")]);
+        assert_eq!(resolve(Some(UUID), Some(&c)), Own::Found(UUID.into()));
+        assert_eq!(resolve(Some("other"), Some(&c)), Own::Unseen);
     }
 
     #[test]

@@ -182,7 +182,7 @@ impl State {
     }
 
     fn auth(&self) -> Value {
-        json!({"type": "auth_state", "logged_in": self.logged_in, "is_active": self.playing.uri.is_some(), "device_name": "Markify"})
+        json!({"type": "auth_state", "logged_in": self.logged_in, "is_active": self.playing.uri.is_some(), "device_name": super::SpeakerName::default().as_str()})
     }
 }
 
@@ -299,7 +299,7 @@ impl MockSoloist {
         self.state.lock().unwrap().broadcast(event);
     }
 
-    /// Someone picks "Markify" in the Spotify app
+    /// Someone picks it in the Spotify app
     pub fn log_in(&self) {
         let mut s = self.state.lock().unwrap();
         s.logged_in = true;

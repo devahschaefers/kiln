@@ -5,7 +5,8 @@ use super::backend::{Endpoint, SoloistBackend, SoloistOptions};
 use super::mock::MockSoloist;
 use super::process::{Health, ProcessConfig, Supervisor};
 use super::protocol::Status;
-use super::tracker::NOT_PAIRED;
+use super::tracker::not_paired;
+use super::SpeakerName;
 use crate::model::{AlbumRef, Art, Track};
 use crate::player::{BackendEvent, Command, Player, PlayerState};
 use std::sync::{Arc, Mutex};
@@ -172,7 +173,7 @@ fn audible_follows_markify_volume() {
 fn not_paired_says_so_then_plays_after_login() {
     let r = rig(false, true);
     r.play(vec![track(0, 60_000)]);
-    r.wait("the pairing error", |s, _| s.error.as_deref() == Some(NOT_PAIRED));
+    r.wait("the pairing error", |s, _| s.error == Some(not_paired(&SpeakerName::default())));
     assert_eq!(r.count("play"), 0);
     r.mock.log_in();
     r.wait("playing after login", |_, m| m.now_playing().0.as_deref() == Some("spotify:track:t0"));
@@ -216,7 +217,7 @@ fn an_expired_soloist_is_explained() {
         bin,
         data_dir: dir.join("data"),
         cache_dir: dir.join("cache"),
-        device_name: "Markify Test".into(),
+        speaker_name: SpeakerName::new("Markify Test").unwrap(),
         initial_volume: 0,
         cache_mb: 100,
         keys: Arc::new("k".to_string()),

@@ -12,7 +12,8 @@
 //! * [`tracker`]: Soloist's events ↔ Markify (pure, tested offline).
 //! * [`process`]: finding, starting and supervising the binary.
 //! * [`client`]: the WebSocket connection.
-//! * [`speaker`]: what the app uses: status and volume, nothing else.
+//! * [`speaker`]: what the app uses: status, volume and name, nothing else.
+//! * [`mod@speaker_name`]: what Spotify's device list calls it.
 //! * [`backend`]: [`crate::player::Backend`] over one track at a time, for
 //!   the CLI's hand checks.
 //!
@@ -29,11 +30,13 @@ pub mod mock;
 pub mod process;
 pub mod protocol;
 pub mod speaker;
+pub mod speaker_name;
 pub mod tracker;
 
 #[cfg(test)]
 mod tests;
 
+pub use speaker_name::{choose_speaker_name, default_speaker_name, speaker_name, SpeakerName};
 use std::path::PathBuf;
 
 /// Where to get Soloist (never shipped with Markify)
@@ -42,8 +45,6 @@ pub const DOWNLOAD_PAGE: &str = "https://developer.spotify.com/documentation/sol
 pub const DOWNLOAD_URL: &str = "https://soloist-builds.spotifycdn.com/soloist_release_osx_arm64.tar.gz";
 /// Where the owner generates the API key
 pub const KEY_PAGE: &str = "https://developer.spotify.com/dashboard/soloist";
-/// The Spotify Connect name Markify's Soloist shows up as
-pub const DEVICE_NAME: &str = "Markify";
 
 /// Markify's Soloist folder: `bin/soloist`, `data/` (private: device
 /// identity, the stored session and key, `ws.port`)
