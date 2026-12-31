@@ -38,7 +38,7 @@
 .song-row .explicit { flex: none; font-size: 10.5px; font-weight: 500; color: var(--hint); }
 .song-row .artists, .song-row .with { font-size: 13px; line-height: 17px; color: var(--meta); }
 .song-row .with { line-height: 19px; }
-.song-row .album { flex: 1; font-size: 13.5px; color: var(--dim); padding-left: 10px; }
+.song-row .album { flex: 1; font-size: 13.5px; color: var(--dim); margin-left: 24px; }
 .song-row .trail { flex: none; width: 124px; display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .song-row .time { min-width: 38px; text-align: right; font-size: 13.5px; color: var(--quiet); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .song-row .why { visibility: hidden; padding-right: 11px; font-size: 12.5px; color: var(--meta); white-space: nowrap; }
@@ -74,3 +74,10 @@
 .tile .title { font-size: 13.5px; color: var(--strong); }
 .tile .subtitle { font-size: 12px; line-height: 17px; color: var(--meta); }
 .tile .verbs { position: absolute; right: 0; top: 0; bottom: 0; padding: 0 8px 0 24px; align-items: center; background: linear-gradient(90deg, transparent, var(--row) 24px); --box: 32px; --glyph: 16px; }
+
+/* Songs being dragged, beside the pointer */
+.dragged-songs { position: fixed; left: 0; top: 0; z-index: 9; max-width: 340px; display: flex; align-items: center; gap: 10px; padding: 6px 12px 6px 6px; border-radius: 10px; border: 1px solid var(--edge); background: var(--hover-strong); box-shadow: 0 4px 12px rgb(0 0 0 / .45); font-size: 13px; color: var(--strong); pointer-events: none; }
+.dragged-songs .stack { --span: calc(36px + 5px * var(--behind)); position: relative; flex: none; width: var(--span); height: var(--span); }
+.dragged-songs .stack > span { position: absolute; left: calc(5px * var(--place)); bottom: calc(5px * var(--place)); z-index: calc(3 - var(--place)); height: 36px; opacity: calc(1 - .18 * var(--place)); }
+.dragged-songs b { position: absolute; top: -7px; right: -7px; z-index: 4; min-width: 20px; height: 20px; padding: 0 5px; border: 2px solid var(--hover-strong); border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 11px; line-height: 16px; font-weight: 600; text-align: center; }
+.queue.drop-here { background: rgb(111 157 240 / .06); }
