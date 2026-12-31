@@ -63,9 +63,8 @@ pub struct SpeakerState {
     /// What it holds, once it has said since it (re)connected: the item it
     /// has loaded, or None (a Soloist that just started holds nothing)
     pub holds: Option<Option<String>>,
-    /// Not up and answering: it's starting, or about to be stopped to start
-    /// again. What's sent to it now is lost. It can't have registered, so its
-    /// absence from the cluster doesn't count yet.
+    /// Still starting (Soloist not up and answering yet): it can't have
+    /// registered, so its absence from the cluster doesn't count yet
     pub starting: bool,
 }
 
@@ -132,10 +131,6 @@ const READY: Duration = if cfg!(test) { Duration::from_millis(1000) } else { Dur
 /// worse than a name that waits. Shorter in tests.
 const ARRIVES: Duration = if cfg!(test) { Duration::from_millis(2500) } else { Duration::from_secs(30) };
 
-/// How long a press for this Mac's speaker waits for it to come back up
-/// (stopping takes it up to 4 s, starting a second or two). Shorter in tests.
-const BACK_UP: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(20) };
-
 /// Start the player. `speaker` is None when there's no speaker on this Mac
 /// (Soloist not set up): Markify can still control other devices.
 pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, on_change: impl Fn() + Send + 'static) -> Player {
@@ -179,9 +174,6 @@ pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, on_change: impl Fn(
             on_its_way_here: None,
             sent_liked: None,
             for_speaker: None,
-            held_transfer: None,
-            last_speaker_id: None,
-            past_speaker_ids: Vec::new(),
             released: false,
             _tx: tx,
         }
@@ -385,24 +377,6 @@ struct PendingStart {
     since: Instant,
 }
 
-/// A start held for this Mac's speaker
-struct HeldStart {
-    command: Command,
-    waits_for: SpeakerWait,
-    /// Since when it waits for that
-    since: Instant,
-}
-
-/// What a start for this Mac's speaker waits for
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SpeakerWait {
-    /// To be up, and to have said its id
-    BackUp,
-    /// To say what it holds: what to send depends on it, and it says so
-    /// once it's ready to play
-    Holds,
-}
-
 /// Whether a play can go out now
 enum Gate {
     Go,
@@ -468,19 +442,10 @@ struct Worker {
     /// A play sent as the account's collection (Liked Songs), to learn the
     /// name Spotify then gives it (see [`Connect::learn_liked_alias`])
     sent_liked: Option<SentLiked>,
-    /// A start held until this Mac's speaker can take it (see
-    /// [`Worker::speaker_wait`])
-    for_speaker: Option<HeldStart>,
-    /// Since when a move of the playback to this Mac waits for its speaker
-    /// to come back up
-    held_transfer: Option<Instant>,
-    /// The id this Mac's speaker said last. Until it says one again (it's
-    /// starting again) this tells whose a press is; nothing is sent to it.
-    last_speaker_id: Option<String>,
-    /// Ids it had before it came back with another: Spotify may still show
-    /// one as the active device, but there's nothing behind it
-    past_speaker_ids: Vec<String>,
-    /// The held start is going out now: it doesn't wait again
+    /// A Resume held until this Mac's speaker says what it holds (see
+    /// [`Worker::speaker_unready`])
+    for_speaker: Option<PendingStart>,
+    /// The held Resume is going out now: it doesn't wait again
     released: bool,
     _tx: Sender<Input>,
 }
@@ -548,7 +513,6 @@ impl Worker {
                     self.watch_liked();
                     self.watch_start();
                     self.try_for_speaker();
-                    self.try_transfer();
                     self.try_waiting();
                     self.try_pending();
                     self.pump_edits();
@@ -562,13 +526,11 @@ impl Worker {
                         || self.volume_caught_up()
                         || self.guess.as_ref().is_some_and(|g| Instant::now() >= g.until)
                         || self.for_speaker.is_some()
-                        || self.held_transfer.is_some()
                         || self.pending.is_some()
                         || self.waiting.is_some()
                         || !self.edits.is_empty();
                     if due {
                         self.try_for_speaker();
-                        self.try_transfer();
                         self.try_waiting();
                         self.try_pending();
                         self.pump_edits();
@@ -611,7 +573,6 @@ impl Worker {
     fn own(&mut self, c: Option<&Cluster>) -> Own {
         let Some(sp) = self.speaker.as_ref() else { return Own::Unseen };
         let st = sp.state();
-        self.note_speaker_id(st.device_id.as_deref());
         let own = own::resolve(st.device_id.as_deref(), c);
         let note = match (&own, c, st.device_id.as_deref()) {
             (Own::Found(id), ..) => format!("Markify's device in the cluster: {id} (Soloist's own id)"),
@@ -635,29 +596,6 @@ impl Worker {
             self.own_said = Some(note);
         }
         own
-    }
-
-    fn note_speaker_id(&mut self, said: Option<&str>) {
-        let Some(id) = said else { return };
-        if self.last_speaker_id.as_deref().is_some_and(|last| last.eq_ignore_ascii_case(id)) {
-            return;
-        }
-        self.past_speaker_ids.retain(|past| !past.eq_ignore_ascii_case(id));
-        self.past_speaker_ids.extend(self.last_speaker_id.replace(id.to_string()));
-    }
-
-    /// `id` was this Mac's speaker's before it started again, and it hasn't
-    /// said (or no longer has) that id since
-    fn is_past_speaker(&self, id: &str) -> bool {
-        let says_its_id = self.speaker.as_ref().is_some_and(|s| s.state().device_id.is_some());
-        let last = self.last_speaker_id.iter().filter(|_| !says_its_id);
-        self.past_speaker_ids.iter().chain(last).any(|past| past.eq_ignore_ascii_case(id))
-    }
-
-    /// The device commands go to: the active one, with something loaded.
-    /// Not one that was this Mac's speaker before it started again.
-    fn active_device(&self, cluster: Option<&Cluster>) -> Option<Device> {
-        cluster.filter(|c| c.active_playback().is_some()).and_then(|c| c.active()).filter(|d| !self.is_past_speaker(&d.id)).cloned()
     }
 
     /// "Next" as it will be once Spotify takes the edits on their way
@@ -740,11 +678,7 @@ impl Worker {
         let own = self.own(cluster);
         self.watch_own(&snap, &own);
         self.watch_arrival(&snap, &own);
-        // Still this Mac's while its speaker starts again
-        let own_id = own.id().map(str::to_string).or_else(|| {
-            let hasnt_said = self.speaker.as_ref().is_some_and(|s| s.state().device_id.is_none());
-            own::resolve(self.last_speaker_id.as_deref().filter(|_| hasnt_said), cluster).id().map(str::to_string)
-        });
+        let own_id = own.id().map(str::to_string);
         let mut s = match view::now(&snap) {
             Some(now) => now.state,
             None => {
@@ -917,7 +851,7 @@ impl Worker {
             || self.pending.is_some()
             || self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command)));
         let on_its_way = self.on_its_way_here.as_ref().is_some_and(|song| song.since.elapsed() < ARRIVES);
-        start_waits || self.held_transfer.is_some() || on_its_way || may_play_here(&self.snapshot(), &speaker.state())
+        start_waits || on_its_way || may_play_here(&self.snapshot(), &speaker.state())
     }
 
     fn send(&mut self, to: &str, c: Cc) {
@@ -1038,7 +972,7 @@ impl Worker {
             return Gate::Wait { fresh: false };
         }
         let cluster = snap.cluster.as_ref();
-        if self.active_device(cluster).is_some() {
+        if cluster.and_then(|c| c.active_playback()).is_some() && cluster.and_then(|c| c.active()).is_some() {
             return Gate::Go;
         }
         match self.own(cluster) {
@@ -1150,112 +1084,41 @@ impl Worker {
         }
     }
 
-    /// This Mac's speaker is starting again, or it's up but hasn't said its
-    /// id since. One with a problem of its own isn't coming back by itself.
-    fn speaker_is_down(&self) -> bool {
-        self.speaker.as_ref().map(|s| s.state()).is_some_and(|s| {
-            s.problem.is_none() && (s.starting || s.device_id.is_none() && self.last_speaker_id.is_some())
-        })
-    }
-
-    /// What a start waits for if it would go to this Mac's speaker (it's the
-    /// active device, or nothing is): that it's up, and with `needs_holds`
-    /// that it has said what it holds since it started or reconnected. A
-    /// speaker with a problem of its own doesn't hold anything up: the play
-    /// says why it can't.
-    fn speaker_wait(&mut self, snap: &Snapshot, needs_holds: bool) -> Option<SpeakerWait> {
-        let speaker = self.speaker.as_ref().map(|s| s.state())?;
+    /// A Resume would go to this Mac's speaker (it's the active device, or
+    /// nothing is), and the speaker hasn't said what it holds since it
+    /// started or reconnected. A speaker with a problem of its own doesn't
+    /// hold anything up: the play says why it can't.
+    fn speaker_unready(&mut self, snap: &Snapshot) -> bool {
+        let Some(st) = self.speaker.as_ref().map(|s| s.state()) else { return false };
+        if st.holds.is_some() || st.problem.is_some() {
+            return false;
+        }
         let cluster = snap.cluster.as_ref();
-        let own = self.own(cluster);
-        let elsewhere = self.active_device(cluster).is_some_and(|d| own.id() != Some(d.id.as_str()));
-        if elsewhere || speaker.problem.is_some() {
-            None
-        } else if self.speaker_is_down() {
-            Some(SpeakerWait::BackUp)
-        } else {
-            (needs_holds && speaker.holds.is_none()).then_some(SpeakerWait::Holds)
+        let playing_on = cluster.and_then(|c| c.active_playback()).and_then(|_| cluster.and_then(|c| c.active())).map(|d| d.id.clone());
+        match playing_on {
+            Some(id) => self.own(cluster).id() == Some(id.as_str()),
+            None => true,
         }
     }
 
-    /// The start held for this Mac's speaker: send it once the speaker is up
-    /// and says what it holds. If it doesn't say, the start goes after
-    /// [`READY`] anyway; if it isn't back after [`BACK_UP`], it can't.
+    /// The Resume held for this Mac's speaker: send it once the speaker
+    /// says what it holds, or after [`READY`] anyway
     fn try_for_speaker(&mut self) {
-        let Some(mut held) = self.for_speaker.take() else { return };
+        let Some(p) = self.for_speaker.take() else { return };
         let snap = self.snapshot();
-        let waits_for = self.speaker_wait(&snap, true);
-        if let Some(now) = waits_for.filter(|now| *now != held.waits_for) {
-            (held.waits_for, held.since) = (now, Instant::now());
+        let ready = !self.speaker_unready(&snap);
+        if !ready && p.since.elapsed() < READY {
+            self.for_speaker = Some(p);
+            return;
         }
-        let waited = held.since.elapsed();
-        match waits_for {
-            Some(SpeakerWait::BackUp) if waited >= BACK_UP => {
-                log::warn!("[connect] this Mac's speaker isn't back after {BACK_UP:?}: the start is dropped");
-                self.error = Some(self.no_device());
-                return;
-            }
-            Some(SpeakerWait::Holds) if waited >= READY => {
-                log::warn!("[connect] this Mac's speaker hasn't said what it holds after {READY:?}: the start goes anyway")
-            }
-            Some(_) => {
-                self.for_speaker = Some(held);
-                return;
-            }
-            None => log::info!("[connect] this Mac's speaker is ready after {} ms: the start goes", waited.as_millis()),
+        if ready {
+            log::info!("[connect] this Mac's speaker said what it holds after {} ms: the Resume goes", p.since.elapsed().as_millis());
+        } else {
+            log::warn!("[connect] this Mac's speaker hasn't said what it holds after {READY:?}: the Resume goes anyway");
         }
         self.released = true;
-        self.command(held.command);
+        self.command(p.command);
         self.released = false;
-    }
-
-    /// Move the playback to device `to`
-    fn transfer(&mut self, to: &str) {
-        if self.may_be_own(to) {
-            self.expect_song_here();
-        } else {
-            self.on_its_way_here = None;
-        }
-        self.connect.transfer(to);
-    }
-
-    /// The move to this Mac that waited for its speaker: it goes once the
-    /// speaker is up and in the cluster, under the id it has then
-    fn try_transfer(&mut self) {
-        let Some(since) = self.held_transfer else { return };
-        let snap = self.snapshot();
-        let speaker = self.speaker.as_ref().map(|s| s.state()).unwrap_or_default();
-        let overdue = since.elapsed() >= BACK_UP;
-        let own = self.own(snap.cluster.as_ref()).id().filter(|_| current(&snap)).map(str::to_string);
-        match own.filter(|_| !self.speaker_is_down() && speaker.problem.is_none()) {
-            Some(own) if speaker.holds.is_some() || overdue => {
-                self.held_transfer = None;
-                self.transfer(&own);
-            }
-            None if overdue || speaker.problem.is_some() => {
-                self.held_transfer = None;
-                self.error = Some(self.no_device());
-            }
-            _ => {}
-        }
-    }
-
-    /// The entry the panel shows in row `row` (edits on their way included)
-    fn queued_entry(&self, p: &Playback, row: usize) -> Option<Entry> {
-        let next = self.next_shown(p);
-        let at = *queue::rows(&next, RESOLVE_NEXT).get(row)?;
-        Some(next[at].clone())
-    }
-
-    /// Row `row` of the panel as a play of its song, in its album or
-    /// playlist when it's from one: for a speaker that has no queue
-    fn queued_song_alone(&self, p: &Playback, row: usize) -> Option<Command> {
-        let entry = self.queued_entry(p, row)?;
-        let track = self.known.get(&entry.uri).or(self.snapshot().tracks.get(&entry.uri)).cloned();
-        let track = track.unwrap_or_else(|| view::placeholder(&entry, 0));
-        Some(match p.context_uri.clone().filter(|_| entry.provider == Provider::Context) {
-            Some(context_uri) => Command::PlayIn { context_uri, track: Box::new(track), liked_at: None },
-            None => Command::PlayContext { context_uri: None, tracks: vec![track], index: 0 },
-        })
     }
 
     /// A play that waited: send it once Markify knows enough, or say why not
@@ -1324,23 +1187,13 @@ impl Worker {
         if is_start(&command) && !self.released {
             self.for_speaker = None;
         }
-        // A start for this Mac's speaker waits until it's up (one sent to a
-        // Soloist that is stopping or starting is lost), and a Resume also
-        // until it says what it holds
-        let waits_for = if is_start(&command) && !self.released { self.speaker_wait(&snap, resumes(&command)) } else { None };
-        if let Some(waits_for) = waits_for {
-            log::info!("[connect] a start waits for this Mac's speaker ({waits_for:?})");
-            // A row means the song it shows now, whatever the queue is then
-            let playback = snap.cluster.as_ref().and_then(|c| c.active_playback());
-            let command = match (command, playback) {
-                (Command::PlayQueued(row), Some(p)) => match self.queued_song_alone(p, row) {
-                    Some(c) => c,
-                    None => return,
-                },
-                (c, _) => c,
-            };
+        // A Resume for this Mac's speaker waits until it says what it
+        // holds: what to send depends on it, and one sent to a Soloist
+        // still starting may start nothing
+        if resumes(&command) && !self.released && self.speaker_unready(&snap) {
+            log::info!("[connect] a Resume waits for this Mac's speaker to say what it holds");
             self.error = None;
-            self.for_speaker = Some(HeldStart { command, waits_for, since: Instant::now() });
+            self.for_speaker = Some(PendingStart { command, since: Instant::now() });
             return;
         }
         // A play waits until Markify knows where playback is
@@ -1369,7 +1222,7 @@ impl Worker {
             }
         }
         let cluster = snap.cluster.clone();
-        let active = self.active_device(cluster.as_ref());
+        let active = cluster.as_ref().and_then(|c| c.active().cloned()).filter(|_| cluster.as_ref().is_some_and(|c| c.active_playback().is_some()));
         let playback = cluster.as_ref().and_then(|c| c.active_playback().cloned());
         match command {
             Command::PlayContext { context_uri, tracks, index } => {
@@ -1471,16 +1324,13 @@ impl Worker {
             Command::MoveQueuedMany { from, to } => self.edit(playback.as_ref(), vec![], Edit::MoveToQueued { from, to }),
             Command::ClearQueue => self.edit(playback.as_ref(), vec![], Edit::ClearQueued),
             Command::PlayQueued(i) => match (&active, &playback) {
-                (Some(d), Some(p)) if !self.holds_nothing(d, cluster.as_ref()) => {
-                    if let Some(entry) = self.queued_entry(p, i) {
+                (Some(d), Some(p)) => {
+                    // The row as shown (edits on their way included)
+                    let next = self.next_shown(p);
+                    let rows = queue::rows(&next, RESOLVE_NEXT);
+                    if let Some(&at) = rows.get(i) {
+                        let entry = next[at].clone();
                         self.send(&d.id.clone(), Cc::SkipNext(Some(entry)));
-                    }
-                }
-                // Shown, but this Mac's speaker started again since and has
-                // no queue to skip along
-                (_, Some(p)) => {
-                    if let Some(c) = self.queued_song_alone(p, i) {
-                        self.command(c);
                     }
                 }
                 _ => {
@@ -1515,19 +1365,16 @@ impl Worker {
                 self.held.clear();
                 self.pending = None;
                 self.for_speaker = None;
-                self.held_transfer = None;
                 self.waiting = None;
             }
             Command::Transfer(to) => {
                 self.error = None;
-                self.held_transfer = None;
-                let to_this_mac = self.is_past_speaker(&to) || self.own(cluster.as_ref()).id() == Some(to.as_str());
-                if to_this_mac && self.speaker_is_down() {
-                    log::info!("[connect] a transfer waits for this Mac's speaker");
-                    self.held_transfer = Some(Instant::now());
+                if self.may_be_own(&to) {
+                    self.expect_song_here();
                 } else {
-                    self.transfer(&to);
+                    self.on_its_way_here = None;
                 }
+                self.connect.transfer(&to);
             }
             // Decided here, once the cluster says what's loaded
             Command::Resume { otherwise } => match (&active, &playback) {
@@ -1542,7 +1389,7 @@ impl Worker {
                 },
             },
             Command::Place { tracks, front } => {
-                let loaded = playback.is_some();
+                let loaded = active.is_some() && playback.is_some();
                 self.command(if front { Command::PlayNext(tracks) } else { Command::AddToQueue(tracks) });
                 if !loaded {
                     self.command(Command::PlayQueued(0));
@@ -1750,7 +1597,7 @@ impl Worker {
             return;
         }
         let snap = self.snapshot();
-        let active = self.active_device(snap.cluster.as_ref());
+        let active = snap.cluster.as_ref().and_then(|c| c.active().cloned());
         let playback = snap.cluster.as_ref().and_then(|c| c.active_playback().cloned());
         // Offline: what they were made against may be long gone by the time
         // Spotify can be reached. The ones still to go are dropped, and the

@@ -41,8 +41,7 @@ pub struct SpeakerStatus {
     pub signed_out: bool,
     /// 0..=1, as last set or reported
     pub volume: f32,
-    /// The local WebSocket is up, and Soloist isn't about to be stopped to
-    /// start again
+    /// The local WebSocket is up
     pub connected: bool,
     /// Soloist says it's the account's active device
     pub active: Option<bool>,
@@ -167,10 +166,7 @@ fn status_of(shared: &Shared) -> SpeakerStatus {
         (t.signed_in(), t.volume(), t.active(), t.playing(), t.holds().map(|h| h.map(str::to_string)))
     };
     let (device_id, name) = (own_id(shared), shared.speaker_name());
-    let restarting = shared.supervisor.as_ref().is_some_and(|s| s.restarting());
-    // What the one on its way out says about its sign-in counts no more
-    let logged_in = logged_in.filter(|_| !restarting);
-    let login_failed = !restarting && shared.supervisor.as_ref().is_some_and(|s| s.login_failed());
+    let login_failed = shared.supervisor.as_ref().is_some_and(|s| s.login_failed());
     let (problem, signed_out) = problem_of(shared.health_problem(), logged_in, login_failed, || crate::engine::paired_marker().exists(), &name);
     SpeakerStatus {
         name,
@@ -179,7 +175,7 @@ fn status_of(shared: &Shared) -> SpeakerStatus {
         problem,
         signed_out,
         volume: volume.map_or(0., |v| f32::from(v) / 100.),
-        connected: shared.connected() && !restarting,
+        connected: shared.connected(),
         active,
         playing,
         holds,

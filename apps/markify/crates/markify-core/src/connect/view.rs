@@ -119,7 +119,7 @@ fn song(s: &Snapshot, e: &Entry, duration_ms: i64) -> Option<Track> {
 }
 
 /// A row for a song not looked up yet
-pub fn placeholder(e: &Entry, duration_ms: i64) -> Track {
+fn placeholder(e: &Entry, duration_ms: i64) -> Track {
     let meta = |k: &str| e.metadata.get(k).cloned().unwrap_or_default();
     Track {
         uri: e.uri.clone(),
