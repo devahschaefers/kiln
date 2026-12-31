@@ -899,7 +899,10 @@ fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path
     {
         let (weak, tail, speaker_name) = (Arc::downgrade(inner), tail.clone(), speaker_name.clone());
         std::thread::spawn(move || {
-            for line in BufReader::new(stream).lines().map_while(|l| l.ok()) {
+            // Not `lines()`: that ends at the first line that isn't UTF-8,
+            // and Soloist prints the speaker's name, however it writes it
+            for line in BufReader::new(stream).split(b'\n').map_while(|l| l.ok()) {
+                let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(&line)).into_owned();
                 log::debug!("[soloist] {line}");
                 if let Some(days) = after_own_words(&line, "expires in ", speaker_name.as_str())
                     .and_then(|r| r.split_whitespace().next())
@@ -1593,6 +1596,27 @@ while true; do sleep 0.1; done"#;
             let h = sup.wait_ready(Duration::from_secs(15));
             assert!(matches!(h, Health::Running { .. }), "{h:?} {:?}", sup.recent_log());
             std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(sup.expires_in_days(), Some(42), "{:?}", sup.recent_log());
+            sup.shutdown();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Soloist's output is read to its end, and its id found, when it writes
+    /// the speaker's name in bytes that aren't UTF-8: cut inside the `’`, or
+    /// in another encoding
+    #[test]
+    fn a_name_printed_in_broken_utf8_hides_nothing() {
+        for (i, printed) in [r"Sam\342\200", r"Sam\222s MacBook Markify"].iter().enumerate() {
+            let dir = tempdir(&format!("name-not-utf8-{i}"));
+            let ready = format!("printf '2026-12-06 00:28:24.524: ready, device_name={printed} device_id=0dd1d\\n' >&2\n{RUNS}");
+            let mut c = config(fake(&dir, &ready), &dir, "k");
+            c.speaker_name = SpeakerName::new("Sam’s MacBook Markify").unwrap();
+            let sup = Supervisor::start(c);
+            let h = sup.wait_ready(Duration::from_secs(15));
+            assert!(matches!(h, Health::Running { .. }), "{h:?} {:?}", sup.recent_log());
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(sup.device_id().as_deref(), Some("0dd1d"), "{:?}", sup.recent_log());
             assert_eq!(sup.expires_in_days(), Some(42), "{:?}", sup.recent_log());
             sup.shutdown();
             let _ = std::fs::remove_dir_all(&dir);
