@@ -7,7 +7,8 @@ with any static server and open it:
     python3 -m http.server --directory sketches/markify
 
 There is no sound. Time stands still until something is played, so pictures of a view stay the same.
-A reload brings back the library as it was; the view and what plays stay, since they are in the address.
+A reload brings back the library as it was; the view, what plays and the queue stay, since they are in
+the address.
 
 ## Where things are
 
@@ -22,20 +23,21 @@ A reload brings back the library as it was; the view and what plays stay, since 
 | An album, a playlist, Liked Songs | `js/views/collection.js`, `css/pages.css` |
 | An artist | `js/views/artist.js`, `css/pages.css` |
 | A list of songs: its rows, selecting, playing from it | `js/rows.js`, `css/songs.css` |
-| Cards with covers | `js/cards.js`, `css/songs.css` |
+| Cards with covers / walking them with the keys | `js/cards.js`, `css/songs.css` / `js/card-cursor.js` |
 | Search / the library | `js/views/search.js` / `js/views/library-pages.js`, `css/pages.css` |
 | The bar at the bottom | `js/views/bar.js`, `css/bar.css` |
 | The queue | `js/views/queue.js`, `css/queue.css` |
 | Lyrics: how they look / how they move | `js/views/lyrics.js`, `css/lyrics.css` / `js/lyrics.js` |
 | Now Playing | `js/views/now-playing.js`, `css/now-playing.css` |
-| Menus on a right-click, devices, sorting | `js/views/menus.js` |
-| ⌘K / dialogs | `js/views/palette.js` / `js/views/dialogs.js`, `css/overlays.css` |
+| Menus on a right-click, devices, sorting: what is in them, where they are | `js/views/menus.js` |
+| ⌘K / how it finds things by a few letters | `js/views/palette.js`, `css/overlays.css` / `js/fuzzy.js` |
+| Dialogs | `js/views/dialogs.js`, `css/overlays.css` |
 | The message over the bar, with Undo | `js/views/toast.js`, `css/overlays.css` |
 | The colour behind a page, the arrows, the bar of a selection | `js/views/page.js`, `css/window.css` |
-| Signing in, setting up, an empty library | `js/views/states.js`, `css/pages.css` |
+| Signing in, setting up, an empty library | `js/views/states.js`, `css/pages.css`; whose library it is: `js/account.js` |
 | Buttons, menu items, covers, headings | `js/widgets.js`, `css/widgets.css` |
 | What playing does: next, shuffle, repeat, the queue | `js/player.js` |
-| What is done to songs: queue, like, add to a playlist, undo | `js/song-actions.js`; by dragging: `js/song-drag.js` |
+| What is done to songs: queue, like, add to a playlist | `js/song-actions.js`; by dragging: `js/song-drag.js` |
 | Keyboard shortcuts | `js/keys.js` |
 
 Each file says at its top which file of the app it copies. `js/main.js` lists the pages and layers.
@@ -52,7 +54,8 @@ Each file says at its top which file of the app it copies. `js/main.js` lists th
   progress move by themselves.
 - The page, what is open on it and what plays are in the hash, as in
   `#/album/fever?song=fever/2&t=61&queue=open`: the second song of Fever, at 1:01. `js/address.js`
-  lists all of it. A new page is a line in `js/main.js` and a function in `js/views/`.
+  lists all of it; `js/player.js` and `js/account.js` say what theirs mean. A new page is a
+  line in `js/main.js` and a function in `js/views/`.
 - A song is `<album>/<number>`, a place music comes from `album/<id>`, `playlist/<id>`, `liked`…
 - `data-name="Queue button"` is what a person would call the thing. Give one to whatever you add.
 - `views.json` lists the views worth looking at, for `tools/sketch`.
@@ -68,5 +71,7 @@ nothing from anybody's own library.
   pill (but for `?update=ready`), choosing a new cover, reordering a playlist, zoom (⌘ + and −).
 - Nothing leaves the page: links aren't copied, and signing in and setting up are only shown.
 - The devices button is always there; the app shows it once Spotify knows of a device.
+- In the queue one song is picked at a time; the app takes several. The songs picked from search
+  aren't added to its Recent.
 - Chrome keeps ⌘N for itself, and ⌘L and ⌘1 to ⌘3 in a tab may stay the browser's.
 - The colours behind lyrics and Now Playing are blurred covers, drawn differently from the app's.
