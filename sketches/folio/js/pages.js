@@ -228,13 +228,13 @@ export function pushedPastPage(down, enough = 1) {
 }
 
 /** Show a part of a page (points from its top): a third of the way down the view, if it isn't in sight */
-export function reveal(page, top) {
+export function reveal(page, top, options) {
   if (address.options.layout === "paged" && !layout().boxes.some((b) => b.page === page)) turnTo(page);
   const { zoom, boxes, turn } = layout();
   const box = boxes.find((b) => b.page === page);
   const y = box.y + (turn ? 0 : top * zoom);
   const { scrollTop, clientHeight } = scroller();
-  if (y < scrollTop + 60 || y > scrollTop + clientHeight - 60) scrollToTop(y - clientHeight / 3);
+  if (y < scrollTop + 60 || y > scrollTop + clientHeight - 60) scrollToTop(y - clientHeight / 3, options);
 }
 
 // --- zoom -----------------------------------------------------------------------------------------

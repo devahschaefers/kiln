@@ -12,8 +12,7 @@
 .page .sheet::selection, .page .sheet *::selection { background: transparent; }
 .page .sheet a:hover { background: hsl(from var(--accent) h s l / .12); box-shadow: 0 1px 0 hsl(from var(--accent) h s l / .65); border-radius: 1px; }
 
-/* Night: light and dark change places (the filter is in index.html) */
-[data-night] :is(.page-paper, .thumbnail:not(.recent *)) { filter: url(#night-paper); }
+/* (Night mode turns light and dark over with a filter in index.html) */
 [data-night] .page .sheet a { color: #2a62c4; }
 
 /* What is painted over a page, in points of the page */

@@ -168,7 +168,7 @@ export function markupStrip() {
       ${stripButton(shape[0], shape[1], "drawing-tools", { on: isDrawingTool(now) || menu === "draw", tip: `${shape[0]}  ${shape[2]}`, more: true })}
       ${stripButton("Note", "sticky-note", "toggle-tool note", { on: now === "note", tip: "Note  N" })}
       ${line}
-      ${stripButton("Undo", "undo-2", "undo-mark", { tip: `Undo  ${keys("cmd Z")}`, disabled: !canUndo(document_) && !typed })}
+      ${stripButton("Undo", "undo-2", "undo-mark", { tip: `Undo  ${keys("cmd Z")}`, disabled: !canUndo(document_) && typed?.mark.kind !== "text" })}
       ${stripButton("Redo", "redo-2", "redo-mark", { tip: `Redo  ${keys("shift cmd Z")}`, disabled: !canRedo(document_) })}
     </div>
     ${hint() && html`<div class="pill markup-hint" data-name="Markup hint">${hint()}</div>`}

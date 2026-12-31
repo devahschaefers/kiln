@@ -3,7 +3,7 @@
 // piece of it stands, in points, one rectangle for each line.
 
 import { address } from "./address.js";
-import { layout } from "./pages.js";
+import { openDocument } from "./library.js";
 
 const texts = new Map();
 const LINES = "p,li,h1,h2,h3,td,th,figcaption,div,svg text,blockquote,cite";
@@ -36,8 +36,8 @@ function piecesOf(root) {
   return pieces;
 }
 
-/** A page's sheet on the screen */
-export const sheetOf = (page) => document.querySelector(`.page[data-page="${page}"] .sheet`);
+/** A page's sheet on the screen; none while the document before is still there */
+export const sheetOf = (page) => document.querySelector(`.page .sheet[data-sheet="${openDocument().id}:${page}"]`);
 
 /** The place in the page's text of a place in the DOM */
 export function offsetOf(sheet, node, offset) {
@@ -75,10 +75,11 @@ function measure(sheet, from, to) {
   return joined(rectangles);
 }
 
-/** A rectangle of the screen in points of the page, whatever its zoom and turn */
+/** A rectangle of the screen in points of the page, whatever zoom and turn it is drawn in now */
 export function onPage(sheet, box) {
-  const page = sheet.closest(".page").getBoundingClientRect();
-  const { zoom, turn } = layout();
+  const element = sheet.closest(".page"), page = element.getBoundingClientRect();
+  const turn = Number(element.dataset.turn);
+  const zoom = page.width / (turn % 2 ? sheet.offsetHeight : sheet.offsetWidth);
   const x = (box.left - page.left) / zoom, y = (box.top - page.top) / zoom;
   const width = (box.width ?? 0) / zoom, height = (box.height ?? 0) / zoom;
   const w = page.width / zoom, h = page.height / zoom;

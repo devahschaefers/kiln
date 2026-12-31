@@ -37,7 +37,7 @@ function page({ page: number, x, y, width, height }, zoom, turn) {
   const document_ = openDocument();
   const [w, h] = document_.size;
   const bookmark = bookmarksOf(document_).some((mark) => mark.page === number);
-  return html`<div class="page" data-key="${document_.id}:${number}" data-page="${number}" data-name="Page ${number}" style="left:${x}px;top:${y}px;width:${width}px;height:${height}px">
+  return html`<div class="page" data-key="${document_.id}:${number}" data-page="${number}" data-turn="${turn}" data-name="Page ${number}" style="left:${x}px;top:${y}px;width:${width}px;height:${height}px">
     <div class="page-inside" style="width:${w}px;height:${h}px;transform:scale(${zoom}) ${TURNED[turn]}">
       <div class="page-paper">${printedPage(document_, number)}${marksOn(number)}</div>
       <div class="on-page">${selectionOn(number)}${matchesOn(number)}${passageFlash(number)}</div>

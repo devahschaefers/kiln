@@ -34,6 +34,7 @@
   <div id="presentation"></div>
   <!-- Night mode's paper (night() in folio-engine's look.rs): a colour's lightness is turned over, from
        ink rgb(230 222 208) to paper rgb(35 32 28), and three quarters of its hue is kept -->
+  <style>[data-night] :is(.page-paper, .thumbnail:not(.recent *), .text-editor) { filter: url(#night-paper); }</style>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="night-paper" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
     <feColorMatrix in="SourceGraphic" values=".211 .715 .074 0 0  .211 .715 .074 0 0  .211 .715 .074 0 0  0 0 0 1 0"/>
     <feComponentTransfer result="turned-over">

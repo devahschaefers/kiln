@@ -51,13 +51,13 @@ export function matchesOn(page) {
     html`<i class="match ${match === current && "current"}" style="left:${x}px;top:${y}px;width:${width}px;height:${height}px"></i>`));
 }
 
-function showCurrent() {
+function showCurrent(options) {
   const match = matches()[currentMatch()];
-  if (match && address.options.find) reveal(match.page, rectanglesOf(match.page, match.from, match.to)[0]?.y ?? 0);
+  if (match && address.options.find) reveal(match.page, rectanglesOf(match.page, match.from, match.to)[0]?.y ?? 0, options);
 }
 
 // (Coming by a link, to the match it names, once the pages are there to be measured)
-whenArriving(() => { if (address.options.find && !address.options.page) document.fonts.ready.then(() => requestAnimationFrame(showCurrent)); });
+whenArriving(() => { if (address.options.find && !address.options.page) document.fonts.ready.then(() => requestAnimationFrame(() => openDocument() && showCurrent({ gently: false }))); });
 
 export function openFind() {
   focusOn(".find-field");
