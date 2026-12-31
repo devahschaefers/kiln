@@ -31,8 +31,7 @@ Branch: `markify-device-name`, from 483f792. The test failures in `apps/markify`
 
 ## Not done
 
-- **No screen changes the name yet.** Markify has no settings, and Flint (a page) and Folio (a sheet)
-  don't agree on what they look like. The owner picks.
+- ~~No screen changes the name yet.~~ See [2026-12-31-settings.md](2026-12-31-settings.md).
 - **Nothing ran against a real Soloist** (ISSUES.md).
 - Built and tested on a Mac only; the Linux host name code wasn't compiled there.
 - With `--features screenshots`, `return_held_from_before_never_answers_a_dialog` and
@@ -40,9 +39,8 @@ Branch: `markify-device-name`, from 483f792. The test failures in `apps/markify`
 - `a_drag_is_throttled_and_its_last_value_goes` fails at times, while the Mac's 10 ms sleeps run long (about 13 ms
   that day): the drag then lasts long enough for one request more than the test allows. It failed 6 times
   out of 6 on 483f792 as well.
-- **What's pressed while a rename restarts Soloist is lost.** cdfd5e8 held it until Soloist was back, but
-  also changed what Play does with no rename involved, so it was reverted. ISSUES.md has what a new one
-  must do before a screen can rename.
+- ~~What's pressed while a rename restarts Soloist is lost.~~ Done in dfdb5c8. cdfd5e8 held it until Soloist was back, but
+  also changed what Play does with no rename involved, so it was reverted.
 
 ## What a restart keeps
 
