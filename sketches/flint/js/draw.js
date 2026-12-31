@@ -32,6 +32,7 @@ export function draw() {
 
 function putKeysIn(field) {
   field?.focus({ preventScroll: true });
+  if (field instanceof HTMLInputElement) field.setSelectionRange(field.value.length, field.value.length);
   if (!field?.isContentEditable) return;
   getSelection().selectAllChildren(field);
   getSelection().collapseToEnd();

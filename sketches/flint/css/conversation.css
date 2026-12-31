@@ -16,7 +16,7 @@
 .message .files { margin-top: 14px; }
 
 /* Retry and Edit beside mail that couldn't be sent */
-.message .unsent { display: flex; align-items: center; gap: 2px; font-size: 12px; color: var(--strong); }
+.message .unsent { max-width: 100%; min-width: 0; display: flex; align-items: center; gap: 2px; font-size: 12px; color: var(--strong); }
 .message .unsent .why { margin-left: 4px; color: var(--label); }
 
 /* A draft in a conversation opens in the composer */

@@ -133,6 +133,15 @@ function replaceLine({ range }, format) {
 
 const makeBlock = (tag) => () => document.execCommand("formatBlock", false, tag);
 const command = (name) => () => document.execCommand(name);
+const makeList = (name) => () => {
+  document.execCommand(name);
+  // Browsers leave the new list inside the paragraph it was made from
+  const { anchorNode, anchorOffset } = getSelection();
+  const paragraph = anchorNode.parentElement.closest("p:has(ul, ol)") ?? (anchorNode.matches?.("p:has(ul, ol)") ? anchorNode : null);
+  if (!paragraph) return;
+  paragraph.replaceWith(...paragraph.childNodes);
+  if (anchorNode !== paragraph) getSelection().collapse(anchorNode, anchorOffset);
+};
 const formats = {
   Paragraph: () => {
     const { block } = lineAtCaret() ?? {};
@@ -147,8 +156,8 @@ const formats = {
   Bold: command("bold"),
   Italic: command("italic"),
   Underline: command("underline"),
-  "Bulleted list": command("insertUnorderedList"),
-  "Numbered list": command("insertOrderedList"),
+  "Bulleted list": makeList("insertUnorderedList"),
+  "Numbered list": makeList("insertOrderedList"),
   Link: () => document.execCommand("insertHTML", false, `<a href="https://example.com">${getSelection().toString() || "link"}</a>`),
   Image: () => document.execCommand("insertText", false, "[image]"),
 };

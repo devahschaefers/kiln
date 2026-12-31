@@ -50,6 +50,9 @@ export const avatar = (person, size, color = colorOf(person)) => disc(initialsOf
 export const disc = (letters, size, color) => html`
   <span class="avatar" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.37 * 2) / 2}px;background:${color}">${letters}</span>`;
 
+/** Addresses machines send from, which nobody means to write to */
+const isAutomated = ({ address }) => /no-?reply|notification|newsletter|updates|alerts/.test(address.split("@")[0]);
+
 /** Up to six people for what is typed: a name that begins with it before one that has it somewhere,
     then those written to most */
 export function suggest(typed, except) {
@@ -63,7 +66,7 @@ export function suggest(typed, except) {
   };
   return [...contacts.values()]
     .filter((person) => fit(person) && !isMe(person) && !except.some((other) => other.address === person.address))
-    .sort((a, b) => fit(b) - fit(a) || b.written - a.written || b.sent - a.sent || b.latest.localeCompare(a.latest))
+    .sort((a, b) => fit(b) - fit(a) || isAutomated(a) - isAutomated(b) || b.written - a.written || b.sent - a.sent || b.latest.localeCompare(a.latest))
     .slice(0, 6);
 }
 

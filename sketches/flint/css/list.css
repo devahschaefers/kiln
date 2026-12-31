@@ -7,7 +7,7 @@
 .list-title .arrow { font-size: 12px; color: var(--quiet); }
 .list-title .popover { left: calc(-1 * var(--button-pad)); top: calc(var(--top-row) + 8px); width: 240px; }
 
-.account-chip { display: flex; align-items: center; gap: 4px; min-width: 36px; height: 26px; padding: 0 12px; border-radius: 13px; font-size: 12px; color: var(--accent-light); background: rgb(from var(--accent) r g b / 0.12); }
+.account-chip { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 26px; min-width: 36px; height: 26px; padding: 0 12px; border-radius: 13px; font-size: 12px; color: var(--accent-light); background: rgb(from var(--accent) r g b / 0.12); }
 .account-chip:hover { background: rgb(from var(--accent) r g b / 0.2); }
 
 /* A results list's title is its search */
