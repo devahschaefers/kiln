@@ -44,7 +44,8 @@
 .reply-card .recipients { padding-top: 6px; }
 .reply-card .toolbar { flex: none; padding: 6px 10px 2px; }
 .reply-card .editor-place { position: relative; }
-.reply-card .editor { min-height: 118px; max-height: 454px; overflow-y: auto; }   /* 4 to 18 lines */
+.reply-card .editor { min-height: 118px; max-height: 454px; height: var(--text-height, auto); overflow-y: auto; }   /* 4 to 18 lines, or as dragged */
+.reply-card[style*="--text-height"] .editor { min-height: 0; max-height: none; }
 .reply-card .foot { gap: 12px; padding: 10px 14px; }
 /* Its top edge, to drag it taller */
 .reply-drag { position: absolute; left: 0; right: 80px; top: 0; height: 10px; display: flex; align-items: center; justify-content: center; cursor: ns-resize; touch-action: none; }
