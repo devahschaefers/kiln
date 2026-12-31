@@ -44,6 +44,8 @@ def read_json(path, default=None):
         return json.loads(path.read_text("utf-8"))
     except FileNotFoundError:
         return default
+    except ValueError as error:
+        raise Problem("%s is broken: %s" % (path, error)) from error
 
 
 class JsonCache:

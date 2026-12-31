@@ -15,6 +15,7 @@
 Nothing here is ever deleted by this tool.
 """
 
+import json
 import os
 import re
 import shutil
@@ -26,6 +27,7 @@ from files import Problem, appear, copy_sketch, locked, read_json, write_json
 
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,59}\Z")
 VERSION = re.compile(r"[A-Z]\Z")
+ROUND = re.compile(r"[1-9][0-9]{0,5}\Z")
 CHECKOUT = Path(__file__).resolve().parents[2]
 ANSWERS = ("working", "done", "question")
 
@@ -86,9 +88,10 @@ class Idea:
             write_json(unfinished / "idea.json", {"versions": {"A": _origin("current", "")}})
             appear(unfinished, self.folder)
         except FileExistsError:
-            # Another agent made it in the meantime
             shutil.rmtree(str(unfinished), ignore_errors=True)
-            return False
+            if not self.exists():
+                raise Problem("%s is there but isn't an idea: it has no idea.json." % self.folder)
+            return False  # another agent made it in the meantime
         except BaseException:
             shutil.rmtree(str(unfinished), ignore_errors=True)
             raise
@@ -109,6 +112,11 @@ class Idea:
             return []
         return sorted(name for name in names if VERSION.match(name))
 
+    def versions_ever(self):
+        """Those whose folder is gone too: an agent removed or renamed it."""
+        about = read_json(self.folder / "idea.json")
+        return sorted({*self.versions(), *about["versions"]})
+
     def add_version(self, source, title):
         """Adds a version copied from `source` ("current" or a version) and returns its letter."""
         if source == "current":
@@ -118,7 +126,8 @@ class Idea:
         else:
             raise Problem("%s has no version %s to copy from." % (self, source))
         with self.lock():
-            last = self.versions()[-1]
+            # Not the letter of one that is gone, for there are rounds about that
+            last = max(self.versions_ever(), default="@")
             if last == "Z":
                 raise Problem("%s already has a version Z. Start another idea." % self)
             version = chr(ord(last) + 1)
@@ -134,23 +143,27 @@ class Idea:
         return self.folder / "rounds" / str(number)
 
     def rounds(self):
+        return [n for n in self._round_numbers() if (self.round_folder(n) / "feedback.json").is_file()]
+
+    def _round_numbers(self):
         try:
             names = os.listdir(str(self.folder / "rounds"))
         except FileNotFoundError:
             return []
-        return sorted(int(name) for name in names if name.isdigit())
+        return sorted(int(name) for name in names if ROUND.match(name))
 
     def add_round(self, feedback, frozen, editions):
         """Stores what the owner sent as a new round and returns its number. `frozen` holds the
-        HTML of each screen. What was sent before under the same `sendId` is not stored again: a
-        page whose connection broke sends once more, since it can't know whether it arrived."""
+        HTML of each screen. Notes that are in a round already are left out; if nothing is left,
+        it is the number of the last round."""
         with self.lock():
             rounds = self.rounds()
-            for number in reversed(rounds):
-                known = read_json(self.round_folder(number) / "feedback.json")
-                if known["sendId"] == feedback["sendId"]:
-                    return number
-            number = rounds[-1] + 1 if rounds else 1
+            known = [read_json(self.round_folder(number) / "feedback.json") for number in rounds]
+            news = without_known(feedback, frozen, known)
+            if news is None:
+                return rounds[-1]
+            feedback, frozen = news
+            number = max(self._round_numbers(), default=0) + 1
             parent = self.folder / "rounds"
             parent.mkdir(exist_ok=True)
             unfinished = Path(tempfile.mkdtemp(prefix=".unfinished-", dir=str(parent)))
@@ -183,6 +196,29 @@ class Idea:
                 answers = read_json(path, {})
                 answers[str(note)] = {"state": state, "text": text, "at": time.time()}
                 write_json(path, answers)
+
+
+def without_known(feedback, frozen, rounds):
+    """The same `(feedback, frozen screens)` without the notes that are in one of `rounds`, or None
+    if there is nothing new in it. A page whose connection broke sends once more what may have
+    arrived, for it can't know."""
+    known = {_essence(note) for earlier in rounds for note in earlier["notes"] if "key" in note}
+    notes = [note for note in feedback["notes"] if _essence(note) not in known]
+    picks = [earlier["picked"] for earlier in rounds if earlier["picked"]]
+    if not notes and (not feedback["picked"] or picks[-1:] == [feedback["picked"]]):
+        return None
+    kept = sorted({note["screen"] for note in notes if "screen" in note})
+    renumbered = {old: new for new, old in enumerate(kept, 1)}
+    notes = [
+        dict(note, screen=renumbered[note["screen"]]) if "screen" in note else note for note in notes
+    ]
+    screens = [feedback["screens"][number - 1] for number in kept]
+    return dict(feedback, notes=notes, screens=screens), [frozen[number - 1] for number in kept]
+
+
+def _essence(note):
+    """What makes it another note when it changes: the owner may have gone on writing in it."""
+    return json.dumps([note["key"], note["text"], note.get("shape")], sort_keys=True)
 
 
 def delivery_state(round_folder, read=read_json):

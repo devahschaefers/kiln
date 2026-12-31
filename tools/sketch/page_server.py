@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import feedback as feedbacks
+from chrome import remove_leftovers
 from editions import Editions, WatchedSketch
 from files import JsonCache, Problem
 from ideas import Idea, all_ideas, current_sketch, delivery_state, ideas_folder
@@ -72,6 +73,21 @@ def tool_fingerprint():
     return digest.hexdigest()[:16]
 
 
+_logged = set()
+
+
+def log_once(words):
+    """Writes to the log. What goes wrong at each look at a folder is in it once, and a full disk,
+    which may be what went wrong, stops nothing."""
+    if words in _logged or len(_logged) > 1000:
+        return
+    _logged.add(words)
+    try:
+        print(words, file=sys.stderr, flush=True)
+    except OSError:
+        pass
+
+
 class ShownIdea:
     """An idea as the pages and agents connected to it see it."""
 
@@ -100,7 +116,10 @@ class ShownIdea:
 
     def _read(self):
         idea = self.idea
-        about = self._json.read(idea.folder / "idea.json", {}).get("versions", {})
+        try:
+            about = self._json.read(idea.folder / "idea.json", {}).get("versions", {})
+        except Problem:
+            about = {}  # The titles, which one can do without. The agent hears of it from `sketch`
         versions = []
         for name in idea.versions():
             origin = about.get(name, {})
@@ -209,7 +228,8 @@ class PageServer:
         self.changed = threading.Condition()
         self.stopping = False
         self._shown = {}
-        self._checkouts = ideas_folder() / ".page" / "checkouts.json"
+        self._own_folder = ideas_folder() / ".page"
+        self._checkouts = self._own_folder / "checkouts.json"
         self._json = JsonCache()
         self._look = threading.Event()
         self._undrawn = queue.Queue()
@@ -272,7 +292,7 @@ class PageServer:
                 try:
                     changed = shown.look()
                 except Exception:
-                    traceback.print_exc()
+                    log_once(traceback.format_exc())
                     time.sleep(0.5)
                     continue
                 if changed:
@@ -297,15 +317,20 @@ class PageServer:
 
     def _keep_drawing(self):
         """Draws the pictures of each round, those an earlier page server was stopped in first."""
+        remove_leftovers(self._own_folder)
         for idea in all_ideas():
-            for number in idea.undelivered_rounds():
-                self._undrawn.put((idea, number))
+            try:
+                for number in idea.undelivered_rounds():
+                    self._undrawn.put((idea, number))
+            except Problem as problem:
+                log_once(str(problem))
         while True:
             idea, number = self._undrawn.get()
             try:
-                draw_pictures(idea.round_folder(number), "http://127.0.0.1:%d" % self.port)
+                page = "http://127.0.0.1:%d" % self.port
+                draw_pictures(idea.round_folder(number), page, self._own_folder)
             except Exception:
-                traceback.print_exc()
+                log_once(traceback.format_exc())
             self.look_now()
 
 
@@ -333,7 +358,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ConnectionError, socket.timeout):
             self.close_connection = True
         except Exception:
-            traceback.print_exc()
+            log_once(traceback.format_exc())
             self._refuse(500, "This went wrong in the sketch tool. Its log says how.")
 
     # Reading
@@ -555,7 +580,7 @@ class Listener(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         if not isinstance(sys.exc_info()[1], (ConnectionError, socket.timeout)):
-            traceback.print_exc()
+            log_once(traceback.format_exc())
 
 
 def listen(port, addresses, pages_of):

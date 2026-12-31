@@ -1,9 +1,12 @@
-// A sketch one can click around in. When its files change, the new edition is made ready behind the
+// The sketch as it works, to click around in. When its files change, the new edition is made ready behind the
 // one on screen and takes its place only once it looks the same: same view, scrolled as far, with
 // the same things typed.
 
 import { atMost, contentLoaded, freeze } from './frozen.js'
 import { selectorOf } from './elements.js'
+import { scrolledIn } from './fitting.js'
+
+const LEAVING = ['blur', 'focusout', 'pointerout', 'pointerleave', 'mouseout', 'mouseleave']
 
 export class LiveSketch {
   #frame = null
@@ -11,13 +14,22 @@ export class LiveSketch {
   #view
   #size = null
 
-  /** Fills `box` with the sketch. `onViewChange` is told the hash each time it changes. */
-  constructor(box, { view = '', onViewChange = () => {}, onKey = () => {} } = {}) {
+  /** While false, the sketch isn't told that the pointer or the focus left it, by which it might
+      close a menu. */
+  tellsOfLeaving = true
+
+  /** Fills `box` with the sketch. `onViewChange` is told the hash each time it changes, and `onLook`
+      that it may look different: `{ isChanged }`, or else it is only scrolled or of another size. */
+  constructor(box, { view = '', onViewChange = () => {}, onKey = () => {}, onLook = () => {} } = {}) {
     this.box = box
     this.#view = view
     this.onViewChange = onViewChange
     this.onKey = onKey
-    this.resizing = new ResizeObserver(() => this.#fitAll())
+    this.onLook = onLook
+    this.resizing = new ResizeObserver(() => {
+      this.#fitAll()
+      this.onLook({ isChanged: false })
+    })
     this.resizing.observe(box)
   }
 
@@ -25,8 +37,9 @@ export class LiveSketch {
     return this.#frame ? this.#hashOf(this.#frame) : this.#view
   }
 
+  /** Whether the sketch is there. A link in it can lead elsewhere for a moment. */
   get ready() {
-    return this.#frame !== null
+    return this.#frame !== null && isSketch(this.#frame)
   }
 
   get edition() {
@@ -37,10 +50,19 @@ export class LiveSketch {
     return this.#frame.contentDocument
   }
 
-  /** Goes to a view of the sketch, given as its hash. */
-  go(view) {
+  get frame() {
+    return this.#frame
+  }
+
+  get hasFocus() {
+    return this.#frame !== null && document.activeElement === this.#frame
+  }
+
+  /** Goes to a view of the sketch, given as its hash. Resolves once the sketch knows. */
+  async go(view) {
     this.#view = view
     if (this.#frame) this.#frame.contentWindow.location.hash = view
+    await new Promise((handled) => setTimeout(handled))
   }
 
   /** Keeps the sketch at a size of its own, scaled down to fit; null for the size of the box. */
@@ -72,13 +94,15 @@ export class LiveSketch {
     }
 
     const before = this.#frame
-    if (before) {
+    if (before && isSketch(before)) {
       // They may have gone on clicking in the meantime
       if (this.#hashOf(before) !== this.#hashOf(frame)) {
         frame.contentWindow.location.hash = this.#hashOf(before)
         await new Promise((handled) => setTimeout(handled))
       }
+      const focused = document.activeElement
       carryOver(before.contentDocument, frame.contentDocument)
+      if (focused !== before) focused?.focus?.({ preventScroll: true })
       for (const animation of frame.contentDocument.getAnimations?.() ?? []) {
         if (animation.effect?.getComputedTiming().endTime !== Infinity) animation.finish()
       }
@@ -97,6 +121,7 @@ export class LiveSketch {
     if (hadFocus) frame.focus()
     before?.remove()
     this.onViewChange(this.view)
+    this.onLook({ isChanged: true })
     return true
   }
 
@@ -119,11 +144,7 @@ export class LiveSketch {
   }
 
   #hashOf(frame) {
-    try {
-      return frame.contentWindow.location.hash
-    } catch {
-      return this.#view
-    }
+    return isSketch(frame) ? frame.contentWindow.location.hash : this.#view
   }
 
   #listen(frame) {
@@ -142,6 +163,15 @@ export class LiveSketch {
       }
     }
     inside.addEventListener('keydown', this.onKey, true)
+    for (const name of LEAVING) {
+      inside.addEventListener(name, (event) => {
+        if (!this.tellsOfLeaving) event.stopImmediatePropagation()
+      }, true)
+    }
+    inside.addEventListener('scroll', () => this.onLook({ isChanged: false }), true)
+    new MutationObserver(() => this.onLook({ isChanged: true })).observe(frame.contentDocument, {
+      subtree: true, childList: true, attributes: true, characterData: true,
+    })
     // A link that leads out of the sketch leads nowhere: come back
     frame.addEventListener('load', () => {
       if (frame !== this.#frame) return
@@ -168,6 +198,14 @@ export class LiveSketch {
       size = { width: Math.round(clientWidth / scale), height: Math.round(clientHeight / scale) }
     }
     placeScaled(frame, this.box, size, scale)
+  }
+}
+
+function isSketch(frame) {
+  try {
+    return frame.contentWindow.location.pathname === `/-/edition/${frame.edition}/index.html`
+  } catch {
+    return false // another site
   }
 }
 
@@ -216,10 +254,33 @@ export function carryOver(from, to) {
       twin?.setSelectionRange?.(focused.selectionStart, focused.selectionEnd)
     } catch { /* not a field with a selection */ }
   }
-  for (const element of from.querySelectorAll('*')) {
-    if (!element.scrollTop && !element.scrollLeft) continue
-    const twin = twinOf(element)
-    if (!twin) continue
-    twin.scrollTo({ left: element.scrollLeft, top: element.scrollTop, behavior: 'instant' })
+  scrollAs(to, scrolledIn(from))
+}
+
+/** Scrolls `doc` as `scrolled` says: `[selector, left, top]` of each element. */
+export function scrollAs(doc, scrolled) {
+  for (const [selector, left, top] of scrolled) {
+    doc.querySelector(selector)?.scrollTo({ left, top, behavior: 'instant' })
   }
+}
+
+/** Scrolls what lies at a point of `doc`: the innermost element that can go further that way.
+    Returns it, or null if there is none. */
+export function scrollAt(doc, [x, y], across, down) {
+  const isDown = Math.abs(down) >= Math.abs(across)
+  const canGo = (element) => {
+    const root = element === doc.scrollingElement
+    const style = doc.defaultView.getComputedStyle(element)
+    const overflow = isDown ? style.overflowY : style.overflowX
+    if (!(root ? overflow !== 'hidden' : overflow === 'auto' || overflow === 'scroll')) return false
+    const [at, most] = isDown ? [element.scrollTop, element.scrollHeight - element.clientHeight]
+      : [element.scrollLeft, element.scrollWidth - element.clientWidth]
+    return (isDown ? down : across) < 0 ? at > 0 : at < most - 1
+  }
+  for (let element = doc.elementFromPoint(x, y); element; element = element.parentElement) {
+    if (!canGo(element)) continue
+    element.scrollBy({ left: across, top: down, behavior: 'instant' })
+    return element
+  }
+  return null
 }

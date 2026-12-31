@@ -29,7 +29,13 @@ export function freeze(doc) {
     ...stills,
   ].join('\n').replace(MOMENTARY_IN_CSS, '[data-frozen-$1]')
   ;(copy.querySelector('head') ?? copy).append(style)
-  return copy.outerHTML
+  return withoutHost(copy.outerHTML)
+}
+
+/** Addresses of a sketch's files without the host. The program that takes the picture opens them by
+    another one than the owner, who may look back by a third. */
+function withoutHost(html) {
+  return html.replace(/https?:\/\/[^/\s"'()<>]+(?=\/-\/edition\/)/g, '')
 }
 
 function freezeElement(original, twin) {
@@ -142,7 +148,7 @@ function matches(element, selector) {
 /** Shows frozen HTML in `frame`, whose address is `frozenFrameAddress`. Resolves once it is all there. */
 export async function showFrozen(frame, html) {
   const doc = frame.contentDocument
-  const root = doc.adoptNode(new DOMParser().parseFromString(html, 'text/html').documentElement)
+  const root = doc.adoptNode(new DOMParser().parseFromString(withoutHost(html), 'text/html').documentElement)
   doc.replaceChild(root, doc.documentElement)
   // Looked at rather than listened for: Safari tells nobody of a load in a document without scripts
   const links = [...doc.querySelectorAll('link[rel=stylesheet]')]
@@ -159,6 +165,18 @@ export async function showFrozen(frame, html) {
     element.scrollLeft = left
     element.scrollTop = top
   }
+}
+
+/** Frozen HTML, scrolled as `scrolled` says: `[selector, left, top]` of each element that is. */
+export function withScroll(html, scrolled) {
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  for (const element of doc.querySelectorAll('[data-frozen-scroll]')) {
+    element.removeAttribute('data-frozen-scroll')
+  }
+  for (const [selector, left, top] of scrolled) {
+    doc.querySelector(selector)?.setAttribute('data-frozen-scroll', `${left} ${top}`)
+  }
+  return doc.documentElement.outerHTML
 }
 
 export function frozenFrameAddress(edition, view) {

@@ -98,7 +98,33 @@ class VersionTest(SandboxTest):
         self.assertTrue(all(version["edition"] for version in self.state()["versions"]))
 
 
+    def test_a_folder_that_an_agent_broke_is_told_in_words(self):
+        self.sketch("open", "post", "--idea", "bigger")
+        idea = self.ideas / "post/bigger"
+        (idea / "rounds/2").mkdir(parents=True)
+        self.assertIn("0 rounds", self.sketch("list"))
+        self.assertEqual(self.send(self.feedback())[0], 200)
+        self.assertEqual([r["number"] for r in self.state()["rounds"]], [3])
+        (idea / "versions/A").rename(self.root / "A")
+        self.assertIn("Version B", self.sketch("add-version", "post", "--idea", "bigger"))
+        (idea / "idea.json").write_text("{")
+        words = self.sketch("add-version", "post", "--idea", "bigger", expect=1)
+        self.assertRegex(words, r"\Asketch: .*idea.json is broken: .*\n\Z")
+        self.assertEqual([v["name"] for v in self.state()["versions"]], ["B"])
+        (idea / "idea.json").unlink()
+        self.assertIn("isn't an idea", self.sketch("open", "post", "--idea", "bigger", expect=1))
+
+
 class AnswerTest(SandboxTest):
+    def test_what_cant_be_answered_is_said(self):
+        self.sketch("open", "post", "--idea", "bigger")
+        self.send(self.feedback(screens=[], picked="A"))
+        self.assertIn("no notes to answer", self.sketch(
+            "answer", "post", "--idea", "bigger", "1", "done", expect=1))
+        self.send(self.feedback())
+        self.assertIn("4000 is the most", self.sketch(
+            "answer", "post", "--idea", "bigger", "2.1", "done", "x" * 4001, expect=1))
+
     def test_answers_show_on_the_notes(self):
         self.sketch("open", "post", "--idea", "bigger")
         self.assertEqual(self.send(self.feedback())[0], 200)

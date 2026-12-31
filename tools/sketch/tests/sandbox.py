@@ -129,7 +129,7 @@ class SandboxTest(unittest.TestCase):
         """Feedback as the page sends it, on version A."""
         edition = self.state()["versions"][0]["edition"]
         note = {
-            "kind": "box", "text": "Make this bigger", "shape": {"x": 10, "y": 10, "w": 90, "h": 40},
+            "key": os.urandom(8).hex(), "kind": "box", "text": "Make this bigger", "shape": {"x": 10, "y": 10, "w": 90, "h": 40},
             "elements": [{
                 "relation": "around", "name": "Write button", "selector": '[data-name="Write button"]',
                 "text": "Write", "place": {"x": 12, "y": 14},
@@ -142,7 +142,7 @@ class SandboxTest(unittest.TestCase):
             "notes": [note],
         }
         sent = {
-            "app": "post", "idea": "bigger", "sendId": os.urandom(8).hex(), "picked": None,
+            "app": "post", "idea": "bigger", "picked": None,
             "shown": {"A": edition}, "screens": [screen], "replies": [],
         }
         sent.update(changes)

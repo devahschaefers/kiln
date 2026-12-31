@@ -12,6 +12,7 @@
 <body>
 
 <svg hidden>
+  <symbol id="icon-mouse" viewBox="0 0 20 20"><path d="M5 3.500l10.500 6-4.700 1.300L8.300 15.500z"/></symbol>
   <symbol id="icon-pen" viewBox="0 0 20 20"><path d="M3.5 14.5C5.5 6 9 4 9.5 7.5S6 14 8.5 14s3.5-4.5 5.5-4.5-.5 4.5 2.5 4"/></symbol>
   <symbol id="icon-arrow" viewBox="0 0 20 20"><path d="M4.5 15.500l11-11M8 4.500h7.500V12"/></symbol>
   <symbol id="icon-box" viewBox="0 0 20 20"><rect x="3.5" y="4.5" width="13" height="11" rx="1.5"/></symbol>
@@ -27,11 +28,13 @@
 </svg>
 
 <header id="top" class="bar">
+  <div class="side">
   <a id="where" href="/"><b></b> <span></span></a>
   <div id="versions" class="switch" role="group" aria-label="Version"></div>
   <button id="views" class="quiet" aria-haspopup="menu"><span></span><svg class="tiny"><use href="#icon-down"/></svg></button>
-  <button id="stop-marking" class="quiet" aria-label="Stop marking up"><svg><use href="#icon-close"/></svg></button>
-  <div id="tools" class="tools" role="toolbar" aria-label="Marks">
+  </div>
+  <div id="tools" class="tools" role="toolbar" aria-label="Tools">
+    <button data-tool="mouse" title="Mouse: click around in the sketch (V, or ⌥M from anywhere)" aria-label="Mouse"><svg><use href="#icon-mouse"/></svg></button>
     <button data-tool="pen" title="Pen (P)" aria-label="Pen"><svg><use href="#icon-pen"/></svg></button>
     <button data-tool="arrow" title="Arrow (A)" aria-label="Arrow"><svg><use href="#icon-arrow"/></svg></button>
     <button data-tool="box" title="Box (B)" aria-label="Box"><svg><use href="#icon-box"/></svg></button>
@@ -40,20 +43,12 @@
     <i></i>
     <button id="undo" title="Undo" aria-label="Undo"><svg><use href="#icon-undo"/></svg></button>
   </div>
-  <div id="flip" class="flip">
-    <span></span>
-    <div class="switch" role="group" aria-label="Before or now" title="Space flips">
-      <button data-flip="before">Before</button><button data-flip="now">Now</button>
-    </div>
-    <button id="stop-looking" class="quiet" title="Close (Esc)" aria-label="Close"><svg><use href="#icon-close"/></svg></button>
-  </div>
-  <span class="space"></span>
+  <div class="side">
   <button id="agent" class="quiet"></button>
+  <button id="out-of-view" class="quiet" hidden><i class="unsent"></i><span>elsewhere</span></button>
   <button id="open-notes" class="quiet" title="Notes"><svg><use href="#icon-notes"/></svg><span></span></button>
-  <div id="mode" class="switch" role="group" aria-label="Mode">
-    <button data-mode="use" title="Click around in the sketch">Use</button><button data-mode="mark-up" title="Freeze the sketch and draw on it">Mark up</button>
-  </div>
   <button id="send" class="primary"></button>
+  </div>
 </header>
 
 <main id="stage"></main>
@@ -61,7 +56,7 @@
 <footer id="bottom" class="bar"></footer>
 
 <div id="editor" class="card" hidden>
-  <textarea rows="1" placeholder="What should change?" aria-label="Note" enterkeyhint="done"></textarea>
+  <textarea rows="1" placeholder="What should change?" aria-label="Note" maxlength="4000" enterkeyhint="done"></textarea>
   <button id="delete-note" class="quiet" title="Delete" aria-label="Delete note"><svg><use href="#icon-delete"/></svg></button>
   <button id="close-editor" class="quiet" title="Done" aria-label="Done"><svg class="tiny"><use href="#icon-check"/></svg></button>
 </div>

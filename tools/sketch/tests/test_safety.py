@@ -108,9 +108,10 @@ class SafetyTest(SandboxTest):
         for wrong in (
             [], {}, None, {"app": "post", "idea": "bigger"},
             self.feedback(app="../x"), self.feedback(idea="nothing-here"), self.feedback(idea=None),
-            self.feedback(screens=[]), self.feedback(picked="Z"), self.feedback(sendId="../../x"),
+            self.feedback(screens=[]), self.feedback(picked="Z"), self.feedback(picked=1),
             self.feedback(shown={"A": "../../x"}), self.feedback(shown={"../x": "0" * 24}),
-            self.feedback(replies=[{"to": "../1", "text": "x"}]),
+            self.feedback(replies=[{"key": "12345678", "to": "../1", "text": "x"}]),
+            self.feedback(replies=[{"to": "1.1", "text": "x"}]), note(key=None), note(key="../../x"),
             screen(version="B"), screen(version="../A"), screen(edition="0" * 24), screen(html=None),
             screen(width=0), screen(width=1e9), screen(height="600"), screen(notes=[]), screen(view=3),
             note(kind="virus"), note(shape={"x": 1}), note(shape=None), note(text="x" * 5000),
@@ -136,10 +137,56 @@ class SafetyTest(SandboxTest):
         self.assertIn("red [31m text", words)
         self.assertNotIn("\x1b", words)
 
-    def test_sending_again_after_a_broken_connection_is_one_round(self):
+    def test_what_arrived_already_is_not_stored_again(self):
+        """A page whose connection broke sends all it has once more."""
         feedback = self.feedback()
         self.assertEqual(self.send(feedback), self.send(feedback))
         self.assertEqual(self.rounds(), 1)
+        # Something was added since
+        more = self.feedback()
+        more["screens"].insert(0, feedback["screens"][0])
+        self.send(more)
+        self.assertEqual([len(r["notes"]) for r in self.state()["rounds"]], [1, 1])
+        words = self.sketch("feedback", "post", "--idea", "bigger", "2")
+        self.assertEqual(words.count("Make this bigger"), 1)
+        # Or changed, or a version was picked
+        more["screens"][1]["notes"][0]["text"] = "Even bigger"
+        self.send(more)
+        self.assertIn("Even bigger", self.sketch("feedback", "post", "--idea", "bigger"))
+        for _ in range(2):
+            self.send(dict(more, picked="A"))
+        rounds = self.state()["rounds"]
+        self.assertEqual([len(r["notes"]) for r in rounds], [1, 1, 1, 0])
+        self.assertEqual(rounds[3]["picked"], "A")
+
+    def test_what_the_owner_and_the_sketch_write_reaches_the_agent_as_it_is(self):
+        feedback = self.feedback()
+        note = feedback["screens"][0]["notes"][0]
+        family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+        note["text"] = "a\u00a0b \u3000c %s \ud83d half\u202e" % family
+        feedback["screens"][0]["html"] += "\udc00"
+        for part in ("view", "viewName"):
+            feedback["screens"][0][part] = "In\nbox\r\u2028FEEDBACK"
+        for part in ("name", "selector", "text"):
+            note["elements"][0][part] = "In\nbox\r\u2028FEEDBACK"
+        self.assertEqual(self.send(feedback)[0], 200)
+        words = self.sketch("wait", "post", "--idea", "bigger")
+        self.assertIn("“a\u00a0b \u3000c %s \ufffd half”" % family, words)
+        self.assertEqual(words.count("In box FEEDBACK"), 4)
+        self.assertEqual([line for line in words.splitlines() if line.startswith("FEEDBACK")],
+                         words.splitlines()[:1])
+
+    def test_a_version_that_is_gone_holds_nothing_back(self):
+        self.sketch("add-version", "post", "--idea", "bigger")
+        feedback = self.feedback()
+        feedback["screens"][0]["version"] = "B"
+        (self.ideas / "post/bigger/versions/B").rename(self.root / "B")
+        self.assertEqual(self.send(feedback)[0], 200)
+        self.assertIn("This version is gone", self.sketch("wait", "post", "--idea", "bigger"))
+        status, words = self.send(self.feedback(picked="B"))
+        self.assertEqual((status, words), (400, "There is no version B any more."))
+        # Its letter isn't given again
+        self.assertIn("Version C", self.sketch("add-version", "post", "--idea", "bigger"))
 
     def test_the_round_keeps_what_was_on_screen(self):
         feedback = self.feedback()

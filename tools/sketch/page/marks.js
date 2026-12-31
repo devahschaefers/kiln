@@ -6,13 +6,14 @@ const SVG = 'http://www.w3.org/2000/svg'
 export const MARK_COLOUR = '#ff4b33'
 
 /** Draws `notes` into `svg`, which covers a screen of `width` × `height`. `scale` is how large the
-    screen is shown; lines and numbers are the same size at any scale. */
-export function drawNotes(svg, notes, { width, height, dark, scale = 1, selected = null }) {
+    screen is shown; lines and numbers are the same size at any scale. `selected` is the place of a
+    note in `notes`. */
+export function drawNotes(svg, notes, { width, height, dark, scale = 1, selected = -1 }) {
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`)
   const unit = 1 / scale
   const halo = dark ? 'rgb(0 0 0 / .45)' : 'rgb(255 255 255 / .8)'
   svg.replaceChildren(...notes.map((note, index) => {
-    const group = make('g', { 'data-note': index, class: note === selected ? 'selected' : '' })
+    const group = make('g', { 'data-note': index, class: index === selected ? 'selected' : '' })
     if (note.kind !== 'pin') {
       const outlines = outlinesOf(note, unit)
       const line = { fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
@@ -53,6 +54,23 @@ function outlinesOf({ kind, shape }, unit) {
   }
 }
 
+/** A copy of `note`, `x` further to the right and `y` further down. */
+export function moved(note, { x, y }) {
+  const { shape } = note
+  const along = ([name, value]) => [name, /^x/.test(name) ? value + x : /^y/.test(name) ? value + y : value]
+  return {
+    ...note,
+    shape: shape.strokes
+      ? { strokes: shape.strokes.map((stroke) => stroke.map((n, at) => n + (at % 2 ? y : x))) }
+      : Object.fromEntries(Object.entries(shape).map(along)),
+    elements: note.elements.map((element) => ({
+      ...element,
+      place: { ...element.place, x: element.place.x + x, y: element.place.y + y },
+      ...(element.seenAt && { seenAt: { x: element.seenAt.x + x, y: element.seenAt.y + y } }),
+    })),
+  }
+}
+
 function smooth(stroke) {
   if (stroke.length <= 2) return `M${stroke[0]} ${stroke[1]}h.01`
   let path = `M${stroke[0]} ${stroke[1]}`
@@ -85,7 +103,7 @@ function badge(note, number, unit, size, halo) {
   })
   words.textContent = number
   group.append(
-    make('circle', { r: 20, fill: 'transparent' }), // what a finger can hit
+    make('circle', { r: 20, fill: 'transparent', class: 'reach' }), // what a finger can hit
     make('circle', { r: 11.5, fill: halo, class: 'rim' }),
     make('circle', { r: 10, fill: MARK_COLOUR }),
     words,

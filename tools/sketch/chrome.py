@@ -29,6 +29,8 @@ PLAYWRIGHT_CHROMES = (
     "chromium-*/chrome-mac*/*.app/Contents/MacOS/*",
 )
 
+FOLDER_PREFIX = "sketch-chrome-"
+
 # Chrome reads commands from file 3 and writes answers to file 4. A small program in between puts
 # our pipe there, as Python can only do that itself while no other threads run.
 PLACE_PIPE = """
@@ -65,24 +67,28 @@ def find_chrome():
     return None
 
 
+def remove_leftovers(folder):
+    """Removes what browsers left in `folder` that were killed together with who started them."""
+    for left in Path(folder).glob(FOLDER_PREFIX + "*"):
+        shutil.rmtree(str(left), ignore_errors=True)
+
+
 class Chrome:
-    """Use it in a `with`: that ends the browser and removes what it wrote."""
+    """Use it in a `with`: that ends the browser and removes what it wrote. It writes to a new
+    folder in `within`, or in the system's folder for temporary files."""
 
-    _runs_only_unsandboxed = set()  # paths
-
-    def __init__(self, path, *options):
-        if path not in self._runs_only_unsandboxed:
-            try:
-                return self._start(path, options)
-            except ChromeProblem:
-                # Some Linux systems don't let a browser that wasn't installed as a package shut
-                # its pages in. Ours only ever opens this tool's own page.
-                pass
-        self._start(path, (*options, "--no-sandbox"))
-        self._runs_only_unsandboxed.add(path)
+    def __init__(self, path, *options, within=None):
+        self._within = within
+        try:
+            self._start(path, options)
+        except ChromeProblem:
+            # Some Linux systems don't let a browser that wasn't installed as a package shut its
+            # pages in, which it finds out in a fifth of a second. Ours only ever opens this tool's
+            # own page.
+            self._start(path, (*options, "--no-sandbox"))
 
     def _start(self, path, options):
-        self._folder = tempfile.mkdtemp(prefix="sketch-chrome-")
+        self._folder = tempfile.mkdtemp(prefix=FOLDER_PREFIX, dir=self._within)
         commands, self._commands = os.pipe()
         self._answers, answers = os.pipe()
         arguments = [

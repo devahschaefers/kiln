@@ -130,6 +130,16 @@ class WaitTest(SandboxTest):
         process.kill()
         self.assertIn("is stopped", self.sketch("stop"))
 
+    def test_a_round_that_another_agent_took_can_be_read_again(self):
+        self.assertIn("no feedback", self.sketch("feedback", "post", "--idea", "bigger", expect=1))
+        self.send(self.feedback())
+        taken = self.sketch(*self.waiting)
+        self.assertIn("1 round of feedback so far", self.sketch("open", "post", "--idea", "bigger"))
+        again = self.sketch("feedback", "post", "--idea", "bigger")
+        self.assertIn(again.strip(), taken)
+        self.assertEqual(self.rounds_in(again), [1])
+        self.assertIn("no round 7", self.sketch("feedback", "post", "--idea", "bigger", "7", expect=1))
+
     def test_stop_and_timeout_say_what_they_are(self):
         process = self.start_waiting()
         self.sketch("stop")
@@ -158,7 +168,7 @@ class WaitTest(SandboxTest):
         self.send(self.feedback())
         self.sketch(*self.waiting)
         self.sketch("answer", "post", "--idea", "bigger", "1.1", "question", "How big?")
-        self.send(self.feedback(screens=[], replies=[{"to": "1.1", "text": "Huge"}]))
+        self.send(self.feedback(screens=[], replies=[{"key": "12345678", "to": "1.1", "text": "Huge"}]))
         self.assertRegex(self.sketch(*self.waiting), r"note 1\.1: “Huge”")
 
 

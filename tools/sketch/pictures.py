@@ -17,9 +17,9 @@ NO_CHROME = (
 )
 
 
-def draw_pictures(round_folder, page):
+def draw_pictures(round_folder, page, workplace):
     """Draws the pictures of a round and notes in pictures.json how that went. `page` is the
-    address of the page server."""
+    address of the page server, `workplace` a folder that Chrome may write in."""
     if (round_folder / "pictures.json").exists():
         return
     feedback = read_json(round_folder / "feedback.json")
@@ -30,15 +30,16 @@ def draw_pictures(round_folder, page):
             drawn["problem"] = NO_CHROME
         else:
             try:
-                return _draw_all(round_folder, feedback, page, path, drawn)
+                return _draw_all(round_folder, feedback, page, workplace, path, drawn)
             except (ChromeProblem, OSError) as problem:
                 drawn["problem"] = "Chrome (%s) failed: %s" % (path, problem)
     write_json(round_folder / "pictures.json", drawn)
 
 
-def _draw_all(round_folder, feedback, page, path, drawn):
+def _draw_all(round_folder, feedback, page, workplace, path, drawn):
     scrollbars = any(screen["scrollbars"] for screen in feedback["screens"])
-    with Chrome(path, *([] if scrollbars else ["--hide-scrollbars"])) as chrome:
+    options = [] if scrollbars else ["--hide-scrollbars"]
+    with Chrome(path, *options, within=str(workplace)) as chrome:
         for index, screen in enumerate(feedback["screens"], 1):
             tab = chrome.open_tab()
             width, height = screen["width"], screen["height"]

@@ -1,14 +1,19 @@
-// The page: the versions of an idea, marking them up, and what became of each note.
+// The page: the versions of an idea, drawing on them, and what became of each note.
 
 import { Draft } from './draft.js'
-import { FrozenScreen } from './frozen-screen.js'
-import { LiveSketch, carryOver } from './live-sketch.js'
-import { drawNotesPanel, h } from './notes-panel.js'
+import { fittedOntoEarlier } from './fitting.js'
+import { elementsOfMark } from './elements.js'
+import { scrollAs } from './live-sketch.js'
+import { LookBack } from './look-back.js'
+import { moved } from './marks.js'
+import { drawNotesPanel, h, icon, whereIs } from './notes-panel.js'
+import { Pane } from './pane.js'
 
 const $ = (id) => document.getElementById(id)
 const [app, ideaName] = location.pathname.split('/').filter(Boolean)
 const onPhone = matchMedia('(max-width: 760px)')
 const LEAST_WIDTH_BESIDE = 420
+const TOOL_KEYS = { v: 'mouse', p: 'pen', a: 'arrow', b: 'box', c: 'circle', t: 'pin' }
 
 let state = null // what the page server told last
 let connected = false
@@ -17,95 +22,60 @@ let toolFingerprint = null
 const remembered = `sketch ${app}/${ideaName ?? ''}`
 const here = { // what a reload comes back to
   layout: null, // a version, or 'beside'
-  doing: 'using',
+  tool: 'mouse',
   views: {},
-  drawnOn: {}, // version -> id of the screen in the draft that covers it
   ...JSON.parse(sessionStorage.getItem(remembered) ?? '{}'),
 }
-let doing = 'using' // or 'marking' (up), or 'looking' (back at a round)
-let tool = localStorage.getItem('sketch tool') ?? 'pen'
-let selected = null // the note whose words are open
+let lastDrawingTool = 'pen'
+let selected = null // the note whose words are open, and the layer it is drawn on
 let sending = false
 let lookBack = null
+let paneWithFocus = null // whose sketch gets it back
 
 const panes = new Map() // version -> Pane
 const seenEditions = JSON.parse(localStorage.getItem(`${remembered} seen`) ?? '{}')
 const draft = new Draft(`${app}/${ideaName}`, () => render())
 
 function remember() {
-  here.doing = doing === 'looking' ? 'using' : doing
   sessionStorage.setItem(remembered, JSON.stringify(here))
 }
 
 // Versions
 
-class Pane {
-  constructor(name) {
-    this.name = name
-    this.frozen = null
-    this.edition = null
-    this.window = h('div', { class: 'window' })
-    this.title = h('span', { class: 'title' })
-    this.news = h('span', { class: 'news' }, 'Updated')
-    this.problem = h('span', { class: 'problem' })
-    this.pick = h('button', { onclick: () => askToPick(name) })
-    this.element = h('section', { class: 'pane' },
-      h('header', {}, h('b', {}, name === 'current' ? '' : name), this.title, this.news,
-        this.problem, ideaName ? this.pick : ''),
-      this.window)
-    this.live = new LiveSketch(this.window, {
-      view: here.views[name] ?? '',
-      onKey: onKeyInSketch,
-      onViewChange: (view) => {
-        here.views[name] = view
-        remember()
-        renderBars()
-      },
-    })
-    $('stage').append(this.element)
-  }
+function makePane(name) {
+  const pane = new Pane({
+    name,
+    view: here.views[name] ?? '',
+    pick: ideaName ? h('button', { onclick: () => askToPick(name) }) : '',
+    tool: () => here.tool,
+    isBusy: () => pane.layer.isDrawing || selected !== null,
+    onDrawn: addNote,
+    onTap: (mark, layer) => select(mark?.note ?? null, layer, { type: !isTouch() }),
+    onLook: () => {
+      drawMarks(pane)
+      renderOutOfView()
+      placeEditor()
+    },
+    onViewChange: (view) => {
+      here.views[name] = view
+      remember()
+      renderBars()
+    },
+    onKey: onKeyInSketch,
+  })
+  $('stage').append(pane.element)
+  return pane
+}
 
-  update(version) {
-    this.title.textContent = version.title
-    this.problem.textContent = version.problem ?? ''
-    const picked = state.picked === this.name
-    this.pick.textContent = picked ? 'Picked' : 'Pick this one'
-    this.pick.classList.toggle('picked', picked)
-    if (version.edition && version.edition !== this.edition) {
-      const isFirst = this.edition === null
-      this.edition = version.edition
-      this.live.show(version.edition).then((shown) => {
-        if (!shown) return
-        if (!isFirst) this.#announce()
-        render()
-        document.dispatchEvent(new CustomEvent('sketch-shown'))
-      })
-    }
+function updatePane(pane, { title, problem, edition }) {
+  pane.title.textContent = title
+  pane.problem.textContent = problem ?? ''
+  if (pane.pick) {
+    const isPicked = state.picked === pane.name
+    pane.pick.textContent = isPicked ? 'Picked' : 'Pick this one'
+    pane.pick.classList.toggle('picked', isPicked)
   }
-
-  #announce() {
-    this.news.textContent = this.frozen ? 'A newer one is behind this' : 'Updated'
-    this.news.classList.add('fresh')
-    clearTimeout(this.calming)
-    this.calming = setTimeout(() => this.news.classList.remove('fresh'), this.frozen ? 1e8 : 1800)
-  }
-
-  get isShown() {
-    return !this.element.classList.contains('away')
-  }
-
-  cover(screen) {
-    this.uncover()
-    this.frozen = new FrozenScreen(this.window, screen, { pen, onSelect: select })
-    here.drawnOn[this.name] = screen.id
-  }
-
-  uncover() {
-    this.frozen?.remove()
-    this.frozen = null
-    this.news.classList.remove('fresh')
-    delete here.drawnOn[this.name]
-  }
+  pane.show(edition).then((isShown) => { if (isShown) render() })
 }
 
 function shownVersions() {
@@ -123,15 +93,11 @@ function showLayout(layout) {
   const before = shownVersions()
   here.layout = layout
   const [version] = shownVersions()
-  if (doing === 'using' && before.length === 1 && layout !== 'beside' && before[0] !== version) {
+  if (before.length === 1 && layout !== 'beside' && before[0] !== version) {
     // To compare them one looks at the same view of each
     panes.get(version).live.go(panes.get(before[0]).live.view)
   }
-  if (doing === 'marking') {
-    select(null)
-    render()
-    coverShown()
-  }
+  select(null)
   remember()
   render()
 }
@@ -140,112 +106,161 @@ function shownPanes() {
   return shownVersions().map((name) => panes.get(name))
 }
 
-// Marking up
+// Tools
 
-const pen = {
-  kind: () => tool,
-  edit: (change) => draft.edit(change),
-  made: (note, frozen) => {
-    if (note.kind === 'pin') select(note, frozen, { type: true })
-    else if (note.kind !== 'pen') select(note, frozen, { type: !isTouch() })
-  },
-}
-
-let frozenOnPress = null
-
-/** Freezes what is on screen now, before the press on a button closes a menu in the sketch. */
-function freezeShown() {
-  const look = {
-    dark: matchMedia('(prefers-color-scheme: dark)').matches,
-    touch: isTouch(),
-    scrollbars: scrollbarWidth() > 0,
-  }
-  return new Map(shownPanes().filter((pane) => pane.live.ready && !pane.frozen).map((pane) => {
-    const frozen = pane.live.freeze()
-    return [pane, {
-      ...frozen, ...look, version: pane.name, viewName: viewNameOf(pane.name, frozen.view),
-    }]
-  }))
-}
-
-function startMarking(frozen = freezeShown()) {
-  if (doing === 'marking' || !ideaName) return
-  if (doing === 'looking') stopLooking()
-  doing = 'marking'
+function chooseTool(tool) {
+  if (!ideaName) return
+  stopLooking()
+  select(null)
   closeMenu()
   $('toast').hidden = true
-  for (const [pane, screen] of frozen) pane.cover(draft.add(screen))
+  here.tool = tool
+  if (tool !== 'mouse') {
+    lastDrawingTool = tool
+    holdSketches()
+    takeFocus()
+  }
   remember()
   render()
+  if (tool === 'mouse') giveFocusBack()
 }
 
-/** Freezes versions that came into view after marking up began. */
-function coverShown() {
-  for (const [pane, screen] of freezeShown()) pane.cover(draft.add(screen))
-  remember()
+/** While one draws, a still of each sketch is on top of it, so that what is open in it stays open. */
+function holdSketches() {
+  const shown = new Set(shownPanes())
+  for (const pane of panes.values()) {
+    if (here.tool !== 'mouse' && shown.has(pane)) pane.hold()
+    else pane.release()
+  }
+  tellOfLeaving()
 }
 
-function stopMarking() {
-  if (doing !== 'marking') return
-  select(null)
-  doing = 'using'
-  for (const pane of panes.values()) pane.uncover()
-  remember()
-  render()
+function tellOfLeaving() {
+  for (const pane of panes.values()) {
+    pane.live.tellsOfLeaving = here.tool === 'mouse' && !selected
+  }
 }
 
-/** Goes back to a note that isn't sent yet. */
-function showInDraft(screen, note) {
+function takeFocus() {
+  const pane = [...panes.values()].find(({ live }) => live.hasFocus)
+  if (!pane) return
+  paneWithFocus = pane
+  pane.live.tellsOfLeaving = false
+  pane.live.frame.blur()
+}
+
+function giveFocusBack() {
+  if (here.tool === 'mouse' && !selected) paneWithFocus?.live.frame?.focus({ preventScroll: true })
+  if (here.tool === 'mouse') paneWithFocus = null
+}
+
+// Notes
+
+/** Keeps a note that was just drawn on `pane`, or a mark that got another stroke. Returns what to do
+    once the finger is off the glass. */
+function addNote(pane, note, joins) {
+  const { document: doc } = pane
+  const drawn = { ...note, elements: elementsOfMark(note, doc) }
+  if (joins) {
+    const back = moved(drawn, {
+      x: joins.note.shape.strokes[0][0] - joins.at.shape.strokes[0][0],
+      y: joins.note.shape.strokes[0][1] - joins.at.shape.strokes[0][1],
+    })
+    draft.edit(() => Object.assign(joins.note, { shape: back.shape, elements: back.elements }))
+    return null
+  }
+  const now = pane.screenNow()
+  Object.assign(now.screen, {
+    viewName: viewNameOf(pane.name, now.screen.view),
+    dark: isDark(), touch: isTouch(), scrollbars: scrollbarWidth() > 0,
+  })
+  let kept = null
+  draft.edit(() => {
+    for (const earlier of draft.screens.toReversed()) {
+      kept = fittedOntoEarlier(drawn, doc, now.screen, earlier)
+      if (!kept) continue
+      draft.addNote(earlier, kept)
+      return
+    }
+    kept = drawn
+    draft.addNote(draft.addScreen({ ...now.screen, html: now.html() }), kept)
+  })
+  if (kept.kind === 'pen') return null
+  return () => select(kept, pane.layer, { type: kept.kind === 'pin' || !isTouch() })
+}
+
+/** Goes to a note that isn't sent yet: to where it is on the sketch, or if that can't be had back,
+    to the screen as it was. */
+async function goToNote(screen, note) {
   stopLooking()
-  here.layout = shownVersions().includes(screen.version) ? here.layout : screen.version
-  doing = 'marking'
+  select(null)
+  if (onPhone.matches) toggleNotes(false)
+  if (!state.versions.some(({ name }) => name === screen.version)) { // its folder is gone
+    lookBackAtDraft(screen, note)
+    return
+  }
+  if (!shownVersions().includes(screen.version)) here.layout = screen.version
   render()
   const pane = panes.get(screen.version)
-  if (pane.frozen?.screen !== screen) pane.cover(screen)
-  coverShown()
+  const isThere = () => {
+    drawMarks(pane)
+    return pane.layer.has(note)
+  }
+  if (!isThere() && screen.state) {
+    if (here.tool !== 'mouse') chooseTool('mouse')
+    if (pane.live.view !== screen.view) await pane.live.go(screen.view)
+    if (!isThere()) {
+      const { document: doc } = pane.live
+      const unscrolled = [...doc.querySelectorAll('*')].filter((element) => element.scrollTop || element.scrollLeft)
+      for (const element of unscrolled) element.scrollTo({ left: 0, top: 0, behavior: 'instant' })
+      scrollAs(doc, screen.state.scrolled)
+    }
+  }
+  if (isThere()) select(note, pane.layer)
+  else lookBackAtDraft(screen, note)
   render()
-  if (onPhone.matches) toggleNotes(false)
-  select(note, pane.frozen)
 }
 
-async function restoreMarking() {
-  await draft.load().catch(() => toast('This browser keeps nothing, so a reload would lose your marks.'))
-  if (here.doing !== 'marking' || !ideaName) return
-  const drawnOn = { ...here.drawnOn }
-  doing = 'marking'
-  render()
-  for (const pane of panes.values()) {
-    const screen = draft.screens.find((one) => one.id === drawnOn[pane.name])
-    if (screen) pane.cover(screen)
-  }
-  render()
-  // A version without marks is simply frozen again
-  const cover = () => { if (doing === 'marking') { coverShown(); render() } }
-  document.addEventListener('sketch-shown', cover)
-  cover()
+function undo() {
+  select(null)
+  sayWhereChanged(draft.undo(), 'Undone')
+}
+
+function redo() {
+  select(null)
+  sayWhereChanged(draft.redo(), 'Done again')
+}
+
+/** Undoing something that isn't on screen would go unseen. */
+function sayWhereChanged([id], what) {
+  const screen = draft.screens.find((one) => one.id === id)
+  if (!screen) return
+  const { version, view } = screen
+  const isOnScreen = shownVersions().includes(version) && isSamePage(version, panes.get(version).view, view)
+  if (!isOnScreen) toast(`${what} on ${whereIs(screen, state)}`)
 }
 
 // The words of a note
 
-function select(note, frozen = null, { type = false } = {}) {
+function select(note, layer = null, { type = false } = {}) {
   if (selected && selected.note !== note) {
-    const { note: left, frozen: { screen } } = selected
+    const { note: left } = selected
     selected = null
-    if (left.kind === 'pin' && !left.text.trim() && screen.notes?.includes(left)) {
-      draft.edit(() => { screen.notes = screen.notes.filter((one) => one !== left) })
-    }
+    if (left.kind === 'pin' && !left.text.trim() && draft.has(left)) draft.withdraw(left)
   }
-  selected = note && { note, frozen }
+  if (note) takeFocus()
+  selected = note && { note, layer }
+  tellOfLeaving()
   const editor = $('editor')
   const field = editor.querySelector('textarea')
+  const isSent = Boolean(note?.id)
   // Beside the list, which says the same, the words would only cover the drawing
-  const says = note && (doing === 'marking' || note.text || note.answer?.text)
-  editor.hidden = !says || (doing === 'looking' && !$('notes').hidden)
+  const says = note && (!isSent || note.text || note.answer?.text)
+  editor.hidden = !says || (isSent && !$('notes').hidden)
   editor.querySelector('p')?.remove()
   if (note) {
-    const reading = doing === 'looking'
-    editor.classList.toggle('reading', reading)
-    if (reading) {
+    editor.classList.toggle('reading', isSent)
+    if (isSent) {
       const { text, answer } = note
       editor.append(h('p', {}, text, text && answer?.text ? h('br') : '',
         answer?.text ? h('span', { style: 'color: var(--soft)' }, answer.text) : ''))
@@ -253,18 +268,24 @@ function select(note, frozen = null, { type = false } = {}) {
       field.value = note.text
       fitField(field)
     }
-    placeEditor()
-    if (type) field.focus()
-  } else if (editor.contains(document.activeElement)) {
-    field.blur()
+    if (type && !isSent) field.focus()
+  } else {
+    if (editor.contains(document.activeElement)) field.blur()
+    giveFocusBack()
   }
   renderDrawings()
+  placeEditor()
 }
 
 function placeEditor() {
   if (!selected) return
+  const place = selected.layer.placeOf(selected.note)
+  if (!place) { // scrolled away, or what it is about is gone
+    select(null)
+    return
+  }
   const editor = $('editor')
-  const { x, y } = selected.frozen.placeOf(selected.note)
+  const { x, y } = place
   const { offsetWidth: width, offsetHeight: height } = editor
   const edge = innerWidth - ($('notes').hidden || onPhone.matches ? 8 : $('notes').offsetWidth + 18)
   const left = x + 18 + width < edge ? x + 18 : x - 18 - width
@@ -278,10 +299,10 @@ function fitField(field) {
 }
 
 function deleteSelected() {
-  if (!selected || doing !== 'marking') return
-  const { note, frozen: { screen } } = selected
+  if (!selected || selected.note.id) return
+  const { note } = selected
   selected = null
-  draft.edit(() => { screen.notes = screen.notes.filter((one) => one !== note) })
+  draft.remove(note)
   select(null)
 }
 
@@ -294,13 +315,13 @@ async function send(picked = null) {
   render()
   const shown = {}
   for (const [name, pane] of panes) if (pane.live.edition) shown[name] = pane.live.edition
-  const screens = draft.marked.map(({ id, notes, ...screen }) => ({
+  // More may be drawn while this is on its way
+  const sent = draft.items()
+  const screens = draft.marked.map(({ id, notes, state, ...screen }) => ({
     ...screen,
     notes: notes.map(({ number, ...note }) => note),
   }))
-  const feedback = {
-    app, idea: ideaName, sendId: draft.sendId, picked, shown, screens, replies: draft.replies,
-  }
+  const feedback = { app, idea: ideaName, picked, shown, screens, replies: draft.replies }
   try {
     const answer = await fetch('/-/send', {
       method: 'POST',
@@ -308,8 +329,8 @@ async function send(picked = null) {
       body: JSON.stringify(feedback),
     })
     if (!answer.ok) throw new Error(await answer.text())
-    draft.clear()
-    stopMarking()
+    draft.forget(sent)
+    if (!draft.count) chooseTool('mouse')
     toast(state.agentWaiting ? 'Sent to the agent' : 'Saved, but no agent is listening.')
   } catch (error) {
     toast(error instanceof TypeError
@@ -334,80 +355,64 @@ async function askToPick(version) {
 
 // Looking back at a round
 
-class LookBack {
-  constructor(round, index) {
-    this.round = round
-    this.index = index // of the screen; null for a round without a drawing
-    this.now = false
-    const screen = round.screens[index]
-    this.version = screen?.version ?? round.picked
-    this.window = h('div', { class: 'window' })
-    this.element = h('div', { id: 'look-back' }, this.window)
-    $('stage').append(this.element)
-    this.live = new LiveSketch(this.window, { view: screen?.view ?? '', onKey: onKeyInSketch })
-    if (screen) {
-      this.live.setSize(screen)
-      this.ready = this.#showScreen(screen)
-    } else {
-      this.live.show(round.files[round.pickedFiles])
-    }
-  }
-
-  async #showScreen(screen) {
-    const path = [app, ideaName, this.round.number, this.index + 1].join('/')
-    const html = await (await fetch(`/-/frozen/${path}`)).text()
-    if (!this.element.isConnected) return
-    this.frozen = new FrozenScreen(this.window, { ...screen, html }, { onSelect: select })
-    renderDrawings()
-    await Promise.all([this.frozen.shown, this.update()])
-    if (this.live.ready) carryOver(this.frozen.frame.contentDocument, this.live.document)
-  }
-
-  /** Follows the newest edition, which "Now" shows. */
-  update() {
-    if (this.index === null) return
-    const edition = state.versions.find(({ name }) => name === this.version)?.edition
-    return edition && this.live.show(edition)
-  }
-
-  flip(now = !this.now) {
-    if (this.index === null) return
-    select(null)
-    this.now = now
-    this.window.classList.toggle('now', now)
-    render()
-  }
-
-  remove() {
-    this.live.remove()
-    this.frozen?.remove()
-    this.element.remove()
-  }
-}
-
-async function lookBackAt(round, screenNumber, note = null) {
-  stopMarking()
+function lookBackAt(round, screenNumber, note = null) {
   const index = screenNumber ? screenNumber - 1 : round.screens.length ? 0 : null
   if (index === null && !round.picked) return
-  if (lookBack?.round.number !== round.number || lookBack.index !== index) {
-    stopLooking()
-    lookBack = new LookBack(round, index)
-  }
-  doing = 'looking'
-  lookBack.flip(false)
+  const { number } = round
+  const screen = round.screens[index]
+  const version = screen?.version ?? round.picked
+  const current = () => state.rounds.find((one) => one.number === number)
+  const notes = () => current().notes.filter((one) => one.screen === index + 1)
+  openLookBack({
+    title: [`Round ${number}`, whereIs({ view: '', ...screen, version }, state)].join(' · '),
+    screen, notes,
+    edition: screen ? () => state.versions.find(({ name }) => name === version)?.edition
+      : () => round.files[round.pickedFiles],
+    html: screen && (() => fetch(`/-/frozen/${[app, ideaName, number, index + 1].join('/')}`)
+      .then((answer) => answer.text())),
+  }, () => note && notes().find((one) => one.number === note.number))
+}
+
+function lookBackAtDraft(screen, note) {
+  openLookBack({
+    title: `${whereIs(screen, state)}, as you drew on it`,
+    screen, notes: () => screen.notes, html: () => screen.html,
+  }, () => note)
+}
+
+async function openLookBack({ html, screen, ...rest }, noteToSelect) {
+  stopLooking()
+  select(null)
   if (onPhone.matches) toggleNotes(false)
-  render()
+  $('toast').hidden = true
+  const opening = openLookBack.last = {}
+  const shown = screen && { ...screen, html: await html() }
+  if (openLookBack.last !== opening) return
+  lookBack = new LookBack({
+    ...rest,
+    screen: shown,
+    onTap: (mark, layer) => select(mark?.note ?? null, layer),
+    onFlip: (isNow) => { select(null); lookBack.flip(isNow) },
+    onKey: onKeyInSketch,
+    onClose: stopLooking,
+  })
   const at = lookBack
-  await at.ready
-  if (note && lookBack === at) select(at.round.notes.find((one) => one.number === note.number), at.frozen)
+  $('stage').append(at.element)
+  at.flip(false)
+  await at.show()
+  if (lookBack !== at) return
+  render()
+  const note = noteToSelect()
+  if (note) select(note, at.layer)
 }
 
 function stopLooking() {
+  openLookBack.last = null
   if (!lookBack) return
+  const at = lookBack
   select(null)
-  lookBack.remove()
   lookBack = null
-  doing = 'using'
+  at.remove()
   render()
 }
 
@@ -415,41 +420,63 @@ function stopLooking() {
 
 function render() {
   if (!state) return
-  for (const version of state.versions) {
-    if (!panes.has(version.name)) panes.set(version.name, new Pane(version.name))
-  }
+  for (const { name } of state.versions) if (!panes.has(name)) panes.set(name, makePane(name))
   const shown = shownVersions()
   for (const version of state.versions) {
     const pane = panes.get(version.name)
     pane.element.classList.toggle('away', !shown.includes(version.name))
-    pane.update(version)
+    updatePane(pane, version)
     if (shown.includes(version.name)) seenEditions[version.name] = version.edition
   }
   localStorage.setItem(`${remembered} seen`, JSON.stringify(seenEditions))
-  if (lookBack) {
-    lookBack.round = state.rounds.find(({ number }) => number === lookBack.round.number)
-    lookBack.update()
-  }
-  renderBars()
+  holdSketches()
+  lookBack?.update()
   renderDrawings()
+  renderBars()
   if (!$('notes').hidden) renderNotes()
 }
 
 function renderDrawings() {
   let number = 0
   for (const screen of draft.marked) for (const note of screen.notes) note.number = ++number
-  for (const { frozen } of panes.values()) {
-    frozen?.draw(frozen.screen.notes, selected?.note)
-  }
-  lookBack?.frozen?.draw(
-    lookBack.round.notes.filter((note) => note.screen === lookBack.index + 1), selected?.note)
+  for (const pane of shownPanes()) drawMarks(pane)
+  lookBack?.draw(selected?.note)
+}
+
+function countOfMarks() {
+  return draft.marked.reduce((sum, { notes }) => sum + notes.length, 0)
+}
+
+function drawMarks(pane) {
+  const screens = draft.marked.filter(({ version, view }) =>
+    version === pane.name && pane.live.ready && isSamePage(version, view, pane.view))
+  pane.drawMarks(screens, { selected: selected?.note, nextNumber: countOfMarks() + 1, dark: isDark() })
+}
+
+/** Whether two views are of one page. What follows a "?" are its options, such as the page one came
+    from; if those make it look otherwise, the marks that don't fit are left out by themselves. */
+function isSamePage(version, one, other) {
+  const pageOf = (view) => (view || firstView(version)).split('?')[0]
+  return pageOf(one) === pageOf(other)
+}
+
+function firstView(version) {
+  return state.versions.find(({ name }) => name === version)?.views[0]?.path ?? ''
+}
+
+/** Says that there are more unsent marks than those one sees. */
+function renderOutOfView() {
+  const seen = shownPanes().reduce((sum, pane) => sum + pane.marks.length, 0)
+  const unseen = countOfMarks() - seen
+  const button = $('out-of-view')
+  button.hidden = unseen <= 0
+  button.title = `${counted(unseen, 'note')} that you haven’t sent ${unseen === 1 ? 'is' : 'are'} not on screen`
+  button.firstElementChild.textContent = `+${unseen}`
 }
 
 function renderBars() {
   if (!state) return
-  document.body.dataset.doing = doing
   document.body.toggleAttribute('data-only-look', !ideaName)
-  document.body.classList.toggle('has-draft', draft.count > 0)
 
   const shown = shownVersions()
   const beside = here.layout === 'beside' && fitsBeside()
@@ -473,15 +500,13 @@ function renderBars() {
   $('views').firstElementChild.textContent =
     viewNameOf(shown[0], first?.live.view ?? '') || 'Views'
 
-  for (const button of $('mode').children) {
-    button.ariaPressed = (button.dataset.mode === 'mark-up') === (doing === 'marking')
-  }
   for (const button of $('tools').querySelectorAll('[data-tool]')) {
-    button.ariaPressed = button.dataset.tool === tool
+    button.ariaPressed = button.dataset.tool === here.tool
   }
   $('undo').disabled = !draft.canUndo
   $('send').disabled = !draft.count || sending
   $('send').textContent = sending ? 'Sending…' : draft.count ? `Send ${draft.count}` : 'Send'
+  renderOutOfView()
 
   const agent = agentInWords()
   $('agent').dataset.is = agent.is
@@ -490,17 +515,6 @@ function renderBars() {
   const open = state.rounds.flatMap((round) => round.notes)
     .filter((note) => note.answer?.state !== 'done').length
   $('open-notes').lastElementChild.textContent = open || ''
-
-  if (lookBack) {
-    const { round, index, version, now } = lookBack
-    const view = round.screens[index]?.viewName
-    $('flip').firstElementChild.textContent =
-      [`Round ${round.number}`, state.versions.length > 1 && version, view].filter(Boolean).join(' · ')
-    $('flip').children[1].hidden = index === null
-    for (const button of $('flip').querySelectorAll('[data-flip]')) {
-      button.ariaPressed = (button.dataset.flip === 'now') === now
-    }
-  }
 }
 
 /** What is known about the agent, and no more than that. */
@@ -537,14 +551,9 @@ function isAnswered(question) {
 function renderNotes() {
   drawNotesPanel($('notes-list'), {
     state, draft, sending, isAnswered,
-    looking: lookBack,
-    onDraftNote: showInDraft,
+    onDraftNote: goToNote,
     onNote: (round, note) => lookBackAt(round, note.screen, note),
-    onReply: (to, text) => {
-      const others = draft.replies.filter((reply) => reply.to !== to)
-      draft.replies = text.trim() ? [...others, { to, text }] : others
-      draft.changed()
-    },
+    onReply: (to, text) => draft.setReply(to, text),
     onSend: () => send(),
     onPick: onPhone.matches ? () => askToPick(shownVersions()[0]) : null,
     versionShown: shownVersions()[0],
@@ -571,14 +580,24 @@ function openMenu() {
     role: 'menuitem',
     onclick: () => {
       closeMenu()
+      stopLooking()
       for (const pane of shownPanes()) pane.live.go(path)
     },
-  }, name, path === now ? icon('check', 'tiny') : '')))
+  }, h('span', {}, name), unsentOn(path), path === now ? icon('check', 'tiny') : '')))
   const { left, top, bottom } = $('views').getBoundingClientRect()
   $('menu').hidden = false
-  const height = $('menu').offsetHeight
-  $('menu').style.left = `${left}px`
+  const { offsetWidth: width, offsetHeight: height } = $('menu')
+  $('menu').style.left = `${Math.max(8, Math.min(innerWidth - width - 8, left))}px`
   $('menu').style.top = `${bottom + 6 + height < innerHeight ? bottom + 6 : top - height - 6}px`
+}
+
+/** How many unsent notes there are on a view, in the versions on screen. */
+function unsentOn(path) {
+  const shown = shownVersions()
+  const count = draft.marked.filter(({ version, view }) =>
+    shown.includes(version) && (view || firstView(version)) === path)
+    .reduce((sum, { notes }) => sum + notes.length, 0)
+  return count ? h('i', { class: 'unsent', title: `${counted(count, 'note')} not sent yet` }, count) : ''
 }
 
 function closeMenu() {
@@ -597,6 +616,10 @@ function toast(words) {
 
 // Small things
 
+function isDark() {
+  return matchMedia('(prefers-color-scheme: dark)').matches
+}
+
 function isTouch() {
   return matchMedia('(pointer: coarse)').matches
 }
@@ -607,13 +630,6 @@ function scrollbarWidth() {
   const width = box.offsetWidth - box.clientWidth
   box.remove()
   return width
-}
-
-function icon(name, size = '') {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  svg.setAttribute('class', size)
-  svg.innerHTML = `<use href="#icon-${name}"/>`
-  return svg
 }
 
 /** Replaces what is in `element`, unless it is the same already: a button that is replaced while
@@ -639,29 +655,37 @@ function ago(at) {
 // Keys and presses
 
 function onKeyInSketch(event) {
-  // The one key that has to work with the pointer in the sketch: it keeps a hover on screen
-  if (event.altKey && event.code === 'KeyM') {
+  // The one key that is taken from the sketch. It keeps on screen what is hovered
+  if (isToolSwitch(event)) {
     event.preventDefault()
     event.stopImmediatePropagation()
-    startMarking()
+    switchTool()
   } else if (lookBack && event.key === 'Escape') stopLooking()
+}
+
+function isToolSwitch(event) {
+  return event.altKey && event.code === 'KeyM'
+}
+
+/** From the mouse to the tool one drew with last, and back. */
+function switchTool() {
+  chooseTool(here.tool === 'mouse' ? lastDrawingTool : 'mouse')
 }
 
 function onKey(event) {
   const typing = event.target.closest?.('textarea, input')
-  if (event.altKey && event.code === 'KeyM') {
+  if (isToolSwitch(event)) {
     event.preventDefault()
-    if (doing === 'marking') stopMarking()
-    else startMarking()
+    switchTool()
     return
   }
   if ($('pick').open) return
   if (event.key === 'Escape') {
     if (!$('menu').hidden) closeMenu()
     else if (selected) select(null)
-    else if (doing === 'looking') stopLooking()
+    else if (lookBack) stopLooking()
     else if (!$('notes').hidden) toggleNotes(false)
-    else stopMarking()
+    else if (here.tool !== 'mouse') chooseTool('mouse')
     return
   }
   const command = event.metaKey || event.ctrlKey
@@ -670,29 +694,21 @@ function onKey(event) {
     send()
   }
   if (typing) return
-  if (doing === 'looking' && event.key === ' ') {
-    event.preventDefault()
-    lookBack.flip()
-  }
-  if (doing !== 'marking') return
-  if (command && event.key.toLowerCase() === 'z') {
+  if (lookBack && event.key === ' ') {
     event.preventDefault()
     select(null)
-    if (event.shiftKey) draft.redo()
-    else draft.undo()
+    lookBack.flip(!lookBack.isNow)
+  }
+  if (command && event.key.toLowerCase() === 'z') {
+    event.preventDefault()
+    if (event.shiftKey) redo()
+    else undo()
   } else if (!command && (event.key === 'Backspace' || event.key === 'Delete')) {
     deleteSelected()
-  } else if (!command && !event.altKey) {
-    const chosen = { p: 'pen', a: 'arrow', b: 'box', c: 'circle', t: 'pin' }[event.key.toLowerCase()]
+  } else if (!command && !event.altKey && here.tool !== 'mouse') {
+    const chosen = TOOL_KEYS[event.key.toLowerCase()]
     if (chosen) chooseTool(chosen)
   }
-}
-
-function chooseTool(chosen) {
-  tool = chosen
-  localStorage.setItem('sketch tool', tool)
-  select(null)
-  renderBars()
 }
 
 function listen() {
@@ -701,31 +717,20 @@ function listen() {
     // A press on a button here takes no focus from the sketch, where a menu may close by that
     bar.addEventListener('mousedown', (event) => event.preventDefault())
   }
-  const markUp = $('mode').querySelector('[data-mode=mark-up]')
-  markUp.addEventListener('pointerdown', () => {
-    frozenOnPress = doing === 'using' && state ? freezeShown() : null
-  })
-  markUp.addEventListener('click', () => {
-    startMarking(frozenOnPress ?? undefined)
-    frozenOnPress = null
-  })
-  $('mode').querySelector('[data-mode=use]').addEventListener('click', stopMarking)
-  $('stop-marking').addEventListener('click', stopMarking)
-  $('tools').addEventListener('click', (event) => {
-    const button = event.target.closest('[data-tool]')
-    if (button) chooseTool(button.dataset.tool)
-  })
-  $('undo').addEventListener('click', () => { select(null); draft.undo() })
+  // At the press and not after it, before anything in the sketch can close because of it
+  for (const name of ['pointerdown', 'click']) {
+    $('tools').addEventListener(name, (event) => {
+      const tool = event.target.closest('[data-tool]')?.dataset.tool
+      if (tool && tool !== here.tool) chooseTool(tool)
+    })
+  }
+  $('undo').addEventListener('click', undo)
   $('send').addEventListener('click', () => send())
   $('views').addEventListener('click', () => $('menu').hidden ? openMenu() : closeMenu())
   $('open-notes').addEventListener('click', () => toggleNotes())
+  $('out-of-view').addEventListener('click', () => toggleNotes(true))
   $('agent').addEventListener('click', () => toggleNotes())
   $('close-notes').addEventListener('click', () => toggleNotes(false))
-  $('stop-looking').addEventListener('click', stopLooking)
-  $('flip').addEventListener('click', (event) => {
-    const button = event.target.closest('[data-flip]')
-    if (button) lookBack.flip(button.dataset.flip === 'now')
-  })
   $('delete-note').addEventListener('click', deleteSelected)
   $('close-editor').addEventListener('click', () => select(null))
 
@@ -746,7 +751,7 @@ function listen() {
     if (!event.target.closest('#menu, #views')) closeMenu()
   })
   addEventListener('blur', closeMenu) // a press in the sketch
-  addEventListener('resize', () => { render(); placeEditor() })
+  addEventListener('resize', render)
   new ResizeObserver(placeEditor).observe($('stage'))
   onPhone.addEventListener('change', arrangeBars)
   // The keyboard of a phone covers the page without the page being told
@@ -760,13 +765,10 @@ function aboveKeyboard() {
 }
 
 function arrangeBars() {
-  const [top, bottom] = [$('top'), $('bottom')]
-  const main = ['views', 'stop-marking', 'tools', 'flip', 'mode', 'send']
-  if (onPhone.matches) {
-    bottom.append(...main.map($))
-  } else {
-    $('versions').after($('views'), $('stop-marking'), $('tools'), $('flip'))
-    top.append($('agent'), $('open-notes'), $('mode'), $('send'))
+  if (onPhone.matches) $('bottom').append($('tools'), $('send'))
+  else {
+    $('top').firstElementChild.after($('tools'))
+    $('top').lastElementChild.append($('send'))
   }
   render()
 }
@@ -777,6 +779,7 @@ function connect() {
   let events
   let heard = 0
   const open = () => {
+    if (document.hidden) return
     events?.close()
     heard = Date.now()
     const query = new URLSearchParams({ app, ...(ideaName && { idea: ideaName }) })
@@ -799,14 +802,19 @@ function connect() {
     })
     events.onerror = () => {
       connected = false
-      setTimeout(() => { if (!connected) renderBars() }, 1500)
+      setTimeout(() => { if (!connected && !document.hidden) renderBars() }, 1500)
     }
   }
   open()
   // A phone that slept has a connection that seems open and isn't
-  const check = () => { if (Date.now() - heard > 12000) { connected = false; open(); renderBars() } }
+  const check = () => { if (!document.hidden && Date.now() - heard > 12000) { connected = false; open(); renderBars() } }
   setInterval(check, 4000)
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) check() })
+  // A browser opens no more than six connections at once for all tabs together, and Send needs one.
+  // So only tabs that are looked at stay connected.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) events?.close()
+    else open()
+  })
 }
 
 /** Gets the new build of this page, but not while somebody is drawing or typing. */
@@ -828,7 +836,7 @@ function receive(next) {
   if (!before) {
     here.layout ??= fitsBeside() ? 'beside' : state.versions[0].name
     render()
-    restoreMarking()
+    draft.load().then(render, () => toast('This browser keeps nothing, so a reload would lose your marks.'))
     return
   }
   render()

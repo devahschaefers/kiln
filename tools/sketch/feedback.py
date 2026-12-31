@@ -4,6 +4,7 @@ for the agent on its way out."""
 import math
 import re
 import time
+import unicodedata
 
 from editions import EDITION
 from files import Problem, read_json
@@ -11,11 +12,12 @@ from ideas import VERSION, delivery_state
 
 LARGEST_FEEDBACK = 24 * 1024 * 1024
 LARGEST_SCREEN = 8 * 1024 * 1024
-MOST_SCREENS = 20
+MOST_SCREENS = 60
 MOST_NOTES = 200
 MOST_POINTS = 40000
 LONGEST_TEXT = 4000
-SEND_ID = re.compile(r"[0-9a-z-]{8,64}\Z")
+KEY = re.compile(r"[0-9a-z-]{8,64}\Z")
+HIDDEN = re.compile("[\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")
 NOTE = re.compile(r"([1-9][0-9]{0,5})\.([1-9][0-9]{0,5})\Z")
 RELATIONS = {
     "around": "around",
@@ -35,13 +37,17 @@ def checked(sent, idea, editions):
     is as the page makes it."""
     expect(isinstance(sent, dict))
     versions = idea.versions()
+    versions_ever = idea.versions_ever()
     picked = sent.get("picked")
-    expect(picked is None or picked in versions)
+    expect(picked is None or isinstance(picked, str))
+    if picked is not None and picked not in versions:
+        raise Problem("There is no version %s any more." % text(picked, 20))
 
     files = {}  # name in the round's files/ -> edition
 
     def files_of(version, edition):
-        expect(isinstance(version, str) and VERSION.match(version) and version in versions)
+        # Its folder may be gone by now. The edition isn't, and that is what was drawn on
+        expect(isinstance(version, str) and VERSION.match(version) and version in versions_ever)
         expect(isinstance(edition, str) and EDITION.match(edition) and editions.has(edition))
         name, copy = version, 1
         while files.get(name, edition) != edition:
@@ -56,14 +62,14 @@ def checked(sent, idea, editions):
         expect(isinstance(screen, dict))
         html = screen.get("html")
         expect(isinstance(html, str) and len(html) <= LARGEST_SCREEN)
-        frozen.append(html)
+        frozen.append(well_formed(html))
         screens.append(
             {
                 "version": screen.get("version"),
                 "edition": screen.get("edition"),
                 "files": files_of(screen.get("version"), screen.get("edition")),
-                "view": text(screen.get("view"), 2000),
-                "viewName": text(screen.get("viewName"), 200),
+                "view": one_line(screen.get("view"), 2000),
+                "viewName": one_line(screen.get("viewName"), 200),
                 "width": size(screen.get("width")),
                 "height": size(screen.get("height")),
                 "dark": screen.get("dark") is True,
@@ -77,6 +83,7 @@ def checked(sent, idea, editions):
             expect(isinstance(note, dict) and note.get("kind") in KINDS)
             notes.append(
                 {
+                    "key": key(note),
                     "kind": note["kind"],
                     "screen": len(screens),
                     "text": text(note.get("text")),
@@ -93,14 +100,11 @@ def checked(sent, idea, editions):
         expect(isinstance(reply, dict))
         to = reply.get("to")
         expect(isinstance(to, str) and NOTE.match(to) and text(reply.get("text")))
-        notes.append({"kind": "reply", "to": to, "text": text(reply["text"])})
+        notes.append({"key": key(reply), "kind": "reply", "to": to, "text": text(reply["text"])})
 
     expect(len(notes) <= MOST_NOTES)
     expect(notes or picked)
-    send_id = sent.get("sendId")
-    expect(isinstance(send_id, str) and SEND_ID.match(send_id))
     feedback = {
-        "sendId": send_id,
         "picked": picked,
         "pickedFiles": shown.get(picked),
         "files": files,
@@ -108,6 +112,12 @@ def checked(sent, idea, editions):
         "notes": notes,
     }
     return feedback, frozen
+
+
+def key(note):
+    value = note.get("key")
+    expect(isinstance(value, str) and KEY.match(value))
+    return value
 
 
 def expect(as_expected):
@@ -122,9 +132,29 @@ def some(value, most):
 
 
 def text(value, longest=LONGEST_TEXT):
-    expect(isinstance(value, str) and len(value) <= longest)
-    # No control characters: this ends up in an agent's terminal
-    return "".join(c for c in value if c in "\n\t" or (c.isprintable())).strip()
+    expect(isinstance(value, str))
+    if len(value) > longest:
+        raise Problem("A text has %d characters, and %d is the most." % (len(value), longest))
+    # This ends up in an agent's terminal
+    lines = re.sub("\r\n|[\r\x85\u2028\u2029]", "\n", well_formed(value))
+    return "".join(c for c in lines if c in "\n\t" or not _is_hidden(c)).strip()
+
+
+def one_line(value, longest):
+    """For what the page found, which nobody could make shorter."""
+    expect(isinstance(value, str))
+    return " ".join(text(value[:longest], longest).split())
+
+
+def _is_hidden(character):
+    """Whether it does something to a terminal, or to the order of what is read, unseen. What joins
+    emoji does not."""
+    return unicodedata.category(character) == "Cc" or bool(HIDDEN.match(character))
+
+
+def well_formed(value):
+    """Without halves of characters, which JavaScript can have in a text and a file can't."""
+    return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def number(value):
@@ -157,9 +187,9 @@ def element(value):
     expect(isinstance(place, dict))
     return {
         "relation": value["relation"],
-        "name": text(value.get("name"), 200),
-        "selector": text(value.get("selector"), 1000),
-        "text": text(value.get("text"), 400),
+        "name": one_line(value.get("name"), 1000),
+        "selector": one_line(value.get("selector"), 4000),
+        "text": one_line(value.get("text"), 1000),
         "place": {"x": number(place.get("x")), "y": number(place.get("y"))},
     }
 
@@ -225,7 +255,11 @@ def _screen_in_words(idea, folder, screen, pictures, index):
     else:
         problem = pictures.get("problem") or "it wasn't finished in time"
         lines.append("  NO PICTURE: %s" % problem)
-    lines.append("  Folder to edit: %s" % idea.version_folder(screen["version"]))
+    folder_to_edit = idea.version_folder(screen["version"])
+    if folder_to_edit.is_dir():
+        lines.append("  Folder to edit: %s" % folder_to_edit)
+    else:
+        lines.append("  This version is gone: there is no folder %s any more" % folder_to_edit)
     lines.append("  Files as they were on screen: %s" % (folder / "files" / screen["files"]))
     return lines
 
@@ -234,7 +268,7 @@ def _note_in_words(number, note):
     lines = ["  %s  %s: %s" % (number, KINDS[note["kind"]], _quoted(note["text"]))]
     for found in note["elements"]:
         words = '"%s"' % found["name"] if found["name"] else "an unnamed element"
-        inside = found["text"].replace("\n", " ")
+        inside = found["text"]
         lines.append(
             "       %s %s  [%s]%s"
             % (

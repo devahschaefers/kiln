@@ -14,7 +14,7 @@ export function drawNotesPanel(list, shown) {
     ...[...state.rounds].reverse().map((round) => roundNotes(round, shown)),
     state.rounds.length || draft.count ? ''
       : h('p', { class: 'nothing', style: 'padding: 24px 20px' },
-        'Press “Mark up” to draw on the sketch. Your notes and what becomes of them show here.'),
+        'Choose the pen or another tool to draw on the sketch. Your notes and what becomes of them show here.'),
     shown.onPick ? h('button', { class: 'wide quiet', onclick: shown.onPick },
       state.picked === shown.versionShown ? `Version ${shown.versionShown} is picked`
         : `Pick version ${shown.versionShown}`) : '',
@@ -25,7 +25,7 @@ export function drawNotesPanel(list, shown) {
 function draftNotes({ state, draft, sending, onDraftNote, onSend }) {
   if (!draft.count) return []
   const notes = draft.marked.flatMap((screen) => screen.notes.map((note) =>
-    row(note, { place: placeOf(screen, state), onclick: () => onDraftNote(screen, note) })))
+    row(note, { place: whereIs(screen, state), onclick: () => onDraftNote(screen, note) })))
   return [
     h('h2', {}, 'Not sent yet'),
     ...notes,
@@ -44,7 +44,7 @@ function roundNotes(round, shown) {
   const notes = round.notes.flatMap((note) => {
     const screen = round.screens[note.screen - 1]
     const drawn = row(note, {
-      place: screen ? placeOf(screen, state) : `Reply to ${note.to}`,
+      place: screen ? whereIs(screen, state) : `Reply to ${note.to}`,
       state: stateOf(note, round),
       done: note.answer?.state === 'done',
       onclick: screen ? () => onNote(round, note) : null,
@@ -53,7 +53,7 @@ function roundNotes(round, shown) {
     const reply = draft.replies.find((one) => one.to === note.id)
     if (!reply && isAnswered(note)) return [drawn]
     const field = h('textarea', {
-      class: 'reply', rows: 1, placeholder: 'Reply, then press Send', 'aria-label': 'Reply',
+      class: 'reply', rows: 1, maxlength: 4000, placeholder: 'Reply, then press Send', 'aria-label': 'Reply',
     })
     field.value = reply?.text ?? ''
     field.addEventListener('input', () => onReply(note.id, field.value))
@@ -76,14 +76,16 @@ function row(note, { place = '', state = '', done = false, onclick }) {
 function stateOf({ answer }, round) {
   if (answer?.state === 'question') return h('div', { class: 'question' }, answer.text)
   if (answer?.state === 'done') {
-    return h('div', { class: 'state' }, check(), answer.text || 'Done')
+    return h('div', { class: 'state' }, icon('check', 'tiny'), answer.text || 'Done')
   }
   if (answer?.state === 'working') return h('div', { class: 'state' }, answer.text || 'Working on it')
   return h('div', { class: 'state' }, round.delivered ? 'Sent, the agent has it' : 'Sent, not read yet')
 }
 
-function placeOf(screen, { versions }) {
-  return [versions.length > 1 && screen.version, screen.viewName].filter(Boolean).join(' · ')
+/** In words: the version, if there are several, and the view. */
+export function whereIs({ version, view, viewName }, { versions }) {
+  const page = view.replace(/^#?\/?/, '').split('?')[0]
+  return [versions.length > 1 && version, viewName || page].filter(Boolean).join(' · ')
 }
 
 function when(at) {
@@ -92,13 +94,6 @@ function when(at) {
   return isToday
     ? date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     : date.toLocaleDateString([], { day: 'numeric', month: 'short' })
-}
-
-function check() {
-  const svg = document.createElementNS(SVG, 'svg')
-  svg.setAttribute('class', 'tiny')
-  svg.innerHTML = '<use href="#icon-check"/>'
-  return svg
 }
 
 /** Makes an element. Text is only ever added as text. */
@@ -111,4 +106,11 @@ export function h(name, attributes = {}, ...children) {
   }
   element.append(...children.filter((child) => child !== ''))
   return element
+}
+
+export function icon(name, size = '') {
+  const svg = document.createElementNS(SVG, 'svg')
+  svg.setAttribute('class', size)
+  svg.innerHTML = `<use href="#icon-${name}"/>`
+  return svg
 }

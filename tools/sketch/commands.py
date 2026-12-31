@@ -35,6 +35,9 @@ def main(arguments):
     except Problem as problem:
         print("sketch: %s" % problem, file=sys.stderr)
         return 1
+    except OSError as error:
+        print("sketch: %s" % error, file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         return 130
 
@@ -86,6 +89,10 @@ def parser():
     waiting.add_argument(
         "--timeout", type=duration, metavar="TIME", help="give up after this long: 90s, 45m, 2h"
     )
+    again = about_an_idea(
+        command("feedback", print_again, "Print a round of feedback again, by default the last one.")
+    )
+    again.add_argument("round", type=int, nargs="?", help="its number (default: the last)")
     answering = about_an_idea(
         command("answer", answer, "Tell the owner how it goes with their notes.")
     )
@@ -124,6 +131,10 @@ def open_page(options):
         print("Link for the owner: %s" % running.link(idea.app, idea.name))
         for version in idea.versions():
             print("Version %s, folder to edit: %s" % (version, idea.version_folder(version)))
+        rounds = len(idea.rounds())
+        if rounds:
+            print("%d %s of feedback so far. To read the last again: sketch feedback %s --idea %s"
+                  % (rounds, "round" if rounds == 1 else "rounds", idea.app, idea.name))
         print("Then wait for feedback: sketch wait %s --idea %s" % (idea.app, idea.name))
     else:
         folder = existing_current_sketch(options.app)
@@ -154,10 +165,24 @@ def answer(options):
             numbers.append((int(note.group(1)), int(note.group(2))))
         elif part.isdigit() and int(part) in idea.rounds():
             feedback = read_json(idea.round_folder(int(part)) / "feedback.json")
+            if not feedback["notes"]:
+                raise Problem("Round %s has no notes to answer: it only picks version %s."
+                              % (part, feedback["picked"]))
             numbers += [(int(part), n) for n in range(1, len(feedback["notes"]) + 1)]
         else:
             raise Problem("%s has no note %r. Notes are numbered like 2.1." % (idea, part))
     idea.answer(numbers, options.state, text(options.text))
+
+
+def print_again(options):
+    idea = existing_idea(options)
+    rounds = idea.rounds()
+    if not rounds:
+        raise Problem("There is no feedback on %s yet." % idea)
+    number = options.round or rounds[-1]
+    if number not in rounds:
+        raise Problem("%s has no round %d. The last one is %d." % (idea, number, rounds[-1]))
+    print(in_words(idea, number))
 
 
 def list_ideas(_):

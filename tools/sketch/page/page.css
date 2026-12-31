@@ -75,7 +75,8 @@ svg.tiny { width: 12px; height: 12px }
 /* Bars */
 
 .bar { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 10px; height: 46px }
-.bar .space { flex: 1 }
+.side { flex: 1 1 0; display: flex; align-items: center; gap: 8px; min-width: 0 }
+.side:last-child { justify-content: flex-end }
 #where { color: inherit; text-decoration: none; padding: 0 6px 0 4px; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 2; border-radius: 6px }
 #where b { font-weight: 600 }
@@ -93,20 +94,18 @@ svg.tiny { width: 12px; height: 12px }
 
 .tools { display: flex; align-items: center; gap: 2px }
 .tools button { width: 34px; padding: 0; display: grid; place-items: center; color: var(--soft) }
-.tools button[aria-pressed=true] { background: var(--mark); color: #fff }
+.tools button[aria-pressed=true] { background: light-dark(#fff, #48484b); color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .12), 0 0 0 1px var(--line) }
+.tools button[aria-pressed=true]:not([data-tool=mouse]) { color: var(--mark) }
 .tools i { width: 1px; height: 18px; background: var(--line); margin: 0 5px }
 
-.flip { display: flex; align-items: center; gap: 8px; min-width: 0 }
-.flip > span { color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+body[data-only-look] :is(#tools, #send, #agent, #open-notes) { display: none }
 
-/* What the bars hold depends on what one is doing */
-body:not([data-doing=marking]) :is(#tools, #send),
-body:not([data-doing=looking]) #flip,
-body[data-doing=marking] :is(#views, #agent),
-body[data-doing=looking] :is(#versions, #views, #mode, #agent),
-body[data-only-look] :is(#mode, #agent, #open-notes),
-#stop-marking { display: none }
-body[data-doing=using].has-draft #send { display: block }
+/* How many unsent notes are somewhere */
+.unsent { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--mark);
+  color: #fff; font: 600 11px/18px system-ui, sans-serif; text-align: center; display: inline-block }
+#out-of-view { padding: 0 6px; color: var(--soft) }
+#send { min-width: 72px }
 
 /* Sketches */
 
@@ -138,18 +137,25 @@ body[data-doing=using].has-draft #send { display: block }
 .window iframe.arriving { opacity: 0; z-index: 0; pointer-events: none }
 .window iframe.frozen { z-index: 2 }
 .window iframe.frozen.arriving { z-index: 0 }
-.drawing { z-index: 3; stroke: none; fill: none; overflow: hidden }
-.drawing.draws { cursor: crosshair; touch-action: none; user-select: none;
-  -webkit-user-select: none; -webkit-touch-callout: none }
-.drawing .badge { cursor: pointer }
+/* With the mouse, all but the numbers lets clicks through */
+.drawing { z-index: 3; stroke: none; fill: none; overflow: hidden; pointer-events: none;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none }
+.drawing.draws { cursor: crosshair; pointer-events: auto }
+.drawing .badge { cursor: pointer; pointer-events: auto }
+@media (pointer: fine) { .drawing:not(.draws) .reach { pointer-events: none } }
 .drawing .selected .rim { fill: var(--ink) }
-body[data-doing=marking] .pane:not(.away) .window { box-shadow: 0 0 0 1.5px var(--mark) }
 
-body[data-doing=looking] .pane { visibility: hidden }
-#look-back { position: absolute; inset: 0 10px 10px; z-index: 5; background: var(--ground) }
-#look-back .window { height: 100%; background: none; box-shadow: none; border-radius: 0 }
+/* A sheet over them, with a screen as it was */
+
+#look-back { position: absolute; inset: 0; z-index: 5; padding: 14px 26px 26px; display: grid;
+  background: rgb(0 0 0 / .28) }
+#look-back section { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden;
+  background: var(--ground); animation: rise .18s ease-out }
+#look-back header { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 16px }
+#look-back header > span { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#look-back .window { margin: 0 10px 10px; background: none; box-shadow: none; border-radius: 0 }
 #look-back iframe { box-shadow: 0 0 0 1px var(--line) }
-@media (min-width: 761px) { .notes-open #look-back { right: 340px } }
+@media (min-width: 761px) { .notes-open #look-back { padding-right: 344px } }
 #look-back iframe.sketch { z-index: 1 }
 #look-back .now iframe.sketch { z-index: 4 }
 .nothing { margin: auto; color: var(--soft); text-align: center; max-width: 30em }
@@ -170,8 +176,8 @@ body[data-doing=looking] .pane { visibility: hidden }
 
 #menu { position: fixed; z-index: 30; padding: 5px; min-width: 180px; max-height: 60vh;
   overflow: auto }
-#menu button { display: flex; width: 100%; align-items: center; justify-content: space-between;
-  gap: 16px }
+#menu button { display: flex; width: 100%; align-items: center; gap: 8px; text-align: left }
+#menu button span { flex: 1; padding-right: 8px }
 
 #notes { position: fixed; z-index: 10; top: 50px; right: 10px; bottom: 10px; width: 320px;
   display: flex; flex-direction: column; overflow: hidden }
@@ -226,7 +232,7 @@ body[data-doing=looking] .pane { visibility: hidden }
 /* Too narrow for all of it in one bar */
 
 @media (max-width: 900px) {
-  #agent span { display: none }
+  #agent span, #out-of-view span { display: none }
 }
 
 /* A phone: what the thumb needs is at the bottom */
@@ -237,19 +243,22 @@ body[data-doing=looking] .pane { visibility: hidden }
   #top { padding: 0 8px; padding-top: env(safe-area-inset-top); height: calc(48px + env(safe-area-inset-top)) }
   #bottom { display: flex; padding: 0 8px; height: calc(54px + env(safe-area-inset-bottom));
     padding-bottom: env(safe-area-inset-bottom); justify-content: space-between }
-  #stage, #look-back { padding: 0 }
-  .pane.away, #look-back { inset: 0 }
+  #stage { padding: 0 }
+  .pane.away { inset: 0 }
+  #look-back { padding: 8px 0 0 }
+  #look-back section { border-radius: 16px 16px 0 0 }
+  #look-back .window { margin: 0 }
   .pane > header { display: none }
   .window { border-radius: 0 }
-  body[data-doing=marking] .pane:not(.away) .window { box-shadow: 0 0 0 1.5px var(--mark) }
   #agent { padding: 0 4px }
-  body[data-doing=marking] #mode { display: none }
-  body[data-doing=marking] #stop-marking { display: flex; padding: 0 9px; color: var(--soft) }
-  .tools { gap: 0; flex: 1; justify-content: space-between; max-width: 280px }
-  .tools button { width: 38px }
+  #where span { display: none }
+  #where { flex: 1 1 60px }
+  .side:last-child { flex: none; gap: 2px }
+  #views { flex: 0 1 auto; padding: 0 6px }
+  #out-of-view { padding: 0 4px }
+  .tools { gap: 0; flex: 1; justify-content: space-between; max-width: 330px }
+  .tools button { width: 40px; height: 44px }
   .tools i { margin: 0 2px }
-  #views { flex: 0 1 auto }
-  .flip { flex: 1 } .flip > span { flex: 1; padding-left: 6px }
   #open-notes, #stop-looking { padding: 0 9px }
 
   /* 16px, or an iPhone zooms in on the field */
