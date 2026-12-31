@@ -106,7 +106,7 @@ function light(all, elements, now, kind) {
       [...element.children].forEach((dot, n) => dot.style.setProperty("--lit", Math.min(Math.max(share * 3 - n, 0), 1)));
       return;
     }
-    if (kind !== "words" || Math.abs(line.start - player.at) > 20000) return;
+    if (kind !== "by-word" || Math.abs(line.start - player.at) > 20000) return;
     element.querySelectorAll(".word").forEach((word, n) => {
       const { start, end } = line.words[n];
       const share = Math.min(Math.max((player.at - start) / (end - start), 0), 1);

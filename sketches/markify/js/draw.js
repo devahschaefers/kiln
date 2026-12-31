@@ -45,7 +45,9 @@ function matchChildren(parent, wantedParent) {
   for (const wanted of [...wantedParent.childNodes]) {
     const key = keyOf(wanted);
     if (key && keyOf(current) !== key) {
-      const moved = [...parent.children].find((child) => keyOf(child) === key && !isBefore(child, current));
+      // Only among those not matched yet: a list may have the same thing twice
+      let moved = current;
+      while (moved && keyOf(moved) !== key) moved = moved.nextSibling;
       if (moved) parent.insertBefore(moved, current);
       if (moved) current = moved;
     }
@@ -75,4 +77,3 @@ function match(current, wanted) {
 
 const keyOf = (node) => node?.getAttribute?.("data-key") ?? null;
 const isSameThing = (a, b) => a.nodeName === b.nodeName && keyOf(a) === keyOf(b);
-const isBefore = (a, b) => Boolean(b && a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);

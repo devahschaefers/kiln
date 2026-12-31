@@ -12,11 +12,12 @@
 
 const addresses = new Map();
 
-/** The address of the picture of a cover */
+/** The address of the picture of a cover. The whole picture is in it: a blob: address would be good
+    only in this tab, and tools/sketch shows a page again in another browser. */
 export function pictureOf(cover) {
   if (!addresses.has(cover)) {
     const drawn = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1" width="600" height="600">${shapes[cover.shape](cover)}</svg>`;
-    addresses.set(cover, URL.createObjectURL(new Blob([drawn], { type: "image/svg+xml" })));
+    addresses.set(cover, "data:image/svg+xml," + drawn.replaceAll('"', "'").replace(/[%#<>]/g, encodeURIComponent));
   }
   return addresses.get(cover);
 }
@@ -67,9 +68,9 @@ const shapes = {
 
   waves({ colours: [a, b, c, d], count, height, shift, bands }) {
     const colours = [a, b, c, d, b];
-    const edge = (y) => Array.from({ length: 81 }, (_, i) => i / 80)
-      .map((x) => `${round(x)} ${round(y - Math.sin(x * count * 2 * Math.PI + shift) * height)}`).join("L");
-    return fill(b) + Array.from({ length: bands + 1 }, (_, i) =>
-      `<path d="M${edge(i / bands)}L1 1.2L0 1.2Z" fill="${colours[i % 5]}"/>`).join("");
+    const edge = Array.from({ length: 81 }, (_, i) => i / 80)
+      .map((x) => `${round(x)} ${round(-Math.sin(x * count * 2 * Math.PI + shift) * height)}`).join("L");
+    return fill(b) + `<defs><path id="wave" d="M${edge}L1 1.2L0 1.2Z"/></defs>` + Array.from({ length: bands + 1 }, (_, i) =>
+      `<use href="#wave" y="${round(i / bands)}" fill="${colours[i % 5]}"/>`).join("");
   },
 };

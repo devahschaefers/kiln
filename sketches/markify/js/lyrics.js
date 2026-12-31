@@ -3,8 +3,8 @@
 // (markify-lyrics/src/fixture.rs, derive.rs, assemble.rs).
 //
 // lyricsOf(song) gives { kind, lines }.
-//   kind    words   each word has its time            lines   only the lines have one
-//           plain   nothing has                       none    instrumental: no lines
+//   kind    by-word  each word has its time            by-line  only the lines have one
+//           plain    nothing has                       none     instrumental: no lines
 //   lines   { start, end, text, words: [{ text, start, end }], isRight, isEcho, isRest }
 //           An echo is sung in the background; a rest is a long break, shown as three dots.
 
@@ -25,7 +25,7 @@ function workOut(song) {
   if (which === 8) return { kind: "plain", lines: ALLOTMENT.trim().split("\n").map((text) => ({ text: typeset(text), words: [], isRest: !text })) };
   const isByWord = which <= 5;
   const words = which <= 3 ? NIGHT_BUS : which <= 5 ? TWO_KITCHENS : PAPER_BOATS;
-  return { kind: isByWord ? "words" : "lines", isDuet: words === TWO_KITCHENS, lines: withRests(timed(words, seed, song.ms, isByWord)) };
+  return { kind: isByWord ? "by-word" : "by-line", isDuet: words === TWO_KITCHENS, lines: withRests(timed(words, seed, song.ms, isByWord)) };
 }
 
 /** FNV-1a, as in the app */
