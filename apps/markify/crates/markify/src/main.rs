@@ -24,6 +24,8 @@ mod links;
 mod mirror;
 mod playlist_edits;
 #[cfg(all(test, feature = "screenshots"))]
+mod devices_menu_tests;
+#[cfg(all(test, feature = "screenshots"))]
 mod playlist_tests;
 mod prefetch;
 mod recents;

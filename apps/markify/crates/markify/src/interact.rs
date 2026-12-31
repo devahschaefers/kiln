@@ -144,9 +144,10 @@ pub type MenuAction = Rc<dyn Fn(&mut MarkifyApp, &mut Window, &mut Context<Marki
 pub enum MenuEntry {
     /// Label, key hint, what it does
     Item(String, Option<&'static str>, MenuAction),
-    /// One of a set of choices (a sort order): label, chosen, what it does.
-    /// The chosen one carries a check in a fixed column
-    Choice(String, bool, MenuAction),
+    /// One of a set of choices (a sort order): label, a note after it, chosen,
+    /// what it does. The chosen one carries a check in a fixed column. Too
+    /// long for the menu, the label is cut short, never the note.
+    Choice(String, Option<&'static str>, bool, MenuAction),
     /// A list of its own ("Add to playlist ›"): picking it shows its
     /// entries in the menu's place, under a way back
     Submenu(String, Vec<MenuEntry>),
@@ -211,7 +212,7 @@ impl ContextMenu {
     /// [`ContextMenu::open`] and [`ContextMenu::back`] take those)
     pub fn chosen(&self) -> Option<MenuAction> {
         match self.entries.get(self.selected?)? {
-            MenuEntry::Item(_, _, a) | MenuEntry::Choice(_, _, a) => Some(a.clone()),
+            MenuEntry::Item(_, _, a) | MenuEntry::Choice(_, _, _, a) => Some(a.clone()),
             MenuEntry::Submenu(..) | MenuEntry::Back(_) | MenuEntry::Separator => None,
         }
     }
@@ -820,10 +821,10 @@ impl MarkifyApp {
             .devices
             .iter()
             .map(|d| {
-                let label = if d.ours { format!("{} (this Mac)", d.name) } else { d.name.clone() };
                 let (id, active) = (d.id.clone(), d.active);
                 MenuEntry::Choice(
-                    label,
+                    d.name.clone(),
+                    d.ours.then_some("(this Mac)"),
                     active,
                     Rc::new(move |this, _, _| {
                         if !active {

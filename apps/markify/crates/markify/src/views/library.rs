@@ -212,6 +212,7 @@ impl MarkifyApp {
             .map(|&sort| {
                 MenuEntry::Choice(
                     sort.label(tab).to_string(),
+                    None,
                     sort == current,
                     std::rc::Rc::new(move |this: &mut MarkifyApp, _: &mut Window, cx: &mut Context<MarkifyApp>| {
                         this.lib_view.sorts[tab_index(tab)] = sort;
