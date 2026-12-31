@@ -207,7 +207,7 @@ fn a_frame_full_to_the_last_bit_isnt_damaged() {
     let path = write_mp3(&dir.path().join("full.mp3"), None, 3., 44_100, Ears::Stereo);
     let mut bytes = std::fs::read(&path).unwrap();
     let bits = (FRAME - HEADERS) * 8;
-    for frame in bytes.chunks_exact_mut(FRAME) {
+    for frame in bytes.as_chunks_mut::<FRAME>().0 {
         // The first channel's length is bits 20 to 31 of the side info
         frame[6] = (bits >> 8) as u8;
         frame[7] = bits as u8;
