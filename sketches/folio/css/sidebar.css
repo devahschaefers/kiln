@@ -1,0 +1,38 @@
+/* The panel on the left: js/views/sidebar.js */
+
+#sidebar { flex: none; }
+.sidebar { position: relative; height: 100%; display: flex; flex-direction: column; background: var(--sidebar-bg); border-right: 1px solid var(--hairline); animation: slide-from-left var(--normal) var(--ease-out); }
+@keyframes slide-from-left { from { margin-left: -232px; } }
+.panel-edge { position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; cursor: col-resize; z-index: 2; }
+.panel-tabs { flex: none; height: var(--panel-head-height); display: flex; align-items: center; justify-content: center; gap: 4px; border-bottom: 1px solid var(--hairline); }
+.panel-tab { width: 34px; height: 26px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-muted); --icon: 15px; }
+.panel-tab:hover { background: var(--hover-bg); }
+.panel-tab.on { background: hsl(from var(--accent) h s l / .13); color: var(--accent); }
+.panel { position: relative; flex: 1; min-height: 0; overflow: hidden auto; scrollbar-width: none; padding: 6px 0; }
+.panel-empty { margin: 34px 0 0; text-align: center; font-size: 12.5px; color: var(--ink-subtle); }
+
+.thumbnails { padding: 12px 0; }
+.page-thumbnail { position: relative; margin: 0 auto 34px; text-align: center; }
+.page-thumbnail > .thumbnail { border-radius: 0; }
+.page-thumbnail.current::before { content: ""; position: absolute; inset: -4px; border: 2px solid var(--accent); border-radius: 5px; }
+.page-thumbnail > span { position: absolute; left: 50%; top: calc(100% + 7px); transform: translateX(-50%); height: 17px; padding: 0 6px; border-radius: 5px; font: 11px/17px var(--font); color: var(--ink-subtle); }
+.page-thumbnail.current > span { background: var(--accent-fill); color: #fff; font-weight: 500; }
+
+.outline-row { height: 28px; margin: 0 6px; padding-right: 8px; border-radius: 6px; display: flex; align-items: center; gap: 3px; font-size: 12.5px; color: var(--ink); }
+.outline-row.top { font-weight: 500; }
+.outline-row:hover { background: var(--hover-bg); }
+.outline-row.current { background: var(--selected-bg); color: var(--accent); }
+.chevron { flex: none; width: 16px; height: 16px; display: grid; place-items: center; color: var(--ink-subtle); --icon: 12px; }
+.outline-title { flex: 1; }
+.outline-page { font-size: 11px; font-weight: 400; color: var(--ink-subtle); }
+
+.bookmark-row { height: 42px; margin: 0 6px; padding: 0 10px; border-radius: 6px; display: flex; align-items: center; gap: 8px; }
+.bookmark-row:hover { background: var(--hover-bg); }
+.bookmark-row.current { background: var(--selected-bg); }
+.bookmark-row > .icon { color: var(--accent); --icon: 13px; }
+.bookmark-words { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 19px; }
+.bookmark-words > :first-child { font-size: 12.5px; }
+.bookmark-words > :last-child { font-size: 11px; color: var(--ink-subtle); }
+.bookmark-remove { width: 20px; height: 20px; border-radius: 5px; display: grid; opacity: 0; place-items: center; --icon: 12px; color: var(--ink-muted); }
+.bookmark-remove:hover { background: var(--pressed-bg); }
+.bookmark-row:hover .bookmark-remove { opacity: 1; }

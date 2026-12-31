@@ -1,0 +1,91 @@
+/* The window: its ground, its columns, the toolbar and the tabs (app.rs, tabs.rs) */
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+
+body {
+  overflow: hidden;
+  background: var(--desk);
+  color: var(--ink);
+  font: 13px/1.618 var(--font);   /* 1.618 is GPUI's line height where Folio sets none */
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none; -webkit-user-select: none;
+  cursor: default;
+}
+
+button, input, textarea { font: inherit; color: inherit; background: none; border: 0; margin: 0; padding: 0; outline: none; letter-spacing: inherit; }
+button { cursor: default; text-align: inherit; }
+button:focus-visible { box-shadow: inset 0 0 0 2px hsl(from var(--accent) h s l / .85); }
+input, textarea { user-select: text; -webkit-user-select: text; caret-color: var(--accent); }
+input::placeholder, textarea::placeholder { color: var(--ink-subtle); opacity: 1; }
+input::selection, textarea::selection { background: hsl(from var(--accent) h s l / .22); }
+.truncated { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+#window { position: absolute; inset: 0; display: flex; flex-direction: column; }
+#columns { flex: 1; min-height: 0; display: flex; position: relative; }
+#page { flex: 1; min-width: 0; position: relative; }
+
+/* The toolbar */
+#toolbar { flex: none; height: var(--toolbar-height); position: relative; background: var(--toolbar-bg); border-bottom: 1px solid var(--hairline); }
+#toolbar:has(.bare) { background: var(--desk); border-color: transparent; }
+#toolbar:has(.over-tabs) { border-color: transparent; }
+.toolbar { height: 100%; display: flex; align-items: center; padding: 0 10px 0 12px; }
+[data-system="mac"] .toolbar { padding-left: 78px; }
+.toolbar-left { display: flex; align-items: center; gap: 6px; }
+.window-title {
+  flex: 1; min-width: 0; padding: 0 8px;
+  display: flex; align-items: center; justify-content: center;
+  font: 500 13px/1.618 var(--font);
+}
+.window-title[hidden] { visibility: hidden; }
+.window-title > i { flex: 0 1000 auto; min-width: 0; }
+.window-title > .truncated { flex: 0 1 auto; max-width: 420px; }
+.window-title .edited { flex: none; margin-left: 6px; font-weight: 400; color: var(--ink-subtle); }
+.toolbar-right { flex: none; display: flex; align-items: center; gap: 4px; }
+.toolbar-zoom { display: flex; align-items: center; gap: 4px; }
+.toolbar-line { width: 1px; height: 18px; background: var(--hairline); margin: 0 6px; }
+.page-count { display: flex; align-items: center; gap: 2px; margin-right: 4px; color: var(--ink-subtle); font-size: 13px; }
+.page-field {
+  min-width: 44px; height: 24px; padding: 0 8px; border-radius: 6px;
+  border: 1px solid var(--hairline); background: var(--page-field-bg); color: var(--ink);
+  font-size: 13px; line-height: 22px; text-align: center;
+}
+button.page-field:hover { border-color: hsl(from var(--accent) h s l / .5); }
+input.page-field { width: 64px; padding: 0 6px; border-color: var(--accent); background: var(--field-bg); text-align: left; }
+.zoom-label { width: 48px; height: 28px; border-radius: 7px; text-align: center; font-size: 12px; color: var(--ink-muted); }
+.zoom-label:hover { background: var(--hover-bg); }
+
+.traffic-lights { position: absolute; left: 16px; top: 16px; display: flex; gap: 8px; }
+.traffic-lights i { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgb(0 0 0 / .15); }
+.traffic-lights i:nth-child(1) { background: #ff5f57; }
+.traffic-lights i:nth-child(2) { background: #febc2e; }
+.traffic-lights i:nth-child(3) { background: #28c840; }
+
+/* The tabs, once there are two documents */
+#tabs { flex: none; }
+.tab-strip { height: var(--tab-strip-height); display: flex; padding: 0 6px; background: var(--toolbar-bg); border-bottom: 1px solid var(--hairline); position: relative; }
+.tab { flex: 1 1 0; min-width: 112px; max-width: 220px; padding: 4px 2px; position: relative; }
+.tab-body {
+  height: 100%; display: flex; align-items: center; gap: 6px; padding: 0 5px 0 10px;
+  border-radius: 7px; font-size: 12px; color: var(--ink-muted);
+}
+.tab:not(.front):hover .tab-body { background: var(--hover-bg); }
+.tab.front .tab-body { background: var(--tab-bg); color: var(--ink); font-weight: 500; }
+.tab:not(.front) + .tab:not(.front)::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 1px; background: var(--hairline); }
+.tab-name { flex: 1; }
+.tab .tab-close { width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; opacity: 0; color: var(--ink-muted); --icon: 11px; }
+.tab.front .tab-close, .tab:hover .tab-close { opacity: 1; }
+.tab-close:hover { background: var(--pressed-bg); color: var(--ink); }
+.tab .edited-dot { position: absolute; right: 13px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--ink-muted); }
+.tab:has(.edited-dot) .tab-close { opacity: 0; }
+.tab:hover .edited-dot { display: none; }
+.tab:has(.edited-dot):hover .tab-close { opacity: 1; }
+.tab .lock { --icon: 11px; color: var(--ink-subtle); }
+.tab.dragged { z-index: 1; opacity: .9; }
+.all-tabs { margin: 5px 0 0 auto; }
+
+/* The big one that says a file can be dropped, on the start screen and over a document */
+.drop-over { position: absolute; inset: 10px; border: 2px dashed var(--accent); border-radius: 16px; background: hsl(from var(--accent) h s l / .07); display: grid; place-items: center; z-index: 5; }
+.drop-over span { height: 42px; padding: 0 20px; border-radius: 21px; background: var(--accent-fill); color: #fff; font: 500 14px/42px var(--font); }

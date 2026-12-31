@@ -1,0 +1,76 @@
+/* Markup: js/views/markup.js, marks-on-pages.js and signature.js (markup.rs, marking.rs, sign.rs) */
+
+.markup-over { position: absolute; top: 10px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+.markup-over > * { pointer-events: auto; }
+.markup-strip { height: 36px; padding: 0 4px; display: flex; align-items: center; gap: 2px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--toolbar-bg); box-shadow: var(--popover-shadow); }
+.strip-button { width: 32px; }
+.strip-button.with-more { width: 44px; display: flex; align-items: center; justify-content: center; gap: 2px; }
+.strip-button .icon + .icon { --icon: 10px; color: var(--ink-muted); }
+.strip-button:disabled { opacity: .5; }
+.markup-over .markup-hint { pointer-events: none; font-weight: 400; padding: 0 10px; }
+
+/* A card of choices: the strip's menus, a mark's style, the bar under selected words */
+.markup-card { width: max-content; padding: 4px; display: flex; align-items: center; gap: 2px; border: 1px solid var(--hairline); border-radius: 9px; background: var(--toolbar-bg); box-shadow: var(--popover-shadow); }
+.style-card { height: 34px; padding: 0 4px; }
+.card-line { flex: none; width: 1px; height: 18px; margin: 0 4px; background: var(--hairline); }
+.choice, .width-choice { flex: none; width: 30px; height: 26px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-muted); --icon: 15px; }
+.choice.trash { width: 28px; }
+.choice:hover, .width-choice:hover, .swatch:hover, .size-choice:hover { background: var(--hover-bg); }
+.choice.on, .width-choice.on, .size-choice.on { background: var(--tool-on-bg); color: var(--accent); }
+.choice:disabled { opacity: .5; pointer-events: none; }
+.width-choice i { width: 16px; border-radius: 2px; background: currentColor; }
+.size-choice { flex: none; min-width: 26px; height: 26px; padding: 0 5px; border-radius: 6px; font: 12px/26px var(--font); text-align: center; color: var(--ink-muted); }
+.swatch { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; }
+.swatch i { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--hairline); background-clip: border-box; }
+.swatch.on i { border: 2px solid var(--toolbar-bg); box-shadow: 0 0 0 1.5px var(--accent); background-clip: padding-box; }
+
+/* On the pages */
+.marks { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+.marks g:not(.on-words) { pointer-events: visiblePainted; }
+.floating { position: absolute; z-index: 1; }
+.selected-mark, .hovered { position: absolute; border-radius: 2px; pointer-events: none; border: 1.5px solid var(--accent); }
+.hovered { border: 1px solid hsl(from var(--accent) h s l / .4); }
+.mark-handle { position: absolute; right: -6.5px; bottom: -6.5px; width: 10px; height: 10px; border: 1.5px solid var(--accent); border-radius: 2px; background: #fff; }
+.mark-handle.end { right: auto; bottom: auto; border-radius: 50%; pointer-events: none; }
+.text-editor { box-sizing: border-box; margin: 0; border: 0; outline: 1px dashed hsl(from var(--accent) h s l / .7); outline-offset: -1px; background: none; resize: none; overflow: hidden; font-family: var(--font); white-space: pre; }
+.note-popup { width: 240px; padding: 8px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--toolbar-bg); box-shadow: var(--popover-shadow); }
+.note-popup textarea { display: block; width: 100%; padding: 0; border: 0; outline: none; background: none; resize: none; font: 13px/18px var(--font); color: var(--ink); field-sizing: content; min-height: 54px; max-height: 216px; }
+
+/* The pointer over the pages */
+.tool-text :is(.page, .sheet) { cursor: text; }
+:is(.tool-pen, .tool-rect, .tool-oval, .tool-line, .tool-arrow, .tool-note, .tool-signature) :is(.page, .sheet, .sheet a) { cursor: crosshair; }
+.over-mark :is(.page, .sheet, .marks g) { cursor: grab; }
+.holding-whole, .holding-whole * { cursor: grabbing !important; }
+.holding-handle, .holding-handle * { cursor: nwse-resize !important; }
+
+/* Signatures: always on white paper, as they will be on a page */
+.signature-menu { width: 260px; padding: 5px; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--toolbar-bg); box-shadow: var(--popover-shadow); }
+.signature-menu .menu-divider { width: 100%; margin: 4px 0; }
+.signature-menu .menu-item { gap: 9px; padding: 6px 10px; border-radius: 6px; }
+.saved-signature { position: relative; height: 58px; padding: 4px; border-radius: 7px; cursor: pointer; }
+.saved-signature:hover { background: var(--hover-bg); }
+.signature-paper { background: #fff; border-radius: 5px; }
+.saved-signature .signature-paper { height: 100%; padding: 5px; }
+.signature-paper svg { display: block; }
+.saved-signature button { position: absolute; top: 8px; right: 8px; width: 20px; height: 20px; display: grid; place-items: center; border: 1px solid var(--hairline); border-radius: 50%; background: var(--toolbar-bg); color: var(--ink-muted); --icon: 10px; visibility: hidden; }
+.saved-signature:hover button { visibility: visible; }
+
+.new-signature { top: 72px; width: 480px; padding: 19px; display: flex; flex-direction: column; gap: 14px; }
+.signature-head { display: flex; align-items: center; justify-content: space-between; }
+.signature-head b { font: 600 15px/1.618 var(--font); }
+.signature-tabs { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--hover-bg); }
+.signature-tabs button { height: 28px; padding: 0 10px; display: flex; align-items: center; gap: 6px; border-radius: 7px; color: var(--ink-muted); --icon: 14px; }
+.signature-tabs button.on { background: var(--toolbar-bg); color: var(--ink); box-shadow: var(--thumb-shadow); }
+.signature-tabs button.on .icon { color: var(--accent); }
+.pad { position: relative; width: 440px; height: 150px; border: 1px solid var(--hairline); border-radius: 8px; overflow: hidden; }
+.signature-line { position: absolute; left: 28px; right: 28px; bottom: 34px; height: 1px; background: #ccc; }
+.pad > svg { position: absolute; inset: 0; cursor: crosshair; }
+.pad:is(.typed, .picture) > svg { cursor: default; inset: 18px; width: 402px; height: 112px; }
+.pad-hint { position: absolute; inset: 0; display: grid; place-items: center; color: #8c8c8c; pointer-events: none; }
+.pad button { position: absolute; top: 8px; right: 10px; font-size: 12px; color: #666; }
+.pad button:hover { color: #262626; }
+.typed-signature { display: flex; flex-direction: column; gap: 10px; }
+.typed-signature .text-field { flex: none; padding: 0 8px; border-radius: 7px; }
+.signature-foot { display: flex; align-items: center; gap: 8px; }
+.signature-foot > span:first-child { font-size: 12px; color: var(--ink-muted); }
+.signature-foot .swatch { width: 24px; height: 24px; margin-right: -4px; }

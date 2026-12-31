@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1000">
+  <title>Folio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/fonts.css">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/window.css">
+  <link rel="stylesheet" href="css/widgets.css">
+  <link rel="stylesheet" href="css/start.css">
+  <link rel="stylesheet" href="css/reading.css">
+  <link rel="stylesheet" href="css/documents.css">
+  <link rel="stylesheet" href="css/sidebar.css">
+  <link rel="stylesheet" href="css/ask.css">
+  <link rel="stylesheet" href="css/markup.css">
+  <link rel="stylesheet" href="css/sheets.css">
+</head>
+<body>
+  <!-- The window from top to bottom, then what lies over it, as in render() of apps/folio's app.rs.
+       Each is drawn by the file of its name in js/views/. -->
+  <div id="window">
+    <header id="toolbar" data-name="Toolbar"></header>
+    <nav id="tabs"></nav>
+    <div id="columns">
+      <aside id="sidebar"></aside>
+      <main id="page"></main>
+      <aside id="ask"></aside>
+    </div>
+  </div>
+  <div id="menu"></div>
+  <div id="sheet"></div>
+  <div id="presentation"></div>
+  <!-- Night mode's paper (night() in folio-engine's look.rs): a colour's lightness is turned over, from
+       ink rgb(230 222 208) to paper rgb(35 32 28), and three quarters of its hue is kept -->
+  <style>[data-night] :is(.page-paper, .thumbnail:not(.recent *), .text-editor) { filter: url(#night-paper); }</style>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="night-paper" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+    <feColorMatrix in="SourceGraphic" values=".211 .715 .074 0 0  .211 .715 .074 0 0  .211 .715 .074 0 0  0 0 0 1 0"/>
+    <feComponentTransfer result="turned-over">
+      <feFuncR type="table" tableValues=".902 .890 .868 .840 .806 .768 .726 .681 .632 .579 .524 .466 .405 .342 .276 .208 .137"/>
+      <feFuncG type="table" tableValues=".871 .859 .838 .810 .777 .740 .699 .655 .607 .556 .502 .446 .387 .325 .261 .194 .125"/>
+      <feFuncB type="table" tableValues=".816 .805 .784 .758 .727 .692 .654 .611 .566 .518 .467 .413 .357 .299 .238 .175 .110"/>
+    </feComponentTransfer>
+    <feColorMatrix in="SourceGraphic" result="hue" values=".592 -.536 -.056 0 .5  -.158 .214 -.056 0 .5  -.158 -.536 .694 0 .5  0 0 0 1 0"/>
+    <feComposite in="turned-over" in2="hue" operator="arithmetic" k2="1" k3="1" k4="-.497"/>
+  </filter></svg>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,137 @@
+/* Folio's design tokens, with the names and values of apps/folio/crates/folio/src/theme.rs (its
+   `toolbar_bg()` is `--toolbar-bg` here) and of the theme it gives to crates/kiln-ui.
+   js/main.js puts data-appearance="light" or "dark" on <html>. */
+
+:root {
+  /* Sizes and type (theme.rs and kiln-ui's scale) */
+  --font: Inter, "Helvetica Neue", Arial, sans-serif;
+  --mono: Menlo, "DejaVu Sans Mono", ui-monospace, monospace;
+  --caption: 11px/14px var(--font);
+  --small: 12px/16px var(--font);
+  --body: 13px/18px var(--font);
+  --title: 17px/22px var(--font);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 12px;
+  --fast: 120ms;
+  --normal: 200ms;
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+
+  --toolbar-height: 44px;
+  --tab-strip-height: 34px;
+  --panel-head-height: 40px;    /* the sidebar's row of tabs */
+  --ask-head-height: 44px;
+
+  --yellow: #ffcc00; --green: #34c759; --blue: #3d8bf2; --pink: #ff5fa2; --red: #e5352b;   /* MARK_COLORS */
+}
+
+:root, [data-appearance="light"] {
+  color-scheme: light;
+
+  /* Grounds */
+  --desk: hsl(36 7% 90%);
+  --toolbar-bg: hsl(36 10% 96.5%);
+  --sidebar-bg: hsl(36 9% 94.5%);
+  --tab-bg: hsl(36 7% 88.5%);
+  --field-bg: hsl(0 0% 100%);
+  --page-field-bg: hsl(0 0% 100% / .7);
+  --question-bg: hsl(36 10% 90%);
+  --overlay: hsl(36 10% 99%);
+  --hairline: hsl(36 6% 84%);
+  --border-strong: hsl(36 6% 76%);
+  --control-off: hsl(36 6% 80%);
+  --toggle-off: hsl(36 6% 80%);
+  --secondary-bg: #fff;
+  --secondary-hover: hsl(36 8% 96%);
+  --secondary-border: hsl(36 6% 78%);
+
+  /* Text */
+  --ink: hsl(30 6% 13%);
+  --ink-muted: hsl(32 4% 32%);
+  --ink-subtle: hsl(32 4% 40%);
+  --fg-disabled: hsl(32 4% 70%);
+  --error-ink: hsl(4 62% 46%);
+  --problem-ink: hsl(12 75% 42%);
+
+  /* The one accent, and what is hovered, pressed or chosen */
+  --accent: hsl(218 52% 42%);
+  --accent-hover: hsl(218 52% 36%);
+  --accent-fill: hsl(218 52% 42%);
+  --on-accent: #fff;
+  --link-hover: hsl(218 60% 34%);
+  --selected-bg: hsl(218 52% 42% / .12);
+  --tool-on-bg: hsl(218 52% 42% / .12);
+  --hover-bg: hsl(30 6% 13% / .05);
+  --pressed-bg: hsl(30 6% 13% / .1);
+  --code-bg: hsl(30 6% 13% / .06);
+
+  /* On the pages */
+  --paper: #fff;
+  --selection: hsl(218 52% 42% / .28);
+  --match: hsl(46 95% 55% / .42);
+  --current-match: hsl(28 95% 55% / .55);
+  --pill-bg: hsl(30 6% 13% / .84);
+  --pill-fg: hsl(36 20% 97%);
+
+  --page-shadow: 0 .5px 1px hsl(30 25% 8% / .16), 0 2px 6px hsl(30 25% 8% / .1), 0 10px 28px -2px hsl(30 25% 8% / .06);
+  --popover-shadow: 0 1px 2px hsl(30 25% 8% / .1), 0 6px 18px -2px hsl(30 25% 8% / .12);
+  --thumb-shadow: 0 .5px 1px hsl(30 25% 8% / .18), 0 2px 6px hsl(30 25% 8% / .1);
+  --modal-shadow: 0 14px 40px hsl(30 20% 5% / .16);
+  --button-shadow: 0 .5px 1px hsl(30 25% 8% / .1);
+  --scrim: hsl(30 10% 5% / .25);
+}
+
+[data-appearance="dark"] {
+  color-scheme: dark;
+
+  --desk: hsl(30 4% 11%);
+  --toolbar-bg: hsl(30 4% 15.5%);
+  --sidebar-bg: hsl(30 4% 13.5%);
+  --tab-bg: hsl(30 4% 24%);
+  --field-bg: hsl(30 4% 20%);
+  --page-field-bg: hsl(30 4% 20%);
+  --question-bg: hsl(30 4% 19.5%);
+  --overlay: hsl(30 4% 19%);
+  --hairline: hsl(30 4% 23%);
+  --border-strong: hsl(30 4% 32%);
+  --control-off: hsl(30 4% 30%);
+  --toggle-off: hsl(30 4% 34%);
+  --secondary-bg: hsl(30 4% 26%);
+  --secondary-hover: hsl(30 4% 30%);
+  --secondary-border: hsl(30 4% 34%);
+
+  --ink: hsl(36 12% 90%);
+  --ink-muted: hsl(34 6% 72%);
+  --ink-subtle: hsl(32 4% 61%);
+  --fg-disabled: hsl(32 4% 36%);
+  --error-ink: hsl(4 70% 64%);
+  --problem-ink: hsl(12 75% 65%);
+
+  --accent: hsl(214 72% 68%);
+  --accent-hover: hsl(214 72% 74%);
+  --accent-fill: hsl(214 80% 44%);
+  --on-accent: hsl(220 30% 10%);
+  --link-hover: hsl(214 80% 76%);
+  --selected-bg: hsl(214 72% 68% / .2);
+  --tool-on-bg: hsl(214 72% 68% / .12);
+  --hover-bg: hsl(36 12% 90% / .08);
+  --pressed-bg: hsl(36 12% 90% / .16);
+  --code-bg: hsl(36 12% 90% / .1);
+
+  --selection: hsl(214 72% 68% / .28);
+  --pill-bg: hsl(30 4% 26% / .94);
+
+  --page-shadow: 0 .5px 1px hsl(30 25% 8% / .55), 0 2px 6px hsl(30 25% 8% / .35), 0 10px 28px -2px hsl(30 25% 8% / .25);
+  --popover-shadow: 0 1px 2px hsl(30 25% 8% / .45), 0 6px 18px -2px hsl(30 25% 8% / .35);
+  --thumb-shadow: 0 .5px 1px hsl(30 25% 8% / .6), 0 2px 6px hsl(30 25% 8% / .35);
+  --modal-shadow: 0 14px 40px hsl(30 20% 5% / .5);
+  --button-shadow: 0 .5px 1px hsl(30 25% 8% / .4);
+  --scrim: hsl(30 10% 5% / .5);
+}
+
+/* Night mode: the dark window, with the pages dimmed too */
+[data-night] {
+  --paper: rgb(35 32 28);
+  --selection: hsl(214 72% 68% / .42);
+  --match: hsl(46 95% 55% / .34);
+}
