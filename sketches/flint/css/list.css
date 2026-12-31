@@ -21,9 +21,13 @@
 .bundle .count { font-size: 13px; color: var(--meta); }
 .bundle .count.new { color: var(--accent); }
 .bundle .row-action { display: none; font-size: 13px; color: var(--strong); }
-.bundle .senders { display: flex; flex-direction: row-reverse; }   /* the first sender lies on top */
-.bundle .senders .avatar { border: 1.5px solid var(--ring); }
-.bundle .senders .avatar:not(:last-child) { margin-left: -6px; }
+.bundle .senders { display: flex; isolation: isolate; }
+.bundle .senders .avatar { position: relative; border: 1.5px solid var(--ring); }
+.bundle .senders .avatar + .avatar { margin-left: -6px; }
+/* Each lies on the one after it */
+.bundle .senders .avatar:nth-child(1) { z-index: 3; }
+.bundle .senders .avatar:nth-child(2) { z-index: 2; }
+.bundle .senders .avatar:nth-child(3) { z-index: 1; }
 .bundle .arrow { flex: none; width: 14px; text-align: right; color: var(--label); }
 
 /* ---------- date sections ---------- */
@@ -59,7 +63,7 @@
 .gutter { flex: none; display: flex; align-items: center; justify-content: center; width: var(--row-gutter); height: var(--row-gutter); }
 .unread-dot { width: var(--unread-dot); height: var(--unread-dot); border-radius: 50%; background: var(--accent); }
 .done-check { display: none; align-items: center; justify-content: center; width: 100%; height: 100%; }
-.done-check span { position: relative; display: flex; align-items: center; justify-content: center; width: var(--done-check); height: var(--done-check); border: 1.5px solid var(--hint); border-radius: 50%; color: var(--meta); font-size: calc(var(--done-check) - 8px); }
+.done-check > span { position: relative; display: flex; align-items: center; justify-content: center; width: var(--done-check); height: var(--done-check); border: 1.5px solid var(--hint); border-radius: 50%; color: var(--meta); font-size: calc(var(--done-check) - 8px); }
 
 /* Only with a pointer that hovers: on a phone, a row that changed under the
    finger would take two taps to open */
@@ -73,7 +77,7 @@
   .email-row:hover .marks { display: none; }
   .email-row:hover .done-check, .section-head:hover .done-check { display: flex; }
   .email-row:hover .done-check ~ .unread-dot { display: none; }
-  .done-check:hover span { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .done-check:hover > span { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
   /* "Mark all done" shows what it would take */
   .section:has(.section-head .done-check:hover) {
@@ -81,6 +85,6 @@
     .label.all-done, .section-string { display: block; }
     .email-row .done-check { display: flex; }
     .email-row .done-check ~ .unread-dot { display: none; }
-    .email-row .done-check span { background: var(--accent-dim); border-color: var(--accent-dim); color: var(--accent-light); }
+    .email-row .done-check > span { background: var(--accent-dim); border-color: var(--accent-dim); color: var(--accent-light); }
   }
 }

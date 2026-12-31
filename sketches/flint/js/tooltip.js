@@ -12,7 +12,7 @@ function hide() {
 }
 
 export function followPointer() {
-  document.addEventListener("mousemove", (event) => {
+  document.addEventListener("mouseover", (event) => {
     const element = event.target.closest?.("[data-tip]");
     if (element === named) return;
     hide();

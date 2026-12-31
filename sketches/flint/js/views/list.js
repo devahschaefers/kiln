@@ -120,8 +120,8 @@ function bundleRow(bundle) {
       <span class="spacer"></span>
       <button class="row-action" data-do="bundle-done ${bundle}" data-name="Mark all done button of ${title}">Mark all done</button>
       <span class="senders">
+        ${senders.slice(0, 3).map((person) => avatar(person, 20))}
         ${senders.length > 3 && disc(`+${senders.length - 3}`, 20, "var(--stack)")}
-        ${senders.slice(0, 3).reverse().map((person) => avatar(person, 20))}
       </span>
       <span class="arrow">→</span>
     </div>`;
