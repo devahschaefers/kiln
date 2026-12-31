@@ -523,12 +523,7 @@ impl Supervisor {
 /// itself has a `=`: what looks like the id may then be part of the name.
 pub fn parse_device_id(line: &str, speaker_name: &SpeakerName) -> Option<String> {
     // Trailing whitespace (a line end, a space or tab) is not the id's
-    let line = line.trim_end();
-    let (stamp, rest) = line.split_once(": ")?;
-    if !is_timestamp(stamp) {
-        return None;
-    }
-    let rest = rest.strip_prefix("ready, device_name=")?;
+    let rest = after_ready_prefix(line.trim_end())?;
     let is_id = |id: &str| {
         id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && id.chars().any(|c| c.is_ascii_alphanumeric())
     };
@@ -538,6 +533,40 @@ pub fn parse_device_id(line: &str, speaker_name: &SpeakerName) -> Option<String>
         (!name.is_empty() && !name.contains('=') && !speaker_name.as_str().contains('=')).then_some(id)
     };
     after_own_name.filter(|id| is_id(id)).or_else(|| after_plain_name().filter(|id| is_id(id))).map(str::to_string)
+}
+
+/// What a ready line has from the speaker's name on
+fn after_ready_prefix(line: &str) -> Option<&str> {
+    let (stamp, rest) = line.split_once(": ")?;
+    rest.strip_prefix("ready, device_name=").filter(|_| is_timestamp(stamp))
+}
+
+/// What follows `phrase` in `line`, where `phrase` is Soloist's own words.
+/// The owner picks the speaker's name, so a name can say anything ("Den in
+/// use", "My api key"): a phrase inside `speaker_name` doesn't count, nor
+/// does any in the ready line, which has the name however Soloist writes it.
+fn after_own_words<'a>(line: &'a str, phrase: &str, speaker_name: &str) -> Option<&'a str> {
+    if after_ready_prefix(line).is_some() {
+        return None;
+    }
+    let in_the_name = |start: usize, end: usize| {
+        let earliest = end.saturating_sub(speaker_name.len());
+        (earliest..=start).any(|at| line.as_bytes()[at..].starts_with(speaker_name.as_bytes()))
+    };
+    line.match_indices(phrase).map(|(start, _)| (start, start + phrase.len())).find(|&(start, end)| !in_the_name(start, end)).map(|(_, end)| &line[end..])
+}
+
+/// Soloist, ending with exit code 1, blames the API key in `line`. A failed
+/// login blames it whatever the cause (the network down): that's not a
+/// rejected key.
+fn rejects_key(line: &str, speaker_name: &str) -> bool {
+    !login_failed(line) && after_own_words(&line.to_ascii_lowercase(), "api key", &speaker_name.to_ascii_lowercase()).is_some()
+}
+
+/// Soloist, ending with exit code 1, says in `line` that something it needs
+/// is taken (its data folder, a port)
+fn finds_something_taken(line: &str, speaker_name: &str) -> bool {
+    ["already", "in use"].iter().any(|phrase| after_own_words(line, phrase, speaker_name).is_some())
 }
 
 /// Soloist's line when its sign-in failed (the owner's Mac, 2026-12-15,
@@ -700,16 +729,13 @@ fn supervise(inner: Arc<Inner>) {
             Ended::Restart => {}
             Ended::Exited(code, tail) => {
                 let last = tail.last().cloned().unwrap_or_default();
+                let speaker_name = inner.lock().speaker_name.clone();
                 let stuck = match code {
                     Some(EXIT_EXPIRED) => Some(Health::Expired),
-                    // A failed login blames the key whatever the cause (the
-                    // network down): that's not a rejected key
-                    Some(1) if tail.iter().any(|l| !login_failed(l) && l.to_ascii_lowercase().contains("api key")) => {
+                    Some(1) if tail.iter().any(|l| rejects_key(l, speaker_name.as_str())) => {
                         Some(Health::NeedsKey(format!("Soloist didn't accept the API key ({last})")))
                     }
-                    Some(1) if tail.iter().any(|l| l.contains("already") || l.contains("in use")) => {
-                        Some(Health::Failed(last.clone()))
-                    }
+                    Some(1) if tail.iter().any(|l| finds_something_taken(l, speaker_name.as_str())) => Some(Health::Failed(last.clone())),
                     _ => None,
                 };
                 if let Some(h) = stuck {
@@ -865,9 +891,7 @@ fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path
         std::thread::spawn(move || {
             for line in BufReader::new(stream).lines().map_while(|l| l.ok()) {
                 log::debug!("[soloist] {line}");
-                if let Some(days) = line
-                    .split("expires in ")
-                    .nth(1)
+                if let Some(days) = after_own_words(&line, "expires in ", speaker_name.as_str())
                     .and_then(|r| r.split_whitespace().next())
                     .and_then(|n| n.parse().ok())
                 {
@@ -1484,6 +1508,58 @@ while true; do sleep 0.1; done"#;
         assert!(matches!(h, Health::Running { .. }), "{h:?} {:?}", sup.recent_log());
         sup.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whatever the owner calls the speaker, only Soloist's own words count
+    #[test]
+    fn a_name_is_never_read_as_one_of_soloists_messages() {
+        let ready = |name: &str| format!("2026-12-06 00:28:24.524: ready, device_name={name} device_id=d3adb33f");
+        for name in ["Den in use", "Den already", "My api key", "expires in 1 days", "in use", "API key", "a", "Sam’s api key already in use"] {
+            for line in [ready(name), ready("Sam's api key already in use, expires in 1 days"), format!("Warning: {name} left the network"), format!("{name}{name}")] {
+                assert!(!rejects_key(&line, name), "{name}: {line}");
+                assert!(!finds_something_taken(&line, name), "{name}: {line}");
+                assert_eq!(after_own_words(&line, "expires in ", name), None, "{name}: {line}");
+            }
+        }
+        // Soloist's own words still do, also next to the name or a bit of it
+        for name in ["Den in use", "a", "in", "My api key", "ready", "Markify"] {
+            assert!(rejects_key("Error: API key setup is incomplete.", name), "{name}");
+            assert!(rejects_key(&format!("{name}: API key setup is incomplete."), name), "{name}");
+            assert!(finds_something_taken("Error: address already in use", name), "{name}");
+            assert!(finds_something_taken(&format!("Error: {name} is already in use"), name), "{name}");
+            assert_eq!(after_own_words("client expires in 42 days", "expires in ", name), Some("42 days"), "{name}");
+        }
+        assert!(!rejects_key("2026-12-15 11:17:04.287: login failed: make sure the API key is valid", "Den"));
+    }
+
+    /// The same through the supervisor: a Soloist whose name says it's in
+    /// use, or blames the key, and that ends soon after starting is started
+    /// again; its expiry is the one it says, not the name's
+    #[test]
+    fn a_soloist_that_ends_early_is_started_again_whatever_its_name() {
+        let names = ["Den in use", "My api key expires in 1 days"];
+        let runs: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let dir = tempdir(&format!("name-says{i}"));
+                let ends_once = format!(
+                    "echo \"2026-12-06 00:28:24.524: ready, device_name={name} device_id=d3adb33f\" >&2\nif [ ! -f \"{m}\" ]; then touch \"{m}\"; exit 1; fi\n{RUNS}",
+                    m = dir.join("ended").display()
+                );
+                let mut c = config(fake(&dir, &ends_once), &dir, "k");
+                c.speaker_name = SpeakerName::new(name).unwrap();
+                (dir, Supervisor::start(c))
+            })
+            .collect();
+        for (dir, sup) in runs {
+            let h = sup.wait_ready(Duration::from_secs(15));
+            assert!(matches!(h, Health::Running { .. }), "{h:?} {:?}", sup.recent_log());
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(sup.expires_in_days(), Some(42), "{:?}", sup.recent_log());
+            sup.shutdown();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// Nothing to restart while it isn't running
