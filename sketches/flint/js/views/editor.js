@@ -178,9 +178,10 @@ function placeInsertMenu() {
   insertMenuAt = null;
   if (line?.text !== "/" || line.block.textContent !== "/") return;
   const caret = getSelection().getRangeAt(0).getBoundingClientRect();
-  const [width, height] = [200, 203];
-  const below = caret.bottom + 4 + height < innerHeight - 4;
-  insertMenuAt = { x: Math.round(Math.min(caret.left, innerWidth - width - 4)), y: Math.round(below ? caret.bottom + 4 : Math.max(caret.top - 4 - height, 4)) };
+  const lineBottom = line.block.getBoundingClientRect().bottom;
+  const [width, height] = [200, 214];
+  const below = lineBottom + 4 + height < innerHeight - 4;
+  insertMenuAt = { x: Math.round(Math.min(caret.left, innerWidth - width - 4)), y: Math.round(below ? lineBottom + 4 : Math.max(caret.top - 4 - height, 4)) };
 }
 
 export const isInsertMenuOpen = () => insertMenuAt !== null;

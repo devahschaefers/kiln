@@ -13,10 +13,11 @@ const TYPES = [
 
 const extensionOf = (name) => name.match(/\.(\w+)$/)?.[1].toLowerCase() ?? "file";
 
+/** Decimal units, as Finder shows sizes */
 export function sizeText(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`;
-  const megabytes = bytes / 1024 ** 2;
+  if (bytes < 1000) return `${bytes} bytes`;
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} KB`;
+  const megabytes = bytes / 1_000_000;
   return `${megabytes < 10 ? megabytes.toFixed(1) : Math.round(megabytes)} MB`;
 }
 

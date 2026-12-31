@@ -71,15 +71,17 @@ export const whenArriving = (task) => arriving.push(task);
 /** Read the hash, now and whenever someone else changes it: the back button, a link, a bookmark */
 export function followHash() {
   const follow = () => {
-    if (location.hash === hash()) return;
-    leaving.forEach((task) => task());
     const { page, options } = read(location.hash.replace(/^#\/?/, "") || "inbox");
     set(page, options);
     arrive();
   };
-  window.addEventListener("hashchange", follow);
   follow();
   if (!location.hash) write();
+  window.addEventListener("hashchange", () => {
+    if (location.hash === hash()) return;
+    leaving.forEach((task) => task());
+    follow();
+  });
 }
 
 const leaving = [];

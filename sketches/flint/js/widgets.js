@@ -5,7 +5,8 @@ import { actions } from "./actions.js";
 import { html } from "./html.js";
 import { BUNDLES, FOLDERS } from "./mailbox.js";
 
-export const icon = (name) => html`<span class="icon" style="--shape:url(icons/${name}.svg)"></span>`;
+/** (With its whole address: browsers differ in what a relative one in a CSS variable is relative to) */
+export const icon = (name) => html`<span class="icon" style="--shape:url(${new URL(`../icons/${name}.svg`, import.meta.url)})"></span>`;
 
 /** An icon that does something; its tooltip says what, and with which keys */
 export const iconAction = (name, shape, does, tip = name) => html`

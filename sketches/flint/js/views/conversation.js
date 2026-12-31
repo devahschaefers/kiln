@@ -136,11 +136,11 @@ const page = document.getElementById("page");
 const scrolled = new Map();
 let shown = null;
 
-/** Lists come back to where they were left; an email begins at its top */
+/** Lists come back to where they were left; an email begins at its top, or at the reply being written */
 whenDrawn(() => {
   const arrivedAt = address.page + (address.options.query ?? "");
   if (arrivedAt === shown) return;
   shown = arrivedAt;
-  page.scrollTop = isPage("email") ? 0 : (scrolled.get(arrivedAt) ?? 0);
+  page.scrollTop = isPage("email") ? (address.options.reply ? page.scrollHeight : 0) : (scrolled.get(arrivedAt) ?? 0);
 });
 page.addEventListener("scroll", () => scrolled.set(shown, page.scrollTop), { passive: true });

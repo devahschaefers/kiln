@@ -163,7 +163,6 @@ whenArriving(() => {
   if (kind || body) replies.set(conversation.id, replyTo(conversation, kind ?? "reply", Number(answers ?? messageToAnswer(conversation)), writtenInAddress()));
   if (!kind) return;
   putOnScreen(replies.get(conversation.id));
-  scrollToEnd = true;
   focusOn(".reply-card .editor");
 });
 

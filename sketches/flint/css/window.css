@@ -41,6 +41,8 @@ input, textarea, [contenteditable] { caret-color: var(--ink); }
   gap: 4px;
 }
 
+.filter-menu { left: 44px; top: 0; width: 220px; }
+
 /* A page's first row: back link or title on the left, actions on the right */
 .top-row { display: flex; align-items: center; height: var(--top-row); gap: 8px; }
 .top-row.of-a-list { gap: 10px; }

@@ -22,7 +22,7 @@ let toFocus = null;
 export function draw() {
   for (const { element, view } of layers) {
     const wanted = document.createElement("template");
-    wanted.innerHTML = String(view() ?? "");
+    wanted.innerHTML = String(view() || "");
     matchChildren(element, wanted.content);
   }
   for (const task of afterDrawing) task();

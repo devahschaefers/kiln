@@ -102,7 +102,7 @@
 .editor a { color: var(--accent); }
 
 .insert-menu { position: fixed; width: 200px; }
-.insert-menu .popover-item { gap: 10px; padding: 6px 16px; }
+.insert-menu .popover-item { gap: 10px; min-height: 34px; }
 .insert-menu .glyph { flex: none; width: 24px; font-size: 12px; color: var(--quiet); }
 
 /* ---------- what a reply quotes, behind "•••" ---------- */

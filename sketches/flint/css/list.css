@@ -21,9 +21,9 @@
 .bundle .count { font-size: 13px; color: var(--meta); }
 .bundle .count.new { color: var(--accent); }
 .bundle .row-action { display: none; font-size: 13px; color: var(--strong); }
-.bundle .senders { display: flex; }
+.bundle .senders { display: flex; flex-direction: row-reverse; }   /* the first sender lies on top */
 .bundle .senders .avatar { border: 1.5px solid var(--ring); }
-.bundle .senders .avatar + .avatar { margin-left: -6px; }
+.bundle .senders .avatar:not(:last-child) { margin-left: -6px; }
 .bundle .arrow { flex: none; width: 14px; text-align: right; color: var(--label); }
 
 /* ---------- date sections ---------- */
