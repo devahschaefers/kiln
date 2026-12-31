@@ -57,7 +57,7 @@ function suggestions() {
   return people.length > 0 && html`
     <div class="popover suggestions" data-name="Suggestions">
       ${people.map((person, i) => html`
-        <button class="popover-item ${i === typed.chosen && "current"}" data-do="take-suggestion ${i}" data-suggestion="${i}" tabindex="-1" data-name="Suggestion ${nameOf(person)}">
+        <button class="popover-item ${i === typed.chosen && "on"}" data-do="take-suggestion ${i}" data-suggestion="${i}" tabindex="-1" data-name="Suggestion ${nameOf(person)}">
           ${avatar(person, 22)}
           <span class="words"><span class="name">${person.name}</span><span class="address truncated">${person.address}</span></span>
         </button>`)}

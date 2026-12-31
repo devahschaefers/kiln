@@ -13,7 +13,7 @@ export function strip() {
       ${icon("filter")}${address.options.account && html`<span class="marker"></span>`}
     </button>
     ${filterOpen && filterMenu()}
-    <button class="strip-button ${address.options.search != null && "on"}" data-do="open-search" aria-label="Search" data-name="Search button">${icon("search")}</button>
+    <button class="strip-button" data-do="open-search" aria-label="Search" data-name="Search button">${icon("search")}</button>
     <button class="strip-button" data-do="compose" aria-label="Compose" data-name="Compose button">${icon("compose")}</button>`;
 }
 

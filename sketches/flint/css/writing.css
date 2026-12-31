@@ -75,7 +75,6 @@
 .recipient button:hover { background: rgb(255 255 255 / 0.1); color: var(--ink); }
 
 .suggestions { left: var(--recipient-label); top: 100%; width: 440px; max-width: calc(92vw - var(--recipient-label) - 12px); }
-.suggestions .popover-item:hover:not(.current) { background: none; }
 .suggestions .words { display: flex; flex: 1; min-width: 0; align-items: baseline; gap: 8px; }
 .suggestions .name { flex: none; white-space: nowrap; }
 .suggestions .address { min-width: 0; color: var(--meta); }

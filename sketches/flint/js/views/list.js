@@ -202,7 +202,7 @@ function draftRow(conversation) {
       <div class="card">
         ${avatar(draft.to[0], 28)}
         <div class="words"><span class="sender">${who}</span><span class="subject truncated">${subject}</span></div>
-        <div class="marks">${draft.files?.length > 0 && icon("paperclip")}<span class="date">${shortDate(draft.date)}</span></div>
+        <div class="marks"><span class="date">${shortDate(draft.date)}</span></div>
         <div class="verbs">
           ${glyphVerb("Delete draft", "trash", `delete-draft ${id}`)}
           <button class="row-action lit" data-do="open-draft ${id}" data-name="Open button">Open</button>
