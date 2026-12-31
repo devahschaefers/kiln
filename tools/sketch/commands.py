@@ -92,7 +92,7 @@ def parser():
     again = about_an_idea(
         command("feedback", print_again, "Print a round of feedback again, by default the last one.")
     )
-    again.add_argument("round", type=int, nargs="?", help="its number (default: the last)")
+    again.add_argument("--round", type=int, metavar="NUMBER", help="which round (default: the last)")
     answering = about_an_idea(
         command("answer", answer, "Tell the owner how it goes with their notes.")
     )

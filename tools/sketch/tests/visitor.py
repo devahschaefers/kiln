@@ -37,7 +37,9 @@ class Visitor:
         self.see_sketch()
 
     def see_sketch(self):
-        self.tab.wait_for("document.querySelector('.pane:not(.away) iframe.sketch:not(.arriving)')")
+        """Waits until each version on screen shows its sketch: they come one by one."""
+        self.tab.wait_for("""(() => { const panes = [...document.querySelectorAll('.pane:not(.away)')]
+          return panes.length && panes.every((pane) => pane.querySelector('iframe.sketch:not(.arriving)')) })()""")
 
     def run(self, script):
         return self.tab.run(script)

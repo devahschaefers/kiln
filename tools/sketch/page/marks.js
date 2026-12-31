@@ -3,7 +3,7 @@
 import { boundsOf } from './elements.js'
 
 const SVG = 'http://www.w3.org/2000/svg'
-export const MARK_COLOUR = '#ff4b33'
+const MARK_COLOUR = '#ff4b33'
 
 /** Draws `notes` into `svg`, which covers a screen of `width` × `height`. `scale` is how large the
     screen is shown; lines and numbers are the same size at any scale. `selected` is the place of a

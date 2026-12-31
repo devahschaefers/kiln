@@ -230,9 +230,9 @@ def in_words(idea, number, read=read_json):
 
 
 def _screen_in_words(idea, folder, screen, pictures, index):
-    view = " ".join(
-        part for part in (screen["viewName"], screen["view"] and "(%s)" % screen["view"]) if part
-    )
+    view = screen["view"]
+    if screen["viewName"]:
+        view = "%s (%s)" % (screen["viewName"], view) if view else screen["viewName"]
     lines = [
         "Version %s, view %s, window %d×%d, %s%s"
         % (

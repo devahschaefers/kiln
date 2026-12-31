@@ -294,7 +294,7 @@ function resultOf(request) {
 }
 
 // crypto.randomUUID is only there over https
-export function newId() {
+function newId() {
   const bytes = crypto.getRandomValues(new Uint8Array(12))
   return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }

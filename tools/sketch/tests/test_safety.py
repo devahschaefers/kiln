@@ -147,7 +147,7 @@ class SafetyTest(SandboxTest):
         more["screens"].insert(0, feedback["screens"][0])
         self.send(more)
         self.assertEqual([len(r["notes"]) for r in self.state()["rounds"]], [1, 1])
-        words = self.sketch("feedback", "post", "--idea", "bigger", "2")
+        words = self.sketch("feedback", "post", "--idea", "bigger", "--round", "2")
         self.assertEqual(words.count("Make this bigger"), 1)
         # Or changed, or a version was picked
         more["screens"][1]["notes"][0]["text"] = "Even bigger"

@@ -38,7 +38,7 @@ class RoundTest(PageTest):
         visitor.press("[data-tool=box]")
         visitor.draw_around(".menu", FROZEN)
         visitor.type("Quieter, please")
-        visitor.shot("2-marking")
+        visitor.shot("2-drawing")
         visitor.key("Enter")
         visitor.press("[data-tool=arrow]")
         visitor.draw((300, 420), (240, 380), (180, 300))

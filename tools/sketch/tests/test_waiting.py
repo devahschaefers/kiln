@@ -138,7 +138,7 @@ class WaitTest(SandboxTest):
         again = self.sketch("feedback", "post", "--idea", "bigger")
         self.assertIn(again.strip(), taken)
         self.assertEqual(self.rounds_in(again), [1])
-        self.assertIn("no round 7", self.sketch("feedback", "post", "--idea", "bigger", "7", expect=1))
+        self.assertIn("no round 7", self.sketch("feedback", "post", "--idea", "bigger", "--round", "7", expect=1))
 
     def test_stop_and_timeout_say_what_they_are(self):
         process = self.start_waiting()
