@@ -28,7 +28,7 @@ export const grid = (cards, { rows } = {}) => html`
   <div class="card-grid" ${rows && html`data-rows="${rows}"`}>
     ${cards.map(({ page, title, subtitle, picture, round }) => html`
       <div class="card ${round && "round"} ${isOn(page) && "playing"}" data-key="${page}" data-do="go ${page}" data-menu="card:${page}" data-name="Card">
-        <span class="art">${cover(picture, 156, { round, fluid: true })}${playButton(`play-or-pause ${page}`, 40, isOn(page))}</span>
+        <span class="art">${cover(picture, 156, { round, fluid: true })}${playButton(`play-or-pause ${page}`, 40, isOn(page), { hasTip: true })}</span>
         <span class="title truncated" data-name="Card title">${title}</span>
         <span class="under"><span class="subtitle truncated" data-name="Card subtitle">${subtitle}</span>${!round && verbs(page)}</span>
       </div>`)}

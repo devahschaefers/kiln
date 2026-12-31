@@ -21,13 +21,15 @@
 .modal { border-radius: 12px; border: 1px solid var(--edge); background: var(--popover); box-shadow: var(--modal-shadow); }
 
 /* ⌘K */
-.palette { width: 600px; max-width: calc(100vw - 32px); margin-top: 110px; padding-bottom: 8px; }
+.palette { width: 600px; max-width: calc(100vw - 32px); margin-top: 110px; }
+.palette-rows { max-height: calc(100vh - 220px); padding-bottom: 8px; overflow: hidden auto; scrollbar-width: none; }
 .palette-field { display: flex; align-items: center; gap: 12px; height: 54px; padding: 0 20px; }
 .palette-field > .icon { width: 28px; -webkit-mask-size: 16px; mask-size: 16px; color: var(--quiet); }
 .palette-field input { flex: 1; font-size: 16px; color: var(--ink); }
 .palette-label { padding: 12px 20px 6px; font-size: 10.5px; font-weight: 500; text-transform: uppercase; color: var(--label); }
-.palette-field + .palette-label { padding-top: 6px; }
+.palette-label:first-child { padding-top: 6px; }
 .palette-row { display: flex; align-items: center; gap: 12px; width: calc(100% - 12px); height: 40px; margin: 0 6px; padding: 0 14px; border-radius: 8px; }
+.palette-row:hover { background: var(--hover); }
 .palette-row.at { background: var(--hover-strong); }
 .palette-row .lead { width: 28px; height: 28px; display: grid; place-items: center; color: var(--quiet); }
 .palette-row .title { font-size: 14px; color: var(--body); flex: none; max-width: 70%; }

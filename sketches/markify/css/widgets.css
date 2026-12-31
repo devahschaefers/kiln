@@ -71,7 +71,7 @@ mark { background: none; color: var(--ink); font-weight: 600; }
 .popover { background: var(--popover); border: 1px solid var(--edge); border-radius: 10px; box-shadow: var(--popover-shadow); padding: 8px 0; font-size: 13.5px; }
 .popover-item { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 16px; color: var(--body); }
 .popover-item .truncated { flex: 1; }
-.popover-item:hover, .popover-item.at { background: var(--hover-strong); color: var(--ink); }
+.popover-item.at { background: var(--hover-strong); color: var(--ink); }
 .popover-item > .icon { color: var(--quiet); }
 .popover-item > .icon:first-child { margin-right: 4px; }
 .popover-item:has(> .icon:first-child) { color: var(--meta); }

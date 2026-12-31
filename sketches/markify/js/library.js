@@ -28,18 +28,20 @@ export const songWith = (id) => songs.get(id);
 const songsOf = (ids) => ids.map(songWith);
 
 const withSongs = (playlist) => ({ ...playlist, songs: songsOf(playlist.songs) });
-export const mixes = MIXES.map(withSongs);
 
-/** What changes. `change()` keeps a copy from before, for Undo. */
-let kept = { liked: songsOf(LIKED), playlists: PLAYLISTS.map(withSongs) };
+/** What is kept in the library, and what Spotify made and remembers for it */
+let kept;
 export const library = () => kept;
-export const keepLibrary = (changes) => { kept = { ...kept, ...changes }; };
+export const keepInLibrary = (changes) => { kept = { ...kept, ...changes }; };
+export const fillLibrary = () => keepInLibrary({
+  liked: songsOf(LIKED), playlists: PLAYLISTS.map(withSongs), savedAlbums: ALBUMS.slice(0, SAVED_ALBUMS), followedArtists: ARTISTS.slice(0, FOLLOWED_ARTISTS),
+  mixes: MIXES.map(withSongs), playedLast: songsOf(PLAYED_LAST),
+});
+export const emptyLibrary = () => keepInLibrary({ liked: [], playlists: [], savedAlbums: [], followedArtists: [], mixes: [], playedLast: [] });
+export const isLibraryEmpty = () => Object.values(kept).every((list) => list.length === 0);
+fillLibrary();
 
-export const playedLast = songsOf(PLAYED_LAST);
-export const savedAlbums = ALBUMS.slice(0, SAVED_ALBUMS);
-export const followedArtists = ARTISTS.slice(0, FOLLOWED_ARTISTS);
-
-export const playlistWith = (id) => [...kept.playlists, ...mixes].find((playlist) => playlist.id === id);
+export const playlistWith = (id) => [...kept.playlists, ...kept.mixes].find((playlist) => playlist.id === id);
 export const isLiked = (song) => kept.liked.includes(song);
 export const likedOf = (artist) => kept.liked.filter((song) => song.artists.includes(artist));
 export const albumsOf = (artist) => ALBUMS.filter((album) => album.artist === artist);
@@ -62,13 +64,13 @@ export function alikeTo(artist) {
 export function makePlaylist(name, description, songs = []) {
   const id = `new-${kept.playlists.length}`;
   const playlist = { id, name, description, owner: "You", own: true, editable: true, folders: [], cover: null, songs };
-  keepLibrary({ playlists: [playlist, ...kept.playlists] });
+  keepInLibrary({ playlists: [playlist, ...kept.playlists] });
   return playlist;
 }
 export function changePlaylist(id, changes) {
-  keepLibrary({ playlists: kept.playlists.map((playlist) => (playlist.id === id ? { ...playlist, ...changes } : playlist)) });
+  keepInLibrary({ playlists: kept.playlists.map((playlist) => (playlist.id === id ? { ...playlist, ...changes } : playlist)) });
 }
-export const deletePlaylist = (id) => keepLibrary({ playlists: kept.playlists.filter((playlist) => playlist.id !== id) });
+export const deletePlaylist = (id) => keepInLibrary({ playlists: kept.playlists.filter((playlist) => playlist.id !== id) });
 
 /** The library's playlists in the owner's order, folders where their first playlist is:
     { playlist } or { folder, path, inside: […] } */
@@ -86,16 +88,19 @@ export function playlistTree(playlists = kept.playlists, depth = 0) {
 
 // Search
 
-export function find(words) {
-  const q = words.trim().toLowerCase();
-  const has = (text) => text.toLowerCase().includes(q);
+/** What has all the words: in all of Spotify, or `inLibrary` in what is liked, saved, followed or in a playlist */
+export function find(words, { inLibrary } = {}) {
+  const wanted = words.trim().toLowerCase().split(/\s+/);
+  const has = (...texts) => { const text = texts.join(" ").toLowerCase(); return wanted.every((word) => text.includes(word)); };
   return {
-    songs: allSongs.filter((song) => has(song.name) || song.artists.some((artist) => has(artist.name)) || has(song.album.name)).slice(0, 20),
-    albums: ALBUMS.filter((album) => has(album.name) || has(album.artist.name)).slice(0, 12),
-    artists: ARTISTS.filter((artist) => has(artist.name)).slice(0, 12),
+    songs: (inLibrary ? librarySongs() : allSongs).filter((song) => has(song.name, namesOf(song.artists), song.album.name)).slice(0, 20),
+    albums: (inLibrary ? kept.savedAlbums : ALBUMS).filter((album) => has(album.name, album.artist.name)).slice(0, 12),
+    artists: (inLibrary ? kept.followedArtists : ARTISTS).filter((artist) => has(artist.name)).slice(0, 12),
     playlists: kept.playlists.filter((playlist) => has(playlist.name)).slice(0, 12),
   };
 }
+
+const librarySongs = () => [...new Set([...kept.liked, ...kept.playlists.flatMap((playlist) => playlist.songs), ...kept.savedAlbums.flatMap((album) => album.songs)])];
 
 // Places songs are played from: "album/fever", "playlist/deep-focus", "artist/…", "liked", "liked-by/…"
 
@@ -104,9 +109,9 @@ export function placeAt(page) {
   const thing = { album: albumWith, playlist: playlistWith, artist: artistWith, "liked-by": artistWith }[kind]?.(id);
   if (kind === "liked") return { page, name: "Liked Songs", songs: kept.liked };
   if (!thing) return null;
-  if (kind === "artist") return { page, name: thing.name, songs: popularOf(thing) };
-  if (kind === "liked-by") return { page, name: `Liked songs by ${thing.name}`, songs: likedOf(thing) };
-  return { page, name: thing.name, songs: thing.songs };
+  if (kind === "artist") return { page, thing, name: thing.name, songs: popularOf(thing) };
+  if (kind === "liked-by") return { page, thing, name: `Liked songs by ${thing.name}`, songs: likedOf(thing) };
+  return { page, thing, name: thing.name, songs: thing.songs };
 }
 
 // Words

@@ -75,6 +75,9 @@
 .tile .subtitle { font-size: 12px; line-height: 17px; color: var(--meta); }
 .tile .verbs { position: absolute; right: 0; top: 0; bottom: 0; padding: 0 8px 0 24px; align-items: center; background: linear-gradient(90deg, transparent, var(--row) 24px); --box: 32px; --glyph: 16px; }
 
+/* The card the keys are on (js/card-cursor.js) */
+:is(.card, .tile, .library-row, .liked-songs-card).at { box-shadow: inset 0 0 0 2px var(--accent); }
+
 /* Songs being dragged, beside the pointer */
 .dragged-songs { position: fixed; left: 0; top: 0; z-index: 9; max-width: 340px; display: flex; align-items: center; gap: 10px; padding: 6px 12px 6px 6px; border-radius: 10px; border: 1px solid var(--edge); background: var(--hover-strong); box-shadow: 0 4px 12px rgb(0 0 0 / .45); font-size: 13px; color: var(--strong); pointer-events: none; }
 .dragged-songs .stack { --span: calc(36px + 5px * var(--behind)); position: relative; flex: none; width: var(--span); height: var(--span); }

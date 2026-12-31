@@ -1,9 +1,11 @@
 // What plays. There is no sound: only a clock, which stands still until something is played, so
 // that pictures of the sketch look the same each time. All of it is in the hash (see address.js).
 
+import "./account.js";   // its library comes first: songs are played from it
 import { alsoInHash, write, writeSoon } from "./address.js";
 import { draw } from "./draw.js";
-import { allSongs, library, placeAt, playedLast, songWith } from "./library.js";
+import { allSongs, library, placeAt, songWith } from "./library.js";
+import { numbersIn, rangesOf } from "./number-ranges.js";
 import { DEVICES } from "../data/devices.js";
 
 export const player = {
@@ -24,8 +26,12 @@ export const player = {
   isQueueOpen: false,
 };
 
-/** What was played last, offered in the bar while nothing is loaded */
-export const toResume = () => ({ song: playedLast[0], context: `album/${playedLast[0].album.id}` });
+/** What was played last, offered in the bar while nothing is loaded; null in a library where nothing was */
+export function toResume() {
+  const [song] = library().playedLast;
+  return song ? { song, context: `album/${song.album.id}` } : null;
+}
+export const canPlay = () => Boolean(player.song || toResume());
 
 /** The rest of the context */
 export const upcoming = () => player.order.slice(player.place + 1);
@@ -41,15 +47,20 @@ export const nextSong = () => player.queued[0] ?? upcoming()[0] ?? (player.repea
 
 // Playing
 
-/** Play a page's songs from one of them on; `songs` when they aren't the page's own list */
-export function play(context, song, songs = placeAt(context)?.songs ?? [song]) {
-  const first = song ?? (player.shuffle ? shuffled(songs) : songs).find((one) => one.playable);
-  if (!first) return;
+/** Play a page's songs, from the one at `place` on; `songs` when they aren't the page's own list */
+export function play(context, { songs = placeAt(context)?.songs ?? [], place = firstPlace(songs) } = {}) {
+  if (!songs[place]) return;
   player.context = context;
-  player.order = player.shuffle ? [first, ...shuffled(songs.filter((one) => one !== first))] : [...songs];
-  player.place = player.order.indexOf(first);
-  start(first);
+  Object.assign(player, inOrder(songs, place, player.shuffle));
+  start(songs[place]);
 }
+
+const firstPlace = (songs) => songs.indexOf((player.shuffle ? shuffled(songs) : songs).find((song) => song.playable));
+
+/** The order `songs` are played in, and where in it we are when the one at `place` plays */
+const inOrder = (songs, place, isShuffled) => (isShuffled
+  ? { order: [songs[place], ...shuffled(songs.filter((_, i) => i !== place))], place: 0 }
+  : { order: [...songs], place });
 
 function start(song) {
   player.song = song;
@@ -67,8 +78,8 @@ export function setPlaying(playing) {
 
 export function playOrPause() {
   if (player.song) return setPlaying(!player.playing);
-  const { song, context } = toResume();
-  play(context, song);
+  const last = toResume();
+  if (last) play(last.context, { place: placeAt(last.context).songs.indexOf(last.song) });
 }
 
 export function next() {
@@ -94,36 +105,79 @@ export function seek(ms) {
   writeSoon();
 }
 
-/** From the queue panel: a queued song, or one further on in the context */
-export function skipToQueued(i) { player.queued.splice(0, i); start(player.queued.shift()); }
-export function skipToUpcoming(i) { player.place += i + 1; start(player.order[player.place]); }
-export function playAutoplay(i) { const song = autoplay()[i]; player.order.push(song); player.place = player.order.length - 1; start(song); }
+// The queue. What comes next is counted over the songs queued by hand, then the rest of the context,
+// then what Spotify goes on with: 0 is the next song. Each change can be undone while the same song plays.
 
-// The queue
+export const nextSongs = () => [...player.queued, ...upcoming(), ...autoplay()];
+/** How many of them can be moved and taken out: those Spotify adds can't */
+export const movable = () => player.queued.length + upcoming().length;
 
-export function putNext(songs) { player.queued = [...songs, ...player.queued]; }
-export function putLast(songs) { player.queued = [...player.queued, ...songs]; }
+/** Play one of them now, without those before it in its part */
+export function skipTo(i) {
+  const byHand = player.queued.length;
+  if (i < byHand) { player.queued.splice(0, i); return start(player.queued.shift()); }
+  if (i >= movable()) { player.order.push(nextSongs()[i]); player.place = player.order.length - 1; }
+  else player.place += 1 + i - byHand;
+  start(player.order[player.place]);
+}
+
+export function putNext(songs) { rememberQueue(); player.queued = [...songs, ...player.queued]; }
+export function putLast(songs) { rememberQueue(); player.queued = [...player.queued, ...songs]; }
+
+/** In front of all, or behind those queued by hand; it is one of them then. Gives where it is now. */
+export function moveToTop(i) { player.queued.unshift(pull(i)); return 0; }
+export function moveToEndOfQueued(i) { return player.queued.push(pull(i)) - 1; }
+
+export function moveInQueue(from, to) {
+  const wasByHand = from < player.queued.length;
+  const song = pull(from);
+  const byHand = player.queued.length;
+  if (to < byHand || (to === byHand && wasByHand)) player.queued.splice(to, 0, song);
+  else player.order.splice(player.place + 1 + to - byHand, 0, song);
+}
+
+export const removeFromQueue = (i) => void pull(i);
+export function clearQueued() { rememberQueue(); player.queued = []; }
+
+function pull(i) {
+  rememberQueue();
+  const byHand = player.queued.length;
+  return (i < byHand ? player.queued.splice(i, 1) : player.order.splice(player.place + 1 + i - byHand, 1))[0];
+}
+
+/** What the queue was before each change */
+let queuesBefore = [];
+function rememberQueue() {
+  const { song, place, queued, order } = player;
+  queuesBefore.push({ song, place, queued: [...queued], order: [...order] });
+}
+export function canUndoQueue() {
+  const before = queuesBefore.at(-1);
+  return Boolean(before) && before.song === player.song && before.place === player.place;
+}
+export function undoQueue() {
+  if (canUndoQueue()) Object.assign(player, queuesBefore.pop());
+  else queuesBefore = [];
+}
 
 export function setShuffle(shuffle) {
   player.shuffle = shuffle;
   if (!player.song) return;
-  const songs = [...(placeAt(player.context)?.songs ?? player.order)];
   const now = player.order[player.place] ?? player.song;
-  player.order = shuffle ? [now, ...shuffled(songs.filter((song) => song !== now))] : songs;
-  player.place = player.order.indexOf(now);
+  Object.assign(player, orderFrom(player.context ?? "", now, shuffle, player.order));
+}
+
+/** The order of a context's songs from `song` on; of `others` when they don't come from a page */
+function orderFrom(context, song, isShuffled, others = [song]) {
+  const songs = placeAt(context)?.songs ?? others;
+  const place = songs.indexOf(song);
+  return place < 0 ? { order: isShuffled ? shuffled(songs) : [...songs], place } : inOrder(songs, place, isShuffled);
 }
 
 /** Shuffled, but the same way each time */
 function shuffled(songs) {
   const weigh = (song) => [...song.id].reduce((sum, letter) => (sum * 131 + letter.charCodeAt(0)) % 100003, 11);
   return [...songs].sort((a, b) => weigh(a) - weigh(b));
-}
-
-/** For Undo: what the queue is now, as a function that brings it back */
-export function rememberQueue() {
-  const { queued, order, place, context } = player;
-  const before = { queued: [...queued], order: [...order], place, context };
-  return () => Object.assign(player, before);
 }
 
 // The clock
@@ -153,38 +207,57 @@ function advance(now) {
 
 // The hash
 
+//   context    the page the songs come from: the song's album when it isn't said, "none" for songs played alone
+//   queued     the songs queued by hand: fever/3,dear-fire/5
+//   upcoming   the rest of the context, by the songs' numbers in the library, when it isn't what the
+//              context gives by itself: something was moved or taken out. "none" when nothing is left.
+
 const idsOf = (songs) => songs.map((song) => song.id).join(",");
+const numbersOf = (songs) => rangesOf(songs.map((song) => allSongs.indexOf(song))) || "none";
+
+function changedUpcoming() {
+  if (!player.song) return null;
+  const { order, place } = orderFrom(player.context ?? "", player.song, player.shuffle);
+  const now = numbersOf(upcoming());
+  return now === numbersOf(order.slice(place + 1)) ? null : now;
+}
 
 alsoInHash({
-  names: ["song", "t", "context", "queued", "shuffle", "repeat", "volume", "device", "queue"],
+  names: ["song", "t", "context", "queued", "upcoming", "shuffle", "repeat", "volume", "device", "queue"],
   save: () => ({
     song: player.song?.id,
     t: player.song && Math.floor(player.at / 1000) || null,
-    context: player.song && player.context,
+    context: player.song && (player.context ?? "none"),
     queued: idsOf(player.queued) || null,
+    upcoming: changedUpcoming(),
     shuffle: player.shuffle ? "on" : null,
     repeat: player.repeat === "off" ? null : player.repeat,
     volume: player.muted ? 0 : player.volume === 0.7 ? null : Math.round(player.volume * 100),
     device: player.device === DEVICES[0] ? null : player.device.id,
     queue: player.isQueueOpen ? "open" : null,
   }),
-  load({ song, t, context, queued, shuffle, repeat, volume, device, queue }) {
-    player.song = songWith(song) ?? null;
-    player.playing = false;
-    player.at = Math.min(Number(t ?? 0) * 1000, (player.song?.ms ?? 0));
-    player.context = player.song ? context ?? `album/${player.song.album.id}` : null;
-    player.queued = (queued ?? "").split(",").map(songWith).filter(Boolean);
-    player.shuffle = false;
-    player.order = player.song ? [...(placeAt(player.context)?.songs ?? [player.song])] : [];
-    player.place = player.order.indexOf(player.song);
-    if (shuffle === "on") setShuffle(true);
-    player.repeat = repeat ?? "off";
-    player.muted = volume === "0";
-    player.volume = volume && volume !== "0" ? Number(volume) / 100 : 0.7;
-    player.device = DEVICES.find((one) => one.id === device) ?? DEVICES[0];
-    player.isQueueOpen = queue === "open";
-  },
+  load: loadPlayer,
 });
+
+/** Nothing plays, and all is as at first */
+export const stopAll = () => loadPlayer({});
+
+function loadPlayer({ song, t, context, queued, upcoming, shuffle, repeat, volume, device, queue }) {
+  player.song = songWith(song) ?? null;
+  player.playing = false;
+  player.at = Math.min(Number(t ?? 0) * 1000, (player.song?.ms ?? 0));
+  player.context = !player.song || context === "none" ? null : context ?? `album/${player.song.album.id}`;
+  player.queued = (queued ?? "").split(",").map(songWith).filter(Boolean);
+  player.shuffle = shuffle === "on";
+  Object.assign(player, player.song ? orderFrom(player.context ?? "", player.song, player.shuffle) : { order: [], place: -1 });
+  if (upcoming) player.order = [...player.order.slice(0, player.place + 1), ...numbersIn(upcoming === "none" ? "" : upcoming).map((number) => allSongs[number]).filter(Boolean)];
+  queuesBefore = [];
+  player.repeat = repeat ?? "off";
+  player.muted = volume === "0";
+  player.volume = volume && volume !== "0" ? Number(volume) / 100 : 0.7;
+  player.device = DEVICES.find((one) => one.id === device) ?? DEVICES[0];
+  player.isQueueOpen = queue === "open";
+}
 
 export const isPlaying = (song) => player.song === song;
 export const isPlayingFrom = (page) => Boolean(player.song) && player.context === page;

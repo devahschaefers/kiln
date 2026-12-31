@@ -131,6 +131,19 @@ document.addEventListener("wheel", (event) => {
   if (!plain) letGo = setTimeout(() => { pulled = 0; follow(); }, 3000);
 }, { passive: true });
 
+/** To the next line sung, or back to the start of this one, or to the one before (step_from in markify-lyrics) */
+export function stepLine(delta) {
+  const { kind, lines } = lyricsOf(player.song);
+  if (kind === "plain" || kind === "none") return;
+  const sung = lines.filter((line) => !line.isEcho && !line.isRest);
+  const now = sung.findLastIndex((line) => line.start <= player.at);
+  const to = delta > 0 || (now >= 0 && player.at - sung[now].start > RESTART_AFTER) ? now + Math.max(delta, 0) : Math.max(now - 1, 0);
+  if (!sung[to] || (delta < 0 && now < 0)) return;
+  pulled = 0;
+  seek(sung[to].start);
+}
+const RESTART_AFTER = 1500;
+
 actions({ "seek-to": (start) => { pulled = 0; seek(Number(start)); } });
 
 // The bar and the close button go when nobody has moved for a while and the song plays

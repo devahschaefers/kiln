@@ -71,7 +71,11 @@ function match(current, wanted) {
     return;
   }
   for (const { name } of [...current.attributes]) if (!wanted.hasAttribute(name)) current.removeAttribute(name);
-  for (const { name, value } of wanted.attributes) if (current.getAttribute(name) !== value) current.setAttribute(name, value);
+  for (const { name, value } of wanted.attributes) {
+    if (current.getAttribute(name) === value) continue;
+    current.setAttribute(name, value);
+    if (name === "value" && current.value !== value) current.value = value;   // once typed in, a field no longer follows its attribute
+  }
   if (!wanted.hasAttribute("data-keep")) matchChildren(current, wanted);
 }
 

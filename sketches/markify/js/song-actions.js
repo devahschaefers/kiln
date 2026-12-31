@@ -1,10 +1,11 @@
 // What can be done with songs, from a row, a card, a menu, a key or ⌘K: play, queue, like, add to a
-// playlist, and take it back (interact.rs, edits.rs). A `target` names them:
+// playlist (interact.rs, edits.rs). A `target` names them:
 //   song:<id>   album/<id>   playlist/<id>   artist/<id>   liked   liked-by/<id>   selection
 
 import { actions } from "./actions.js";
 import { address, change, go } from "./address.js";
 import { draw } from "./draw.js";
+import { numbersIn } from "./number-ranges.js";
 import * as library from "./library.js";
 import { describe, placeAt, songWith } from "./library.js";
 import * as player from "./player.js";
@@ -17,27 +18,24 @@ export function songsOf(target) {
   return placeAt(target)?.songs ?? [];
 }
 
-const undos = [];
-
-/** Say what was done; Undo and ⌘Z call `restore` */
-export function done(text, restore) {
-  if (restore) undos.push(restore);
-  showToast(text, { canUndo: Boolean(restore) });
-  draw();
+/** Say what was done, and keep it in the address. Only what was done to the queue can be undone. */
+export function done(text, { canUndo } = {}) {
+  showToast(text, { canUndo });
+  change();
 }
+export const queueDone = (text) => done(text, { canUndo: true });
 
 export function undo() {
-  const restore = undos.pop();
-  restore?.();
-  showToast(restore ? "Undone" : "Nothing to undo");
-  draw();
+  const canUndo = player.canUndoQueue();
+  player.undoQueue();
+  done(canUndo ? "Undone" : "Nothing to undo");
 }
 
 // Playing
 
 export function play(target) {
-  if (target.startsWith("song:")) return player.play(null, songsOf(target)[0], songsOf(target));
-  player.play(target);
+  if (placeAt(target)) player.play(target);
+  else player.play(null, { songs: songsOf(target) });
 }
 
 /** Play this place, or pause it when it is what plays */
@@ -49,16 +47,15 @@ export let justQueued = [];
 function place(target, isNext) {
   const songs = songsOf(target).filter((song) => song.playable);
   if (!songs.length) return;
-  const restore = player.rememberQueue();
   if (!player.player.song) {
-    player.play(null, songs[0], songs.slice(0, 1));
-    player.putLast(songs.slice(1));
+    player.play(null, { songs: songs.slice(0, 1) });
+    if (songs.length > 1) player.putLast(songs.slice(1));
     return done(`Playing ${describe(songs)}`);
   }
   (isNext ? player.putNext : player.putLast)(songs);
   justQueued = songs;
   setTimeout(() => { justQueued = []; draw(); }, 1200);
-  done(`${isNext ? "Playing next" : "Added to queue"}: ${describe(songs)}`, restore);
+  queueDone(`${isNext ? "Playing next" : "Added to queue"}: ${describe(songs)}`);
 }
 
 export const playNext = (target) => place(target, true);
@@ -66,35 +63,33 @@ export const addToQueue = (target) => place(target, false);
 
 // The library
 
-const kept = () => { const before = library.library(); return () => library.keepLibrary(before); };
 const said = (verb, songs, towards, name) => (songs.length === 1 ? `${verb} ${towards} ${name}` : `${verb} ${songs.length} songs ${towards} ${name}`);
 
 export function toggleLike(target) {
   const songs = songsOf(target);
   if (!songs.length) return;
-  const restore = kept();
   const { liked } = library.library();
   const removes = songs.every(library.isLiked);
   const rest = liked.filter((song) => !songs.includes(song));
-  library.keepLibrary({ liked: removes ? rest : [...songs, ...rest] });
-  done(removes ? said("Removed", songs, "from", "Liked Songs") : said("Added", songs, "to", "Liked Songs"), restore);
+  library.keepInLibrary({ liked: removes ? rest : [...songs, ...rest] });
+  done(removes ? said("Removed", songs, "from", "Liked Songs") : said("Added", songs, "to", "Liked Songs"));
 }
 
 export function addToPlaylist(id, target) {
-  const restore = kept();
   const songs = songsOf(target);
   const playlist = library.playlistWith(id);
   library.changePlaylist(id, { songs: [...playlist.songs, ...songs] });
-  done(said("Added", songs, "to", playlist.name), restore);
+  done(said("Added", songs, "to", playlist.name));
 }
 
-export function removeFromPlaylist(id, target) {
-  const restore = kept();
-  const songs = songsOf(target);
+/** `rows` of its list, "2-5,8": the same song further down stays */
+export function removeFromPlaylist(id, rows) {
+  const numbers = numbersIn(rows);
   const playlist = library.playlistWith(id);
-  library.changePlaylist(id, { songs: playlist.songs.filter((song) => !songs.includes(song)) });
+  const songs = numbers.map((number) => playlist.songs[number - 1]);
+  library.changePlaylist(id, { songs: playlist.songs.filter((_, i) => !numbers.includes(i + 1)) });
   if (address.options.rows) change({ rows: null });
-  done(said("Removed", songs, "from", playlist.name), restore);
+  done(said("Removed", songs, "from", playlist.name));
 }
 
 /** To where a song comes from: what plays when it plays, or else its album */
@@ -104,18 +99,20 @@ export function reveal(song) {
   go(page, { rows: String((place?.songs ?? song.album.songs).indexOf(song) + 1) });
 }
 
-const closing = (task) => (rest) => { if (address.options.menu) change({ menu: null, at: null }); task(rest); };
+/** What a menu does closes it first */
+export const closingMenu = (task) => (...given) => { if (address.options.menu) change({ menu: null, at: null }); task(...given); };
 
 actions({
-  go: closing((page) => go(page)),
-  play: closing(play),
+  go: closingMenu((page) => go(page)),
+  play: closingMenu(play),
+  "play-liked-from": (i) => player.play("liked", { place: Number(i) }),
   "play-or-pause": playOrPause,
-  "play-next": closing(playNext),
-  "add-to-queue": closing(addToQueue),
-  "toggle-like": closing(toggleLike),
-  "add-to-playlist": closing((rest) => { const [id, target] = rest.split(" "); addToPlaylist(id, target); }),
-  "remove-from-playlist": closing((rest) => { const [id, target] = rest.split(" "); removeFromPlaylist(id, target); }),
-  reveal: closing((id) => reveal(songWith(id))),
-  "copy-link": closing(() => done("Link copied")),
+  "play-next": closingMenu(playNext),
+  "add-to-queue": closingMenu(addToQueue),
+  "toggle-like": closingMenu(toggleLike),
+  "add-to-playlist": closingMenu((rest) => { const [id, target] = rest.split(" "); addToPlaylist(id, target); }),
+  "remove-from-playlist": closingMenu((rest) => { const [id, rows] = rest.split(" "); removeFromPlaylist(id, rows); }),
+  reveal: closingMenu((id) => reveal(songWith(id))),
+  "copy-link": closingMenu(() => done("Link copied")),
   undo,
 });

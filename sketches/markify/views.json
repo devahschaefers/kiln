@@ -12,11 +12,11 @@
   { "name": "Library as a list", "path": "#/library/albums?as=list" },
   { "name": "Lyrics", "path": "#/lyrics?song=summer-velvet-tide/3&t=112&context=album/summer-velvet-tide" },
   { "name": "Now Playing", "path": "#/now-playing?song=summer-velvet-tide/3&t=112&context=album/summer-velvet-tide" },
-  { "name": "Song menu", "path": "#/playlist/deep-focus?menu=row:3&at=560,500&rows=3" },
-  { "name": "Devices", "path": "#/home?menu=devices&at=1260,850&song=summer-velvet-tide/3&t=84&device=pixel" },
+  { "name": "Song menu", "path": "#/playlist/deep-focus?menu=row:3&rows=3" },
+  { "name": "Devices", "path": "#/home?menu=devices&song=summer-velvet-tide/3&t=84&device=pixel" },
   { "name": "Go to anything (⌘K)", "path": "#/album/the-pilot?palette=" },
   { "name": "New playlist", "path": "#/library/playlists?dialog=new-playlist" },
   { "name": "Edit playlist", "path": "#/playlist/deep-focus?dialog=edit:deep-focus" },
-  { "name": "Sign in", "path": "#/sign-in" },
+  { "name": "Sign in", "path": "#/home?account=signed-out" },
   { "name": "Set up playback", "path": "#/set-up" }
 ]

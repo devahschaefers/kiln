@@ -25,9 +25,9 @@ export function collectionHeader({ picture, round, kind, name, description, lead
     <div class="collection-actions" data-name="Actions">
       ${playButton(`play-or-pause ${page}`, 48, isOn)}
       ${toggleButton("Shuffle", "shuffle", "toggle-shuffle", { box: 36, on: player.shuffle })}
-      ${isQueueable && toggleButton("Play all next  ⌥↩", "list-start", `play-next ${page}`, { box: 36 })}
-      ${isQueueable && toggleButton("Add all to queue  ⇧↩", "list-end", `add-to-queue ${page}`, { box: 36 })}
-      ${more && toggleButton("More", "ellipsis", more, { box: 36 })}
+      ${isQueueable && toggleButton("Play all next  ⌥↩", "list-start", `play-next ${page}`, { box: 36, hasTip: true })}
+      ${isQueueable && toggleButton("Add all to queue  ⇧↩", "list-end", `add-to-queue ${page}`, { box: 36, hasTip: true })}
+      ${more && toggleButton("More", "ellipsis", more, { box: 36, hasTip: true })}
     </div>`;
 }
 
@@ -76,5 +76,5 @@ export function notFound() {
 }
 
 actions({
-  "open-more": (id, _, element) => { const { left, bottom } = element.getBoundingClientRect(); change({ menu: `more:${id}`, at: `${Math.round(left)},${Math.round(bottom + 4)}` }); },
+  "open-more": (id) => change({ menu: `more:${id}` }),
 });

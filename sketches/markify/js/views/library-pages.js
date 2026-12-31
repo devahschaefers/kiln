@@ -1,12 +1,13 @@
 // The library: playlists, albums and artists, as cards or as a list (views/library.rs)
 
 import { actions, when } from "../actions.js";
-import { address, change, changeWhileTyping, nameInPage } from "../address.js";
+import { address, change, changeWhileTyping, go, isCovered, isPage, nameInPage, uncover } from "../address.js";
 import { albumCard, artistCard, grid, likedCard, playlistCard } from "../cards.js";
 import { focusOn } from "../draw.js";
 import { isFolderOpen } from "../folders.js";
 import { html } from "../html.js";
-import { count, followedArtists, library, playlistTree, savedAlbums } from "../library.js";
+import { isSignedIn } from "../account.js";
+import { count, library, playlistTree } from "../library.js";
 import { noSongsOnPage } from "../rows.js";
 import { cover, folderTile, glyphButton, icon, keyHint, textAction } from "../widgets.js";
 
@@ -17,13 +18,14 @@ export const SORTS = {
 };
 
 const TABS = { playlists: "Playlists", albums: "Albums", artists: "Artists" };
-const tabNow = () => (nameInPage() in TABS ? nameInPage() : "playlists");
-export const sortNow = () => address.options.sort ?? SORTS[tabNow()][0];
-export const sortsHere = () => SORTS[tabNow()];
+/** The tab that is open, or the first */
+export const libraryTab = () => (isPage("library") && nameInPage() in TABS ? nameInPage() : "playlists");
+export const sortNow = () => address.options.sort ?? SORTS[libraryTab()][0];
+export const sortsHere = () => SORTS[libraryTab()];
 
 export function libraryPage() {
   noSongsOnPage();
-  const tab = tabNow();
+  const tab = libraryTab();
   const { filter, as = "grid" } = address.options;
   return html`
     <h1 class="page-title" data-name="Page title">Library</h1>
@@ -31,9 +33,9 @@ export function libraryPage() {
       ${Object.entries(TABS).map(([id, name]) => html`<button class="tab ${id === tab && "active"}" data-do="go-tab ${id}" data-name="${name} tab">${name}</button>`)}
       <span class="spacer"></span>
       <div class="controls">
-        ${tab === "playlists" && glyphButton("New playlist  ⌘N", "plus", "new-playlist", { box: 30, glyph: 16 })}
+        ${tab === "playlists" && isSignedIn() && glyphButton("New playlist  ⌘N", "plus", "new-playlist", { box: 30, glyph: 16 })}
         <label class="filter ${filter && "with-words"}" data-name="Filter field">${icon("list-filter", 14)}<input class="filter-field" value="${filter}" placeholder="Filter" spellcheck="false" aria-label="Filter">${keyHint(filter ? "esc" : "/")}</label>
-        ${glyphButton("Search your library  ⇧⌘F", "search", "go library-search", { box: 30, glyph: 15 })}
+        ${glyphButton("Search your library  ⇧⌘F", "search", "open-search library-search", { box: 30, glyph: 15 })}
         <span class="as">${glyphButton("Grid", "layout-grid", "show-as grid", { box: 30, glyph: 15, on: as === "grid" })}${glyphButton("List", "list", "show-as list", { box: 30, glyph: 15, on: as === "list" })}</span>
         <button class="sort" data-do="open-sort" data-name="Sort button">${sortNow()}${icon("chevron-down", 13)}</button>
       </div>
@@ -47,12 +49,12 @@ const show = (cards, as) => (as === "list" ? cards.map((card) => listRow(card)) 
 
 function cards(tab, filter, as) {
   const sort = sortNow();
-  const all = tab === "albums" ? [...savedAlbums] : [...followedArtists];
+  const all = tab === "albums" ? [...library().savedAlbums] : [...library().followedArtists];
   if (sort === "A–Z") all.sort(byName);
   if (sort === "Artist") all.sort((a, b) => byName(a.artist, b.artist));
   if (sort === "Release year") all.sort((a, b) => b.year - a.year);
   const found = all.map((one) => (tab === "albums" ? { ...albumCard(one), trail: String(one.year) } : artistCard(one))).filter(matches(filter));
-  return found.length ? show(found, as) : nothing(filter);
+  return found.length ? show(found, as) : nothing(filter, tab === "albums" ? "saved albums" : "followed artists");
 }
 
 function playlists(filter, as) {
@@ -89,7 +91,8 @@ const listRow = ({ page, title, subtitle, picture, round, trail }, depth = 0) =>
     ${trail && html`<span class="trail-value">${trail}</span>`}
   </div>`;
 
-const nothing = (filter) => html`
+const nothing = (filter, what) => (filter ? nothingFound(filter) : html`<p class="nothing-kept">No ${what} yet.</p>`);
+const nothingFound = (filter) => html`
   <p class="nothing-found" data-name="Nothing found">Nothing here matches “${filter}”. ${textAction("Search your library", "search-library", "accented")}${textAction("Search Spotify", "search-spotify", "accented")}</p>`;
 
 when("input", ".filter-field", (field) => changeWhileTyping({ filter: field.value || null }));
@@ -97,8 +100,12 @@ when("input", ".filter-field", (field) => changeWhileTyping({ filter: field.valu
 actions({
   "go-tab": (tab) => { const { as } = address.options; address.page = `library/${tab}`; change({ as, filter: null, sort: null, scroll: null }); },
   "show-as": (as) => change({ as: as === "grid" ? null : as }),
-  "open-sort": (_, event, element) => { const { right, bottom } = element.getBoundingClientRect(); change({ menu: "sort", at: `${Math.round(right)},${Math.round(bottom + 4)}` }); },
+  "open-sort": () => change({ menu: "sort" }),
   "sort-by": (sort) => change({ sort: sort === sortsHere()[0] ? null : sort, menu: null, at: null }),
 });
 
-export const focusFilter = () => { focusOn(".filter-field"); change({}); };
+export function focusFilter() {
+  if (isCovered()) uncover();
+  focusOn(".filter-field");
+  isPage("library") ? change() : go("library/playlists");
+}

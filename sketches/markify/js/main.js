@@ -8,6 +8,7 @@ import { followKeys } from "./keys.js";
 import { followSongDrags } from "./song-drag.js";
 import { player } from "./player.js";
 import { playRow } from "./rows.js";
+import { closingMenu } from "./song-actions.js";
 import { followPointer } from "./tooltip.js";
 import { artistPage } from "./views/artist.js";
 import { bar, followLines } from "./views/bar.js";
@@ -23,7 +24,7 @@ import { palette } from "./views/palette.js";
 import { followQueueDrags, queuePanel } from "./views/queue.js";
 import { librarySearchPage, searchPage } from "./views/search.js";
 import { sidebar } from "./views/sidebar.js";
-import { emptyLibraryPage, setUpPage, signInPage } from "./views/states.js";
+import { setUpPage } from "./views/states.js";
 import { toastPill } from "./views/toast.js";
 
 const pages = {
@@ -37,8 +38,6 @@ const pages = {
   "liked-by": likedByPage,
   artist: artistPage,
   "set-up": setUpPage,
-  "sign-in": signInPage,
-  "empty-library": emptyLibraryPage,
 };
 
 /** Pages over the whole window */
@@ -66,7 +65,7 @@ layer("palette", palette);
 layer("menu", menus);
 
 actions({
-  "play-row-from-menu": (number) => { change({ menu: null, at: null }); playRow(Number(number)); },
+  "play-row-from-menu": closingMenu((number) => playRow(Number(number))),
   restart: () => change({ update: null }),
 });
 

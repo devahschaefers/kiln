@@ -1,25 +1,15 @@
-// Pages with nothing on them yet: before signing in, an empty library, and setting up playback
-// (views/states.rs)
+// Pages with nothing on them yet: Home before signing in or with an empty library, and setting up
+// playback (views/states.rs)
 
 import { actions } from "../actions.js";
-import { isPage } from "../address.js";
 import { html } from "../html.js";
 import { noSongsOnPage } from "../rows.js";
 import { done } from "../song-actions.js";
 import { icon, message, outlineButton, textAction } from "../widgets.js";
 
-/** No playlists in the sidebar and nothing to play */
-export const isWithoutMusic = () => isPage("sign-in") || isPage("empty-library");
+export const signInMessage = () => message("log-in", "Sign in to Spotify", { actions: html`<div class="one-below-another">${outlineButton("Copy sign-in command", "copy-sign-in")}<span>Run it in Terminal</span></div>` });
 
-export function signInPage() {
-  noSongsOnPage();
-  return message("log-in", "Sign in to Spotify", { actions: html`<div class="one-below-another">${outlineButton("Copy sign-in command", "copy-sign-in")}<span>Run it in Terminal</span></div>` });
-}
-
-export function emptyLibraryPage() {
-  noSongsOnPage();
-  return html`<h1 class="page-title" data-name="Page title">Home</h1>${message("library", "Your library is empty", { actions: outlineButton("Search", "go search") })}`;
-}
+export const emptyLibraryMessage = () => message("library", "Your library is empty", { actions: outlineButton("Search", "open-search search") });
 
 const STEPS = [
   ["Add your Spotify API key", "Markify plays through Spotify's own player, which needs a key from developer.spotify.com."],

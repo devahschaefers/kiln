@@ -5,17 +5,17 @@
 //
 // Pages    home   search   library/playlists   library/albums   library/artists   library-search
 //          album/<id>   playlist/<id>   liked   artist/<id>   liked-by/<artist id>
-//          now-playing   lyrics   set-up   sign-in   empty-library
+//          now-playing   lyrics   set-up
 // Options of a page
 //   rows      the rows selected in its list: 3 or 2-5,8
 //   q         the words searched for          filter, sort, as (grid or list): the library's
 //   scroll    how far down it is (only to begin with: to link to a place on a page)
-//   menu      an open menu, and `at` where it is: x,y (views/menus.js)
+//   menu      an open menu, and after a right-click `at` where it is: x,y (views/menus.js)
 //   palette   ⌘K is open, with these words
 //   dialog    new-playlist, edit:<playlist>, delete:<playlist>, sign-out
 //   update    ready: the pill of an update
-// What plays: song, t (seconds), context, queued, shuffle, repeat, volume, device, queue (the panel)
-// Everywhere: folders, the playlist folders that are open (js/folders.js)
+// What plays: song, t (seconds), context, queued, upcoming, shuffle, repeat, volume, device, queue (the panel)
+// Everywhere: folders, the playlist folders that are open (js/folders.js); account (js/account.js)
 //
 // `address` is the truth; the hash follows it.
 
@@ -23,11 +23,12 @@ import { draw } from "./draw.js";
 
 export const address = { page: "home", options: {} };
 
-/** To another page. What plays comes along by itself. */
-export function go(page, options = {}) {
-  const before = pageWith(address.page, whereabouts());
-  if (pageWith(page, options) !== before) {
-    trail.back.push({ page: address.page, options: whereabouts() });
+/** To another page. What plays comes along by itself. To the page we are on, without `options`: only what is over it goes. */
+export function go(page, options) {
+  const from = pageBeneath();
+  options ??= page === from.page ? from.options : {};
+  if (pageWith(page, options) !== pageWith(from.page, from.options)) {
+    trail.back.push(from);
     trail.forward = [];
   }
   arriveAt(page, options);
@@ -36,24 +37,27 @@ export function go(page, options = {}) {
 /** The pages been to, for the arrows at the top. Pages over the whole window aren't in it. */
 export const trail = { back: [], forward: [] };
 
+export function forgetTrail() { trail.back = []; trail.forward = []; draw(); }
+
 export function goBack() { walk(trail.back, trail.forward); }
 export function goForward() { walk(trail.forward, trail.back); }
 
 function walk(from, to) {
   const next = from.pop();
   if (!next) return;
-  to.push({ page: address.page, options: whereabouts() });
+  to.push(pageBeneath());
   arriveAt(next.page, next.options);
 }
 
 /** To a page over the whole window (lyrics, now-playing) and back, which leaves no trail */
 export function cover(page) {
-  if (!isCovered()) under = { page: address.page, options: whereabouts() };
+  covered = pageBeneath();
   arriveAt(page, {});
 }
-export function uncover() { arriveAt(under.page, under.options); }
+export function uncover() { arriveAt(covered.page, covered.options); }
 export const isCovered = () => address.page === "lyrics" || address.page === "now-playing";
-let under = { page: "home", options: {} };
+let covered = { page: "home", options: {} };
+const pageBeneath = () => (isCovered() ? covered : { page: address.page, options: whereabouts() });
 
 /** The page's options without what is open over it, and with how far it is scrolled */
 function whereabouts() {
@@ -62,8 +66,8 @@ function whereabouts() {
   return top > 0 ? { ...rest, scroll: Math.round(top) } : rest;
 }
 
-/** The same page with other options; null takes one away */
-export function change(options) {
+/** The same page with other options; null takes one away. Without any, what else is in the hash has changed. */
+export function change(options = {}) {
   set(address.page, { ...address.options, ...options });
   write();
   draw();

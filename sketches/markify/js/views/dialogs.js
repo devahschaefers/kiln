@@ -1,12 +1,14 @@
 // Dialogs: a new playlist, a playlist's details, deleting one, signing out (views/playlist_dialog.rs,
 // account.rs). The address says which is open: dialog=new-playlist, edit:<id>, delete:<id>, sign-out
 
+import { leaveAccount } from "../account.js";
 import { actions, when } from "../actions.js";
-import { address, change, go, whenArriving } from "../address.js";
+import { address, change, forgetTrail, go, whenArriving } from "../address.js";
 import { draw, focusOn } from "../draw.js";
 import { html } from "../html.js";
 import * as library from "../library.js";
 import { playlistWith } from "../library.js";
+import { stopAll } from "../player.js";
 import { done, songsOf } from "../song-actions.js";
 import { cover, outlineButton, primaryButton, textAction } from "../widgets.js";
 
@@ -67,12 +69,16 @@ actions({
     close();
   },
   "delete-playlist"(id) {
-    const before = library.library();
     const { name } = playlistWith(id);
     library.deletePlaylist(id);
     close();
     if (address.page === `playlist/${id}`) go("library/playlists");
-    done(`Deleted “${name}”`, () => library.keepLibrary(before));
+    done(`Deleted “${name}”`);
   },
-  "sign-out": () => go("sign-in"),
+  "sign-out"() {
+    leaveAccount();
+    stopAll();
+    go("home");
+    forgetTrail();
+  },
 });

@@ -39,10 +39,12 @@
 .recent-row .title { font-size: 14.5px; line-height: 19px; color: var(--strong); }
 .recent-row .subtitle { font-size: 13px; line-height: 17px; color: var(--meta); }
 :is(.recent-row, .library-row, .folder-row):hover { background: var(--veil-row); }
+.recent-row.at { background: var(--veil-hover-strong); }
 .recent-row > .glyph-button { visibility: hidden; }
 .recent-row:hover > .glyph-button { visibility: visible; }
 
 /* The library */
+.nothing-kept { padding-top: 40px; font-size: 13.5px; color: var(--label); }
 /* In a narrow page the controls go under the tabs */
 .library-toolbar, .library-toolbar .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .library-toolbar { margin: 18px 0 10px; }

@@ -4,7 +4,7 @@ import { actions } from "../actions.js";
 import { address, change, nameInPage } from "../address.js";
 import { albumCard, artistCard, grid, shelf } from "../cards.js";
 import { html } from "../html.js";
-import { albumsOf, alikeTo, artistWith, count, followedArtists, likedOf, popularOf, savedAlbums } from "../library.js";
+import { albumsOf, alikeTo, artistWith, count, library, likedOf, popularOf } from "../library.js";
 import { isPlayingFrom, player } from "../player.js";
 import { songRows } from "../rows.js";
 import { cover, glyphButton, icon, playButton, sectionRow, textAction } from "../widgets.js";
@@ -14,6 +14,7 @@ export function artistPage() {
   const artist = artistWith(nameInPage());
   if (!artist) return notFound();
   const liked = likedOf(artist);
+  const { savedAlbums, followedArtists } = library();
   const saved = savedAlbums.filter((album) => album.artist === artist);
   const facts = [liked.length && count(liked.length, "liked song"), saved.length && count(saved.length, "saved album"), followedArtists.includes(artist) && "Following"].filter(Boolean);
   const [lead, ...rest] = facts.length ? facts : [`${artist.followers.toLocaleString("en")} followers`, artist.genres.join(", ")];
@@ -47,7 +48,7 @@ function likedSongsCard(artist, liked) {
       <span class="picture">${cover(artist, 56, { round: true })}<span class="heart">${icon("heart-fill", 10)}</span></span>
       <span class="text"><span class="title">Liked songs</span><span class="subtitle truncated">${count(liked.length, "song")} by ${artist.name}</span></span>
       <span class="verbs">${glyphButton("Play next  ⌥↩", "list-start", `play-next ${page}`)}${glyphButton("Add to queue  ⇧↩", "list-end", `add-to-queue ${page}`)}</span>
-      ${playButton(`play-or-pause ${page}`, 40, isOn)}
+      ${playButton(`play-or-pause ${page}`, 40, isOn, { hasTip: true })}
     </div>`;
 }
 
