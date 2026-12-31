@@ -519,7 +519,8 @@ impl Supervisor {
 /// nothing in the line says where it ends. So it's read as `speaker_name`,
 /// the name Soloist was started with, followed by one id. Should Soloist
 /// write the name another way (shortened, say), any name without a `=`
-/// will do: that one can't hide a second field.
+/// will do: that one can't hide a second field. Not when `speaker_name`
+/// itself has a `=`: what looks like the id may then be part of the name.
 pub fn parse_device_id(line: &str, speaker_name: &SpeakerName) -> Option<String> {
     // Trailing whitespace (a line end, a space or tab) is not the id's
     let line = line.trim_end();
@@ -534,7 +535,7 @@ pub fn parse_device_id(line: &str, speaker_name: &SpeakerName) -> Option<String>
     let after_own_name = rest.strip_prefix(speaker_name.as_str()).and_then(|rest| rest.strip_prefix(" device_id="));
     let after_plain_name = || {
         let (name, id) = rest.rsplit_once(" device_id=")?;
-        (!name.is_empty() && !name.contains('=')).then_some(id)
+        (!name.is_empty() && !name.contains('=') && !speaker_name.as_str().contains('=')).then_some(id)
     };
     after_own_name.filter(|id| is_id(id)).or_else(|| after_plain_name().filter(|id| is_id(id))).map(str::to_string)
 }
@@ -1204,6 +1205,13 @@ mod tests {
         assert_eq!(device_id_of("a=b", &format!("{TS}: ready, device_name=a=c device_id={phone}")), None);
         // Nor does a name that starts like this one's leave a way in
         assert_eq!(device_id_of("den", &format!("{TS}: ready, device_name=den device_id={phone} device_id={uuid}")), None);
+        // An id that is part of the name, with none after it or a broken one
+        for name in ["x device_id=phone0000pixel", "x device_id=phone0000pixel y"] {
+            for rest in ["", " device_id=", " device_id=-", ": pause"] {
+                assert_eq!(device_id_of(name, &format!("{TS}: ready, device_name={name}{rest}")), None, "{name}{rest}");
+            }
+            assert_eq!(device_id_of(name, &format!("{TS}: ready, device_name=x device_id=phone0000pixel")), None, "{name}: cut short");
+        }
         // Written another way than it was given: any plain name will do
         assert_eq!(device_id_of("Sam’s MacBook Markify", &format!("{TS}: ready, device_name=Sam's MacBook device_id={uuid}")).as_deref(), Some(uuid));
     }
