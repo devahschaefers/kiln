@@ -22,7 +22,7 @@ use markify_core::player::{BackendEvent, Command, Player};
 use markify_core::soloist::backend::{Endpoint, SoloistBackend, SoloistOptions};
 use markify_core::soloist::process::{self, Health, ProcessConfig, Supervisor};
 use markify_core::soloist::protocol::{Cmd, Event};
-use markify_core::soloist::{self as so, keychain};
+use markify_core::soloist::{self as so, keychain, SpeakerName};
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{channel, Receiver};
@@ -303,12 +303,18 @@ fn status() -> Result<()> {
         None => println!("soloist:  not installed (`markify-cli playback setup` gets it)"),
     }
     println!("api key:  {}", if setup.has_key { "in the Keychain" } else { "not set" });
-    println!("speaker:  \"{}\" in Spotify's device list", setup.speaker_name);
+    println!("speaker:  {}", describe_speaker_name(&setup.speaker_name));
     println!("paired:   {}", if setup.paired { "yes" } else { "not yet" });
     for (i, s) in setup.steps().iter().enumerate() {
         println!("  {} {}. {}", if s.done { "✓" } else { "·" }, i + 1, s.title);
     }
     Ok(())
+}
+
+/// `name` is the one kept for the speaker. A Soloist that's running may still
+/// have another: it takes a new name only as it starts, and this can't ask it.
+fn describe_speaker_name(name: &SpeakerName) -> String {
+    format!("\"{name}\", from Soloist's next start if it was just renamed")
 }
 
 fn update() -> Result<()> {
@@ -317,4 +323,16 @@ fn update() -> Result<()> {
     check_version(&bin)?;
     println!("Installed at {}. Markify uses it from the next start.", bin.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The kept name, not said to be the one Spotify shows already
+    #[test]
+    fn a_kept_name_isnt_called_the_one_spotify_shows() {
+        let said = describe_speaker_name(&SpeakerName::new("Den").unwrap());
+        assert!(said.starts_with("\"Den\"") && said.contains("next start") && !said.contains("Spotify"), "{said}");
+    }
 }
