@@ -33,7 +33,7 @@
 .mark-handle { position: absolute; right: -6.5px; bottom: -6.5px; width: 10px; height: 10px; border: 1.5px solid var(--accent); border-radius: 2px; background: #fff; }
 .mark-handle.end { right: auto; bottom: auto; border-radius: 50%; pointer-events: none; }
 .text-editor { box-sizing: border-box; margin: 0; border: 0; outline: 1px dashed hsl(from var(--accent) h s l / .7); outline-offset: -1px; background: none; resize: none; overflow: hidden; font-family: var(--font); white-space: pre; }
-[data-night] .text-editor { filter: invert(.88) hue-rotate(180deg) saturate(.8) sepia(.13); }
+[data-night] .text-editor { filter: url(#night-paper); }
 .note-popup { width: 240px; padding: 8px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--toolbar-bg); box-shadow: var(--popover-shadow); }
 .note-popup textarea { display: block; width: 100%; padding: 0; border: 0; outline: none; background: none; resize: none; font: 13px/18px var(--font); color: var(--ink); field-sizing: content; min-height: 54px; max-height: 216px; }
 

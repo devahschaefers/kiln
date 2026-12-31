@@ -12,9 +12,8 @@
 .page .sheet::selection, .page .sheet *::selection { background: transparent; }
 .page .sheet a:hover { background: hsl(from var(--accent) h s l / .12); box-shadow: 0 1px 0 hsl(from var(--accent) h s l / .65); border-radius: 1px; }
 
-/* Night: light and dark change places, the colours keep their hue and most of their strength.
-   White paper becomes rgb(35 32 28), black ink rgb(230 222 208), as in night.rs. */
-[data-night] :is(.page-paper, .thumbnail:not(.recent *)) { filter: invert(.88) hue-rotate(180deg) saturate(.8) sepia(.13); }
+/* Night: light and dark change places (the filter is in index.html) */
+[data-night] :is(.page-paper, .thumbnail:not(.recent *)) { filter: url(#night-paper); }
 [data-night] .page .sheet a { color: #2a62c4; }
 
 /* What is painted over a page, in points of the page */
@@ -41,12 +40,12 @@
 .notice { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); height: 30px; line-height: 30px; padding: 0 14px; border-radius: 15px; font-size: 13px; pointer-events: none; animation: come var(--fast); }
 
 /* Find: js/views/find.js (find.rs) */
-.find-bar { position: absolute; top: 10px; right: 22px; height: 38px; padding: 0 5px 0 10px; display: flex; align-items: center; gap: 4px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--toolbar-bg); box-shadow: var(--popover-shadow); animation: find-in 180ms var(--ease-out); }
+.find-bar { position: absolute; top: 10px; right: 22px; height: 38px; padding: 0 5px 0 10px; display: flex; align-items: center; gap: 2px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--toolbar-bg); box-shadow: var(--popover-shadow); animation: find-in 180ms var(--ease-out); }
 @keyframes find-in { from { opacity: 0; transform: translateY(-8px); } }
 .find-bar > .icon { color: var(--ink-subtle); --icon: 14px; }
-.find-field { width: 200px; height: 28px; padding: 0 4px; font-size: 13px; }
-.find-status { min-width: 78px; text-align: right; padding-right: 4px; font-size: 12px; color: var(--ink-subtle); }
-.find-line { width: 1px; height: 18px; margin: 0 2px; background: var(--hairline); }
+.find-field { width: 200px; height: 26px; padding: 0 6px; font-size: 13px; }
+.find-status { min-width: 78px; text-align: right; padding: 0 6px; font-size: 12px; color: var(--ink-subtle); }
+.find-line { width: 1px; height: 18px; margin: 0 4px; background: var(--hairline); }
 
 /* The pill over a selection: js/views/ask-pill.js */
 .ask-pill { position: absolute; height: 26px; padding: 0 10px; border: 1px solid var(--hairline); border-radius: 13px; background: var(--toolbar-bg); box-shadow: var(--popover-shadow); display: flex; align-items: center; gap: 5px; font-size: 12px; line-height: 24px; color: var(--ink); --icon: 13px; animation: come 140ms ease-out; }

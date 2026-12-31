@@ -32,6 +32,18 @@
   <div id="menu"></div>
   <div id="sheet"></div>
   <div id="presentation"></div>
+  <!-- Night mode's paper (night() in folio-engine's look.rs): a colour's lightness is turned over, from
+       ink rgb(230 222 208) to paper rgb(35 32 28), and three quarters of its hue is kept -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="night-paper" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+    <feColorMatrix in="SourceGraphic" values=".211 .715 .074 0 0  .211 .715 .074 0 0  .211 .715 .074 0 0  0 0 0 1 0"/>
+    <feComponentTransfer result="turned-over">
+      <feFuncR type="table" tableValues=".902 .890 .868 .840 .806 .768 .726 .681 .632 .579 .524 .466 .405 .342 .276 .208 .137"/>
+      <feFuncG type="table" tableValues=".871 .859 .838 .810 .777 .740 .699 .655 .607 .556 .502 .446 .387 .325 .261 .194 .125"/>
+      <feFuncB type="table" tableValues=".816 .805 .784 .758 .727 .692 .654 .611 .566 .518 .467 .413 .357 .299 .238 .175 .110"/>
+    </feComponentTransfer>
+    <feColorMatrix in="SourceGraphic" result="hue" values=".592 -.536 -.056 0 .5  -.158 .214 -.056 0 .5  -.158 -.536 .694 0 .5  0 0 0 1 0"/>
+    <feComposite in="turned-over" in2="hue" operator="arithmetic" k2="1" k3="1" k4="-.497"/>
+  </filter></svg>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>

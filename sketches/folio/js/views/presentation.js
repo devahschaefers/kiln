@@ -21,9 +21,9 @@ export function presentation() {
   return html`<div class="presentation ${barShown && "with-bar"}" data-name="Presentation">
     <div class="presented" style="width:${w * scale}px;height:${h * scale}px" data-name="Page ${shown}">${printedPage(document_, shown, scale)}</div>
     <div class="presentation-bar" data-name="Presentation bar">
-      <button data-do="present-step -1" ${shown === 1 && "disabled"} aria-label="Previous Page" data-tip="Previous Page  ←">${icon("chevron-left")}</button>
+      <button data-do="present-step -1" aria-label="Previous Page" data-tip="Previous  ←">${icon("chevron-left")}</button>
       <span>${shown} of ${document_.pages.length}</span>
-      <button data-do="present-step 1" ${shown === document_.pages.length && "disabled"} aria-label="Next Page" data-tip="Next Page  →">${icon("chevron-right")}</button>
+      <button data-do="present-step 1" aria-label="Next Page" data-tip="Next  →">${icon("chevron-right")}</button>
       <i></i><button data-do="end-presentation" aria-label="Leave Presentation" data-tip="Leave Presentation  Esc">${icon("exit-fullscreen")}</button>
     </div>
   </div>`;

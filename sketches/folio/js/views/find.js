@@ -1,7 +1,7 @@
 // The find bar and what it found (find.rs). Its look is in css/reading.css.
 
 import { actions, when } from "../actions.js";
-import { address, change, changeWhileMoving } from "../address.js";
+import { address, change, changeWhileMoving, whenArriving } from "../address.js";
 import { focusOn } from "../draw.js";
 import { html } from "../html.js";
 import { openDocument } from "../library.js";
@@ -19,7 +19,6 @@ export function findBar() {
     <i class="find-line"></i>
     ${iconButton("Match Case", "case-sensitive", "find-option case", { on: sameCase, look: "small" })}
     ${iconButton("Whole Words", "whole-word", "find-option whole", { on: whole, look: "small" })}
-    <i class="find-line"></i>
     ${iconButton("Previous", "chevron-up", "find-step -1", { look: "small" })}
     ${iconButton("Next", "chevron-down", "find-step 1", { look: "small" })}
     ${iconButton("Close", "x", "close-find", { look: "small" })}
@@ -54,8 +53,11 @@ export function matchesOn(page) {
 
 function showCurrent() {
   const match = matches()[currentMatch()];
-  if (match) reveal(match.page, rectanglesOf(match.page, match.from, match.to)[0]?.y ?? 0);
+  if (match && address.options.find) reveal(match.page, rectanglesOf(match.page, match.from, match.to)[0]?.y ?? 0);
 }
+
+// (Coming by a link, to the match it names, once the pages are there to be measured)
+whenArriving(() => { if (address.options.find && !address.options.page) document.fonts.ready.then(() => requestAnimationFrame(showCurrent)); });
 
 export function openFind() {
   focusOn(".find-field");

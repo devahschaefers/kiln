@@ -33,18 +33,19 @@ function settingsSheet() {
       <h3>Reading</h3>
       <div class="setting"><span>Dim pages at night</span>${toggle("Dim pages at night", night, "toggle-night")}</div>
       <div class="setting"><span>Reduce motion</span>${toggle("Reduce motion", calm, "toggle-motion")}</div>
-      <hr>
       <h3>Ask AI</h3>
-      ${account === "plan" ? html`
-        <div class="account" data-name="ChatGPT account"><span class="account-mark">${icon("chatgpt")}</span><div><b>Mara Ellingsen</b><span>mara@example.com</span></div><button class="link" data-do="nothing">Manage Usage</button>${button("Sign Out", "use-account none", "ghost")}</div>`
-      : html`<p class="setting-note">Ask with your ChatGPT plan. Folio has no charges of its own.</p>${chatgptButton("use-account plan")}`}
-      ${account === "key" ? html`<div class="setting"><span>API key <span class="quiet">…0000</span></span>${button("Disconnect", "use-account none", "ghost")}</div>`
-      : html`<button class="disclosure" data-do="show-key" data-name="API key">${icon(keyShown ? "chevron-down" : "chevron-right")}API key</button>
+      ${account === "key" ? html`<div class="setting with-key">${icon("key-round")}<span>API key<span class="quiet">…0000</span></span>${button("Disconnect", "use-account none")}</div><hr>${chatgptAccount(account)}`
+      : html`${chatgptAccount(account)}
+        <button class="disclosure" data-do="show-key" data-name="API key">${icon(keyShown ? "chevron-down" : "chevron-right")}API key</button>
         ${keyShown && html`<div class="key-row"><input class="text-field" placeholder="sk-…" spellcheck="false" data-name="API key field">${button("Connect", "use-account key", "primary")}</div>`}`}
-      <p class="version">Folio 0.1.0</p>
+      <p class="version">Folio 0.1.0, build 2</p>
     </div>
   </div>`;
 }
+
+const chatgptAccount = (account) => (account === "plan" ? html`
+  <div class="account" data-name="ChatGPT account"><span class="account-mark">${icon("chatgpt")}</span><div><b>Mara Ellingsen</b><span>mara@example.com</span></div><button class="link" data-do="nothing">Manage Usage</button>${button("Sign Out", "use-account none", "ghost")}</div>`
+  : html`<p class="setting-note">Ask with your ChatGPT plan. Folio has no charges of its own.</p>${chatgptButton("use-account plan")}`);
 
 const welcomeCard = () => html`<div class="sheet-panel welcome" data-name="ChatGPT plan card">
   ${icon("chatgpt")}<b>You’re using your ChatGPT plan</b>

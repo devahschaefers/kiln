@@ -129,7 +129,7 @@
   --scrim: hsl(30 10% 5% / .5);
 }
 
-/* Night mode: the dark window, with the pages dimmed too (night.rs) */
+/* Night mode: the dark window, with the pages dimmed too */
 [data-night] {
   --paper: rgb(35 32 28);
   --selection: hsl(214 72% 68% / .42);

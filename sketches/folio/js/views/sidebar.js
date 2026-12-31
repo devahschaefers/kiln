@@ -42,19 +42,27 @@ const shut = new Set();
 function outline() {
   const entries = outlineOf(openDocument());
   if (!entries.length) return html`<p class="panel-empty">No outline</p>`;
-  const page = currentPage();
   let hiddenBelow = Infinity;
   const shown = entries.filter((entry) => {
     if (entry.level > hiddenBelow) return false;
     hiddenBelow = shut.has(entry.to) ? entry.level : Infinity;
     return true;
   });
-  const current = shown.findLast((entry) => entry.page <= page);
+  const current = currentSection(entries, shown);
   return shown.map((entry) => html`
     <div class="outline-row ${entry === current && "current"} ${entry.level === 0 && "top"}" style="padding-left:${10 + 14 * entry.level - 6}px" data-key="${entry.to}" data-do="go-to-place ${entry.to}" data-name="${entry.title} outline row">
       <button class="chevron" ${entry.under ? html`data-do="fold ${entry.to}"` : ""} aria-label="Fold">${entry.under && icon(shut.has(entry.to) ? "chevron-right" : "chevron-down")}</button>
       <span class="outline-title truncated">${entry.title}</span><span class="outline-page">${entry.page}</span>
     </div>`);
+}
+
+/** The last entry that begins above a third of the view; its nearest shown parent if it is folded away */
+function currentSection(entries, shown) {
+  const pages = document.getElementById("pages");
+  const line = pages ? pages.getBoundingClientRect().top + pages.clientHeight / 3 : 0;
+  const top = ({ page, to }) => document.querySelector(`#pages .page[data-page="${page}"] [data-anchor="${to}"]`)?.getBoundingClientRect().top;
+  const at = entries.findLastIndex((entry) => (top(entry) ?? (entry.page <= currentPage() ? -Infinity : Infinity)) <= line);
+  return entries.slice(0, at + 1).findLast((entry) => shown.includes(entry));
 }
 
 function bookmarks() {

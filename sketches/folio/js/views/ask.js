@@ -40,8 +40,7 @@ function chat() {
 
 function turn({ passage, question, answer, shown, stopped, failed }, index) {
   return html`<div class="turn" data-key="${index}">
-    ${passage && quote(passage)}
-    <div class="question" data-name="Question">${question}</div>
+    <div class="question" data-name="Question">${passage && quote(passage)}<span>${question}</span></div>
     ${failed ? errorCard(failed) : shown === 0 ? html`<i class="waiting-dot"></i>` : html`
       <div class="answer" data-name="Answer">${raw(shown ? firstLetters(answer, shown) : answer)}</div>
       ${stopped && html`<div class="stopped">Stopped.</div>`}

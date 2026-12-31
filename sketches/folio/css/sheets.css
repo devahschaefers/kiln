@@ -5,14 +5,17 @@
 .sheet-panel { position: fixed; left: 50%; transform: translateX(-50%); z-index: 31; background: var(--toolbar-bg); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--modal-shadow); animation: come var(--fast); }
 
 .settings { top: 72px; width: 520px; max-height: calc(100% - 100px); display: flex; flex-direction: column; }
-.settings-head { flex: none; height: 48px; padding: 0 12px 0 20px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--hairline); }
+.settings-head { flex: none; height: 48px; padding: 0 17px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--hairline); }
 .settings-head b { font: 600 15px/1.618 var(--font); }
-.settings-body { overflow: auto; padding: 16px 20px 18px; }
-.settings h3 { margin: 0 0 6px; font: 600 11px/1.618 var(--font); text-transform: uppercase; color: var(--ink-subtle); }
-.settings hr { height: 1px; margin: 16px 0; border: 0; background: var(--hairline); }
+.settings-body { overflow: auto; padding: 0 17px 15px; }
+.settings h3 { margin: 0; padding: 14px 0 6px; font: 600 11px/1.618 var(--font); text-transform: uppercase; color: var(--ink-subtle); }
+.settings hr { height: 1px; margin: 14px 0; border: 0; background: var(--hairline); }
 .setting { min-height: 34px; display: flex; align-items: center; justify-content: space-between; }
-.setting-note { margin: 0 0 12px; color: var(--ink-muted); }
-.quiet { color: var(--ink-subtle); }
+.setting-note { margin: 0 0 10px; font-size: 12px; color: var(--ink-muted); }
+.quiet { color: var(--ink-muted); margin-left: 6px; }
+.with-key { justify-content: start; gap: 10px; --icon: 14px; }
+.with-key .icon { color: var(--ink-muted); }
+.with-key .button { margin-left: auto; }
 .account { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .account-mark { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: #000; color: #fff; --icon: 17px; }
 [data-appearance="dark"] .account-mark { background: #fff; color: #000; }
@@ -20,12 +23,12 @@
 .account b { font-weight: 500; }
 .account div span { font-size: 12px; color: var(--ink-subtle); }
 .account .link { font-size: 12px; }
-.disclosure { display: flex; align-items: center; gap: 4px; margin: 10px 0 0 -3px; color: var(--ink-muted); --icon: 13px; min-height: 28px; }
-.disclosure:hover { color: var(--ink); }
-.key-row { display: flex; gap: 8px; margin-top: 4px; }
+.disclosure { display: flex; align-items: center; gap: 6px; margin: 14px 0 0; font: 500 12.5px/1.618 var(--font); --icon: 13px; }
+.disclosure .icon { color: var(--ink-subtle); }
+.key-row { display: flex; align-items: center; gap: 10px; min-height: 34px; margin-top: 10px; padding-left: 19px; }
 .text-field { flex: 1; height: 32px; padding: 0 10px; border: 1px solid var(--hairline); border-radius: 6px; background: var(--field-bg); }
 .text-field:focus { border-color: var(--accent); }
-.version { margin: 16px 0 0; font-size: 11px; color: var(--ink-subtle); }
+.version { margin: 0; padding-top: 20px; font-size: 11px; color: var(--ink-subtle); }
 
 .welcome { top: 50%; transform: translate(-50%, -50%); width: 380px; padding: 28px 28px 24px; display: flex; flex-direction: column; align-items: center; text-align: center; --icon: 28px; }
 .welcome b { margin-top: 14px; font: 600 16px/1.4 var(--font); }
@@ -55,10 +58,9 @@
 .presented > * { transform-origin: 0 0; }
 .presentation-bar { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); height: 44px; padding: 0 8px; display: flex; align-items: center; gap: 4px; border: 1px solid rgb(255 255 255 / .1); border-radius: 22px; background: hsl(220 8% 14% / .86); color: rgb(255 255 255 / .92); font: 500 13px/1 var(--font); opacity: 0; transition: opacity var(--normal); }
 .with-bar .presentation-bar { opacity: 1; }
-.presentation-bar span { min-width: 92px; text-align: center; }
-.presentation-bar button { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; }
-.presentation-bar button:hover { background: rgb(255 255 255 / .12); }
-.presentation-bar button:disabled { opacity: .35; }
-.presentation-bar i { width: 1px; height: 18px; margin: 0 4px; background: rgb(255 255 255 / .16); }
+.presentation-bar > span { min-width: 92px; text-align: center; }
+.presentation-bar > button { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; }
+.presentation-bar > button:hover { background: rgb(255 255 255 / .12); }
+.presentation-bar i { width: 1px; height: 20px; margin: 0 4px; background: rgb(255 255 255 / .16); }
 
 [data-calm] *, [data-calm] *::before { animation: none !important; transition: none !important; }
