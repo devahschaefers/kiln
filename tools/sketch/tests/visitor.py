@@ -172,8 +172,8 @@ class PageTest(SandboxTest):
         self.assertEqual(thrown, [])
         self.assertEqual((self.ideas / ".page/log.txt").read_text(), "")
 
-    def visit(self, width=1280, height=800, **more):
-        return Visitor(self.browser, self.address, width, height, **more)
+    def visit(self, width=1280, height=800, address=None, **more):
+        return Visitor(self.browser, address or self.address, width, height, **more)
 
     def wait_for_feedback(self):
         return self.sketch("wait", "post", "--idea", "bigger", "--timeout", "15")
