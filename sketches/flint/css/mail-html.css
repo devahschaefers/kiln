@@ -1,0 +1,20 @@
+/* Mail that came as HTML.
+   `.mail-html` is Flint's reading look for mail without colours of its own (APP_STYLESHEET in
+   flint-html/src/lib.rs); `.paper` is for mail designed for a white page. */
+
+.mail-html { margin-top: 8px; font: 14px/1.7 var(--font); color: var(--body); overflow-wrap: break-word; }
+.mail-html > :last-child { margin-bottom: 0; }
+.mail-html a:not([style]) { color: var(--accent); text-decoration: none; }
+.mail-html img { max-width: 100%; height: auto; vertical-align: baseline; }
+
+.mail-html:not(.paper) {
+  p { margin: 0 0 10px; }
+  h1, h2 { margin: 14px 0 8px; font-size: 18px; font-weight: 600; }
+  h3 { margin: 12px 0 6px; font-size: 15px; font-weight: 600; }
+  ul, ol { margin: 0 0 10px; padding-left: 22px; }
+  blockquote { margin: 0 0 10px; border-left: 2px solid var(--accent); padding-left: 12px; color: var(--quiet); }
+  pre { margin: 0 0 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); padding: 10px 12px; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; }
+  code { font-family: var(--mono); font-size: 12.5px; }
+}
+
+.mail-html.paper { border-radius: 6px; background: #ffffff; color: #000000; padding: 8px; color-scheme: light; font: 16px/normal serif; overflow-x: auto; }

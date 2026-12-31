@@ -1,0 +1,128 @@
+/* The parts every view shares (views/widgets.rs, and the looks in theme.rs's kiln_theme()) */
+
+/* An icon from icons/, in the colour of the text around it */
+.icon { display: block; flex: none; width: 1em; height: 1em; background: currentColor; -webkit-mask: var(--shape) center / contain no-repeat; mask: var(--shape) center / contain no-repeat; }
+
+.avatar {
+  display: flex; flex: none; align-items: center; justify-content: center;
+  border-radius: 50%;
+  color: var(--ink);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ---------- buttons ---------- */
+
+.primary-button {
+  flex: none; display: flex; align-items: center; justify-content: center;
+  height: var(--button); min-width: 76px; padding: 0 18px;
+  border-radius: 8px;
+  background: var(--accent); color: var(--on-accent);
+  font-size: 13.5px; font-weight: 600;
+}
+.primary-button:hover { background: var(--accent-hover); }
+.primary-button:disabled { background: var(--line-strong); color: var(--label); }
+
+.quiet-button { flex: none; display: flex; align-items: center; height: var(--button); padding: 0 12px; border-radius: 8px; font-size: 13.5px; color: var(--dim); }
+.quiet-button:not(:disabled):hover { background: var(--line-strong); color: var(--body); }
+.quiet-button:disabled { opacity: 0.4; }
+
+.text-action { display: flex; align-items: center; height: var(--button-small); padding: 0 var(--button-pad); border-radius: 7px; font-size: 13px; white-space: nowrap; color: var(--dim); }
+.text-action:hover { background: var(--hover); color: var(--ink); }
+
+/* Reply, Done, Pin at the top of a conversation */
+.icon-action { flex: none; display: flex; align-items: center; height: var(--button-small); padding: 0 var(--icon-button-pad); border-radius: 7px; font-size: 18px; color: var(--dim); }
+.icon-action:hover { background: var(--hover); color: var(--accent); }
+
+/* The verbs on a row under the pointer: a word, or a glyph */
+.row-action { display: flex; align-items: center; height: var(--button-small); padding: 0 var(--button-pad); border-radius: 7px; }
+.row-action.lit { color: var(--accent); }
+.row-action.glyph { flex: none; padding: 0 var(--icon-button-pad); font-size: 17px; }
+.row-action:hover { background: var(--line-strong); color: var(--accent); }
+
+.strip-button { position: relative; display: flex; align-items: center; justify-content: center; width: var(--strip-button); height: var(--strip-button); border-radius: 9px; font-size: 18px; color: var(--quiet); }
+.strip-button:hover { background: var(--hover); }
+.strip-button.on { background: var(--hover); color: var(--body); }
+.strip-button .marker { position: absolute; right: 5px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+
+/* The small ✕ and ⤢ of cards and fields */
+.corner-button { flex: none; display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 7px; font-size: 12px; color: var(--quiet); }
+.corner-button:hover { background: rgb(255 255 255 / 0.1); color: var(--ink); }
+
+/* ---------- popovers and menus ---------- */
+
+.popover {
+  position: absolute; z-index: 21;
+  padding: 8px 0;
+  border: 1px solid var(--edge); border-radius: 10px;
+  background: var(--popover);
+  box-shadow: var(--shadow-popover);
+  font-size: 13.5px;
+  overflow-y: auto; scrollbar-width: none;
+  max-height: calc(100dvh - 24px);
+}
+.popover-label { padding: 4px 16px 6px; font-size: 10.5px; font-weight: 500; text-transform: uppercase; color: var(--label); }
+.popover-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 16px; color: var(--body); }
+.popover-item.on { color: var(--ink); }
+.popover-item:hover { background: var(--hover-strong); color: var(--ink); }
+.popover-divider { height: 1px; margin: 8px 0; background: var(--edge); }
+.popover .truncated { min-width: 0; }
+
+.key-hint { font-size: 11.5px; line-height: 19px; color: var(--label); }
+.check-mark { color: var(--accent); }
+
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.dot.of-all { border: 1px solid var(--rule-hover); }
+
+.truncated { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* Behind an open menu: a press anywhere closes it */
+.menu-backdrop { position: fixed; inset: 0; z-index: 20; }
+.context-menu { position: fixed; width: 190px; color: var(--muted); }
+.context-menu .popover-item { gap: 8px; }
+
+/* ---------- toggle ---------- */
+
+.toggle { flex: none; position: relative; width: 36px; height: 20px; border-radius: 10px; background: var(--off); }
+.toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--ink); }
+.toggle[aria-checked="true"] { background: var(--accent); }
+.toggle[aria-checked="true"]::after { left: 18px; }
+
+/* ---------- the pills at the bottom, and the one at the top right ---------- */
+
+.pill-place { position: absolute; left: 0; right: 0; bottom: 26px; display: flex; justify-content: center; padding: 0 12px; pointer-events: none; }
+.pill-place.lifted { bottom: 74px; }
+.pill {
+  display: flex; align-items: center; gap: 12px; min-width: 0;
+  padding: 8px 8px 8px 18px;
+  border: 1px solid var(--edge); border-radius: 20px;
+  background: var(--hover-strong);
+  box-shadow: var(--shadow-toast);
+  font-size: 13px;
+  pointer-events: auto;
+}
+.pill:not(:has(button)) { padding-right: 18px; }
+.pill-button { flex: none; display: flex; align-items: center; height: var(--button-small); margin: -4px 0; padding: 0 var(--button-pad); border-radius: 7px; color: var(--quiet); }
+.pill-button.lit { font-weight: 600; color: var(--accent); }
+.pill-button:hover { background: var(--button-hover); color: var(--ink); }
+.pill .status-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }
+
+.update-pill { position: absolute; top: 12px; right: 16px; height: 24px; padding: 0 11px; border-radius: 12px; font-size: 12px; font-weight: 500; color: var(--accent); background: rgb(from var(--accent) r g b / 0.13); }
+.update-pill:hover { background: rgb(from var(--accent) r g b / 0.2); color: var(--accent-hover); }
+
+/* ---------- files ---------- */
+
+.files { display: flex; flex-wrap: wrap; gap: 8px; }
+.file { display: flex; align-items: center; gap: 9px; min-width: 0; max-width: 280px; padding: 6px 12px 6px 7px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--row); }
+button.file:hover { background: var(--hover); border-color: var(--edge); }
+.file-type { flex: none; display: flex; align-items: center; justify-content: center; min-width: 30px; height: 26px; padding: 0 4px; border-radius: 5px; font-size: 9.5px; font-weight: 700; color: var(--type); background: rgb(from var(--type) r g b / 0.16); }
+.file-text { min-width: 0; }
+.file-name { font-size: 13px; line-height: 17px; color: var(--strong); }
+.file-size { font-size: 11.5px; line-height: 15px; color: var(--meta); }
+
+/* "Sending…", "Failed to send" */
+.send-status { display: flex; flex: none; align-items: center; gap: 6px; font-size: 12px; color: var(--meta); }
+.send-status.failed { color: var(--danger); }
+.spinner { flex: none; width: 11px; height: 11px; border: 1.5px solid var(--meta); border-radius: 50%; }
+
+.tooltip { position: fixed; z-index: 50; padding: 4px 8px; border: 1px solid var(--edge); border-radius: 7px; background: var(--popover); font-size: 12.5px; white-space: pre; pointer-events: none; }

@@ -1,0 +1,79 @@
+/* The window: its ground and text, the page, and the strip of icons beside it (views/root.rs) */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body { height: 100%; margin: 0; }
+
+body {
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--strong);
+  font: 14px/1.618 var(--font);   /* 1.618 is GPUI's line height where Flint sets none */
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button, input, textarea { font: inherit; color: inherit; background: none; border: 0; margin: 0; padding: 0; outline: none; }
+button { cursor: pointer; text-align: inherit; line-height: inherit; }
+button:disabled { cursor: default; }
+button:focus-visible { outline: 2px solid rgb(from var(--accent) r g b / 0.6); outline-offset: -2px; }
+input::placeholder, textarea::placeholder { color: var(--dim); opacity: 1; }
+input, textarea, [contenteditable] { caret-color: var(--ink); }
+::selection { background: rgb(from var(--accent) r g b / 0.3); }
+
+/* The one layout: a scrolling column with generous side margins */
+#page {
+  position: absolute;
+  inset: var(--drag-band) 0 0;
+  overflow: hidden auto;
+  scrollbar-width: none;
+  padding: var(--page-top) 9% 60px max(9%, 64px);
+}
+
+#strip {
+  position: absolute;
+  left: 14px;
+  top: calc(var(--drag-band) + var(--page-top) - (var(--strip-button) - var(--top-row)) / 2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.filter-menu { left: 44px; top: 0; width: 220px; }
+
+/* A page's first row: back link or title on the left, actions on the right */
+.top-row { display: flex; align-items: center; height: var(--top-row); gap: 8px; }
+.top-row.of-a-list { gap: 10px; }
+.page-title { font-size: 24px; line-height: 30px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.top-row + .page-title { margin-top: 12px; }
+.spacer { flex: 1; }
+.top-note { flex: none; white-space: nowrap; font-size: 13px; color: var(--meta); }
+
+.back-link {
+  display: flex; align-items: center;
+  height: var(--button-small);
+  margin-left: calc(-1 * var(--button-pad));
+  padding: 0 var(--button-pad);
+  border-radius: 7px;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--quiet);
+}
+.back-link:hover { background: var(--hover); color: var(--ink); }
+
+/* Pulled out by their own padding, so the glyphs end on the column's edge */
+.trailing-actions { display: flex; flex: none; align-items: center; gap: 2px; margin-right: calc(-1 * var(--button-pad)); }
+
+.empty-notice { padding: 60px 0; text-align: center; color: var(--meta); }
+
+/* Nothing connected */
+.no-account { display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 180px; }
+.no-account h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
+.no-account p { margin: 0 0 12px; max-width: 320px; text-align: center; font-size: 13px; line-height: 21px; color: var(--label); }
+
+/* iPhones zoom the page in when a smaller field than this is tapped */
+@media (pointer: coarse) {
+  input, textarea, .editor { font-size: 16px !important; }
+}

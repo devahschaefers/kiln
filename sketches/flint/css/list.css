@@ -1,0 +1,90 @@
+/* Lists of mail: the inbox and its bundles, folders, search results (views/list.rs, views/results.rs) */
+
+/* The title is the menu */
+.list-title { position: relative; flex: none; }
+.list-title > button { display: flex; align-items: center; gap: 8px; height: 38px; margin: 0 calc(-1 * var(--button-pad)); padding: 0 var(--button-pad); border-radius: 8px; white-space: nowrap; }
+.list-title > button:hover, .list-title > button.on { background: var(--hover); }
+.list-title .arrow { font-size: 12px; color: var(--quiet); }
+.list-title .popover { left: calc(-1 * var(--button-pad)); top: calc(var(--top-row) + 8px); width: 240px; }
+
+.account-chip { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 26px; min-width: 36px; height: 26px; padding: 0 12px; border-radius: 13px; font-size: 12px; color: var(--accent-light); background: rgb(from var(--accent) r g b / 0.12); }
+.account-chip:hover { background: rgb(from var(--accent) r g b / 0.2); }
+
+/* A results list's title is its search */
+.results-title { display: block; max-width: calc(100% + 2 * var(--button-pad)); margin: 12px calc(-1 * var(--button-pad)) 0; padding: 0 var(--button-pad); border-radius: 8px; }
+.results-title:hover { background: var(--hover); }
+
+/* ---------- bundles: Notifications, People, Invites ---------- */
+
+.bundles { margin-top: 18px; }
+.bundle { display: flex; align-items: center; gap: 10px; height: 38px; margin: 0 -12px; padding: 0 12px; border-radius: 8px; cursor: pointer; white-space: nowrap; font-size: 14.5px; color: var(--muted); --ring: var(--bg); }
+.bundle .count { font-size: 13px; color: var(--meta); }
+.bundle .count.new { color: var(--accent); }
+.bundle .row-action { display: none; font-size: 13px; color: var(--strong); }
+.bundle .senders { display: flex; isolation: isolate; }
+.bundle .senders .avatar { position: relative; border: 1.5px solid var(--ring); }
+.bundle .senders .avatar + .avatar { margin-left: -6px; }
+/* Each lies on the one after it */
+.bundle .senders .avatar:nth-child(1) { z-index: 3; }
+.bundle .senders .avatar:nth-child(2) { z-index: 2; }
+.bundle .senders .avatar:nth-child(3) { z-index: 1; }
+.bundle .arrow { flex: none; width: 14px; text-align: right; color: var(--label); }
+
+/* ---------- date sections ---------- */
+
+.section-head { position: relative; display: flex; align-items: center; height: var(--section-row); margin: 28px 0 var(--section-gap) calc(-12px - var(--row-gutter)); font-size: 13.5px; color: var(--meta); }
+.section-head .gutter { height: 100%; }
+.section-head .label { padding-left: 12px; }
+.section-head .label.all-done { display: none; color: var(--strong); }
+/* From the section's check down to the last row it takes */
+.section-string { display: none; position: absolute; left: calc(var(--row-gutter) / 2 - 1px); top: calc(var(--section-row) / 2); width: 2px; height: calc(var(--section-row) / 2 + var(--section-gap) + (var(--last-row) + 0.5) * var(--row-height)); background: var(--accent-dim); }
+
+/* ---------- rows ---------- */
+
+.email-row { display: flex; align-items: center; height: var(--row-height); margin: 0 -12px 0 calc(-12px - var(--row-gutter)); cursor: pointer; }
+.email-row.done { opacity: 0.5; }
+.email-row .card { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 12px; padding: 0 12px; border-radius: 8px; }
+.email-row .words { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 9px; overflow: hidden; font-size: 14.5px; }
+.email-row .sender { flex: none; white-space: nowrap; color: var(--muted); }
+.email-row .messages { margin-left: 6px; font-size: 12.5px; font-weight: 400; color: var(--meta); }
+.email-row .subject { min-width: 0; color: var(--quiet); }
+.email-row.unread .sender { font-weight: 600; color: var(--ink); }
+.email-row.unread .subject { color: var(--strong); }
+.email-row .draft-mark { flex: none; font-size: 12px; color: var(--warn); }
+
+.email-row .marks { flex: none; display: flex; align-items: center; gap: 8px; }
+.email-row .marks .icon { font-size: 13px; color: var(--meta); }
+.email-row .pinned { font-size: 10px; color: rgb(from var(--warn) r g b / 0.85); }
+.email-row .date { min-width: 58px; text-align: right; white-space: nowrap; font-size: 12.5px; color: var(--meta); }
+/* Under the pointer they take the marks' place; the last word ends where the date did */
+.email-row .verbs { flex: none; display: none; align-items: center; gap: 2px; margin-right: calc(-1 * var(--button-pad)); font-size: 13px; color: var(--strong); }
+
+/* Left of the row's ground: the unread dot, or the Done check */
+.gutter { flex: none; display: flex; align-items: center; justify-content: center; width: var(--row-gutter); height: var(--row-gutter); }
+.unread-dot { width: var(--unread-dot); height: var(--unread-dot); border-radius: 50%; background: var(--accent); }
+.done-check { display: none; align-items: center; justify-content: center; width: 100%; height: 100%; }
+.done-check > span { position: relative; display: flex; align-items: center; justify-content: center; width: var(--done-check); height: var(--done-check); border: 1.5px solid var(--hint); border-radius: 50%; color: var(--meta); font-size: calc(var(--done-check) - 8px); }
+
+/* Only with a pointer that hovers: on a phone, a row that changed under the
+   finger would take two taps to open */
+@media (hover: hover) {
+  .bundle:hover { background: var(--row); color: var(--ink); --ring: var(--row); }
+  .bundle:hover .row-action { display: flex; }
+  .bundle:hover .arrow { color: var(--body); }
+
+  .email-row:hover .card { background: var(--row); }
+  .email-row:hover .verbs { display: flex; }
+  .email-row:hover .marks { display: none; }
+  .email-row:hover .done-check, .section-head:hover .done-check { display: flex; }
+  .email-row:hover .done-check ~ .unread-dot { display: none; }
+  .done-check:hover > span { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
+  /* "Mark all done" shows what it would take */
+  .section:has(.section-head .done-check:hover) {
+    .label { display: none; }
+    .label.all-done, .section-string { display: block; }
+    .email-row .done-check { display: flex; }
+    .email-row .done-check ~ .unread-dot { display: none; }
+    .email-row .done-check > span { background: var(--accent-dim); border-color: var(--accent-dim); color: var(--accent-light); }
+  }
+}

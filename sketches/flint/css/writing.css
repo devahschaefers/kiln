@@ -1,0 +1,115 @@
+/* Writing mail: the composer (views/compose.rs), the reply card (views/thread.rs), and what they
+   share: recipients (recipients.rs), the editor (editor.rs), the quote (quote.rs), files (compose_files.rs) */
+
+/* ---------- the composer: one card in a window of its own ---------- */
+
+.composer-window { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; padding: 28px 0 20px; background: var(--bg); }
+
+.composer-card { position: relative; flex: 1; min-height: 0; width: 720px; max-width: 92%; display: flex; flex-direction: column; overflow: hidden auto; scrollbar-width: none; border: 1px solid var(--edge); border-radius: 14px; background: var(--panel); box-shadow: var(--shadow-modal); }
+.composer-card.files-over { border-color: var(--accent); background: var(--row); }
+.composer-card > .title-row { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 12px 16px 4px; }
+.composer-card .title { font-size: 15px; font-weight: 600; color: var(--ink); }
+.composer-card .title-row .corner-button { margin-right: -8px; border-radius: 6px; font-size: 13px; }
+.composer-card .title-row .corner-button:hover { background: var(--hover-strong); }
+
+.from-row { flex: none; display: flex; align-items: center; gap: 12px; height: 42px; padding: 0 16px; border-bottom: 1px solid var(--line-strong); }
+.from-row .field-label, .recipient-row .field-label { flex: none; width: var(--recipient-label); color: var(--meta); }
+.from-picker { position: relative; min-width: 0; }
+.from-picker > button { display: flex; align-items: center; gap: 8px; max-width: 100%; }
+.from-picker .dot { width: 10px; height: 10px; }
+.from-picker .popover .dot { width: 8px; height: 8px; }
+.from-picker .address, .from-picker .arrow { color: var(--meta); }
+.from-picker .arrow { font-size: 11px; }
+.from-picker .popover { left: 0; top: 26px; width: 220px; }
+
+.subject-row { flex: none; padding: 0 16px; border-bottom: 1px solid var(--line-strong); }
+.subject-row input { width: 100%; height: 42px; font-size: 14px; color: var(--strong); }
+
+.composer-card .toolbar { flex: none; padding: 5px 10px; border-bottom: 1px solid var(--line-strong); }
+.composer-card .editor-place { position: relative; flex: 1; min-height: 96px; padding-top: 6px; display: flex; }
+.composer-card .editor { flex: 1; min-width: 0; overflow-y: auto; }
+.composer-card .foot { gap: 14px; padding: 12px 16px; }
+.attach-button { flex: none; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 7px; font-size: 13.5px; color: var(--muted); }
+.attach-button .icon { font-size: 14px; color: var(--meta); }
+.attach-button:hover { background: var(--hover-strong); color: var(--ink); }
+
+.composer-files { flex: none; padding: 10px 16px; border-top: 1px solid var(--line-strong); }
+.composer-files .file { padding-right: 6px; }
+.composer-files .corner-button { width: 22px; height: 22px; border-radius: 5px; font-size: 11px; }
+
+/* ---------- the reply card under a conversation, and full screen ---------- */
+
+.reply-card { position: relative; display: flex; flex-direction: column; margin-top: 30px; border: 1px solid var(--edge); border-radius: 14px; background: var(--panel); box-shadow: var(--shadow-reply); }
+.reply-card .corner { position: absolute; z-index: 1; right: 8px; top: 12px; display: flex; gap: 2px; }
+.reply-card .recipients { padding-top: 6px; }
+.reply-card .toolbar { flex: none; padding: 6px 10px 2px; }
+.reply-card .editor-place { position: relative; }
+.reply-card .editor { min-height: 118px; max-height: 454px; height: var(--text-height, auto); overflow-y: auto; }   /* 4 to 18 lines, or as dragged */
+.reply-card[style*="--text-height"] .editor { min-height: 0; max-height: none; }
+.reply-card .foot { gap: 12px; padding: 10px 14px; }
+/* Its top edge, to drag it taller */
+.reply-drag { position: absolute; left: 0; right: 80px; top: 0; height: 10px; display: flex; align-items: center; justify-content: center; cursor: ns-resize; touch-action: none; }
+.reply-drag::after { content: ""; width: 36px; height: 4px; border-radius: 2px; background: rgb(255 255 255 / 0.15); }
+
+.composer-window .reply-card { flex: 1; min-height: 0; width: 720px; max-width: 92%; margin: 0; overflow: hidden auto; box-shadow: none; }
+.composer-window .reply-card .editor-place { flex: 1; min-height: 69px; display: flex; }
+.composer-window .reply-card .editor { flex: 1; min-width: 0; min-height: 0; max-height: none; }
+
+.foot { flex: none; display: flex; align-items: center; border-top: 1px solid var(--line-strong); }
+.foot .key-hint { min-width: 0; }
+
+/* ---------- To, Cc, Bcc ---------- */
+
+.recipients { flex: none; display: flex; flex-direction: column; }
+.recipient-row { position: relative; display: flex; align-items: flex-start; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line-strong); font-size: 14px; }
+.recipient-row .field-label { display: flex; align-items: center; height: 42px; }
+.reply-card .recipient-row:first-child { padding-right: 84px; }   /* room for the corner buttons */
+.recipient-field { flex: 1; min-width: 0; max-height: 108px; overflow-y: auto; scrollbar-width: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 0; cursor: text; }
+.recipient-field input { flex: 1; min-width: 120px; height: 26px; }
+.more-recipients { flex: none; height: 42px; font-size: 13px; color: var(--meta); }
+.more-recipients:hover { color: var(--ink); }
+
+.recipient { flex: none; display: flex; align-items: center; gap: 6px; max-width: 100%; height: 26px; padding: 0 4px; border-radius: 13px; background: var(--line-strong); font-size: 12.5px; color: var(--bright); cursor: default; }
+.recipient.mistake { padding-left: 10px; background: rgb(from var(--danger) r g b / 0.16); color: var(--danger); cursor: pointer; }
+.recipient button { flex: none; display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; font-size: 9.5px; color: var(--quiet); }
+.recipient button:hover { background: rgb(255 255 255 / 0.1); color: var(--ink); }
+
+.suggestions { left: var(--recipient-label); top: 100%; width: 440px; max-width: calc(92vw - var(--recipient-label) - 12px); }
+.suggestions .words { display: flex; flex: 1; min-width: 0; align-items: baseline; gap: 8px; }
+.suggestions .name { flex: none; white-space: nowrap; }
+.suggestions .address { min-width: 0; color: var(--meta); }
+
+/* ---------- the editor: formatted as it is typed ---------- */
+
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 13px; color: var(--dim); }
+.toolbar button { display: flex; align-items: center; justify-content: center; min-width: 30px; height: 30px; padding: 0 8px; border-radius: 7px; }
+.toolbar button:hover { background: rgb(255 255 255 / 0.1); color: var(--ink); }
+.toolbar .divider { width: 1px; height: 16px; margin: 0 5px; background: var(--edge); }
+
+.editor { position: relative; padding: 8px 16px 14px; outline: none; font-size: 14.5px; line-height: 24px; color: var(--body); overflow-wrap: anywhere; }
+.editor.blank::before { content: attr(data-placeholder); position: absolute; color: var(--dim); pointer-events: none; }
+.editor h1, .editor h2 { margin: 0; font-weight: 600; color: var(--ink); }
+.editor h1 { font-size: 1.5em; line-height: 33.6px; }
+.editor h2 { font-size: 1.25em; line-height: 28.8px; }
+.editor * + h1, .editor * + h2 { margin-top: 0.3em; }
+.editor p { margin: 0; }
+.editor ul, .editor ol { margin: 0; padding-left: 1.55em; }
+.editor li::marker { color: var(--quiet); }
+.editor blockquote { margin: 0; padding-left: 1em; border-left: 2px solid rgb(from var(--accent) r g b / 0.8); color: var(--muted); }
+.editor pre { margin: 3px 0; padding: 8px 0.7em; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); font: 0.9em/21.6px var(--mono); white-space: pre-wrap; }
+.editor code { padding: 1px 2px; border-radius: 4px; background: var(--edge); font-family: var(--mono); color: var(--strong); }
+.editor a { color: var(--accent); }
+
+.insert-menu { position: fixed; width: 200px; }
+.insert-menu .popover-item { gap: 10px; min-height: 34px; }
+.insert-menu .glyph { flex: none; width: 24px; font-size: 12px; color: var(--quiet); }
+
+/* ---------- what a reply quotes, behind "•••" ---------- */
+
+.quote-row { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 16px 10px; font-size: 12.5px; color: var(--meta); }
+.quote-toggle { display: flex; align-items: center; justify-content: center; height: 18px; padding: 0 8px; border-radius: 9px; background: var(--line-strong); font-size: 10px; color: var(--muted); }
+.quote-toggle:hover, .quote-toggle.open { background: var(--off); }
+.quote-toggle:hover { color: var(--ink); }
+.quote-link { color: var(--muted); }
+.quote-link:hover { color: var(--ink); text-decoration: underline; }
+.quote-text { flex: none; margin: 0 16px 12px; max-height: 170px; overflow-y: auto; border-left: 2px solid var(--edge); padding-left: 12px; font-size: 13px; line-height: 20px; color: var(--quiet); white-space: pre-wrap; }

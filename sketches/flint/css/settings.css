@@ -1,0 +1,28 @@
+/* Settings (views/settings.rs) */
+
+.settings { max-width: 640px; }
+.settings h2 { margin: 30px 0 4px; padding-bottom: 8px; border-bottom: 1px solid var(--line-strong); font-size: 13.5px; font-weight: 400; color: var(--meta); }
+
+.account { position: relative; display: flex; align-items: center; gap: 12px; min-height: 48px; }
+.account .name { font-size: 14.5px; color: var(--strong); }
+.account .address { font-size: 13px; color: var(--meta); }
+.account .synced { flex: none; font-size: 13px; color: var(--label); }
+/* Hangs past the column's edge, so the row's text ends level with the toggles */
+.account .remove { position: absolute; right: -40px; width: 28px; height: 28px; border-radius: 7px; text-align: center; font-size: 12px; color: var(--label); opacity: 0; }
+.account:hover .remove { opacity: 1; }
+.account .remove:hover { background: var(--hover); color: var(--danger); }
+
+.add-account { display: flex; align-items: center; width: calc(100% + 24px); height: 38px; margin: 0 -12px; padding: 0 12px; border-radius: 8px; color: var(--accent); }
+.add-account:hover { background: var(--row); }
+
+.icloud-form { margin: 6px 0 4px; padding: 16px; border: 1px solid var(--line-strong); border-radius: 10px; }
+.icloud-form h3 { margin: 0; font-size: 13.5px; font-weight: 600; }
+.icloud-form .hint { margin: 6px 0 0; font-size: 12px; line-height: 18px; color: var(--meta); }
+.icloud-form label { display: block; margin-top: 10px; font-size: 12.5px; color: var(--meta); }
+.icloud-form input { display: block; width: 100%; height: 34px; margin-top: 4px; padding: 0 10px; border: 1px solid var(--edge); border-radius: 7px; font-size: 14px; color: var(--strong); }
+.icloud-form .buttons { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+
+.preference { display: flex; align-items: center; justify-content: space-between; min-height: 44px; font-size: 14.5px; }
+.signature-label { padding: 12px 0 8px; font-size: 14.5px; }
+.signature { display: block; width: 100%; height: 66px; min-height: 48px; padding: 10px 12px; border: 1px solid var(--edge); border-radius: 8px; background: var(--pill); font-size: 14px; line-height: 22px; color: var(--body); resize: none; field-sizing: content; }
+.about { padding: 10px 0; font-size: 13px; color: var(--meta); }
