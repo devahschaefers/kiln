@@ -48,6 +48,7 @@ class WaitTest(SandboxTest):
         for _ in range(3):
             self.send(self.feedback())
         self.assertFalse(self.state()["rounds"][0]["delivered"])
+        self.until(lambda: all(one["picturesFinished"] for one in self.state()["rounds"]))
         self.assertIn("3 UNREAD", self.sketch("list"))
         self.sketch("stop")
         self.assertEqual(self.rounds_in(self.sketch(*self.waiting)), [1, 2, 3])

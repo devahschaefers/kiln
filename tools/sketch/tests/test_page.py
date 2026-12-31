@@ -24,6 +24,8 @@ class RoundTest(PageTest):
         visitor = self.visit(1440, 900)
         visitor.wait_for("document.getElementById('agent').textContent == 'The agent is listening'")
         visitor.shot("1-use")
+        # As in the owner's browser, so the example's `@media (hover: hover)` counts
+        self.assertTrue(visitor.run("matchMedia('(hover: hover) and (pointer: fine)').matches"))
 
         # An open menu, and what is hovered, are on the frozen screen although pressing the button
         # moves the pointer away, and would take the focus
@@ -124,6 +126,7 @@ class RoundTest(PageTest):
         self.sketch("add-version", "post", "--idea", "bigger", "--title", "Roomier")
         visitor = self.visit(390, 844, touch=True)
         visitor.shot("phone-1-use")
+        self.assertFalse(visitor.run("matchMedia('(hover: hover)').matches"))
         visitor.press_in_sketch("li:nth-child(3)")
         visitor.wait_for("%s.contentWindow.location.hash == '#/letter/2'" % visitor.frame())
         # The other version comes up at the same view

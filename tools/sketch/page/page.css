@@ -179,7 +179,8 @@ body[data-only-look] :is(#tools, #send, #agent, #open-notes) { display: none }
 #menu button { display: flex; width: 100%; align-items: center; gap: 8px; text-align: left }
 #menu button span { flex: 1; padding-right: 8px }
 
-#notes { position: fixed; z-index: 10; top: 50px; right: 10px; bottom: 10px; width: 320px;
+/* Below the names of the versions, where one is picked */
+#notes { position: fixed; z-index: 10; top: 84px; right: 10px; bottom: 10px; width: 320px;
   display: flex; flex-direction: column; overflow: hidden }
 #notes > header { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 16px }
 #notes > header b { font-weight: 600 }

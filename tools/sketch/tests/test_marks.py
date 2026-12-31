@@ -89,6 +89,7 @@ class Marks:
         self.mark_row(visitor, 25, "This")
         visitor.choose("mouse")
         self.go(visitor, "Write")
+        visitor.wait_for("document.getElementById('out-of-view').offsetWidth")
         visitor.press("#out-of-view")
         visitor.shot(self.name + "list")
         visitor.press("#notes-list .row")
@@ -140,6 +141,14 @@ class Marks:
         self.assertNotIn("differently", words)
         self.assertIn('text "Radia Letter 6 ', words)
         self.assertIn('text "Ada Letter 9 ', words)
+
+    def test_a_name_with_a_line_break(self):
+        visitor = self.arrive()
+        visitor.in_sketch("sketch.document.querySelector('li:nth-child(5)').dataset.name = 'Sale\\n banner'")
+        self.mark_row(visitor, 5, "Louder")
+        self.assertEqual(visitor.run(MARKS), 1)
+        visitor.press("#send")
+        self.assertIn("Sale banner", self.wait_for_feedback())
 
     def test_what_is_scrolled_far_apart_gets_pictures_of_its_own(self):
         visitor = self.arrive()

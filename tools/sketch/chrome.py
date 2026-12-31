@@ -116,6 +116,9 @@ class Chrome:
             "--use-mock-keychain",
             # Nothing but this computer's own page can be reached
             "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+            # Without a mouse on this computer, `@media (hover: hover)` would be false
+            "--blink-settings=primaryHoverType=2,availableHoverTypes=2,"
+            "primaryPointerType=4,availablePointerTypes=4",
             *options,
             "about:blank",
         ]
@@ -231,7 +234,8 @@ class Tab:
             "Emulation.setDeviceMetricsOverride",
             width=width, height=height, deviceScaleFactor=scale, mobile=touch,
         )
-        self.call("Emulation.setTouchEmulationEnabled", enabled=touch, maxTouchPoints=5)
+        if touch:  # saying False would take the mouse away too
+            self.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
         scheme = {"name": "prefers-color-scheme", "value": "dark" if dark else "light"}
         self.call("Emulation.setEmulatedMedia", features=[scheme])
 

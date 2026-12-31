@@ -157,8 +157,14 @@ export function selectorOf(element) {
   return ['html', ...steps].join(' > ')
 }
 
+/** `text` as it is written between the quotes of a selector, where a line break ends all. */
+function inQuotes(text) {
+  return text.replace(/["\\]/g, '\\$&')
+    .replace(/[\n\r\f]/g, (character) => `\\${character.charCodeAt(0).toString(16)} `)
+}
+
 function ownSelector(element) {
   if (element.id) return `#${CSS.escape(element.id)}`
-  if (element.dataset?.name) return `[data-name="${element.dataset.name.replace(/["\\]/g, '\\$&')}"]`
+  if (element.dataset?.name) return `[data-name="${inQuotes(element.dataset.name)}"]`
   return ''
 }
