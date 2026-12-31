@@ -28,6 +28,7 @@ export function go(page, options = {}) {
   leaving.forEach((task) => task());
   set(page, { account: address.options.account, ...options });
   location.hash = hash();
+  knownHash = location.hash;
   arrive();
 }
 
@@ -73,12 +74,13 @@ export function followHash() {
   const follow = () => {
     const { page, options } = read(location.hash.replace(/^#\/?/, "") || "inbox");
     set(page, options);
+    knownHash = location.hash;
     arrive();
   };
   follow();
   if (!location.hash) write();
   window.addEventListener("hashchange", () => {
-    if (location.hash === hash()) return;
+    if (location.hash === knownHash) return;
     leaving.forEach((task) => task());
     follow();
   });
@@ -87,6 +89,9 @@ export function followHash() {
 const leaving = [];
 const arriving = [];
 let resting = 0;
+
+/** The hash as we last wrote or read it. The browser tells of our own changes too, and late: by then more may be typed. */
+let knownHash = "";
 
 function arrive() {
   clearTimeout(resting);
@@ -103,6 +108,7 @@ function write() {
   clearTimeout(resting);
   try {
     history.replaceState(null, "", hash());
+    knownHash = location.hash;
   } catch {
     // Too many changes in a short while: the next one will do
   }
